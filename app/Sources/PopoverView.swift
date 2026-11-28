@@ -144,7 +144,7 @@ struct ShieldPopoverView: View {
                         .font(.system(size: 14, weight: .bold, design: .rounded))
                         .foregroundColor(inkPrimary)
 
-                    Text(vm.snapshot.isSafe ? "Rust 内核锁死" : "熔断就绪")
+                    Text(vm.snapshot.isSafe ? "一切正常" : "已自动拦截")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundColor(accentColor)
                         .padding(.horizontal, 6.5)

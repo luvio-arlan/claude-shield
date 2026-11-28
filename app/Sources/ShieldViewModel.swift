@@ -16,12 +16,12 @@ final class ShieldViewModel: ObservableObject {
     @Published var purity: PurityReport?
     @Published var gateStatus: ProxyGateStatusModel?
     @Published var pfStatus: PfGuardStatusModel?
-    @Published var browserCapsule: BrowserCapsuleSnapshotModel?
+    @Published var aegisStatus: AegisStatusModel?
     @Published var selectedTab: ShieldTab = .radar
     @Published var isRefreshing: Bool = false
     @Published var isAuditing: Bool = false
     @Published var isCheckingLaunch: Bool = false
-    @Published var isLaunchingBrowser: Bool = false
+    @Published var isOpeningAegis: Bool = false
     @Published var isTogglingPf: Bool = false
     @Published var autoKillOnBreach: Bool {
         didSet { UserDefaults.standard.set(autoKillOnBreach, forKey: "autoKillOnBreach") }
@@ -115,7 +115,7 @@ final class ShieldViewModel: ObservableObject {
             if needsLive || snapshot.api_latency.warm_rtt_ms == nil {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
-            refreshGateAndBrowserStatus()
+            refreshProtectionStatus()
         }
     }
 
@@ -128,7 +128,7 @@ final class ShieldViewModel: ObservableObject {
             if needsLive || snapshot.api_latency.warm_rtt_ms == nil {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
-            refreshGateAndBrowserStatus()
+            runAutopilot()
         }
     }
 
@@ -177,7 +177,6 @@ final class ShieldViewModel: ObservableObject {
             "gate_enabled",
             "gate_keep_alive",
             "gate_block_telemetry",
-            "browser_engine",
             "oauth_browser_mode",
             "target_tz",
             "hide_original"
@@ -204,6 +203,7 @@ final class ShieldViewModel: ObservableObject {
     func startMonitoring(initialFullProbe: Bool = false) {
         refresh(force: true, mode: initialFullProbe ? .full : .light)
         rescheduleTimer()
+        runAutopilot()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             guard let self = self else { return }
@@ -292,6 +292,7 @@ final class ShieldViewModel: ObservableObject {
                 self.mihomoMonitor.setPaused(false)
                 self.rescheduleTimer()
                 self.auditDefensesImmediately()
+                self.runAutopilot()
                 let mode: TelemetryProbeMode = self.isUIVisible ? .full : .light
                 self.refresh(force: true, mode: mode, resetPool: true)
                 if wasAsleep {

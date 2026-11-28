@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>下载即用的 macOS 原生 Claude 防封安全套件</strong><br/>
-  Rust 原生内核 · SwiftUI 状态栏雷达 · 自动部署全套防线 · 一键无损卸载还原 · 零虚拟机损耗
+  Rust 原生内核 · Aegis 纯净浏览器 · SwiftUI 状态栏雷达 · 全自动断线保护 · 一键无损卸载还原
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="./assets/showcase-hero.png" width="100%" alt="Claude Shield v3.8 — macOS 原生 Studio 控制台与菜单栏雷达" />
+  <img src="./assets/showcase-hero.png" width="100%" alt="Claude Shield v4.0 — macOS 原生 Studio 控制台与菜单栏雷达" />
 </p>
 
 ---
@@ -60,7 +60,7 @@
 
 用虚拟机套娃（Lima / Docker）虽然能隔离，却动辄常驻 **2–4GB 内存**、拖慢本地文件 I/O、配置门槛极高。
 
-**Claude Shield v3.8** 用 **单进程内嵌 Rust FFI 核心 + 原生 SwiftUI 菜单栏雷达 & Studio 控制台 + 0ms 安全闸门 + 三级纯净隔离浏览器舱** 彻底解决这些问题：**下载 App、拖进应用程序、点一下「一键部署」**，无需命令行、无需安装 Rust/Xcode，静默后台 **0.0% CPU / 0ms 断流保护 / 三级浏览器指纹隔离与 OAuth 接管 / 桌面版与 CLI 全谱系急停**；不需要时 **一键卸载并 100% 还原原版应用与所有系统配置**。
+**Claude Shield v4.0** 用 **单进程内嵌 Rust FFI 核心 + 原生 SwiftUI 菜单栏雷达 & Studio 控制台 + 全自动 0ms 断线保护 + Aegis 纯净浏览器** 彻底解决这些问题：**下载 App、拖进应用程序、点一下「一键部署」**，无需命令行、无需安装 Rust/Xcode，静默后台 **0.0% CPU / 0ms 断流保护 / Aegis 独立身份浏览器与 Claude 登录接管 / 桌面版与 CLI 全谱系急停**；不需要时 **一键卸载并 100% 还原原版应用与所有系统配置**。
 
 ---
 
@@ -69,7 +69,7 @@
 ### 1. 下载安装
 
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v3.8.0-macOS-arm64.dmg`**（推荐，双击打开后拖入 `Applications` 文件夹即可）
+- **`Claude-Shield-v4.0.0-macOS-arm64.dmg`**（推荐，双击打开后拖入 `Applications` 文件夹即可；Aegis 浏览器已内置，部署时自动安装）
 
 > **首次打开提示**：由于开源版本采用 Ad-hoc 本地签名（未购买 Apple 付费公证证书），首次打开若遇到 macOS 安全提示，请在终端执行一次即可永久放行：
 > ```bash
@@ -88,12 +88,28 @@
    - ✅ 自动注入进程级时区（`TZ`）与英文语言环境（`LANG=en_US.UTF-8`、`LC_ALL=en_US.UTF-8`）
    - ✅ 自动将原版 `/Applications/Claude.app` 移入隐藏隔离仓并注销启动台 / Spotlight 索引（防手滑裸连）
    - ✅ 自动部署 Claude Code CLI 代理门禁与 IPv4-Only 包装器（并写入 `~/.zshrc` PATH）
-   - ✅ 自动部署 OAuth 系统浏览器弹窗拦截器（拦截授权链接并复制到剪贴板，供指纹浏览器打开）
+   - ✅ 自动安装 **Aegis 纯净浏览器**至「应用程序」，并开启 Claude 登录接管（终端登录时授权页直接在 Aegis 中打开）
+   - ✅ 自动开启 0ms 断线保护（休眠、切换节点或 IP 漂移瞬间物理断流，验证通过后自动恢复，无需任何手动操作）
    - ✅ 自动加固 `~/.claude/settings.json`（开启官方 macOS Seatbelt 沙盒、关闭全量遥测与后台自动更新）
    - ✅ 自动开启登录自启状态栏雷达 + 每日 09:30 静默 IP 纯净度巡检
 
 > **核心原则：退出菜单栏监控，底层防护依然全程在线。**
-> 关闭状态栏雷达仅退出 UI 进程——已启动的桌面版硬代理绑定、Rust CLI 门禁、OAuth 弹窗拦截、原版隔离仓、Seatbelt 沙盒与每日定时巡检均独立生效。
+> 关闭状态栏雷达仅退出 UI 进程——已启动的桌面版硬代理绑定、Rust CLI 门禁、断线保护守护、Claude 登录接管、原版隔离仓、Seatbelt 沙盒与每日定时巡检均独立生效。
+
+---
+
+## Aegis 纯净浏览器
+
+**一个独立、干净的浏览器，专门用来登录和使用 Claude，也能像平常一样浏览任何网站。** 点开「应用程序」里的 Aegis 图标即可使用，没有任何需要你理解或调节的技术选项。
+
+| 它为你做什么 | 背后的原理（全部自动完成） |
+| :--- | :--- |
+| **独立身份** | 拥有自己的 App 身份与独立存储（Cookie、登录状态、缓存），和日常的 Safari / Chrome 完全互不相通；Aegis 从不注册为系统默认浏览器，微信等其他应用里的链接永远不会误入这个身份。 |
+| **固定身份（无需"刷新指纹"）** | 每次打开都是同一台真实的 Mac：时区、语言、Intl 区域格式在 **WebKit 引擎层**锁定为出口地区（如 `America/Los_Angeles` · `en-US`），页面、iframe 与 Web Worker 全部一致。保持同一个身份才最安全——频繁更换指纹恰恰是风控最容易识别的异常。 |
+| **断线保护** | 所有流量只走本机 Rust 0ms 安全闸门（`allowFailover = false`，闸门不可用时页面直接失败，绝不回落直连）；打开网页前先验证代理 / TUN / Claude 边缘三点出口 IP，休眠或 IP 漂移瞬间物理断流，恢复验证后自动继续。 |
+| **防泄露** | 在引擎层移除 WebRTC（`RTCPeerConnection`），闸门同时屏蔽常见遥测追踪；UA 与 TLS 指纹即原生 Safari（同一套系统网络栈），是 Mac 上最常见、最"普通"的组合。 |
+
+> 为什么是 WebKit 而不是再开一个 Chrome？实测：另开 Chrome 实例与日常 Chrome 共享 App 身份，当 Chrome 是默认浏览器时，其他应用的链接可能落进 Claude 专用身份；而 WebKit 可以在引擎层整体锁定时区/语言（含 Web Worker），并拥有完全独立的 App 身份、零下载、随 macOS 自动更新。
 
 ---
 
@@ -129,7 +145,7 @@ bash scripts/uninstall.sh
 | **④ 运行中硬代理 + 零泄露隔离** | CLI 注入 `HTTP/HTTPS/ALL_PROXY` + `NODE_OPTIONS="--dns-result-order=ipv4first"`；桌面版注入 `--proxy-server` + `--disable-quic` + `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` + `--lang=en-US` | 代理异常回退直连，或 Electron/Node 通过 QUIC/WebRTC/IPv6 泄露真实 IP |
 | **⑤ 进程级时区 / 语言 + 零遥测沙盒** | 自动对齐 `TZ` 与出口 IP 时区，锁定 `en_US.UTF-8`，开启官方 Seatbelt 沙盒并关闭所有非必要遥测与后台自动更新 | IP 与时区/语言冲突、多余遥测外联或后台未走代理更新 |
 | **⑥ 原版图标隐藏 + 回弹自愈** | 自动将原版 `Claude.app` 移入 `~/.local/apps/`，叠加 `chflags hidden` + `.metadata_never_index` + `lsregister -u` + Dock 清理；若自动更新复活原版图标则立即重新隔离 | 手滑点开原版客户端裸连，或自动更新后出现双图标 |
-| **⑦ OAuth 弹窗强制拦截** | 拦截 `open` / `$BROWSER` 对 `claude.ai`、`anthropic.com`、`claude.com` 的系统浏览器拉起，自动复制链接到剪贴板 | 登录/续期时误弹宿主机浏览器造成跨号指纹关联 |
+| **⑦ Claude 登录接管（Aegis）** | 拦截 `open` / `$BROWSER` 对 `claude.ai`、`anthropic.com`、`claude.com` 的系统浏览器拉起，授权页直接在 Aegis 纯净浏览器中打开（同时备份到剪贴板；可一键改为仅复制） | 登录/续期时误弹宿主机浏览器造成跨号指纹关联 |
 | **⑧ 睡眠唤醒 & 切网 0 秒急停** | 原生监听 macOS `NSWorkspace.didWakeNotification` 与 `NWPathMonitor`，合盖唤醒或切网瞬间复检，发现 IP 漂移或未受保护进程（含桌面版 & 裸奔 CLI）自动急停 | 合盖唤醒瞬间 Clash 未接管导致后台桌面版裸连物理网卡 |
 | **⑨ 真实 1-RTT 延迟校准 + 每日巡检** | HTTP/2 Keep-Alive 预热直测 `api.anthropic.com` 剔除冷握手虚高并计算抖动（`API 185ms ±4`）；开机自启雷达 + 每日 09:30 自动深度巡检 | 状态不透明、测速虚高、节点长期劣化无人察觉 |
 | **⑩ 一键无损卸载还原** | 原子还原原版 `Claude.app`、系统索引、CLI、Shell 配置与 `settings.json`，完成后明确弹窗反馈全部已还原项 | 担心工具改动系统环境难以清理或损坏原版应用 |
@@ -147,6 +163,8 @@ bash scripts/uninstall.sh
    claude-shield purity                 # 执行 ip.net.coffee 级多源 IP 纯净度深度体检
    claude-shield patrol                 # 执行全链路安全巡检与防线自愈
    claude-shield detect                 # 探测本地代理端口、出口 IP 与匹配时区
+   claude-shield aegis open --url https://claude.ai/   # 在 Aegis 纯净浏览器中打开
+   claude-shield aegis status           # 查看 Aegis 身份与保护状态
    claude-shield uninstall --remove-app # 一键卸载并完整还原系统环境
    ```
 
@@ -161,7 +179,7 @@ git clone https://github.com/luvio-arlan/claude-shield.git
 cd claude-shield
 
 # 打包独立的 macOS .app / .dmg / .zip（输出至 dist/）
-bash scripts/build-release.sh 3.8.0
+bash scripts/build-release.sh 4.0.0
 
 # 或直接通过命令行安装到本机
 bash scripts/install.sh \

@@ -1,3 +1,4 @@
+use crate::aegis_install::{find_embedded_aegis, sync_aegis_bundle};
 use crate::config::ShieldConfig;
 use crate::detect::find_real_claude_cli;
 use crate::gate_ipc::{install_gate_launch_agent, remove_gate_launch_agent};
@@ -23,6 +24,8 @@ pub struct SetupOptions {
     pub gate_block_telemetry: bool,
     pub oauth_browser_mode: String,
     pub app_bundle_path: String,
+    /// Deploy `/Applications/Aegis.app` from the copy embedded in `app_bundle_path`.
+    pub install_aegis: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +44,30 @@ pub(crate) struct BackupMeta {
     pub had_sandbox_enabled: bool,
     pub had_auto_allow_bash: bool,
 }
+
+/// OAuth interceptor placed first on PATH for Claude Code sessions (`open` / `$BROWSER`).
+pub(crate) const OAUTH_INTERCEPTOR_SCRIPT: &str = r#"#!/usr/bin/env bash
+# Claude Shield Managed Wrapper
+set -euo pipefail
+shopt -s nocasematch
+for arg in "$@"; do
+  if [[ "${arg}" == *"claude.ai"* || "${arg}" == *"anthropic.com"* || "${arg}" == *"claude.com"* ]]; then
+    CORE="$HOME/.local/bin/claude-shield-core"
+    if [[ -x "${CORE}" ]]; then
+      if OUT="$("${CORE}" aegis open-oauth --url "${arg}" --json 2>/dev/null)" && [[ "${OUT}" == *'"action":"opened"'* ]]; then
+        printf '\n\033[1;32m🛡️ [Claude Shield] 已在 Aegis 纯净浏览器中打开授权页（链接已同步复制到剪贴板）\033[0m\n' >&2
+        exit 0
+      fi
+    fi
+    printf '%s' "${arg}" | /usr/bin/pbcopy 2>/dev/null || true
+    printf '\n\033[1;33m🔒 [Claude Shield] 已拦截系统默认浏览器\033[0m\n' >&2
+    printf '\033[0;36m授权链接已复制到剪贴板，请粘贴到 Aegis 完成授权：\033[0m\n%s\n\n' "${arg}" >&2
+    /usr/bin/osascript -e 'display notification "授权链接已复制到剪贴板，请粘贴到 Aegis 完成授权。" with title "Claude Shield · 已拦截登录弹窗"' >/dev/null 2>&1 || true
+    exit 0
+  fi
+done
+exec /usr/bin/open "$@"
+"#;
 
 pub fn validate_ip_input(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -73,7 +100,7 @@ pub(crate) fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn write_executable(path: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_executable(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("无法创建目录 {}: {}", parent.display(), e))?;
     }
@@ -191,7 +218,7 @@ pub fn run_setup(cfg: &ShieldConfig, opts: &SetupOptions) -> SetupReport {
     let clean_oauth_mode = if opts.oauth_browser_mode == "clipboard" {
         "clipboard"
     } else {
-        "capsule"
+        "aegis"
     };
 
     let _ = fs::write(config_dir.join("expected_ip"), format!("{}\n", clean_ip));
@@ -254,33 +281,12 @@ pub fn run_setup(cfg: &ShieldConfig, opts: &SetupOptions) -> SetupReport {
         warnings.push(e);
     }
 
-    let oauth_script = r#"#!/usr/bin/env bash
-# Claude Shield Managed Wrapper
-set -euo pipefail
-shopt -s nocasematch
-for arg in "$@"; do
-  if [[ "${arg}" == *"claude.ai"* || "${arg}" == *"anthropic.com"* || "${arg}" == *"claude.com"* ]]; then
-    printf '%s' "${arg}" | /usr/bin/pbcopy 2>/dev/null || true
-    MODE="$(tr -d '[:space:]' < "$HOME/.config/claude-guard/oauth_browser_mode" 2>/dev/null || echo "capsule")"
-    if [[ "${MODE}" != "clipboard" && -x "$HOME/.local/bin/claude-shield-core" ]]; then
-      if "$HOME/.local/bin/claude-shield-core" browser open-oauth --url "${arg}" >/dev/null 2>&1; then
-        printf '\n\033[1;32m🛡️ [Claude Shield] 已自动在纯净隔离浏览器打开 OAuth 授权页（链接已同步备份至剪贴板）\033[0m\n' >&2
-        exit 0
-      fi
-    fi
-    printf '\n\033[1;33m🔒 [Claude Shield] 已拦截本机默认浏览器弹窗！\033[0m\n' >&2
-    printf '\033[0;36m授权链接已自动复制到剪贴板，请粘贴进纯净隔离浏览器完成授权：\033[0m\n%s\n\n' "${arg}" >&2
-    /usr/bin/osascript -e 'display notification "授权链接已自动复制到剪贴板，请粘贴进纯净隔离浏览器完成授权。" with title "Claude Shield · OAuth 弹窗已拦截"' >/dev/null 2>&1 || true
-    exit 0
-  fi
-done
-exec /usr/bin/open "$@"
-"#;
+    let oauth_script = OAUTH_INTERCEPTOR_SCRIPT;
     if write_executable(&guard_bin.join("open"), oauth_script).is_ok() {
-        actions.push(if clean_oauth_mode == "capsule" {
-            "已部署 OAuth 弹窗拦截器（自动唤起纯净隔离浏览器 + 剪贴板双保险）".to_string()
+        actions.push(if clean_oauth_mode == "aegis" {
+            "已部署 Claude 登录接管（授权页自动在 Aegis 中打开，剪贴板同步备份）".to_string()
         } else {
-            "已部署 OAuth 系统浏览器弹窗拦截器（强制剪贴板转发）".to_string()
+            "已部署 Claude 登录拦截（授权链接仅复制到剪贴板）".to_string()
         });
     }
 
@@ -455,6 +461,16 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
     } else {
         remove_gate_launch_agent(&updated_cfg);
     }
+    if opts.install_aegis {
+        match find_embedded_aegis(Some(Path::new(&opts.app_bundle_path))) {
+            Some(src) => match sync_aegis_bundle(&updated_cfg, &src) {
+                Ok(Some(dst)) => actions.push(format!("已安装 Aegis 纯净浏览器（{}）", dst.display())),
+                Ok(None) => actions.push("Aegis 纯净浏览器已就绪".to_string()),
+                Err(e) => warnings.push(e),
+            },
+            None => warnings.push("未在 Claude Shield.app 中找到内置的 Aegis 浏览器".to_string()),
+        }
+    }
     if opts.hide_original {
         let hide_actions = hide_original_claude_app(&updated_cfg);
         if hide_actions.is_empty() {
@@ -592,8 +608,9 @@ mod tests {
             enable_proxy_gate: false,
             gate_keep_alive: false,
             gate_block_telemetry: true,
-            oauth_browser_mode: "capsule".to_string(),
+            oauth_browser_mode: "aegis".to_string(),
             app_bundle_path: "/Applications/Claude Shield.app".to_string(),
+            install_aegis: false,
         };
         let report = run_setup(&cfg, &opts);
         assert!(!report.ok);
@@ -624,8 +641,9 @@ mod tests {
             enable_proxy_gate: false,
             gate_keep_alive: false,
             gate_block_telemetry: true,
-            oauth_browser_mode: "capsule".to_string(),
+            oauth_browser_mode: "aegis".to_string(),
             app_bundle_path: "/Applications/Claude Shield.app".to_string(),
+            install_aegis: false,
         };
         let report = run_setup(&cfg, &opts);
         assert!(report.ok);

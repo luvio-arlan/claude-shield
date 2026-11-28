@@ -405,7 +405,8 @@ extension ShieldViewModel {
         Claude Shield 将为您完整还原以下所有本地修改：
 
         • 将隐藏隔离仓中的原版 Claude.app 还原至 /Applications，并恢复启动台 / Spotlight 图标
-        • 移除 Claude Code CLI 代理门禁与 OAuth 系统浏览器弹窗拦截器
+        • 移除 Claude Code CLI 代理门禁与 Claude 登录接管
+        • 移除 Aegis 浏览器及其独立身份数据（登录状态、Cookie、缓存）
         • 还原 ~/.claude/settings.json 中的时区 / 语言 / 遥测 / 沙盒注入项（保留您原有配置）
         • 关闭并清理开机自启雷达与每日自动巡检任务
         • 清理 ~/.config/claude-guard 本地配置与缓存，并将 Claude Shield.app 移至废纸篓
@@ -457,7 +458,23 @@ extension ShieldViewModel {
         }
     }
 
-    // MARK: - 0ms Local Proxy Gate, Kernel PF Guard & Shield Browser Capsule Actions
+    // MARK: - Automatic Protection (gate + Aegis) — no user-facing switches by design
+
+    /// Converge the 0ms gate and the installed Aegis app to the protected state (idempotent).
+    func runAutopilot() {
+        Task.detached(priority: .utility) {
+            let report = RustCoreBridge.ensureProtection()
+            let gate = RustCoreBridge.fetchGateDaemonStatus()
+            let aegis = RustCoreBridge.fetchAegisStatus()
+            await MainActor.run {
+                if let gate { self.gateStatus = gate }
+                if let aegis { self.aegisStatus = aegis }
+                if let report, report.configured, report.gate_running, !report.actions.isEmpty, self.isUIVisible {
+                    self.showToast(report.actions.joined(separator: " · "))
+                }
+            }
+        }
+    }
 
     func refreshGateStatusOnly() {
         Task.detached(priority: .utility) {
@@ -470,19 +487,20 @@ extension ShieldViewModel {
         }
     }
 
-    func refreshGateAndBrowserStatus() {
+    func refreshProtectionStatus() {
         Task.detached(priority: .utility) {
             let gate = RustCoreBridge.fetchGateDaemonStatus()
             let pf = RustCoreBridge.fetchPfStatus()
-            let browser = RustCoreBridge.fetchBrowserStatus()
+            let aegis = RustCoreBridge.fetchAegisStatus()
             await MainActor.run {
                 if let gate = gate { self.gateStatus = gate }
                 if let pf = pf { self.pfStatus = pf }
-                if let browser = browser { self.browserCapsule = browser }
+                if let aegis = aegis { self.aegisStatus = aegis }
             }
         }
     }
 
+    /// Internal fail-closed control (sleep freeze / drift trip / verified reopen). Never a UI button.
     func controlGateDaemon(action: String, reason: String? = nil, toast: String? = nil) {
         Task.detached(priority: .userInitiated) {
             let updated = RustCoreBridge.controlGateDaemon(action: action, reason: reason)
@@ -498,6 +516,7 @@ extension ShieldViewModel {
         }
     }
 
+    /// Advanced (Settings): system-level pf anti-leak anchor, requires an admin password.
     func togglePfGuard(enable: Bool) {
         guard !isTogglingPf else { return }
         isTogglingPf = true
@@ -515,66 +534,43 @@ extension ShieldViewModel {
         }
     }
 
-    func launchShieldBrowser(url: String? = nil, engineOverride: String? = nil) {
-        guard !isLaunchingBrowser else { return }
-        isLaunchingBrowser = true
+    // MARK: - Aegis
+
+    func openAegis(url: String? = nil) {
+        guard !isOpeningAegis else { return }
+        isOpeningAegis = true
         onRequestClosePopover?()
         Task.detached(priority: .userInitiated) {
-            let out = RustCoreBridge.launchBrowserCapsule(url: url, engineOverride: engineOverride)
-            let freshGate = RustCoreBridge.fetchGateDaemonStatus()
+            let out = RustCoreBridge.openAegis(url: url)
+            let fresh = RustCoreBridge.fetchAegisStatus()
+            let gate = RustCoreBridge.fetchGateDaemonStatus()
             await MainActor.run {
-                self.isLaunchingBrowser = false
-                if let freshGate = freshGate {
-                    self.gateStatus = freshGate
-                }
-                if let out = out {
+                self.isOpeningAegis = false
+                if let fresh { self.aegisStatus = fresh }
+                if let gate { self.gateStatus = gate }
+                if let out, !out.ok {
                     self.showToast(out.message)
-                } else {
-                    self.showToast("无法启动纯净隔离浏览器，请确认核心引擎状态")
+                } else if out == nil {
+                    self.showToast("无法启动 Aegis，请稍后重试")
                 }
             }
         }
     }
 
-    func selectBrowserEngine(_ engineID: String) {
-        Task.detached(priority: .userInitiated) {
-            let updated = RustCoreBridge.setBrowserEngine(engineID)
-            await MainActor.run {
-                if let updated = updated {
-                    self.browserCapsule = updated
-                    let name = updated.engines.first(where: { $0.id == engineID })?.name ?? engineID
-                    self.showToast("已切换隔离浏览器引擎：\(name)")
-                }
-            }
+    func setOAuthTakeover(_ enabled: Bool) {
+        if let current = aegisStatus {
+            aegisStatus = AegisStatusModel(
+                brand: current.brand, installed: current.installed, app_path: current.app_path,
+                running: current.running, supported: current.supported, configured: current.configured,
+                oauth_takeover: enabled, gate_ready: current.gate_ready, gate_port: current.gate_port,
+                identity: current.identity
+            )
         }
-    }
-
-    func setOAuthBrowserMode(_ mode: String) {
         Task.detached(priority: .userInitiated) {
-            let ok = RustCoreBridge.setOAuthBrowserMode(mode)
-            let updated = RustCoreBridge.fetchBrowserStatus()
+            let updated = RustCoreBridge.setOAuthTakeover(enabled)
             await MainActor.run {
-                if let updated = updated {
-                    self.browserCapsule = updated
-                }
-                if ok {
-                    self.showToast(mode == "capsule" ? "OAuth 授权将自动在纯净浏览器打开" : "OAuth 授权已切回剪贴板复制模式")
-                }
-            }
-        }
-    }
-
-    func regenerateBrowserFingerprint() {
-        Task.detached(priority: .userInitiated) {
-            let fp = RustCoreBridge.regenerateBrowserFingerprint()
-            let updated = RustCoreBridge.fetchBrowserStatus()
-            await MainActor.run {
-                if let updated = updated {
-                    self.browserCapsule = updated
-                }
-                if let fp = fp {
-                    self.showToast("已刷新本机一致指纹种子 #\(fp.seed)（\(fp.screen_width)×\(fp.screen_height)）")
-                }
+                if let updated { self.aegisStatus = updated }
+                self.showToast(enabled ? "Claude 登录将自动在 Aegis 中打开" : "Claude 登录链接将只复制到剪贴板")
             }
         }
     }

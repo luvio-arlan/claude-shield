@@ -1,7 +1,6 @@
-use claude_shield_core::browser_capsule::{
-    handle_oauth_url, inspect_browser_capsule, launch_browser_capsule,
-    regenerate_capsule_fingerprint, set_browser_engine_preference, set_oauth_browser_mode,
-};
+use claude_shield_core::aegis::{aegis_status, handle_oauth_url, open_in_aegis, set_oauth_takeover, AegisLaunchOutcome};
+use claude_shield_core::aegis_install::{find_embedded_aegis, sync_aegis_bundle};
+use claude_shield_core::autopilot::ensure_protection;
 use claude_shield_core::config::ShieldConfig;
 use claude_shield_core::detect::{
     detect_environment, find_real_claude_cli, is_shield_managed_wrapper,
@@ -61,9 +60,18 @@ async fn main() {
             let reason = arg_value(&args, "--reason");
             cmd_gate_control(&cfg, action, reason.as_deref(), json_mode);
         }
-        "browser" => {
+        "aegis" => {
             let action = args.get(2).map(|s| s.as_str()).unwrap_or("status");
-            cmd_browser(&cfg, action, &args, json_mode);
+            cmd_aegis(&cfg, action, &args, json_mode);
+        }
+        // Legacy v3.8 alias kept so already-deployed OAuth interceptors keep working.
+        "browser" => {
+            let action = match args.get(2).map(|s| s.as_str()) {
+                Some("open-oauth") => "open-oauth",
+                Some("launch") => "open",
+                _ => "status",
+            };
+            cmd_aegis(&cfg, action, &args, json_mode);
         }
         "gate" => cmd_gate(&cfg, json_mode).await,
         "purity" => cmd_purity(&cfg, json_mode).await,
@@ -135,6 +143,7 @@ async fn main() {
                 .unwrap_or_else(|| cfg.oauth_browser_mode.clone());
             let app_bundle_path = arg_value(&args, "--app-path")
                 .unwrap_or_else(|| "/Applications/Claude Shield.app".to_string());
+            let install_aegis = !args.iter().any(|a| a == "--no-aegis");
             let opts = SetupOptions {
                 expected_ip: ip,
                 proxy_port: port,
@@ -147,6 +156,7 @@ async fn main() {
                 gate_block_telemetry,
                 oauth_browser_mode,
                 app_bundle_path,
+                install_aegis,
             };
             let report = run_setup(&cfg, &opts);
             if json_mode {
@@ -183,7 +193,7 @@ async fn main() {
         }
         _ => {
             println!("Claude Shield Core v{} (Native Rust Engine)", env!("CARGO_PKG_VERSION"));
-            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|browser|gate|purity|patrol|hide-original|detect|setup|uninstall|exec-cli|launch-desktop> [--json]");
+            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|patrol|hide-original|detect|setup|uninstall|exec-cli|launch-desktop> [--json]");
         }
     }
 }
@@ -227,106 +237,104 @@ fn cmd_gate_control(cfg: &ShieldConfig, action: &str, reason: Option<&str>, json
     }
 }
 
-fn cmd_browser(cfg: &ShieldConfig, action: &str, args: &[String], json_mode: bool) {
-    let profile = arg_value(args, "--profile").unwrap_or_else(|| "primary".to_string());
+fn print_aegis_outcome(out: &AegisLaunchOutcome, json_mode: bool) {
+    if json_mode {
+        println!("{}", serde_json::to_string(out).unwrap_or_default());
+    } else if out.ok {
+        println!("✅ {}", out.message);
+    } else {
+        eprintln!("❌ {}", out.message);
+    }
+    if !out.ok {
+        std::process::exit(1);
+    }
+}
+
+fn cmd_aegis(cfg: &ShieldConfig, action: &str, args: &[String], json_mode: bool) {
     match action {
-        "launch" => {
+        "open" => {
             let url = arg_value(args, "--url");
-            let engine = arg_value(args, "--engine");
-            let out = launch_browser_capsule(cfg, &profile, url.as_deref(), engine.as_deref());
-            if json_mode {
-                println!("{}", serde_json::to_string(&out).unwrap_or_default());
-            } else if out.ok {
-                println!("✅ {}", out.message);
-            } else {
-                eprintln!("❌ {}", out.message);
-            }
-            if !out.ok {
-                std::process::exit(1);
-            }
+            print_aegis_outcome(&open_in_aegis(cfg, url.as_deref()), json_mode);
         }
         "open-oauth" => {
             let url = arg_value(args, "--url")
-                .or_else(|| args.get(3).cloned())
+                .or_else(|| args.get(3).filter(|a| !a.starts_with("--")).cloned())
                 .unwrap_or_else(|| "https://claude.ai/login".to_string());
-            let out = handle_oauth_url(cfg, &url);
-            if json_mode {
-                println!("{}", serde_json::to_string(&out).unwrap_or_default());
-            } else if out.ok {
-                println!("✅ {}", out.message);
-            } else {
-                eprintln!("❌ {}", out.message);
+            print_aegis_outcome(&handle_oauth_url(cfg, &url), json_mode);
+        }
+        "set-oauth" => {
+            let raw = args.get(3).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            let enabled = matches!(raw.as_str(), "on" | "1" | "true" | "aegis");
+            match set_oauth_takeover(cfg, enabled) {
+                Ok(on) => println!(
+                    "{}",
+                    if json_mode {
+                        serde_json::json!({ "ok": true, "oauth_takeover": on }).to_string()
+                    } else if on {
+                        "✅ Claude 登录将自动在 Aegis 中打开".to_string()
+                    } else {
+                        "✅ Claude 登录链接将仅复制到剪贴板".to_string()
+                    }
+                ),
+                Err(err) => {
+                    eprintln!("❌ {}", err);
+                    std::process::exit(1);
+                }
             }
-            if !out.ok {
+        }
+        "install" => {
+            let from = arg_value(args, "--from").map(std::path::PathBuf::from);
+            let Some(src) = find_embedded_aegis(from.as_deref()) else {
+                eprintln!("❌ 未找到内置的 Aegis.app（Claude Shield.app/Contents/Helpers/Aegis.app）");
                 std::process::exit(1);
-            }
-        }
-        "set-engine" => {
-            let eng = arg_value(args, "--engine")
-                .or_else(|| args.get(3).cloned())
-                .unwrap_or_else(|| "auto".to_string());
-            match set_browser_engine_preference(cfg, &eng) {
-                Ok(snap) => {
-                    if json_mode {
-                        println!("{}", serde_json::to_string(&snap).unwrap_or_default());
-                    } else {
-                        println!("✅ 已切换隔离浏览器引擎为 {} (当前激活: {})", snap.configured_engine, snap.active_engine);
-                    }
-                }
+            };
+            match sync_aegis_bundle(cfg, &src) {
+                Ok(Some(dst)) => println!("✅ 已安装 Aegis 至 {}", dst.display()),
+                Ok(None) => println!("✅ Aegis 已是最新（或正在运行，下次启动时同步）"),
                 Err(err) => {
-                    if json_mode {
-                        println!("{}", serde_json::json!({ "ok": false, "error": err }));
-                    } else {
-                        eprintln!("❌ {}", err);
-                    }
+                    eprintln!("❌ {}", err);
                     std::process::exit(1);
                 }
             }
         }
-        "set-oauth-mode" => {
-            let mode = arg_value(args, "--mode")
-                .or_else(|| args.get(3).cloned())
-                .unwrap_or_else(|| "capsule".to_string());
-            match set_oauth_browser_mode(cfg, &mode) {
-                Ok(m) => {
-                    if json_mode {
-                        println!("{}", serde_json::json!({ "ok": true, "mode": m }));
-                    } else {
-                        println!("✅ OAuth 接管模式已更新为 {}", m);
-                    }
-                }
-                Err(err) => {
-                    if json_mode {
-                        println!("{}", serde_json::json!({ "ok": false, "error": err }));
-                    } else {
-                        eprintln!("❌ {}", err);
-                    }
-                    std::process::exit(1);
-                }
-            }
-        }
-        "regen-fp" => {
-            let fp = regenerate_capsule_fingerprint(cfg, &profile);
+        "ensure" => {
+            let bundle = arg_value(args, "--app-path").map(std::path::PathBuf::from);
+            let report = ensure_protection(cfg, bundle.as_deref());
             if json_mode {
-                println!("{}", serde_json::to_string(&fp).unwrap_or_default());
+                println!("{}", serde_json::to_string(&report).unwrap_or_default());
             } else {
-                println!("✅ 已重新生成本机一致指纹种子: {} ({}x{} · {})", fp.seed, fp.screen_width, fp.screen_height, fp.timezone);
+                println!(
+                    "Autopilot | configured={} gate={} (:{}) | aegis={}",
+                    report.configured,
+                    if report.gate_running { "RUNNING" } else { "STOPPED" },
+                    report.gate_port,
+                    report.aegis_path.as_deref().unwrap_or("not installed")
+                );
+                for a in &report.actions {
+                    println!("  ✅ {}", a);
+                }
+                for w in &report.warnings {
+                    println!("  ⚠️  {}", w);
+                }
             }
         }
         _ => {
-            let snap = inspect_browser_capsule(cfg, &profile);
+            let st = aegis_status(cfg);
             if json_mode {
-                println!("{}", serde_json::to_string(&snap).unwrap_or_default());
+                println!("{}", serde_json::to_string(&st).unwrap_or_default());
             } else {
                 println!(
-                    "Browser Capsule | Active: {} | OAuth: {} | Gate: :{} | Seed: {} ({} {} · {})",
-                    snap.active_engine,
-                    snap.oauth_browser_mode,
-                    snap.gate_port,
-                    snap.fingerprint.seed,
-                    snap.fingerprint.platform,
-                    snap.fingerprint.platform_version,
-                    snap.fingerprint.timezone
+                    "{} | installed={} running={} supported={} | login-takeover={} | protected={} (:{}) | {} · {} · {}",
+                    st.brand,
+                    st.installed,
+                    st.running,
+                    st.supported,
+                    st.oauth_takeover,
+                    st.gate_ready,
+                    st.gate_port,
+                    st.identity.platform,
+                    st.identity.timezone,
+                    st.identity.language
                 );
             }
         }

@@ -29,7 +29,7 @@ extension ShieldDashboardView {
                             .font(.system(size: 18.5, weight: .bold, design: .rounded))
                             .foregroundColor(inkPrimary)
 
-                        Text(vm.snapshot.isSafe ? "Rust 内核锁死" : "熔断就绪")
+                        Text(vm.snapshot.isSafe ? "一切正常" : "已自动拦截")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundColor(accentColor)
                             .padding(.horizontal, 9)
@@ -163,11 +163,11 @@ extension ShieldDashboardView {
                         ok: tzOK
                     )
                     dashboardMetricTile(
-                        icon: "lock.shield.fill",
-                        title: "OAuth 门禁",
+                        icon: "person.badge.key.fill",
+                        title: "Claude 登录",
                         value: d.oauth_locked
-                            ? ((vm.browserCapsule?.oauth_browser_mode ?? "capsule") == "capsule" ? "纯净舱接管" : "剪贴板模式")
-                            : "未锁定",
+                            ? ((vm.aegisStatus?.oauth_takeover ?? true) ? "在 Aegis 中打开" : "仅复制链接")
+                            : "未接管",
                         ok: d.oauth_locked
                     )
                     dashboardMetricTile(
@@ -228,13 +228,13 @@ extension ShieldDashboardView {
 
             HStack(spacing: 14) {
                 dashboardActionTile(
-                    icon: "safari.fill",
-                    title: vm.isLaunchingBrowser ? "正在启动纯净隔离浏览器..." : "安全打开 Claude 网页（隔离舱）",
-                    isLoading: vm.isLaunchingBrowser,
+                    icon: "shield.lefthalf.filled",
+                    title: vm.isOpeningAegis ? "正在打开 Aegis…" : "用 Aegis 纯净浏览器打开 Claude",
+                    isLoading: vm.isOpeningAegis,
                     tint: titaniumAccent,
                     isDestructive: false
                 ) {
-                    vm.launchShieldBrowser()
+                    vm.openAegis(url: "https://claude.ai/")
                 }
 
                 if vm.snapshot.anyClaudeRunning {

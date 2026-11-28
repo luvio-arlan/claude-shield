@@ -73,16 +73,16 @@ struct ShieldDashboardView: View {
             if nav.selectedSection == .purity && vm.purity == nil {
                 vm.refreshPurity(silent: true)
             }
-            if nav.selectedSection == .browser || vm.browserCapsule == nil {
-                vm.refreshGateAndBrowserStatus()
+            if nav.selectedSection == .browser || vm.aegisStatus == nil {
+                vm.refreshProtectionStatus()
             }
         }
         .onChange(of: nav.selectedSection) { newSection in
             if newSection == .purity && vm.purity == nil {
                 vm.refreshPurity(silent: true)
             }
-            if newSection == .browser || newSection == .radar {
-                vm.refreshGateAndBrowserStatus()
+            if newSection == .browser || newSection == .radar || newSection == .settings {
+                vm.refreshProtectionStatus()
             }
             if newSection == .settings && (state.isFirstRun || state.expectedIP.isEmpty) {
                 state.runAutoDetect()
@@ -278,7 +278,7 @@ struct ShieldDashboardView: View {
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2.5)
                         .background(Capsule().fill(pc.opacity(isDark ? 0.18 : 0.10)))
-                } else if section == .browser, let gate = vm.gateStatus, gate.isOpen {
+                } else if section == .browser, let aegis = vm.aegisStatus, aegis.running {
                     Circle()
                         .fill(safeGreen)
                         .frame(width: 7, height: 7)

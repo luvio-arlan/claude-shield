@@ -1,7 +1,6 @@
-use crate::browser_capsule::{
-    inspect_browser_capsule, launch_browser_capsule, regenerate_capsule_fingerprint,
-    set_browser_engine_preference, set_oauth_browser_mode,
-};
+use crate::aegis::{aegis_runtime, aegis_status, drain_inbox, open_in_aegis, set_oauth_takeover};
+use crate::aegis_install::mark_aegis_running;
+use crate::autopilot::ensure_protection;
 use crate::config::ShieldConfig;
 use crate::detect::detect_environment;
 use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status, send_gate_control};
@@ -473,88 +472,75 @@ pub extern "C" fn claude_shield_pf_status_json() -> *mut c_char {
     into_raw_c_string(serde_json::to_string(&st).ok())
 }
 
-#[no_mangle]
-pub extern "C" fn claude_shield_browser_status_json() -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    let snap = inspect_browser_capsule(&cfg, "primary");
-    into_raw_c_string(serde_json::to_string(&snap).ok())
+fn c_str_opt<'a>(ptr: *const c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .ok()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
-/// Launch the hardened Shield Browser Capsule on `url` (or default claude.ai).
+/// Console snapshot of the single Aegis browser (installed / running / protected / identity).
+#[no_mangle]
+pub extern "C" fn claude_shield_aegis_status_json() -> *mut c_char {
+    let cfg = ShieldConfig::load_cached();
+    into_raw_c_string(serde_json::to_string(&aegis_status(&cfg)).ok())
+}
+
+/// Open Aegis, optionally on `url` (fail-closed: refuses when the gate cannot be ensured).
 ///
 /// # Safety
-/// `url` and `engine_override` must either be null or valid NUL-terminated UTF-8 C strings.
+/// `url` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
-pub unsafe extern "C" fn claude_shield_browser_launch_json(
-    url: *const c_char,
-    engine_override: *const c_char,
-) -> *mut c_char {
+pub unsafe extern "C" fn claude_shield_aegis_open_json(url: *const c_char) -> *mut c_char {
     let cfg = ShieldConfig::load();
-    let url_opt = if url.is_null() {
-        None
-    } else {
-        unsafe { CStr::from_ptr(url) }
-            .to_str()
-            .ok()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    };
-    let eng_opt = if engine_override.is_null() {
-        None
-    } else {
-        unsafe { CStr::from_ptr(engine_override) }
-            .to_str()
-            .ok()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    };
-    let out = launch_browser_capsule(&cfg, "primary", url_opt, eng_opt);
+    let out = open_in_aegis(&cfg, c_str_opt(url));
     into_raw_c_string(serde_json::to_string(&out).ok())
 }
 
-/// Persist selected browser engine preference and return updated capsule snapshot.
-///
-/// # Safety
-/// `engine_id` must either be null or a valid NUL-terminated UTF-8 C string.
+/// Persist the single "Claude login opens in Aegis" switch and return the fresh status.
 #[no_mangle]
-pub unsafe extern "C" fn claude_shield_browser_set_engine_json(
-    engine_id: *const c_char,
-) -> *mut c_char {
+pub extern "C" fn claude_shield_aegis_set_oauth_json(enabled: bool) -> *mut c_char {
     let cfg = ShieldConfig::load();
-    let id = if engine_id.is_null() {
-        "auto"
-    } else {
-        unsafe { CStr::from_ptr(engine_id) }.to_str().unwrap_or("auto")
-    };
-    match set_browser_engine_preference(&cfg, id) {
-        Ok(snap) => into_raw_c_string(serde_json::to_string(&snap).ok()),
-        Err(_) => into_raw_c_string(serde_json::to_string(&inspect_browser_capsule(&cfg, "primary")).ok()),
-    }
+    let _ = set_oauth_takeover(&cfg, enabled);
+    let fresh = ShieldConfig::load();
+    into_raw_c_string(serde_json::to_string(&aegis_status(&fresh)).ok())
 }
 
-/// Persist OAuth browser handoff mode (`capsule` or `clipboard`).
-///
-/// # Safety
-/// `mode` must either be null or a valid NUL-terminated UTF-8 C string.
+/// Runtime contract for the Aegis app itself (ensures the gate before any page loads).
 #[no_mangle]
-pub unsafe extern "C" fn claude_shield_browser_set_oauth_mode_json(
-    mode: *const c_char,
-) -> *mut c_char {
+pub extern "C" fn claude_shield_aegis_runtime_json() -> *mut c_char {
     let cfg = ShieldConfig::load();
-    let m = if mode.is_null() {
-        "capsule"
-    } else {
-        unsafe { CStr::from_ptr(mode) }.to_str().unwrap_or("capsule")
-    };
-    let ok = set_oauth_browser_mode(&cfg, m).is_ok();
-    into_raw_c_string(Some(serde_json::json!({ "ok": ok, "mode": m }).to_string()))
+    into_raw_c_string(serde_json::to_string(&aegis_runtime(&cfg)).ok())
 }
 
+/// Drain URLs queued for Aegis (JSON array of validated http(s) strings).
 #[no_mangle]
-pub extern "C" fn claude_shield_browser_regen_fp_json() -> *mut c_char {
+pub extern "C" fn claude_shield_aegis_drain_inbox_json() -> *mut c_char {
+    let cfg = ShieldConfig::load_cached();
+    into_raw_c_string(serde_json::to_string(&drain_inbox(&cfg)).ok())
+}
+
+/// Record (or clear) the calling process as the running Aegis instance.
+#[no_mangle]
+pub extern "C" fn claude_shield_aegis_mark_running(running: bool) -> bool {
+    let cfg = ShieldConfig::load_cached();
+    mark_aegis_running(&cfg, running)
+}
+
+/// Autopilot: converge gate + Aegis to the protected state (no user-facing switches).
+///
+/// # Safety
+/// `app_bundle` must either be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_ensure_protection_json(app_bundle: *const c_char) -> *mut c_char {
     let cfg = ShieldConfig::load();
-    let fp = regenerate_capsule_fingerprint(&cfg, "primary");
-    into_raw_c_string(serde_json::to_string(&fp).ok())
+    let bundle = c_str_opt(app_bundle).map(std::path::Path::new);
+    let report = ensure_protection(&cfg, bundle);
+    into_raw_c_string(serde_json::to_string(&report).ok())
 }
 
 #[no_mangle]

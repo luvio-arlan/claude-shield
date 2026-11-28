@@ -84,11 +84,11 @@ extension ShieldPopoverView {
                     ok: tzOK
                 )
                 metricTile(
-                    icon: "lock.shield.fill",
-                    title: "OAuth 门禁",
+                    icon: "person.badge.key.fill",
+                    title: "Claude 登录",
                     value: d.oauth_locked
-                        ? ((vm.browserCapsule?.oauth_browser_mode ?? "capsule") == "capsule" ? "纯净舱接管" : "剪贴板模式")
-                        : "未锁定",
+                        ? ((vm.aegisStatus?.oauth_takeover ?? true) ? "在 Aegis 打开" : "仅复制链接")
+                        : "未接管",
                     ok: d.oauth_locked
                 )
             }
@@ -408,13 +408,13 @@ extension ShieldPopoverView {
 
             HStack(spacing: 8) {
                 secondaryActionButton(
-                    icon: "safari.fill",
-                    title: vm.isLaunchingBrowser ? "启动中" : "纯净网页",
+                    icon: "shield.lefthalf.filled",
+                    title: vm.isOpeningAegis ? "打开中" : "Aegis",
                     tint: safeGreen,
-                    isLoading: vm.isLaunchingBrowser,
-                    help: "在硬代理 + 独立指纹隔离舱中安全打开 claude.ai"
+                    isLoading: vm.isOpeningAegis,
+                    help: "在 Aegis 纯净浏览器中打开 claude.ai（独立身份 · 断线保护）"
                 ) {
-                    vm.launchShieldBrowser()
+                    vm.openAegis(url: "https://claude.ai/")
                 }
 
                 secondaryActionButton(

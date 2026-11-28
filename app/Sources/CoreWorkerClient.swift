@@ -98,42 +98,30 @@ final class CoreWorkerClient: @unchecked Sendable {
         decodeFFI(claude_shield_pf_status_json(), as: PfGuardStatusModel.self)
     }
 
-    func fetchBrowserStatus() -> BrowserCapsuleSnapshotModel? {
-        decodeFFI(claude_shield_browser_status_json(), as: BrowserCapsuleSnapshotModel.self)
+    func fetchAegisStatus() -> AegisStatusModel? {
+        decodeFFI(claude_shield_aegis_status_json(), as: AegisStatusModel.self)
     }
 
-    func launchBrowserCapsule(url: String?, engineOverride: String?) -> BrowserLaunchOutcomeModel? {
-        let invoke: (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> BrowserLaunchOutcomeModel? = { uPtr, ePtr in
-            self.decodeFFI(claude_shield_browser_launch_json(uPtr, ePtr), as: BrowserLaunchOutcomeModel.self)
+    func openAegis(url: String?) -> AegisLaunchOutcomeModel? {
+        if let url, !url.isEmpty {
+            return url.withCString { ptr in
+                decodeFFI(claude_shield_aegis_open_json(ptr), as: AegisLaunchOutcomeModel.self)
+            }
         }
-        switch (url, engineOverride) {
-        case let (.some(u), .some(e)):
-            return u.withCString { uPtr in e.withCString { ePtr in invoke(uPtr, ePtr) } }
-        case let (.some(u), .none):
-            return u.withCString { uPtr in invoke(uPtr, nil) }
-        case let (.none, .some(e)):
-            return e.withCString { ePtr in invoke(nil, ePtr) }
-        case (.none, .none):
-            return invoke(nil, nil)
-        }
+        return decodeFFI(claude_shield_aegis_open_json(nil), as: AegisLaunchOutcomeModel.self)
     }
 
-    func setBrowserEngine(_ engineID: String) -> BrowserCapsuleSnapshotModel? {
-        engineID.withCString { ptr in
-            decodeFFI(claude_shield_browser_set_engine_json(ptr), as: BrowserCapsuleSnapshotModel.self)
-        }
+    func setOAuthTakeover(_ enabled: Bool) -> AegisStatusModel? {
+        decodeFFI(claude_shield_aegis_set_oauth_json(enabled), as: AegisStatusModel.self)
     }
 
-    func setOAuthBrowserMode(_ mode: String) -> Bool {
-        struct ModeResp: Decodable { let ok: Bool }
-        let res = mode.withCString { ptr in
-            decodeFFI(claude_shield_browser_set_oauth_mode_json(ptr), as: ModeResp.self)
+    func ensureProtection(appBundlePath: String?) -> ProtectionReportModel? {
+        if let path = appBundlePath, !path.isEmpty {
+            return path.withCString { ptr in
+                decodeFFI(claude_shield_ensure_protection_json(ptr), as: ProtectionReportModel.self)
+            }
         }
-        return res?.ok ?? false
-    }
-
-    func regenerateBrowserFingerprint() -> BrowserFingerprintModel? {
-        decodeFFI(claude_shield_browser_regen_fp_json(), as: BrowserFingerprintModel.self)
+        return decodeFFI(claude_shield_ensure_protection_json(nil), as: ProtectionReportModel.self)
     }
 
     func shutdown() {

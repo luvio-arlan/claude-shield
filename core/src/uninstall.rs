@@ -1,3 +1,4 @@
+use crate::aegis_install::remove_aegis;
 use crate::config::ShieldConfig;
 use crate::gate_ipc::remove_gate_launch_agent;
 use crate::guard::current_uid;
@@ -235,6 +236,10 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     if cleaned_rc {
         restored.push("已清理 Shell 配置 (~/.zshrc) 中的路径注入块".to_string());
     }
+
+    let (aegis_restored, aegis_warnings) = remove_aegis(cfg);
+    restored.extend(aegis_restored);
+    warnings.extend(aegis_warnings);
 
     if config_dir.exists() && fs::remove_dir_all(config_dir).is_ok() {
         restored.push("已清理 ~/.config/claude-guard 本地配置与缓存".to_string());

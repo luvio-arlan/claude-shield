@@ -1,0 +1,208 @@
+import Cocoa
+import Combine
+
+// MARK: - Aegis app lifecycle: windows · URL inbox (kqueue) · sleep/wake · session
+
+@MainActor
+final class AegisAppDelegate: NSObject, NSApplicationDelegate {
+    let guardian = AegisGuard()
+    private(set) var controllers: [AegisWindowController] = []
+    private var inboxSource: DispatchSourceFileSystemObject?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var sessionSaveTask: Task<Void, Never>?
+    private var cancellables: Set<AnyCancellable> = []
+    private var radarEnsured = false
+
+    private var termSource: DispatchSourceSignal?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = AegisMenu.build(target: self)
+        installGracefulTermination()
+
+        if AegisSmokeTest.isActive {
+            let controller = openWindow(urls: [nil])
+            guardian.start()
+            AegisSmokeTest.run(model: controller.model, guardian: guardian)
+            return
+        }
+
+        AegisCore.markRunning(true)
+        let restored = AegisSession.load()
+        if restored.isEmpty {
+            openWindow(urls: [nil])
+        } else {
+            restored.forEach { openWindow(urls: $0) }
+        }
+        openInboxURLs()
+
+        guardian.$runtime
+            .compactMap { $0 }
+            .sink { [weak self] rt in
+                guard let self, rt.configured, !self.radarEnsured else { return }
+                self.radarEnsured = true
+                AegisShell.ensureShieldRadarRunning()
+            }
+            .store(in: &cancellables)
+        guardian.start()
+        startInboxWatcher()
+        observeWorkspace()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            if let mini = controllers.first(where: { $0.window?.isMiniaturized == true })?.window {
+                mini.deminiaturize(nil)
+            } else if controllers.isEmpty {
+                openWindow(urls: [nil])
+            }
+        }
+        openInboxURLs()
+        return true
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        openInboxURLs()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        guard !AegisSmokeTest.isActive else { return }
+        saveSessionNow()
+        AegisCore.markRunning(false)
+        inboxSource?.cancel()
+    }
+
+    /// SIGTERM (killall, logout, updater) → normal termination: session saved, pid file cleared.
+    private func installGracefulTermination() {
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { NSApp.terminate(nil) }
+        source.resume()
+        termSource = source
+    }
+
+    // MARK: Windows
+
+    @discardableResult
+    func openWindow(urls: [URL?]) -> AegisWindowController {
+        let controller = AegisWindowController(guardian: guardian, urls: urls, cascadeFrom: currentController?.window)
+        controller.onClose = { [weak self] closed in
+            guard let self else { return }
+            self.controllers.removeAll { $0 === closed }
+            self.scheduleSessionSave()
+        }
+        controller.model.onChange = { [weak self] in self?.scheduleSessionSave() }
+        controllers.append(controller)
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+        return controller
+    }
+
+    var currentController: AegisWindowController? {
+        (NSApp.keyWindow?.windowController as? AegisWindowController) ?? controllers.last
+    }
+
+    var currentModel: AegisWindowModel? { currentController?.model }
+
+    // MARK: URL inbox (Claude Shield / OAuth handoff → new tabs)
+
+    private func openInboxURLs() {
+        guard !AegisSmokeTest.isActive else { return }
+        let urls = AegisCore.drainInbox()
+        guard !urls.isEmpty else { return }
+        let controller = currentController ?? openWindow(urls: [])
+        for url in urls {
+            if let blank = controller.model.selected, blank.isStartPage, blank.sessionURL == nil {
+                blank.load(url)
+            } else {
+                controller.model.openTab(url: url)
+            }
+        }
+        controller.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func startInboxWatcher() {
+        let dir = AegisCore.inboxDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        let fd = open(dir.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write], queue: .main)
+        source.setEventHandler { [weak self] in
+            Task { @MainActor in self?.openInboxURLs() }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        inboxSource = source
+    }
+
+    // MARK: Sleep / wake
+
+    private func observeWorkspace() {
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.guardian.systemWillSleep() }
+        })
+        workspaceObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.guardian.systemDidWake() }
+        })
+    }
+
+    // MARK: Session
+
+    private func scheduleSessionSave() {
+        sessionSaveTask?.cancel()
+        sessionSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.saveSessionNow()
+        }
+    }
+
+    private func saveSessionNow() {
+        guard !AegisSmokeTest.isActive else { return }
+        AegisSession.save(controllers.map { $0.model.sessionURLs })
+    }
+
+    // MARK: Menu actions (forwarded to the key window)
+
+    @objc func newTab(_ sender: Any?) {
+        if let model = currentModel { model.openTab(url: nil) } else { openWindow(urls: [nil]) }
+    }
+    @objc func newWindow(_ sender: Any?) { openWindow(urls: [nil]) }
+    @objc func openLocation(_ sender: Any?) {
+        if currentModel == nil { openWindow(urls: [nil]) }
+        currentModel?.focusAddressBar()
+    }
+    @objc func closeTab(_ sender: Any?) { currentModel?.closeSelectedTab() }
+    @objc func closeWindow(_ sender: Any?) { NSApp.keyWindow?.performClose(sender) }
+    @objc func reopenClosedTab(_ sender: Any?) { currentModel?.reopenClosedTab() }
+    @objc func printPage(_ sender: Any?) { currentModel?.selected?.printPage(in: NSApp.keyWindow) }
+    @objc func reloadPage(_ sender: Any?) { currentModel?.selected?.reload() }
+    @objc func stopLoading(_ sender: Any?) { currentModel?.selected?.stop() }
+    @objc func zoomInPage(_ sender: Any?) { currentModel?.selected?.setZoom(1.1) }
+    @objc func zoomOutPage(_ sender: Any?) { currentModel?.selected?.setZoom(1 / 1.1) }
+    @objc func actualSizePage(_ sender: Any?) { currentModel?.selected?.setZoom(nil) }
+    @objc func goBack(_ sender: Any?) { currentModel?.selected?.goBack() }
+    @objc func goForward(_ sender: Any?) { currentModel?.selected?.goForward() }
+    @objc func goHome(_ sender: Any?) { currentModel?.selected?.showStartPage() }
+    @objc func nextTab(_ sender: Any?) { currentModel?.selectAdjacentTab(1) }
+    @objc func previousTab(_ sender: Any?) { currentModel?.selectAdjacentTab(-1) }
+    @objc func selectTabByNumber(_ sender: NSMenuItem) {
+        currentModel?.selectTab(index: sender.tag == 9 ? -1 : sender.tag - 1)
+    }
+    @objc func showFind(_ sender: Any?) { currentModel?.findVisible = true }
+    @objc func findNext(_ sender: Any?) {
+        guard let m = currentModel else { return }
+        m.selected?.find(m.findText)
+    }
+    @objc func findPrevious(_ sender: Any?) {
+        guard let m = currentModel else { return }
+        m.selected?.find(m.findText, backwards: true)
+    }
+    @objc func showIdentity(_ sender: Any?) { currentModel?.identityPanelVisible = true }
+    @objc func openShield(_ sender: Any?) { AegisShell.openShield(radarOnly: false) }
+}

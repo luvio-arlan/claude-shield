@@ -14,14 +14,18 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP_SOURCES_DIR = ROOT / "app" / "Sources"
+BROWSER_SOURCES_DIR = ROOT / "browser" / "Sources"
 MODELS_SWIFT = APP_SOURCES_DIR / "Models.swift"
 UPDATER_SWIFT = APP_SOURCES_DIR / "Updater.swift"
 CARGO_TOML = ROOT / "core" / "Cargo.toml"
 BUILD_SH = ROOT / "scripts" / "build-release.sh"
 CHECK_SH = ROOT / "scripts" / "check.sh"
 INSTALL_SH = ROOT / "scripts" / "install.sh"
+DEV_RELOAD_SH = ROOT / "scripts" / "dev-reload.sh"
+TOOLCHAIN_SH = ROOT / "scripts" / "toolchain.sh"
+FFI_HEADER = APP_SOURCES_DIR / "ClaudeShieldCore.h"
 
-# Zero ratchet debt: every source file in app/Sources/*.swift and core/src/*.rs must stay <= 800 lines.
+# Zero ratchet debt: every source file in app/Sources, browser/Sources and core/src must stay <= 800 lines.
 LINE_RATCHET: dict[str, int] = {}
 DEFAULT_MAX_LINES = 800
 
@@ -32,6 +36,10 @@ def fail(code: str, message: str, fix: str) -> str:
 
 def swift_files() -> list[pathlib.Path]:
     return sorted(APP_SOURCES_DIR.glob("*.swift"))
+
+
+def browser_swift_files() -> list[pathlib.Path]:
+    return sorted(BROWSER_SOURCES_DIR.glob("*.swift"))
 
 
 def rust_files() -> list[pathlib.Path]:
@@ -80,13 +88,22 @@ def check_swift_guardrails(errors: list[str]) -> None:
             )
         )
 
-    for p in files:
+    for p in [*files, *browser_swift_files()]:
         text = p.read_text(encoding="utf-8")
+        rel = p.relative_to(ROOT).as_posix()
+        if re.search(r"@State(?!Object)\b", text):
+            errors.append(
+                fail(
+                    "NO_SWIFTUI_STATE_MACRO",
+                    f"Found the `@State` macro in {rel}.",
+                    "Plain `swiftc` builds cannot load the SwiftUI macro plugin; use `@StateObject private var x = LocalState(...)` (app) or `AegisLocal(...)` (browser).",
+                )
+            )
         if ".repeatForever(" in text and ("disablesAnimations = true" not in text or ".onDisappear" not in text):
             errors.append(
                 fail(
                     "NO_UNGATED_REPEAT_FOREVER",
-                    f"Found ungated `.repeatForever(` animation in app/Sources/{p.name}.",
+                    f"Found ungated `.repeatForever(` animation in {rel}.",
                     "Gate repeating SwiftUI animations on view visibility and cancel via `disablesAnimations = true` in `.onDisappear` so hidden windows consume 0% CPU.",
                 )
             )
@@ -94,7 +111,7 @@ def check_swift_guardrails(errors: list[str]) -> None:
             errors.append(
                 fail(
                     "NO_EXPLICIT_WITH_ANIMATION_REPEAT_FOREVER",
-                    f"Found `withAnimation(...repeatForever(` in app/Sources/{p.name}.",
+                    f"Found `withAnimation(...repeatForever(` in {rel}.",
                     "Never pass `.repeatForever` to explicit `withAnimation` (it leaks infinite repeating transactions into sibling layout/position updates); use `PulsingOpacityView` or value-scoped `.animation(..., value:)` on an isolated leaf view.",
                 )
             )
@@ -103,7 +120,7 @@ def check_swift_guardrails(errors: list[str]) -> None:
                 errors.append(
                     fail(
                         "NO_SWIFT_FORCE_UNWRAP_DANGEROUS",
-                        f"Found unsafe `{pat.strip()}` in app/Sources/{p.name}.",
+                        f"Found unsafe `{pat.strip()}` in {rel}.",
                         "Handle errors explicitly or return a safe fallback instead of crashing the resident menu bar app.",
                     )
                 )
@@ -228,15 +245,15 @@ def check_swift_guardrails(errors: list[str]) -> None:
                 "Keep ClaudeShieldCore.h so ClaudeShield static-links libclaude_shield_core.a in a single process.",
             )
         )
-    for sh_path in (BUILD_SH, INSTALL_SH):
-        if "libclaude_shield_core.a" not in sh_path.read_text(encoding="utf-8"):
-            errors.append(
-                fail(
-                    "SINGLE_PROCESS_FFI_LINK",
-                    f"{sh_path.relative_to(ROOT)} does not static-link libclaude_shield_core.a.",
-                    "Link core/target/release/libclaude_shield_core.a into ClaudeShield to maintain single-process architecture.",
-                )
+    toolchain_text = TOOLCHAIN_SH.read_text(encoding="utf-8") if TOOLCHAIN_SH.exists() else ""
+    if "libclaude_shield_core.a" not in toolchain_text or toolchain_text.count('link=("${CORE_STATICLIB}")') < 2:
+        errors.append(
+            fail(
+                "SINGLE_PROCESS_FFI_LINK",
+                "scripts/toolchain.sh does not static-link libclaude_shield_core.a into BOTH ClaudeShield and Aegis.",
+                "Keep `shield_swiftc` and `aegis_swiftc` linking ${CORE_STATICLIB} so each app is a single process with the in-process Rust core.",
             )
+        )
 
 
 def check_rust_guardrails(errors: list[str]) -> None:
@@ -370,10 +387,10 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
         ("GateAuditEntry", "GateAuditEntryModel"),
         ("ProxyGateStatus", "ProxyGateStatusModel"),
         ("PfGuardStatus", "PfGuardStatusModel"),
-        ("BrowserFingerprintProfile", "BrowserFingerprintModel"),
-        ("BrowserEngineInfo", "BrowserEngineInfoModel"),
-        ("BrowserCapsuleSnapshot", "BrowserCapsuleSnapshotModel"),
-        ("BrowserLaunchOutcome", "BrowserLaunchOutcomeModel"),
+        ("AegisIdentity", "AegisIdentityModel"),
+        ("AegisStatus", "AegisStatusModel"),
+        ("AegisLaunchOutcome", "AegisLaunchOutcomeModel"),
+        ("ProtectionReport", "ProtectionReportModel"),
     ]
     for rust_name, swift_name in dto_pairs:
         r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
@@ -395,6 +412,31 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
                     "RUST_SWIFT_DTO_PARITY",
                     f"DTO drift between Rust `{rust_name}` and Swift `{swift_name}`: missing_in_swift={missing_in_swift}, extra_in_swift={extra_in_swift}.",
                     "Update both Rust struct fields and app/Sources/Models.swift together to maintain 1:1 JSON contract parity.",
+                )
+            )
+
+    # Aegis (browser/Sources/AegisCore.swift) decodes strict SUBSETS of Rust structs.
+    aegis_core = BROWSER_SOURCES_DIR / "AegisCore.swift"
+    aegis_text = aegis_core.read_text(encoding="utf-8") if aegis_core.exists() else ""
+    for rust_name, swift_name, exact in (
+        ("AegisIdentity", "AegisIdentityModel", True),
+        ("AegisRuntime", "AegisRuntimeModel", True),
+        ("GateJson", "AegisExitCheckModel", False),
+        ("ProxyGateStatus", "AegisGateStateModel", False),
+    ):
+        r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
+        s_fields = set(parse_swift_struct_fields(aegis_text, swift_name))
+        if not r_fields or not s_fields:
+            errors.append(fail("AEGIS_DTO_PARITY", f"Could not locate Rust `{rust_name}` / Aegis `{swift_name}`.", "Keep Aegis DTOs declared in browser/Sources/AegisCore.swift."))
+            continue
+        unknown = sorted(s_fields - r_fields)
+        missing = sorted(r_fields - s_fields) if exact else []
+        if unknown or missing:
+            errors.append(
+                fail(
+                    "AEGIS_DTO_PARITY",
+                    f"Aegis `{swift_name}` drifted from Rust `{rust_name}`: unknown_in_swift={unknown}, missing_in_swift={missing}.",
+                    "Aegis DTO fields must exist on the Rust struct (exact match for identity/runtime contracts).",
                 )
             )
 
@@ -453,17 +495,94 @@ def check_version_parity(errors: list[str]) -> None:
         )
 
 
-def check_framework_sync(errors: list[str]) -> None:
-    fw_re = re.compile(r"-framework\s+([A-Za-z0-9_]+)")
-    build_fws = set(fw_re.findall(BUILD_SH.read_text(encoding="utf-8")))
-    check_fws = set(fw_re.findall(CHECK_SH.read_text(encoding="utf-8")))
-    install_fws = set(fw_re.findall(INSTALL_SH.read_text(encoding="utf-8")))
-    if not (build_fws == check_fws == install_fws):
+def check_toolchain_single_source(errors: list[str]) -> None:
+    if not TOOLCHAIN_SH.exists():
+        errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", "Missing scripts/toolchain.sh.", "Keep all swiftc flags, frameworks and Info.plist templates in scripts/toolchain.sh."))
+        return
+    toolchain = TOOLCHAIN_SH.read_text(encoding="utf-8")
+    for sh_path in (BUILD_SH, CHECK_SH, INSTALL_SH, DEV_RELOAD_SH):
+        if not sh_path.exists():
+            errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", f"Missing {sh_path.relative_to(ROOT)}.", "Restore the script; it must source scripts/toolchain.sh."))
+            continue
+        text = sh_path.read_text(encoding="utf-8")
+        rel = sh_path.relative_to(ROOT)
+        if 'source "${SCRIPT_DIR}/toolchain.sh"' not in text:
+            errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", f"{rel} does not source scripts/toolchain.sh.", 'Add `source "${SCRIPT_DIR}/toolchain.sh"` and use shield_swiftc / aegis_swiftc.'))
+        if re.search(r"-framework\s+\w+", text) or re.search(r"^\s*swiftc\s", text, re.M):
+            errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", f"{rel} hardcodes swiftc/-framework flags.", "Compile only through shield_swiftc / aegis_swiftc from scripts/toolchain.sh."))
+    if "-framework WebKit" not in toolchain.split("AEGIS_FRAMEWORKS=", 1)[-1].split("\n", 1)[0]:
+        errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", "AEGIS_FRAMEWORKS does not include WebKit.", "Aegis is a WebKit app: keep `-framework WebKit` in AEGIS_FRAMEWORKS."))
+    for ci_needle in ("aegis_swiftc -typecheck", "shield_swiftc -typecheck"):
+        if ci_needle not in CHECK_SH.read_text(encoding="utf-8"):
+            errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", f"scripts/check.sh is missing `{ci_needle}`.", "Typecheck BOTH apps in the single quality gate."))
+
+
+def check_aegis_invariants(errors: list[str]) -> None:
+    files = browser_swift_files()
+    if not files:
+        errors.append(fail("AEGIS_SOURCES_MISSING", "No Swift files found in browser/Sources/.", "Keep the Aegis browser in browser/Sources/*.swift."))
+        return
+    texts = {p.name: p.read_text(encoding="utf-8") for p in files}
+    engine = texts.get("AegisEngine.swift", "")
+    tab = texts.get("AegisTab.swift", "")
+    main = texts.get("main.swift", "")
+    checks = [
+        ("AEGIS_ENGINE_TIMEZONE_PIN", "timeZoneOverride" in engine and 'responds(to: NSSelectorFromString("setTimeZoneOverride:"))' in engine,
+         "Pin the timezone at the ENGINE level via a guarded `_WKProcessPoolConfiguration.timeZoneOverride` (pages + iframes + Web Workers)."),
+        ("AEGIS_FAIL_CLOSED_PROXY", "allowFailover = false" in engine and "proxyConfigurations" in engine,
+         "Route every request through the 0ms gate with `ProxyConfiguration(httpCONNECTProxy:)` and `allowFailover = false` (never fall back to direct)."),
+        ("AEGIS_WEBRTC_DISABLED", '"peerConnectionEnabled"' in engine,
+         "Disable RTCPeerConnection at the engine level (`peerConnectionEnabled = false`, guarded by responds(to:))."),
+        ("AEGIS_PERSISTENT_ISOLATED_STORE", "WKWebsiteDataStore(forIdentifier:" in engine,
+         "Use one persistent `WKWebsiteDataStore(forIdentifier:)` identity store, isolated from Safari/Chrome."),
+        ("AEGIS_LOADS_WAIT_FOR_GUARD", "host?.guardReady == true" in tab,
+         "AegisTab.load must hold the URL until AegisGuard has verified the exit (no network before verification)."),
+    ]
+    pin_idx = main.find("AegisIdentityPin.pinLanguage()")
+    app_idx = main.find("NSApplication.shared")
+    checks.append(("AEGIS_LANGUAGE_PINNED_FIRST", pin_idx != -1 and app_idx != -1 and pin_idx < app_idx,
+                   "Call `AegisIdentityPin.pinLanguage()` in browser/Sources/main.swift BEFORE NSApplication/WebKit initialise."))
+    for code, ok, fix in checks:
+        if not ok:
+            errors.append(fail(code, f"Aegis invariant `{code}` is violated.", fix))
+    for name, text in texts.items():
+        if re.search(r"Intl\.DateTimeFormat\s*=|Date\.prototype\.getTimezoneOffset\s*=|Object\.defineProperty\(\s*navigator", text):
+            errors.append(fail("NO_JS_IDENTITY_SHIM", f"browser/Sources/{name} overrides Date/Intl/navigator in JavaScript.", "Identity must be pinned in the engine; JS shims are detectable and leak through workers."))
+    toolchain = TOOLCHAIN_SH.read_text(encoding="utf-8") if TOOLCHAIN_SH.exists() else ""
+    if "CFBundleURLTypes" in toolchain or "CFBundleURLSchemes" in toolchain:
+        errors.append(fail("AEGIS_NO_URL_HANDLER", "An app Info.plist template declares URL types.", "Aegis must never claim http(s): links from other apps must not land in the isolated Claude identity."))
+
+
+def check_product_simplicity(errors: list[str]) -> None:
+    """One browser, one identity, one switch — no engineering jargon or manual gate controls in the UI."""
+    sources = [*swift_files(), *browser_swift_files(), *rust_files()]
+    for p in sources:
+        text = p.read_text(encoding="utf-8")
+        for banned in ("Camoufox", "fingerprint_chromium", "Fingerprint-Chromium", "regenerate_fingerprint", "external_clipboard"):
+            if banned in text:
+                errors.append(fail("NO_MULTI_ENGINE_BROWSER", f"Found legacy multi-engine token `{banned}` in {p.relative_to(ROOT)}.", "Aegis is the single engine; do not reintroduce engine tiers or fingerprint seeds."))
+    ui_files = [p for p in swift_files() if p.name.startswith(("Dashboard", "Popover"))]
+    banned_copy = ("Tier ", "三级", "指纹种子", "刷新指纹", "内核护盾", "内核锁死", "手动阻断闸门", "放行 / 启动闸门", "CDP", "Camoufox")
+    for p in ui_files:
+        text = p.read_text(encoding="utf-8")
+        for phrase in banned_copy:
+            if phrase in text:
+                errors.append(fail("NO_TECH_JARGON_IN_UI", f"Found engineering jargon `{phrase}` in app/Sources/{p.name}.", "Write plain-language copy; technical mechanisms stay automatic and invisible."))
+        if re.search(r'controlGateDaemon\(\s*action:\s*"(pause|open)"', text):
+            errors.append(fail("NO_USER_FACING_GATE_CONTROLS", f"app/Sources/{p.name} exposes a manual gate control.", "The 0ms gate is managed automatically by ShieldViewModel/autopilot; never surface pause/open buttons."))
+
+
+def check_ffi_header_parity(errors: list[str]) -> None:
+    header = FFI_HEADER.read_text(encoding="utf-8") if FFI_HEADER.exists() else ""
+    declared = set(re.findall(r"\b(claude_shield_[a-z0-9_]+)\s*\(", header))
+    ffi_rs = (ROOT / "core" / "src" / "ffi.rs").read_text(encoding="utf-8")
+    exported = set(re.findall(r'#\[no_mangle\]\s*pub\s+(?:unsafe\s+)?extern\s+"C"\s+fn\s+(claude_shield_[a-z0-9_]+)', ffi_rs))
+    if declared != exported:
         errors.append(
             fail(
-                "FRAMEWORK_SYNC",
-                f"Framework mismatch: build-release.sh={sorted(build_fws)} vs check.sh={sorted(check_fws)} vs install.sh={sorted(install_fws)}.",
-                "Keep identical -framework flags in scripts/build-release.sh, scripts/check.sh, and scripts/install.sh.",
+                "FFI_HEADER_PARITY",
+                f"ClaudeShieldCore.h vs core/src/ffi.rs drift: header_only={sorted(declared - exported)}, rust_only={sorted(exported - declared)}.",
+                "Declare every #[no_mangle] export in app/Sources/ClaudeShieldCore.h (and remove stale declarations) so both apps link cleanly.",
             )
         )
 
@@ -477,6 +596,16 @@ def check_shell_and_single_rule_entry(errors: list[str]) -> None:
                     "SHELL_SYNTAX",
                     f"Syntax error in {sh.relative_to(ROOT)}: {proc.stderr.strip()}",
                     "Fix bash syntax errors before committing.",
+                )
+            )
+
+    for sh in sorted((ROOT / "scripts").glob("*.sh")):
+        if re.search(r"\b(pkill|pgrep)\b", sh.read_text(encoding="utf-8")):
+            errors.append(
+                fail(
+                    "NO_PKILL_PGREP",
+                    f"{sh.relative_to(ROOT)} uses pkill/pgrep.",
+                    "pkill/pgrep silently fail on recent macOS (sysmond unavailable); use `quit_process` from scripts/toolchain.sh or `killall`.",
                 )
             )
 
@@ -496,7 +625,7 @@ def check_shell_and_single_rule_entry(errors: list[str]) -> None:
 def check_line_ratchet_and_markers(errors: list[str]) -> None:
     markers = "|".join(m.upper() for m in ("todo", "fixme", "hack", "xxx"))
     todo_re = re.compile(rf"\b({markers})\b")
-    for path in [*swift_files(), *rust_files()]:
+    for path in [*swift_files(), *browser_swift_files(), *rust_files()]:
         rel = path.relative_to(ROOT).as_posix()
         lines = path.read_text(encoding="utf-8").splitlines()
         limit = LINE_RATCHET.get(rel, DEFAULT_MAX_LINES)
@@ -525,7 +654,10 @@ def main() -> int:
     check_rust_guardrails(errors)
     check_rust_swift_dto_parity(errors)
     check_version_parity(errors)
-    check_framework_sync(errors)
+    check_toolchain_single_source(errors)
+    check_aegis_invariants(errors)
+    check_product_simplicity(errors)
+    check_ffi_header_parity(errors)
     check_shell_and_single_rule_entry(errors)
     check_line_ratchet_and_markers(errors)
 
@@ -535,7 +667,7 @@ def main() -> int:
             print(err, file=sys.stderr)
         return 1
 
-    print("✅ Garden Guardrails passed (Swift/Rust invariants, DTO parity, version parity, framework sync, shell syntax, <=800L, clean markers).")
+    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, single toolchain, shell syntax, <=800L, clean markers).")
     return 0
 
 

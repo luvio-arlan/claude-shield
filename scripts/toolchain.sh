@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Single source of truth for compiling Claude Shield (menu bar + Console) and Aegis (browser).
+# Sourced by build-release.sh, install.sh, check.sh and dev-reload.sh — never duplicate swiftc
+# flags, frameworks or Info.plist keys anywhere else (enforced by scripts/garden-guard.py).
+# Compatible with macOS /bin/bash 3.2 under `set -u` (empty arrays use the ${a[@]+...} idiom).
+
+TOOLCHAIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TOOLCHAIN_ARCH="$(uname -m)"
+CORE_STATICLIB="${TOOLCHAIN_ROOT}/core/target/release/libclaude_shield_core.a"
+CORE_HEADER="${TOOLCHAIN_ROOT}/app/Sources/ClaudeShieldCore.h"
+
+SHIELD_MIN_MACOS="13.0"
+AEGIS_MIN_MACOS="14.0"
+SHIELD_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework Network -framework QuartzCore -framework Security -framework SystemConfiguration)
+AEGIS_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework WebKit -framework Network)
+# SwiftUI-only files compiled verbatim into BOTH apps.
+AEGIS_SHARED_SOURCES=("app/Sources/ShieldPalette.swift" "app/Sources/AegisEmblem.swift")
+AEGIS_BUNDLE_ID="com.local.claude.shield.aegis"
+
+# shield_swiftc -typecheck | shield_swiftc -O -o <out>   (links the Rust staticlib when -o is given)
+shield_swiftc() {
+  local link=()
+  [[ " $* " == *" -o "* ]] && link=("${CORE_STATICLIB}")
+  swiftc "$@" -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
+    -import-objc-header "${CORE_HEADER}" "${SHIELD_FRAMEWORKS[@]}" \
+    "${TOOLCHAIN_ROOT}/app/Sources/"*.swift ${link[@]+"${link[@]}"}
+}
+
+# aegis_swiftc -typecheck | aegis_swiftc -O -o <out>
+aegis_swiftc() {
+  local link=() shared=() f
+  [[ " $* " == *" -o "* ]] && link=("${CORE_STATICLIB}")
+  for f in "${AEGIS_SHARED_SOURCES[@]}"; do shared+=("${TOOLCHAIN_ROOT}/${f}"); done
+  swiftc "$@" -target "${TOOLCHAIN_ARCH}-apple-macos${AEGIS_MIN_MACOS}" \
+    -import-objc-header "${CORE_HEADER}" "${AEGIS_FRAMEWORKS[@]}" \
+    "${TOOLCHAIN_ROOT}/browser/Sources/"*.swift "${shared[@]}" ${link[@]+"${link[@]}"}
+}
+
+# build_icns <src.png> <out.icns>
+build_icns() {
+  local src_png="$1" out_icns="$2" tmp_dir iconset sz sz2
+  tmp_dir="$(mktemp -d)"
+  iconset="${tmp_dir}/AppIcon.iconset"
+  mkdir -p "${iconset}"
+  for sz in 16 32 128 256 512; do
+    sips -z "${sz}" "${sz}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}.png" >/dev/null 2>&1
+    sz2=$((sz * 2))
+    sips -z "${sz2}" "${sz2}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1
+  done
+  iconutil -c icns "${iconset}" -o "${out_icns}"
+  rm -rf "${tmp_dir}"
+}
+
+# write_shield_info_plist <Claude Shield.app> <version> <icon file name>
+write_shield_info_plist() {
+  local app_dir="$1" version="$2" icon="$3"
+  cat > "${app_dir}/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>ClaudeShield</string>
+  <key>CFBundleIdentifier</key><string>com.local.claude.shield</string>
+  <key>CFBundleName</key><string>Claude Shield</string>
+  <key>CFBundleDisplayName</key><string>Claude Shield</string>
+  <key>CFBundleVersion</key><string>${version}</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>${icon}</string>
+  <key>LSMinimumSystemVersion</key><string>${SHIELD_MIN_MACOS}</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+EOF
+}
+
+# assemble_aegis_bundle <path/to/Aegis.app> <version>
+# Aegis deliberately declares no URL types: it never registers as an http(s) handler, so
+# links from other apps can never land inside the isolated Claude identity.
+assemble_aegis_bundle() {
+  local app_dir="$1" version="$2"
+  rm -rf "${app_dir}"
+  mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources"
+  aegis_swiftc -O -o "${app_dir}/Contents/MacOS/Aegis"
+  chmod +x "${app_dir}/Contents/MacOS/Aegis"
+  build_icns "${TOOLCHAIN_ROOT}/assets/aegis-icon.png" "${app_dir}/Contents/Resources/aegis.icns"
+  cat > "${app_dir}/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>Aegis</string>
+  <key>CFBundleIdentifier</key><string>${AEGIS_BUNDLE_ID}</string>
+  <key>CFBundleName</key><string>Aegis</string>
+  <key>CFBundleDisplayName</key><string>Aegis</string>
+  <key>CFBundleVersion</key><string>${version}</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>aegis.icns</string>
+  <key>LSMinimumSystemVersion</key><string>${AEGIS_MIN_MACOS}</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>网站（例如 Claude 语音输入）在你允许后才能使用麦克风。</string>
+  <key>NSCameraUsageDescription</key><string>网站在你允许后才能使用摄像头。</string>
+</dict>
+</plist>
+EOF
+}
+
+# assemble_shield_bundle <path/to/Claude Shield.app> <version>
+# Complete, signed Claude Shield bundle (Rust CLI + app + embedded Aegis + icons). Requires
+# `cargo build --release` to have produced core/target/release/{claude-shield-core,libclaude_shield_core.a}.
+assemble_shield_bundle() {
+  local app_dir="$1" version="$2"
+  rm -rf "${app_dir}"
+  mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources" "${app_dir}/Contents/Helpers"
+  cp "${TOOLCHAIN_ROOT}/core/target/release/claude-shield-core" "${app_dir}/Contents/MacOS/claude-shield-core"
+  chmod +x "${app_dir}/Contents/MacOS/claude-shield-core"
+  shield_swiftc -O -o "${app_dir}/Contents/MacOS/ClaudeShield"
+  chmod +x "${app_dir}/Contents/MacOS/ClaudeShield"
+  assemble_aegis_bundle "${app_dir}/Contents/Helpers/Aegis.app" "${version}"
+  build_icns "${TOOLCHAIN_ROOT}/assets/icon.png" "${app_dir}/Contents/Resources/app.icns"
+  if [[ -f "${TOOLCHAIN_ROOT}/assets/claude-spark-template.png" ]]; then
+    cp "${TOOLCHAIN_ROOT}/assets/claude-spark-template.png" "${app_dir}/Contents/Resources/claude-spark-template.png"
+  fi
+  write_shield_info_plist "${app_dir}" "${version}" "app.icns"
+  codesign --force --deep --sign - "${app_dir}" >/dev/null
+}
+
+# swap_app_bundle <staged.app> <destination.app> — atomic-as-possible replace (never writes over a
+# running executable in place, which would invalidate its code-signature pages).
+swap_app_bundle() {
+  local staged="$1" dest="$2" backup
+  backup="${dest%.app}.previous.$$.app"
+  if [[ -d "${dest}" ]]; then mv "${dest}" "${backup}"; fi
+  if mv "${staged}" "${dest}"; then
+    rm -rf "${backup}"
+  else
+    [[ -d "${backup}" ]] && mv "${backup}" "${dest}"
+    return 1
+  fi
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${dest}" >/dev/null 2>&1 || true
+}
+
+# quit_process <exact process name> — the procps-style p-kill/p-grep tools fail on recent macOS (sysmond unavailable);
+# `killall` uses sysctl directly. Waits up to 3s for the process to exit.
+quit_process() {
+  local name="$1" _
+  killall "${name}" >/dev/null 2>&1 || return 0
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+    killall -s "${name}" >/dev/null 2>&1 || return 0
+    sleep 0.1
+  done
+  killall -9 "${name}" >/dev/null 2>&1 || true
+}

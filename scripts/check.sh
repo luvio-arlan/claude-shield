@@ -1,31 +1,31 @@
 #!/usr/bin/env bash
-# Single Source of Truth Quality Gate for Claude Shield (Local + CI + Release)
+# Single Source of Truth Quality Gate for Claude Shield + Aegis (Local + CI + Release)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# shellcheck source=scripts/toolchain.sh
+source "${SCRIPT_DIR}/toolchain.sh"
+REPO_ROOT="${TOOLCHAIN_ROOT}"
 cd "${REPO_ROOT}"
 
-echo "🌱 [1/4] Running AI-Native Garden guardrails..."
+echo "🌱 [1/5] Running AI-Native Garden guardrails..."
 python3 "${REPO_ROOT}/scripts/garden-guard.py"
 
-echo "🦀 [2/4] Running Rust clippy (-D warnings)..."
+echo "🦀 [2/5] Running Rust clippy (-D warnings)..."
 cargo clippy --manifest-path "${REPO_ROOT}/core/Cargo.toml" --all-targets --quiet -- -D warnings
 
-echo "🧪 [3/4] Running Rust test suite..."
+echo "🧪 [3/5] Running Rust test suite..."
 cargo test --manifest-path "${REPO_ROOT}/core/Cargo.toml" --quiet
 
-echo "🦅 [4/4] Typechecking native macOS SwiftUI app..."
-if [[ "$(uname -s)" == "Darwin" ]]; then
-  ARCH="$(uname -m)"
-  swiftc -typecheck -target "${ARCH}-apple-macos13.0" \
-    -import-objc-header "${REPO_ROOT}/app/Sources/ClaudeShieldCore.h" \
-    -framework Cocoa -framework SwiftUI -framework Network -framework QuartzCore \
-    -framework Security -framework SystemConfiguration \
-    "${REPO_ROOT}/app/Sources/"*.swift
-else
-  echo "ERROR: macOS (swiftc) is required to verify app/Sources/*.swift" >&2
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "ERROR: macOS (swiftc) is required to verify app/Sources and browser/Sources" >&2
   exit 1
 fi
+
+echo "🦅 [4/5] Typechecking Claude Shield (app/Sources, macOS ${SHIELD_MIN_MACOS}+)..."
+shield_swiftc -typecheck
+
+echo "🛡️  [5/5] Typechecking Aegis browser (browser/Sources, macOS ${AEGIS_MIN_MACOS}+)..."
+aegis_swiftc -typecheck
 
 echo "✅ All Claude Shield quality gates passed."

@@ -1,10 +1,10 @@
+pub mod aegis;
+pub mod aegis_install;
 pub mod app_vault;
-pub mod browser_capsule;
-pub mod browser_engine;
+pub mod autopilot;
 pub mod config;
 pub mod detect;
 pub mod ffi;
-pub mod fingerprint;
 pub mod gate_ipc;
 pub mod gate_policy;
 pub mod guard;

@@ -157,7 +157,7 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .radar: return "实时雷达"
-        case .browser: return "隔离浏览器"
+        case .browser: return "Aegis 浏览器"
         case .purity: return "纯净度体检"
         case .settings: return "防护设置"
         }
@@ -166,7 +166,7 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .radar: return "shield.lefthalf.filled"
-        case .browser: return "safari.fill"
+        case .browser: return "globe"
         case .purity: return "sparkle.magnifyingglass"
         case .settings: return "slider.horizontal.3"
         }
@@ -175,8 +175,8 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
     var caption: String {
         switch self {
         case .radar: return "网络态势与防线矩阵"
-        case .browser: return "纯净指纹舱与 OAuth"
-        case .purity: return "IP 纯净度与防泄露"
+        case .browser: return "独立身份 · 一键打开"
+        case .purity: return "IP 质量与防泄露"
         case .settings: return "白名单、时区与策略"
         }
     }

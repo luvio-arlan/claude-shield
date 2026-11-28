@@ -180,7 +180,7 @@ enum RustCoreBridge {
         enableProxyGate: Bool = true,
         gateKeepAlive: Bool = true,
         gateBlockTelemetry: Bool = true,
-        oauthBrowserMode: String = "capsule",
+        oauthBrowserMode: String = "aegis",
         appPath: String
     ) -> SetupReportModel? {
         var args = [
@@ -274,24 +274,22 @@ enum RustCoreBridge {
         }
     }
 
-    static func fetchBrowserStatus() -> BrowserCapsuleSnapshotModel? {
-        CoreWorkerClient.shared.fetchBrowserStatus()
+    static func fetchAegisStatus() -> AegisStatusModel? {
+        CoreWorkerClient.shared.fetchAegisStatus()
     }
 
-    static func launchBrowserCapsule(url: String? = nil, engineOverride: String? = nil) -> BrowserLaunchOutcomeModel? {
-        CoreWorkerClient.shared.launchBrowserCapsule(url: url, engineOverride: engineOverride)
+    static func openAegis(url: String? = nil) -> AegisLaunchOutcomeModel? {
+        CoreWorkerClient.shared.openAegis(url: url)
     }
 
-    static func setBrowserEngine(_ engineID: String) -> BrowserCapsuleSnapshotModel? {
-        CoreWorkerClient.shared.setBrowserEngine(engineID)
+    static func setOAuthTakeover(_ enabled: Bool) -> AegisStatusModel? {
+        CoreWorkerClient.shared.setOAuthTakeover(enabled)
     }
 
-    static func setOAuthBrowserMode(_ mode: String) -> Bool {
-        CoreWorkerClient.shared.setOAuthBrowserMode(mode)
-    }
-
-    static func regenerateBrowserFingerprint() -> BrowserFingerprintModel? {
-        CoreWorkerClient.shared.regenerateBrowserFingerprint()
+    /// Autopilot: keep the gate running and Aegis in sync with the copy shipped in this bundle.
+    static func ensureProtection() -> ProtectionReportModel? {
+        let bundle = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.bundleURL.path : nil
+        return CoreWorkerClient.shared.ensureProtection(appBundlePath: bundle)
     }
 
     static func runUninstall() -> UninstallReportModel? {

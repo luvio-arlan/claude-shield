@@ -1,471 +1,179 @@
 import SwiftUI
 
-// MARK: - Studio Console Section: 隔离浏览器（纯净指纹舱 & OAuth 接管）
+// MARK: - Studio Console Section: Aegis 浏览器
+//
+// Product rule: ONE browser, ONE identity, ONE switch. Engines, fingerprint seeds, gate and
+// kernel-shield controls are automatic and intentionally invisible here (see AGENTS.md §3).
 
 extension ShieldDashboardView {
     func browserSectionContent(wide: Bool) -> some View {
-        let capsule = vm.browserCapsule
-        let activeEngine = capsule?.engines.first(where: { $0.id == capsule?.active_engine })
-        let twoEqualCols = [
-            GridItem(.flexible(), spacing: 14),
-            GridItem(.flexible(), spacing: 14)
-        ]
-
+        let aegis = vm.aegisStatus
         return VStack(alignment: .leading, spacing: 18) {
-            browserHeroCard(capsule: capsule, activeEngine: activeEngine)
-
-            browserEngineListCard(capsule: capsule)
-
-            if let fp = capsule?.fingerprint {
-                browserFingerprintCard(fp: fp, profileDir: capsule?.profile_dir ?? "", wide: wide)
-            }
-
-            LazyVGrid(columns: wide ? twoEqualCols : [GridItem(.flexible())], spacing: 14) {
-                oauthModeCard(mode: capsule?.oauth_browser_mode ?? "capsule")
-                gateAndPfQuickCard
-            }
+            aegisHeroCard(aegis)
+            aegisGuaranteesCard(aegis, wide: wide)
+            aegisLoginTakeoverCard(aegis)
+            aegisFootnote
         }
     }
 
-    private func browserHeroCard(
-        capsule: BrowserCapsuleSnapshotModel?,
-        activeEngine: BrowserEngineInfoModel?
-    ) -> some View {
-        let gateOpen = vm.gateStatus?.isOpen ?? false
-        let gatePort = capsule?.gate_port ?? vm.snapshot.proxy_port
-        let statusTint: Color = (activeEngine?.installed ?? false) ? safeGreen : warnAmber
+    private struct AegisHeroState {
+        let tone: ShieldTone
+        let status: String
+        let actionTitle: String
+        let actionIcon: String
+        let actionEnabled: Bool
+        let action: Action
 
-        return HStack(spacing: 16) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(titaniumAccent.opacity(isDark ? 0.18 : 0.11))
-                    .frame(width: 48, height: 48)
-                Image(systemName: "safari.fill")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(titaniumAccent)
-            }
+        enum Action { case open, setup, install }
+    }
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text("纯净隔离浏览器舱")
-                        .font(.system(size: 18, weight: .bold, design: .rounded))
+    private func aegisHeroState(_ aegis: AegisStatusModel?) -> AegisHeroState {
+        guard let aegis else {
+            return AegisHeroState(tone: .neutral, status: "正在检查…", actionTitle: "打开 Aegis",
+                                  actionIcon: "arrow.up.forward.app", actionEnabled: true, action: .open)
+        }
+        let identity = "\(aegis.identity.cityName) 时间 · English (US)"
+        if !aegis.configured {
+            return AegisHeroState(tone: .warn, status: "完成一键部署后即可使用", actionTitle: "去完成部署",
+                                  actionIcon: "gearshape", actionEnabled: true, action: .setup)
+        }
+        if !aegis.supported {
+            return AegisHeroState(tone: .warn, status: "需要 macOS 14 或更高版本", actionTitle: "打开 Aegis",
+                                  actionIcon: "arrow.up.forward.app", actionEnabled: false, action: .open)
+        }
+        if !aegis.installed {
+            return AegisHeroState(tone: .info, status: "Aegis 尚未安装到「应用程序」", actionTitle: "安装 Aegis",
+                                  actionIcon: "square.and.arrow.down", actionEnabled: true, action: .install)
+        }
+        if aegis.running {
+            return AegisHeroState(tone: .good, status: "运行中 · 已受保护 · \(identity)", actionTitle: "切换到 Aegis",
+                                  actionIcon: "arrow.up.forward.app", actionEnabled: true, action: .open)
+        }
+        return AegisHeroState(tone: .good, status: "已就绪 · \(identity)", actionTitle: "打开 Aegis",
+                              actionIcon: "arrow.up.forward.app", actionEnabled: true, action: .open)
+    }
+
+    private func aegisHeroCard(_ aegis: AegisStatusModel?) -> some View {
+        let state = aegisHeroState(aegis)
+        return ShieldCard(palette: palette, padding: 24, radius: 18) {
+            HStack(alignment: .center, spacing: 20) {
+                AegisEmblem(size: 60)
+                    .frame(width: 64, height: 64)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Aegis 纯净浏览器")
+                        .font(.system(size: 19, weight: .bold, design: .rounded))
                         .foregroundColor(inkPrimary)
-
-                    Text(activeEngine?.tier ?? "引擎探测中")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(statusTint)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(statusTint.opacity(isDark ? 0.18 : 0.10)))
-                }
-
-                HStack(spacing: 8) {
-                    Text(activeEngine?.name ?? "正在检测本机浏览器引擎…")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(labelColor)
-                        .lineLimit(1)
-
-                    Text("·")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(subtleLabelColor)
-
-                    Text(gateOpen ? "0ms 闸门 :\(gatePort)" : "代理端口 :\(gatePort)")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundColor(gateOpen ? safeGreen : labelColor)
-                }
-            }
-
-            Spacer(minLength: 10)
-
-            Button(action: { vm.launchShieldBrowser() }) {
-                HStack(spacing: 6) {
-                    if vm.isLaunchingBrowser {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .scaleEffect(0.78)
-                    } else {
-                        Image(systemName: "arrow.up.right.square.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    Text(vm.isLaunchingBrowser ? "启动中..." : "安全打开 Claude 网页")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .foregroundColor(palette.primaryCTAForeground)
-                .padding(.horizontal, 16)
-                .frame(height: 38)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.primaryCTAGradient))
-                .shadow(color: cardShadow, radius: 6, y: 2)
-            }
-            .buttonStyle(SnappyButtonStyle(scale: 0.97))
-            .disabled(vm.isLaunchingBrowser)
-        }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 20)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardSurface))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(palette.cardSpecularBorder, lineWidth: 0.85)
-        )
-        .shadow(color: cardShadow, radius: 8, y: 2)
-    }
-
-    private func browserEngineListCard(capsule: BrowserCapsuleSnapshotModel?) -> some View {
-        let engines = capsule?.engines ?? []
-        let activeID = capsule?.active_engine ?? ""
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                HStack(spacing: 7) {
-                    Image(systemName: "cpu.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(titaniumAccent)
-                    Text("三级浏览器隔离内核")
-                        .font(.system(size: 14.5, weight: .bold))
-                        .foregroundColor(inkPrimary)
-                }
-
-                Spacer()
-
-                Button(action: { vm.selectBrowserEngine("auto") }) {
-                    let isAuto = capsule?.configured_engine == "auto"
-                    Text(isAuto ? "当前：自动择优" : "恢复自动择优")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(isAuto ? safeGreen : titaniumAccent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule().fill((isAuto ? safeGreen : titaniumAccent).opacity(isDark ? 0.16 : 0.10))
-                        )
-                }
-                .buttonStyle(SnappyButtonStyle(scale: 0.96))
-            }
-
-            VStack(spacing: 10) {
-                ForEach(engines) { eng in
-                    browserEngineRow(eng, isActive: eng.id == activeID, isConfigured: capsule?.configured_engine == eng.id)
-                }
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.85))
-        .shadow(color: cardShadow, radius: 7, y: 2)
-    }
-
-    private func browserEngineRow(
-        _ eng: BrowserEngineInfoModel,
-        isActive: Bool,
-        isConfigured: Bool
-    ) -> some View {
-        let isHighlighted = isActive || isConfigured
-        let statusColor: Color = eng.installed ? (isActive ? safeGreen : labelColor) : warnAmber
-
-        return Button(action: {
-            if eng.installed || eng.id == "external_clipboard" {
-                vm.selectBrowserEngine(eng.id)
-            } else {
-                vm.showToast("未检测到 \(eng.name)，请安装至 ~/.local/share/claude-shield/engines/ 或 /Applications")
-            }
-        }) {
-            HStack(alignment: .top, spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill((isHighlighted ? safeGreen : titaniumAccent).opacity(isDark ? 0.16 : 0.10))
-                        .frame(width: 34, height: 34)
-                    Image(systemName: isActive ? "checkmark.shield.fill" : (eng.installed ? "globe" : "arrow.down.circle"))
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundColor(isHighlighted ? safeGreen : (eng.installed ? titaniumAccent : labelColor))
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 7) {
-                        Text(eng.name)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(inkPrimary)
-
-                        Text(eng.tier)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(titaniumAccent)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(titaniumAccent.opacity(isDark ? 0.16 : 0.10)))
-
-                        if eng.hardware_spoof && eng.id != "external_clipboard" {
-                            Text("硬件指纹隔离")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(safeGreen)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(safeGreen.opacity(isDark ? 0.16 : 0.09)))
-                        }
-
-                        Spacer(minLength: 6)
-
-                        Text(isActive ? "生效中" : (eng.installed ? "已就绪" : "未安装"))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(statusColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2.5)
-                            .background(Capsule().fill(statusColor.opacity(isDark ? 0.16 : 0.10)))
-                    }
-
-                    Text(eng.summary)
-                        .font(.system(size: 12, weight: .regular))
+                    Text("一个独立、干净的浏览器，专门用来登录和使用 Claude，也能像平常一样浏览任何网站。")
+                        .font(.system(size: 12.5))
                         .foregroundColor(labelColor)
                         .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.leading)
-
-                    if let bin = eng.binary_path, !bin.isEmpty {
-                        Text(bin)
-                            .font(.system(size: 11, weight: .regular, design: .monospaced))
-                            .foregroundColor(subtleLabelColor)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isHighlighted ? safeGreen.opacity(isDark ? 0.08 : 0.045) : palette.recessedTray)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        isHighlighted ? safeGreen.opacity(isDark ? 0.35 : 0.25) : cardBorder,
-                        lineWidth: isHighlighted ? 1.0 : 0.75
-                    )
-            )
-        }
-        .buttonStyle(SnappyButtonStyle(scale: 0.99))
-    }
-
-    private func browserFingerprintCard(
-        fp: BrowserFingerprintModel,
-        profileDir: String,
-        wide: Bool
-    ) -> some View {
-        let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 3 : 2)
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                HStack(spacing: 7) {
-                    Image(systemName: "touchid")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(safeGreen)
-                    Text("本机一致确定性指纹")
-                        .font(.system(size: 14.5, weight: .bold))
-                        .foregroundColor(inkPrimary)
-                    Text("#\(fp.seed)")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(titaniumAccent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(titaniumAccent.opacity(isDark ? 0.16 : 0.10)))
+                    ShieldStatusLine(tone: state.tone, text: state.status, palette: palette)
+                        .padding(.top, 2)
                 }
 
-                Spacer()
+                Spacer(minLength: 12)
 
-                Button(action: { vm.regenerateBrowserFingerprint() }) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("刷新指纹种子")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundColor(titaniumAccent)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(titaniumAccent.opacity(isDark ? 0.16 : 0.10)))
-                }
-                .buttonStyle(SnappyButtonStyle(scale: 0.96))
-            }
-
-            LazyVGrid(columns: cols, spacing: 10) {
-                fpMetricCell(label: "系统与架构", value: "\(fp.platform) \(fp.platform_version) · \(fp.arch)")
-                fpMetricCell(label: "视口与色深", value: "\(fp.screen_width)×\(fp.screen_height) · \(fp.color_depth)bit")
-                fpMetricCell(label: "逻辑核心", value: "\(fp.hardware_concurrency) Cores")
-                fpMetricCell(label: "时区锁定", value: fp.timezone)
-                fpMetricCell(label: "语言头", value: fp.accept_lang)
-                fpMetricCell(label: "WebRTC 策略", value: fp.webrtc_policy)
-            }
-
-            if !profileDir.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 11))
-                        .foregroundColor(subtleLabelColor)
-                    Text("独立隔离仓：\(profileDir)")
-                        .font(.system(size: 11, weight: .regular, design: .monospaced))
-                        .foregroundColor(subtleLabelColor)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.85))
-        .shadow(color: cardShadow, radius: 7, y: 2)
-    }
-
-    private func fpMetricCell(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(subtleLabelColor)
-            Text(value)
-                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                .foregroundColor(inkPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.recessedTray))
-    }
-
-    private func oauthModeCard(mode: String) -> some View {
-        let isCapsule = mode == "capsule"
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 7) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(safeGreen)
-                Text("OAuth 授权接管模式")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(inkPrimary)
-            }
-
-            Text("拦截 Claude Code CLI 的系统浏览器跳转，杜绝误用日常 Safari/Chrome 导致风控关联。")
-                .font(.system(size: 12, weight: .regular))
-                .foregroundColor(labelColor)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 8) {
-                oauthModePill(
-                    title: "纯净舱自动打开",
-                    selected: isCapsule
+                ShieldPrimaryButton(
+                    title: vm.isOpeningAegis ? "正在打开…" : state.actionTitle,
+                    icon: state.actionIcon,
+                    isLoading: vm.isOpeningAegis,
+                    isEnabled: state.actionEnabled,
+                    palette: palette
                 ) {
-                    vm.setOAuthBrowserMode("capsule")
-                }
-
-                oauthModePill(
-                    title: "仅复制链接（AdsPower）",
-                    selected: !isCapsule
-                ) {
-                    vm.setOAuthBrowserMode("clipboard")
-                }
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.85))
-        .shadow(color: cardShadow, radius: 7, y: 2)
-    }
-
-    private func oauthModePill(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                .foregroundColor(selected ? palette.primaryCTAForeground : inkPrimary.opacity(0.78))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .frame(maxWidth: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(
-                        selected ? AnyShapeStyle(palette.primaryCTAGradient) : AnyShapeStyle(palette.recessedTray)
-                    )
-                )
-        }
-        .buttonStyle(SnappyButtonStyle(scale: 0.97))
-    }
-
-    private var gateAndPfQuickCard: some View {
-        let gate = vm.gateStatus
-        let pf = vm.pfStatus
-        let gateRunning = gate?.running ?? false
-        let gateOpen = gate?.isOpen ?? false
-        let pfActive = pf?.active ?? false
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 7) {
-                Image(systemName: "bolt.horizontal.circle.fill")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(gateOpen ? safeGreen : warnAmber)
-                Text("0ms 安全闸门 & 内核护盾")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(inkPrimary)
-                Spacer()
-                Text(gate?.modeDisplayText ?? "未启动")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(gateOpen ? safeGreen : warnAmber)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2.5)
-                    .background(Capsule().fill((gateOpen ? safeGreen : warnAmber).opacity(isDark ? 0.16 : 0.10)))
-            }
-
-            Text(
-                gateRunning
-                    ? "活跃隧道 \(gate?.active_tunnels ?? 0) · 放行 \(gate?.total_allowed ?? 0) · 已拦遥测 \(gate?.blocked_telemetry ?? 0) · PF \(pfActive ? "已激活" : "未启")"
-                    : "隔离浏览器启动时将自动拉起 0ms 本地安全闸门，休眠或 IP 漂移瞬间 0ms 物理断流。"
-            )
-            .font(.system(size: 12, weight: .regular))
-            .foregroundColor(labelColor)
-            .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 8) {
-                Button(action: {
-                    if gateOpen {
-                        vm.controlGateDaemon(action: "pause", reason: "manual_pause", toast: "0ms 安全闸门已手动阻断")
-                    } else {
-                        vm.controlGateDaemon(action: "open", reason: nil, toast: "0ms 安全闸门已恢复放行")
-                    }
-                }) {
-                    Text(gateOpen ? "手动阻断闸门" : "放行 / 启动闸门")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(gateOpen ? dangerRed : safeGreen)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .frame(maxWidth: .infinity)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill((gateOpen ? dangerRed : safeGreen).opacity(isDark ? 0.16 : 0.10))
-                        )
-                }
-                .buttonStyle(SnappyButtonStyle(scale: 0.97))
-
-                Button(action: { vm.togglePfGuard(enable: !pfActive) }) {
-                    HStack(spacing: 5) {
-                        if vm.isTogglingPf {
-                            ProgressView().controlSize(.mini).scaleEffect(0.75)
+                    switch state.action {
+                    case .open: vm.openAegis()
+                    case .install: vm.runAutopilot()
+                    case .setup:
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            nav.selectedSection = .settings
                         }
-                        Text(pfActive ? "关闭 PF 护盾" : "开启 PF 护盾")
-                            .font(.system(size: 12, weight: .semibold))
                     }
-                    .foregroundColor(pfActive ? warnAmber : titaniumAccent)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .frame(maxWidth: .infinity)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill((pfActive ? warnAmber : titaniumAccent).opacity(isDark ? 0.16 : 0.10))
-                    )
                 }
-                .buttonStyle(SnappyButtonStyle(scale: 0.97))
-                .disabled(vm.isTogglingPf)
             }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.85))
-        .shadow(color: cardShadow, radius: 7, y: 2)
+    }
+
+    private func aegisGuaranteesCard(_ aegis: AegisStatusModel?, wide: Bool) -> some View {
+        let city = aegis?.identity.cityName ?? "出口地区"
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 4 : 2)
+        return ShieldCard(palette: palette) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("它会自动为你做好这些")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundColor(inkPrimary)
+                LazyVGrid(columns: cols, alignment: .leading, spacing: 12) {
+                    ShieldFeatureTile(
+                        icon: "lock.square.stack.fill",
+                        title: "独立身份",
+                        detail: "登录状态、Cookie 与缓存单独保存，和日常的 Safari、Chrome 完全互不相通。",
+                        palette: palette
+                    )
+                    ShieldFeatureTile(
+                        icon: "person.crop.square.fill",
+                        title: "固定身份",
+                        detail: "每次打开都是同一台 Mac：\(city) 时间 · 英文环境。保持一致才最安全。",
+                        palette: palette
+                    )
+                    ShieldFeatureTile(
+                        icon: "bolt.shield.fill",
+                        title: "断线保护",
+                        detail: "休眠、切换节点或 IP 变化的瞬间自动断网，恢复并验证后自动继续。",
+                        palette: palette
+                    )
+                    ShieldFeatureTile(
+                        icon: "eye.slash.fill",
+                        title: "防泄露",
+                        detail: "屏蔽 WebRTC 与常见追踪遥测，所有流量只走你的白名单出口。",
+                        palette: palette
+                    )
+                }
+            }
+        }
+    }
+
+    private func aegisLoginTakeoverCard(_ aegis: AegisStatusModel?) -> some View {
+        let isOn = aegis?.oauth_takeover ?? true
+        return ShieldCard(palette: palette) {
+            HStack(alignment: .center, spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill((isOn ? safeGreen : subtleLabelColor).opacity(isDark ? 0.16 : 0.10))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: "person.badge.key.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(isOn ? safeGreen : subtleLabelColor)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Claude 登录自动在 Aegis 中打开")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(inkPrimary)
+                    Text(isOn
+                         ? "在终端里登录 Claude Code 时，授权页会直接在 Aegis 中打开，绝不会弹出你的日常浏览器。"
+                         : "已关闭：授权链接只会复制到剪贴板，由你粘贴到想用的浏览器中。")
+                        .font(.system(size: 12))
+                        .foregroundColor(labelColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+                ShieldSwitch(isOn: isOn, palette: palette) {
+                    vm.setOAuthTakeover(!isOn)
+                }
+            }
+        }
+    }
+
+    private var aegisFootnote: some View {
+        HStack(alignment: .top, spacing: 7) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(subtleLabelColor)
+                .padding(.top, 1)
+            Text("Aegis 使用 macOS 原生 WebKit 引擎（与 Safari 同源，随系统自动更新），时区、语言与 WebRTC 在引擎层锁定；打开前会先验证出口 IP，全部流量只经本机断线保护通道。")
+                .font(.system(size: 11.5))
+                .foregroundColor(subtleLabelColor)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 4)
     }
 }

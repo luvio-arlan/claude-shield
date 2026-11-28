@@ -18,11 +18,13 @@ bool claude_shield_reset_pool(void);
 char *claude_shield_gate_daemon_status_json(void);
 char *claude_shield_gate_daemon_control_json(const char *action, const char *reason);
 char *claude_shield_pf_status_json(void);
-char *claude_shield_browser_status_json(void);
-char *claude_shield_browser_launch_json(const char *url, const char *engine_override);
-char *claude_shield_browser_set_engine_json(const char *engine_id);
-char *claude_shield_browser_set_oauth_mode_json(const char *mode);
-char *claude_shield_browser_regen_fp_json(void);
+char *claude_shield_aegis_status_json(void);
+char *claude_shield_aegis_open_json(const char *url);
+char *claude_shield_aegis_set_oauth_json(bool enabled);
+char *claude_shield_aegis_runtime_json(void);
+char *claude_shield_aegis_drain_inbox_json(void);
+bool claude_shield_aegis_mark_running(bool running);
+char *claude_shield_ensure_protection_json(const char *app_bundle);
 void claude_shield_shutdown(void);
 void claude_shield_free_string(char *ptr);
 

@@ -15,7 +15,7 @@ extension ShieldDashboardView {
     }
 
     private var builtinTags: [String] {
-        ["CLI 门禁", "OAuth 拦截", "Seatbelt 沙盒", "零遥测", "IPv4-First"]
+        ["断线保护", "Claude 登录接管", "终端门禁", "Seatbelt 沙盒", "零遥测"]
     }
 
     func settingsSectionContent(
@@ -38,6 +38,9 @@ extension ShieldDashboardView {
             } else {
                 networkConfigCard
                 optionsCard
+                if !state.isFirstRun {
+                    advancedCard
+                }
 
                 if let err = state.errorMessage {
                     HStack(spacing: 8) {
@@ -387,11 +390,9 @@ extension ShieldDashboardView {
 
             Spacer(minLength: 12)
 
-            Toggle("", isOn: isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(safeGreen)
-                .controlSize(.regular)
+            ShieldSwitch(isOn: isOn.wrappedValue, palette: palette) {
+                isOn.wrappedValue.toggle()
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -472,6 +473,50 @@ extension ShieldDashboardView {
         .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(cardSurface))
         .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.85))
         .shadow(color: cardShadow, radius: 5, y: 2)
+    }
+
+    /// Advanced, opt-in: system firewall anchor (needs an admin password). Everything else is automatic.
+    private var advancedCard: some View {
+        let pfOn = vm.pfStatus?.active ?? false
+        return ShieldCard(palette: palette, padding: 0, radius: 15) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(titaniumAccent.opacity(isDark ? 0.16 : 0.10))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "network.badge.shield.half.filled")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(titaniumAccent)
+                }
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 6) {
+                        Text("系统级防泄漏")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(inkPrimary)
+                        Text("高级")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(labelColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(palette.recessedTray))
+                    }
+                    Text("在系统防火墙层面额外阻断 IPv6、QUIC 与 WebRTC 旁路流量（需要管理员密码）")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(labelColor)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 12)
+                if vm.isTogglingPf {
+                    ProgressView().controlSize(.small)
+                } else {
+                    ShieldSwitch(isOn: pfOn, palette: palette) {
+                        vm.togglePfGuard(enable: !pfOn)
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+        }
     }
 
     private func bottomActionRow(onApplied: @escaping () -> Void, onUninstall: @escaping () -> Void) -> some View {

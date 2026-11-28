@@ -448,50 +448,47 @@ struct PfGuardStatusModel: Codable, Sendable {
     let note: String
 }
 
-struct BrowserFingerprintModel: Codable, Sendable {
-    let profile_id: String
-    let seed: UInt32
-    let platform: String
-    let platform_version: String
-    let arch: String
-    let screen_width: Int
-    let screen_height: Int
-    let color_depth: Int
-    let hardware_concurrency: Int
+// MARK: - Aegis (the single isolated browser) & Autopilot
+
+struct AegisIdentityModel: Codable, Sendable, Equatable {
     let timezone: String
-    let lang: String
-    let accept_lang: String
-    let webgl_vendor: String
-    let webgl_renderer: String
-    let webrtc_policy: String
+    let language: String
+    let accept_language: String
+    let platform: String
+    let webrtc: String
+
+    /// "Los Angeles" from "America/Los_Angeles".
+    var cityName: String {
+        timezone.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? timezone
+    }
 }
 
-struct BrowserEngineInfoModel: Codable, Sendable, Identifiable {
-    let id: String
-    let name: String
-    let tier: String
+struct AegisStatusModel: Codable, Sendable {
+    let brand: String
     let installed: Bool
-    let selected: Bool
-    let binary_path: String?
-    let hardware_spoof: Bool
-    let summary: String
-}
-
-struct BrowserCapsuleSnapshotModel: Codable, Sendable {
-    let configured_engine: String
-    let active_engine: String
-    let oauth_browser_mode: String
+    let app_path: String?
+    let running: Bool
+    let supported: Bool
+    let configured: Bool
+    let oauth_takeover: Bool
+    let gate_ready: Bool
     let gate_port: Int
-    let gate_enabled: Bool
-    let profile_dir: String
-    let fingerprint: BrowserFingerprintModel
-    let engines: [BrowserEngineInfoModel]
+    let identity: AegisIdentityModel
 }
 
-struct BrowserLaunchOutcomeModel: Codable, Sendable {
+struct AegisLaunchOutcomeModel: Codable, Sendable {
     let ok: Bool
-    let engine_used: String
-    let pid: Int?
+    let action: String
     let url: String
     let message: String
+}
+
+struct ProtectionReportModel: Codable, Sendable {
+    let configured: Bool
+    let gate_running: Bool
+    let gate_port: Int
+    let aegis_installed: Bool
+    let aegis_path: String?
+    let actions: [String]
+    let warnings: [String]
 }

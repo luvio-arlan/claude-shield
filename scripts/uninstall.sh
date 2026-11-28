@@ -2,7 +2,8 @@
 # Claude Shield — One-Click Uninstall & Full System Restore
 set -euo pipefail
 
-pkill -x "ClaudeShield" 2>/dev/null || true
+killall ClaudeShield 2>/dev/null || true
+killall Aegis 2>/dev/null || true
 
 CORE_BIN=""
 if [[ -x "/Applications/Claude Shield.app/Contents/MacOS/claude-shield-core" ]]; then
@@ -53,7 +54,7 @@ p.write_text(("\n".join(out) + "\n") if out else "", encoding="utf-8")
 PYEOF
     fi
   done
-  rm -rf "$HOME/.local/lib/claude-guard-bin" "$HOME/.config/claude-guard" "/Applications/Claude Shield.app"
+  rm -rf "$HOME/.local/lib/claude-guard-bin" "$HOME/.config/claude-guard" "/Applications/Claude Shield.app" "/Applications/Aegis.app"
   rm -f "$HOME/.local/bin/claude-shield" "$HOME/.local/bin/claude-shield-core" "$HOME/.local/bin/claude-guard.sh" "$HOME/.local/bin/claude-desktop-safe"
   echo "✅ Claude Shield 已卸载并还原"
 fi
