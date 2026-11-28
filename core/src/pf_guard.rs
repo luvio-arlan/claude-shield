@@ -66,8 +66,8 @@ pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
     rules.push_str(
         "# Block native IPv6 egress leaks on physical interfaces (keep link-local fe80::/10)\n\
          block drop out quick inet6 proto { tcp, udp } from any to !fe80::/10\n\
-         # Block QUIC (UDP/443) & WebRTC STUN/TURN leaks on physical interfaces\n\
-         block drop out quick inet proto udp from any to any port { 443, 3478, 5349, 19302 }\n",
+         # Block QUIC (UDP/443) & WebRTC STUN/TURN leaks (including full Google STUN 19302-19309)\n\
+         block drop out quick inet proto udp from any to any port { 443, 3478, 5349, 19302:19309 }\n",
     );
     rules
 }
@@ -255,7 +255,7 @@ mod tests {
         assert!(rules.contains("pass quick on utun0 all"));
         assert!(rules.contains("pass quick on utun1024 all"));
         assert!(rules.contains("block drop out quick inet6"));
-        assert!(rules.contains("443, 3478, 5349, 19302"));
+        assert!(rules.contains("443, 3478, 5349, 19302:19309"));
     }
 
     #[test]

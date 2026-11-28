@@ -1,0 +1,309 @@
+use crate::config::ShieldConfig;
+use crate::guard::current_uid;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+pub const GATE_AGENT_LABEL: &str = "com.local.claude.shield.gate";
+pub const GATE_AGENT_PLIST: &str = "com.local.claude.shield.gate.plist";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GateAuditEntry {
+    pub timestamp: String,
+    pub host: String,
+    pub port: u16,
+    pub proto: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxyGateStatus {
+    pub running: bool,
+    pub mode: String,
+    pub reason: Option<String>,
+    pub gate_port: u16,
+    pub upstream_port: u16,
+    pub active_tunnels: usize,
+    pub total_allowed: u64,
+    pub blocked_telemetry: u64,
+    pub blocked_fail_closed: u64,
+    pub telemetry_block_enabled: bool,
+    pub daemon_pid: Option<u32>,
+    pub recent_audit: Vec<GateAuditEntry>,
+}
+
+impl ProxyGateStatus {
+    pub fn stopped(cfg: &ShieldConfig) -> Self {
+        Self {
+            running: false,
+            mode: "stopped".to_string(),
+            reason: None,
+            gate_port: cfg.gate_port,
+            upstream_port: cfg.proxy_port,
+            active_tunnels: 0,
+            total_allowed: 0,
+            blocked_telemetry: 0,
+            blocked_fail_closed: 0,
+            telemetry_block_enabled: cfg.gate_block_telemetry,
+            daemon_pid: None,
+            recent_audit: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GateControlRequest {
+    pub cmd: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub upstream_port: Option<u16>,
+    #[serde(default)]
+    pub telemetry_block_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GateControlResponse {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub status: ProxyGateStatus,
+}
+
+fn ipc_roundtrip(socket_path: &Path, req: &GateControlRequest) -> Result<GateControlResponse, String> {
+    let mut stream = UnixStream::connect(socket_path)
+        .map_err(|e| format!("无法连接本地安全闸门 IPC ({}): {}", socket_path.display(), e))?;
+    let timeout = Some(Duration::from_millis(220));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+
+    let line = serde_json::to_string(req).map_err(|e| format!("序列化闸门指令失败: {}", e))?;
+    stream
+        .write_all(format!("{}\n", line).as_bytes())
+        .map_err(|e| format!("发送闸门指令失败: {}", e))?;
+    let _ = stream.flush();
+
+    let mut reader = BufReader::new(stream);
+    let mut resp_line = String::new();
+    reader
+        .read_line(&mut resp_line)
+        .map_err(|e| format!("读取闸门响应失败: {}", e))?;
+    serde_json::from_str::<GateControlResponse>(resp_line.trim())
+        .map_err(|e| format!("解析闸门响应失败: {}", e))
+}
+
+pub fn query_gate_status(cfg: &ShieldConfig) -> ProxyGateStatus {
+    let req = GateControlRequest {
+        cmd: "status".to_string(),
+        reason: None,
+        upstream_port: None,
+        telemetry_block_enabled: None,
+    };
+    match ipc_roundtrip(&cfg.gate_socket_path(), &req) {
+        Ok(resp) => resp.status,
+        Err(_) => ProxyGateStatus::stopped(cfg),
+    }
+}
+
+pub fn is_gate_listening(cfg: &ShieldConfig) -> bool {
+    query_gate_status(cfg).running
+}
+
+pub fn send_gate_control(
+    cfg: &ShieldConfig,
+    cmd: &str,
+    reason: Option<&str>,
+) -> Result<ProxyGateStatus, String> {
+    let req = GateControlRequest {
+        cmd: cmd.to_string(),
+        reason: reason.map(String::from),
+        upstream_port: Some(cfg.proxy_port),
+        telemetry_block_enabled: Some(cfg.gate_block_telemetry),
+    };
+    let resp = ipc_roundtrip(&cfg.gate_socket_path(), &req)?;
+    if resp.ok {
+        Ok(resp.status)
+    } else {
+        Err(resp.error.unwrap_or_else(|| "闸门执行控制指令失败".to_string()))
+    }
+}
+
+pub fn gate_plist_path(home_dir: &Path) -> PathBuf {
+    home_dir.join("Library/LaunchAgents").join(GATE_AGENT_PLIST)
+}
+
+fn xml_escape(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+pub fn resolve_core_binary_for_daemon(cfg: &ShieldConfig) -> Option<PathBuf> {
+    let installed = cfg.home_dir.join(".local/bin/claude-shield-core");
+    if installed.exists() {
+        return Some(installed);
+    }
+    if let Ok(cur) = std::env::current_exe() {
+        if cur
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n == "claude-shield-core")
+            .unwrap_or(false)
+        {
+            return Some(cur);
+        }
+        if let Some(parent) = cur.parent() {
+            let sibling = parent.join("claude-shield-core");
+            if sibling.exists() {
+                return Some(sibling);
+            }
+        }
+    }
+    let app_bundled = PathBuf::from("/Applications/Claude Shield.app/Contents/MacOS/claude-shield-core");
+    if app_bundled.exists() {
+        return Some(app_bundled);
+    }
+    None
+}
+
+pub fn install_gate_launch_agent(cfg: &ShieldConfig, keep_alive: bool) -> bool {
+    let Some(core_bin) = resolve_core_binary_for_daemon(cfg) else {
+        return false;
+    };
+    let plist_path = gate_plist_path(&cfg.home_dir);
+    if let Some(parent) = plist_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::create_dir_all(&cfg.config_dir);
+    let log_path = cfg.config_dir.join("gate.log");
+    let keep_alive_tag = if keep_alive { "<true/>" } else { "<false/>" };
+    let plist_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{core}</string>
+    <string>gate-daemon</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>{keep_alive}
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+</dict>
+</plist>
+"#,
+        label = GATE_AGENT_LABEL,
+        core = xml_escape(&core_bin.display().to_string()),
+        keep_alive = keep_alive_tag,
+        log = xml_escape(&log_path.display().to_string()),
+    );
+    if fs::write(&plist_path, plist_xml).is_err() {
+        return false;
+    }
+    let gui = format!("gui/{}", current_uid());
+    let p = plist_path.to_string_lossy().to_string();
+    let _ = Command::new("/bin/launchctl")
+        .args(["bootout", &gui, &p])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    Command::new("/bin/launchctl")
+        .args(["bootstrap", &gui, &p])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn remove_gate_launch_agent(cfg: &ShieldConfig) -> bool {
+    let _ = send_gate_control(cfg, "shutdown", Some("uninstall"));
+    let plist_path = gate_plist_path(&cfg.home_dir);
+    let mut removed = false;
+    if plist_path.exists() {
+        let gui = format!("gui/{}", current_uid());
+        let p = plist_path.to_string_lossy().to_string();
+        let _ = Command::new("/bin/launchctl")
+            .args(["bootout", &gui, &p])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        removed = fs::remove_file(&plist_path).is_ok();
+    }
+    let _ = fs::remove_file(cfg.gate_socket_path());
+    removed
+}
+
+/// Ensure the 0ms local Fail-Closed Proxy Gate daemon is listening and aligned with current config.
+pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus, String> {
+    let current = query_gate_status(cfg);
+    if current.running && current.gate_port == cfg.gate_port {
+        if current.upstream_port != cfg.proxy_port
+            || current.telemetry_block_enabled != cfg.gate_block_telemetry
+        {
+            if let Ok(reloaded) = send_gate_control(cfg, "reload", None) {
+                return Ok(reloaded);
+            }
+        }
+        return Ok(current);
+    }
+
+    if cfg.gate_keep_alive && install_gate_launch_agent(cfg, true) {
+        for _ in 0..24 {
+            std::thread::sleep(Duration::from_millis(25));
+            let st = query_gate_status(cfg);
+            if st.running {
+                return Ok(st);
+            }
+        }
+    }
+
+    let Some(core_bin) = resolve_core_binary_for_daemon(cfg) else {
+        return Err("未找到 claude-shield-core 可执行文件，无法启动本地 0ms 安全闸门".to_string());
+    };
+    let _ = fs::create_dir_all(&cfg.config_dir);
+    Command::new(&core_bin)
+        .arg("gate-daemon")
+        .env("HOME", &cfg.home_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("拉起本地安全闸门守护进程失败: {}", e))?;
+
+    for _ in 0..28 {
+        std::thread::sleep(Duration::from_millis(25));
+        let st = query_gate_status(cfg);
+        if st.running {
+            return Ok(st);
+        }
+    }
+    Err(format!(
+        "本地安全闸门在 127.0.0.1:{} 未能在超时内就绪",
+        cfg.gate_port
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopped_status_reflects_config_ports() {
+        let cfg = ShieldConfig::from_home(PathBuf::from("/tmp/nonexistent-gate-ipc-test"));
+        let st = ProxyGateStatus::stopped(&cfg);
+        assert!(!st.running);
+        assert_eq!(st.mode, "stopped");
+        assert_eq!(st.gate_port, 17897);
+        assert_eq!(st.upstream_port, 7897);
+    }
+}

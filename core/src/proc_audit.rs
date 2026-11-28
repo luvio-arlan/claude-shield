@@ -40,7 +40,12 @@ fn is_dangerous_no_proxy_value(val: &str) -> bool {
         let token = raw.trim().to_ascii_lowercase();
         matches!(
             token.as_str(),
-            "*" | "anthropic.com"
+            "*" | "all"
+                | ".com"
+                | ".ai"
+                | "0.0.0.0/0"
+                | "::/0"
+                | "anthropic.com"
                 | ".anthropic.com"
                 | "api.anthropic.com"
                 | "claude.ai"
@@ -53,7 +58,7 @@ fn is_dangerous_no_proxy_value(val: &str) -> bool {
     })
 }
 
-fn is_expected_local_proxy_url(raw: &str, proxy_port: u16) -> bool {
+fn is_expected_local_proxy_url_ports(raw: &str, allowed_ports: &[u16]) -> bool {
     let trimmed = raw.trim().trim_end_matches('/');
     let Some((scheme, authority)) = trimmed.split_once("://") else {
         return false;
@@ -66,12 +71,28 @@ fn is_expected_local_proxy_url(raw: &str, proxy_port: u16) -> bool {
         return false;
     }
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let expected_ip = format!("127.0.0.1:{}", proxy_port);
-    let expected_localhost = format!("localhost:{}", proxy_port);
-    host_port.eq_ignore_ascii_case(&expected_ip) || host_port.eq_ignore_ascii_case(&expected_localhost)
+    allowed_ports.iter().any(|&port| {
+        let expected_ip = format!("127.0.0.1:{}", port);
+        let expected_localhost = format!("localhost:{}", port);
+        host_port.eq_ignore_ascii_case(&expected_ip)
+            || host_port.eq_ignore_ascii_case(&expected_localhost)
+    })
 }
 
-pub(crate) fn audit_proxy_env_entries(envp: &[String], proxy_port: u16) -> Result<(), &'static str> {
+pub(crate) fn has_dangerous_no_proxy_env(envp: &[String]) -> bool {
+    envp.iter().any(|entry| {
+        entry
+            .strip_prefix("NO_PROXY=")
+            .or_else(|| entry.strip_prefix("no_proxy="))
+            .map(is_dangerous_no_proxy_value)
+            .unwrap_or(false)
+    })
+}
+
+pub(crate) fn audit_proxy_env_entries_ports(
+    envp: &[String],
+    allowed_ports: &[u16],
+) -> Result<(), &'static str> {
     if envp.is_empty() {
         return Err("缺少代理环境变量");
     }
@@ -79,6 +100,7 @@ pub(crate) fn audit_proxy_env_entries(envp: &[String], proxy_port: u16) -> Resul
     let mut has_http = false;
     let mut has_https = false;
     let mut saw_any_proxy = false;
+    let mut saw_mismatched_proxy = false;
 
     for entry in envp {
         if let Some(val) = entry
@@ -87,9 +109,11 @@ pub(crate) fn audit_proxy_env_entries(envp: &[String], proxy_port: u16) -> Resul
         {
             if !val.trim().is_empty() {
                 saw_any_proxy = true;
-            }
-            if is_expected_local_proxy_url(val, proxy_port) {
-                has_http = true;
+                if is_expected_local_proxy_url_ports(val, allowed_ports) {
+                    has_http = true;
+                } else {
+                    saw_mismatched_proxy = true;
+                }
             }
         } else if let Some(val) = entry
             .strip_prefix("HTTPS_PROXY=")
@@ -97,9 +121,21 @@ pub(crate) fn audit_proxy_env_entries(envp: &[String], proxy_port: u16) -> Resul
         {
             if !val.trim().is_empty() {
                 saw_any_proxy = true;
+                if is_expected_local_proxy_url_ports(val, allowed_ports) {
+                    has_https = true;
+                } else {
+                    saw_mismatched_proxy = true;
+                }
             }
-            if is_expected_local_proxy_url(val, proxy_port) {
-                has_https = true;
+        } else if let Some(val) = entry
+            .strip_prefix("ALL_PROXY=")
+            .or_else(|| entry.strip_prefix("all_proxy="))
+        {
+            if !val.trim().is_empty() {
+                saw_any_proxy = true;
+                if !is_expected_local_proxy_url_ports(val, allowed_ports) {
+                    saw_mismatched_proxy = true;
+                }
             }
         } else if let Some(val) = entry
             .strip_prefix("NO_PROXY=")
@@ -111,6 +147,10 @@ pub(crate) fn audit_proxy_env_entries(envp: &[String], proxy_port: u16) -> Resul
         }
     }
 
+    if saw_mismatched_proxy {
+        return Err("代理端口或地址不匹配");
+    }
+
     if !has_http || !has_https {
         return Err(if saw_any_proxy {
             "代理端口或地址不匹配"
@@ -119,6 +159,11 @@ pub(crate) fn audit_proxy_env_entries(envp: &[String], proxy_port: u16) -> Resul
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn audit_proxy_env_entries(envp: &[String], proxy_port: u16) -> Result<(), &'static str> {
+    audit_proxy_env_entries_ports(envp, &[proxy_port])
 }
 
 #[cfg(test)]
@@ -327,9 +372,17 @@ mod macos {
     }
 
     pub fn inspect_claude_processes(proxy_port: u16) -> ClaudeProcessInspection {
+        inspect_claude_processes_ports(&[proxy_port])
+    }
+
+    pub fn inspect_claude_processes_ports(allowed_ports: &[u16]) -> ClaudeProcessInspection {
         let mut out = ClaudeProcessInspection::default();
         let self_pid = std::process::id() as i32;
-        let expected_flag = format!("--proxy-server=http://127.0.0.1:{}", proxy_port);
+        let expected_flags: Vec<String> = allowed_ports
+            .iter()
+            .filter(|&&p| p > 0)
+            .map(|p| format!("--proxy-server=http://127.0.0.1:{}", p))
+            .collect();
 
         let pids = list_all_pids();
         let mut path_buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
@@ -353,10 +406,12 @@ mod macos {
                 out.desktop_pids.push(pid_str.clone());
                 let (proxy_ok, bypass_ok, quic_ok, webrtc_ok) =
                     if let Some(len) = read_raw_procargs2(pid, raw_args_buf) {
-                        if let Some((args, _)) = parse_procargs2(&raw_args_buf[..len]) {
+                        if let Some((args, envp)) = parse_procargs2(&raw_args_buf[..len]) {
+                            let no_proxy_safe = !has_dangerous_no_proxy_env(&envp);
                             (
-                                args.iter().any(|a| a == &expected_flag),
-                                args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>"),
+                                args.iter().any(|a| expected_flags.iter().any(|f| f == a)),
+                                args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>")
+                                    && no_proxy_safe,
                                 args.iter().any(|a| a == "--disable-quic"),
                                 args.iter().any(|a| {
                                     a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
@@ -410,7 +465,7 @@ mod macos {
             if envp.is_empty() {
                 continue;
             }
-            if let Err(reason) = audit_proxy_env_entries(&envp, proxy_port) {
+            if let Err(reason) = audit_proxy_env_entries_ports(&envp, allowed_ports) {
                 let proc_label = if matches!(base, "node" | "bun") {
                     format!("{}/claude-code", base)
                 } else {
@@ -435,7 +490,12 @@ mod macos {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::inspect_claude_processes;
+pub use macos::{inspect_claude_processes, inspect_claude_processes_ports};
+
+#[cfg(not(target_os = "macos"))]
+pub fn inspect_claude_processes_ports(_allowed_ports: &[u16]) -> ClaudeProcessInspection {
+    ClaudeProcessInspection::default()
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn inspect_claude_processes(_proxy_port: u16) -> ClaudeProcessInspection {
@@ -544,6 +604,43 @@ mod tests {
             audit_proxy_env_entries(&["PATH=/usr/bin".into()], 7897),
             Err("缺少代理环境变量")
         );
+        // Conflicting uppercase/lowercase proxy ports must be rejected (curl/undici prefer lowercase)
+        assert_eq!(
+            audit_proxy_env_entries(
+                &[
+                    "HTTP_PROXY=http://127.0.0.1:7897".into(),
+                    "HTTPS_PROXY=http://127.0.0.1:7897".into(),
+                    "https_proxy=http://127.0.0.1:9999".into(),
+                ],
+                7897
+            ),
+            Err("代理端口或地址不匹配")
+        );
+        // Conflicting ALL_PROXY port must also be rejected
+        assert_eq!(
+            audit_proxy_env_entries(
+                &[
+                    "HTTP_PROXY=http://127.0.0.1:7897".into(),
+                    "HTTPS_PROXY=http://127.0.0.1:7897".into(),
+                    "ALL_PROXY=socks5h://127.0.0.1:1080".into(),
+                ],
+                7897
+            ),
+            Err("代理端口或地址不匹配")
+        );
+        // Broad TLD/CIDR bypasses in NO_PROXY must be rejected
+        assert_eq!(
+            audit_proxy_env_entries(
+                &[
+                    "HTTP_PROXY=http://127.0.0.1:7897".into(),
+                    "HTTPS_PROXY=http://127.0.0.1:7897".into(),
+                    "NO_PROXY=localhost,.com".into(),
+                ],
+                7897
+            ),
+            Err("NO_PROXY 放行了 Anthropic 域名")
+        );
+        assert!(has_dangerous_no_proxy_env(&["NO_PROXY=0.0.0.0/0".into()]));
     }
 
     #[test]

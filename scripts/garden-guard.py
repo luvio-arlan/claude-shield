@@ -367,6 +367,13 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
         ("SetupReport", "SetupReportModel"),
         ("UninstallReport", "UninstallReportModel"),
         ("GateJson", "GateResultModel"),
+        ("GateAuditEntry", "GateAuditEntryModel"),
+        ("ProxyGateStatus", "ProxyGateStatusModel"),
+        ("PfGuardStatus", "PfGuardStatusModel"),
+        ("BrowserFingerprintProfile", "BrowserFingerprintModel"),
+        ("BrowserEngineInfo", "BrowserEngineInfoModel"),
+        ("BrowserCapsuleSnapshot", "BrowserCapsuleSnapshotModel"),
+        ("BrowserLaunchOutcome", "BrowserLaunchOutcomeModel"),
     ]
     for rust_name, swift_name in dto_pairs:
         r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
@@ -388,6 +395,20 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
                     "RUST_SWIFT_DTO_PARITY",
                     f"DTO drift between Rust `{rust_name}` and Swift `{swift_name}`: missing_in_swift={missing_in_swift}, extra_in_swift={extra_in_swift}.",
                     "Update both Rust struct fields and app/Sources/Models.swift together to maintain 1:1 JSON contract parity.",
+                )
+            )
+
+    rust_regions_match = re.search(r"BLOCKED_CLAUDE_REGIONS\s*:\s*&\[&str\]\s*=\s*&\[([^\]]+)\]", all_rust, re.S)
+    swift_regions_match = re.search(r"blockedRegions\s*:\s*Set<String>\s*=\s*\[([^\]]+)\]", swift_models, re.S)
+    if rust_regions_match and swift_regions_match:
+        r_regs = set(re.findall(r'"([A-Z]{2})"', rust_regions_match.group(1)))
+        s_regs = set(re.findall(r'"([A-Z]{2})"', swift_regions_match.group(1)))
+        if r_regs != s_regs:
+            errors.append(
+                fail(
+                    "BLOCKED_REGIONS_PARITY",
+                    f"Blocked Claude regions drift: Rust={sorted(r_regs)} vs Swift={sorted(s_regs)}.",
+                    "Keep BLOCKED_CLAUDE_REGIONS in core/src/purity_score.rs and TelemetrySnapshot.blockedRegions in app/Sources/Models.swift identical.",
                 )
             )
 

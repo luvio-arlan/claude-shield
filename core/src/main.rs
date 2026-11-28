@@ -1,6 +1,13 @@
+use claude_shield_core::browser_capsule::{
+    handle_oauth_url, inspect_browser_capsule, launch_browser_capsule,
+    regenerate_capsule_fingerprint, set_browser_engine_preference, set_oauth_browser_mode,
+};
 use claude_shield_core::config::ShieldConfig;
 use claude_shield_core::detect::{
     detect_environment, find_real_claude_cli, is_shield_managed_wrapper,
+};
+use claude_shield_core::gate_ipc::{
+    ensure_gate_daemon_started, query_gate_status, send_gate_control,
 };
 use claude_shield_core::guard::{
     apply_hardened_env, audit_local_defenses, escape_applescript, hide_original_claude_app,
@@ -11,6 +18,7 @@ use claude_shield_core::pf_guard::{
     disable_pf_guard, enable_pf_guard, generate_anchor_rules, pf_guard_status,
 };
 use claude_shield_core::probe::{full_telemetry_probe, light_telemetry_probe, quick_gate_probe};
+use claude_shield_core::proxy_gate::run_gate_daemon;
 use claude_shield_core::purity::run_purity_audit;
 use claude_shield_core::setup::{run_setup, SetupOptions};
 use claude_shield_core::uninstall::run_uninstall;
@@ -41,6 +49,21 @@ async fn main() {
         "pf-guard" => {
             let action = args.get(2).map(|s| s.as_str()).unwrap_or("status");
             cmd_pf_guard(&cfg, action, json_mode);
+        }
+        "gate-daemon" => {
+            if let Err(err) = run_gate_daemon(&cfg).await {
+                eprintln!("❌ {}", err);
+                std::process::exit(1);
+            }
+        }
+        "gate-control" => {
+            let action = args.get(2).map(|s| s.as_str()).unwrap_or("status");
+            let reason = arg_value(&args, "--reason");
+            cmd_gate_control(&cfg, action, reason.as_deref(), json_mode);
+        }
+        "browser" => {
+            let action = args.get(2).map(|s| s.as_str()).unwrap_or("status");
+            cmd_browser(&cfg, action, &args, json_mode);
         }
         "gate" => cmd_gate(&cfg, json_mode).await,
         "purity" => cmd_purity(&cfg, json_mode).await,
@@ -105,6 +128,11 @@ async fn main() {
             let hide_original = !args.iter().any(|a| a == "--no-hide");
             let enable_autostart = !args.iter().any(|a| a == "--no-autostart");
             let enable_daily_patrol = !args.iter().any(|a| a == "--no-patrol");
+            let enable_proxy_gate = !args.iter().any(|a| a == "--no-gate");
+            let gate_keep_alive = !args.iter().any(|a| a == "--no-gate-keepalive");
+            let gate_block_telemetry = !args.iter().any(|a| a == "--no-telemetry-block");
+            let oauth_browser_mode = arg_value(&args, "--oauth-mode")
+                .unwrap_or_else(|| cfg.oauth_browser_mode.clone());
             let app_bundle_path = arg_value(&args, "--app-path")
                 .unwrap_or_else(|| "/Applications/Claude Shield.app".to_string());
             let opts = SetupOptions {
@@ -114,6 +142,10 @@ async fn main() {
                 hide_original,
                 enable_autostart,
                 enable_daily_patrol,
+                enable_proxy_gate,
+                gate_keep_alive,
+                gate_block_telemetry,
+                oauth_browser_mode,
                 app_bundle_path,
             };
             let report = run_setup(&cfg, &opts);
@@ -151,13 +183,154 @@ async fn main() {
         }
         _ => {
             println!("Claude Shield Core v{} (Native Rust Engine)", env!("CARGO_PKG_VERSION"));
-            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate|purity|patrol|hide-original|detect|setup|uninstall|exec-cli|launch-desktop> [--json]");
+            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|browser|gate|purity|patrol|hide-original|detect|setup|uninstall|exec-cli|launch-desktop> [--json]");
         }
     }
 }
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+fn cmd_gate_control(cfg: &ShieldConfig, action: &str, reason: Option<&str>, json_mode: bool) {
+    let res = match action {
+        "status" => Ok(query_gate_status(cfg)),
+        "start" => ensure_gate_daemon_started(cfg),
+        "telemetry-on" => send_gate_control(cfg, "telemetry_on", reason),
+        "telemetry-off" => send_gate_control(cfg, "telemetry_off", reason),
+        other => send_gate_control(cfg, other, reason),
+    };
+    match res {
+        Ok(st) => {
+            if json_mode {
+                println!("{}", serde_json::to_string(&st).unwrap_or_default());
+            } else {
+                println!(
+                    "0ms Gate 127.0.0.1:{} -> :{} | {} ({}) | Tunnels={} | TelemetryBlocked={}",
+                    st.gate_port,
+                    st.upstream_port,
+                    if st.running { "RUNNING" } else { "STOPPED" },
+                    st.mode,
+                    st.active_tunnels,
+                    st.blocked_telemetry
+                );
+            }
+        }
+        Err(err) => {
+            if json_mode {
+                println!("{}", serde_json::json!({ "ok": false, "error": err }));
+            } else {
+                eprintln!("❌ {}", err);
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+fn cmd_browser(cfg: &ShieldConfig, action: &str, args: &[String], json_mode: bool) {
+    let profile = arg_value(args, "--profile").unwrap_or_else(|| "primary".to_string());
+    match action {
+        "launch" => {
+            let url = arg_value(args, "--url");
+            let engine = arg_value(args, "--engine");
+            let out = launch_browser_capsule(cfg, &profile, url.as_deref(), engine.as_deref());
+            if json_mode {
+                println!("{}", serde_json::to_string(&out).unwrap_or_default());
+            } else if out.ok {
+                println!("✅ {}", out.message);
+            } else {
+                eprintln!("❌ {}", out.message);
+            }
+            if !out.ok {
+                std::process::exit(1);
+            }
+        }
+        "open-oauth" => {
+            let url = arg_value(args, "--url")
+                .or_else(|| args.get(3).cloned())
+                .unwrap_or_else(|| "https://claude.ai/login".to_string());
+            let out = handle_oauth_url(cfg, &url);
+            if json_mode {
+                println!("{}", serde_json::to_string(&out).unwrap_or_default());
+            } else if out.ok {
+                println!("✅ {}", out.message);
+            } else {
+                eprintln!("❌ {}", out.message);
+            }
+            if !out.ok {
+                std::process::exit(1);
+            }
+        }
+        "set-engine" => {
+            let eng = arg_value(args, "--engine")
+                .or_else(|| args.get(3).cloned())
+                .unwrap_or_else(|| "auto".to_string());
+            match set_browser_engine_preference(cfg, &eng) {
+                Ok(snap) => {
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&snap).unwrap_or_default());
+                    } else {
+                        println!("✅ 已切换隔离浏览器引擎为 {} (当前激活: {})", snap.configured_engine, snap.active_engine);
+                    }
+                }
+                Err(err) => {
+                    if json_mode {
+                        println!("{}", serde_json::json!({ "ok": false, "error": err }));
+                    } else {
+                        eprintln!("❌ {}", err);
+                    }
+                    std::process::exit(1);
+                }
+            }
+        }
+        "set-oauth-mode" => {
+            let mode = arg_value(args, "--mode")
+                .or_else(|| args.get(3).cloned())
+                .unwrap_or_else(|| "capsule".to_string());
+            match set_oauth_browser_mode(cfg, &mode) {
+                Ok(m) => {
+                    if json_mode {
+                        println!("{}", serde_json::json!({ "ok": true, "mode": m }));
+                    } else {
+                        println!("✅ OAuth 接管模式已更新为 {}", m);
+                    }
+                }
+                Err(err) => {
+                    if json_mode {
+                        println!("{}", serde_json::json!({ "ok": false, "error": err }));
+                    } else {
+                        eprintln!("❌ {}", err);
+                    }
+                    std::process::exit(1);
+                }
+            }
+        }
+        "regen-fp" => {
+            let fp = regenerate_capsule_fingerprint(cfg, &profile);
+            if json_mode {
+                println!("{}", serde_json::to_string(&fp).unwrap_or_default());
+            } else {
+                println!("✅ 已重新生成本机一致指纹种子: {} ({}x{} · {})", fp.seed, fp.screen_width, fp.screen_height, fp.timezone);
+            }
+        }
+        _ => {
+            let snap = inspect_browser_capsule(cfg, &profile);
+            if json_mode {
+                println!("{}", serde_json::to_string(&snap).unwrap_or_default());
+            } else {
+                println!(
+                    "Browser Capsule | Active: {} | OAuth: {} | Gate: :{} | Seed: {} ({} {} · {})",
+                    snap.active_engine,
+                    snap.oauth_browser_mode,
+                    snap.gate_port,
+                    snap.fingerprint.seed,
+                    snap.fingerprint.platform,
+                    snap.fingerprint.platform_version,
+                    snap.fingerprint.timezone
+                );
+            }
+        }
+    }
 }
 
 fn cmd_pf_guard(cfg: &ShieldConfig, action: &str, json_mode: bool) {
@@ -364,13 +537,24 @@ async fn cmd_exec_cli(cfg: &ShieldConfig, real_bin: &str, pass_args: &[String]) 
         real_bin.to_string()
     };
 
+    if cfg.gate_enabled {
+        if let Err(err) = ensure_gate_daemon_started(cfg) {
+            eprintln!(
+                "\x1b[1;31m[Claude Shield 0ms 闸门熔断]\x1b[0m {}",
+                err
+            );
+            std::process::exit(1);
+        }
+    }
+
     eprintln!(
-        "\x1b[0;32m[Claude Shield v{}]\x1b[0m ✅ IP={} ({}) | TZ={} | Proxy=127.0.0.1:{} | Gate={}ms | IPv4-Only",
+        "\x1b[0;32m[Claude Shield v{}]\x1b[0m ✅ IP={} ({}) | TZ={} | Proxy=127.0.0.1:{}{} | Gate={}ms | IPv4-Only",
         env!("CARGO_PKG_VERSION"),
         gate.proxy_ip,
         gate.claude_colo.as_deref().unwrap_or("CF"),
         cfg.target_tz,
-        cfg.proxy_port,
+        cfg.client_proxy_port(),
+        if cfg.gate_enabled { " (0ms Gate)" } else { "" },
         gate.elapsed_ms
     );
 

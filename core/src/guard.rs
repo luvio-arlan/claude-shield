@@ -1,5 +1,7 @@
 use crate::config::ShieldConfig;
-use crate::proc_audit::inspect_claude_processes;
+use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status};
+use crate::pf_guard::PF_ANCHOR_PATH;
+use crate::proc_audit::{inspect_claude_processes, inspect_claude_processes_ports};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -85,6 +87,12 @@ pub struct LocalDefenseAudit {
     pub cli_ready: bool,
     pub login_item_enabled: bool,
     pub daily_patrol_enabled: bool,
+    #[serde(default)]
+    pub gate_running: bool,
+    #[serde(default)]
+    pub gate_mode: String,
+    #[serde(default)]
+    pub pf_guard_configured: bool,
 }
 
 fn default_true() -> bool {
@@ -109,15 +117,6 @@ fn is_executable(path: &Path) -> bool {
     fs::metadata(path)
         .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
         .unwrap_or(false)
-}
-
-fn run_capture(bin: &str, args: &[&str]) -> String {
-    Command::new(bin)
-        .args(args)
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
 }
 
 pub fn current_uid() -> u32 {
@@ -328,8 +327,8 @@ pub(crate) fn is_genuine_claude_cli_args(comm: &str, args: &[String]) -> bool {
 }
 
 pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
-    let http = cfg.proxy_http_url();
-    let socks = cfg.proxy_socks_url();
+    let http = cfg.client_proxy_http_url();
+    let socks = cfg.client_proxy_socks_url();
     let guard_bin = cfg.home_dir.join(".local/lib/claude-guard-bin");
     let guard_bin_str = guard_bin.to_string_lossy().to_string();
     let orig_path = std::env::var("PATH").unwrap_or_default();
@@ -387,7 +386,10 @@ pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
     let settings_path = cfg.home_dir.join(".claude/settings.json");
     let (sandbox_enabled, telemetry_disabled) = read_settings_flags_cached(&settings_path);
 
-    let procs = inspect_claude_processes(cfg.proxy_port);
+    let allowed_ports = [cfg.client_proxy_port(), cfg.proxy_port];
+    let procs = inspect_claude_processes_ports(&allowed_ports);
+    let gate_st = query_gate_status(cfg);
+    let pf_guard_configured = Path::new(PF_ANCHOR_PATH).exists();
 
     let cli_ready = is_executable(&cfg.home_dir.join(".local/bin/claude"));
     let login_item_enabled = cfg
@@ -418,114 +420,13 @@ pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
         cli_ready,
         login_item_enabled,
         daily_patrol_enabled,
+        gate_running: gate_st.running,
+        gate_mode: gate_st.mode,
+        pf_guard_configured,
     }
 }
 
-/// Complete original Claude.app hiding & quarantine:
-/// 1) Moves /Applications/Claude.app -> ~/.local/apps/Claude.app (preserving Apple code signature)
-/// 2) Marks ~/.local/apps and ~/.local/apps/Claude.app as macOS hidden (chflags hidden) + .metadata_never_index
-/// 3) Unregisters both /Applications/Claude.app and ~/.local/apps/Claude.app from LaunchServices (Spotlight/Launchpad)
-/// 4) Removes any stale Claude.app icon from Dock persistent-apps without disturbing other Dock icons
-pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
-    let mut actions = Vec::new();
-    let apps_src = Path::new("/Applications/Claude.app");
-    let vault_dir = cfg.home_dir.join(".local/apps");
-    let vault_app = vault_dir.join("Claude.app");
-    let _ = fs::create_dir_all(&vault_dir);
-
-    let was_exposed = apps_src.exists();
-    if was_exposed {
-        if vault_app.exists() {
-            let backup = vault_dir.join("Claude.app.old");
-            let _ = fs::remove_dir_all(&backup);
-            let _ = fs::rename(&vault_app, &backup);
-            if Command::new("/bin/mv")
-                .args(["/Applications/Claude.app", vault_app.to_str().unwrap_or("")])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-            {
-                let _ = fs::remove_dir_all(&backup);
-                actions.push("已将新出现的 /Applications/Claude.app 自动归档至隐藏隔离仓".to_string());
-            } else {
-                let _ = fs::rename(&backup, &vault_app);
-            }
-        } else if Command::new("/bin/mv")
-            .args(["/Applications/Claude.app", vault_app.to_str().unwrap_or("")])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-        {
-            actions.push("已将 /Applications/Claude.app 移入隐藏隔离仓 ~/.local/apps/Claude.app".to_string());
-        }
-    }
-
-    let _ = fs::write(vault_dir.join(".metadata_never_index"), "");
-    let _ = Command::new("/usr/bin/chflags")
-        .args(["hidden", vault_dir.to_str().unwrap_or("")])
-        .status();
-    if vault_app.exists() {
-        let _ = Command::new("/usr/bin/chflags")
-            .args(["hidden", vault_app.to_str().unwrap_or("")])
-            .status();
-    }
-
-    let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
-    if Path::new(lsreg).exists() {
-        if was_exposed || apps_src.exists() {
-            let _ = Command::new(lsreg)
-                .args(["-u", "/Applications/Claude.app"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-        if vault_app.exists() {
-            let _ = Command::new(lsreg)
-                .args(["-u", vault_app.to_str().unwrap_or("")])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-        if was_exposed {
-            actions.push("已从 LaunchServices / Spotlight 注销原版 Claude.app 索引".to_string());
-        }
-    }
-
-    let dock_plist = cfg.home_dir.join("Library/Preferences/com.apple.dock.plist");
-    let dock_may_contain_claude = fs::read(&dock_plist)
-        .map(|bytes| bytes.windows(6).any(|w| w == b"Claude"))
-        .unwrap_or(false);
-
-    if dock_may_contain_claude {
-        let dock_clean_script = r#"
-import plistlib, os, subprocess, sys
-p = os.path.expanduser("~/Library/Preferences/com.apple.dock.plist")
-if not os.path.exists(p): sys.exit(0)
-with open(p, "rb") as f: data = plistlib.load(f)
-apps = data.get("persistent-apps", [])
-new_apps = []
-removed = False
-for item in apps:
-    url = item.get("tile-data", {}).get("file-data", {}).get("_CFURLString", "")
-    label = item.get("tile-data", {}).get("file-label", "")
-    if label == "Claude" or url.endswith("/Claude.app/") or url.endswith("/Claude.app"):
-        removed = True
-        continue
-    new_apps.append(item)
-if removed:
-    data["persistent-apps"] = new_apps
-    with open(p, "wb") as f: plistlib.dump(data, f)
-    subprocess.run(["/usr/bin/killall", "Dock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("REMOVED_DOCK")
-"#;
-        let dock_out = run_capture("/usr/bin/python3", &["-c", dock_clean_script]);
-        if dock_out.contains("REMOVED_DOCK") {
-            actions.push("已从程序坞 (Dock) 移除原版 Claude 图标".to_string());
-        }
-    }
-
-    actions
-}
+pub use crate::app_vault::hide_original_claude_app;
 
 fn posix_sigkill(pid: i32) -> bool {
     if pid <= 1 || pid == std::process::id() as i32 {
@@ -634,10 +535,21 @@ pub fn spawn_hardened_claude_desktop(
         }
     }
 
+    if cfg.gate_enabled {
+        if let Err(err) = ensure_gate_daemon_started(cfg) {
+            return LaunchDesktopOutcome {
+                ok: false,
+                already_running: false,
+                pid: None,
+                message: format!("本地 0ms 安全闸门启动失败（已熔断中止）：{}", err),
+            };
+        }
+    }
+
     let bin = app_path.join("Contents/MacOS/Claude");
     let mut cmd = Command::new(&bin);
     cmd.args([
-        &format!("--proxy-server=http://127.0.0.1:{}", cfg.proxy_port),
+        &format!("--proxy-server=http://127.0.0.1:{}", cfg.client_proxy_port()),
         "--proxy-bypass-list=<-loopback>",
         "--disable-quic",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",

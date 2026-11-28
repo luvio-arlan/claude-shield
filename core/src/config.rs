@@ -31,17 +31,32 @@ struct ConfigStamps {
     proxy_port: FileStamp,
     target_tz: FileStamp,
     hide_original: FileStamp,
+    gate_port: FileStamp,
+    gate_enabled: FileStamp,
+    gate_keep_alive: FileStamp,
+    gate_block_telemetry: FileStamp,
+    browser_engine: FileStamp,
+    oauth_browser_mode: FileStamp,
+    gate_plist: FileStamp,
 }
 
 impl ConfigStamps {
     fn capture(home_dir: &Path) -> Self {
         let dir = home_dir.join(".config/claude-guard");
+        let gate_plist = home_dir.join("Library/LaunchAgents/com.local.claude.shield.gate.plist");
         Self {
             home_dir: home_dir.to_path_buf(),
             expected_ip: file_stamp(&dir.join("expected_ip")),
             proxy_port: file_stamp(&dir.join("proxy_port")),
             target_tz: file_stamp(&dir.join("target_tz")),
             hide_original: file_stamp(&dir.join("hide_original")),
+            gate_port: file_stamp(&dir.join("gate_port")),
+            gate_enabled: file_stamp(&dir.join("gate_enabled")),
+            gate_keep_alive: file_stamp(&dir.join("gate_keep_alive")),
+            gate_block_telemetry: file_stamp(&dir.join("gate_block_telemetry")),
+            browser_engine: file_stamp(&dir.join("browser_engine")),
+            oauth_browser_mode: file_stamp(&dir.join("oauth_browser_mode")),
+            gate_plist: file_stamp(&gate_plist),
         }
     }
 }
@@ -55,6 +70,12 @@ struct CachedConfigEntry {
 pub struct ShieldConfig {
     pub expected_ip: String,
     pub proxy_port: u16,
+    pub gate_port: u16,
+    pub gate_enabled: bool,
+    pub gate_keep_alive: bool,
+    pub gate_block_telemetry: bool,
+    pub browser_engine: String,
+    pub oauth_browser_mode: String,
     pub target_tz: String,
     pub hide_original: bool,
     pub home_dir: PathBuf,
@@ -110,10 +131,44 @@ impl ShieldConfig {
         let hide_original = read_trimmed(&config_dir.join("hide_original"))
             .map(|s| !matches!(s.to_ascii_lowercase().as_str(), "0" | "false"))
             .unwrap_or(true);
+        let default_gate_port = if proxy_port == 17897 { 17898 } else { 17897 };
+        let gate_port = read_trimmed(&config_dir.join("gate_port"))
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|&p| p > 0 && p != proxy_port)
+            .unwrap_or(default_gate_port);
+        let gate_plist_exists = home_dir
+            .join("Library/LaunchAgents/com.local.claude.shield.gate.plist")
+            .exists();
+        let gate_enabled = read_trimmed(&config_dir.join("gate_enabled"))
+            .map(|s| !matches!(s.to_ascii_lowercase().as_str(), "0" | "false"))
+            .unwrap_or(gate_plist_exists);
+        let gate_keep_alive = read_trimmed(&config_dir.join("gate_keep_alive"))
+            .map(|s| !matches!(s.to_ascii_lowercase().as_str(), "0" | "false"))
+            .unwrap_or(true);
+        let gate_block_telemetry = read_trimmed(&config_dir.join("gate_block_telemetry"))
+            .map(|s| !matches!(s.to_ascii_lowercase().as_str(), "0" | "false"))
+            .unwrap_or(true);
+        let browser_engine = read_trimmed(&config_dir.join("browser_engine"))
+            .filter(|s| {
+                matches!(
+                    s.as_str(),
+                    "auto" | "native_chrome" | "fingerprint_chromium" | "camoufox" | "external_clipboard"
+                )
+            })
+            .unwrap_or_else(|| "auto".to_string());
+        let oauth_browser_mode = read_trimmed(&config_dir.join("oauth_browser_mode"))
+            .filter(|s| matches!(s.as_str(), "capsule" | "clipboard"))
+            .unwrap_or_else(|| "capsule".to_string());
 
         Self {
             expected_ip,
             proxy_port,
+            gate_port,
+            gate_enabled,
+            gate_keep_alive,
+            gate_block_telemetry,
+            browser_engine,
+            oauth_browser_mode,
             target_tz,
             hide_original,
             home_dir,
@@ -127,6 +182,28 @@ impl ShieldConfig {
 
     pub fn proxy_socks_url(&self) -> String {
         format!("socks5h://127.0.0.1:{}", self.proxy_port)
+    }
+
+    /// Port that Claude Desktop, Claude Code CLI, and Shield Browser Capsule bind to.
+    /// When the 0ms Fail-Closed Gate is enabled, all client traffic funnels through `gate_port`.
+    pub fn client_proxy_port(&self) -> u16 {
+        if self.gate_enabled {
+            self.gate_port
+        } else {
+            self.proxy_port
+        }
+    }
+
+    pub fn client_proxy_http_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.client_proxy_port())
+    }
+
+    pub fn client_proxy_socks_url(&self) -> String {
+        format!("socks5h://127.0.0.1:{}", self.client_proxy_port())
+    }
+
+    pub fn gate_socket_path(&self) -> PathBuf {
+        self.config_dir.join("gate.sock")
     }
 
     pub fn is_ip_configured(&self) -> bool {

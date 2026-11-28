@@ -79,6 +79,63 @@ final class CoreWorkerClient: @unchecked Sendable {
         _ = claude_shield_reset_pool()
     }
 
+    func fetchGateDaemonStatus() -> ProxyGateStatusModel? {
+        decodeFFI(claude_shield_gate_daemon_status_json(), as: ProxyGateStatusModel.self)
+    }
+
+    func controlGateDaemon(action: String, reason: String?) -> ProxyGateStatusModel? {
+        action.withCString { actPtr in
+            if let reason = reason, !reason.isEmpty {
+                return reason.withCString { rsnPtr in
+                    decodeFFI(claude_shield_gate_daemon_control_json(actPtr, rsnPtr), as: ProxyGateStatusModel.self)
+                }
+            }
+            return decodeFFI(claude_shield_gate_daemon_control_json(actPtr, nil), as: ProxyGateStatusModel.self)
+        }
+    }
+
+    func fetchPfStatus() -> PfGuardStatusModel? {
+        decodeFFI(claude_shield_pf_status_json(), as: PfGuardStatusModel.self)
+    }
+
+    func fetchBrowserStatus() -> BrowserCapsuleSnapshotModel? {
+        decodeFFI(claude_shield_browser_status_json(), as: BrowserCapsuleSnapshotModel.self)
+    }
+
+    func launchBrowserCapsule(url: String?, engineOverride: String?) -> BrowserLaunchOutcomeModel? {
+        let invoke: (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> BrowserLaunchOutcomeModel? = { uPtr, ePtr in
+            self.decodeFFI(claude_shield_browser_launch_json(uPtr, ePtr), as: BrowserLaunchOutcomeModel.self)
+        }
+        switch (url, engineOverride) {
+        case let (.some(u), .some(e)):
+            return u.withCString { uPtr in e.withCString { ePtr in invoke(uPtr, ePtr) } }
+        case let (.some(u), .none):
+            return u.withCString { uPtr in invoke(uPtr, nil) }
+        case let (.none, .some(e)):
+            return e.withCString { ePtr in invoke(nil, ePtr) }
+        case (.none, .none):
+            return invoke(nil, nil)
+        }
+    }
+
+    func setBrowserEngine(_ engineID: String) -> BrowserCapsuleSnapshotModel? {
+        engineID.withCString { ptr in
+            decodeFFI(claude_shield_browser_set_engine_json(ptr), as: BrowserCapsuleSnapshotModel.self)
+        }
+    }
+
+    func setOAuthBrowserMode(_ mode: String) -> Bool {
+        struct ModeResp: Decodable { let ok: Bool }
+        let res = mode.withCString { ptr in
+            decodeFFI(claude_shield_browser_set_oauth_mode_json(ptr), as: ModeResp.self)
+        }
+        return res?.ok ?? false
+    }
+
+    func regenerateBrowserFingerprint() -> BrowserFingerprintModel? {
+        decodeFFI(claude_shield_browser_regen_fp_json(), as: BrowserFingerprintModel.self)
+    }
+
     func shutdown() {
         claude_shield_shutdown()
     }

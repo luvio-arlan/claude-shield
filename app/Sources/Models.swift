@@ -39,12 +39,18 @@ struct LocalDefenseModel: Codable, Sendable {
     let cli_ready: Bool
     let login_item_enabled: Bool
     let daily_patrol_enabled: Bool
+    let gate_running: Bool?
+    let gate_mode: String?
+    let pf_guard_configured: Bool?
 
     var hideOriginalPreference: Bool { hide_original_enabled ?? true }
     var isDesktopBypassLocked: Bool { desktop_bypass_locked ?? true }
     var allDesktopPIDs: [String] { desktop_pids ?? desktop_pid.map { [$0] } ?? [] }
     var activeCLIPIDs: [String] { active_cli_pids ?? [] }
     var unprotectedCLIDetails: [String] { unprotected_cli_details ?? [] }
+    var isGateRunning: Bool { gate_running ?? false }
+    var gateModeValue: String { gate_mode ?? "stopped" }
+    var isPfGuardConfigured: Bool { pf_guard_configured ?? false }
 }
 
 struct LaunchDesktopOutcomeModel: Codable, Sendable {
@@ -60,7 +66,7 @@ struct KillOutcomeModel: Codable, Sendable {
 }
 
 struct TelemetrySnapshot: Codable, Sendable {
-    static let blockedRegions: Set<String> = ["CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "VE"]
+    static let blockedRegions: Set<String> = ["CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "VE", "AF"]
 
     let expected_ip: String
     let proxy_port: Int
@@ -167,7 +173,10 @@ struct TelemetrySnapshot: Codable, Sendable {
             unprotected_cli_details: [],
             cli_ready: false,
             login_item_enabled: false,
-            daily_patrol_enabled: false
+            daily_patrol_enabled: false,
+            gate_running: false,
+            gate_mode: "stopped",
+            pf_guard_configured: false
         ),
         checked_at: "--:--:--"
     )
@@ -207,6 +216,8 @@ struct PurityReport: Codable, Sendable {
     let is_proxy_or_vpn: Bool
     let is_tor: Bool
     let is_broadcast: Bool
+    let is_anycast: Bool?
+    let is_blacklisted: Bool?
     let region_supported: Bool
     let ip_timezone: String?
     let target_timezone: String
@@ -214,12 +225,15 @@ struct PurityReport: Codable, Sendable {
     let claude_colo: String?
     let claude_tls: String?
     let claude_warp: String?
+    let scamalytics_score: Int?
     let ippure_fraud_score: Int?
     let proxycheck_risk: Int?
+    let ipquery_risk: Int?
     let combined_fraud_score: Int?
     let dns_proxy: DnsProbeModel
     let dns_tun: DnsProbeModel
     let dns_leak: Bool
+    let dns_ecs_leak: Bool?
     let ipv6_leak: Bool
     let ipv6_exposed_ip: String?
     let purity_score: Int
@@ -270,7 +284,7 @@ extension PurityReport {
     }
 
     var dnsStatus: DnsAuditStatus {
-        if dns_leak { return .leaked }
+        if dns_leak || (dns_ecs_leak ?? false) { return .leaked }
         return dnsVerified ? .clean : .unverified
     }
 }
@@ -347,7 +361,15 @@ struct LaunchGuardContext: Sendable {
     var isCritical: Bool {
         if !gateOK { return true }
         if let p = purity {
-            if !p.region_supported || p.dns_leak || p.ipv6_leak || p.purity_score < 60 { return true }
+            if !p.region_supported
+                || p.dns_leak
+                || (p.dns_ecs_leak ?? false)
+                || p.ipv6_leak
+                || p.is_tor
+                || (p.is_blacklisted ?? false)
+                || p.purity_score < 60 {
+                return true
+            }
         }
         if currentIP == "无法连通" || currentIP.isEmpty { return true }
         return false
@@ -377,4 +399,99 @@ struct LaunchGuardContext: Sendable {
         }
         return "当前出口 IP 纯净度未达到 \(threshold) 分（A 级）安全阈值，建议更换节点后再启动。"
     }
+}
+
+struct GateAuditEntryModel: Codable, Sendable, Identifiable {
+    var id: String { "\(timestamp)-\(host)-\(port)-\(action)" }
+    let timestamp: String
+    let host: String
+    let port: Int
+    let proto: String
+    let action: String
+}
+
+struct ProxyGateStatusModel: Codable, Sendable {
+    let running: Bool
+    let mode: String
+    let reason: String?
+    let gate_port: Int
+    let upstream_port: Int
+    let active_tunnels: Int
+    let total_allowed: UInt64
+    let blocked_telemetry: UInt64
+    let blocked_fail_closed: UInt64
+    let telemetry_block_enabled: Bool
+    let daemon_pid: Int?
+    let recent_audit: [GateAuditEntryModel]
+
+    var isOpen: Bool { running && mode == "open" }
+    var isFrozenOrTripped: Bool { running && (mode == "frozen_sleep" || mode == "tripped_drift" || mode == "paused") }
+
+    var modeDisplayText: String {
+        if !running { return "未启动" }
+        switch mode {
+        case "open": return "0ms 放行中"
+        case "frozen_sleep": return "休眠冻结中"
+        case "tripped_drift": return "漂移已熔断"
+        case "paused": return "手动阻断中"
+        default: return mode
+        }
+    }
+}
+
+struct PfGuardStatusModel: Codable, Sendable {
+    let anchor_name: String
+    let anchor_file_exists: Bool
+    let pf_conf_hooked: Bool
+    let active_rules_count: Int
+    let active: Bool
+    let note: String
+}
+
+struct BrowserFingerprintModel: Codable, Sendable {
+    let profile_id: String
+    let seed: UInt32
+    let platform: String
+    let platform_version: String
+    let arch: String
+    let screen_width: Int
+    let screen_height: Int
+    let color_depth: Int
+    let hardware_concurrency: Int
+    let timezone: String
+    let lang: String
+    let accept_lang: String
+    let webgl_vendor: String
+    let webgl_renderer: String
+    let webrtc_policy: String
+}
+
+struct BrowserEngineInfoModel: Codable, Sendable, Identifiable {
+    let id: String
+    let name: String
+    let tier: String
+    let installed: Bool
+    let selected: Bool
+    let binary_path: String?
+    let hardware_spoof: Bool
+    let summary: String
+}
+
+struct BrowserCapsuleSnapshotModel: Codable, Sendable {
+    let configured_engine: String
+    let active_engine: String
+    let oauth_browser_mode: String
+    let gate_port: Int
+    let gate_enabled: Bool
+    let profile_dir: String
+    let fingerprint: BrowserFingerprintModel
+    let engines: [BrowserEngineInfoModel]
+}
+
+struct BrowserLaunchOutcomeModel: Codable, Sendable {
+    let ok: Bool
+    let engine_used: String
+    let pid: Int?
+    let url: String
+    let message: String
 }

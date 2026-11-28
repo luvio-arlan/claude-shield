@@ -73,10 +73,16 @@ struct ShieldDashboardView: View {
             if nav.selectedSection == .purity && vm.purity == nil {
                 vm.refreshPurity(silent: true)
             }
+            if nav.selectedSection == .browser || vm.browserCapsule == nil {
+                vm.refreshGateAndBrowserStatus()
+            }
         }
         .onChange(of: nav.selectedSection) { newSection in
             if newSection == .purity && vm.purity == nil {
                 vm.refreshPurity(silent: true)
+            }
+            if newSection == .browser || newSection == .radar {
+                vm.refreshGateAndBrowserStatus()
             }
             if newSection == .settings && (state.isFirstRun || state.expectedIP.isEmpty) {
                 state.runAutoDetect()
@@ -272,6 +278,10 @@ struct ShieldDashboardView: View {
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2.5)
                         .background(Capsule().fill(pc.opacity(isDark ? 0.18 : 0.10)))
+                } else if section == .browser, let gate = vm.gateStatus, gate.isOpen {
+                    Circle()
+                        .fill(safeGreen)
+                        .frame(width: 7, height: 7)
                 } else if section == .settings, vm.availableUpdate != nil {
                     Circle()
                         .fill(titaniumAccent)
@@ -330,6 +340,8 @@ struct ShieldDashboardView: View {
                             switch nav.selectedSection {
                             case .radar:
                                 radarSectionContent(useThreeMatrixCols: useThreeMatrixCols)
+                            case .browser:
+                                browserSectionContent(wide: useThreeMatrixCols)
                             case .purity:
                                 puritySectionContent(wide: useThreeMatrixCols)
                             case .settings:

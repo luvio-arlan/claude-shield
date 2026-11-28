@@ -86,7 +86,9 @@ extension ShieldPopoverView {
                 metricTile(
                     icon: "lock.shield.fill",
                     title: "OAuth 门禁",
-                    value: d.oauth_locked ? "AdsPower-Only" : "未锁定",
+                    value: d.oauth_locked
+                        ? ((vm.browserCapsule?.oauth_browser_mode ?? "capsule") == "capsule" ? "纯净舱接管" : "剪贴板模式")
+                        : "未锁定",
                     ok: d.oauth_locked
                 )
             }
@@ -315,13 +317,14 @@ extension ShieldPopoverView {
                                         if f.penalty < 0 {
                                             Text("\(f.penalty)")
                                                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                                .foregroundColor(f.severity == "warn" ? warnAmber : dangerRed)
+                                                .foregroundColor(f.severity == "good" ? labelColor : (f.severity == "warn" ? warnAmber : dangerRed))
                                         }
                                     }
                                     Text(f.detail)
                                         .font(.system(size: 9.5, weight: .medium))
                                         .foregroundColor(labelColor)
                                         .lineLimit(2)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             .padding(.horizontal, 9)
@@ -330,8 +333,9 @@ extension ShieldPopoverView {
                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.6))
                         }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxHeight: 265)
+                .frame(maxHeight: 385)
             } else {
                 VStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -403,6 +407,16 @@ extension ShieldPopoverView {
             }
 
             HStack(spacing: 8) {
+                secondaryActionButton(
+                    icon: "safari.fill",
+                    title: vm.isLaunchingBrowser ? "启动中" : "纯净网页",
+                    tint: safeGreen,
+                    isLoading: vm.isLaunchingBrowser,
+                    help: "在硬代理 + 独立指纹隔离舱中安全打开 claude.ai"
+                ) {
+                    vm.launchShieldBrowser()
+                }
+
                 secondaryActionButton(
                     icon: "arrow.clockwise",
                     title: vm.isRefreshing ? "测速中" : "重新测速",

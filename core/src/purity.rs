@@ -3,6 +3,9 @@ use crate::probe::{
     build_direct_v4_client, build_direct_v6_client, build_proxy_client, is_valid_ip_str,
     parse_cf_trace, probe_trace_channel,
 };
+use crate::purity_intel::{
+    classify_ip_profile, fetch_scamalytics, fuse_fraud_scores, IpClassificationInput,
+};
 use crate::purity_score::{
     evaluate_purity_score, is_dns_leaked, is_dns_verified, is_region_supported, timezones_match,
     PuritySignals,
@@ -52,6 +55,10 @@ pub struct PurityReport {
     pub is_proxy_or_vpn: bool,
     pub is_tor: bool,
     pub is_broadcast: bool,
+    #[serde(default)]
+    pub is_anycast: bool,
+    #[serde(default)]
+    pub is_blacklisted: bool,
     pub region_supported: bool,
     pub ip_timezone: Option<String>,
     pub target_timezone: String,
@@ -59,12 +66,18 @@ pub struct PurityReport {
     pub claude_colo: Option<String>,
     pub claude_tls: Option<String>,
     pub claude_warp: Option<String>,
+    #[serde(default)]
+    pub scamalytics_score: Option<u64>,
     pub ippure_fraud_score: Option<u64>,
     pub proxycheck_risk: Option<u64>,
+    #[serde(default)]
+    pub ipquery_risk: Option<u64>,
     pub combined_fraud_score: Option<u64>,
     pub dns_proxy: DnsProbeInfo,
     pub dns_tun: DnsProbeInfo,
     pub dns_leak: bool,
+    #[serde(default)]
+    pub dns_ecs_leak: bool,
     pub ipv6_leak: bool,
     pub ipv6_exposed_ip: Option<String>,
     pub purity_score: u8,
@@ -113,7 +126,9 @@ pub(crate) fn fresh_edns_url() -> String {
     format!("http://{hi:016x}{lo:016x}.edns.ip-api.com/json")
 }
 
-pub(crate) fn parse_edns_response(v: &Value) -> Option<DnsProbeInfo> {
+/// Parse BOTH `/dns` (recursive resolver) and `/edns` (EDNS Client Subnet) payloads from
+/// `edns.ip-api.com` so resolvers forwarding a blocked-region ECS subnet are caught too.
+pub(crate) fn parse_edns_response(v: &Value) -> Option<(DnsProbeInfo, bool)> {
     let ip = v
         .pointer("/dns/ip")
         .and_then(|x| x.as_str())
@@ -126,14 +141,33 @@ pub(crate) fn parse_edns_response(v: &Value) -> Option<DnsProbeInfo> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    if ip.is_none() && geo.is_none() {
+    let ecs_geo = v
+        .pointer("/edns/geo")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if ip.is_none() && geo.is_none() && ecs_geo.is_none() {
         return None;
     }
-    let leaked = geo.as_deref().map(is_dns_leaked).unwrap_or(false);
-    Some(DnsProbeInfo { ip, geo, leaked })
+    let dns_leaked = geo.as_deref().map(is_dns_leaked).unwrap_or(false);
+    let ecs_leaked = ecs_geo.map(is_dns_leaked).unwrap_or(false);
+    let display_geo = match (geo, ecs_geo) {
+        (Some(g), Some(eg)) if ecs_leaked => Some(format!("{} [ECS: {}]", g, eg)),
+        (Some(g), _) => Some(g),
+        (None, Some(eg)) => Some(format!("ECS: {}", eg)),
+        (None, None) => None,
+    };
+    Some((
+        DnsProbeInfo {
+            ip,
+            geo: display_geo,
+            leaked: dns_leaked || ecs_leaked,
+        },
+        ecs_leaked,
+    ))
 }
 
-async fn probe_edns(client: &Client, stagger_ms: u64) -> DnsProbeInfo {
+async fn probe_edns(client: &Client, stagger_ms: u64) -> (DnsProbeInfo, bool) {
     if stagger_ms > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(stagger_ms)).await;
     }
@@ -142,21 +176,24 @@ async fn probe_edns(client: &Client, stagger_ms: u64) -> DnsProbeInfo {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         }
         let url = fresh_edns_url();
-        if let Some(info) = fetch_json(client, &url).await.and_then(|v| parse_edns_response(&v)) {
-            return info;
+        if let Some(res) = fetch_json(client, &url).await.and_then(|v| parse_edns_response(&v)) {
+            return res;
         }
     }
-    if let Some(info) = fetch_json(client, "http://edns.ip-api.com/json")
+    if let Some(res) = fetch_json(client, "http://edns.ip-api.com/json")
         .await
         .and_then(|v| parse_edns_response(&v))
     {
-        return info;
+        return res;
     }
-    DnsProbeInfo {
-        ip: None,
-        geo: None,
-        leaked: false,
-    }
+    (
+        DnsProbeInfo {
+            ip: None,
+            geo: None,
+            leaked: false,
+        },
+        false,
+    )
 }
 
 async fn probe_ipv6_cf(client: &Client) -> Option<String> {
@@ -202,7 +239,8 @@ async fn probe_ipv6_leak() -> (bool, Option<String>) {
     (false, None)
 }
 
-/// Multi-source ip.net.coffee/claude-grade IP Purity & Environment Leak Audit
+/// 6-source Threat Intelligence & Environment Leak Audit:
+/// Scamalytics + ProxyCheck + IPQuery + IPPure + IPinfo + IP-API + EDNS/ECS + IPv6 + 3-point exit.
 pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let checked_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
@@ -215,15 +253,21 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         Err(_) => return fallback_error_report(cfg, checked_at),
     };
 
-    let (claude_trace, tun_trace, ippure_val, dns_proxy, dns_tun, (ipv6_leak, ipv6_exposed_ip)) =
-        tokio::join!(
-            probe_trace_channel(&pc, "https://claude.ai/cdn-cgi/trace", false),
-            probe_trace_channel(&dc, "https://1.1.1.1/cdn-cgi/trace", false),
-            fetch_json(&pc, "https://my.ippure.com/v1/info"),
-            probe_edns(&pc, 0),
-            probe_edns(&dc, 180),
-            probe_ipv6_leak()
-        );
+    let (
+        claude_trace,
+        tun_trace,
+        ippure_val,
+        (dns_proxy, ecs_proxy_leak),
+        (dns_tun, ecs_tun_leak),
+        (ipv6_leak, ipv6_exposed_ip),
+    ) = tokio::join!(
+        probe_trace_channel(&pc, "https://claude.ai/cdn-cgi/trace", false),
+        probe_trace_channel(&dc, "https://1.1.1.1/cdn-cgi/trace", false),
+        fetch_json(&pc, "https://my.ippure.com/v1/info"),
+        probe_edns(&pc, 0),
+        probe_edns(&dc, 180),
+        probe_ipv6_leak()
+    );
 
     let exit_ip = if claude_trace.reachable {
         claude_trace.ip.clone()
@@ -249,11 +293,14 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         exit_ip
     );
     let ipinfo_url = format!("https://ipinfo.io/widget/demo/{}", exit_ip);
+    let ipquery_url = format!("https://api.ipquery.io/{}", exit_ip);
 
-    let (proxycheck_val, raw_ipapi_val, ipinfo_val) = tokio::join!(
+    let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipquery_val) = tokio::join!(
+        fetch_scamalytics(&pc, &exit_ip),
         fetch_json(&pc, &proxycheck_url),
         fetch_json(&pc, &ipapi_url),
-        fetch_json(&pc, &ipinfo_url)
+        fetch_json(&pc, &ipinfo_url),
+        fetch_json(&pc, &ipquery_url)
     );
 
     let ipapi_val = raw_ipapi_val
@@ -267,6 +314,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         .or_else(|| ipapi_val.as_ref().and_then(|v| v.get("countryCode")).and_then(|x| x.as_str()).map(String::from))
         .or_else(|| ippure_val.as_ref().and_then(|v| v.get("countryCode")).and_then(|x| x.as_str()).map(String::from))
         .or_else(|| pc_entry.and_then(|v| v.get("isocode")).and_then(|x| x.as_str()).map(String::from))
+        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/location/country_code")).and_then(|x| x.as_str()).map(String::from))
         .or_else(|| info_data.and_then(|v| v.get("country")).and_then(|x| x.as_str()).map(String::from))
         .unwrap_or_else(|| "??".to_string())
         .to_uppercase();
@@ -277,6 +325,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         .and_then(|x| x.as_str())
         .or_else(|| ippure_val.as_ref().and_then(|v| v.get("country")).and_then(|x| x.as_str()))
         .or_else(|| pc_entry.and_then(|v| v.get("country")).and_then(|x| x.as_str()))
+        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/location/country")).and_then(|x| x.as_str()))
         .unwrap_or("Unknown")
         .to_string();
 
@@ -286,6 +335,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         .and_then(|x| x.as_str())
         .or_else(|| ippure_val.as_ref().and_then(|v| v.get("region")).and_then(|x| x.as_str()))
         .or_else(|| info_data.and_then(|v| v.get("region")).and_then(|x| x.as_str()))
+        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/location/state")).and_then(|x| x.as_str()))
         .unwrap_or("")
         .to_string();
 
@@ -295,6 +345,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         .and_then(|x| x.as_str())
         .or_else(|| ippure_val.as_ref().and_then(|v| v.get("city")).and_then(|x| x.as_str()))
         .or_else(|| info_data.and_then(|v| v.get("city")).and_then(|x| x.as_str()))
+        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/location/city")).and_then(|x| x.as_str()))
         .unwrap_or("Unknown")
         .to_string();
 
@@ -305,6 +356,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         .or_else(|| ippure_val.as_ref().and_then(|v| v.get("asOrganization")).and_then(|x| x.as_str()))
         .or_else(|| pc_entry.and_then(|v| v.get("provider")).and_then(|x| x.as_str()))
         .or_else(|| info_data.and_then(|v| v.pointer("/asn/name")).and_then(|x| x.as_str()))
+        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/isp/isp")).and_then(|x| x.as_str()))
         .or_else(|| info_data.and_then(|v| v.get("org")).and_then(|x| x.as_str()))
         .unwrap_or("Unknown ISP")
         .to_string();
@@ -316,6 +368,13 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         .or_else(|| {
             info_data
                 .and_then(|v| v.pointer("/asn/asn"))
+                .and_then(|x| x.as_str())
+                .map(String::from)
+        })
+        .or_else(|| {
+            ipquery_val
+                .as_ref()
+                .and_then(|v| v.pointer("/isp/asn"))
                 .and_then(|x| x.as_str())
                 .map(String::from)
         })
@@ -335,7 +394,14 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         .or_else(|| ippure_val.as_ref().and_then(|v| v.get("timezone")).and_then(|x| x.as_str()))
         .or_else(|| pc_entry.and_then(|v| v.get("timezone")).and_then(|x| x.as_str()))
         .or_else(|| info_data.and_then(|v| v.get("timezone")).and_then(|x| x.as_str()))
+        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/location/timezone")).and_then(|x| x.as_str()))
         .map(String::from);
+
+    let scamalytics_score = scamalytics_info.as_ref().and_then(|s| s.score);
+    let is_blacklisted = scamalytics_info
+        .as_ref()
+        .map(|s| s.is_blacklisted_external)
+        .unwrap_or(false);
 
     let ippure_fraud_score = ippure_val
         .as_ref()
@@ -373,9 +439,18 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         .and_then(|v| v.get("proxy"))
         .and_then(|x| x.as_bool())
         .unwrap_or(false);
+    let ipapi_mobile = ipapi_val
+        .as_ref()
+        .and_then(|v| v.get("mobile"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
 
     let info_asn_type = info_data
         .and_then(|v| v.pointer("/asn/type"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let info_company_type = info_data
+        .and_then(|v| v.pointer("/company/type"))
         .and_then(|x| x.as_str())
         .unwrap_or("");
     let info_vpn = info_data
@@ -386,7 +461,11 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         .and_then(|v| v.pointer("/privacy/proxy"))
         .and_then(|x| x.as_bool())
         .unwrap_or(false);
-    let is_tor = info_data
+    let info_relay = info_data
+        .and_then(|v| v.pointer("/privacy/relay"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    let info_tor = info_data
         .and_then(|v| v.pointer("/privacy/tor"))
         .and_then(|x| x.as_bool())
         .unwrap_or(false);
@@ -394,43 +473,74 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         .and_then(|v| v.pointer("/privacy/hosting"))
         .and_then(|x| x.as_bool())
         .unwrap_or(false);
+    let is_anycast = info_data
+        .and_then(|v| v.get("is_anycast"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
 
-    let is_residential = ippure_res
-        || pc_type.eq_ignore_ascii_case("Residential")
-        || info_asn_type.eq_ignore_ascii_case("isp");
-    let is_proxy_or_vpn = pc_proxy || ipapi_proxy || info_vpn || info_proxy;
-    let is_hosting = (ipapi_hosting
-        || info_hosting
-        || info_asn_type.eq_ignore_ascii_case("hosting")
-        || pc_type.eq_ignore_ascii_case("Hosting"))
-        && !is_residential;
+    let ipquery_risk = ipquery_val
+        .as_ref()
+        .and_then(|v| v.pointer("/risk/risk_score"))
+        .and_then(|x| x.as_u64());
+    let ipquery_vpn = ipquery_val
+        .as_ref()
+        .and_then(|v| v.pointer("/risk/is_vpn"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    let ipquery_proxy = ipquery_val
+        .as_ref()
+        .and_then(|v| v.pointer("/risk/is_proxy"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    let ipquery_tor = ipquery_val
+        .as_ref()
+        .and_then(|v| v.pointer("/risk/is_tor"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    let ipquery_datacenter = ipquery_val
+        .as_ref()
+        .and_then(|v| v.pointer("/risk/is_datacenter"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    let ipquery_mobile = ipquery_val
+        .as_ref()
+        .and_then(|v| v.pointer("/risk/is_mobile"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
 
-    let ip_type = if is_tor {
-        "Tor 节点".to_string()
-    } else if is_proxy_or_vpn {
-        "代理 / VPN".to_string()
-    } else if ippure_res || pc_type.eq_ignore_ascii_case("Residential") {
-        if info_asn_type.eq_ignore_ascii_case("isp") {
-            "原生家宽 / ISP".to_string()
-        } else {
-            "住宅 IP".to_string()
-        }
-    } else if info_asn_type.eq_ignore_ascii_case("isp") {
-        "原生 ISP 专线".to_string()
-    } else if is_hosting {
-        "数据中心 / 机房".to_string()
-    } else if info_asn_type.eq_ignore_ascii_case("business") {
-        "商业宽带".to_string()
-    } else {
-        "普通宽带".to_string()
-    };
+    let profile = classify_ip_profile(&IpClassificationInput {
+        ippure_res,
+        pc_proxy,
+        pc_type,
+        ipapi_hosting,
+        ipapi_proxy,
+        ipapi_mobile,
+        info_asn_type,
+        info_company_type,
+        info_vpn,
+        info_proxy,
+        info_relay,
+        info_tor,
+        info_hosting,
+        ipquery_vpn,
+        ipquery_proxy,
+        ipquery_tor,
+        ipquery_datacenter,
+        ipquery_mobile,
+        scamalytics_vpn: scamalytics_info.as_ref().map(|s| s.is_vpn).unwrap_or(false),
+        scamalytics_proxy: scamalytics_info.as_ref().map(|s| s.is_proxy).unwrap_or(false),
+        scamalytics_tor: scamalytics_info.as_ref().map(|s| s.is_tor).unwrap_or(false),
+        scamalytics_server: scamalytics_info.as_ref().map(|s| s.is_server).unwrap_or(false),
+    });
 
-    let combined_fraud_score = match (ippure_fraud_score, proxycheck_risk) {
-        (Some(a), Some(b)) => Some(((a as f64 * 0.6) + (b as f64 * 0.4)).round() as u64),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    };
+    let combined_fraud_score = fuse_fraud_scores(
+        scamalytics_score,
+        proxycheck_risk,
+        ipquery_risk,
+        ippure_fraud_score,
+        is_blacklisted,
+        profile.is_proxy_or_vpn || profile.is_tor,
+    );
 
     let region_supported = is_region_supported(&country_code);
     let dual_channel_match = tun_trace.reachable
@@ -439,7 +549,8 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let claude_edge_match = claude_trace.reachable
         && claude_trace.ip == exit_ip
         && (!cfg.is_ip_configured() || claude_trace.ip == cfg.expected_ip);
-    let dns_leak = dns_proxy.leaked || dns_tun.leaked;
+    let dns_ecs_leak = ecs_proxy_leak || ecs_tun_leak;
+    let dns_leak = dns_proxy.leaked || dns_tun.leaked || dns_ecs_leak;
     let timezone_aligned = timezones_match(ip_timezone.as_deref(), &cfg.target_tz);
 
     let signals = PuritySignals {
@@ -452,21 +563,26 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         city: &city,
         isp: &isp,
         asn: &asn,
-        ip_type: &ip_type,
-        is_hosting,
-        is_proxy_or_vpn,
-        is_tor,
+        ip_type: &profile.ip_type,
+        is_hosting: profile.is_hosting,
+        is_proxy_or_vpn: profile.is_proxy_or_vpn,
+        is_tor: profile.is_tor,
         is_broadcast,
+        is_anycast,
+        is_blacklisted,
         region_supported,
         dual_channel_match,
         claude_edge_match,
         dns_proxy: &dns_proxy,
         dns_tun: &dns_tun,
         dns_leak,
+        dns_ecs_leak,
         ipv6_leak,
         ipv6_exposed_ip: ipv6_exposed_ip.as_deref(),
+        scamalytics_score,
         ippure_fraud_score,
         proxycheck_risk,
+        ipquery_risk,
         combined_fraud_score,
         ip_timezone: ip_timezone.as_deref(),
         target_timezone: &cfg.target_tz,
@@ -489,12 +605,14 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         city,
         isp,
         asn,
-        ip_type,
-        is_residential,
-        is_hosting,
-        is_proxy_or_vpn,
-        is_tor,
+        ip_type: profile.ip_type,
+        is_residential: profile.is_residential,
+        is_hosting: profile.is_hosting,
+        is_proxy_or_vpn: profile.is_proxy_or_vpn,
+        is_tor: profile.is_tor,
         is_broadcast,
+        is_anycast,
+        is_blacklisted,
         region_supported,
         ip_timezone,
         target_timezone: cfg.target_tz.clone(),
@@ -502,12 +620,15 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         claude_colo: claude_trace.colo,
         claude_tls: claude_trace.tls,
         claude_warp: claude_trace.warp,
+        scamalytics_score,
         ippure_fraud_score,
         proxycheck_risk,
+        ipquery_risk,
         combined_fraud_score,
         dns_proxy,
         dns_tun,
         dns_leak,
+        dns_ecs_leak,
         ipv6_leak,
         ipv6_exposed_ip,
         purity_score: final_score,
@@ -541,6 +662,8 @@ fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> PurityReport
         is_proxy_or_vpn: false,
         is_tor: false,
         is_broadcast: false,
+        is_anycast: false,
+        is_blacklisted: false,
         region_supported: false,
         ip_timezone: None,
         target_timezone: cfg.target_tz.clone(),
@@ -548,12 +671,15 @@ fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> PurityReport
         claude_colo: None,
         claude_tls: None,
         claude_warp: None,
+        scamalytics_score: None,
         ippure_fraud_score: None,
         proxycheck_risk: None,
+        ipquery_risk: None,
         combined_fraud_score: None,
         dns_proxy: DnsProbeInfo { ip: None, geo: None, leaked: false },
         dns_tun: DnsProbeInfo { ip: None, geo: None, leaked: false },
         dns_leak: false,
+        dns_ecs_leak: false,
         ipv6_leak: false,
         ipv6_exposed_ip: None,
         purity_score: 0,
@@ -591,7 +717,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_edns_response_validates_payload_and_detects_leaks() {
+    fn parse_edns_response_validates_payload_and_detects_dns_and_ecs_leaks() {
         let empty = serde_json::json!({});
         assert!(parse_edns_response(&empty).is_none());
 
@@ -601,14 +727,25 @@ mod tests {
         let clean = serde_json::json!({
             "dns": { "ip": "104.22.194.86", "geo": "United States - Cloudflare, Inc." }
         });
-        let info = parse_edns_response(&clean).expect("valid clean edns");
+        let (info, ecs_leaked) = parse_edns_response(&clean).expect("valid clean edns");
         assert_eq!(info.ip.as_deref(), Some("104.22.194.86"));
         assert!(!info.leaked);
+        assert!(!ecs_leaked);
 
         let leaked = serde_json::json!({
             "dns": { "ip": "202.96.128.86", "geo": "China - China Telecom" }
         });
-        let leaked_info = parse_edns_response(&leaked).expect("valid leaked edns");
+        let (leaked_info, _) = parse_edns_response(&leaked).expect("valid leaked edns");
         assert!(leaked_info.leaked);
+
+        // ECS leak: overseas Cloudflare resolver forwarding a China Telecom client subnet
+        let ecs_only = serde_json::json!({
+            "dns": { "ip": "104.22.194.86", "geo": "United States - Cloudflare, Inc." },
+            "edns": { "ip": "114.114.114.0", "geo": "China - China Telecom" }
+        });
+        let (ecs_info, ecs_flag) = parse_edns_response(&ecs_only).expect("valid ecs leak");
+        assert!(ecs_flag);
+        assert!(ecs_info.leaked);
+        assert!(ecs_info.geo.as_deref().unwrap_or("").contains("ECS:"));
     }
 }

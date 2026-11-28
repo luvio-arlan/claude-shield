@@ -96,6 +96,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if !RustCoreBridge.isGateKeepAliveEnabled() {
+            _ = RustCoreBridge.controlGateDaemon(action: "shutdown", reason: "app_exit")
+        }
         CoreWorkerClient.shared.shutdown()
     }
 

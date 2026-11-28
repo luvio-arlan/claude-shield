@@ -1,5 +1,6 @@
 use crate::config::ShieldConfig;
 use crate::detect::find_real_claude_cli;
+use crate::gate_ipc::{install_gate_launch_agent, remove_gate_launch_agent};
 use crate::guard::{current_uid, hide_original_claude_app};
 use crate::uninstall::remove_launch_agent;
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,10 @@ pub struct SetupOptions {
     pub hide_original: bool,
     pub enable_autostart: bool,
     pub enable_daily_patrol: bool,
+    pub enable_proxy_gate: bool,
+    pub gate_keep_alive: bool,
+    pub gate_block_telemetry: bool,
+    pub oauth_browser_mode: String,
     pub app_bundle_path: String,
 }
 
@@ -177,8 +182,37 @@ pub fn run_setup(cfg: &ShieldConfig, opts: &SetupOptions) -> SetupReport {
         let _ = fs::create_dir_all(d);
     }
 
+    let gate_port: u16 = if opts.proxy_port == 17897 { 17898 } else { 17897 };
+    let effective_client_port = if opts.enable_proxy_gate {
+        gate_port
+    } else {
+        opts.proxy_port
+    };
+    let clean_oauth_mode = if opts.oauth_browser_mode == "clipboard" {
+        "clipboard"
+    } else {
+        "capsule"
+    };
+
     let _ = fs::write(config_dir.join("expected_ip"), format!("{}\n", clean_ip));
     let _ = fs::write(config_dir.join("proxy_port"), format!("{}\n", opts.proxy_port));
+    let _ = fs::write(config_dir.join("gate_port"), format!("{}\n", gate_port));
+    let _ = fs::write(
+        config_dir.join("gate_enabled"),
+        if opts.enable_proxy_gate { "1\n" } else { "0\n" },
+    );
+    let _ = fs::write(
+        config_dir.join("gate_keep_alive"),
+        if opts.gate_keep_alive { "1\n" } else { "0\n" },
+    );
+    let _ = fs::write(
+        config_dir.join("gate_block_telemetry"),
+        if opts.gate_block_telemetry { "1\n" } else { "0\n" },
+    );
+    let _ = fs::write(
+        config_dir.join("oauth_browser_mode"),
+        format!("{}\n", clean_oauth_mode),
+    );
     let _ = fs::write(config_dir.join("target_tz"), format!("{}\n", clean_tz));
     let _ = fs::write(
         config_dir.join("hide_original"),
@@ -186,8 +220,15 @@ pub fn run_setup(cfg: &ShieldConfig, opts: &SetupOptions) -> SetupReport {
     );
     let _ = fs::write(config_dir.join("setup_complete"), "1\n");
     actions.push(format!(
-        "已锁定白名单出口 IP {} · 代理端口 :{} · 时区 {}",
-        clean_ip, opts.proxy_port, clean_tz
+        "已锁定白名单出口 IP {} · 上游代理 :{} · 0ms 闸门 {} · 时区 {}",
+        clean_ip,
+        opts.proxy_port,
+        if opts.enable_proxy_gate {
+            format!(":{}", gate_port)
+        } else {
+            "未启用".to_string()
+        },
+        clean_tz
     ));
 
     let core_dst = local_bin.join("claude-shield-core");
@@ -220,16 +261,27 @@ shopt -s nocasematch
 for arg in "$@"; do
   if [[ "${arg}" == *"claude.ai"* || "${arg}" == *"anthropic.com"* || "${arg}" == *"claude.com"* ]]; then
     printf '%s' "${arg}" | /usr/bin/pbcopy 2>/dev/null || true
+    MODE="$(tr -d '[:space:]' < "$HOME/.config/claude-guard/oauth_browser_mode" 2>/dev/null || echo "capsule")"
+    if [[ "${MODE}" != "clipboard" && -x "$HOME/.local/bin/claude-shield-core" ]]; then
+      if "$HOME/.local/bin/claude-shield-core" browser open-oauth --url "${arg}" >/dev/null 2>&1; then
+        printf '\n\033[1;32m🛡️ [Claude Shield] 已自动在纯净隔离浏览器打开 OAuth 授权页（链接已同步备份至剪贴板）\033[0m\n' >&2
+        exit 0
+      fi
+    fi
     printf '\n\033[1;33m🔒 [Claude Shield] 已拦截本机默认浏览器弹窗！\033[0m\n' >&2
-    printf '\033[0;36m授权链接已自动复制到剪贴板，请粘贴进 AdsPower 指纹浏览器完成授权：\033[0m\n%s\n\n' "${arg}" >&2
-    /usr/bin/osascript -e 'display notification "授权链接已自动复制到剪贴板，请粘贴进 AdsPower 指纹浏览器完成授权。" with title "Claude Shield · OAuth 弹窗已拦截"' >/dev/null 2>&1 || true
+    printf '\033[0;36m授权链接已自动复制到剪贴板，请粘贴进纯净隔离浏览器完成授权：\033[0m\n%s\n\n' "${arg}" >&2
+    /usr/bin/osascript -e 'display notification "授权链接已自动复制到剪贴板，请粘贴进纯净隔离浏览器完成授权。" with title "Claude Shield · OAuth 弹窗已拦截"' >/dev/null 2>&1 || true
     exit 0
   fi
 done
 exec /usr/bin/open "$@"
 "#;
     if write_executable(&guard_bin.join("open"), oauth_script).is_ok() {
-        actions.push("已部署 OAuth 系统浏览器弹窗拦截器（强制剪贴板转发）".to_string());
+        actions.push(if clean_oauth_mode == "capsule" {
+            "已部署 OAuth 弹窗拦截器（自动唤起纯净隔离浏览器 + 剪贴板双保险）".to_string()
+        } else {
+            "已部署 OAuth 系统浏览器弹窗拦截器（强制剪贴板转发）".to_string()
+        });
     }
 
     let guard_sh = format!(
@@ -238,9 +290,15 @@ exec /usr/bin/open "$@"
 set -euo pipefail
 EXPECTED_IP="${{EXPECTED_IP:-$(tr -d '[:space:]' < "$HOME/.config/claude-guard/expected_ip" 2>/dev/null || echo "{ip}")}}"
 PROXY_PORT="${{PROXY_PORT:-$(tr -d '[:space:]' < "$HOME/.config/claude-guard/proxy_port" 2>/dev/null || echo "{port}")}}"
+GATE_ENABLED="$(tr -d '[:space:]' < "$HOME/.config/claude-guard/gate_enabled" 2>/dev/null || echo "0")"
+GATE_PORT="$(tr -d '[:space:]' < "$HOME/.config/claude-guard/gate_port" 2>/dev/null || echo "{gport}")"
+ACTIVE_PORT="${{PROXY_PORT}}"
+if [[ "${{GATE_ENABLED}}" == "1" || "${{GATE_ENABLED}}" == "true" ]]; then
+  ACTIVE_PORT="${{GATE_PORT}}"
+fi
 TARGET_TZ="${{TARGET_TZ:-$(tr -d '[:space:]' < "$HOME/.config/claude-guard/target_tz" 2>/dev/null || echo "{tz}")}}"
-PROXY_HTTP="http://127.0.0.1:${{PROXY_PORT}}"
-PROXY_SOCKS="socks5h://127.0.0.1:${{PROXY_PORT}}"
+PROXY_HTTP="http://127.0.0.1:${{ACTIVE_PORT}}"
+PROXY_SOCKS="socks5h://127.0.0.1:${{ACTIVE_PORT}}"
 check_claude_guard() {{
   if [[ -x "$HOME/.local/bin/claude-shield-core" ]]; then
     "$HOME/.local/bin/claude-shield-core" gate
@@ -271,6 +329,7 @@ export_claude_env() {{
 "#,
         ip = clean_ip,
         port = opts.proxy_port,
+        gport = gate_port,
         tz = clean_tz
     );
     let _ = write_executable(&local_bin.join("claude-guard.sh"), &guard_sh);
@@ -343,9 +402,20 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
 
         let env = obj.entry("env").or_insert_with(|| serde_json::json!({}));
         if let Some(env_obj) = env.as_object_mut() {
+            let proxy_http = format!("http://127.0.0.1:{}", effective_client_port);
+            let proxy_socks = format!("socks5h://127.0.0.1:{}", effective_client_port);
             env_obj.insert("TZ".to_string(), serde_json::json!(clean_tz));
             env_obj.insert("LANG".to_string(), serde_json::json!("en_US.UTF-8"));
             env_obj.insert("LC_ALL".to_string(), serde_json::json!("en_US.UTF-8"));
+            env_obj.insert("HTTP_PROXY".to_string(), serde_json::json!(&proxy_http));
+            env_obj.insert("HTTPS_PROXY".to_string(), serde_json::json!(&proxy_http));
+            env_obj.insert("ALL_PROXY".to_string(), serde_json::json!(&proxy_socks));
+            env_obj.insert("http_proxy".to_string(), serde_json::json!(&proxy_http));
+            env_obj.insert("https_proxy".to_string(), serde_json::json!(&proxy_http));
+            env_obj.insert("all_proxy".to_string(), serde_json::json!(&proxy_socks));
+            env_obj.insert("NO_PROXY".to_string(), serde_json::json!("localhost,127.0.0.1,::1"));
+            env_obj.insert("no_proxy".to_string(), serde_json::json!("localhost,127.0.0.1,::1"));
+            env_obj.insert("NODE_USE_ENV_PROXY".to_string(), serde_json::json!("1"));
             env_obj.insert("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(), serde_json::json!("1"));
             env_obj.insert("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), serde_json::json!("1"));
             env_obj.insert("CLAUDE_CODE_ENABLE_TELEMETRY".to_string(), serde_json::json!("0"));
@@ -360,13 +430,31 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
     if let Ok(pretty) = serde_json::to_string_pretty(&settings_val) {
         if fs::write(&settings_path, format!("{}\n", pretty)).is_ok() {
             actions.push(format!(
-                "已加固 ~/.claude/settings.json（Seatbelt 沙盒 + TZ={} + en_US.UTF-8 + 全量去遥测）",
-                clean_tz
+                "已加固 ~/.claude/settings.json（Seatbelt 沙盒 + 硬代理 :{} + TZ={} + en_US.UTF-8 + 全量去遥测）",
+                effective_client_port, clean_tz
             ));
         }
     }
 
     let updated_cfg = ShieldConfig::from_home(cfg.home_dir.clone());
+    if opts.enable_proxy_gate {
+        if opts.gate_keep_alive {
+            if install_gate_launch_agent(&updated_cfg, true) {
+                actions.push(format!(
+                    "已部署 0ms 本地安全闸门常驻守护 (127.0.0.1:{} -> :{} · 退出 UI 不断线)",
+                    gate_port, opts.proxy_port
+                ));
+            }
+        } else {
+            remove_gate_launch_agent(&updated_cfg);
+            actions.push(format!(
+                "已启用 0ms 本地安全闸门 (127.0.0.1:{} · 随菜单栏退出即断流)",
+                gate_port
+            ));
+        }
+    } else {
+        remove_gate_launch_agent(&updated_cfg);
+    }
     if opts.hide_original {
         let hide_actions = hide_original_claude_app(&updated_cfg);
         if hide_actions.is_empty() {
@@ -501,6 +589,10 @@ mod tests {
             hide_original: false,
             enable_autostart: false,
             enable_daily_patrol: false,
+            enable_proxy_gate: false,
+            gate_keep_alive: false,
+            gate_block_telemetry: true,
+            oauth_browser_mode: "capsule".to_string(),
             app_bundle_path: "/Applications/Claude Shield.app".to_string(),
         };
         let report = run_setup(&cfg, &opts);
@@ -529,6 +621,10 @@ mod tests {
             hide_original: false,
             enable_autostart: false,
             enable_daily_patrol: false,
+            enable_proxy_gate: false,
+            gate_keep_alive: false,
+            gate_block_telemetry: true,
+            oauth_browser_mode: "capsule".to_string(),
             app_bundle_path: "/Applications/Claude Shield.app".to_string(),
         };
         let report = run_setup(&cfg, &opts);

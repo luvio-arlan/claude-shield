@@ -1,4 +1,5 @@
 use crate::config::ShieldConfig;
+use crate::gate_ipc::remove_gate_launch_agent;
 use crate::guard::current_uid;
 use crate::pf_guard::PF_ANCHOR_PATH;
 use crate::setup::BackupMeta;
@@ -74,8 +75,9 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
 
     let r1 = remove_launch_agent(&agents_dir.join("com.local.claude.shield.radar.plist"));
     let r2 = remove_launch_agent(&agents_dir.join("com.local.claude.shield.patrol.plist"));
-    if r1 || r2 {
-        restored.push("已关闭并移除开机自启雷达与每日定时巡检任务".to_string());
+    let r3 = remove_gate_launch_agent(cfg);
+    if r1 || r2 || r3 {
+        restored.push("已关闭并移除开机自启雷达、0ms 安全闸门与每日定时巡检任务".to_string());
     }
 
     let vault_dir = home.join(".local/apps");
@@ -144,6 +146,15 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                             "TZ",
                             "LANG",
                             "LC_ALL",
+                            "HTTP_PROXY",
+                            "HTTPS_PROXY",
+                            "ALL_PROXY",
+                            "http_proxy",
+                            "https_proxy",
+                            "all_proxy",
+                            "NO_PROXY",
+                            "no_proxy",
+                            "NODE_USE_ENV_PROXY",
                             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
                             "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
                             "CLAUDE_CODE_ENABLE_TELEMETRY",

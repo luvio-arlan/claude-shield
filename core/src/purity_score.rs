@@ -1,7 +1,8 @@
 use crate::purity::{DnsProbeInfo, RiskFactor};
 
-pub const BLOCKED_CLAUDE_REGIONS: &[&str] =
-    &["CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "VE"];
+pub const BLOCKED_CLAUDE_REGIONS: &[&str] = &[
+    "CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "VE", "AF",
+];
 
 const LEAKED_DNS_KEYWORDS: &[&str] = &[
     "china",
@@ -13,8 +14,12 @@ const LEAKED_DNS_KEYWORDS: &[&str] = &[
     "chinatelecom",
     "china unicom",
     "chinaunicom",
+    "unicom",
     "china mobile",
     "chinamobile",
+    "cmnet",
+    "railcom",
+    "tietong",
     "alidns",
     "alibaba",
     "tencent",
@@ -27,9 +32,25 @@ const LEAKED_DNS_KEYWORDS: &[&str] = &[
     "hkbn",
     "pccw",
     "hkt",
+    "hgc",
+    "hkix",
+    "smartone",
     "ctm",
     "bytedance",
     "huawei cloud",
+    "qihoo",
+    "dr.peng",
+    "great wall broadband",
+    "russia",
+    "russian federation",
+    "rostelecom",
+    "belarus",
+    "iran",
+    "north korea",
+    "syria",
+    "cuba",
+    "venezuela",
+    "afghanistan",
 ];
 
 pub(crate) fn is_dns_leaked(geo: &str) -> bool {
@@ -51,16 +72,28 @@ pub(crate) fn is_dns_verified(dns_proxy: &DnsProbeInfo, dns_tun: &DnsProbeInfo) 
 
 pub(crate) fn normalize_timezone(tz: &str) -> &str {
     match tz.trim() {
-        "US/Pacific" => "America/Los_Angeles",
-        "US/Eastern" => "America/New_York",
-        "US/Central" => "America/Chicago",
-        "US/Mountain" => "America/Denver",
+        "US/Pacific" | "PST8PDT" => "America/Los_Angeles",
+        "US/Eastern" | "EST5EDT" => "America/New_York",
+        "US/Central" | "CST6CDT" => "America/Chicago",
+        "US/Mountain" | "MST7MDT" => "America/Denver",
+        "US/Arizona" => "America/Phoenix",
+        "US/Alaska" => "America/Anchorage",
+        "US/Hawaii" => "Pacific/Honolulu",
+        "US/East-Indiana" => "America/Indiana/Indianapolis",
+        "US/Michigan" => "America/Detroit",
         "Asia/Calcutta" => "Asia/Kolkata",
         "Asia/Saigon" => "Asia/Ho_Chi_Minh",
-        "Asia/Chongqing" | "Asia/Harbin" | "Asia/Urumqi" => "Asia/Shanghai",
+        "Asia/Chongqing" | "Asia/Harbin" | "Asia/Urumqi" | "PRC" => "Asia/Shanghai",
+        "Hongkong" => "Asia/Hong_Kong",
+        "Japan" => "Asia/Tokyo",
+        "Singapore" => "Asia/Singapore",
+        "ROK" => "Asia/Seoul",
+        "ROC" => "Asia/Taipei",
+        "GB" | "GB-Eire" | "Europe/Belfast" => "Europe/London",
+        "Australia/ACT" | "Australia/NSW" | "Australia/Canberra" => "Australia/Sydney",
         "America/Montreal" => "America/Toronto",
         "Europe/Kiev" => "Europe/Kyiv",
-        "Etc/UTC" | "Etc/GMT" => "UTC",
+        "Etc/UTC" | "Etc/GMT" | "GMT" | "UCT" | "Universal" => "UTC",
         other => other,
     }
 }
@@ -68,7 +101,7 @@ pub(crate) fn normalize_timezone(tz: &str) -> &str {
 pub(crate) fn timezones_match(ip_tz: Option<&str>, target_tz: &str) -> bool {
     ip_tz
         .map(|tz| normalize_timezone(tz) == normalize_timezone(target_tz))
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
 pub(crate) struct PuritySignals<'a> {
@@ -86,21 +119,47 @@ pub(crate) struct PuritySignals<'a> {
     pub is_proxy_or_vpn: bool,
     pub is_tor: bool,
     pub is_broadcast: bool,
+    pub is_anycast: bool,
+    pub is_blacklisted: bool,
     pub region_supported: bool,
     pub dual_channel_match: bool,
     pub claude_edge_match: bool,
     pub dns_proxy: &'a DnsProbeInfo,
     pub dns_tun: &'a DnsProbeInfo,
     pub dns_leak: bool,
+    pub dns_ecs_leak: bool,
     pub ipv6_leak: bool,
     pub ipv6_exposed_ip: Option<&'a str>,
+    pub scamalytics_score: Option<u64>,
     pub ippure_fraud_score: Option<u64>,
     pub proxycheck_risk: Option<u64>,
+    pub ipquery_risk: Option<u64>,
     pub combined_fraud_score: Option<u64>,
     pub ip_timezone: Option<&'a str>,
     pub target_timezone: &'a str,
     pub timezone_aligned: bool,
     pub claude_warp: Option<&'a str>,
+}
+
+fn format_fraud_sources(s: &PuritySignals<'_>) -> String {
+    let mut parts = Vec::with_capacity(4);
+    if let Some(v) = s.scamalytics_score {
+        parts.push(format!("Scamalytics: {}", v));
+    }
+    if let Some(v) = s.proxycheck_risk {
+        parts.push(format!("ProxyCheck: {}", v));
+    }
+    if let Some(v) = s.ipquery_risk {
+        parts.push(format!("IPQuery: {}", v));
+    }
+    if let Some(v) = s.ippure_fraud_score {
+        parts.push(format!("IPPure: {}", v));
+    }
+    if parts.is_empty() {
+        "暂无可用欺诈评分源".to_string()
+    } else {
+        parts.join(" | ")
+    }
 }
 
 pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, String, Vec<RiskFactor>) {
@@ -146,11 +205,16 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
 
     let dns_verified = is_dns_verified(s.dns_proxy, s.dns_tun);
 
-    if s.dns_leak {
+    if s.dns_leak || s.dns_ecs_leak {
         score -= 35;
+        let title = if s.dns_ecs_leak && !s.dns_proxy.leaked && !s.dns_tun.leaked {
+            "检测到 EDNS 子网 (ECS) 泄露"
+        } else {
+            "检测到 DNS 地区泄露"
+        };
         factors.push(RiskFactor {
             severity: "critical".to_string(),
-            title: "检测到 DNS 地区泄露".to_string(),
+            title: title.to_string(),
             detail: format!(
                 "Proxy DNS: {} | TUN DNS: {}",
                 s.dns_proxy.geo.as_deref().unwrap_or("未知"),
@@ -169,7 +233,7 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
     } else {
         factors.push(RiskFactor {
             severity: "good".to_string(),
-            title: "零 DNS 泄露".to_string(),
+            title: "零 DNS / ECS 泄露".to_string(),
             detail: format!(
                 "解析出口: {}",
                 s.dns_tun
@@ -216,8 +280,8 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
         score -= 25;
         factors.push(RiskFactor {
             severity: "warn".to_string(),
-            title: "命中公共代理 / VPN 库".to_string(),
-            detail: format!("{} ({}) 被风控库标记为代理/VPN", s.asn, s.isp),
+            title: "命中公共代理 / VPN / 中继库".to_string(),
+            detail: format!("{} ({}) 被风控库标记为代理/VPN/Relay", s.asn, s.isp),
             penalty: -25,
         });
     } else if s.is_hosting {
@@ -237,41 +301,69 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
         });
     }
 
-    if s.is_broadcast {
+    if s.is_blacklisted {
+        score -= 25;
+        factors.push(RiskFactor {
+            severity: "critical".to_string(),
+            title: "命中外部威胁黑名单".to_string(),
+            detail: "该出口 IP 被 FireHOL/Spamhaus 等外部恶意黑名单收录，极易触发封控".to_string(),
+            penalty: -25,
+        });
+    }
+
+    if s.is_broadcast || s.is_anycast {
         score -= 8;
+        let (title, detail) = if s.is_anycast {
+            (
+                "Anycast 任播路由特征",
+                "IP 为全球任播共享段，出口归属不稳定，纯净度低于本地单播原生 IP",
+            )
+        } else {
+            (
+                "广播 IP 特征",
+                "IP 属于跨区广播段，纯净度略低于本地原生 IP",
+            )
+        };
         factors.push(RiskFactor {
             severity: "warn".to_string(),
-            title: "广播 IP 特征".to_string(),
-            detail: "IP 属于跨区广播段，纯净度略低于本地原生 IP".to_string(),
+            title: title.to_string(),
+            detail: detail.to_string(),
             penalty: -8,
         });
     }
 
     if let Some(fraud) = s.combined_fraud_score {
-        let pen = ((fraud as f64) * 0.35).round().min(30.0) as i32;
+        let (pen, sev, title) = if fraud <= 15 {
+            (0, "good", format!("多源欺诈风险极低: {}/100", fraud))
+        } else if fraud <= 35 {
+            let p = (((fraud - 15) as f64) * 0.35).ceil() as i32;
+            (p, "warn", format!("多源欺诈风险偏低: {}/100", fraud))
+        } else if fraud <= 60 {
+            let p = 7 + (((fraud - 35) as f64) * 0.55).round() as i32;
+            (p, "warn", format!("多源欺诈风险偏高: {}/100", fraud))
+        } else {
+            let p = (21 + (((fraud - 60) as f64) * 0.35).round() as i32).min(35);
+            (p, "critical", format!("多源欺诈高危预警: {}/100", fraud))
+        };
         if pen > 0 {
             score -= pen;
         }
-        let sev = if fraud <= 25 {
-            "good"
-        } else if fraud <= 55 {
-            "warn"
-        } else {
-            "critical"
-        };
         factors.push(RiskFactor {
             severity: sev.to_string(),
-            title: format!("多源欺诈风险分: {}/100", fraud),
-            detail: format!(
-                "IPPure: {} | ProxyCheck: {}",
-                s.ippure_fraud_score.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
-                s.proxycheck_risk.map(|v| v.to_string()).unwrap_or_else(|| "-".into())
-            ),
+            title,
+            detail: format_fraud_sources(s),
             penalty: -pen,
         });
     }
 
-    if !s.timezone_aligned {
+    if s.ip_timezone.is_none() {
+        factors.push(RiskFactor {
+            severity: "warn".to_string(),
+            title: "出口时区待确认".to_string(),
+            detail: format!("暂未获取到出口 IP 时区，当前注入时区 {}", s.target_timezone),
+            penalty: 0,
+        });
+    } else if !s.timezone_aligned {
         score -= 10;
         factors.push(RiskFactor {
             severity: "warn".to_string(),
@@ -322,31 +414,36 @@ mod tests {
 
     fn base_signals<'a>(dns: &'a DnsProbeInfo) -> PuritySignals<'a> {
         PuritySignals {
-            exit_ip: "45.77.12.34",
-            expected_ip: "45.77.12.34",
-            claude_edge_ip: "45.77.12.34",
-            tun_ip: "45.77.12.34",
+            exit_ip: "192.220.27.106",
+            expected_ip: "192.220.27.106",
+            claude_edge_ip: "192.220.27.106",
+            tun_ip: "192.220.27.106",
             country_code: "US",
             country: "United States",
             city: "Los Angeles",
-            isp: "AT&T",
-            asn: "AS7018",
-            ip_type: "原生家宽 / ISP",
+            isp: "NTT America, Inc.",
+            asn: "AS2914",
+            ip_type: "原生静态 ISP",
             is_hosting: false,
             is_proxy_or_vpn: false,
             is_tor: false,
             is_broadcast: false,
+            is_anycast: false,
+            is_blacklisted: false,
             region_supported: true,
             dual_channel_match: true,
             claude_edge_match: true,
             dns_proxy: dns,
             dns_tun: dns,
             dns_leak: false,
+            dns_ecs_leak: false,
             ipv6_leak: false,
             ipv6_exposed_ip: None,
-            ippure_fraud_score: Some(5),
+            scamalytics_score: Some(8),
+            ippure_fraud_score: Some(33),
             proxycheck_risk: Some(0),
-            combined_fraud_score: Some(3),
+            ipquery_risk: Some(0),
+            combined_fraud_score: Some(6),
             ip_timezone: Some("America/Los_Angeles"),
             target_timezone: "America/Los_Angeles",
             timezone_aligned: true,
@@ -357,11 +454,16 @@ mod tests {
     #[test]
     fn timezone_aliases_and_dns_keywords_match_accurately() {
         assert!(timezones_match(Some("US/Pacific"), "America/Los_Angeles"));
+        assert!(timezones_match(Some("PST8PDT"), "America/Los_Angeles"));
+        assert!(timezones_match(Some("Japan"), "Asia/Tokyo"));
         assert!(timezones_match(Some("Etc/UTC"), "UTC"));
         assert!(!timezones_match(Some("Asia/Shanghai"), "America/Los_Angeles"));
+        assert!(!timezones_match(None, "America/Los_Angeles"));
         assert!(is_dns_leaked("China Telecom Jiangsu"));
+        assert!(is_dns_leaked("Russia - Rostelecom"));
         assert!(!is_dns_leaked("Cloudflare, Inc. Los Angeles"));
         assert!(!is_region_supported("CN"));
+        assert!(!is_region_supported("AF"));
         assert!(is_region_supported("US"));
     }
 
@@ -369,20 +471,21 @@ mod tests {
     fn purity_scoring_grades_s_a_b_c_f_deterministically() {
         let dns = DnsProbeInfo {
             ip: Some("1.1.1.1".into()),
-            geo: Some("Cloudflare".into()),
+            geo: Some("United States - Cloudflare, Inc.".into()),
             leaked: false,
         };
         let clean = base_signals(&dns);
-        let (s_score, s_grade, _, _) = evaluate_purity_score(&clean);
+        let (s_score, s_grade, _, s_factors) = evaluate_purity_score(&clean);
         assert_eq!(s_grade, "S");
-        assert!(s_score >= 90);
+        assert_eq!(s_score, 100);
+        assert!(s_factors.iter().all(|f| !(f.severity == "good" && f.penalty < 0)));
 
         let mut hosting = base_signals(&dns);
         hosting.is_hosting = true;
-        hosting.combined_fraud_score = Some(5);
+        hosting.combined_fraud_score = Some(10);
         let (a_score, a_grade, _, _) = evaluate_purity_score(&hosting);
         assert_eq!(a_grade, "A");
-        assert_eq!(a_score, 78);
+        assert_eq!(a_score, 80);
 
         let mut medium = base_signals(&dns);
         medium.is_proxy_or_vpn = true;

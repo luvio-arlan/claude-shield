@@ -1,6 +1,12 @@
+pub mod app_vault;
+pub mod browser_capsule;
+pub mod browser_engine;
 pub mod config;
 pub mod detect;
 pub mod ffi;
+pub mod fingerprint;
+pub mod gate_ipc;
+pub mod gate_policy;
 pub mod guard;
 pub mod latency;
 pub mod patrol;
@@ -8,7 +14,9 @@ pub mod pf_guard;
 pub mod probe;
 pub mod probe_pool;
 pub mod proc_audit;
+pub mod proxy_gate;
 pub mod purity;
+pub mod purity_intel;
 pub mod purity_score;
 pub mod setup;
 pub mod uninstall;
@@ -95,6 +103,11 @@ pub fn evaluate_gate_with_probes(
         error = Some(format!(
             "默认路由（TUN）出口 IP 异常（当前: {}，期望: {}）。",
             tun.ip, cfg.expected_ip
+        ));
+    } else if !edge.reachable || edge.ip != cfg.expected_ip {
+        error = Some(format!(
+            "Claude 边缘出口 IP 异常（当前: {}，期望: {}）。",
+            edge.ip, cfg.expected_ip
         ));
     } else if let Some(ref loc) = edge.loc {
         if !is_region_supported(loc) {

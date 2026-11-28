@@ -14,10 +14,15 @@ enum ShieldTab: String, CaseIterable {
 final class ShieldViewModel: ObservableObject {
     @Published var snapshot: TelemetrySnapshot
     @Published var purity: PurityReport?
+    @Published var gateStatus: ProxyGateStatusModel?
+    @Published var pfStatus: PfGuardStatusModel?
+    @Published var browserCapsule: BrowserCapsuleSnapshotModel?
     @Published var selectedTab: ShieldTab = .radar
     @Published var isRefreshing: Bool = false
     @Published var isAuditing: Bool = false
     @Published var isCheckingLaunch: Bool = false
+    @Published var isLaunchingBrowser: Bool = false
+    @Published var isTogglingPf: Bool = false
     @Published var autoKillOnBreach: Bool {
         didSet { UserDefaults.standard.set(autoKillOnBreach, forKey: "autoKillOnBreach") }
     }
@@ -110,6 +115,7 @@ final class ShieldViewModel: ObservableObject {
             if needsLive || snapshot.api_latency.warm_rtt_ms == nil {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
+            refreshGateAndBrowserStatus()
         }
     }
 
@@ -122,6 +128,7 @@ final class ShieldViewModel: ObservableObject {
             if needsLive || snapshot.api_latency.warm_rtt_ms == nil {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
+            refreshGateAndBrowserStatus()
         }
     }
 
@@ -163,7 +170,18 @@ final class ShieldViewModel: ObservableObject {
 
     nonisolated private static func captureConfigFilesStamp(configDir: String) -> String {
         let fm = FileManager.default
-        let names = ["expected_ip", "proxy_port", "target_tz", "hide_original"]
+        let names = [
+            "expected_ip",
+            "proxy_port",
+            "gate_port",
+            "gate_enabled",
+            "gate_keep_alive",
+            "gate_block_telemetry",
+            "browser_engine",
+            "oauth_browser_mode",
+            "target_tz",
+            "hide_original"
+        ]
         return names.map { name in
             let path = "\(configDir)/\(name)"
             guard let attrs = try? fm.attributesOfItem(atPath: path) else { return "\(name):-" }
@@ -244,12 +262,14 @@ final class ShieldViewModel: ObservableObject {
             }
         }
 
-        // True system sleep pauses active network polling; screen sleep / lock NEVER blinds watchers or auto-kill!
+        // True system sleep synchronously freezes the 0ms Proxy Gate BEFORE macOS suspends;
+        // screen sleep / lock NEVER blinds watchers or auto-kill!
         let willSleepObs = wsCenter.addObserver(
             forName: NSWorkspace.willSleepNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            _ = RustCoreBridge.controlGateDaemon(action: "freeze", reason: "system_sleep")
             Task { @MainActor in
                 guard let self else { return }
                 self.isSystemAsleep = true
@@ -271,6 +291,7 @@ final class ShieldViewModel: ObservableObject {
                 self.consecutiveUnreachableCount = 0
                 self.mihomoMonitor.setPaused(false)
                 self.rescheduleTimer()
+                self.auditDefensesImmediately()
                 let mode: TelemetryProbeMode = self.isUIVisible ? .full : .light
                 self.refresh(force: true, mode: mode, resetPool: true)
                 if wasAsleep {
@@ -523,21 +544,48 @@ final class ShieldViewModel: ObservableObject {
 
         if result.isSafe {
             self.consecutiveUnreachableCount = 0
+            let mode = result.defenses.gateModeValue
+            if result.defenses.isGateRunning && (mode == "frozen_sleep" || mode == "tripped_drift") {
+                self.controlGateDaemon(action: "open", reason: nil, toast: "出口已验真恢复白名单，0ms 闸门已自动放行")
+            } else if self.isUIVisible {
+                self.refreshGateStatusOnly()
+            }
             return
         }
 
         if self.autoKillOnBreach {
             var killedAllSessions = false
-            if result.anyClaudeRunning && result.isConfirmedNetworkBreach {
+            let gateActive = result.defenses.isGateRunning
+            if result.isConfirmedNetworkBreach {
                 let reason: String
                 if result.regionBanned {
                     let loc = result.claude_edge.loc ?? result.tun.loc ?? "高危地区"
-                    reason = "检测到封禁出口地区（\(loc)），已自动急停所有 Claude 桌面版与终端进程！"
+                    reason = "检测到封禁出口地区（\(loc)）"
                 } else {
-                    reason = "检测到出口 IP 漂移（Claude 边缘: \(result.proxy.ip) / TUN: \(result.tun.ip)），已自动急停所有 Claude 桌面版与终端进程！"
+                    reason = "检测到出口 IP 漂移（Claude 边缘: \(result.proxy.ip) / TUN: \(result.tun.ip)）"
                 }
-                self.emergencyKillClaude(includeCLI: true, reason: reason)
-                killedAllSessions = true
+                if gateActive {
+                    self.controlGateDaemon(
+                        action: "trip",
+                        reason: result.regionBanned ? "region_banned" : "ip_drift",
+                        toast: "\(reason)，已 0ms 熔断闸门（对话已保留，切回节点自动恢复）"
+                    )
+                    if result.desktopUnprotected {
+                        self.emergencyKillClaude(includeCLI: false, reason: "\(reason)，且桌面版未绑定安全闸门，已自动急停！")
+                    }
+                    if result.hasUnprotectedCLI {
+                        self.killUnprotectedCLI(
+                            pids: result.defenses.unprotected_cli_pids,
+                            details: result.defenses.unprotectedCLIDetails
+                        )
+                    }
+                } else if result.anyClaudeRunning {
+                    self.emergencyKillClaude(
+                        includeCLI: true,
+                        reason: "\(reason)，已自动急停所有 Claude 桌面版与终端进程！"
+                    )
+                    killedAllSessions = true
+                }
             } else {
                 if result.desktopUnprotected {
                     self.emergencyKillClaude(
@@ -553,14 +601,22 @@ final class ShieldViewModel: ObservableObject {
                 }
             }
 
-            if !killedAllSessions && result.anyClaudeRunning && (!result.proxyOK || !result.tunOK) {
+            if !killedAllSessions && (!result.proxyOK || !result.tunOK) {
                 self.consecutiveUnreachableCount += 1
                 if self.consecutiveUnreachableCount >= 2 {
                     self.consecutiveUnreachableCount = 0
-                    self.emergencyKillClaude(
-                        includeCLI: true,
-                        reason: "连续检测到代理/TUN 通道中断，已自动急停所有 Claude 桌面版与终端进程（Fail-Closed）！"
-                    )
+                    if gateActive {
+                        self.controlGateDaemon(
+                            action: "trip",
+                            reason: "upstream_down",
+                            toast: "连续检测到上游代理中断，0ms 安全闸门已 Fail-Closed 熔断"
+                        )
+                    } else if result.anyClaudeRunning {
+                        self.emergencyKillClaude(
+                            includeCLI: true,
+                            reason: "连续检测到代理/TUN 通道中断，已自动急停所有 Claude 桌面版与终端进程（Fail-Closed）！"
+                        )
+                    }
                 } else {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                         guard let self = self, !self.isSystemAsleep else { return }

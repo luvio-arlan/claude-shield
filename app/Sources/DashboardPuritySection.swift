@@ -132,12 +132,13 @@ extension ShieldDashboardView {
                                 Spacer(minLength: 8)
 
                                 if f.penalty < 0 {
+                                    let penColor = f.severity == "good" ? labelColor : (f.severity == "warn" ? warnAmber : dangerRed)
                                     Text("\(f.penalty)")
                                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                        .foregroundColor(f.severity == "warn" ? warnAmber : dangerRed)
+                                        .foregroundColor(penColor)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .background(Capsule().fill((f.severity == "warn" ? warnAmber : dangerRed).opacity(0.12)))
+                                        .background(Capsule().fill(penColor.opacity(0.12)))
                                 } else {
                                     Text("通过")
                                         .font(.system(size: 10, weight: .medium))

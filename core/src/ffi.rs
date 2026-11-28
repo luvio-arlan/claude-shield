@@ -1,10 +1,16 @@
+use crate::browser_capsule::{
+    inspect_browser_capsule, launch_browser_capsule, regenerate_capsule_fingerprint,
+    set_browser_engine_preference, set_oauth_browser_mode,
+};
 use crate::config::ShieldConfig;
 use crate::detect::detect_environment;
+use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status, send_gate_control};
 use crate::guard::{
     audit_local_defenses, hide_original_claude_app, kill_claude_sessions, kill_pids,
     spawn_hardened_claude_desktop, LaunchDesktopOutcome,
 };
 use crate::patrol::run_daily_patrol;
+use crate::pf_guard::pf_guard_status;
 use crate::probe::ProbePool;
 use crate::purity::run_purity_audit;
 use crate::worker::{should_flush_telemetry_cache, telemetry_cache_signature};
@@ -417,6 +423,138 @@ pub extern "C" fn claude_shield_reset_pool() -> bool {
         return false;
     }
     reply_rx.recv().unwrap_or(false)
+}
+
+#[no_mangle]
+pub extern "C" fn claude_shield_gate_daemon_status_json() -> *mut c_char {
+    let cfg = ShieldConfig::load_cached();
+    let status = query_gate_status(&cfg);
+    into_raw_c_string(serde_json::to_string(&status).ok())
+}
+
+/// Control the 0ms Fail-Closed Proxy Gate daemon synchronously over local Unix IPC.
+///
+/// # Safety
+/// `action` and `reason` must either be null or valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_gate_daemon_control_json(
+    action: *const c_char,
+    reason: *const c_char,
+) -> *mut c_char {
+    let cfg = ShieldConfig::load_cached();
+    let act = if action.is_null() {
+        "status"
+    } else {
+        unsafe { CStr::from_ptr(action) }.to_str().unwrap_or("status")
+    };
+    let rsn = if reason.is_null() {
+        None
+    } else {
+        unsafe { CStr::from_ptr(reason) }
+            .to_str()
+            .ok()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let out = match act {
+        "start" => ensure_gate_daemon_started(&cfg),
+        "status" => Ok(query_gate_status(&cfg)),
+        other => send_gate_control(&cfg, other, rsn),
+    };
+    match out {
+        Ok(st) => into_raw_c_string(serde_json::to_string(&st).ok()),
+        Err(_) => into_raw_c_string(serde_json::to_string(&query_gate_status(&cfg)).ok()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn claude_shield_pf_status_json() -> *mut c_char {
+    let st = pf_guard_status();
+    into_raw_c_string(serde_json::to_string(&st).ok())
+}
+
+#[no_mangle]
+pub extern "C" fn claude_shield_browser_status_json() -> *mut c_char {
+    let cfg = ShieldConfig::load_cached();
+    let snap = inspect_browser_capsule(&cfg, "primary");
+    into_raw_c_string(serde_json::to_string(&snap).ok())
+}
+
+/// Launch the hardened Shield Browser Capsule on `url` (or default claude.ai).
+///
+/// # Safety
+/// `url` and `engine_override` must either be null or valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_browser_launch_json(
+    url: *const c_char,
+    engine_override: *const c_char,
+) -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    let url_opt = if url.is_null() {
+        None
+    } else {
+        unsafe { CStr::from_ptr(url) }
+            .to_str()
+            .ok()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let eng_opt = if engine_override.is_null() {
+        None
+    } else {
+        unsafe { CStr::from_ptr(engine_override) }
+            .to_str()
+            .ok()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let out = launch_browser_capsule(&cfg, "primary", url_opt, eng_opt);
+    into_raw_c_string(serde_json::to_string(&out).ok())
+}
+
+/// Persist selected browser engine preference and return updated capsule snapshot.
+///
+/// # Safety
+/// `engine_id` must either be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_browser_set_engine_json(
+    engine_id: *const c_char,
+) -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    let id = if engine_id.is_null() {
+        "auto"
+    } else {
+        unsafe { CStr::from_ptr(engine_id) }.to_str().unwrap_or("auto")
+    };
+    match set_browser_engine_preference(&cfg, id) {
+        Ok(snap) => into_raw_c_string(serde_json::to_string(&snap).ok()),
+        Err(_) => into_raw_c_string(serde_json::to_string(&inspect_browser_capsule(&cfg, "primary")).ok()),
+    }
+}
+
+/// Persist OAuth browser handoff mode (`capsule` or `clipboard`).
+///
+/// # Safety
+/// `mode` must either be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_browser_set_oauth_mode_json(
+    mode: *const c_char,
+) -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    let m = if mode.is_null() {
+        "capsule"
+    } else {
+        unsafe { CStr::from_ptr(mode) }.to_str().unwrap_or("capsule")
+    };
+    let ok = set_oauth_browser_mode(&cfg, m).is_ok();
+    into_raw_c_string(Some(serde_json::json!({ "ok": ok, "mode": m }).to_string()))
+}
+
+#[no_mangle]
+pub extern "C" fn claude_shield_browser_regen_fp_json() -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    let fp = regenerate_capsule_fingerprint(&cfg, "primary");
+    into_raw_c_string(serde_json::to_string(&fp).ok())
 }
 
 #[no_mangle]

@@ -165,7 +165,9 @@ extension ShieldDashboardView {
                     dashboardMetricTile(
                         icon: "lock.shield.fill",
                         title: "OAuth 门禁",
-                        value: d.oauth_locked ? "AdsPower-Only" : "未锁定",
+                        value: d.oauth_locked
+                            ? ((vm.browserCapsule?.oauth_browser_mode ?? "capsule") == "capsule" ? "纯净舱接管" : "剪贴板模式")
+                            : "未锁定",
                         ok: d.oauth_locked
                     )
                     dashboardMetricTile(
@@ -224,15 +226,27 @@ extension ShieldDashboardView {
                 }
             }
 
-            if vm.snapshot.anyClaudeRunning {
+            HStack(spacing: 14) {
                 dashboardActionTile(
-                    icon: "stop.circle.fill",
-                    title: vm.snapshot.hasActiveCLI ? "急停全部 Claude 进程（桌面版 + CLI）" : "急停 Claude 桌面版",
-                    isLoading: false,
-                    tint: dangerRed,
-                    isDestructive: true
+                    icon: "safari.fill",
+                    title: vm.isLaunchingBrowser ? "正在启动纯净隔离浏览器..." : "安全打开 Claude 网页（隔离舱）",
+                    isLoading: vm.isLaunchingBrowser,
+                    tint: titaniumAccent,
+                    isDestructive: false
                 ) {
-                    vm.emergencyKillClaude(includeCLI: true)
+                    vm.launchShieldBrowser()
+                }
+
+                if vm.snapshot.anyClaudeRunning {
+                    dashboardActionTile(
+                        icon: "stop.circle.fill",
+                        title: vm.snapshot.hasActiveCLI ? "急停全部 Claude 进程" : "急停 Claude 桌面版",
+                        isLoading: false,
+                        tint: dangerRed,
+                        isDestructive: true
+                    ) {
+                        vm.emergencyKillClaude(includeCLI: true)
+                    }
                 }
             }
         }

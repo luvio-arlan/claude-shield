@@ -177,6 +177,10 @@ enum RustCoreBridge {
         hideOriginal: Bool,
         autostart: Bool,
         patrol: Bool,
+        enableProxyGate: Bool = true,
+        gateKeepAlive: Bool = true,
+        gateBlockTelemetry: Bool = true,
+        oauthBrowserMode: String = "capsule",
         appPath: String
     ) -> SetupReportModel? {
         var args = [
@@ -184,13 +188,110 @@ enum RustCoreBridge {
             "--ip", ip.trimmingCharacters(in: .whitespacesAndNewlines),
             "--port", String(port),
             "--tz", tz.trimmingCharacters(in: .whitespacesAndNewlines),
+            "--oauth-mode", oauthBrowserMode,
             "--app-path", appPath
         ]
         if !hideOriginal { args.append("--no-hide") }
         if !autostart { args.append("--no-autostart") }
         if !patrol { args.append("--no-patrol") }
+        if !enableProxyGate { args.append("--no-gate") }
+        if !gateKeepAlive { args.append("--no-gate-keepalive") }
+        if !gateBlockTelemetry { args.append("--no-telemetry-block") }
         guard let data = runCore(args) else { return nil }
         return try? decoder.decode(SetupReportModel.self, from: data)
+    }
+
+    static func fetchGateDaemonStatus() -> ProxyGateStatusModel? {
+        CoreWorkerClient.shared.fetchGateDaemonStatus()
+    }
+
+    @discardableResult
+    static func controlGateDaemon(action: String, reason: String? = nil) -> ProxyGateStatusModel? {
+        CoreWorkerClient.shared.controlGateDaemon(action: action, reason: reason)
+    }
+
+    static func isGateKeepAliveEnabled() -> Bool {
+        let url = cacheDir.appendingPathComponent("gate_keep_alive")
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return true }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed != "0" && trimmed != "false"
+    }
+
+    static func isGateEnabledConfig() -> Bool {
+        let url = cacheDir.appendingPathComponent("gate_enabled")
+        if let raw = try? String(contentsOf: url, encoding: .utf8) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return trimmed != "0" && trimmed != "false"
+        }
+        let plist = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/com.local.claude.shield.gate.plist")
+        return FileManager.default.fileExists(atPath: plist.path)
+    }
+
+    static func isGateBlockTelemetryEnabled() -> Bool {
+        let url = cacheDir.appendingPathComponent("gate_block_telemetry")
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return true }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed != "0" && trimmed != "false"
+    }
+
+    static func fetchPfStatus() -> PfGuardStatusModel? {
+        CoreWorkerClient.shared.fetchPfStatus()
+    }
+
+    static func togglePfGuardPrivileged(enable: Bool) -> (ok: Bool, message: String) {
+        let bin = coreBinaryPath
+        guard FileManager.default.isExecutableFile(atPath: bin) else {
+            return (false, "未找到 claude-shield-core 可执行文件，请先完成防护部署")
+        }
+        let sub = enable ? "enable" : "disable"
+        let escapedBin = bin.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let shellCmd = "\\\"\(escapedBin)\\\" pf-guard \(sub)"
+        let script = "do shell script \"\(shellCmd)\" with administrator privileges"
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", script]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        do {
+            try proc.run()
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            if proc.terminationStatus == 0 {
+                let text = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return (true, text.isEmpty ? (enable ? "已启用内核级 pf 防泄露盾" : "已关闭内核级 pf 防泄露盾") : text)
+            }
+            let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if errText.contains("User canceled") || errText.contains("-128") {
+                return (false, "已取消管理员授权")
+            }
+            return (false, errText.isEmpty ? "内核 pf 锚点操作失败" : errText)
+        } catch {
+            return (false, "无法唤起系统授权弹窗：\(error.localizedDescription)")
+        }
+    }
+
+    static func fetchBrowserStatus() -> BrowserCapsuleSnapshotModel? {
+        CoreWorkerClient.shared.fetchBrowserStatus()
+    }
+
+    static func launchBrowserCapsule(url: String? = nil, engineOverride: String? = nil) -> BrowserLaunchOutcomeModel? {
+        CoreWorkerClient.shared.launchBrowserCapsule(url: url, engineOverride: engineOverride)
+    }
+
+    static func setBrowserEngine(_ engineID: String) -> BrowserCapsuleSnapshotModel? {
+        CoreWorkerClient.shared.setBrowserEngine(engineID)
+    }
+
+    static func setOAuthBrowserMode(_ mode: String) -> Bool {
+        CoreWorkerClient.shared.setOAuthBrowserMode(mode)
+    }
+
+    static func regenerateBrowserFingerprint() -> BrowserFingerprintModel? {
+        CoreWorkerClient.shared.regenerateBrowserFingerprint()
     }
 
     static func runUninstall() -> UninstallReportModel? {

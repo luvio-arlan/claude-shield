@@ -249,7 +249,7 @@ extension ShieldViewModel {
                 self.onStatusChange?(self.snapshot, p)
             }
 
-            let shouldIntercept = !ctx.gateOK || ctx.ipChangedFromLast || ctx.purityBelowThreshold
+            let shouldIntercept = !ctx.gateOK || ctx.ipChangedFromLast || ctx.purityBelowThreshold || ctx.isCritical
             if shouldIntercept {
                 self.onRequestClosePopover?()
                 self.onShowLaunchGuard?(ctx)
@@ -453,6 +453,128 @@ extension ShieldViewModel {
                 NSApp.activate(ignoringOtherApps: true)
                 done.runModal()
                 NSApplication.shared.terminate(nil)
+            }
+        }
+    }
+
+    // MARK: - 0ms Local Proxy Gate, Kernel PF Guard & Shield Browser Capsule Actions
+
+    func refreshGateStatusOnly() {
+        Task.detached(priority: .utility) {
+            let st = RustCoreBridge.fetchGateDaemonStatus()
+            await MainActor.run {
+                if let st = st {
+                    self.gateStatus = st
+                }
+            }
+        }
+    }
+
+    func refreshGateAndBrowserStatus() {
+        Task.detached(priority: .utility) {
+            let gate = RustCoreBridge.fetchGateDaemonStatus()
+            let pf = RustCoreBridge.fetchPfStatus()
+            let browser = RustCoreBridge.fetchBrowserStatus()
+            await MainActor.run {
+                if let gate = gate { self.gateStatus = gate }
+                if let pf = pf { self.pfStatus = pf }
+                if let browser = browser { self.browserCapsule = browser }
+            }
+        }
+    }
+
+    func controlGateDaemon(action: String, reason: String? = nil, toast: String? = nil) {
+        Task.detached(priority: .userInitiated) {
+            let updated = RustCoreBridge.controlGateDaemon(action: action, reason: reason)
+            await MainActor.run {
+                if let updated = updated {
+                    self.gateStatus = updated
+                }
+                if let toast = toast {
+                    self.showToast(toast)
+                }
+                self.auditDefensesImmediately()
+            }
+        }
+    }
+
+    func togglePfGuard(enable: Bool) {
+        guard !isTogglingPf else { return }
+        isTogglingPf = true
+        Task.detached(priority: .userInitiated) {
+            let result = RustCoreBridge.togglePfGuardPrivileged(enable: enable)
+            let freshPf = RustCoreBridge.fetchPfStatus()
+            await MainActor.run {
+                self.isTogglingPf = false
+                if let freshPf = freshPf {
+                    self.pfStatus = freshPf
+                }
+                self.showToast(result.message)
+                self.auditDefensesImmediately()
+            }
+        }
+    }
+
+    func launchShieldBrowser(url: String? = nil, engineOverride: String? = nil) {
+        guard !isLaunchingBrowser else { return }
+        isLaunchingBrowser = true
+        onRequestClosePopover?()
+        Task.detached(priority: .userInitiated) {
+            let out = RustCoreBridge.launchBrowserCapsule(url: url, engineOverride: engineOverride)
+            let freshGate = RustCoreBridge.fetchGateDaemonStatus()
+            await MainActor.run {
+                self.isLaunchingBrowser = false
+                if let freshGate = freshGate {
+                    self.gateStatus = freshGate
+                }
+                if let out = out {
+                    self.showToast(out.message)
+                } else {
+                    self.showToast("无法启动纯净隔离浏览器，请确认核心引擎状态")
+                }
+            }
+        }
+    }
+
+    func selectBrowserEngine(_ engineID: String) {
+        Task.detached(priority: .userInitiated) {
+            let updated = RustCoreBridge.setBrowserEngine(engineID)
+            await MainActor.run {
+                if let updated = updated {
+                    self.browserCapsule = updated
+                    let name = updated.engines.first(where: { $0.id == engineID })?.name ?? engineID
+                    self.showToast("已切换隔离浏览器引擎：\(name)")
+                }
+            }
+        }
+    }
+
+    func setOAuthBrowserMode(_ mode: String) {
+        Task.detached(priority: .userInitiated) {
+            let ok = RustCoreBridge.setOAuthBrowserMode(mode)
+            let updated = RustCoreBridge.fetchBrowserStatus()
+            await MainActor.run {
+                if let updated = updated {
+                    self.browserCapsule = updated
+                }
+                if ok {
+                    self.showToast(mode == "capsule" ? "OAuth 授权将自动在纯净浏览器打开" : "OAuth 授权已切回剪贴板复制模式")
+                }
+            }
+        }
+    }
+
+    func regenerateBrowserFingerprint() {
+        Task.detached(priority: .userInitiated) {
+            let fp = RustCoreBridge.regenerateBrowserFingerprint()
+            let updated = RustCoreBridge.fetchBrowserStatus()
+            await MainActor.run {
+                if let updated = updated {
+                    self.browserCapsule = updated
+                }
+                if let fp = fp {
+                    self.showToast("已刷新本机一致指纹种子 #\(fp.seed)（\(fp.screen_width)×\(fp.screen_height)）")
+                }
             }
         }
     }

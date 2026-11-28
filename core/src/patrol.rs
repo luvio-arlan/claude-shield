@@ -48,14 +48,24 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
             purity.claude_edge_ip, purity.tun_ip, cfg.expected_ip
         ));
     }
-    if purity.dns_leak {
+    if purity.dns_ecs_leak {
+        alerts.push("检测到 EDNS Client Subnet (ECS) 地区泄露".to_string());
+    } else if purity.dns_leak {
         alerts.push("检测到 DNS 泄露至高风险地区运营商".to_string());
+    } else if !purity.dns_verified() {
+        alerts.push("DNS 泄露探测未完成，请复检解析出口".to_string());
     }
     if purity.ipv6_leak {
         alerts.push(format!(
             "检测到原生 IPv6 泄露 ({})",
             purity.ipv6_exposed_ip.as_deref().unwrap_or("unknown")
         ));
+    }
+    if purity.is_tor {
+        alerts.push("检测到 Tor 匿名出口节点（封号高危）".to_string());
+    }
+    if purity.is_blacklisted {
+        alerts.push("当前出口 IP 命中外部威胁黑名单（极高风控）".to_string());
     }
     if purity.purity_score < 70 {
         alerts.push(format!(
@@ -75,6 +85,9 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
     }
     if !defenses.sandbox_enabled {
         alerts.push("~/.claude/settings.json 的 Seatbelt 沙盒未开启".to_string());
+    }
+    if !defenses.telemetry_disabled {
+        alerts.push("~/.claude/settings.json 的去遥测环境变量未完整生效".to_string());
     }
 
     let desktop_unprotected = defenses.desktop_pid.is_some()
@@ -117,7 +130,10 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
         || !purity.claude_edge_match
         || !purity.region_supported
         || purity.dns_leak
-        || purity.ipv6_leak;
+        || purity.dns_ecs_leak
+        || purity.ipv6_leak
+        || purity.is_tor
+        || purity.is_blacklisted;
 
     if auto_kill && critical_network_breach {
         if !desktop_killed && defenses.desktop_pid.is_some() {
