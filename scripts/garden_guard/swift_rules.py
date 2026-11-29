@@ -1,0 +1,327 @@
+"""Swift / SwiftUI app + Aegis invariants."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+
+from .common import *  # noqa: F401,F403
+
+
+def check_swift_guardrails(errors: list[str]) -> None:
+    files = swift_files()
+    if not files:
+        errors.append(fail("SWIFT_SOURCES_MISSING", "No Swift files found in app/Sources/.", "Keep modular Swift sources in app/Sources/*.swift."))
+        return
+
+    all_swift = "\n".join(p.read_text(encoding="utf-8") for p in files)
+
+    dashboard_texts = [
+        (p.name, p.read_text(encoding="utf-8"))
+        for p in files
+        if p.name.startswith("Dashboard") and p.name != "DashboardState.swift"
+    ]
+    for name, body in dashboard_texts:
+        if ".onTapGesture" in body:
+            errors.append(
+                fail(
+                    "NO_ROOT_TAP_GESTURE_ON_WINDOW",
+                    f"Found .onTapGesture inside {name}.",
+                    "Remove .onTapGesture so AppKit's isMovableByWindowBackground = true can drag the window smoothly.",
+                )
+            )
+        micro_fonts = re.findall(r"\.font\(\.system\(size:\s*([0-9]+(?:\.[0-9]+)?)", body)
+        too_small = [s for s in micro_fonts if float(s) < 10.0]
+        if too_small:
+            errors.append(
+                fail(
+                    "NO_MICRO_FONT_IN_CONSOLE",
+                    f"Found sub-10pt micro-fonts in {name}: {sorted(set(too_small))}.",
+                    "Keep all Console typography >= 10pt (>= 11pt for captions/metadata, >= 13.5pt for nav/values).",
+                )
+            )
+
+    for pop_name in ("PopoverView.swift", "PopoverSections.swift"):
+        pop_path = APP_SOURCES_DIR / pop_name
+        if pop_path.exists():
+            pop_fonts = re.findall(r"\.font\(\.system\(size:\s*([0-9]+(?:\.[0-9]+)?)", pop_path.read_text(encoding="utf-8"))
+            too_small_pop = [s for s in pop_fonts if float(s) < 11.0]
+            if too_small_pop:
+                errors.append(
+                    fail(
+                        "NO_MICRO_FONT_POPOVER",
+                        f"Found sub-11pt micro-fonts in app/Sources/{pop_name}: {sorted(set(too_small_pop))}.",
+                        "Keep Popover typography >= 11pt so status text, badges, and purity scores remain crisp on Retina displays.",
+                    )
+                )
+
+    if "cacheDisplay(in:" in all_swift:
+        errors.append(
+            fail(
+                "NO_SYNC_BITMAP_CAPTURE",
+                "Found synchronous NSView.cacheDisplay(in:to:) in app/Sources/.",
+                "Animate the GPU-composited NSWindow directly instead of capturing Retina bitmaps on the main thread.",
+            )
+        )
+
+    for p in [*files, *browser_swift_files()]:
+        text = p.read_text(encoding="utf-8")
+        rel = p.relative_to(ROOT).as_posix()
+        if re.search(r"@State(?!Object)\b", text):
+            errors.append(
+                fail(
+                    "NO_SWIFTUI_STATE_MACRO",
+                    f"Found the `@State` macro in {rel}.",
+                    "Plain `swiftc` builds cannot load the SwiftUI macro plugin; use `@StateObject private var x = LocalState(...)` (app) or `AegisLocal(...)` (browser).",
+                )
+            )
+        if ".repeatForever(" in text and ("disablesAnimations = true" not in text or ".onDisappear" not in text):
+            errors.append(
+                fail(
+                    "NO_UNGATED_REPEAT_FOREVER",
+                    f"Found ungated `.repeatForever(` animation in {rel}.",
+                    "Gate repeating SwiftUI animations on view visibility and cancel via `disablesAnimations = true` in `.onDisappear` so hidden windows consume 0% CPU.",
+                )
+            )
+        if re.search(r"withAnimation\s*\([^)]*\.repeatForever\(", text):
+            errors.append(
+                fail(
+                    "NO_EXPLICIT_WITH_ANIMATION_REPEAT_FOREVER",
+                    f"Found `withAnimation(...repeatForever(` in {rel}.",
+                    "Never pass `.repeatForever` to explicit `withAnimation` (it leaks infinite repeating transactions into sibling layout/position updates); use `PulsingOpacityView` or value-scoped `.animation(..., value:)` on an isolated leaf view.",
+                )
+            )
+        for pat in ("fatalError(", "try!", " as! "):
+            if pat in text:
+                errors.append(
+                    fail(
+                        "NO_SWIFT_FORCE_UNWRAP_DANGEROUS",
+                        f"Found unsafe `{pat.strip()}` in {rel}.",
+                        "Handle errors explicitly or return a safe fallback instead of crashing the resident menu bar app.",
+                    )
+                )
+        if re.search(r"static\s+let\s+decoder\s*=\s*JSONDecoder\(\)", text):
+            errors.append(
+                fail(
+                    "NO_SHARED_JSON_DECODER",
+                    f"Found shared `static let decoder = JSONDecoder()` in {rel}.",
+                    "Instantiate `JSONDecoder()` per call since Foundation's JSONDecoder is not thread-safe across concurrent Swift tasks.",
+                )
+            )
+
+    app_delegate_path = APP_SOURCES_DIR / "AppDelegate.swift"
+    if app_delegate_path.exists():
+        delegate_text = app_delegate_path.read_text(encoding="utf-8")
+        if "hostingController = nil" not in delegate_text:
+            errors.append(
+                fail(
+                    "POPOVER_TEARDOWN_ON_CLOSE",
+                    "AppDelegate.swift does not release `hostingController = nil` when the popover closes.",
+                    "Tear down the hidden SwiftUI NSHostingController in popoverDidClose to eliminate idle CPU and memory footprint.",
+                )
+            )
+        launch_block = re.search(
+            r"func applicationDidFinishLaunching\(.*?\n    \}",
+            delegate_text,
+            re.S,
+        )
+        if launch_block and "ensurePopover()" in launch_block.group(0):
+            errors.append(
+                fail(
+                    "NO_PREWARM_HIDDEN_POPOVER",
+                    "Found `ensurePopover()` pre-warming inside applicationDidFinishLaunching.",
+                    "Lazily construct NSPopover on user click so `--radar-only` launches with zero hidden SwiftUI view trees.",
+                )
+            )
+
+    if UPDATER_SWIFT.exists():
+        updater_text = UPDATER_SWIFT.read_text(encoding="utf-8")
+        if re.search(r"try\?\s*await\s+fetchDataWithFallback\(\s*url:\s*sumURL", updater_text):
+            errors.append(
+                fail(
+                    "UPDATER_FAIL_CLOSED_CHECKSUM",
+                    "Found `try? await fetchDataWithFallback(url: sumURL ...)` in app/Sources/Updater.swift.",
+                    "Fail closed (`try await` + throw UpdateError.checksumVerificationFailed) when SHA256SUMS.txt cannot be verified.",
+                )
+            )
+        if re.search(r"\bif\s+let\s+sumURL\s*=\s*info\.checksumURL\b", updater_text) or "missingChecksumAsset" not in updater_text:
+            errors.append(
+                fail(
+                    "UPDATER_REQUIRE_CHECKSUM",
+                    "app/Sources/Updater.swift allows skipping SHA-256 verification when checksumURL is absent.",
+                    "Use `guard let sumURL = info.checksumURL else { throw UpdateError.missingChecksumAsset }` so updates always fail closed.",
+                )
+            )
+
+    vm_path = APP_SOURCES_DIR / "ShieldViewModel.swift"
+    if vm_path.exists():
+        vm_text = vm_path.read_text(encoding="utf-8")
+        screen_sleep_match = re.search(r"screensDidSleepNotification.*?workspaceObservers\s*=", vm_text, re.S)
+        if screen_sleep_match and "isSystemAsleep = true" in screen_sleep_match.group(0):
+            errors.append(
+                fail(
+                    "NO_SCREEN_SLEEP_BLINDING",
+                    "screensDidSleepNotification sets `isSystemAsleep = true` in ShieldViewModel.swift.",
+                    "Track screen lock/dim via `isScreenOff` and reserve `isSystemAsleep` strictly for `willSleepNotification` so background Claude sessions stay guarded while the display is off.",
+                )
+            )
+        if "pathDebounceTask?.cancel()" not in vm_text:
+            errors.append(
+                fail(
+                    "DEBOUNCED_PATH_MONITOR_REFRESH",
+                    "NWPathMonitor updates in ShieldViewModel.swift are not debounced via a cancellable `pathDebounceTask`.",
+                    "Cancel and reschedule `pathDebounceTask` on pathUpdateHandler changes so Wi-Fi/TUN flaps never trigger redundant pool resets.",
+                )
+            )
+
+    actions_path = APP_SOURCES_DIR / "ShieldViewModelActions.swift"
+    if actions_path.exists():
+        actions_text = actions_path.read_text(encoding="utf-8")
+        if "_ = RustCoreBridge.killPIDs(" in actions_text:
+            errors.append(
+                fail(
+                    "NO_BLIND_CLI_KILL_NOTIFICATION",
+                    "app/Sources/ShieldViewModelActions.swift discards `RustCoreBridge.killPIDs(...)` return count before notifying.",
+                    "Confirm the killed count (`killed > 0`) after re-verifying unprotected PIDs so already-exited transient processes never trigger false breach alerts.",
+                )
+            )
+
+    for ui_name in ("DashboardPuritySection.swift", "PopoverSections.swift"):
+        ui_path = APP_SOURCES_DIR / ui_name
+        if ui_path.exists():
+            ui_text = ui_path.read_text(encoding="utf-8")
+            if re.search(r"dns_leak\s*\?[^:\n]+:\s*\"零泄露\"", ui_text) or "p.dnsStatus" not in ui_text:
+                errors.append(
+                    fail(
+                        "NO_BINARY_DNS_LEAK_UI",
+                        f"app/Sources/{ui_name} uses a binary dns_leak check instead of 3-state `p.dnsStatus`.",
+                        "Render DNS status via `p.dnsStatus` (`.clean` / `.unverified` / `.leaked`) so an incomplete EDNS probe never shows green \"零泄露\".",
+                    )
+                )
+            if ui_name == "PopoverSections.swift" and "p.factors.prefix(" in ui_text:
+                errors.append(
+                    fail(
+                        "NO_TRUNCATED_PURITY_FACTORS",
+                        "app/Sources/PopoverSections.swift hard-truncates audit factors via `p.factors.prefix(...)`.",
+                        "Render all `p.factors` inside a bounded `ScrollView` so warnings at index 6+ (e.g. timezone/WARP) are never silently hidden.",
+                    )
+                )
+
+    required_patterns = [
+        ("NSPopoverDelegate", "POPOVER_ANTI_FLICKER", "AppDelegate must conform to NSPopoverDelegate and track lastPopoverClosedAt."),
+        ("lastPopoverClosedAt", "POPOVER_ANTI_FLICKER", "Track popoverDidClose timestamp and guard togglePopover."),
+        ("sendAction(on: [.leftMouseDown])", "STATUS_BUTTON_RESPONSIVENESS", "Trigger statusItem.button on .leftMouseDown for zero-lag clicks."),
+        ("setDockVisible(true)", "CONSOLE_DOCK_INTEGRATION", "Show Claude Shield in the Dock (.regular) when the Console opens."),
+        ("setDockVisible(false)", "MENUBAR_RESIDENT_ACCESSORY", "Return to .accessory when the Console hides to the menu bar."),
+        ("sizingOptions = .preferredContentSize", "POPOVER_NATIVE_SIZING", "Use NSHostingController.sizingOptions = .preferredContentSize."),
+        ("pop.behavior = .applicationDefined", "POPOVER_NO_TRANSIENT_RACE", "Use .applicationDefined with explicit event monitors instead of .transient."),
+    ]
+    for needle, code, fix in required_patterns:
+        if needle not in all_swift:
+            errors.append(fail(code, f"Missing required macOS invariant `{needle}` in app/Sources/.", fix))
+
+
+    if not (APP_SOURCES_DIR / "ClaudeShieldCore.h").exists():
+        errors.append(
+            fail(
+                "SINGLE_PROCESS_FFI_HEADER",
+                "Missing app/Sources/ClaudeShieldCore.h C-ABI bridging header.",
+                "Keep ClaudeShieldCore.h so ClaudeShield static-links libclaude_shield_core.a in a single process.",
+            )
+        )
+    toolchain_text = TOOLCHAIN_SH.read_text(encoding="utf-8") if TOOLCHAIN_SH.exists() else ""
+    if "libclaude_shield_core.a" not in toolchain_text or toolchain_text.count('link=("${CORE_STATICLIB}")') < 2:
+        errors.append(
+            fail(
+                "SINGLE_PROCESS_FFI_LINK",
+                "scripts/toolchain.sh does not static-link libclaude_shield_core.a into BOTH ClaudeShield and Aegis.",
+                "Keep `shield_swiftc` and `aegis_swiftc` linking ${CORE_STATICLIB} so each app is a single process with the in-process Rust core.",
+            )
+        )
+
+
+def check_aegis_invariants(errors: list[str]) -> None:
+    files = browser_swift_files()
+    if not files:
+        errors.append(fail("AEGIS_SOURCES_MISSING", "No Swift files found in browser/Sources/.", "Keep the Aegis browser in browser/Sources/*.swift."))
+        return
+    texts = {p.name: p.read_text(encoding="utf-8") for p in files}
+    engine = texts.get("AegisEngine.swift", "")
+    tab = texts.get("AegisTab.swift", "")
+    main = texts.get("main.swift", "")
+    toolbar = texts.get("AegisToolbarView.swift", "")
+    win_ctrl = texts.get("AegisWindowController.swift", "")
+    store = texts.get("AegisStore.swift", "")
+    checks = [
+        ("AEGIS_ENGINE_TIMEZONE_PIN", "timeZoneOverride" in engine and 'responds(to: NSSelectorFromString("setTimeZoneOverride:"))' in engine,
+         "Pin the timezone at the ENGINE level via a guarded `_WKProcessPoolConfiguration.timeZoneOverride` (pages + iframes + Web Workers)."),
+        ("AEGIS_FAIL_CLOSED_PROXY", "allowFailover = false" in engine and "proxyConfigurations" in engine,
+         "Route every request through the 0ms gate with `ProxyConfiguration(httpCONNECTProxy:)` and `allowFailover = false` (never fall back to direct)."),
+        ("AEGIS_WEBRTC_DISABLED", '"peerConnectionEnabled"' in engine,
+         "Disable RTCPeerConnection at the engine level (`peerConnectionEnabled = false`, guarded by responds(to:))."),
+        ("AEGIS_PERSISTENT_ISOLATED_STORE", "WKWebsiteDataStore(forIdentifier:" in engine,
+         "Use persistent per-identity `WKWebsiteDataStore(forIdentifier:)` containers, isolated from Safari/Chrome."),
+        ("AEGIS_LOADS_WAIT_FOR_GUARD", "host?.guardReady == true" in tab,
+         "AegisTab.load must hold the URL until AegisGuard has verified the exit (no network before verification)."),
+        ("AEGIS_CONTENT_BLOCKER_HARDENING",
+         "WKContentRuleListStore" in engine and "127\\\\." in engine and "third-party" in engine
+         and "^(https?|wss?)" not in engine and not re.search(r'"\^[^"]*\{[0-9,]+\}', engine),
+         "Compile native 0ms C++ WKContentRuleList blocking remote localhost/LAN port scans and third-party trackers (zero `|` disjunctions and zero `{n}` brace quantifiers)."),
+        ("AEGIS_NO_INTERFERING_NSTOOLBAR", "window.toolbar =" not in win_ctrl and "safeAreaRegions = []" in win_ctrl,
+         "Do not attach an empty NSToolbar on AegisWindowController (macOS 26+ clips the top tab strip); keep safeAreaRegions = []."),
+        ("AEGIS_NO_GLOBAL_BG_WINDOW_DRAG", "isMovableByWindowBackground = true" not in win_ctrl,
+         "Keep `isMovableByWindowBackground = false` on AegisWindowController and scope window dragging to the tab strip so start-page SwiftUI buttons (e.g. Recheck) never lose clicks."),
+        ("AEGIS_ESSENTIAL_NAV_CONTROLS", '"house"' in toolbar and "goHomeSelected()" in toolbar and '"arrow.clockwise"' in toolbar,
+         "Keep Back, Forward, Reload and Home controls visible and functional in AegisToolbarView."),
+        ("AEGIS_LOCAL_ONLY_OMNIBOX", bool(store) and "URLSession" not in store,
+         "Keep AegisStore omnibox suggestions 100% local (never call URLSession on keystrokes)."),
+        ("AEGIS_PER_PROFILE_SESSION",
+         "AegisSession.load(profileID:" in texts.get("AegisAppDelegate.swift", "")
+         and "session.json" in texts.get("AegisWindowController.swift", ""),
+         "Namespace AegisSession storage per profile ID (`profiles/<id>/session.json`) so switching identity spaces never leaks open tabs."),
+        ("AEGIS_NO_CRYPTIC_BANG_UI",
+         all("bangPrefix" not in t and not re.search(r'"!(g|d|p|b)"', t) for t in texts.values()),
+         "Do not expose cryptic `!g`/`!d`/`!p`/`!b` bang symbols in Aegis UI; use clear plain-language search engine subtitles."),
+    ]
+    pin_idx = main.find("AegisIdentityPin.pinLanguage()")
+    app_idx = main.find("NSApplication.shared")
+    checks.append(("AEGIS_LANGUAGE_PINNED_FIRST", pin_idx != -1 and app_idx != -1 and pin_idx < app_idx,
+                   "Call `AegisIdentityPin.pinLanguage()` in browser/Sources/main.swift BEFORE NSApplication/WebKit initialise."))
+    for code, ok, fix in checks:
+        if not ok:
+            errors.append(fail(code, f"Aegis invariant `{code}` is violated.", fix))
+    for name, text in texts.items():
+        if re.search(r"Intl\.DateTimeFormat\s*=|Date\.prototype\.getTimezoneOffset\s*=|Object\.defineProperty\(\s*navigator", text):
+            errors.append(fail("NO_JS_IDENTITY_SHIM", f"browser/Sources/{name} overrides Date/Intl/navigator in JavaScript.", "Identity must be pinned in the engine; JS shims are detectable and leak through workers."))
+    toolchain = TOOLCHAIN_SH.read_text(encoding="utf-8") if TOOLCHAIN_SH.exists() else ""
+    aegis_block_match = re.search(r"assemble_aegis_bundle\(\)\s*\{.*?\n\}", toolchain, re.S)
+    aegis_block = aegis_block_match.group(0) if aegis_block_match else toolchain
+    if "CFBundleURLTypes" in aegis_block or "CFBundleURLSchemes" in aegis_block:
+        errors.append(fail("AEGIS_NO_URL_HANDLER", "Aegis Info.plist template declares URL types.", "Aegis must never claim http(s): links from other apps must not land in the isolated Claude identity."))
+
+
+def check_product_simplicity(errors: list[str]) -> None:
+    """One browser, one identity, one switch — no engineering jargon or manual gate controls in the UI."""
+    sources = [*swift_files(), *browser_swift_files(), *rust_files()]
+    for p in sources:
+        text = p.read_text(encoding="utf-8")
+        for banned in ("Camoufox", "fingerprint_chromium", "Fingerprint-Chromium", "regenerate_fingerprint", "external_clipboard"):
+            if banned in text:
+                errors.append(fail("NO_MULTI_ENGINE_BROWSER", f"Found legacy multi-engine token `{banned}` in {p.relative_to(ROOT)}.", "Aegis is the single engine; do not reintroduce engine tiers or fingerprint seeds."))
+    ui_files = [p for p in swift_files() if p.name.startswith(("Dashboard", "Popover"))]
+    banned_copy = ("Tier ", "三级", "指纹种子", "刷新指纹", "内核护盾", "内核锁死", "手动阻断闸门", "放行 / 启动闸门", "CDP", "Camoufox")
+    for p in ui_files:
+        text = p.read_text(encoding="utf-8")
+        for phrase in banned_copy:
+            if phrase in text:
+                errors.append(fail("NO_TECH_JARGON_IN_UI", f"Found engineering jargon `{phrase}` in app/Sources/{p.name}.", "Write plain-language copy; technical mechanisms stay automatic and invisible."))
+        if re.search(r'controlGateDaemon\(\s*action:\s*"(pause|open)"', text):
+            errors.append(fail("NO_USER_FACING_GATE_CONTROLS", f"app/Sources/{p.name} exposes a manual gate control.", "The 0ms gate is managed automatically by ShieldViewModel/autopilot; never surface pause/open buttons."))
+
+
+def check_user_local_clock(errors: list[str]) -> None:
+    """Shield's own UI shows the user's macOS clock, never a `TZ` inherited from a shell profile."""
+    main_swift = (APP_SOURCES_DIR / "main.swift").read_text(encoding="utf-8")
+    unset = main_swift.find('unsetenv("TZ")')
+    if unset == -1 or "resetSystemTimeZone" not in main_swift or unset > main_swift.find("NSApplication.shared"):
+        errors.append(fail("UI_USER_LOCAL_CLOCK", "app/Sources/main.swift no longer drops an inherited `TZ` before startup.", "Call `unsetenv(\"TZ\")` + `NSTimeZone.resetSystemTimeZone()` before `NSApplication.shared` so 防护记录 and all timestamps use the Mac's own time zone."))

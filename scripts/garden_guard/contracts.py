@@ -1,0 +1,266 @@
+"""Cross-language contracts: DTO/FFI/version parity, toolchain, release, docs."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+
+from .common import *  # noqa: F401,F403
+
+
+def check_rust_swift_dto_parity(errors: list[str]) -> None:
+    if not MODELS_SWIFT.exists():
+        errors.append(fail("SWIFT_MODELS_MISSING", "Missing app/Sources/Models.swift.", "Define all Swift DTO models in app/Sources/Models.swift."))
+        return
+    swift_models = MODELS_SWIFT.read_text(encoding="utf-8")
+    all_rust = "\n".join(p.read_text(encoding="utf-8") for p in rust_files())
+
+    dto_pairs = [
+        ("ChannelProbe", "ChannelProbeModel"),
+        ("ApiLatencyMetrics", "ApiLatencyModel"),
+        ("LocalDefenseAudit", "LocalDefenseModel"),
+        ("LaunchDesktopOutcome", "LaunchDesktopOutcomeModel"),
+        ("KillOutcome", "KillOutcomeModel"),
+        ("TelemetryJson", "TelemetrySnapshot"),
+        ("RiskFactor", "RiskFactorModel"),
+        ("DnsProbeInfo", "DnsProbeModel"),
+        ("PurityReport", "PurityReport"),
+        ("PatrolReport", "PatrolReportModel"),
+        ("DetectResult", "DetectResultModel"),
+        ("SetupReport", "SetupReportModel"),
+        ("UninstallReport", "UninstallReportModel"),
+        ("GateJson", "GateResultModel"),
+        ("GateAuditEntry", "GateAuditEntryModel"),
+        ("ProxyGateStatus", "ProxyGateStatusModel"),
+        ("PfGuardStatus", "PfGuardStatusModel"),
+        ("AegisIdentity", "AegisIdentityModel"),
+        ("AegisStatus", "AegisStatusModel"),
+        ("AegisLaunchOutcome", "AegisLaunchOutcomeModel"),
+        ("ProtectionReport", "ProtectionReportModel"),
+        ("IdentityProfile", "IdentityProfileModel"),
+        ("ProfileStoreSnapshot", "ProfileStoreModel"),
+        ("ProfileActionOutcome", "ProfileActionOutcomeModel"),
+        ("ShieldEvent", "ShieldEventModel"),
+        ("ShieldEventsWeeklySummary", "ShieldEventsWeeklySummaryModel"),
+        ("PhoneCheckSession", "PhoneCheckSessionModel"),
+        ("PhoneCheckResult", "PhoneCheckResultModel"),
+        ("PhoneCheckItem", "PhoneCheckItemModel"),
+    ]
+    for rust_name, swift_name in dto_pairs:
+        r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
+        s_fields = set(parse_swift_struct_fields(swift_models, swift_name))
+        if not r_fields or not s_fields:
+            errors.append(
+                fail(
+                    "RUST_SWIFT_DTO_PARITY",
+                    f"Could not locate DTO pair Rust `{rust_name}` ({len(r_fields)} fields) / Swift `{swift_name}` ({len(s_fields)} fields).",
+                    "Keep Rust Serialize structs and Swift Codable structs cleanly declared for contract verification.",
+                )
+            )
+            continue
+        missing_in_swift = sorted(r_fields - s_fields)
+        extra_in_swift = sorted(s_fields - r_fields)
+        if missing_in_swift or extra_in_swift:
+            errors.append(
+                fail(
+                    "RUST_SWIFT_DTO_PARITY",
+                    f"DTO drift between Rust `{rust_name}` and Swift `{swift_name}`: missing_in_swift={missing_in_swift}, extra_in_swift={extra_in_swift}.",
+                    "Update both Rust struct fields and app/Sources/Models.swift together to maintain 1:1 JSON contract parity.",
+                )
+            )
+
+    # Aegis (browser/Sources/AegisCore.swift) decodes strict SUBSETS of Rust structs.
+    aegis_core = BROWSER_SOURCES_DIR / "AegisCore.swift"
+    aegis_text = aegis_core.read_text(encoding="utf-8") if aegis_core.exists() else ""
+    for rust_name, swift_name, exact in (
+        ("AegisIdentity", "AegisIdentityModel", True),
+        ("AegisRuntime", "AegisRuntimeModel", True),
+        ("GateJson", "AegisExitCheckModel", False),
+        ("ProxyGateStatus", "AegisGateStateModel", False),
+        ("IdentityProfile", "AegisProfileSummaryModel", False),
+        ("ProfileStoreSnapshot", "AegisProfileStoreModel", False),
+    ):
+        r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
+        s_fields = set(parse_swift_struct_fields(aegis_text, swift_name))
+        if not r_fields or not s_fields:
+            errors.append(fail("AEGIS_DTO_PARITY", f"Could not locate Rust `{rust_name}` / Aegis `{swift_name}`.", "Keep Aegis DTOs declared in browser/Sources/AegisCore.swift."))
+            continue
+        unknown = sorted(s_fields - r_fields)
+        missing = sorted(r_fields - s_fields) if exact else []
+        if unknown or missing:
+            errors.append(
+                fail(
+                    "AEGIS_DTO_PARITY",
+                    f"Aegis `{swift_name}` drifted from Rust `{rust_name}`: unknown_in_swift={unknown}, missing_in_swift={missing}.",
+                    "Aegis DTO fields must exist on the Rust struct (exact match for identity/runtime contracts).",
+                )
+            )
+
+    rust_regions_match = re.search(r"BLOCKED_CLAUDE_REGIONS\s*:\s*&\[&str\]\s*=\s*&\[([^\]]+)\]", all_rust, re.S)
+    swift_regions_match = re.search(r"blockedRegions\s*:\s*Set<String>\s*=\s*\[([^\]]+)\]", swift_models, re.S)
+    if rust_regions_match and swift_regions_match:
+        r_regs = set(re.findall(r'"([A-Z]{2})"', rust_regions_match.group(1)))
+        s_regs = set(re.findall(r'"([A-Z]{2})"', swift_regions_match.group(1)))
+        if r_regs != s_regs:
+            errors.append(
+                fail(
+                    "BLOCKED_REGIONS_PARITY",
+                    f"Blocked Claude regions drift: Rust={sorted(r_regs)} vs Swift={sorted(s_regs)}.",
+                    "Keep BLOCKED_CLAUDE_REGIONS in core/src/purity_score.rs and TelemetrySnapshot.blockedRegions in app/Sources/Models.swift identical.",
+                )
+            )
+
+
+def check_version_parity(errors: list[str]) -> None:
+    cargo_match = re.search(r'^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', CARGO_TOML.read_text(encoding="utf-8"), re.M)
+    if not cargo_match:
+        errors.append(fail("VERSION_PARITY", "Could not parse version from core/Cargo.toml.", "Set `version = \"x.y.z\"` in core/Cargo.toml."))
+        return
+    ver = cargo_match.group(1)
+    major_minor = ".".join(ver.split(".")[:2])
+
+    if UPDATER_SWIFT.exists():
+        u_text = UPDATER_SWIFT.read_text(encoding="utf-8")
+        if f'return "{ver}"' not in u_text:
+            errors.append(
+                fail(
+                    "VERSION_PARITY",
+                    f"Fallback version in app/Sources/Updater.swift does not match core/Cargo.toml (`{ver}`).",
+                    f'Update `AppReleaseConfig.currentVersion` fallback in app/Sources/Updater.swift to `return "{ver}"`.',
+                )
+            )
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    if f"Claude-Shield-v{ver}-macOS-arm64.dmg" not in readme:
+        errors.append(
+            fail(
+                "VERSION_PARITY",
+                f"README.md download filename does not reference `Claude-Shield-v{ver}-macOS-arm64.dmg`.",
+                f"Update README.md release references to v{ver} / v{major_minor}.",
+            )
+        )
+
+    skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    if f"v{major_minor}" not in skill:
+        errors.append(
+            fail(
+                "VERSION_PARITY",
+                f"SKILL.md does not reference `v{major_minor}`.",
+                f"Update SKILL.md version header/description to v{major_minor}.",
+            )
+        )
+
+
+def check_toolchain_single_source(errors: list[str]) -> None:
+    if not TOOLCHAIN_SH.exists():
+        errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", "Missing scripts/toolchain.sh.", "Keep all swiftc flags, frameworks and Info.plist templates in scripts/toolchain.sh."))
+        return
+    toolchain = TOOLCHAIN_SH.read_text(encoding="utf-8")
+    for sh_path in (BUILD_SH, CHECK_SH, INSTALL_SH, DEV_RELOAD_SH):
+        if not sh_path.exists():
+            errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", f"Missing {sh_path.relative_to(ROOT)}.", "Restore the script; it must source scripts/toolchain.sh."))
+            continue
+        text = sh_path.read_text(encoding="utf-8")
+        rel = sh_path.relative_to(ROOT)
+        if 'source "${SCRIPT_DIR}/toolchain.sh"' not in text:
+            errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", f"{rel} does not source scripts/toolchain.sh.", 'Add `source "${SCRIPT_DIR}/toolchain.sh"` and use shield_swiftc / aegis_swiftc.'))
+        if re.search(r"-framework\s+\w+", text) or re.search(r"^\s*swiftc\s", text, re.M):
+            errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", f"{rel} hardcodes swiftc/-framework flags.", "Compile only through shield_swiftc / aegis_swiftc from scripts/toolchain.sh."))
+    if "-framework WebKit" not in toolchain.split("AEGIS_FRAMEWORKS=", 1)[-1].split("\n", 1)[0]:
+        errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", "AEGIS_FRAMEWORKS does not include WebKit.", "Aegis is a WebKit app: keep `-framework WebKit` in AEGIS_FRAMEWORKS."))
+    for ci_needle in ("aegis_swiftc -typecheck", "shield_swiftc -typecheck"):
+        if ci_needle not in CHECK_SH.read_text(encoding="utf-8"):
+            errors.append(fail("TOOLCHAIN_SINGLE_SOURCE", f"scripts/check.sh is missing `{ci_needle}`.", "Typecheck BOTH apps in the single quality gate."))
+
+
+def check_ffi_header_parity(errors: list[str]) -> None:
+    header = FFI_HEADER.read_text(encoding="utf-8") if FFI_HEADER.exists() else ""
+    declared = set(re.findall(r"\b(claude_shield_[a-z0-9_]+)\s*\(", header))
+    ffi_rs = (ROOT / "core" / "src" / "ffi.rs").read_text(encoding="utf-8")
+    exported = set(re.findall(r'#\[no_mangle\]\s*pub\s+(?:unsafe\s+)?extern\s+"C"\s+fn\s+(claude_shield_[a-z0-9_]+)', ffi_rs))
+    if declared != exported:
+        errors.append(
+            fail(
+                "FFI_HEADER_PARITY",
+                f"ClaudeShieldCore.h vs core/src/ffi.rs drift: header_only={sorted(declared - exported)}, rust_only={sorted(exported - declared)}.",
+                "Declare every #[no_mangle] export in app/Sources/ClaudeShieldCore.h (and remove stale declarations) so both apps link cleanly.",
+            )
+        )
+
+
+def check_shell_and_single_rule_entry(errors: list[str]) -> None:
+    for sh in sorted((ROOT / "scripts").glob("*.sh")):
+        proc = subprocess.run(["bash", "-n", str(sh)], capture_output=True, text=True)
+        if proc.returncode != 0:
+            errors.append(fail("SHELL_SYNTAX", f"Syntax error in {sh.relative_to(ROOT)}: {proc.stderr.strip()}", "Fix bash syntax errors before committing."))
+        if re.search(r"\b(pkill|pgrep)\b", sh.read_text(encoding="utf-8")):
+            errors.append(fail("NO_PKILL_PGREP", f"{sh.relative_to(ROOT)} uses pkill/pgrep.", "Use `quit_process` from scripts/toolchain.sh or `killall`."))
+
+    if not (ROOT / "AGENTS.md").exists():
+        errors.append(fail("SINGLE_AI_RULE_ENTRY", "Missing AGENTS.md at repo root.", "Maintain AGENTS.md as the single AI rule entry."))
+    for forbidden in (ROOT / "CLAUDE.md", ROOT / ".cursorrules", ROOT / ".cursor" / "rules"):
+        if forbidden.exists():
+            errors.append(fail("SINGLE_AI_RULE_ENTRY", f"Found duplicate rule file/dir `{forbidden.relative_to(ROOT)}`.", "Keep AGENTS.md as the sole AI rule entry."))
+
+
+def check_line_ratchet_and_markers(errors: list[str]) -> None:
+    markers = "|".join(m.upper() for m in ("todo", "fixme", "hack", "xxx"))
+    todo_re = re.compile(rf"\b({markers})\b")
+    for path in [*swift_files(), *browser_swift_files(), *rust_files()]:
+        rel = path.relative_to(ROOT).as_posix()
+        lines = path.read_text(encoding="utf-8").splitlines()
+        limit = LINE_RATCHET.get(rel, DEFAULT_MAX_LINES)
+        if len(lines) > limit:
+            errors.append(fail("FILE_LINE_RATCHET", f"{rel} has {len(lines)} lines (ceiling: {limit}).", "Split cohesive modules instead of growing monolithic files."))
+        for idx, line in enumerate(lines, start=1):
+            if todo_re.search(line):
+                errors.append(fail("NO_STALE_MARKER", f"Found stale marker at {rel}:{idx}: {line.strip()}", "Resolve the item instead of leaving stale markers in source."))
+
+
+def check_readme_boundary(errors: list[str]) -> None:
+    """Marketing copy must not promise effects beyond the network/runtime layer: README and SKILL.md
+    have to keep the honest capability-boundary section (payment, phone, behaviour are the user's)."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    if "## 能力边界" not in readme or "只做一件事" not in readme:
+        errors.append(fail("README_BOUNDARY", "README.md lost the `## 能力边界` section / `只做一件事` statement.", "Restore the capability-boundary section from docs/ROADMAP-v4.3.md Phase 1; never promise effects outside the network layer."))
+    for must in ("付款卡", "手机号", "使用政策"):
+        if must not in readme or must not in skill:
+            errors.append(fail("README_BOUNDARY", f"README.md / SKILL.md capability boundary no longer mentions `{must}`.", "Keep the user-owned risk factors (payment card, phone number, usage policy) listed in both files."))
+
+
+def check_release_signing(errors: list[str]) -> None:
+    """Developer ID + notarization stay opt-in and fail closed; signing secrets never enter the repo."""
+    build = BUILD_SH.read_text(encoding="utf-8")
+    if "set -euo pipefail" not in build:
+        errors.append(fail("RELEASE_NOTARIZE_FAIL_CLOSED", "scripts/build-release.sh lost `set -euo pipefail`.", "Keep strict mode so any notarization step failure aborts the release."))
+    submit = build.find("notarytool submit")
+    if submit == -1 or build.find("stapler validate", submit) == -1:
+        errors.append(fail("RELEASE_NOTARIZE_FAIL_CLOSED", "scripts/build-release.sh must run `stapler validate` after `notarytool submit`.", "Use `notarize_and_staple` (submit --wait → staple → validate)."))
+    if build.find("shasum") < build.rfind("stapler"):
+        errors.append(fail("RELEASE_NOTARIZE_FAIL_CLOSED", "SHA256SUMS is computed before notarization/stapling finished.", "Compute SHA256SUMS last, after every artifact is stapled."))
+    tool = TOOLCHAIN_SH.read_text(encoding="utf-8")
+    sign_body = tool[tool.find("sign_shield_bundle() {"):tool.find("signing_team_id() {")]
+    dev_branch = sign_body[sign_body.find("return 0"):]
+    if "SHIELD_SIGN_IDENTITY" not in sign_body or "--deep --sign -" not in sign_body:
+        errors.append(fail("RELEASE_SIGN_OPT_IN", "toolchain.sh signing must default to ad-hoc and only use Developer ID when SHIELD_SIGN_IDENTITY is set.", "Keep `sign_shield_bundle` with the ad-hoc fallback."))
+    if "--options runtime" not in dev_branch or "--timestamp" not in dev_branch or any("--deep" in ln and "--verify" not in ln for ln in dev_branch.splitlines()):
+        errors.append(fail("RELEASE_SIGN_INSIDE_OUT", "Developer ID signing must be inside-out with hardened runtime + timestamp and no `--deep`.", "Sign Aegis.app → claude-shield-core → main app individually with `--options runtime --timestamp`."))
+    pf = (ROOT / "core" / "src" / "pf_guard.rs").read_text(encoding="utf-8")
+    if "pf_sign_verify::enforce_installed_helper" not in pf:
+        errors.append(fail("PF_HELPER_SIGNATURE", "pf_guard.rs no longer verifies the installed root helper signature.", "Call `crate::pf_sign_verify::enforce_installed_helper(PF_HELPER_PATH)` after the permission check."))
+
+    secret_re = re.compile(r"(--password\b|\.p12\b|AC_PASSWORD|-p 密码)")
+    exempt = {"docs/ROADMAP-v4.3.md", "scripts/garden-guard.py"}
+    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=False).stdout.split()
+    for rel in tracked:
+        path = ROOT / rel
+        if rel in exempt or not path.is_file() or path.suffix in {".png", ".icns", ".jpg", ".mp4", ".lock"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        m = secret_re.search(text)
+        if m:
+            errors.append(fail("NO_SIGNING_SECRETS", f"{rel} contains signing-secret pattern `{m.group(0)}`.", "Use `notarytool store-credentials` keychain profiles via SHIELD_NOTARY_PROFILE; never commit passwords or .p12 files."))

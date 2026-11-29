@@ -1,0 +1,276 @@
+"""Rust core invariants (gate, pf, events, phone check)."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+
+from .common import *  # noqa: F401,F403
+
+
+def check_rust_guardrails(errors: list[str]) -> None:
+    main_rs = ROOT / "core" / "src" / "main.rs"
+    if main_rs.exists() and 'flavor = "current_thread"' not in main_rs.read_text(encoding="utf-8"):
+        errors.append(
+            fail(
+                "SINGLE_THREAD_TOKIO_CORE",
+                "core/src/main.rs does not configure single-threaded Tokio (`flavor = \"current_thread\"`).",
+                "Use `#[tokio::main(flavor = \"current_thread\")]` to avoid spawning idle multi-thread worker pools in a lightweight daemon.",
+            )
+        )
+    probe_rs = ROOT / "core" / "src" / "probe.rs"
+    if probe_rs.exists():
+        probe_text = probe_rs.read_text(encoding="utf-8")
+        if "http2_keep_alive_interval" not in probe_text or "http2_keep_alive_while_idle(true)" not in probe_text:
+            errors.append(
+                fail(
+                    "HTTP2_KEEPALIVE_REQUIRED",
+                    "core/src/probe.rs does not enable HTTP/2 keep-alive PING frames while idle.",
+                    "Configure `.http2_keep_alive_interval(...)` and `.http2_keep_alive_while_idle(true)` so pooled sockets never silently drop and spike latency.",
+                )
+            )
+    probe_pool_rs = ROOT / "core" / "src" / "probe_pool.rs"
+    if probe_pool_rs.exists():
+        pool_text = probe_pool_rs.read_text(encoding="utf-8")
+        cycle_parts = pool_text.split("fn run_telemetry_cycle", 1)
+        cycle_body = cycle_parts[1] if len(cycle_parts) == 2 else pool_text
+        gate_idx = cycle_body.find("is_safe_to_probe_anthropic_api(")
+        warmup_idx = cycle_body.find("warmup_anthropic_api(")
+        if gate_idx == -1 or (warmup_idx != -1 and warmup_idx < gate_idx):
+            errors.append(
+                fail(
+                    "NO_PRE_GATE_API_WARMUP",
+                    "core/src/probe_pool.rs calls `warmup_anthropic_api` before verifying `is_safe_to_probe_anthropic_api` in `run_telemetry_cycle`.",
+                    "Never connect to api.anthropic.com until Phase 1 verifies whitelisted Proxy + TUN exit IP and compliant region.",
+                )
+            )
+    dns_leak_rs = ROOT / "core" / "src" / "dns_leak.rs"
+    if dns_leak_rs.exists():
+        dns_text = dns_leak_rs.read_text(encoding="utf-8")
+        if "hedged_first_some" not in dns_text or "TOTAL_BUDGET" not in dns_text:
+            errors.append(
+                fail(
+                    "EDNS_HEDGED_PROBE",
+                    "core/src/dns_leak.rs no longer runs the hedged EDNS probe.",
+                    "edns.ip-api.com answers in 1.6-6s; keep the first lookup alive and hedge a second nonce instead of timeout+retry.",
+                )
+            )
+    purity_rs = dns_leak_rs
+    if purity_rs.exists():
+        purity_text = purity_rs.read_text(encoding="utf-8")
+        if re.search(r"http://\{[a-zA-Z0-9_]+:016x\}\.edns\.ip-api\.com", purity_text):
+            errors.append(
+                fail(
+                    "EDNS_NONCE_MUST_BE_32_CHARS",
+                    "core/src/dns_leak.rs formats a 16-char `:016x` subdomain for `edns.ip-api.com` (which always returns HTTP 404).",
+                    "Generate a 32-char lowercase hex nonce (`http://{hi:016x}{lo:016x}.edns.ip-api.com/json`) so EDNS resolves in 1 hop.",
+                )
+            )
+    proc_audit_rs = ROOT / "core" / "src" / "proc_audit.rs"
+    if proc_audit_rs.exists():
+        proc_text = proc_audit_rs.read_text(encoding="utf-8")
+        if "thread_local!" in proc_text and "PROCARGS_SCRATCH" in proc_text:
+            errors.append(
+                fail(
+                    "NO_PER_THREAD_PROCARGS_SCRATCH",
+                    "core/src/proc_audit.rs stores large PROCARGS_SCRATCH buffers in `thread_local!`.",
+                    "Share a single `OnceLock<Mutex<Vec<u8>>>` scratch buffer so arbitrary Swift GCD threads do not pin N×512KB dirty pages.",
+                )
+            )
+    guard_rs = ROOT / "core" / "src" / "guard.rs"
+    if guard_rs.exists():
+        guard_text = guard_rs.read_text(encoding="utf-8")
+        if 'args_str.contains("@anthropic-ai/claude-code")' in guard_text:
+            errors.append(
+                fail(
+                    "NO_SUBSTRING_NODE_CLI_MATCH",
+                    "core/src/guard.rs matches Node/Bun Claude Code CLI via raw substring scan across joined arguments.",
+                    "Inspect the parsed JS runtime entrypoint script path so npm/pnpm/MCP processes referencing claude-code are never falsely killed.",
+                )
+            )
+        if "is_embedded_multicall_applet_argv0(" not in guard_text:
+            errors.append(
+                fail(
+                    "NO_MULTICALL_APPLET_CLI_FALSE_POSITIVE",
+                    "core/src/guard.rs does not filter Claude Code embedded multicall ARGV0 utility applets (ugrep/bfs/rg).",
+                    "Check `is_embedded_multicall_applet_argv0(args)` inside `is_genuine_claude_cli_args` so sandboxed grep/find/rg invocations of the claude binary are never falsely killed.",
+                )
+            )
+    for path in rust_files():
+        rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8")
+        prod_text = text.split("#[cfg(test)]", 1)[0]
+        for idx, line in enumerate(prod_text.splitlines(), start=1):
+            if ".unwrap()" in line or ".expect(" in line:
+                errors.append(
+                    fail(
+                        "NO_RUST_UNWRAP_IN_PROD",
+                        f"Found `.unwrap()` / `.expect(` in production Rust code at {rel}:{idx}.",
+                        "Use `unwrap_or` / `unwrap_or_else` / `?` / explicit error handling outside #[cfg(test)].",
+                    )
+                )
+
+
+def check_kernel_pf_and_commercial_ux(errors: list[str]) -> None:
+    """Zero-fake kernel pf verification, legacy profile UUID preservation & BoardUI commercial UX invariants."""
+    pf_rs = (ROOT / "core" / "src" / "pf_guard.rs").read_text(encoding="utf-8")
+    guard_rs = (ROOT / "core" / "src" / "guard.rs").read_text(encoding="utf-8")
+    profiles_rs = (ROOT / "core" / "src" / "profiles.rs").read_text(encoding="utf-8")
+    palette_sw = (APP_SOURCES_DIR / "ShieldPalette.swift").read_text(encoding="utf-8")
+    emblem_sw = (APP_SOURCES_DIR / "AegisEmblem.swift").read_text(encoding="utf-8")
+    launch_sw = (APP_SOURCES_DIR / "LaunchGuardView.swift").read_text(encoding="utf-8")
+    dash_state = (APP_SOURCES_DIR / "DashboardState.swift").read_text(encoding="utf-8")
+    onboard_path = APP_SOURCES_DIR / "OnboardingWizardView.swift"
+
+    checks = [
+        ("PF_GUARD_ZERO_FAKE_STATUS",
+         "|| permission_denied" not in pf_rs and "kern.bootsessionuuid" in pf_rs and "meta.uid() != 0" in pf_rs and "is_pf_kernel_verified()" in guard_rs,
+         "Never fake pf_guard active status on permission errors; require root-owned receipt bound to live kern.bootsessionuuid + anchor hash."),
+        ("PF_GUARD_BOOT_AND_RESET",
+         "boot_reload_pf_guard" in pf_rs and "PF_DAEMON_PLIST" in pf_rs and "remove_pf_launch_daemon()" in pf_rs,
+         "Keep boot-persistent LaunchDaemon and full one-click reset/restore in core/src/pf_guard.rs."),
+        ("PROFILE_LEGACY_UUID_PRESERVED",
+         'DEFAULT_PRIMARY_STORE_UUID: &str = "6a3e615c-ae61-4c1d-9e3a-5a1d0000a361"' in profiles_rs,
+         "Preserve the legacy v4.0 primary Aegis store UUID so upgrading users keep existing logins/cookies."),
+        ("BOARDUI_TOKENS_AND_MOTION",
+         "enum ShieldMotion" in palette_sw and "enum ShieldType" in palette_sw and "struct ShieldTonalPressStyle" in palette_sw and "accessibilityReduceMotion" in palette_sw,
+         "Keep BoardUI-aligned SwiftUI motion, typography, tonal press style, and reduced-motion guards in app/Sources/ShieldPalette.swift."),
+        ("AEGIS_BRAND_SINGLE_SOURCE",
+         "enum AegisBrand" in emblem_sw and "slogan" in emblem_sw,
+         "Keep Aegis brand slogan & emblem geometry in app/Sources/AegisEmblem.swift as the single source of truth."),
+        ("LAUNCH_GUARD_WIDE_LAYOUT",
+         ".frame(width: 640)" in launch_sw and ".frame(width: 432)" not in launch_sw,
+         "Keep LaunchGuardView at wide 640pt commercial layout with warm mineral amber/coral styling (never revert to cramped 432pt)."),
+        ("COMMERCIAL_ONBOARDING_DEFAULT_PF",
+         onboard_path.exists() and "enableSystemPfGuard: Bool = true" in dash_state,
+         "Keep the 4-step OnboardingWizardView with System-Level Anti-Leak defaulting to ON (with transparent disclosure & 1-click restore)."),
+    ]
+    vm_sw = (APP_SOURCES_DIR / "ShieldViewModel.swift").read_text(encoding="utf-8")
+    vm_act_sw = (APP_SOURCES_DIR / "ShieldViewModelActions.swift").read_text(encoding="utf-8")
+    app_del_sw = (APP_SOURCES_DIR / "AppDelegate.swift").read_text(encoding="utf-8")
+    router_path = APP_SOURCES_DIR / "SystemURLRouter.swift"
+    gate_ipc_rs = (ROOT / "core" / "src" / "gate_ipc.rs").read_text(encoding="utf-8")
+    setup_rs = (ROOT / "core" / "src" / "setup.rs").read_text(encoding="utf-8")
+    vault_rs = (ROOT / "core" / "src" / "app_vault.rs").read_text(encoding="utf-8")
+
+    checks.extend([
+        ("PF_DAEMON_ROOT_OWNED_HELPER",
+         'PF_HELPER_PATH: &str = "/Library/PrivilegedHelperTools/com.local.claude.shield.pf"' in pf_rs
+         and "write_atomic_root_file(PF_HELPER_PATH" in pf_rs,
+         "Copy the pf boot helper binary into root-owned /Library/PrivilegedHelperTools/com.local.claude.shield.pf (0:0 0755) and point LaunchDaemon exclusively to it."),
+        ("GATE_INTERACTIVE_QOS",
+         "<string>Interactive</string>" in gate_ipc_rs and "<string>Background</string>" not in gate_ipc_rs,
+         "Run the 0ms proxy gate LaunchAgent with ProcessType=Interactive so Apple Silicon does not throttle traffic on E-cores."),
+        ("GATE_NO_DIRECT_PORT_BYPASS",
+         "let allowed_ports: Vec<u16> = if cfg.gate_enabled && gate_st.running {" in guard_rs and "vec![cfg.gate_port]" in guard_rs,
+         "When the 0ms proxy gate is active, require Claude processes to bind strictly to cfg.gate_port (no direct proxy_port bypass)."),
+        ("HERMETIC_IS_REAL_HOME_GUARD",
+         "is_real_home" in setup_rs and "is_real_home" in vault_rs and "is_real_home" in gate_ipc_rs,
+         "Guard all launchctl, /Applications, and Dock mutations behind aegis_install::is_real_home so unit tests remain 100% hermetic."),
+        ("AEGIS_LIVE_WORKSPACE_OBSERVER",
+         "didLaunchApplicationNotification" in vm_sw and "didTerminateApplicationNotification" in vm_sw
+         and "isAegisNotification" in vm_sw and "handleAegisRunningChange" in vm_sw,
+         "Observe NSWorkspace launch/terminate for Aegis (com.local.claude.shield.aegis) in ShieldViewModel.swift so live running dots/badges update immediately without waiting for tab switches."),
+        ("SYSTEM_OAUTH_ROUTER_CONSISTENCY",
+         router_path.exists() and "SystemURLRouter.handleIncomingURLs" in app_del_sw
+         and "SystemURLRouter.restorePreviousDefaultBrowser()" in vm_act_sw,
+         "Route macOS http(s) Claude/Anthropic login URLs through Claude Shield's SystemURLRouter (never Aegis directly) and restore the user's previous browser on uninstall."),
+    ])
+    for code, ok, fix in checks:
+        if not ok:
+            errors.append(fail(code, f"Invariant `{code}` is violated.", fix))
+
+
+def check_desktop_locale_pin(errors: list[str]) -> None:
+    """Claude Desktop (Electron) takes its language list from Cocoa, not from `--lang`."""
+    src = ROOT / "core" / "src"
+    read = lambda n: (src / n).read_text(encoding="utf-8") if (src / n).exists() else ""
+    loc, guard, setup, auto, unin = (read(n) for n in ("desktop_locale.rs", "guard.rs", "setup.rs", "autopilot.rs", "uninstall.rs"))
+    checks = [
+        ("DESKTOP_LOCALE_PER_APP_DOMAIN",
+         'CLAUDE_DESKTOP_BUNDLE_ID: &str = "com.anthropic.claudefordesktop"' in loc and "AppleLanguages" in loc and "AppleLocale" in loc
+         and '"-g"' not in loc and "NSGlobalDomain" not in loc,
+         "Pin AppleLanguages/AppleLocale only in the com.anthropic.claudefordesktop domain (never -g/NSGlobalDomain)."),
+        ("DESKTOP_LOCALE_HERMETIC", "is_real_home(cfg)" in loc,
+         "Gate every defaults read/write in desktop_locale.rs on aegis_install::is_real_home so tests never touch real defaults."),
+        ("DESKTOP_LOCALE_APPLIED_EVERYWHERE",
+         "ensure_desktop_locale_pin" in guard and "ensure_desktop_locale_pin" in setup and "ensure_desktop_locale_pin" in auto,
+         "Call ensure_desktop_locale_pin from spawn_hardened_claude_desktop, setup and autopilot."),
+        ("DESKTOP_LOCALE_RESTORED_ON_UNINSTALL", "restore_desktop_locale" in unin and "desktop_locale" in setup,
+         "Record the pristine values in BackupMeta.desktop_locale and restore them in run_uninstall."),
+    ]
+    for code, ok, fix in checks:
+        if not ok:
+            errors.append(fail(code, f"Claude Desktop locale invariant `{code}` is violated.", fix))
+    if re.search(r'"-AppleLanguages"|-AppleLanguages\s*\(', guard):
+        errors.append(fail("NO_APPLELANGUAGES_ARGV", "guard.rs passes -AppleLanguages on Desktop's argv.",
+                           "Chromium treats `(en-US)` as a URL/file argument; use the per-app defaults pin."))
+
+
+def check_gate_control_atomicity(errors: list[str]) -> None:
+    """0ms gate: control word mutations must be CAS (no load+store race that can resurrect `Open`
+    over a concurrent `trip`), the cut must fire before disk I/O, and mode persistence must be
+    crash-atomic with unknown state failing CLOSED."""
+    gate = ROOT / "core" / "src" / "proxy_gate.rs"
+    policy = ROOT / "core" / "src" / "gate_policy.rs"
+    if not gate.exists() or not policy.exists():
+        return
+    g = gate.read_text(encoding="utf-8")
+    pol = policy.read_text(encoding="utf-8")
+    if "packed_ctrl.store(" in g or "compare_exchange_weak" not in g:
+        errors.append(fail("GATE_CTRL_CAS", "core/src/proxy_gate.rs mutates `packed_ctrl` with a plain store.", "Route every mode/policy change through `update_ctrl` (compare_exchange_weak loop)."))
+    body = g[g.find("pub fn set_mode"):g.find("pub fn reload_policy")]
+    if "send_modify" not in body or body.find("send_modify") > body.find("persist_mode_atomic"):
+        errors.append(fail("GATE_CUT_BEFORE_PERSIST", "`GateRuntime::set_mode` must broadcast the tunnel cut before persisting the mode.", "Call `cut_tx.send_modify` before `persist_mode_atomic`."))
+    if "fs::write(path" in g or "fs::rename(&tmp, path)" not in pol:
+        errors.append(fail("GATE_STATE_ATOMIC", "gate_mode.state is not persisted via tmp + rename.", "Use `persist_mode_atomic` in core/src/gate_policy.rs."))
+    if '"state_corrupt"' not in pol:
+        errors.append(fail("GATE_STATE_FAIL_CLOSED", "Unknown persisted gate state does not fail closed.", "Map unrecognised `gate_mode.state` tokens to `TrippedDrift(\"state_corrupt\")`."))
+
+
+def check_shield_events_privacy(errors: list[str]) -> None:
+    """防护记录 stores categories + counts only (never what the user visited) and never adds disk I/O
+    to the 0ms gate path: proxy_gate.rs only enqueues; batching happens in shield_events.rs."""
+    events = ROOT / "core" / "src" / "shield_events.rs"
+    gate = ROOT / "core" / "src" / "proxy_gate.rs"
+    if not events.exists():
+        errors.append(fail("EVENTS_NO_URL_FIELDS", "core/src/shield_events.rs is missing.", "Keep the protection timeline in core/src/shield_events.rs."))
+        return
+    ev = events.read_text(encoding="utf-8")
+    field_re = re.compile(r"^\s*(?:pub\s+)?([a-z_]*(?:url|host|path|domain)[a-z_]*)\s*:\s*(?:String|Option|Vec|&|u\d|i\d)", re.M)
+    for m in field_re.finditer(ev):
+        errors.append(fail("EVENTS_NO_URL_FIELDS", f"shield_events.rs declares field `{m.group(1)}`.", "Events carry only kind/detail/count — never URLs, hosts, paths or domains the user accessed."))
+    g = gate.read_text(encoding="utf-8")
+    if re.search(r"append_jsonl|shield_events::(flush|record_now)|OpenOptions", g):
+        errors.append(fail("EVENTS_OFF_HOT_PATH", "proxy_gate.rs performs event disk I/O.", "Only call `shield_events::record_gate_transition` (in-memory ring); the 5s flusher writes to disk."))
+    dash = (APP_SOURCES_DIR / "DashboardView.swift").read_text(encoding="utf-8")
+    speed = dash.find('"重新测速"')
+    if speed == -1 or "nav.selectedSection != .events" not in dash[max(0, speed - 400):speed]:
+        errors.append(fail("EVENTS_TAB_NO_SPEEDTEST", "The Console header shows 重新测速 on the 防护记录 tab.", "Wrap the speed-test button in `if nav.selectedSection != .events` — the timeline refreshes itself."))
+    sec = (APP_SOURCES_DIR / "DashboardEventsSection.swift").read_text(encoding="utf-8")
+    if re.search(r"static\s+let\s+\w+\s*=\s*Timer\.publish", sec) or ".task {" not in sec:
+        errors.append(fail("EVENTS_LIVE_REFRESH_CANCELLABLE", "防护记录 live refresh must be a cancellable `.task` loop.", "A static `Timer.publish(...).autoconnect()` never stops and breaks 0% idle CPU; use `.task { while !Task.isCancelled { ... } }`."))
+    if "fn record(" not in ev or "RING_CAPACITY" not in ev or "MAX_EVENTS: usize = 2000" not in ev:
+        errors.append(fail("EVENTS_OFF_HOT_PATH", "shield_events.rs lost its ring buffer / 2000-line cap.", "Keep `record()` I/O-free (ring buffer) and the 2000-line rotation cap."))
+
+
+def check_phone_check_contract(errors: list[str]) -> None:
+    """扫码给手机体检: short-lived (<= 300s), CSPRNG one-time token, and never a fake green."""
+    pc = ROOT / "core" / "src" / "phone_check.rs"
+    page = ROOT / "core" / "assets" / "phone-check.html"
+    verdict = ROOT / "core" / "src" / "phone_check_verdict.rs"
+    if not pc.exists() or not page.exists() or not verdict.exists():
+        errors.append(fail("PHONE_CHECK_TTL", "phone_check.rs / phone_check_verdict.rs / core/assets/phone-check.html missing.", "Keep the phone check server, verdicts and page together."))
+        return
+    src = pc.read_text(encoding="utf-8")
+    ttl = re.search(r"PHONE_CHECK_TTL_SECS:\s*u64\s*=\s*(\d+)", src)
+    if not ttl or int(ttl.group(1)) > 300 or '"/dev/urandom"' not in src or "SplitMix" in src or "nanos" in src:
+        errors.append(fail("PHONE_CHECK_TTL", "Phone check must expire within 300s and mint tokens only from /dev/urandom (no time-seeded fallback).", "Keep `PHONE_CHECK_TTL_SECS <= 300` and `csprng_token()` reading /dev/urandom."))
+    if re.search(r"TcpStream::connect|copy_bidirectional|reqwest", src.split("#[cfg(test)]")[0]) or '"GET" =>' not in src or '"POST" =>' not in src:
+        errors.append(fail("PHONE_CHECK_TTL", "phone_check.rs must only serve GET/POST /c/<token> and never forward traffic.", "No outbound connections from the page server; everything except the two token endpoints is 404."))
+    html = page.read_text(encoding="utf-8")
+    v = verdict.read_text(encoding="utf-8")
+    if 'status: "unknown"' not in html or re.search(r"unknown[\"']?\s*[:=?]\s*[\"']pass", html) or "<script src" in html:
+        errors.append(fail("PHONE_CHECK_NO_FAKE_GREEN", "phone-check.html maps an undetectable branch to pass (or loads external scripts).", "Undetectable results must stay `status: \"unknown\"`; inline vanilla JS only."))
+    if '"dns", "DNS 泄露", STATUS_UNKNOWN' not in v:
+        errors.append(fail("PHONE_CHECK_NO_FAKE_GREEN", "Phone DNS leak must always be reported as unknown (a browser cannot observe its resolver).", "Keep the DNS item fixed to STATUS_UNKNOWN with the remote-DNS advice."))
