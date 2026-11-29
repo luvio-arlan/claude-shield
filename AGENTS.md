@@ -4,7 +4,7 @@
 
 - `core/src/` — Native Rust engine (`claude_shield_core` staticlib + `claude-shield-core` CLI), every module `<= 800` lines:
   - Runtime: `lib.rs`, `main.rs` (CLI), `ffi.rs` (C ABI, mirrored 1:1 in `app/Sources/ClaudeShieldCore.h`), `config.rs`, `worker.rs`, `profiles.rs` (CSPRNG multi-identity spaces).
-  - Network truth & algorithms: `probe.rs`, `probe_pool.rs`, `latency.rs` (Hampel-MAD + CUSUM + RFC 3550 jitter + P95 + 24-pt sparkline), `purity.rs`, `purity_intel.rs` (streaming parallel pipeline + 15m SWR cache + 429 breaker + Symmetric Huber IRLS fusion), `purity_score.rs`, `detect.rs`.
+  - Network truth & algorithms: `probe.rs`, `probe_pool.rs`, `latency.rs` (Hampel-MAD + CUSUM + RFC 3550 jitter + P95 + 24-pt sparkline), `purity.rs`, `purity_intel.rs` (streaming parallel pipeline + 15m SWR cache + 429 breaker + Symmetric Huber IRLS fusion), `purity_score.rs`, `dns_leak.rs` (hedged EDNS/ECS DNS-leak probe), `detect.rs`.
   - Fail-closed path: `proxy_gate.rs` (0ms local gate + TCP RST cut), `gate_policy.rs` (`GateMode` CAS control word + crash-atomic fail-closed persistence + host/telemetry policy), `gate_ipc.rs` (`Interactive` QoS LaunchAgent), `exit_lease.rs` (boot-bound 45s verified-exit lease → 0-spinner Aegis start; invalidated on drift/sleep/trip/profile switch), `pf_guard.rs` (root-owned `/Library/PrivilegedHelperTools/com.local.claude.shield.pf` + `pfctl -E/-X` refcount + boot LaunchDaemon + 1-click reset).
   - Defense audit: `guard.rs`, `proc_audit.rs`, `app_vault.rs`, `patrol.rs`, `setup.rs`, `uninstall.rs`, `desktop_locale.rs`.
   - **Aegis contract**: `aegis.rs`, `aegis_install.rs` (cached streaming FNV-1a bundle verify), `autopilot.rs`.

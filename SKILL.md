@@ -35,7 +35,7 @@ description: >-
 
 ### 方式 A：下载安装包（推荐）
 
-从 GitHub Releases 下载 `Claude-Shield-v4.2.0-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **4 步引导向导**：
+从 GitHub Releases 下载 `Claude-Shield-v4.2.1-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **4 步引导向导**：
 1. 自动探测本机代理端口（支持 Clash Verge Rev `7897`、ClashX `7890`、Surge `6152` 等）与当前出口 IP / 时区。
 2. 确认开启系统级防泄露（`pf` 防火墙，透明披露涉及系统路径）、原版隐藏与开机自启。
 3. 一键部署完成后即可直接打开 **Aegis 浏览器** 或安全启动 **Claude 桌面版**。

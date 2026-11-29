@@ -9,17 +9,14 @@ use crate::purity_intel::{
     IpClassificationInput,
 };
 use crate::purity_score::{
-    evaluate_purity_score, is_dns_leaked, is_dns_verified, is_region_supported, timezones_match,
+    evaluate_purity_score, is_dns_verified, is_region_supported, timezones_match,
     PuritySignals,
 };
+use crate::dns_leak::probe_edns;
 use chrono::Local;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-static EDNS_NONCE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RiskFactor {
@@ -116,92 +113,8 @@ async fn fetch_json_guarded(client: &Client, url: &str, provider: Option<&'stati
     resp.json::<Value>().await.ok()
 }
 
-async fn fetch_json(client: &Client, url: &str) -> Option<Value> {
+pub(crate) async fn fetch_json(client: &Client, url: &str) -> Option<Value> {
     fetch_json_guarded(client, url, None).await
-}
-
-fn splitmix64(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9e3779b97f4a7c15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
-    x ^ (x >> 31)
-}
-
-/// `edns.ip-api.com` strictly requires a 32-character `[a-z0-9]{32}` subdomain; shorter labels
-/// return HTTP 404. Emit two independent 64-bit SplitMix64 halves (`32` lowercase hex chars)
-/// so every probe resolves in a single HTTP hop with zero 404/302 overhead.
-pub(crate) fn fresh_edns_url() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = EDNS_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = u64::from(std::process::id());
-    let hi = splitmix64((nanos as u64) ^ seq.wrapping_mul(0x9e3779b97f4a7c15));
-    let lo = splitmix64(((nanos >> 64) as u64) ^ pid.rotate_left(17) ^ hi.wrapping_add(seq));
-    format!("http://{hi:016x}{lo:016x}.edns.ip-api.com/json")
-}
-
-/// Parse BOTH `/dns` (recursive resolver) and `/edns` (EDNS Client Subnet) payloads from
-/// `edns.ip-api.com` so resolvers forwarding a blocked-region ECS subnet are caught too.
-pub(crate) fn parse_edns_response(v: &Value) -> Option<(DnsProbeInfo, bool)> {
-    let ip = v
-        .pointer("/dns/ip")
-        .and_then(|x| x.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let geo = v
-        .pointer("/dns/geo")
-        .and_then(|x| x.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let ecs_geo = v
-        .pointer("/edns/geo")
-        .and_then(|x| x.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if ip.is_none() && geo.is_none() && ecs_geo.is_none() {
-        return None;
-    }
-    let dns_leaked = geo.as_deref().map(is_dns_leaked).unwrap_or(false);
-    let ecs_leaked = ecs_geo.map(is_dns_leaked).unwrap_or(false);
-    let display_geo = match (geo, ecs_geo) {
-        (Some(g), Some(eg)) if ecs_leaked => Some(format!("{} [ECS: {}]", g, eg)),
-        (Some(g), _) => Some(g),
-        (None, Some(eg)) => Some(format!("ECS: {}", eg)),
-        (None, None) => None,
-    };
-    Some((
-        DnsProbeInfo {
-            ip,
-            geo: display_geo,
-            leaked: dns_leaked || ecs_leaked,
-        },
-        ecs_leaked,
-    ))
-}
-
-async fn probe_edns(client: &Client, stagger_ms: u64) -> (DnsProbeInfo, bool) {
-    if stagger_ms > 0 {
-        tokio::time::sleep(std::time::Duration::from_millis(stagger_ms)).await;
-    }
-    let attempt_timeout = std::time::Duration::from_millis(2500);
-    for attempt in 0..2 {
-        if attempt > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-        }
-        let url = fresh_edns_url();
-        if let Ok(Some(res)) = tokio::time::timeout(attempt_timeout, async {
-            fetch_json(client, &url).await.and_then(|v| parse_edns_response(&v))
-        })
-        .await
-        {
-            return res;
-        }
-    }
-    (DnsProbeInfo { ip: None, geo: None, leaked: false }, false)
 }
 
 async fn probe_ipv6_cf(client: &Client) -> Option<String> {
@@ -725,61 +638,5 @@ fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> PurityReport
             detail: format!("请检查代理服务 127.0.0.1:{} 与 TUN 模式是否运行", cfg.proxy_port),
             penalty: -100,
         }],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fresh_edns_url_generates_unique_32_char_hex_subdomains() {
-        let u1 = fresh_edns_url();
-        let u2 = fresh_edns_url();
-        assert_ne!(u1, u2);
-        for url in [&u1, &u2] {
-            let rest = url
-                .strip_prefix("http://")
-                .and_then(|s| s.strip_suffix(".edns.ip-api.com/json"))
-                .expect("expected edns.ip-api.com URL format");
-            assert_eq!(rest.len(), 32, "edns.ip-api.com requires a 32-char nonce");
-            assert!(
-                rest.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
-                "nonce must be lowercase hex"
-            );
-        }
-    }
-
-    #[test]
-    fn parse_edns_response_validates_payload_and_detects_dns_and_ecs_leaks() {
-        let empty = serde_json::json!({});
-        assert!(parse_edns_response(&empty).is_none());
-
-        let blank = serde_json::json!({ "dns": { "ip": "  ", "geo": "" } });
-        assert!(parse_edns_response(&blank).is_none());
-
-        let clean = serde_json::json!({
-            "dns": { "ip": "104.22.194.86", "geo": "United States - Cloudflare, Inc." }
-        });
-        let (info, ecs_leaked) = parse_edns_response(&clean).expect("valid clean edns");
-        assert_eq!(info.ip.as_deref(), Some("104.22.194.86"));
-        assert!(!info.leaked);
-        assert!(!ecs_leaked);
-
-        let leaked = serde_json::json!({
-            "dns": { "ip": "202.96.128.86", "geo": "China - China Telecom" }
-        });
-        let (leaked_info, _) = parse_edns_response(&leaked).expect("valid leaked edns");
-        assert!(leaked_info.leaked);
-
-        // ECS leak: overseas Cloudflare resolver forwarding a China Telecom client subnet
-        let ecs_only = serde_json::json!({
-            "dns": { "ip": "104.22.194.86", "geo": "United States - Cloudflare, Inc." },
-            "edns": { "ip": "114.114.114.0", "geo": "China - China Telecom" }
-        });
-        let (ecs_info, ecs_flag) = parse_edns_response(&ecs_only).expect("valid ecs leak");
-        assert!(ecs_flag);
-        assert!(ecs_info.leaked);
-        assert!(ecs_info.geo.as_deref().unwrap_or("").contains("ECS:"));
     }
 }

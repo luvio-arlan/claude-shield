@@ -314,14 +314,25 @@ def check_rust_guardrails(errors: list[str]) -> None:
                     "Never connect to api.anthropic.com until Phase 1 verifies whitelisted Proxy + TUN exit IP and compliant region.",
                 )
             )
-    purity_rs = ROOT / "core" / "src" / "purity.rs"
+    dns_leak_rs = ROOT / "core" / "src" / "dns_leak.rs"
+    if dns_leak_rs.exists():
+        dns_text = dns_leak_rs.read_text(encoding="utf-8")
+        if "hedged_first_some" not in dns_text or "TOTAL_BUDGET" not in dns_text:
+            errors.append(
+                fail(
+                    "EDNS_HEDGED_PROBE",
+                    "core/src/dns_leak.rs no longer runs the hedged EDNS probe.",
+                    "edns.ip-api.com answers in 1.6-6s; keep the first lookup alive and hedge a second nonce instead of timeout+retry.",
+                )
+            )
+    purity_rs = dns_leak_rs
     if purity_rs.exists():
         purity_text = purity_rs.read_text(encoding="utf-8")
         if re.search(r"http://\{[a-zA-Z0-9_]+:016x\}\.edns\.ip-api\.com", purity_text):
             errors.append(
                 fail(
                     "EDNS_NONCE_MUST_BE_32_CHARS",
-                    "core/src/purity.rs formats a 16-char `:016x` subdomain for `edns.ip-api.com` (which always returns HTTP 404).",
+                    "core/src/dns_leak.rs formats a 16-char `:016x` subdomain for `edns.ip-api.com` (which always returns HTTP 404).",
                     "Generate a 32-char lowercase hex nonce (`http://{hi:016x}{lo:016x}.edns.ip-api.com/json`) so EDNS resolves in 1 hop.",
                 )
             )
