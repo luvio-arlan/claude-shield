@@ -188,3 +188,13 @@
 - 沉淀规则：`EVENTS_NO_URL_FIELDS`（字段名正则）、`EVENTS_OFF_HOT_PATH`（`proxy_gate.rs` 禁止 `append_jsonl` / `flush` / `record_now` / `OpenOptions`，且必须保留环形缓冲和 2000 行上限）。两条都用“故意改坏”验证过会报错。
 - 踩坑：溢出测试一开始直接操作全局环形缓冲，会和其他测试的 `flush` 互相 drain 导致结果不稳定。改为把溢出逻辑抽成纯函数 `push_bounded` 单独测试。
 - **未验证**：还没用 `./scripts/dev-reload.sh` 实机看新 Tab 和 Popover 小字；合盖唤醒产生断流 / 恢复事件的实机验证按计划留到 Phase 6。
+
+### Phase 3 打磨（2026-11-29，按用户实机截图反馈）
+
+- 「防护记录」顶栏去掉「重新测速」（与本页无关）。本页改为可见时每 5 秒自动刷新，所以也不加刷新按钮。规则 `EVENTS_TAB_NO_SPEEDTEST`。
+- 自动刷新用 `.task { while !Task.isCancelled { … } }`，视图消失时自动取消。第一版写成了 `static Timer.publish(...).autoconnect()`，它永远不会停，控制台关掉后仍每 5 秒唤醒，违反“0% 空闲 CPU”，已改正。规则 `EVENTS_LIVE_REFRESH_CANCELLABLE`。
+- 暂停和对应的恢复折叠成一行（`ShieldTimelineRow.build`），右侧显示绿色标签「已恢复 · 暂停 20 秒 / 40 分钟」。时间线按磁盘上的时间顺序配对，同一秒内先暂停后恢复的顺序也不会错。
+- 「暂停中 · 等待出口核验」只在**闸门实时状态**（`vm.gateStatus.mode != open`）确实是断开、且它是最新一次未恢复的暂停时才显示，不只凭记录推断（零虚标）。
+- 4 张统计卡各加一行说明（例如“暂停期间被挡下的连接尝试”）；首次加载显示骨架屏，不再闪一下空状态。
+- 后端：守护进程如果在断流状态下重启，flusher 启动时会根据当前闸门状态重新标记“有待恢复的暂停”，之后的恢复不会漏记。
+- 验证方式：用 `ImageRenderer` 小程序加模拟数据，渲染了浅色 / 深色、宽 / 窄、有记录 / 无记录、暂停中几种状态；然后 `dev-reload` 安装到本机。

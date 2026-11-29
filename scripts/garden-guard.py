@@ -861,6 +861,13 @@ def check_shield_events_privacy(errors: list[str]) -> None:
     g = gate.read_text(encoding="utf-8")
     if re.search(r"append_jsonl|shield_events::(flush|record_now)|OpenOptions", g):
         errors.append(fail("EVENTS_OFF_HOT_PATH", "proxy_gate.rs performs event disk I/O.", "Only call `shield_events::record_gate_transition` (in-memory ring); the 5s flusher writes to disk."))
+    dash = (APP_SOURCES_DIR / "DashboardView.swift").read_text(encoding="utf-8")
+    speed = dash.find('"重新测速"')
+    if speed == -1 or "nav.selectedSection != .events" not in dash[max(0, speed - 400):speed]:
+        errors.append(fail("EVENTS_TAB_NO_SPEEDTEST", "The Console header shows 重新测速 on the 防护记录 tab.", "Wrap the speed-test button in `if nav.selectedSection != .events` — the timeline refreshes itself."))
+    sec = (APP_SOURCES_DIR / "DashboardEventsSection.swift").read_text(encoding="utf-8")
+    if re.search(r"static\s+let\s+\w+\s*=\s*Timer\.publish", sec) or ".task {" not in sec:
+        errors.append(fail("EVENTS_LIVE_REFRESH_CANCELLABLE", "防护记录 live refresh must be a cancellable `.task` loop.", "A static `Timer.publish(...).autoconnect()` never stops and breaks 0% idle CPU; use `.task { while !Task.isCancelled { ... } }`."))
     if "fn record(" not in ev or "RING_CAPACITY" not in ev or "MAX_EVENTS: usize = 2000" not in ev:
         errors.append(fail("EVENTS_OFF_HOT_PATH", "shield_events.rs lost its ring buffer / 2000-line cap.", "Keep `record()` I/O-free (ring buffer) and the 2000-line rotation cap."))
 

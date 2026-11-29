@@ -107,10 +107,11 @@ pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
 }
 
 /// Called by `GateRuntime::set_mode` after the CAS switch (never on the per-connection path).
+// A restore is only meaningful after a protective trip (not after a manual pause or an identity
+// switch), otherwise the timeline would show "已恢复" with no cause.
+static LOGGED_TRIP_PENDING: AtomicBool = AtomicBool::new(false);
+
 pub fn record_gate_transition(was_open: bool, now_open: bool, reason: Option<&str>) {
-    // A restore is only meaningful after a protective trip we logged (not after a manual pause
-    // or an identity switch), otherwise the timeline would show "已恢复" with no cause.
-    static LOGGED_TRIP_PENDING: AtomicBool = AtomicBool::new(false);
     match (was_open, now_open) {
         (true, false) => {
             let detail = trip_detail(reason);
@@ -253,6 +254,11 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
         let st = rt.status();
+        // Daemon restarted while still tripped (crash-safe persisted state): the trip was logged
+        // by the previous process, so the upcoming restore must still be recorded.
+        if st.mode != crate::gate_policy::GateMode::Open.as_str() {
+            LOGGED_TRIP_PENDING.store(trip_detail(st.reason.as_deref()).is_some(), Ordering::Relaxed);
+        }
         let (mut last_leak, mut last_tel, mut tick) = (st.blocked_fail_closed, st.blocked_telemetry, 0u32);
         loop {
             ticker.tick().await;

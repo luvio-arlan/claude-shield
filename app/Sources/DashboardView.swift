@@ -364,7 +364,7 @@ struct ShieldDashboardView: View {
                             case .purity:
                                 puritySectionContent(wide: useThreeMatrixCols)
                             case .events:
-                                DashboardEventsSection(store: events, palette: palette, wide: useThreeMatrixCols)
+                                DashboardEventsSection(store: events, palette: palette, wide: useThreeMatrixCols, gatePausedNow: vm.gateStatus.map { $0.running && $0.mode != "open" })
                             case .settings:
                                 settingsSectionContent(onApplied: onApplied, onHideToMenuBar: onHideToMenuBar, onLaunchClaude: onLaunchClaude, onUninstall: onUninstall)
                             }
@@ -414,16 +414,19 @@ struct ShieldDashboardView: View {
             Spacer(minLength: 12)
 
             HStack(spacing: 8) {
-                ShieldSecondaryButton(
-                    title: vm.isRefreshing ? "测速中" : "重新测速",
-                    icon: "arrow.clockwise",
-                    isLoading: vm.isRefreshing,
-                    height: 32,
-                    palette: palette
-                ) {
-                    vm.refresh(force: true, mode: .full, userInitiated: true)
+                // Speed test only where it means something; 防护记录 refreshes itself live.
+                if nav.selectedSection != .events {
+                    ShieldSecondaryButton(
+                        title: vm.isRefreshing ? "测速中" : "重新测速",
+                        icon: "arrow.clockwise",
+                        isLoading: vm.isRefreshing,
+                        height: 32,
+                        palette: palette
+                    ) {
+                        vm.refresh(force: true, mode: .full, userInitiated: true)
+                    }
+                    .help("重新检测代理出口、全局出口与 Claude API 响应延迟")
                 }
-                .help("重新检测代理出口、全局出口与 Claude API 响应延迟")
 
                 Button(action: onHideToMenuBar) {
                     HStack(spacing: 5.5) {

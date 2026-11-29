@@ -19,8 +19,9 @@ final class ShieldEventsStore: ObservableObject {
         didSet { UserDefaults.standard.set(weeklyDigestEnabled, forKey: Self.digestKey) }
     }
 
+    @Published private(set) var isRefreshing = false
+
     private var wakeObserver: NSObjectProtocol?
-    private var isRefreshing = false
 
     private init() {
         weeklyDigestEnabled = UserDefaults.standard.object(forKey: Self.digestKey) as? Bool ?? true
@@ -59,8 +60,9 @@ final class ShieldEventsStore: ObservableObject {
             let s = CoreWorkerClient.shared.fetchWeeklyEventSummary()
             await MainActor.run {
                 let store = ShieldEventsStore.shared
-                if let list { store.events = list.sorted { $0.ts > $1.ts } }
-                if let s { store.summary = s }
+                // Keep on-disk (chronological) order: same-second trip → restore pairs stay ordered.
+                if let list, list != store.events { store.events = list }
+                if let s, s != store.summary { store.summary = s }
                 store.hasLoaded = true
                 store.isRefreshing = false
             }
@@ -91,6 +93,53 @@ final class ShieldEventsStore: ObservableObject {
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         proc.arguments = ["-e", "display notification \"\(esc(body))\" with title \"\(esc(title))\""]
         try? proc.run()
+    }
+}
+
+// MARK: - Timeline rows: a protective pause and its restore read as ONE line
+
+struct ShieldTimelineRow: Identifiable, Equatable {
+    let id: String
+    let event: ShieldEventModel
+    /// Seconds between this pause and the verified restore (nil = not a pause, or not restored yet).
+    let pausedSeconds: Int64?
+
+    var restoreLabel: String? {
+        guard let s = pausedSeconds else { return nil }
+        return "已恢复 · 暂停 \(Self.durationText(s))"
+    }
+
+    static func durationText(_ seconds: Int64) -> String {
+        let s = max(seconds, 1)
+        if s < 60 { return "\(s) 秒" }
+        if s < 3600 { return "\(s / 60) 分钟" }
+        let h = s / 3600, m = (s % 3600) / 60
+        return m == 0 ? "\(h) 小时" : "\(h) 小时 \(m) 分钟"
+    }
+
+    /// `events` in chronological order → newest-first rows, each restore folded into its pause.
+    static func build(from events: [ShieldEventModel]) -> [ShieldTimelineRow] {
+        var rows: [ShieldTimelineRow] = []
+        var openPause: Int?
+        for (i, ev) in events.enumerated() {
+            let id = "\(ev.ts)-\(ev.kind)-\(i)"
+            switch ev.kind {
+            case "gate_trip":
+                rows.append(ShieldTimelineRow(id: id, event: ev, pausedSeconds: nil))
+                openPause = rows.count - 1
+            case "gate_restore":
+                if let idx = openPause {
+                    let trip = rows[idx]
+                    rows[idx] = ShieldTimelineRow(id: trip.id, event: trip.event, pausedSeconds: ev.ts - trip.event.ts)
+                    openPause = nil
+                } else {
+                    rows.append(ShieldTimelineRow(id: id, event: ev, pausedSeconds: nil))
+                }
+            default:
+                rows.append(ShieldTimelineRow(id: id, event: ev, pausedSeconds: nil))
+            }
+        }
+        return rows.reversed()
     }
 }
 

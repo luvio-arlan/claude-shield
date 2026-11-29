@@ -6,6 +6,9 @@ struct DashboardEventsSection: View {
     @ObservedObject var store: ShieldEventsStore
     let palette: ShieldPalette
     let wide: Bool
+    /// Live gate truth (nil = unknown). "暂停中" is only shown when the gate really is closed now,
+    /// never inferred from the log alone (zero-fake).
+    var gatePausedNow: Bool? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -16,21 +19,28 @@ struct DashboardEventsSection: View {
                 .foregroundColor(palette.subtleLabelColor)
                 .padding(.horizontal, 4)
         }
-        .onAppear { store.refreshTimeline() }
+        // Live while visible: a pause that happens with the Console open shows up within seconds,
+        // so no manual refresh button. `.task` is cancelled when the tab/window goes away → 0% idle.
+        .task {
+            while !Task.isCancelled {
+                store.refreshTimeline()
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
     }
 
     private var statsGrid: some View {
         let s = store.summary
         let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 4 : 2)
         return LazyVGrid(columns: cols, spacing: 12) {
-            statCard(icon: "bolt.shield.fill", title: "本周自动断流", value: s?.gate_trips, tone: .warn)
-            statCard(icon: "hand.raised.fill", title: "拦截泄露", value: s?.leaks_blocked, tone: .warn)
-            statCard(icon: "eye.slash.fill", title: "拦截遥测", value: s?.telemetry_blocked, tone: .info)
-            statCard(icon: "sparkle.magnifyingglass", title: "纯净度变化", value: s?.purity_changes, tone: .info)
+            statCard(icon: "bolt.shield.fill", title: "本周自动断流", value: s?.gate_trips, caption: "唤醒、出口变化或断网时自动暂停", tone: .warn)
+            statCard(icon: "hand.raised.fill", title: "拦截泄露", value: s?.leaks_blocked, caption: "暂停期间被挡下的连接尝试", tone: .warn)
+            statCard(icon: "eye.slash.fill", title: "拦截遥测", value: s?.telemetry_blocked, caption: "已拦截的后台统计与上报", tone: .info)
+            statCard(icon: "sparkle.magnifyingglass", title: "纯净度变化", value: s?.purity_changes, caption: "出口分数变化 10 分以上", tone: .info)
         }
     }
 
-    private func statCard(icon: String, title: String, value: UInt64?, tone: ShieldTone) -> some View {
+    private func statCard(icon: String, title: String, value: UInt64?, caption: String, tone: ShieldTone) -> some View {
         ShieldCard(palette: palette, padding: 16, radius: 16) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
@@ -45,13 +55,24 @@ struct DashboardEventsSection: View {
                     .font(ShieldType.title2)
                     .foregroundColor(palette.inkPrimary)
                     .monospacedDigit()
+                Text(caption)
+                    .font(ShieldType.caption2Medium)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
             }
         }
     }
 
     @ViewBuilder
     private var timeline: some View {
-        if store.hasLoaded && store.events.isEmpty {
+        if !store.hasLoaded {
+            ShieldCard(palette: palette, padding: 20, radius: 18) {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(0..<3, id: \.self) { _ in ShieldSkeleton(height: 18, palette: palette) }
+                }
+            }
+        } else if store.events.isEmpty {
             ShieldCard(palette: palette, padding: 28, radius: 18) {
                 ShieldEmptyState(
                     icon: "clock.arrow.circlepath",
@@ -71,11 +92,11 @@ struct DashboardEventsSection: View {
                             .padding(.horizontal, 20)
                             .padding(.top, 14)
                             .padding(.bottom, 6)
-                        ForEach(Array(group.events.enumerated()), id: \.offset) { idx, ev in
+                        ForEach(Array(group.rows.enumerated()), id: \.element.id) { idx, row in
                             if idx > 0 {
-                                Rectangle().fill(palette.dividerColor).frame(height: 1).padding(.leading, 58)
+                                Rectangle().fill(palette.dividerColor).frame(height: 1).padding(.leading, 60)
                             }
-                            eventRow(ev)
+                            eventRow(row)
                         }
                     }
                     .padding(.bottom, 6)
@@ -84,8 +105,9 @@ struct DashboardEventsSection: View {
         }
     }
 
-    private func eventRow(_ ev: ShieldEventModel) -> some View {
-        HStack(spacing: 12) {
+    private func eventRow(_ row: ShieldTimelineRow) -> some View {
+        let ev = row.event
+        return HStack(spacing: 12) {
             ZStack {
                 Circle().fill(palette.recessedTray).frame(width: 28, height: 28)
                 Image(systemName: ev.icon)
@@ -97,6 +119,11 @@ struct DashboardEventsSection: View {
                 .foregroundColor(palette.inkPrimary)
                 .lineLimit(1)
             Spacer(minLength: 12)
+            if let restored = row.restoreLabel {
+                ShieldChip(text: restored, icon: "checkmark", tone: .good, palette: palette)
+            } else if row.id == latestOpenPauseID, gatePausedNow == true {
+                ShieldChip(text: "暂停中 · 等待出口核验", icon: "pause.fill", tone: .warn, palette: palette)
+            }
             Text(Self.timeFormatter.string(from: ev.date))
                 .font(ShieldType.monoCaption)
                 .foregroundColor(palette.subtleLabelColor)
@@ -105,15 +132,23 @@ struct DashboardEventsSection: View {
         .padding(.vertical, 9)
     }
 
+    /// The newest pause that has no restore yet, and only if no newer restore exists.
+    private var latestOpenPauseID: String? {
+        let rows = ShieldTimelineRow.build(from: store.events)
+        guard let newestGate = rows.first(where: { $0.event.kind == "gate_trip" || $0.event.kind == "gate_restore" }),
+              newestGate.event.kind == "gate_trip", newestGate.pausedSeconds == nil else { return nil }
+        return newestGate.id
+    }
+
     private struct DayGroup {
         let day: Date
         let label: String
-        let events: [ShieldEventModel]
+        let rows: [ShieldTimelineRow]
     }
 
     private var groupedByDay: [DayGroup] {
         let cal = Calendar.current
-        let groups = Dictionary(grouping: store.events) { cal.startOfDay(for: $0.date) }
+        let groups = Dictionary(grouping: ShieldTimelineRow.build(from: store.events)) { cal.startOfDay(for: $0.event.date) }
         return groups.keys.sorted(by: >).map { day in
             let label: String
             if cal.isDateInToday(day) {
@@ -123,7 +158,7 @@ struct DashboardEventsSection: View {
             } else {
                 label = Self.dayFormatter.string(from: day)
             }
-            return DayGroup(day: day, label: label, events: groups[day] ?? [])
+            return DayGroup(day: day, label: label, rows: groups[day] ?? [])
         }
     }
 
