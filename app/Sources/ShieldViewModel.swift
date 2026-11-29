@@ -512,7 +512,7 @@ final class ShieldViewModel: ObservableObject {
                     if updated.desktopUnprotected {
                         self.emergencyKillClaude(
                             includeCLI: false,
-                            reason: "检测到未绑定硬代理或未禁 Bypass/QUIC/WebRTC 的 Claude 桌面版进程（#\(defenses.desktop_pid ?? "?")），已即时熔断急停防裸连！"
+                            reason: "发现未经保护启动的 Claude 桌面版（进程 #\(defenses.desktop_pid ?? "?")），它可能绕过代理直连，已立即关闭以防真实 IP 泄露"
                         )
                     }
                     if updated.hasUnprotectedCLI {
@@ -620,13 +620,13 @@ final class ShieldViewModel: ObservableObject {
                     let loc = result.claude_edge.loc ?? result.tun.loc ?? "高危地区"
                     reason = "检测到封禁出口地区（\(loc)）"
                 } else {
-                    reason = "检测到出口 IP 漂移（Claude 边缘: \(result.proxy.ip) / TUN: \(result.tun.ip)）"
+                    reason = "检测到出口 IP 变化（代理出口 \(result.proxy.ip) / 全局出口 \(result.tun.ip)）"
                 }
                 if gateActive {
                     self.controlGateDaemon(
                         action: "trip",
                         reason: result.regionBanned ? "region_banned" : "ip_drift",
-                        toast: "\(reason)，已 0ms 熔断闸门（对话已保留，切回节点自动恢复）"
+                        toast: "\(reason)，已瞬间断开 Claude 流量（对话已保留，切回原节点后自动恢复）"
                     )
                     if result.desktopUnprotected {
                         self.emergencyKillClaude(includeCLI: false, reason: "\(reason)，且桌面版未绑定安全闸门，已自动急停！")
@@ -667,12 +667,12 @@ final class ShieldViewModel: ObservableObject {
                         self.controlGateDaemon(
                             action: "trip",
                             reason: "upstream_down",
-                            toast: "连续检测到上游代理中断，0ms 安全闸门已 Fail-Closed 熔断"
+                            toast: "代理连续多次无响应，已自动断开 Claude 流量，防止裸连"
                         )
                     } else if result.anyClaudeRunning {
                         self.emergencyKillClaude(
                             includeCLI: true,
-                            reason: "连续检测到代理/TUN 通道中断，已自动急停所有 Claude 桌面版与终端进程（Fail-Closed）！"
+                            reason: "代理或全局通道连续中断，已自动关闭所有 Claude 桌面版与终端进程，防止真实 IP 泄露"
                         )
                     }
                 } else {

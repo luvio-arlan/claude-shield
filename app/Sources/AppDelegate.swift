@@ -141,9 +141,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let baseKey = "\(snap.region_short)\(gradeText)"
             var tipParts = ["Claude Shield · 守护正常", "出口 \(snap.expected_ip)（\(snap.region_full)）"]
             if let api = snap.api_latency.warm_rtt_ms {
-                let p95 = snap.api_latency.p95_rtt_ms.map { " · P95 \($0)ms" } ?? ""
+                let p95 = snap.api_latency.p95_rtt_ms.map { " · 偏慢时 \($0)ms" } ?? ""
                 let jit = snap.api_latency.jitter_ms.map { " · 抖动 ±\($0)ms" } ?? ""
-                tipParts.append("Claude API 热响应 \(api)ms\(p95)\(jit)")
+                tipParts.append("Claude API 延迟 \(api)ms\(p95)\(jit)")
             }
             if let p = purity {
                 tipParts.append("IP 纯净度 \(p.purity_score) 分（\(p.grade) 级）")

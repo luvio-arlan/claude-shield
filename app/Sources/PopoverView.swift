@@ -184,8 +184,11 @@ struct ShieldPopoverView: View {
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundColor(apiLatencyColor(apiMs, jitter: jitter))
                             .lineLimit(1)
+                            .contentTransition(.numericText())
+                            .animation(.easeOut(duration: 0.22), value: apiMs)
+                            .help("Claude API 日常延迟（已滤除偶发卡顿）± 网络抖动")
                     } else if let colo = vm.snapshot.claude_edge.colo {
-                        Text("· CF \(colo)")
+                        Text("· 机房 \(colo)")
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(labelColor)
                     }

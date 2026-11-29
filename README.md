@@ -5,7 +5,7 @@
 <h1 align="center">Claude Shield</h1>
 
 <p align="center">
-  <strong>下载即用的 macOS 原生 Claude 防封安全套件（v4.1）</strong><br/>
+  <strong>下载即用的 macOS 原生 Claude 防封安全套件</strong><br/>
   Rust 原生内核 · Aegis 专属浏览器 · 多账号身份空间 · 内核级 pf 防泄露 · BoardUI 控制台与菜单栏雷达
 </p>
 
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="./assets/showcase-hero.png" width="100%" alt="Claude Shield v4.1 — macOS 原生 Studio 控制台与菜单栏雷达" />
+  <img src="./assets/showcase-hero.png" width="100%" alt="Claude Shield — macOS 原生 Studio 控制台与菜单栏雷达" />
 </p>
 
 ---
@@ -58,19 +58,18 @@
 - **隐蔽的 DNS / IPv6 / QUIC / WebRTC 泄露**：Node.js 默认优先 IPv6、Electron 默认启用 QUIC/UDP，即使开了代理仍可能发生旁路泄露。
 - **多账号串号与节点劣化**：多个账号共享浏览器 Cookie 与配置目录，或节点风控分悄悄升高而毫无察觉。
 
-**Claude Shield v4.1** 用 **单进程内嵌 Rust FFI 内核 + 原生 SwiftUI 菜单栏雷达 & Studio 控制台 + 0ms 断线保护 + 内核级 `pf` 防火墙 + Aegis 专属浏览器** 彻底解决这些问题：无需虚拟机（零 2–4GB 内存损耗），下载拖入应用程序即可通过 **4 步引导向导** 30 秒完成部署；不需要时支持 **一键卸载并 100% 无损还原**。
+**Claude Shield** 用 **单进程内嵌 Rust FFI 内核 + 原生 SwiftUI 菜单栏雷达 & Studio 控制台 + 0ms 断线保护 + 内核级 `pf` 防火墙 + Aegis 专属浏览器** 彻底解决这些问题：无需虚拟机（零 2–4GB 内存损耗），下载拖入应用程序即可通过 **4 步引导向导** 30 秒完成部署；不需要时支持 **一键卸载并 100% 无损还原**。
 
 ---
 
-## v4.1 核心升级亮点
+## 核心技术亮点
 
-- **内核级 `pf` 防泄露安全加固**：根权限独立 helper（`/Library/PrivilegedHelperTools/com.local.claude.shield.pf`，`0:0 0755`）、基于 `pfctl -E/-X` 引用计数的安全锚点重载、保留本地局域网/Bonjour 与代理节点 UDP/443，同时阻断公网全局 IPv6、QUIC、WebRTC STUN/TURN 与直连 DNS/DoT（53/853）泄露；所有规则可在控制台实时查看与一键还原。
-- **0ms 断线保护全面提速**：LaunchAgent 升级至 `Interactive` QoS（不限频 E 核）、热路径无锁原子状态 + 64KB 转发缓冲、断流瞬发 TCP `RST`（`SO_LINGER(1,0)`）、异常断网状态跨崩溃持久化，彻底封堵直连原代理端口绕过。
-- **科学级延迟与纯净度算法**：
-  - **Claude API 延迟校准**：16 样本滑动窗口 + **Hampel-MAD** 抗毛刺滤波 + 2-sample CUSUM 跃迁快切 + RFC 3550 抖动 + 真实 P95 + 24 点趋势曲线（BoardUI `area-chart-card`）。
-  - **多源 IP 纯净度融合**：流式并行管道 + 15 分钟 SWR 缓存 + 429 熔断保护；4 大风控源（Scamalytics / IPPure / ProxyCheck / IPQuery）采用**对称 Huber IRLS** 抗离群加权融合，低覆盖率自动扣分封顶，绝不虚标高分。
-- **多账号身份空间（Multi-Identity Spaces）**：开箱默认 1 个主力身份（平滑保留 v4.0 登录态），按需新增多个隔离空间——各自拥有独立出口 IP、时区、Aegis 数据容器、独立标签会话与 `CLAUDE_CONFIG_DIR`。
-- **Aegis 浏览器 & BoardUI 交互全面升级**：统一无暗号的中文搜索引擎选择、地址栏键盘 `↑`/`↓` 导航、点击复制出口 IP、自适应快捷方式网格、全量自然中文文案与暗色模式高对比度修正。
+- **0ms 断线保护（无锁 CAS 闸门）**：闸门状态打包在单个原子字中，所有切换走 compare-and-swap，任何并发重载都无法把「已断开」覆盖回「放行」；断网指令先广播 TCP `RST` 再落盘，状态文件原子写入（tmp + rename），即使崩溃或文件损坏也只会保持断开。`Interactive` QoS LaunchAgent + 64KB 转发缓冲，杜绝直连原代理端口绕过。
+- **Aegis 秒开（已核验出口租约）**：雷达每次三点核验通过即写入与本次开机绑定、45 秒有效的出口租约；Aegis 启动时直接读取，首帧即显示「已受保护」，同时后台静默复核。漂移、休眠、断网、切换身份时租约立即作废。
+- **内核级 `pf` 防泄露**：root 独立 helper（`/Library/PrivilegedHelperTools/com.local.claude.shield.pf`）+ `pfctl -E/-X` 引用计数锚点 + 开机 LaunchDaemon；保留局域网/Bonjour 与代理节点 UDP/443，阻断公网 IPv6、QUIC、WebRTC STUN/TURN 与直连 DNS/DoT；规则可在控制台实时查看、一键还原。
+- **真实可信的延迟测量**：HTTP/2 热连接直测 `api.anthropic.com`，Hampel-MAD 抗毛刺 + CUSUM 跃迁快切 + RFC 3550 抖动；P95 采用线性插值分位（不再被单个重传钉成窗口最大值）；控制台曲线使用单调三次样条，平滑但绝不虚构波谷。
+- **多源 IP 纯净度融合**：流式并行 + 15 分钟缓存 + 429 熔断保护；4 大风控源对称 Huber IRLS 抗离群加权，低覆盖率自动封顶扣分，绝不虚标高分。
+- **多账号身份空间**：默认 1 个主力身份，按需新增隔离空间——各自独立出口 IP、时区、Aegis 数据容器、标签会话与 `CLAUDE_CONFIG_DIR`。
 
 ---
 
@@ -79,7 +78,7 @@
 ### 1. 下载安装
 
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v4.1.0-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
+- **`Claude-Shield-v4.2.0-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
 
 > **首次打开提示**：开源版本采用本地签名（未购买 Apple 付费公证证书），首次打开如遇 macOS 安全提示，执行一次即可永久放行：
 > ```bash
@@ -163,7 +162,7 @@ cd claude-shield
 ./scripts/dev-reload.sh
 
 # 打包独立的 macOS .app / .dmg / .zip 与 SHA256SUMS.txt（输出至 dist/）
-bash scripts/build-release.sh 4.1.0
+bash scripts/build-release.sh 4.2.0
 ```
 
 > 支持作为 AI Agent Skill 集成使用：将根目录 [SKILL.md](./SKILL.md) 同步至 `~/.gemini/config/skills/claude-shield/SKILL.md` 或 `~/.claude/skills/claude-shield/SKILL.md` 即可。

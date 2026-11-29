@@ -34,12 +34,22 @@ fn exact_median_sorted(sorted: &[u64]) -> u64 {
     }
 }
 
+/// Hyndman-Fan type-7 linear-interpolated quantile (numpy/R default). With a 16-sample window the
+/// old nearest-rank `ceil` always returned the window MAX, so one stray retransmit pinned "P95";
+/// interpolation keeps the tail honest (still dominated by the slowest samples) without that bias.
 fn percentile_sorted(sorted: &[u64], pct: f64) -> u64 {
-    if sorted.is_empty() {
-        return 0;
+    match sorted.len() {
+        0 => 0,
+        1 => sorted[0],
+        n => {
+            let h = ((n - 1) as f64) * pct.clamp(0.0, 1.0);
+            let lo = h.floor() as usize;
+            let hi = (lo + 1).min(n - 1);
+            let frac = h - lo as f64;
+            let v = sorted[lo] as f64 + (sorted[hi] as f64 - sorted[lo] as f64) * frac;
+            v.round() as u64
+        }
     }
-    let idx = (((sorted.len() - 1) as f64) * pct).ceil() as usize;
-    sorted[idx.min(sorted.len() - 1)]
 }
 
 pub fn compute_latency_grade(warm_ms: u64, p95_ms: u64, jitter_ms: u64) -> &'static str {
@@ -222,28 +232,34 @@ impl ChannelRttTracker {
 
     pub fn is_suspect_spike(&self, sample_ms: u64) -> bool {
         match self.baseline_rtt() {
-            Some(base) => {
-                let ratio_limit = base.saturating_mul(16) / 10;
-                let abs_floor = base.saturating_add(120);
-                (sample_ms >= RECONNECT_SUSPECT_FLOOR_MS && sample_ms >= abs_floor)
-                    || (sample_ms >= ratio_limit && sample_ms >= base.saturating_add(100))
-            }
+            Some(base) => Self::spike_vs(base, sample_ms),
             None => sample_ms >= RECONNECT_SUSPECT_FLOOR_MS,
         }
     }
 
     pub fn is_step_drop(&self, sample_ms: u64) -> bool {
+        self.baseline_rtt().is_some_and(|base| Self::drop_vs(base, sample_ms))
+    }
+
+    /// Single-pass anomaly check (one robust summary instead of two on the hot path).
+    pub fn needs_confirmation(&self, sample_ms: u64) -> bool {
         match self.baseline_rtt() {
-            Some(base) => {
-                sample_ms.saturating_add(80) <= base
-                    && sample_ms.saturating_mul(10) <= base.saturating_mul(7)
-            }
-            None => false,
+            Some(base) => Self::spike_vs(base, sample_ms) || Self::drop_vs(base, sample_ms),
+            None => sample_ms >= RECONNECT_SUSPECT_FLOOR_MS,
         }
     }
 
-    pub fn needs_confirmation(&self, sample_ms: u64) -> bool {
-        self.is_suspect_spike(sample_ms) || self.is_step_drop(sample_ms)
+    #[inline]
+    fn spike_vs(base: u64, sample_ms: u64) -> bool {
+        let ratio_limit = base.saturating_mul(16) / 10;
+        let abs_floor = base.saturating_add(120);
+        (sample_ms >= RECONNECT_SUSPECT_FLOOR_MS && sample_ms >= abs_floor)
+            || (sample_ms >= ratio_limit && sample_ms >= base.saturating_add(100))
+    }
+
+    #[inline]
+    fn drop_vs(base: u64, sample_ms: u64) -> bool {
+        sample_ms.saturating_add(80) <= base && sample_ms.saturating_mul(10) <= base.saturating_mul(7)
     }
 
     fn push_sample(&mut self, now: Instant, ms: u64) {
@@ -350,7 +366,7 @@ mod tests {
         // Isolated 464ms spike over ~319ms line is filtered by Hampel-MAD
         let stats = compute_robust_latency_stats(&[315, 464, 319, 324]).unwrap();
         assert_eq!(stats.warm_rtt_ms, 319);
-        assert_eq!(stats.p95_rtt_ms, 464); // Raw tail P95 stays honest
+        assert_eq!(stats.p95_rtt_ms, 443); // Interpolated raw-tail P95 stays honest (not the bare max)
         assert!(stats.jitter_ms <= 5);
 
         // Clean N=4 line uses true even median (239), not biased P25 (238)
@@ -363,7 +379,17 @@ mod tests {
     fn hampel_mad_preserves_genuinely_unstable_jitter() {
         let stats = compute_robust_latency_stats(&[250, 310, 380, 460]).unwrap();
         assert!(stats.jitter_ms >= 60);
-        assert_eq!(stats.p95_rtt_ms, 460);
+        assert_eq!(stats.p95_rtt_ms, 448);
+    }
+
+    #[test]
+    fn p95_interpolates_instead_of_pinning_window_max() {
+        let mut window: Vec<u64> = (0..15).map(|i| 240 + i).collect();
+        window.push(900); // one stray retransmit in a full 16-sample window
+        let stats = compute_robust_latency_stats(&window).unwrap();
+        assert!(stats.p95_rtt_ms < 900 && stats.p95_rtt_ms > 254);
+        assert_eq!(percentile_sorted(&[100], 0.95), 100);
+        assert_eq!(percentile_sorted(&[], 0.95), 0);
     }
 
     #[test]

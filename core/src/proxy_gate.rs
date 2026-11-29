@@ -1,7 +1,8 @@
 use crate::config::ShieldConfig;
 use crate::gate_ipc::{GateAuditEntry, GateControlRequest, GateControlResponse, ProxyGateStatus};
+pub use crate::gate_policy::GateMode;
 use crate::gate_policy::{
-    abort_tcp_stream, dial_upstream_connect, extract_http_target_host_port,
+    abort_tcp_stream, pack_ctrl, persist_mode_atomic, unpack_ctrl, dial_upstream_connect, extract_http_target_host_port,
     is_blocked_telemetry_host, is_self_loop_target, is_valid_proxy_host,
     parse_socks5_connect_request, rewrite_http_head_connection_close, sanitize_header_value,
     send_socks5_reply, verify_ipc_peer_uid,
@@ -29,66 +30,6 @@ const COPY_BUF_SIZE: usize = 64 * 1024;
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_HEAD_DEADLINE: Duration = Duration::from_secs(10);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum GateMode {
-    Open = 0,
-    FrozenSleep = 1,
-    TrippedDrift = 2,
-    Paused = 3,
-}
-
-impl GateMode {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            GateMode::Open => "open",
-            GateMode::FrozenSleep => "frozen_sleep",
-            GateMode::TrippedDrift => "tripped_drift",
-            GateMode::Paused => "paused",
-        }
-    }
-
-    fn from_u8(v: u8) -> Self {
-        match v {
-            0 => GateMode::Open,
-            1 => GateMode::FrozenSleep,
-            2 => GateMode::TrippedDrift,
-            _ => GateMode::Paused,
-        }
-    }
-
-    fn from_persisted(s: &str) -> (Self, Option<String>) {
-        let trimmed = s.trim();
-        let (kind, reason) = trimmed
-            .split_once(':')
-            .map(|(k, r)| (k, (!r.is_empty()).then(|| r.to_string())))
-            .unwrap_or((trimmed, None));
-        let mode = match kind {
-            "open" => GateMode::Open,
-            "frozen_sleep" => GateMode::FrozenSleep,
-            "tripped_drift" => GateMode::TrippedDrift,
-            "paused" => GateMode::Paused,
-            _ => GateMode::Open,
-        };
-        (mode, if mode.is_open() { None } else { reason })
-    }
-
-    pub fn is_open(&self) -> bool {
-        matches!(self, GateMode::Open)
-    }
-}
-
-fn pack_ctrl(mode: GateMode, upstream_port: u16, telemetry_block: bool) -> u64 {
-    (mode as u64) | ((telemetry_block as u64) << 8) | ((upstream_port as u64) << 16)
-}
-
-fn unpack_ctrl(packed: u64) -> (GateMode, u16, bool) {
-    let mode = GateMode::from_u8((packed & 0xff) as u8);
-    let telemetry_block = ((packed >> 8) & 1) != 0;
-    let upstream_port = ((packed >> 16) & 0xffff) as u16;
-    (mode, upstream_port, telemetry_block)
-}
 
 struct RawAuditEntry {
     unix_secs: i64,
@@ -168,14 +109,33 @@ impl GateRuntime {
         self.reason.read().ok().and_then(|g| g.clone())
     }
 
+    /// Lock-free read-modify-write of the packed control word. Every mutation goes through a
+    /// single CAS loop so a concurrent `reload` can never resurrect `Open` over a `trip`.
+    #[inline]
+    fn update_ctrl(&self, f: impl Fn(GateMode, u16, bool) -> (GateMode, u16, bool)) {
+        let mut cur = self.packed_ctrl.load(Ordering::Acquire);
+        loop {
+            let (m, up, tb) = unpack_ctrl(cur);
+            let (nm, nup, ntb) = f(m, up, tb);
+            match self.packed_ctrl.compare_exchange_weak(cur, pack_ctrl(nm, nup, ntb), Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Switch gate mode. Ordering is latency-critical: (1) atomically publish the new mode so
+    /// every new handshake is refused, (2) broadcast the cut so live tunnels get TCP RST in the
+    /// same instant, and only then (3) persist atomically (tmp + rename, 0600) so a crash
+    /// mid-write can never leave an empty file that would re-open as `Open`.
     pub fn set_mode(&self, mode: GateMode, reason: Option<String>) {
-        let should_cut = !mode.is_open();
-        let (_, upstream_port, telemetry_block) = self.fast_control();
-        self.packed_ctrl
-            .store(pack_ctrl(mode, upstream_port, telemetry_block), Ordering::Release);
+        self.update_ctrl(|_, up, tb| (mode, up, tb));
+        if !mode.is_open() {
+            self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
+        }
         let stored_reason = if mode.is_open() { None } else { reason };
         if let Ok(mut g) = self.reason.write() {
-            *g = stored_reason.clone();
+            g.clone_from(&stored_reason);
         }
         if let Some(ref path) = self.mode_state_path {
             let line = match (&mode, &stored_reason) {
@@ -183,22 +143,16 @@ impl GateRuntime {
                 (_, Some(r)) => format!("{}:{}\n", mode.as_str(), sanitize_header_value(r)),
                 (_, None) => format!("{}\n", mode.as_str()),
             };
-            let _ = fs::write(path, line);
-        }
-        if should_cut {
-            let next = self.cut_tx.borrow().wrapping_add(1);
-            let _ = self.cut_tx.send(next);
+            persist_mode_atomic(path, line.as_bytes());
         }
     }
 
     pub fn reload_policy(&self, upstream_port: Option<u16>, telemetry_block: Option<bool>) {
-        let (mode, cur_up, cur_tb) = self.fast_control();
-        let next_up = upstream_port
-            .filter(|&p| p > 0 && p != self.gate_port)
-            .unwrap_or(cur_up);
-        let next_tb = telemetry_block.unwrap_or(cur_tb);
-        self.packed_ctrl
-            .store(pack_ctrl(mode, next_up, next_tb), Ordering::Release);
+        let gate_port = self.gate_port;
+        self.update_ctrl(|mode, cur_up, cur_tb| {
+            let next_up = upstream_port.filter(|&p| p > 0 && p != gate_port).unwrap_or(cur_up);
+            (mode, next_up, telemetry_block.unwrap_or(cur_tb))
+        });
     }
 
     pub fn trigger_shutdown(&self) {
@@ -302,10 +256,13 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
     head.extend_from_slice(first_bytes);
     let deadline = Instant::now() + HTTP_HEAD_DEADLINE;
     let mut chunk = [0u8; 1024];
+    let mut scan_from = 0usize;
     let header_end = loop {
-        if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
+        // Incremental scan: only re-check the new tail (+3 overlap bytes), never O(n^2) rescans.
+        if let Some(pos) = head[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            break scan_from + pos + 4;
         }
+        scan_from = head.len().saturating_sub(3);
         if head.len() >= MAX_HTTP_HEAD_BYTES {
             let _ = client
                 .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n")
@@ -793,5 +750,29 @@ mod tests {
         assert_eq!(rt2.fast_control().0, GateMode::TrippedDrift);
         assert_eq!(rt2.current_reason().as_deref(), Some("ip_drift"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gate_cas_never_lets_concurrent_reload_resurrect_open_and_corrupt_state_fails_closed() {
+        let rt = GateRuntime::new(17991, 7897, true);
+        let reloader = {
+            let rt = Arc::clone(&rt);
+            std::thread::spawn(move || {
+                for i in 0..20_000u32 {
+                    rt.reload_policy(Some(7890 + (i % 7) as u16), Some(i % 2 == 0));
+                }
+            })
+        };
+        rt.set_mode(GateMode::TrippedDrift, Some("ip_drift".to_string()));
+        let _ = reloader.join();
+        let (mode, port, _) = rt.fast_control();
+        assert_eq!(mode, GateMode::TrippedDrift);
+        assert!((7890..7897).contains(&port));
+
+        assert_eq!(GateMode::from_persisted("").0, GateMode::Open);
+        assert_eq!(GateMode::from_persisted("open\n").0, GateMode::Open);
+        let (m, r) = GateMode::from_persisted("\u{0}garbage");
+        assert_eq!(m, GateMode::TrippedDrift);
+        assert_eq!(r.as_deref(), Some("state_corrupt"));
     }
 }

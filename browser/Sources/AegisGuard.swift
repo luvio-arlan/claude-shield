@@ -135,23 +135,24 @@ final class AegisGuard: ObservableObject {
             return
         }
 
-        // Fast-path: radar verified Proxy + TUN + Claude Edge within the last 5s and gate is open.
-        // Await C++ content blocker (~2-5ms cached) before entering `.ready` so the first tab is protected.
+        // Fast-path: radar holds a live boot-bound verified exit lease (<= 45s) and 0ms gate is open.
+        // Hydrate exit metadata synchronously, await cached C++ content rules (~2-5ms) before `.ready`,
+        // then run a silent background live probe (SWR) so any mid-second drift still trips the gate.
         if rt.fast_verified {
+            self.exit = AegisExitCheckModel(
+                ok: true,
+                error: nil,
+                expected_ip: rt.expected_ip,
+                proxy_ip: rt.expected_ip,
+                claude_loc: rt.fast_loc,
+                claude_colo: rt.fast_colo,
+                elapsed_ms: 0
+            )
+            self.lastVerifiedAt = Date()
             Task { @MainActor [weak self] in
                 await AegisEngine.shared.ensureContentRulesReady()
                 guard let self, self.runtime?.identity.profile_id == rt.identity.profile_id else { return }
                 self.integrity = AegisEngine.shared.integrity
-                self.exit = AegisExitCheckModel(
-                    ok: true,
-                    error: nil,
-                    expected_ip: rt.expected_ip,
-                    proxy_ip: rt.expected_ip,
-                    claude_loc: rt.fast_loc,
-                    claude_colo: rt.fast_colo,
-                    elapsed_ms: 0
-                )
-                self.lastVerifiedAt = Date()
                 self.phase = .ready
                 self.verify(resetPool: false, silent: true)
             }

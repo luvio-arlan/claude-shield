@@ -9,7 +9,7 @@ extension ShieldPopoverView {
             tunnelCard(
                 title: "代理出口 :\(String(vm.snapshot.proxy_port))",
                 ip: vm.snapshot.proxy.ip,
-                subtitle: vm.snapshot.claude_edge.colo.map { "CF \($0) · \(vm.snapshot.claude_edge.loc ?? "")" },
+                subtitle: vm.snapshot.claude_edge.colo.map { "机房 \($0) · \(vm.snapshot.claude_edge.loc ?? "")" },
                 latency: vm.snapshot.proxy.latency_ms,
                 ok: vm.snapshot.proxyOK,
                 icon: "arrow.triangle.branch"
@@ -17,7 +17,7 @@ extension ShieldPopoverView {
             tunnelCard(
                 title: "系统全局出口",
                 ip: vm.snapshot.tun.ip,
-                subtitle: vm.snapshot.tun.colo.map { "CF \($0) · \(vm.snapshot.tun.loc ?? "")" },
+                subtitle: vm.snapshot.tun.colo.map { "机房 \($0) · \(vm.snapshot.tun.loc ?? "")" },
                 latency: vm.snapshot.tun.latency_ms,
                 ok: vm.snapshot.tunOK,
                 icon: "shield.lefthalf.filled"
@@ -40,6 +40,8 @@ extension ShieldPopoverView {
                     Text(verbatim: "\(ms)ms")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundColor(lc)
+                        .contentTransition(.numericText())
+                        .animation(.easeOut(duration: 0.22), value: ms)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 1)
                         .background(Capsule().fill(lc.opacity(isDark ? 0.18 : 0.10)))

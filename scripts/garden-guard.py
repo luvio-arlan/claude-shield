@@ -763,6 +763,27 @@ def check_line_ratchet_and_markers(errors: list[str]) -> None:
                 errors.append(fail("NO_STALE_MARKER", f"Found stale marker at {rel}:{idx}: {line.strip()}", "Resolve the item instead of leaving stale markers in source."))
 
 
+def check_gate_control_atomicity(errors: list[str]) -> None:
+    """0ms gate: control word mutations must be CAS (no load+store race that can resurrect `Open`
+    over a concurrent `trip`), the cut must fire before disk I/O, and mode persistence must be
+    crash-atomic with unknown state failing CLOSED."""
+    gate = ROOT / "core" / "src" / "proxy_gate.rs"
+    policy = ROOT / "core" / "src" / "gate_policy.rs"
+    if not gate.exists() or not policy.exists():
+        return
+    g = gate.read_text(encoding="utf-8")
+    pol = policy.read_text(encoding="utf-8")
+    if "packed_ctrl.store(" in g or "compare_exchange_weak" not in g:
+        errors.append(fail("GATE_CTRL_CAS", "core/src/proxy_gate.rs mutates `packed_ctrl` with a plain store.", "Route every mode/policy change through `update_ctrl` (compare_exchange_weak loop)."))
+    body = g[g.find("pub fn set_mode"):g.find("pub fn reload_policy")]
+    if "send_modify" not in body or body.find("send_modify") > body.find("persist_mode_atomic"):
+        errors.append(fail("GATE_CUT_BEFORE_PERSIST", "`GateRuntime::set_mode` must broadcast the tunnel cut before persisting the mode.", "Call `cut_tx.send_modify` before `persist_mode_atomic`."))
+    if "fs::write(path" in g or "fs::rename(&tmp, path)" not in pol:
+        errors.append(fail("GATE_STATE_ATOMIC", "gate_mode.state is not persisted via tmp + rename.", "Use `persist_mode_atomic` in core/src/gate_policy.rs."))
+    if '"state_corrupt"' not in pol:
+        errors.append(fail("GATE_STATE_FAIL_CLOSED", "Unknown persisted gate state does not fail closed.", "Map unrecognised `gate_mode.state` tokens to `TrippedDrift(\"state_corrupt\")`."))
+
+
 def main() -> int:
     errors: list[str] = []
     check_swift_guardrails(errors)
@@ -777,6 +798,7 @@ def main() -> int:
     check_ffi_header_parity(errors)
     check_shell_and_single_rule_entry(errors)
     check_line_ratchet_and_markers(errors)
+    check_gate_control_atomicity(errors)
 
     if errors:
         print("❌ Garden Guardrails failed:\n", file=sys.stderr)
@@ -784,7 +806,7 @@ def main() -> int:
             print(err, file=sys.stderr)
         return 1
 
-    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, single toolchain, shell syntax, <=800L, clean markers).")
+    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, gate CAS atomicity, single toolchain, shell syntax, <=800L, clean markers).")
     return 0
 
 

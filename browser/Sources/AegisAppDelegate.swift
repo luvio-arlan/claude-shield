@@ -28,6 +28,9 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         AegisCore.markRunning(true)
+        // Start runtime + verified-exit lease hydration BEFORE opening the window so the first frame
+        // renders "已受保护" immediately with zero spinner when Shield's radar has a fresh lease.
+        guardian.start()
         // Open an empty start page immediately; hydrate per-profile session ONLY after runtime resolves profile_id
         // so Account A's URLs never load under Account B's isolated container/IP.
         openWindow(urls: [nil])
@@ -47,7 +50,6 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             .store(in: &cancellables)
-        guardian.start()
         startInboxWatcher()
         observeWorkspace()
         NSApp.activate(ignoringOtherApps: true)

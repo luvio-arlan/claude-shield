@@ -1,13 +1,99 @@
 //! Connection-level telemetry domain firewall, host validation & HTTP target parsing helpers
 //! for Claude Shield's 0ms local Fail-Closed Proxy Gate.
 
+use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::io::AsRawFd;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+// MARK: - Gate mode state machine (lock-free packed control word + crash-safe persistence)
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GateMode {
+    Open = 0,
+    FrozenSleep = 1,
+    TrippedDrift = 2,
+    Paused = 3,
+}
+
+impl GateMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GateMode::Open => "open",
+            GateMode::FrozenSleep => "frozen_sleep",
+            GateMode::TrippedDrift => "tripped_drift",
+            GateMode::Paused => "paused",
+        }
+    }
+
+    pub(crate) fn from_u8(v: u8) -> Self {
+        match v {
+            0 => GateMode::Open,
+            1 => GateMode::FrozenSleep,
+            2 => GateMode::TrippedDrift,
+            _ => GateMode::Paused,
+        }
+    }
+
+    /// Parse the persisted `gate_mode.state` line. Missing/blank state (first run) is `Open`;
+    /// any unrecognised token fails CLOSED as `TrippedDrift` so a corrupted file can never
+    /// silently re-open traffic after a crash (the radar re-opens only after live verification).
+    pub(crate) fn from_persisted(s: &str) -> (Self, Option<String>) {
+        let trimmed = s.trim();
+        let (kind, reason) = trimmed
+            .split_once(':')
+            .map(|(k, r)| (k, (!r.is_empty()).then(|| r.to_string())))
+            .unwrap_or((trimmed, None));
+        let (mode, reason) = match kind {
+            "" | "open" => (GateMode::Open, None),
+            "frozen_sleep" => (GateMode::FrozenSleep, reason),
+            "tripped_drift" => (GateMode::TrippedDrift, reason),
+            "paused" => (GateMode::Paused, reason),
+            _ => (GateMode::TrippedDrift, Some("state_corrupt".to_string())),
+        };
+        (mode, if mode.is_open() { None } else { reason })
+    }
+
+    pub fn is_open(&self) -> bool {
+        matches!(self, GateMode::Open)
+    }
+}
+
+pub(crate) fn pack_ctrl(mode: GateMode, upstream_port: u16, telemetry_block: bool) -> u64 {
+    (mode as u64) | ((telemetry_block as u64) << 8) | ((upstream_port as u64) << 16)
+}
+
+pub(crate) fn unpack_ctrl(packed: u64) -> (GateMode, u16, bool) {
+    let mode = GateMode::from_u8((packed & 0xff) as u8);
+    let telemetry_block = ((packed >> 8) & 1) != 0;
+    let upstream_port = ((packed >> 16) & 0xffff) as u16;
+    (mode, upstream_port, telemetry_block)
+}
+
+/// Crash-safe persistence of `gate_mode.state` (tmp + rename, 0600).
+pub(crate) fn persist_mode_atomic(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(dir) = path.parent() else { return };
+    let tmp = dir.join(format!(".gate_mode.state.{}.tmp", std::process::id()));
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(bytes));
+    if written.is_err() || fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
 
 #[repr(C)]
 struct LingerOpt {

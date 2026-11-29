@@ -1,5 +1,6 @@
 use crate::aegis::{
     aegis_runtime, aegis_status, drain_inbox, handle_oauth_url, open_in_aegis, set_oauth_takeover,
+    sync_verified_exit_lease_from_gate, sync_verified_exit_lease_from_telemetry,
 };
 use crate::aegis_install::mark_aegis_running;
 use crate::autopilot::ensure_protection;
@@ -116,6 +117,7 @@ impl FfiEngine {
                                     .await
                                     .unwrap_or_else(|_| audit_local_defenses(&cfg));
                                 let payload = build_telemetry_payload(&cfg, net, defenses);
+                                sync_verified_exit_lease_from_telemetry(&cfg, &payload);
                                 let sig = telemetry_cache_signature(&payload);
                                 let now = Instant::now();
                                 if !light
@@ -138,6 +140,7 @@ impl FfiEngine {
                                 let (proxy, tun, edge) = pool.probe_gate(&cfg, reset_pool).await;
                                 let elapsed_ms = t0.elapsed().as_millis() as u64;
                                 let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, elapsed_ms);
+                                sync_verified_exit_lease_from_gate(&cfg, &gate);
                                 let _ = reply.send(serde_json::to_string(&gate).ok());
                             }
                             EngineJob::LaunchDesktop {

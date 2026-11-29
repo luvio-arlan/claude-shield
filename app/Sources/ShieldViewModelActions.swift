@@ -357,7 +357,7 @@ extension ShieldViewModel {
                     ? confirmedPIDs.map { "#\($0)" }.joined(separator: "、")
                     : confirmedDetails.joined(separator: "；")
                 Self.postSystemNotificationAsync(
-                    title: "Claude Shield 熔断急停",
+                    title: "Claude Shield 已紧急断开",
                     body: "发现未走安全门禁的 Claude Code 进程（\(targetSummary)），已自动终止防裸连！"
                 )
                 await MainActor.run {
@@ -378,7 +378,7 @@ extension ShieldViewModel {
             let outcome = RustCoreBridge.killClaude(includeCLI: includeCLI)
             let totalKilled = (outcome?.killed_desktop ?? 0) + (outcome?.killed_cli ?? 0)
             if let reason = reason, totalKilled > 0 {
-                Self.postSystemNotificationAsync(title: "Claude Shield 熔断急停", body: reason)
+                Self.postSystemNotificationAsync(title: "Claude Shield 已紧急断开", body: reason)
             }
             await MainActor.run {
                 if let out = outcome, out.killed_cli > 0 {

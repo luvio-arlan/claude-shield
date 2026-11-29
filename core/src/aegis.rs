@@ -29,6 +29,11 @@ const INBOX_TTL: Duration = Duration::from_secs(15 * 60);
 const FAST_VERIFY_TTL: Duration = Duration::from_secs(5);
 const MAX_URL_LEN: usize = 8192;
 
+pub use crate::exit_lease::{
+    invalidate_verified_exit_lease, record_verified_exit_lease, sync_verified_exit_lease_from_gate,
+    sync_verified_exit_lease_from_telemetry,
+};
+
 /// The active identity Aegis presents. Every field is enforced at the engine level by the
 /// WebKit shell (process-pool timezone override, pinned AppleLanguages, WebRTC disabled,
 /// isolated `WKWebsiteDataStore(forIdentifier: store_uuid)`).
@@ -133,9 +138,9 @@ pub fn aegis_identity(cfg: &ShieldConfig) -> AegisIdentity {
     }
 }
 
-/// Fail-closed fast-path check: only returns `(true, loc, colo)` when the radar wrote a fresh
-/// (<= 15s) telemetry snapshot whose Proxy + TUN + Claude-edge IPs all match `cfg.expected_ip`
-/// in supported regions AND the live 0ms gate is currently open.
+/// Fail-closed fast-path check: only returns `(true, loc, colo)` when the live 0ms gate is open
+/// AND either a fresh boot-bound verified exit lease (<= 45s) or a fresh telemetry snapshot (<= 5s)
+/// proves Proxy + TUN + Claude-edge IPs all match `cfg.expected_ip` in supported regions.
 fn check_fresh_verified_telemetry(cfg: &ShieldConfig) -> (bool, Option<String>, Option<String>) {
     if !cfg.is_ip_configured() {
         return (false, None, None);
@@ -143,6 +148,9 @@ fn check_fresh_verified_telemetry(cfg: &ShieldConfig) -> (bool, Option<String>, 
     let gate = query_gate_status(cfg);
     if cfg.gate_enabled && (!gate.running || gate.mode != "open") {
         return (false, None, None);
+    }
+    if let Some((loc, colo)) = crate::exit_lease::check_verified_exit_lease(cfg) {
+        return (true, loc, colo);
     }
     let path = cfg.config_dir.join("last_telemetry.json");
     let Ok(meta) = fs::metadata(&path) else {

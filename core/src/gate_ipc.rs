@@ -137,6 +137,9 @@ pub fn send_gate_control(
         upstream_port: Some(cfg.proxy_port),
         telemetry_block_enabled: Some(cfg.gate_block_telemetry),
     };
+    if matches!(cmd, "freeze" | "trip" | "shutdown") {
+        crate::aegis::invalidate_verified_exit_lease(cfg);
+    }
     let resp = ipc_roundtrip(&cfg.gate_socket_path(), &req)?;
     if resp.ok {
         Ok(resp.status)

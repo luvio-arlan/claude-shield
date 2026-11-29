@@ -5,6 +5,7 @@ pub mod autopilot;
 pub mod config;
 pub mod desktop_locale;
 pub mod detect;
+pub mod exit_lease;
 pub mod ffi;
 pub mod gate_ipc;
 pub mod gate_policy;

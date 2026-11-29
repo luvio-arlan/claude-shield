@@ -87,7 +87,7 @@ struct ShieldLatencyAreaCard: View {
                                     .font(ShieldType.captionMedium)
                                     .foregroundColor(palette.subtleLabelColor)
                             } else {
-                                Text(metrics.warm_rtt_ms != nil ? "热连接中位延迟（Hampel-MAD 去毛刺）" : "等待安全出口核验后开始测速")
+                                Text(metrics.warm_rtt_ms != nil ? "已自动滤除偶发卡顿，反映真实使用体感" : "等待安全出口核验后开始测速")
                                     .font(ShieldType.captionRegular)
                                     .foregroundColor(palette.subtleLabelColor)
                                     .lineLimit(1)
@@ -108,6 +108,7 @@ struct ShieldLatencyAreaCard: View {
                 // Interactive Area Sparkline (BoardUI area-chart-card)
                 LatencySparklineChart(
                     samples: samples,
+                    baseline: metrics.warm_rtt_ms,
                     accent: accent,
                     hoverIdx: $hoverIdx.value,
                     palette: palette
@@ -117,12 +118,12 @@ struct ShieldLatencyAreaCard: View {
                 // 4-Metric Footer Strip
                 HStack(spacing: 10) {
                     footerCell(
-                        title: "热响应 P50",
+                        title: "日常延迟",
                         value: metrics.warm_rtt_ms.map { "\($0) ms" } ?? "—",
                         tint: accent
                     )
                     footerCell(
-                        title: "尾部 P95",
+                        title: "偏慢时（95%）",
                         value: metrics.p95_rtt_ms.map { "\($0) ms" } ?? "—",
                         tint: metrics.p95_rtt_ms.map {
                             ShieldMetricsStyle.latencyColor($0, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
@@ -134,7 +135,7 @@ struct ShieldLatencyAreaCard: View {
                         tint: palette.inkPrimary
                     )
                     footerCell(
-                        title: "首次建连",
+                        title: "首次连接",
                         value: metrics.cold_connect_ms.map { "\($0) ms" } ?? "—",
                         tint: palette.inkPrimary
                     )
@@ -161,67 +162,66 @@ struct ShieldLatencyAreaCard: View {
     }
 }
 
+/// Smooth monotone-cubic latency sparkline (Fritsch–Carlson): the curve passes through every real
+/// sample yet never overshoots between them, so a spike never draws a fake dip next to it.
+/// A dashed reference line marks the filtered typical latency; hover snaps to a sample bubble.
 private struct LatencySparklineChart: View {
     let samples: [Int]
+    let baseline: Int?
     let accent: Color
     @Binding var hoverIdx: Int?
     let palette: ShieldPalette
+
+    private static let inset: CGFloat = 10
 
     var body: some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
             let h = max(1, geo.size.height)
-            ZStack {
+            ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(palette.recessedTray.opacity(0.65))
 
                 if samples.count >= 2 {
-                    let minV = Double(max(0, (samples.min() ?? 0) - 25))
-                    let maxV = Double(max((samples.max() ?? 100) + 25, Int(minV) + 60))
-                    let span = max(1.0, maxV - minV)
-                    let pts: [CGPoint] = samples.enumerated().map { idx, val in
-                        let x = 10 + (w - 20) * CGFloat(idx) / CGFloat(samples.count - 1)
-                        let norm = (Double(val) - minV) / span
-                        let y = (h - 12) - CGFloat(norm) * (h - 24)
-                        return CGPoint(x: x, y: y)
-                    }
+                    let range = Self.valueRange(samples, baseline: baseline)
+                    let pts = Self.points(samples, range: range, w: w, h: h)
+                    let curve = Self.monotonePath(pts)
 
-                    // Soft horizontal guide lines
-                    Path { p in
-                        for frac in [0.25, 0.55, 0.82] as [CGFloat] {
-                            let y = h * frac
-                            p.move(to: CGPoint(x: 8, y: y))
-                            p.addLine(to: CGPoint(x: w - 8, y: y))
-                        }
-                    }
-                    .stroke(palette.dividerColor, style: StrokeStyle(lineWidth: 0.6, dash: [3, 4]))
-
-                    // Area gradient fill
+                    // Area gradient under the smooth curve
                     Path { p in
                         guard let first = pts.first, let last = pts.last else { return }
-                        p.move(to: CGPoint(x: first.x, y: h - 4))
-                        p.addLine(to: first)
-                        for pt in pts.dropFirst() { p.addLine(to: pt) }
+                        p.addPath(curve)
                         p.addLine(to: CGPoint(x: last.x, y: h - 4))
+                        p.addLine(to: CGPoint(x: first.x, y: h - 4))
                         p.closeSubpath()
                     }
                     .fill(
                         LinearGradient(
-                            colors: [accent.opacity(palette.isDark ? 0.28 : 0.22), accent.opacity(0.01)],
+                            colors: [accent.opacity(palette.isDark ? 0.30 : 0.22), accent.opacity(0.0)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
 
-                    // Crisp trend stroke
-                    Path { p in
-                        guard let first = pts.first else { return }
-                        p.move(to: first)
-                        for pt in pts.dropFirst() { p.addLine(to: pt) }
+                    // Typical-latency reference line + right-aligned label
+                    if let base = baseline {
+                        let y = Self.yFor(Double(base), range: range, h: h)
+                        Path { p in
+                            p.move(to: CGPoint(x: 8, y: y))
+                            p.addLine(to: CGPoint(x: w - 8, y: y))
+                        }
+                        .stroke(palette.subtleLabelColor.opacity(0.55), style: StrokeStyle(lineWidth: 0.8, dash: [3, 4]))
+                        Text("日常 \(base) ms")
+                            .font(ShieldType.monoCaption)
+                            .foregroundColor(palette.subtleLabelColor)
+                            .padding(.horizontal, 5)
+                            .background(Capsule().fill(palette.recessedTray))
+                            .position(x: w - 46, y: max(9, y - 9))
                     }
-                    .stroke(accent, style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
 
-                    // Active hover dot or latest point dot
+                    curve
+                        .stroke(accent, style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
+
                     let active = hoverIdx.flatMap { ($0 >= 0 && $0 < pts.count) ? $0 : nil } ?? (pts.count - 1)
                     let pt = pts[active]
                     if hoverIdx != nil {
@@ -230,21 +230,30 @@ private struct LatencySparklineChart: View {
                             p.addLine(to: CGPoint(x: pt.x, y: h - 6))
                         }
                         .stroke(accent.opacity(0.38), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                        Text("\(samples[active]) ms")
+                            .font(ShieldType.monoCaption)
+                            .foregroundColor(palette.cardSurface)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(accent))
+                            .position(x: min(max(pt.x, 30), w - 30), y: max(10, pt.y - 14))
                     }
                     Circle()
                         .fill(accent)
                         .frame(width: 7, height: 7)
                         .overlay(Circle().strokeBorder(palette.cardSurface, lineWidth: 1.8))
                         .position(pt)
+                        .animation(ShieldMotion.decelEase, value: active)
                 } else {
                     HStack(spacing: 8) {
                         Image(systemName: "waveform.path.ecg")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundColor(palette.subtleLabelColor)
-                        Text(samples.isEmpty ? "暂无历史采样，连接就绪后自动绘制波动曲线" : "已采集 1 次样本，继续采样中...")
+                        Text(samples.isEmpty ? "暂无采样，连接就绪后自动绘制延迟曲线" : "已采集 1 次，继续采样中…")
                             .font(ShieldType.captionRegular)
                             .foregroundColor(palette.subtleLabelColor)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .contentShape(Rectangle())
@@ -252,13 +261,70 @@ private struct LatencySparklineChart: View {
                 guard samples.count >= 2 else { return }
                 switch phase {
                 case .active(let loc):
-                    let frac = max(0, min(1, (loc.x - 10) / max(1, w - 20)))
-                    hoverIdx = Int(round(frac * CGFloat(samples.count - 1)))
+                    let frac = max(0, min(1, (loc.x - Self.inset) / max(1, w - Self.inset * 2)))
+                    let idx = Int(round(frac * CGFloat(samples.count - 1)))
+                    if idx != hoverIdx { hoverIdx = idx }
                 case .ended:
                     hoverIdx = nil
                 }
             }
         }
+    }
+
+    private static func valueRange(_ samples: [Int], baseline: Int?) -> (lo: Double, span: Double) {
+        let all = samples + (baseline.map { [$0] } ?? [])
+        let lo = Double(max(0, (all.min() ?? 0) - 25))
+        let hi = max(Double((all.max() ?? 100) + 25), lo + 60)
+        return (lo, max(1, hi - lo))
+    }
+
+    private static func yFor(_ v: Double, range: (lo: Double, span: Double), h: CGFloat) -> CGFloat {
+        let norm = (v - range.lo) / range.span
+        return (h - 12) - CGFloat(norm) * (h - 24)
+    }
+
+    private static func points(_ samples: [Int], range: (lo: Double, span: Double), w: CGFloat, h: CGFloat) -> [CGPoint] {
+        samples.enumerated().map { idx, val in
+            let x = inset + (w - inset * 2) * CGFloat(idx) / CGFloat(max(1, samples.count - 1))
+            return CGPoint(x: x, y: yFor(Double(val), range: range, h: h))
+        }
+    }
+
+    /// Fritsch–Carlson monotone cubic Hermite spline → cubic Bézier segments.
+    static func monotonePath(_ pts: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = pts.first else { return path }
+        path.move(to: first)
+        let n = pts.count
+        guard n > 2 else {
+            if n == 2 { path.addLine(to: pts[1]) }
+            return path
+        }
+        var dx = [CGFloat](repeating: 0, count: n - 1)
+        var slope = [CGFloat](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) {
+            dx[i] = max(0.0001, pts[i + 1].x - pts[i].x)
+            slope[i] = (pts[i + 1].y - pts[i].y) / dx[i]
+        }
+        var tangent = [CGFloat](repeating: 0, count: n)
+        tangent[0] = slope[0]
+        tangent[n - 1] = slope[n - 2]
+        for i in 1..<(n - 1) {
+            if slope[i - 1] * slope[i] <= 0 {
+                tangent[i] = 0
+            } else {
+                let w1 = 2 * dx[i] + dx[i - 1]
+                let w2 = dx[i] + 2 * dx[i - 1]
+                tangent[i] = (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i])
+            }
+        }
+        for i in 0..<(n - 1) {
+            let p0 = pts[i], p1 = pts[i + 1]
+            let c1 = CGPoint(x: p0.x + dx[i] / 3, y: p0.y + tangent[i] * dx[i] / 3)
+            let c2 = CGPoint(x: p1.x - dx[i] / 3, y: p1.y - tangent[i + 1] * dx[i] / 3)
+            path.addCurve(to: p1, control1: c1, control2: c2)
+        }
+        return path
     }
 }
 

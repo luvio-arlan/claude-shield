@@ -458,7 +458,7 @@ struct ProxyGateStatusModel: Codable, Sendable {
         switch mode {
         case "open": return "0ms 放行中"
         case "frozen_sleep": return "休眠冻结中"
-        case "tripped_drift": return "漂移已熔断"
+        case "tripped_drift": return "出口变化 · 已断开"
         case "paused": return "手动阻断中"
         default: return mode
         }
