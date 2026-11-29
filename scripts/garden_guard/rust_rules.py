@@ -260,6 +260,15 @@ def check_gate_control_atomicity(errors: list[str]) -> None:
         errors.append(fail("GATE_STATE_ATOMIC", "gate_mode.state is not persisted via tmp + rename.", "Use `persist_mode_atomic` in core/src/gate_policy.rs."))
     if '"state_corrupt"' not in pol:
         errors.append(fail("GATE_STATE_FAIL_CLOSED", "Unknown persisted gate state does not fail closed.", "Map unrecognised `gate_mode.state` tokens to `TrippedDrift(\"state_corrupt\")`."))
+    if "mode_write" not in body:
+        errors.append(fail("GATE_SET_MODE_SERIAL", "`GateRuntime::set_mode` is not serialised by `mode_write`.", "Hold `mode_write` across CAS + reason + persist so disk order always equals memory order (a stale `open` on disk would reopen the gate after restart)."))
+    loop_body = g[g.find("pub async fn run_gate_daemon_with_listeners"):g.find("pub async fn run_gate_daemon(")]
+    if loop_body.count(".accept() =>") != loop_body.count("accept_error_backoff().await"):
+        errors.append(fail("GATE_ACCEPT_BACKOFF", "A gate accept branch has no `accept_error_backoff()` on error.", "EMFILE/ENFILE make `accept()` fail instantly; back off or the single-threaded gate spins at 100% CPU."))
+    fs_atomic = ROOT / "core" / "src" / "fs_atomic.rs"
+    for path, text in ((policy, pol), (fs_atomic, fs_atomic.read_text(encoding="utf-8") if fs_atomic.exists() else "")):
+        if text and "sync_all()" not in text:
+            errors.append(fail("ATOMIC_WRITE_FSYNC", f"{path.relative_to(ROOT)} renames a temp file without `sync_all()`.", "fsync the temp file before rename so a power loss never publishes a zero-length file."))
 
 
 def check_shield_events_privacy(errors: list[str]) -> None:

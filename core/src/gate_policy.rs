@@ -14,6 +14,13 @@ use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::watch;
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(25);
+
+/// Back off after a failed `accept()` (EMFILE / ENFILE / ECONNABORTED). Without it, fd exhaustion
+/// turns the gate's accept loop into a 100% CPU spin that starves every live tunnel.
+pub(crate) async fn accept_error_backoff() {
+    tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
+}
 
 pub(crate) struct RawAuditEntry {
     pub(crate) unix_secs: i64,
@@ -155,7 +162,8 @@ pub(crate) fn unpack_ctrl(packed: u64) -> (GateMode, u16, bool) {
     (mode, upstream_port, telemetry_block)
 }
 
-/// Crash-safe persistence of `gate_mode.state` (unique PID+seq tmp + rename, 0600).
+/// Crash-safe persistence of `gate_mode.state` (unique PID+seq tmp + fsync + rename, 0600). The
+/// fsync keeps a power loss from publishing a zero-length file (which would boot as `state_corrupt`).
 pub(crate) fn persist_mode_atomic(path: &Path, bytes: &[u8]) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -172,7 +180,10 @@ pub(crate) fn persist_mode_atomic(path: &Path, bytes: &[u8]) {
         .create_new(true)
         .mode(0o600)
         .open(&tmp)
-        .and_then(|mut f| f.write_all(bytes));
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        });
     if written.is_err() || fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
     }

@@ -67,7 +67,7 @@ pub fn compute_latency_grade(warm_ms: u64, p95_ms: u64, jitter_ms: u64) -> &'sta
 /// Hampel-MAD outlier-resistant estimator returning `(warm_rtt_ms, p95_rtt_ms, jitter_ms)`:
 /// - Computes exact even/odd median `M` (zero downward bias on clean `N=4` lines) and scaled
 ///   `sigma = 1.4826 * MAD`.
-/// - Marks a point as an outlier only when `|x - M| > max(3 * sigma, 0.45 * M, 90ms)` (`N >= 4`),
+/// - Marks a point as an outlier only when `|x - M| > max(3 * sigma, 0.35 * M, 80ms)` (`N >= 4`),
 ///   filtering isolated proxy/Wi-Fi stutters without hiding real tail instability.
 /// - `p95_rtt_ms` is always computed over the FULL raw sample window so tail stalls stay honest.
 pub fn compute_robust_latency_stats(raw_samples: &[u64]) -> Option<LatencySummary> {

@@ -348,3 +348,11 @@
   - 性能优化：`ShieldEventsStore` 缓存 `boardSnapshot` 且去除冗余 `@Published isRefreshing`，最小化自动暂停 5s 轮询；`GuardianCardArtworkLayer` 拆出独立 `Equatable` + `.drawingGroup()` 视图并支持减少动态效果；`SpaceLaunchers` 缓存 Dock 状态并把 PNG 编码与串行落盘移出主线程。
   - 模态框移至根级 `ZStack` 并支持 `Esc` 关闭；更新器增加重定向域名校验与 `codesign --verify --deep --strict`；特权提权改用 `on run argv` + `quoted form of` 零 shell 拼接；`AbandonProcessGroup=true` 保障自更新重启存活。
 - **AI-Native 护栏升级（`scripts/garden_guard/`）**：新增 `FFI_PANIC_SAFE`、`PF_BLOCK_BEFORE_UTUN`、`NO_SHELL_INJECTION_PRIVILEGED`、`SETUP_PRESERVES_NATIVE_SYMLINK`、`UPDATER_ABANDON_PROCESS_GROUP`、`UPDATER_VERIFY_SIGNATURE_AND_REDIRECTS`、`AEGIS_HARDENED_SECURITY`、`EVENTS_ZERO_FAKE_GATE_STATE`、`DNS_VERIFIED_BOTH_CHANNELS`，并将控制台字体/手势/术语护栏扩展到全部新增看板与弹窗文件。
+
+### v4.4.x 内核闸门审查修复（2026-11-29）
+
+- **accept 失败不再空转**：fd 耗尽（EMFILE/ENFILE）时 `accept()` 会立即报错，单线程闸门因此 100% CPU 空转并拖慢所有隧道；现在两个 accept 分支出错后都退避 25ms（`accept_error_backoff`）。
+- **落盘先 fsync 再 rename**：`persist_mode_atomic` 与 `fs_atomic::write_atomic` 在 rename 前 `sync_all()`，断电不会再留下 0 字节的身份/设置文件；闸门状态文件本就按 `state_corrupt` 失败关闭，现在连这种情况也避免了。
+- **`set_mode` 串行化**：CAS、原因、落盘三步由 `mode_write` 锁串起来，磁盘顺序永远等于内存顺序。生产守护进程是单线程，目前触发不到；但 `GateRuntime` 是 `pub` 且 `Sync`，这样以后多线程调用也不会出现「内存已熔断、磁盘仍写着 open、重启后放行」。
+- **IPv6 出口规范化**：`expected_ip` 与 Cloudflare trace 的 `ip=` 都转成规范写法，手写的 `2606:4700:0:0::1111` 不会再被误判漂移而熔断。
+- 护栏：新增 `GATE_SET_MODE_SERIAL`、`GATE_ACCEPT_BACKOFF`、`ATOMIC_WRITE_FSYNC`；`core/tests/gate_runtime_consistency.rs` 覆盖多线程模式竞争与 IPv6 规范化。

@@ -37,7 +37,12 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
         .create_new(true)
         .mode(mode)
         .open(&tmp)
-        .and_then(|mut f| f.write_all(bytes));
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            // Data must be durable before the rename publishes it, or a power loss can leave a
+            // zero-length destination (lost profiles / settings).
+            f.sync_all()
+        });
 
     if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp);

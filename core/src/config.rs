@@ -112,7 +112,10 @@ impl ShieldConfig {
     pub fn from_home(home_dir: PathBuf) -> Self {
         let config_dir = home_dir.join(".config/claude-guard");
 
+        // Canonical form (`2001:DB8:0::1` → `2001:db8::1`) so a hand-edited IPv6 never false-trips
+        // the string comparisons against Cloudflare's canonical trace output.
         let expected_ip = read_trimmed(&config_dir.join("expected_ip"))
+            .map(|s| s.parse::<std::net::IpAddr>().map(|ip| ip.to_string()).unwrap_or(s))
             .unwrap_or_else(|| "未配置".to_string());
         let proxy_port = read_trimmed(&config_dir.join("proxy_port"))
             .and_then(|s| s.parse::<u16>().ok())

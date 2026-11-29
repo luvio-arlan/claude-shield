@@ -157,7 +157,8 @@ pub(crate) fn parse_cf_trace(body: &str) -> CfTrace {
     let mut warp = None;
     for line in body.lines() {
         if let Some(v) = line.strip_prefix("ip=") {
-            ip = v.trim().to_string();
+            let v = v.trim();
+            ip = v.parse::<IpAddr>().map(|a| a.to_string()).unwrap_or_else(|_| v.to_string());
         } else if let Some(v) = line.strip_prefix("colo=") {
             colo = Some(v.trim().to_string());
         } else if let Some(v) = line.strip_prefix("loc=") {

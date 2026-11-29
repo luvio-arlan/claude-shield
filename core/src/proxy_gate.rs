@@ -2,7 +2,7 @@ use crate::config::ShieldConfig;
 use crate::gate_ipc::{GateControlRequest, GateControlResponse, ProxyGateStatus};
 pub use crate::gate_policy::GateMode;
 use crate::gate_policy::{
-    abort_tcp_stream, dial_upstream_connect, extract_http_target_host_port, format_mode_state_line,
+    abort_tcp_stream, accept_error_backoff, dial_upstream_connect, extract_http_target_host_port, format_mode_state_line,
     format_recent_audit, is_blocked_telemetry_host, is_self_loop_target, is_valid_proxy_host,
     pack_ctrl, parse_socks5_connect_request, persist_mode_atomic,
     rewrite_http_head_connection_close, sanitize_header_value, send_socks5_reply, unpack_ctrl,
@@ -36,6 +36,8 @@ pub struct GateRuntime {
     packed_ctrl: AtomicU64,
     reason: RwLock<Option<String>>,
     mode_state_path: Option<PathBuf>,
+    /// Serialises `set_mode` (CAS + reason + disk) so disk order == memory order; hot path stays lock-free.
+    mode_write: Mutex<()>,
     cut_tx: watch::Sender<u64>,
     shutdown_tx: watch::Sender<bool>,
     active_tunnels: AtomicUsize,
@@ -82,6 +84,7 @@ impl GateRuntime {
             packed_ctrl: AtomicU64::new(pack_ctrl(initial_mode, upstream_port, telemetry_block_enabled)),
             reason: RwLock::new(initial_reason),
             mode_state_path,
+            mode_write: Mutex::new(()),
             cut_tx,
             shutdown_tx,
             active_tunnels: AtomicUsize::new(0),
@@ -122,6 +125,7 @@ impl GateRuntime {
     /// same instant, and only then (3) persist atomically (tmp + rename, 0600) so a crash
     /// mid-write can never leave an empty file that would re-open as `Open`.
     pub fn set_mode(&self, mode: GateMode, reason: Option<String>) {
+        let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
         let prev = self.update_ctrl(|_, up, tb| (mode, up, tb));
         if !mode.is_open() {
             self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
@@ -591,6 +595,8 @@ pub async fn run_gate_daemon_with_listeners(
                     } else {
                         abort_tcp_stream(stream);
                     }
+                } else {
+                    accept_error_backoff().await;
                 }
             }
             accept_ipc = ipc_listener.accept() => {
@@ -602,6 +608,8 @@ pub async fn run_gate_daemon_with_listeners(
                             handle_ipc_client(stream, rt_clone).await;
                         });
                     }
+                } else {
+                    accept_error_backoff().await;
                 }
             }
         }
