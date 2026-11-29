@@ -202,6 +202,17 @@ async fn sample_warm_get_ms(client: &Client, url: &str) -> Option<u64> {
     Some(t0.elapsed().as_millis().max(1) as u64)
 }
 
+async fn sample_warm_get_ms_bounded(client: &Client, url: &str, deadline: Instant) -> Option<u64> {
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        return None;
+    }
+    tokio::time::timeout(rem, sample_warm_get_ms(client, url))
+        .await
+        .ok()
+        .flatten()
+}
+
 async fn sample_warm_head_ms(client: &Client, url: &str) -> Option<(u64, u16)> {
     let t0 = Instant::now();
     let resp = client.head(url).send().await.ok()?;
@@ -286,25 +297,37 @@ pub async fn probe_trace_channel(
     ChannelProbe::unreachable()
 }
 
+struct CalibrateOpts {
+    assume_warm: bool,
+    burst_samples: usize,
+    bootstrap_min: usize,
+    deadline: Instant,
+}
+
 async fn calibrate_live_get_rtt(
     client: &Client,
     url: &str,
     first_ms: u64,
-    assume_warm: bool,
     tracker: &mut ChannelRttTracker,
-    burst_samples: usize,
-    bootstrap_min: usize,
+    opts: CalibrateOpts,
 ) {
     let now = Instant::now();
-    if !assume_warm || tracker.is_empty() {
-        let count = burst_samples.max(bootstrap_min);
+    let pacing = Duration::from_millis(TRACE_SAMPLE_PACING_MS);
+    if !opts.assume_warm || tracker.is_empty() {
+        let count = opts.burst_samples.max(opts.bootstrap_min);
         let mut warm_samples = Vec::with_capacity(count);
         for idx in 0..count {
             if idx > 0 {
-                tokio::time::sleep(Duration::from_millis(TRACE_SAMPLE_PACING_MS)).await;
+                let rem = opts.deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                tokio::time::sleep(pacing.min(rem)).await;
             }
-            if let Some(ms) = sample_warm_get_ms(client, url).await {
+            if let Some(ms) = sample_warm_get_ms_bounded(client, url, opts.deadline).await {
                 warm_samples.push(ms);
+            } else {
+                break;
             }
         }
         if !warm_samples.is_empty() {
@@ -312,14 +335,18 @@ async fn calibrate_live_get_rtt(
         } else if first_ms < RECONNECT_SUSPECT_FLOOR_MS {
             tracker.record_sample(now, first_ms);
         }
-    } else if burst_samples > 1 {
-        let mut warm_samples = Vec::with_capacity(burst_samples);
+    } else if opts.burst_samples > 1 {
+        let mut warm_samples = Vec::with_capacity(opts.burst_samples);
         if !tracker.is_suspect_spike(first_ms) {
             warm_samples.push(first_ms);
         }
-        while warm_samples.len() < burst_samples {
-            tokio::time::sleep(Duration::from_millis(TRACE_SAMPLE_PACING_MS)).await;
-            if let Some(ms) = sample_warm_get_ms(client, url).await {
+        while warm_samples.len() < opts.burst_samples {
+            let rem = opts.deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            tokio::time::sleep(pacing.min(rem)).await;
+            if let Some(ms) = sample_warm_get_ms_bounded(client, url, opts.deadline).await {
                 warm_samples.push(ms);
             } else {
                 break;
@@ -329,9 +356,12 @@ async fn calibrate_live_get_rtt(
             tracker.record_bootstrap_samples(Instant::now(), &warm_samples);
         }
     } else if tracker.needs_confirmation(first_ms) {
-        tokio::time::sleep(Duration::from_millis(TRACE_SAMPLE_PACING_MS)).await;
-        if let Some(confirm_ms) = sample_warm_get_ms(client, url).await {
-            tracker.record_confirmed_pair(Instant::now(), first_ms, confirm_ms);
+        let rem = opts.deadline.saturating_duration_since(Instant::now());
+        if !rem.is_zero() {
+            tokio::time::sleep(pacing.min(rem)).await;
+            if let Some(confirm_ms) = sample_warm_get_ms_bounded(client, url, opts.deadline).await {
+                tracker.record_confirmed_pair(Instant::now(), first_ms, confirm_ms);
+            }
         }
     } else {
         tracker.record_sample(now, first_ms);
@@ -372,7 +402,7 @@ pub(crate) async fn probe_trace_channel_live(
                             channel_tag
                         );
                         tracker.sync_identity(&identity);
-                        calibrate_live_get_rtt(client, trace_url, first_ms, assume_warm, tracker, burst_samples, 2).await;
+                        calibrate_live_get_rtt(client, trace_url, first_ms, tracker, CalibrateOpts { assume_warm, burst_samples, bootstrap_min: 2, deadline }).await;
                         return ChannelProbe {
                             ip: trace.ip,
                             latency_ms: tracker.baseline_rtt(),
@@ -404,7 +434,7 @@ pub(crate) async fn probe_trace_channel_live(
                         let first_ms = t0.elapsed().as_millis().max(1) as u64;
                         let identity = format!("{}|fallback|{}", ip, channel_tag);
                         tracker.sync_identity(&identity);
-                        calibrate_live_get_rtt(client, fallback, first_ms, assume_warm, tracker, 1, 1).await;
+                        calibrate_live_get_rtt(client, fallback, first_ms, tracker, CalibrateOpts { assume_warm, burst_samples: 1, bootstrap_min: 1, deadline }).await;
                         return ChannelProbe {
                             ip,
                             latency_ms: tracker.baseline_rtt(),

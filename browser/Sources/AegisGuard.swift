@@ -16,8 +16,11 @@ final class AegisGuard: ObservableObject {
         case verifying
         case ready
         case paused(String)
+        case profileChanged(String)
         case notConfigured(String)
     }
+
+    static var knownGatePort: Int = 17897
 
     @Published private(set) var phase: Phase = .preparing
     @Published private(set) var runtime: AegisRuntimeModel?
@@ -28,6 +31,10 @@ final class AegisGuard: ObservableObject {
     @Published private(set) var isRefreshing = false
 
     var isReady: Bool { phase == .ready }
+    var isProfileChanged: Bool {
+        if case .profileChanged = phase { return true }
+        return false
+    }
     var identity: AegisIdentityModel? { runtime?.identity }
 
     private var verifying = false
@@ -36,6 +43,8 @@ final class AegisGuard: ObservableObject {
     private var preparing = false
     private var needsRuntime = false
     private var waitingForGate = false
+    private var recoveryAttempt = 0
+    private var lastPathSatisfied = true
     private var recoveryTask: Task<Void, Never>?
     private var gateWatchdogTask: Task<Void, Never>?
     private var pathMonitor: NWPathMonitor?
@@ -49,7 +58,7 @@ final class AegisGuard: ObservableObject {
             forName: .aegisIntegrityChanged, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, !self.isProfileChanged else { return }
                 let next = AegisEngine.shared.integrity
                 self.integrity = next
                 if next.selfTest != nil,
@@ -63,7 +72,7 @@ final class AegisGuard: ObservableObject {
     }
 
     func start() {
-        guard !preparing else { return }
+        guard !isProfileChanged, !preparing else { return }
         preparing = true
         if case .ready = phase {} else { phase = .preparing }
         Task.detached(priority: .userInitiated) {
@@ -93,16 +102,58 @@ final class AegisGuard: ObservableObject {
     func switchProfileAndRelaunch(id: String) {
         guard id != identity?.profile_id,
               id.range(of: "^(primary|id-[0-9a-f]{4,32})$", options: .regularExpression) != nil else { return }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        proc.arguments = ["-n", "-b", "com.local.claude.shield", "--args", "--enter-space", id, "--then", "aegis"]
-        try? proc.run()
+        let appURL = AegisCore.shieldAppURL
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: AegisShell.shieldBundleID)
+        guard let appURL else { return }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        cfg.activates = true
+        cfg.arguments = ["--enter-space", id, "--then", "aegis"]
+        NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, _ in }
+    }
+
+    /// Relaunch Aegis cleanly when the user switched spaces outside Aegis so the new WKWebsiteDataStore
+    /// and timezone process pool initialize from scratch without cross-profile contamination.
+    func relaunchForNewSpace() {
+        let selfURL = Bundle.main.bundleURL
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        cfg.activates = true
+        NSWorkspace.shared.openApplication(at: selfURL, configuration: cfg) { _, _ in
+            Task { @MainActor in NSApp.terminate(nil) }
+        }
+    }
+
+    /// Enter terminal profile-changed state: never auto-recover, never load new IP under old cookies.
+    private func lockForProfileChange(_ message: String) {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        pathDebounce?.cancel()
+        pathDebounce = nil
+        isRefreshing = false
+        phase = .profileChanged(message)
+    }
+
+    func onWindowBecameActive() {
+        guard !isProfileChanged else { return }
+        if case .paused = phase, recoveryTask == nil, lastPathSatisfied {
+            recoveryAttempt = 0
+            verify(resetPool: true, silent: true)
+        }
     }
 
     private func apply(runtime rt: AegisRuntimeModel?) {
         preparing = false
+        guard !isProfileChanged else { return }
         guard let rt else {
             pause("无法连接 Claude Shield 安全内核")
+            return
+        }
+        // Refuse silent profile/store/timezone swap on an already-configured engine.
+        if AegisEngine.shared.isConfigured,
+           let existing = runtime,
+           existing.identity.profile_id != rt.identity.profile_id {
+            lockForProfileChange("控制台已切换身份空间，请重启 Aegis 以进入独立环境")
             return
         }
         runtime = rt
@@ -119,7 +170,11 @@ final class AegisGuard: ObservableObject {
         )
         integrity = engine.integrity
         guard engineOK else {
-            pause("无法锁定隔离通道或时区环境，已阻止联网以防泄露")
+            if engine.isConfigured {
+                lockForProfileChange("隔离环境参数已变更，请重启 Aegis 以应用新配置")
+            } else {
+                pause("无法锁定隔离通道或时区环境，已阻止联网以防泄露")
+            }
             return
         }
         guard rt.ok else {
@@ -143,8 +198,14 @@ final class AegisGuard: ObservableObject {
             self.lastVerifiedAt = Date()
             Task { @MainActor [weak self] in
                 await AegisEngine.shared.ensureContentRulesReady()
-                guard let self, self.runtime?.identity.profile_id == rt.identity.profile_id else { return }
+                guard let self, !self.isProfileChanged,
+                      self.runtime?.identity.profile_id == rt.identity.profile_id else { return }
                 self.integrity = AegisEngine.shared.integrity
+                guard AegisEngine.shared.hasCompiledRules else {
+                    self.pause("本地防探测规则加载失败，已暂停联网")
+                    return
+                }
+                self.recoveryAttempt = 0
                 self.phase = .ready
                 self.verify(resetPool: false, silent: true)
             }
@@ -159,6 +220,11 @@ final class AegisGuard: ObservableObject {
         silent: Bool = false,
         onComplete: ((AegisExitCheckModel?) -> Void)? = nil
     ) {
+        if isProfileChanged {
+            onComplete?(nil)
+            return
+        }
+        if !silent { recoveryAttempt = 0 }
         if let onComplete {
             verifyCompletions.append(onComplete)
         }
@@ -185,7 +251,7 @@ final class AegisGuard: ObservableObject {
 
     /// Silent recheck when returning to Aegis after an idle window so manual Clash node switches are caught.
     func refreshIfStale(maxAgeSeconds: TimeInterval = 20) {
-        guard runtime?.configured == true, phase == .ready, !verifying else { return }
+        guard !isProfileChanged, runtime?.configured == true, phase == .ready, !verifying else { return }
         if let last = lastVerifiedAt, Date().timeIntervalSince(last) < maxAgeSeconds {
             return
         }
@@ -194,6 +260,13 @@ final class AegisGuard: ObservableObject {
 
     private func finishVerify(_ result: AegisExitCheckModel?) {
         verifying = false
+        if isProfileChanged {
+            isRefreshing = false
+            let cbs = verifyCompletions
+            verifyCompletions.removeAll()
+            cbs.forEach { $0(nil) }
+            return
+        }
         if queuedResetVerify {
             queuedResetVerify = false
             verify(resetPool: true, silent: false)
@@ -218,13 +291,27 @@ final class AegisGuard: ObservableObject {
             return
         }
         let expectedPort = runtime?.proxy_port
+        let expectedProfileID = runtime?.identity.profile_id
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !self.isProfileChanged else { return }
             await AegisEngine.shared.ensureContentRulesReady()
-            let (blocked, needRt, waitGate) = await Task.detached(priority: .userInitiated) {
-                Self.checkGateStateOffMain(expectedPort: expectedPort)
+            let (blocked, needRt, waitGate, activeID, gatePort) = await Task.detached(priority: .userInitiated) {
+                let (b, nr, wg, gp) = Self.checkGateStateOffMain(expectedPort: expectedPort)
+                let aid = AegisCore.profiles()?.active_profile_id
+                return (b, nr, wg, aid, gp)
             }.value
+            if let gp = gatePort, gp > 0 { Self.knownGatePort = gp }
+            if let activeID, let expectedProfileID, activeID != expectedProfileID {
+                self.lockForProfileChange("控制台已切换身份空间，请重启 Aegis 以进入独立环境")
+                callbacks.forEach { $0(result) }
+                return
+            }
             self.integrity = AegisEngine.shared.integrity
+            guard AegisEngine.shared.hasCompiledRules else {
+                self.pause("本地防探测规则加载失败，已暂停联网")
+                callbacks.forEach { $0(result) }
+                return
+            }
             if needRt { self.needsRuntime = true }
             if waitGate { self.waitingForGate = true }
             if let blocked {
@@ -232,48 +319,69 @@ final class AegisGuard: ObservableObject {
                 callbacks.forEach { $0(result) }
                 return
             }
-            if let st = self.integrity.selfTest,
+            if self.integrity.selfTest != nil,
                let expectedTZ = self.runtime?.identity.timezone,
                !expectedTZ.isEmpty,
-               !self.integrity.isCoherent(expectedTimezone: expectedTZ),
-               !st.timezone.isEmpty {
+               !self.integrity.isCoherent(expectedTimezone: expectedTZ) {
                 self.pause("环境一致性自检未通过，已暂停联网以保护隐私")
                 callbacks.forEach { $0(result) }
                 return
             }
             self.recoveryTask?.cancel()
             self.recoveryTask = nil
+            self.recoveryAttempt = 0
             self.lastVerifiedAt = Date()
             self.phase = .ready
             callbacks.forEach { $0(result) }
         }
     }
 
-    private nonisolated static func checkGateStateOffMain(expectedPort: Int?) -> (String?, Bool, Bool) {
-        guard let expectedPort, var gate = AegisCore.gateState(), expectedPort == gate.gate_port else {
-            return (nil, false, false)
+    private nonisolated static func checkGateStateOffMain(expectedPort: Int?) -> (String?, Bool, Bool, Int?) {
+        guard let expectedPort, expectedPort > 0 else {
+            return ("缺少有效代理端口，已阻止联网", true, false, nil)
+        }
+        guard var gate = AegisCore.gateState() else {
+            return ("无法连接断线保护服务，正在重试", true, false, nil)
+        }
+        // Gate disabled (Aegis directly targets proxy_port != gate_port): do not block on gate daemon.
+        guard expectedPort == gate.gate_port else {
+            return (nil, false, false, gate.gate_port)
         }
         if !gate.running {
-            return ("断线保护服务正在重启", true, false)
+            return ("断线保护服务正在重启", true, false, gate.gate_port)
         }
         if gate.isAutoCut, let reopened = AegisCore.controlGate("open") {
             gate = reopened
         }
-        if gate.isOpen { return (nil, false, false) }
-        return (Self.describeCut(gate), false, true)
+        if gate.isOpen { return (nil, false, false, gate.gate_port) }
+        return (Self.describeCut(gate), false, true, gate.gate_port)
     }
 
     private func pause(_ reason: String) {
+        guard !isProfileChanged else { return }
         phase = .paused(reason)
         scheduleRecovery()
     }
 
     private func scheduleRecovery() {
         recoveryTask?.cancel()
-        let delay: UInt64 = waitingForGate ? 1_500_000_000 : 3_000_000_000
+        guard !isProfileChanged else { return }
+        // Don't burn CPU/network while completely offline or all windows are hidden.
+        guard lastPathSatisfied, !NSApp.windows.allSatisfy({ !$0.isVisible }) else {
+            recoveryTask = nil
+            return
+        }
+        let backoffSecs: UInt64 = waitingForGate
+            ? 2
+            : [3, 6, 12, 30][min(recoveryAttempt, 3)]
+        if !waitingForGate { recoveryAttempt = min(recoveryAttempt + 1, 3) }
         recoveryTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delay)
-            guard let self, !Task.isCancelled else { return }
+            try? await Task.sleep(nanoseconds: backoffSecs * 1_000_000_000)
+            guard let self, !Task.isCancelled, !self.isProfileChanged else { return }
+            guard self.lastPathSatisfied, !NSApp.windows.allSatisfy({ !$0.isVisible }) else {
+                self.recoveryTask = nil
+                return
+            }
             if self.waitingForGate {
                 let gate = await Task.detached(priority: .utility) { AegisCore.gateState() }.value
                 if let gate, gate.running, !gate.isOpen, !gate.isAutoCut {
@@ -286,16 +394,23 @@ final class AegisGuard: ObservableObject {
                 self.needsRuntime = false
                 self.start()
             } else {
-                self.verify(resetPool: true)
+                self.verify(resetPool: true, silent: true)
             }
         }
     }
 
     func pageLoadFailed() {
+        guard !isProfileChanged, let expectedPort = runtime?.proxy_port else { return }
         Task.detached(priority: .utility) {
             let gate = AegisCore.gateState()
             await MainActor.run {
-                guard let gate else { return }
+                guard !self.isProfileChanged else { return }
+                guard let gate else {
+                    self.needsRuntime = true
+                    self.pause("无法连接断线保护服务")
+                    return
+                }
+                guard expectedPort == gate.gate_port else { return }
                 if !gate.running {
                     self.needsRuntime = true
                     self.pause("保护通道正在重启")
@@ -321,10 +436,16 @@ final class AegisGuard: ObservableObject {
             AegisCore.controlGate("freeze", reason: "system_sleep")
         }
         recoveryTask?.cancel()
-        phase = .paused("系统休眠期间已自动断网")
+        recoveryTask = nil
+        AegisEngine.shared.releaseStandbyWebView()
+        if !isProfileChanged {
+            phase = .paused("系统休眠期间已自动断网")
+        }
     }
 
     func systemDidWake() {
+        guard !isProfileChanged else { return }
+        recoveryAttempt = 0
         verify(resetPool: true)
     }
 
@@ -337,9 +458,10 @@ final class AegisGuard: ObservableObject {
             let satisfied = path.status == .satisfied
             let sig = "\(path.status)|\(ifaces.joined(separator: ","))"
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, !self.isProfileChanged else { return }
                 let hadUtun = self.lastHadUtun
                 self.lastHadUtun = hasUtun
+                self.lastPathSatisfied = satisfied
                 let changed = self.lastPathSignature != nil && self.lastPathSignature != sig
                 self.lastPathSignature = sig
                 guard changed else { return }
@@ -351,10 +473,12 @@ final class AegisGuard: ObservableObject {
                     self.pause("检测到网络隧道中断，已立即暂停联网保护")
                 }
                 self.pathDebounce?.cancel()
+                guard satisfied else { return }
+                self.recoveryAttempt = 0
                 self.pathDebounce = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 650_000_000)
-                    guard let self, !Task.isCancelled else { return }
-                    self.verify(resetPool: true)
+                    guard let self, !Task.isCancelled, !self.isProfileChanged, self.lastPathSatisfied else { return }
+                    self.verify(resetPool: true, silent: true)
                 }
             }
         }
@@ -363,7 +487,7 @@ final class AegisGuard: ObservableObject {
     }
 
     /// Lightweight 4s local Unix-socket IPC heartbeat (<0.5ms, zero network): pauses immediately
-    /// if the gate trips OR if the active identity profile was switched from Claude Shield Console.
+    /// if the gate trips OR locks permanently if the active identity profile was switched from Console.
     private func startGateWatchdog() {
         guard gateWatchdogTask == nil else { return }
         gateWatchdogTask = Task { @MainActor [weak self] in
@@ -375,14 +499,28 @@ final class AegisGuard: ObservableObject {
                 if NSApp.windows.allSatisfy({ !$0.isVisible }) { continue }
                 let expectedPort = rt.proxy_port
                 let expectedProfileID = rt.identity.profile_id
-                let (gate, activeID) = await Task.detached(priority: .utility) {
-                    (AegisCore.gateState(), AegisCore.profiles()?.active_profile_id)
+                let expectedTZ = rt.identity.timezone
+                let (gate, profStore) = await Task.detached(priority: .utility) {
+                    (AegisCore.gateState(), AegisCore.profiles())
                 }.value
-                if let activeID, activeID != expectedProfileID {
-                    self.pause("控制台已切换身份空间，请重启 Aegis 以切换独立环境")
+                if let profStore {
+                    if profStore.active_profile_id != expectedProfileID {
+                        self.lockForProfileChange("控制台已切换身份空间，请重启 Aegis 以进入独立环境")
+                        continue
+                    }
+                    if let active = profStore.profiles.first(where: { $0.id == expectedProfileID }),
+                       active.target_tz != expectedTZ {
+                        self.lockForProfileChange("当前空间的时区设置已变更，请重启 Aegis 以重新锁定")
+                        continue
+                    }
+                }
+                guard let gate else {
+                    self.needsRuntime = true
+                    self.pause("无法连接断线保护服务")
                     continue
                 }
-                guard let gate, gate.gate_port == expectedPort else { continue }
+                Self.knownGatePort = gate.gate_port
+                guard gate.gate_port == expectedPort else { continue }
                 if !gate.running {
                     self.needsRuntime = true
                     self.pause("断线保护服务正在重启")
@@ -407,6 +545,7 @@ final class AegisGuard: ObservableObject {
         case .verifying: return "正在检测出口"
         case .ready: return "已受保护"
         case .paused: return "已暂停访问"
+        case .profileChanged: return "身份空间已切换"
         case .notConfigured: return "尚未配置"
         }
     }
@@ -422,6 +561,7 @@ final class AegisGuard: ObservableObject {
             }
             return "出口已确认"
         case .paused(let why): return why
+        case .profileChanged(let why): return why
         case .notConfigured(let why): return why
         }
     }

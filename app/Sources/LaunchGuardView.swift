@@ -133,7 +133,12 @@ struct LaunchGuardView: View {
 
             Spacer(minLength: 8)
 
-            ShieldCloseButton(size: 28, helpText: "关闭并取消启动 (Esc)", palette: palette, action: onCancel)
+            ShieldCloseButton(size: 28, helpText: "关闭并取消启动 (Esc)", palette: palette) {
+                guard !state.passedAndLaunching else { return }
+                onCancel()
+            }
+            .disabled(state.passedAndLaunching)
+            .opacity(state.passedAndLaunching ? 0.35 : 1)
         }
     }
 
@@ -183,9 +188,10 @@ struct LaunchGuardView: View {
                     .foregroundColor(palette.subtleLabelColor)
 
                 HStack(spacing: 8) {
-                    channelTile(label: "绑定节点", value: ctx.expectedIP, ok: true)
-                    channelTile(label: "代理出口", value: ctx.currentIP, ok: ctx.currentIP == ctx.expectedIP)
-                    channelTile(label: "全局出口", value: ctx.tunIP, ok: ctx.tunIP == ctx.expectedIP)
+                    let expectedValid = !ctx.expectedIP.isEmpty && ctx.expectedIP != "未配置" && ctx.expectedIP != "检测中..."
+                    channelTile(label: "绑定节点", value: ctx.expectedIP, ok: expectedValid)
+                    channelTile(label: "代理出口", value: ctx.currentIP, ok: expectedValid && ctx.currentIP == ctx.expectedIP)
+                    channelTile(label: "全局出口", value: ctx.tunIP, ok: expectedValid && ctx.tunIP == ctx.expectedIP)
                 }
             }
         }
@@ -271,7 +277,7 @@ struct LaunchGuardView: View {
                             .font(.system(size: 18, weight: .bold, design: .rounded))
                             .foregroundColor(pc)
                         Text("\(p.grade) 级")
-                            .font(.system(size: 10.5, weight: .bold))
+                            .font(ShieldType.caption2Semibold)
                             .foregroundColor(palette.subtleLabelColor)
                     }
                 }
@@ -336,7 +342,7 @@ struct LaunchGuardView: View {
                 HStack(spacing: 7) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundColor(palette.safeGreen)
-                    Text("IP 纯净度表现良好，本次拦截仅因出口 IP 变动")
+                    Text(ctx.ipChangedFromLast ? "IP 纯净度表现良好，本次拦截仅因出口 IP 变动" : "IP 纯净度表现良好，本次拦截因出口通道校验未通过")
                         .font(ShieldType.captionMedium)
                         .foregroundColor(palette.labelColor)
                 }
@@ -401,12 +407,16 @@ final class LaunchGuardPanel: NSPanel {
 final class LaunchGuardWindowController {
     private var panel: LaunchGuardPanel?
     private var state: LaunchGuardState?
+    private var recheckTask: Task<Void, Never>?
+    private var showGeneration: UInt64 = 0
 
     func show(
         context: LaunchGuardContext,
         viewModel: ShieldViewModel
     ) {
         dismiss()
+        showGeneration &+= 1
+        let gen = showGeneration
 
         let guardState = LaunchGuardState(context: context)
         self.state = guardState
@@ -414,32 +424,37 @@ final class LaunchGuardWindowController {
         let view = LaunchGuardView(
             state: guardState,
             onCancel: { [weak self] in
+                guard self?.state?.passedAndLaunching != true else { return }
                 self?.dismiss()
             },
             onRecheck: { [weak self, weak viewModel, weak guardState] in
-                guard let self = self, let vm = viewModel, let st = guardState, !st.isRechecking else { return }
+                guard let self = self, let vm = viewModel, let st = guardState, !st.isRechecking, !st.passedAndLaunching else { return }
                 st.isRechecking = true
-                Task { @MainActor in
+                self.recheckTask?.cancel()
+                self.recheckTask = Task { @MainActor [weak self, weak vm, weak st] in
+                    guard let self, let vm, let st else { return }
                     let fresh = await vm.evaluateLaunchGuardContext()
+                    guard !Task.isCancelled, self.showGeneration == gen, self.state === st else { return }
                     st.isRechecking = false
                     st.context = fresh
                     if let p = fresh.purity {
                         vm.purity = p
                         vm.onStatusChange?(vm.snapshot, p)
                     }
-                    let stillRisky = !fresh.gateOK || fresh.ipChangedFromLast || fresh.purityBelowThreshold
+                    let stillRisky = !fresh.gateOK || fresh.ipChangedFromLast || fresh.purityBelowThreshold || fresh.isCritical
                     if !stillRisky {
                         st.passedAndLaunching = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                            self.dismiss()
-                            vm.executeDesktopLaunch(force: false, recordIP: fresh.currentIP, gateAlreadyPassed: true)
-                        }
+                        try? await Task.sleep(nanoseconds: 650_000_000)
+                        guard !Task.isCancelled, self.showGeneration == gen else { return }
+                        self.dismiss()
+                        vm.executeDesktopLaunch(force: false, recordIP: fresh.currentIP, gateAlreadyPassed: true)
                     } else {
                         self.resizeAndCenter()
                     }
                 }
             },
             onForceLaunch: { [weak self, weak viewModel, weak guardState] in
+                guard self?.state?.passedAndLaunching != true else { return }
                 let ip = guardState?.context.currentIP
                 self?.dismiss()
                 viewModel?.executeDesktopLaunch(force: true, recordIP: ip)
@@ -461,7 +476,10 @@ final class LaunchGuardWindowController {
         panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
-        panel.onEscape = { [weak self] in self?.dismiss() }
+        panel.onEscape = { [weak self] in
+            guard self?.state?.passedAndLaunching != true else { return }
+            self?.dismiss()
+        }
 
         self.panel = panel
         resizeAndCenter()
@@ -490,6 +508,8 @@ final class LaunchGuardWindowController {
     }
 
     func dismiss() {
+        recheckTask?.cancel()
+        recheckTask = nil
         panel?.orderOut(nil)
         panel?.close()
         panel = nil

@@ -12,13 +12,12 @@ struct DeploymentCompletionView: View {
     let pfActive: Bool?
     let pfRuleCount: Int
     let pfMessage: String?
+    var desktopInstalled: Bool = true
     let palette: ShieldPalette
     let onOpenAegis: () -> Void
     let onLaunchClaude: () -> Void
     let onPrimaryFinish: () -> Void
     let primaryFinishTitle: String
-    var onSecondaryAction: (() -> Void)? = nil
-    var secondaryActionTitle: String? = nil
 
     @StateObject private var appeared = LocalState(false)
     @StateObject private var showDetails = LocalState(false)
@@ -121,14 +120,16 @@ struct DeploymentCompletionView: View {
                             palette: palette,
                             action: onOpenAegis
                         )
-                        CompletionLaunchpadTile(
-                            title: "安全启动 Claude 桌面版",
-                            subtitle: "自动绑定代理、锁定英文与异常拦截",
-                            useEmblem: false,
-                            icon: "play.circle.fill",
-                            palette: palette,
-                            action: onLaunchClaude
-                        )
+                        if desktopInstalled {
+                            CompletionLaunchpadTile(
+                                title: "安全启动 Claude 桌面版",
+                                subtitle: "自动绑定代理、锁定英文与异常拦截",
+                                useEmblem: false,
+                                icon: "play.circle.fill",
+                                palette: palette,
+                                action: onLaunchClaude
+                            )
+                        }
                     }
 
                     if !actions.isEmpty {
@@ -181,9 +182,6 @@ struct DeploymentCompletionView: View {
             .shadow(color: palette.cardShadow, radius: 10, y: 3)
 
             HStack(spacing: 10) {
-                if let secTitle = secondaryActionTitle, let onSec = onSecondaryAction {
-                    ShieldGhostButton(title: secTitle, icon: "menubar.arrow.up.rectangle", palette: palette, action: onSec)
-                }
                 Spacer(minLength: 10)
                 ShieldSecondaryButton(title: primaryFinishTitle, icon: "macwindow", palette: palette, action: onPrimaryFinish)
             }

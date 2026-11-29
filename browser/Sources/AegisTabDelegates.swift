@@ -14,49 +14,39 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
         preferences: WKWebpagePreferences,
         decisionHandler: @escaping @MainActor (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
-        if navigationAction.shouldPerformDownload {
-            decisionHandler(.download, preferences)
-            return
-        }
         guard let target = navigationAction.request.url,
               let scheme = target.scheme?.lowercased() else {
             decisionHandler(.cancel, preferences)
             return
         }
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+        let sourceHost = Self.resolveSourceHost(navigationAction: navigationAction, webView: webView)
+
         if !Self.inlineSchemes.contains(scheme) {
-            if scheme == "claude" {
-                let sourceHost = (webView.url?.host ?? "").lowercased()
-                let isTrustedClaudeSource = sourceHost == "claude.ai"
-                    || sourceHost.hasSuffix(".claude.ai")
-                    || sourceHost == "claude.com"
-                    || sourceHost.hasSuffix(".claude.com")
-                    || sourceHost == "anthropic.com"
-                    || sourceHost.hasSuffix(".anthropic.com")
-                if navigationAction.navigationType == .linkActivated || isTrustedClaudeSource {
-                    Self.deliverClaudeDeepLink(target)
-                }
-            } else if Self.externalSchemes.contains(scheme), navigationAction.navigationType == .linkActivated {
-                // Never silently hand off other schemes; only explicit user clicks leave Aegis.
-                NSWorkspace.shared.open(target)
-            }
+            handleExternalScheme(target, scheme: scheme, sourceHost: sourceHost, navigationType: navigationAction.navigationType)
             decisionHandler(.cancel, preferences)
             return
         }
         if (scheme == "http" || scheme == "https"), (host?.guardReady != true || !AegisEngine.shared.isConfigured) {
-            if navigationAction.targetFrame?.isMainFrame == true {
-                pendingURL = target
-            }
+            if isMainFrame { pendingURL = target }
             decisionHandler(.cancel, preferences)
             return
         }
-        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
-        if let host = target.host?.lowercased(), Self.isPrivateOrLoopbackHost(host) {
-            let topHost = webView.url?.host?.lowercased() ?? ""
-            let isExplicitOmniboxLoad = isMainFrame && topHost.isEmpty && navigationAction.navigationType == .other
-            if !isExplicitOmniboxLoad && !Self.isPrivateOrLoopbackHost(topHost) {
+        if let targetHost = target.host?.lowercased(), Self.isPrivateOrLoopbackHost(targetHost) {
+            let explicitAllowed = isMainFrame && explicitUserLoadHost == targetHost
+            if isMainFrame { explicitUserLoadHost = nil }
+            let oauthCallbackAllowed = isMainFrame && Self.isTrustedClaudeOAuthCallback(target: target, sourceHost: sourceHost)
+            let alreadyOnPrivateTop = Self.isPrivateOrLoopbackHost(webView.url?.host?.lowercased() ?? "")
+            if !explicitAllowed && !oauthCallbackAllowed && !alreadyOnPrivateTop {
                 decisionHandler(.cancel, preferences)
                 return
             }
+        } else if isMainFrame {
+            explicitUserLoadHost = nil
+        }
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download, preferences)
+            return
         }
         if isMainFrame,
            navigationAction.navigationType == .linkActivated,
@@ -68,32 +58,78 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
         decisionHandler(.allow, preferences)
     }
 
-    /// Hand `claude://` OAuth callbacks directly to the protected Claude Desktop bundle
-    /// (vaulted `~/.local/apps/Claude.app` first) so login completes even while the original app
-    /// is unregistered from LaunchServices / Spotlight.
-    private static func deliverClaudeDeepLink(_ url: URL) {
-        let vaultApp = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".local/apps/Claude.app")
-        let fallbackApp = URL(fileURLWithPath: "/Applications/Claude.app")
-        let targetApp: URL? = FileManager.default.fileExists(atPath: vaultApp.path)
-            ? vaultApp
-            : (FileManager.default.fileExists(atPath: fallbackApp.path) ? fallbackApp : nil)
-        if let appURL = targetApp {
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config)
-        } else {
-            NSWorkspace.shared.open(url)
+    private static func resolveSourceHost(navigationAction: WKNavigationAction, webView: WKWebView) -> String {
+        let frameHost = navigationAction.sourceFrame.request.url?.host?.lowercased() ?? ""
+        if !frameHost.isEmpty { return frameHost }
+        return webView.url?.host?.lowercased() ?? ""
+    }
+
+    private static func isTrustedClaudeHost(_ host: String) -> Bool {
+        host == "claude.ai"
+            || host.hasSuffix(".claude.ai")
+            || host == "claude.com"
+            || host.hasSuffix(".claude.com")
+            || host == "anthropic.com"
+            || host.hasSuffix(".anthropic.com")
+    }
+
+    /// Allow Claude Code CLI's local OAuth callback (`http://localhost:<ephemeralPort>/callback?code=...`)
+    /// strictly when initiated by a trusted Claude/Anthropic host and never targeting proxy/gate ports.
+    private static func isTrustedClaudeOAuthCallback(target: URL, sourceHost: String) -> Bool {
+        guard isTrustedClaudeHost(sourceHost) else { return false }
+        guard target.scheme?.lowercased() == "http",
+              let h = target.host?.lowercased(),
+              h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "::1",
+              let port = target.port,
+              port >= 1024,
+              port != AegisEngine.shared.activeProxyPort,
+              port != AegisGuard.knownGatePort else {
+            return false
+        }
+        let path = target.path.lowercased()
+        let pathOK = path == "/callback" || path.hasPrefix("/callback/") || path == "/oauth/callback"
+        guard pathOK else { return false }
+        let query = target.query ?? ""
+        return query.contains("code=") || query.contains("state=") || query.contains("error=")
+    }
+
+    private func handleExternalScheme(_ target: URL, scheme: String, sourceHost: String, navigationType: WKNavigationType) {
+        if scheme == "claude" {
+            if navigationType == .linkActivated || Self.isTrustedClaudeHost(sourceHost) {
+                deliverClaudeDeepLink(target)
+            }
+        } else if Self.externalSchemes.contains(scheme), navigationType == .linkActivated {
+            // Never silently hand off other schemes; only explicit user clicks leave Aegis.
+            NSWorkspace.shared.open(target)
         }
     }
 
-    private static func isPrivateOrLoopbackHost(_ host: String) -> Bool {
+    /// Hand `claude://` OAuth callbacks ONLY to an already-running protected Claude Desktop instance.
+    /// Never cold-launch `~/.local/apps/Claude.app` without `--proxy-server`, `TZ`, and `--user-data-dir`.
+    private func deliverClaudeDeepLink(_ url: URL) {
+        let runningDesktop = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
+            .first(where: { !$0.isTerminated })
+        guard let appURL = runningDesktop?.bundleURL else {
+            host?.presentToast("请先通过 Claude Shield 安全启动 Claude 桌面版，再完成登录授权", fileURL: nil)
+            return
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config)
+    }
+
+    static func isPrivateOrLoopbackHost(_ host: String) -> Bool {
         let clean = host
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
             .lowercased()
         if clean.isEmpty { return false }
-        if clean == "localhost" || clean == "::1" || clean == "::" || clean == "0.0.0.0" || clean.hasSuffix(".local") {
+        if clean == "localhost"
+            || clean.hasSuffix(".localhost")
+            || clean == "::1"
+            || clean == "::"
+            || clean == "0.0.0.0"
+            || clean.hasSuffix(".local") {
             return true
         }
         // Parse IPv4 including non-dotted decimal (2130706433), hex (0x7f000001), and short (127.1) via inet_aton.
@@ -168,7 +204,9 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
             NSURLErrorNotConnectedToInternet, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
             NSURLErrorSecureConnectionFailed, NSURLErrorBadServerResponse
         ]
-        let isNetwork = ns.domain == NSURLErrorDomain && networkCodes.contains(ns.code)
+        let posixNetworkCodes: Set<Int> = [Int(ECONNRESET), Int(ECONNREFUSED), Int(ECONNABORTED), Int(ENETDOWN), Int(ENETUNREACH)]
+        let isNetwork = (ns.domain == NSURLErrorDomain && networkCodes.contains(ns.code))
+            || (ns.domain == NSPOSIXErrorDomain && posixNetworkCodes.contains(ns.code))
         markFailed(AegisPageFailure(
             title: isNetwork ? "暂时无法打开此网页" : "此网页无法显示",
             detail: ns.localizedDescription,
@@ -192,6 +230,20 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
+        let sourceHost = Self.resolveSourceHost(navigationAction: navigationAction, webView: webView)
+        if let target = navigationAction.request.url, let scheme = target.scheme?.lowercased() {
+            if !Self.inlineSchemes.contains(scheme) {
+                handleExternalScheme(target, scheme: scheme, sourceHost: sourceHost, navigationType: navigationAction.navigationType)
+                return nil
+            }
+            if let targetHost = target.host?.lowercased(), Self.isPrivateOrLoopbackHost(targetHost) {
+                let openerIsPrivate = Self.isPrivateOrLoopbackHost(sourceHost)
+                let oauthAllowed = Self.isTrustedClaudeOAuthCallback(target: target, sourceHost: sourceHost)
+                if !openerIsPrivate && !oauthAllowed {
+                    return nil
+                }
+            }
+        }
         guard host?.guardReady == true, AegisEngine.shared.isConfigured else { return nil }
         return host?.adoptPopup(configuration: configuration, opener: self)
     }
@@ -272,13 +324,40 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
 
 @MainActor
 final class AegisDownloads: NSObject, WKDownloadDelegate {
+    private final class WeakHost {
+        weak var value: AegisTabHost?
+        init(_ value: AegisTabHost) { self.value = value }
+    }
+
     static let shared = AegisDownloads()
-    private var hosts: [ObjectIdentifier: AegisTabHost] = [:]
+    private var hosts: [ObjectIdentifier: WeakHost] = [:]
     private var destinations: [ObjectIdentifier: URL] = [:]
 
     func track(_ download: WKDownload, host: AegisTabHost?) {
         download.delegate = self
-        if let host { hosts[ObjectIdentifier(download)] = host }
+        if let host { hosts[ObjectIdentifier(download)] = WeakHost(host) }
+    }
+
+    func download(
+        _ download: WKDownload,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        decisionHandler: @escaping @MainActor (WKDownload.RedirectPolicy) -> Void
+    ) {
+        let key = ObjectIdentifier(download)
+        guard hosts[key]?.value?.guardReady == true, AegisEngine.shared.isConfigured else {
+            decisionHandler(.cancel)
+            return
+        }
+        if let target = request.url,
+           let scheme = target.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https"),
+           let h = target.host?.lowercased(),
+           AegisTab.isPrivateOrLoopbackHost(h) {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     private func uniqueDestination(for suggested: String) -> URL {
@@ -314,7 +393,7 @@ final class AegisDownloads: NSObject, WKDownloadDelegate {
         let key = ObjectIdentifier(download)
         if let dst = destinations[key] {
             DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: dst.path)
-            hosts[key]?.presentToast("已下载「\(dst.lastPathComponent)」", fileURL: dst)
+            hosts[key]?.value?.presentToast("已下载「\(dst.lastPathComponent)」", fileURL: dst)
         }
         hosts[key] = nil
         destinations[key] = nil
@@ -322,7 +401,7 @@ final class AegisDownloads: NSObject, WKDownloadDelegate {
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         let key = ObjectIdentifier(download)
-        hosts[key]?.presentToast("下载失败：\(error.localizedDescription)", fileURL: nil)
+        hosts[key]?.value?.presentToast("下载失败：\(error.localizedDescription)", fileURL: nil)
         hosts[key] = nil
         destinations[key] = nil
     }

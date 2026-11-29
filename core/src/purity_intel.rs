@@ -60,9 +60,22 @@ pub(crate) fn get_cached_phase2_intel(exit_ip: &str) -> Option<CachedPhase2Intel
 }
 
 pub(crate) fn put_cached_phase2_intel(exit_ip: &str, entry: CachedPhase2Intel) {
+    const MAX_INTEL_CACHE: usize = 32;
     if let Ok(mut g) = intel_cache().lock() {
         if g.len() >= 16 {
             g.retain(|_, v| v.cached_at.elapsed() < INTEL_CACHE_TTL);
+        }
+        while g.len() >= MAX_INTEL_CACHE {
+            let oldest = g
+                .iter()
+                .min_by_key(|(_, v)| v.cached_at)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => {
+                    g.remove(&k);
+                }
+                None => break,
+            }
         }
         g.insert(exit_ip.to_string(), entry);
     }

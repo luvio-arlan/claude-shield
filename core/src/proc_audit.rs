@@ -49,7 +49,13 @@ fn is_dangerous_no_proxy_value(val: &str) -> bool {
                 }
             }
         }
+        if token == "." || token == "*" || token == "*." {
+            return true;
+        }
         let token = token.trim_end_matches('.');
+        if token.is_empty() {
+            return true;
+        }
         if let Some((_, prefix_str)) = token.split_once('/') {
             if let Ok(prefix) = prefix_str.parse::<u8>() {
                 if prefix < 8 {
@@ -57,8 +63,9 @@ fn is_dangerous_no_proxy_value(val: &str) -> bool {
                 }
             }
         }
+        let clean = token.strip_prefix('*').unwrap_or(token);
         matches!(
-            token,
+            clean,
             "*" | "all"
                 | "com"
                 | ".com"
@@ -71,9 +78,9 @@ fn is_dangerous_no_proxy_value(val: &str) -> bool {
                 | ".claude.ai"
                 | "claude.com"
                 | ".claude.com"
-        ) || token.ends_with(".anthropic.com")
-            || token.ends_with(".claude.ai")
-            || token.ends_with(".claude.com")
+        ) || clean.ends_with(".anthropic.com")
+            || clean.ends_with(".claude.ai")
+            || clean.ends_with(".claude.com")
     })
 }
 
@@ -82,9 +89,10 @@ fn is_expected_local_proxy_url_ports(raw: &str, allowed_ports: &[u16]) -> bool {
     let Some((scheme, authority)) = trimmed.split_once("://") else {
         return false;
     };
+    // Reject plain `socks5://` because it resolves DNS locally (ISP DNS leak); require `socks5h://` or `http(s)://`.
     let scheme_ok = matches!(
         scheme.to_ascii_lowercase().as_str(),
-        "http" | "https" | "socks5" | "socks5h"
+        "http" | "https" | "socks5h"
     );
     if !scheme_ok {
         return false;
@@ -202,6 +210,34 @@ fn raw_procargs_contains_ascii(haystack: &[u8], needle: &[u8]) -> bool {
         return false;
     }
     haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Zero-allocation slice covering only `exec_path` + `argv[0..argc]` inside a `KERN_PROCARGS2`
+/// buffer (excluding `envp` so environment variables never cause false pre-filter hits).
+pub(crate) fn raw_procargs_argv_slice(buf: &[u8]) -> &[u8] {
+    if buf.len() < 4 {
+        return &[];
+    }
+    let argc = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if !(1..=65536).contains(&argc) {
+        return &[];
+    }
+    let mut pos = 4usize;
+    while pos < buf.len() && buf[pos] != 0 {
+        pos += 1;
+    }
+    while pos < buf.len() && buf[pos] == 0 {
+        pos += 1;
+    }
+    for _ in 0..argc {
+        while pos < buf.len() && buf[pos] != 0 {
+            pos += 1;
+        }
+        if pos < buf.len() {
+            pos += 1;
+        }
+    }
+    &buf[4..pos.min(buf.len())]
 }
 
 /// Parse Darwin `KERN_PROCARGS2` buffer layout:
@@ -486,12 +522,17 @@ mod macos {
             };
             let slice = &raw_args_buf[..len];
 
-            // Fast zero-allocation pre-filter for generic `node`/`bun` processes
+            // Fast zero-allocation pre-filter over argv ONLY (never envp) for generic `node`/`bun`.
+            // Matches both `@anthropic-ai/claude-code` and symlinked npm/Homebrew `/.../claude` wrappers.
             let base = exec_path.rsplit('/').next().unwrap_or(exec_path);
-            if matches!(base, "node" | "bun")
-                && !raw_procargs_contains_ascii(slice, b"claude-code")
-            {
-                continue;
+            if matches!(base, "node" | "bun") {
+                let argv_raw = raw_procargs_argv_slice(slice);
+                if !raw_procargs_contains_ascii(argv_raw, b"claude-code")
+                    && !raw_procargs_contains_ascii(argv_raw, b"/claude")
+                    && !raw_procargs_contains_ascii(argv_raw, b"\0claude\0")
+                {
+                    continue;
+                }
             }
 
             let Some((args, envp)) = parse_procargs2(slice) else {
@@ -530,6 +571,33 @@ mod macos {
         out
     }
 
+    /// Verify whether a running Claude Desktop PID matches the active space's `--user-data-dir`
+    /// and `TZ` so focusing an existing Desktop never reuses a different identity space's window.
+    pub fn desktop_pid_matches_space(
+        pid: i32,
+        expected_data_dir: Option<&std::path::Path>,
+        expected_tz: &str,
+    ) -> bool {
+        let mut fallback = Vec::new();
+        let mut guard = shared_procargs_scratch().lock().ok();
+        let buf: &mut Vec<u8> = guard.as_deref_mut().unwrap_or(&mut fallback);
+        let Some(len) = read_raw_procargs2(pid, buf) else {
+            return false;
+        };
+        let Some((args, envp)) = parse_procargs2(&buf[..len]) else {
+            return false;
+        };
+        let actual_dir = args
+            .iter()
+            .find_map(|a| a.strip_prefix("--user-data-dir="));
+        let dir_ok = match expected_data_dir {
+            Some(dir) => actual_dir.map(std::path::Path::new) == Some(dir),
+            None => actual_dir.is_none(),
+        };
+        let tz_ok = envp.iter().any(|e| e == &format!("TZ={}", expected_tz));
+        dir_ok && tz_ok
+    }
+
     /// Return all running PIDs belonging to `/Claude.app/Contents/` (main process + all Electron Helpers).
     pub fn find_all_claude_desktop_bundle_pids() -> Vec<String> {
         let self_pid = std::process::id() as i32;
@@ -551,8 +619,14 @@ mod macos {
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    find_all_claude_desktop_bundle_pids, inspect_claude_processes, inspect_claude_processes_ports,
+    desktop_pid_matches_space, find_all_claude_desktop_bundle_pids, inspect_claude_processes,
+    inspect_claude_processes_ports,
 };
+
+#[cfg(not(target_os = "macos"))]
+pub fn desktop_pid_matches_space(_pid: i32, _expected_data_dir: Option<&std::path::Path>, _expected_tz: &str) -> bool {
+    false
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn find_all_claude_desktop_bundle_pids() -> Vec<String> {
@@ -614,100 +688,29 @@ mod tests {
         assert!(!has_expected_proxy_env_entries(&envp, 7890));
     }
 
+    fn envs(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| (*s).to_string()).collect()
+    }
+
     #[test]
     fn proxy_env_audit_requires_both_http_and_https_and_rejects_bypass_or_empty() {
-        // Missing HTTPS_PROXY -> unprotected
-        assert!(!has_expected_proxy_env_entries(
-            &["HTTP_PROXY=http://127.0.0.1:7897".into()],
-            7897
-        ));
-        // Empty env -> fail-closed unprotected
+        assert!(!has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897"]), 7897));
         assert!(!has_expected_proxy_env_entries(&[], 7897));
-        // Dangerous NO_PROXY wildcard or anthropic bypass -> unprotected
-        assert!(!has_expected_proxy_env_entries(
-            &[
-                "HTTP_PROXY=http://127.0.0.1:7897".into(),
-                "HTTPS_PROXY=http://127.0.0.1:7897".into(),
-                "NO_PROXY=*".into(),
-            ],
-            7897
-        ));
-        assert!(!has_expected_proxy_env_entries(
-            &[
-                "HTTP_PROXY=http://127.0.0.1:7897".into(),
-                "HTTPS_PROXY=http://127.0.0.1:7897".into(),
-                "no_proxy=localhost,api.anthropic.com".into(),
-            ],
-            7897
-        ));
-        // Trailing slash and localhost variants should be accepted as protected
-        assert!(has_expected_proxy_env_entries(
-            &[
-                "HTTP_PROXY=http://127.0.0.1:7897/".into(),
-                "HTTPS_PROXY=http://localhost:7897/".into(),
-            ],
-            7897
-        ));
-        assert!(has_expected_proxy_env_entries(
-            &[
-                "http_proxy=socks5h://127.0.0.1:7897".into(),
-                "https_proxy=socks5h://127.0.0.1:7897".into(),
-            ],
-            7897
-        ));
-        // Wrong port must still be rejected with specific port-mismatch reason
-        assert_eq!(
-            audit_proxy_env_entries(
-                &[
-                    "HTTP_PROXY=http://127.0.0.1:7890".into(),
-                    "HTTPS_PROXY=http://127.0.0.1:7890".into(),
-                ],
-                7897
-            ),
-            Err("代理端口或地址不匹配")
-        );
-        // Truly missing proxy env reports missing-env reason
-        assert_eq!(
-            audit_proxy_env_entries(&["PATH=/usr/bin".into()], 7897),
-            Err("缺少代理环境变量")
-        );
-        // Conflicting uppercase/lowercase proxy ports must be rejected (curl/undici prefer lowercase)
-        assert_eq!(
-            audit_proxy_env_entries(
-                &[
-                    "HTTP_PROXY=http://127.0.0.1:7897".into(),
-                    "HTTPS_PROXY=http://127.0.0.1:7897".into(),
-                    "https_proxy=http://127.0.0.1:9999".into(),
-                ],
-                7897
-            ),
-            Err("代理端口或地址不匹配")
-        );
-        // Conflicting ALL_PROXY port must also be rejected
-        assert_eq!(
-            audit_proxy_env_entries(
-                &[
-                    "HTTP_PROXY=http://127.0.0.1:7897".into(),
-                    "HTTPS_PROXY=http://127.0.0.1:7897".into(),
-                    "ALL_PROXY=socks5h://127.0.0.1:1080".into(),
-                ],
-                7897
-            ),
-            Err("代理端口或地址不匹配")
-        );
-        // Broad TLD/CIDR bypasses in NO_PROXY must be rejected
-        assert_eq!(
-            audit_proxy_env_entries(
-                &[
-                    "HTTP_PROXY=http://127.0.0.1:7897".into(),
-                    "HTTPS_PROXY=http://127.0.0.1:7897".into(),
-                    "NO_PROXY=localhost,.com".into(),
-                ],
-                7897
-            ),
-            Err("NO_PROXY 放行了 Anthropic 域名")
-        );
-        assert!(has_dangerous_no_proxy_env(&["NO_PROXY=0.0.0.0/0".into()]));
+        assert!(!has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "NO_PROXY=*"]), 7897));
+        assert!(!has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "no_proxy=localhost,api.anthropic.com"]), 7897));
+        assert!(has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897/", "HTTPS_PROXY=http://localhost:7897/"]), 7897));
+        assert!(has_expected_proxy_env_entries(&envs(&["http_proxy=socks5h://127.0.0.1:7897", "https_proxy=socks5h://127.0.0.1:7897"]), 7897));
+        assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7890", "HTTPS_PROXY=http://127.0.0.1:7890"]), 7897), Err("代理端口或地址不匹配"));
+        assert_eq!(audit_proxy_env_entries(&envs(&["PATH=/usr/bin"]), 7897), Err("缺少代理环境变量"));
+        assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "https_proxy=http://127.0.0.1:9999"]), 7897), Err("代理端口或地址不匹配"));
+        assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "ALL_PROXY=socks5h://127.0.0.1:1080"]), 7897), Err("代理端口或地址不匹配"));
+        assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "NO_PROXY=localhost,.com"]), 7897), Err("NO_PROXY 放行了 Anthropic 域名"));
+        assert!(has_dangerous_no_proxy_env(&envs(&["NO_PROXY=0.0.0.0/0"])));
+        assert!(has_dangerous_no_proxy_env(&envs(&["NO_PROXY=*.com"])));
+        assert!(has_dangerous_no_proxy_env(&envs(&["NO_PROXY=*.ai"])));
+        assert!(has_dangerous_no_proxy_env(&envs(&["NO_PROXY=."])));
+        // Plain socks5:// resolves DNS locally (ISP DNS leak) and must be rejected; socks5h:// is allowed.
+        assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=socks5://127.0.0.1:7897", "HTTPS_PROXY=socks5://127.0.0.1:7897"]), 7897), Err("代理端口或地址不匹配"));
     }
 
     #[test]

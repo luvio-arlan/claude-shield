@@ -7,6 +7,7 @@ struct ShieldDashboardView: View {
     @ObservedObject var state: SetupWizardState
     @ObservedObject var vm: ShieldViewModel
     @ObservedObject var events = ShieldEventsStore.shared
+    @ObservedObject var serialStore = GuardianSerialStore.shared
     @ObservedObject var nodeSwitcher = MihomoNodeSwitcher.shared
     let onHideToMenuBar: () -> Void
     let onLaunchClaude: () -> Void
@@ -20,21 +21,12 @@ struct ShieldDashboardView: View {
     @StateObject private var launchHover = LocalState(false)
     @StateObject var showPfRules = LocalState(false)
     @StateObject var phoneCheckOpen = LocalState(false)
+    @StateObject var promotionRoadLevel = LocalState<Int?>(nil)
     @StateObject var purityFilter = LocalState<String>("all")
-    @StateObject var profileEditorOpen = LocalState(false)
-    @StateObject var pendingSwitchProfileID = LocalState<String?>(nil)
-    @StateObject var profileDetecting = LocalState(false)
+    @StateObject var spaceEditorMode = LocalState<SpaceEditorMode?>(nil)
     @StateObject var confirmingDeleteProfileID = LocalState<String?>(nil)
-    @StateObject var editingProfileID = LocalState<String?>(nil)
-    @StateObject var draftProfileName = LocalState("")
-    @StateObject var draftProfileColor = LocalState("jade")
-    @StateObject var draftProfileIP = LocalState("")
-    @StateObject var draftProfilePort = LocalState("7897")
-    @StateObject var draftProfileTZ = LocalState("America/Los_Angeles")
-    @StateObject var profileEditorError = LocalState<String?>(nil)
-    @StateObject var draftProfileNode = LocalState<String?>(nil)
-    @StateObject var profileMeasure = LocalState<SpaceExitMeasurementModel?>(nil)
     @ObservedObject var spaceTransition = SpaceTransition.shared
+    @ObservedObject var spaceLaunchers = SpaceLaunchers.shared
 
     var isDark: Bool { colorScheme == .dark }
     var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
@@ -89,16 +81,53 @@ struct ShieldDashboardView: View {
                     onLaunchClaude: onLaunchClaude
                 )
             } else {
-                HStack(spacing: 0) {
-                    sidebarColumn
-                        .frame(width: 236)
+                ZStack {
+                    HStack(spacing: 0) {
+                        sidebarColumn
+                            .frame(width: 236)
 
-                    Rectangle()
-                        .fill(dividerColor)
-                        .frame(width: 1)
+                        Rectangle()
+                            .fill(dividerColor)
+                            .frame(width: 1)
 
-                    mainCanvasColumn
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        mainCanvasColumn
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+
+                    if phoneCheckOpen.value {
+                        PhoneCheckSheet(palette: palette) {
+                            withAnimation(ShieldMotion.modalEase) { phoneCheckOpen.value = false }
+                        }
+                        .transition(.opacity)
+                        .zIndex(20)
+                    }
+
+                    if let editorMode = spaceEditorMode.value {
+                        SpaceEditorSheet(
+                            mode: editorMode,
+                            vm: vm,
+                            nodeSwitcher: nodeSwitcher,
+                            palette: palette
+                        ) {
+                            withAnimation(ShieldMotion.modalEase) { spaceEditorMode.value = nil }
+                        }
+                        .transition(.opacity)
+                        .zIndex(21)
+                    }
+
+                    if let promoLevel = promotionRoadLevel.value {
+                        GuardianPromotionSheet(
+                            snapshot: events.boardSnapshot,
+                            serialText: serialStore.formattedSerial,
+                            holderLabel: vm.profileStore?.activeProfile?.name ?? "主力身份",
+                            initialLevel: promoLevel,
+                            palette: palette
+                        ) {
+                            withAnimation(ShieldMotion.modalEase) { promotionRoadLevel.value = nil }
+                        }
+                        .transition(.opacity)
+                        .zIndex(22)
+                    }
                 }
             }
         }
@@ -117,11 +146,12 @@ struct ShieldDashboardView: View {
             if newSection == .purity && vm.purity == nil {
                 vm.refreshPurity(silent: true)
             }
+            if newSection == .spaces {
+                vm.refreshProtectionStatus()
+                nodeSwitcher.refreshSelectorGroups()
+            }
             if newSection == .browser || newSection == .radar || newSection == .settings {
                 vm.refreshProtectionStatus()
-            }
-            if newSection == .settings && (state.isFirstRun || state.expectedIP.isEmpty) {
-                state.runAutoDetect()
             }
         }
     }
@@ -158,59 +188,20 @@ struct ShieldDashboardView: View {
                 .padding(.top, 34)
                 .padding(.horizontal, 16)
 
-                // Quick Profile Switcher (surfaces only when user has >= 2 identity spaces)
-                if let store = vm.profileStore, store.profiles.count > 1, let active = store.activeProfile {
-                    Menu {
-                        ForEach(store.profiles) { prof in
-                            Button {
-                                if prof.id != active.id { vm.switchProfile(id: prof.id) }
-                            } label: {
-                                Text(prof.id == active.id ? "✓ \(prof.name)（当前）" : "\(prof.name) · \(prof.expected_ip)")
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(palette.profileColor(active.color))
-                                .frame(width: 7.5, height: 7.5)
-                            Text(active.name)
-                                .font(ShieldType.captionSemibold)
-                                .foregroundColor(inkPrimary)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(subtleLabelColor)
-                        }
-                        .padding(.horizontal, 11)
-                        .frame(height: 32)
-                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(cardSurface))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.75))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .padding(.horizontal, 14)
-                }
-
                 // Navigation Items — starts on H2 baseline matching right content top
                 VStack(spacing: 5) {
-                    ForEach(ShieldDashboardSection.allCases) { section in
-                        DashboardSidebarNavButton(
-                            section: section,
-                            active: nav.selectedSection == section,
-                            purityScore: section == .purity ? vm.purity?.purity_score : nil,
-                            purityColor: vm.purity.map { purityColor($0.purity_score) },
-                            aegisRunning: section == .browser && (vm.aegisStatus?.running == true),
-                            profileCount: 0,
-                            settingsBadgeColor: section == .settings
-                                ? (vm.availableUpdate != nil ? titaniumAccent : ((vm.pfStatus != nil && !(vm.pfStatus?.active ?? true)) ? warnAmber : nil))
-                                : nil,
-                            palette: palette,
-                            namespace: navNamespace
-                        ) {
-                            withAnimation(ShieldMotion.snappySpring) {
-                                nav.selectedSection = section
-                            }
-                        }
+                    ForEach(ShieldDashboardSection.primarySections) { section in
+                        sidebarNavButton(section)
+                    }
+
+                    Rectangle()
+                        .fill(dividerColor)
+                        .frame(height: 1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+
+                    ForEach(ShieldDashboardSection.utilitySections) { section in
+                        sidebarNavButton(section)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -221,6 +212,38 @@ struct ShieldDashboardView: View {
                     Rectangle()
                         .fill(dividerColor)
                         .frame(height: 1)
+
+                    // Quick Space Switcher (surfaces cleanly in footer only when user has >= 2 spaces)
+                    if let store = vm.profileStore, store.profiles.count > 1, let active = store.activeProfile {
+                        Menu {
+                            ForEach(store.profiles) { prof in
+                                Button {
+                                    if prof.id != active.id { vm.switchProfile(id: prof.id) }
+                                } label: {
+                                    Text(prof.id == active.id ? "✓ \(prof.name)（当前）" : "\(prof.name) · \(prof.expected_ip)")
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(palette.profileColor(active.color))
+                                    .frame(width: 7.5, height: 7.5)
+                                Text(active.name)
+                                    .font(ShieldType.captionSemibold)
+                                    .foregroundColor(inkPrimary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(subtleLabelColor)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(RoundedRectangle(cornerRadius: 8.5, style: .continuous).fill(cardSurface))
+                            .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.75))
+                        }
+                        .menuStyle(.borderlessButton)
+                    }
 
                     VStack(alignment: .leading, spacing: 4.5) {
                         HStack(spacing: 6) {
@@ -285,11 +308,7 @@ struct ShieldDashboardView: View {
                         .frame(height: 36)
                         .background(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(
-                                    launchHover.value
-                                        ? (isDark ? Color(red: 0.175, green: 0.190, blue: 0.215) : Color.white)
-                                        : cardSurface
-                                )
+                                .fill(launchHover.value ? palette.cardSurfaceHover : cardSurface)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -313,6 +332,26 @@ struct ShieldDashboardView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 18)
+            }
+        }
+    }
+
+    private func sidebarNavButton(_ section: ShieldDashboardSection) -> some View {
+        DashboardSidebarNavButton(
+            section: section,
+            active: nav.selectedSection == section,
+            purityScore: section == .purity ? vm.purity?.purity_score : nil,
+            purityColor: vm.purity.map { purityColor($0.purity_score) },
+            aegisRunning: section == .browser && (vm.aegisStatus?.running == true),
+            profileCount: section == .spaces ? (vm.profileStore?.profiles.count ?? 0) : 0,
+            settingsBadgeColor: section == .settings
+                ? (vm.availableUpdate != nil ? titaniumAccent : ((vm.pfStatus != nil && !(vm.pfStatus?.active ?? true)) ? warnAmber : nil))
+                : nil,
+            palette: palette,
+            namespace: navNamespace
+        ) {
+            withAnimation(ShieldMotion.snappySpring) {
+                nav.selectedSection = section
             }
         }
     }
@@ -363,14 +402,30 @@ struct ShieldDashboardView: View {
                             switch nav.selectedSection {
                             case .radar:
                                 radarSectionContent(useThreeMatrixCols: useThreeMatrixCols)
+                            case .spaces:
+                                spacesSectionContent
                             case .browser:
                                 browserSectionContent(wide: useThreeMatrixCols)
                             case .purity:
                                 puritySectionContent(wide: useThreeMatrixCols)
                             case .events:
-                                DashboardEventsSection(store: events, palette: palette, wide: useThreeMatrixCols, gatePausedNow: vm.gateStatus.map { $0.running && $0.mode != "open" })
+                                DashboardEventsSection(
+                                    store: events,
+                                    palette: palette,
+                                    wide: useThreeMatrixCols,
+                                    gateState: LiveGateState(status: vm.gateStatus),
+                                    profiles: vm.profileStore?.profiles ?? [],
+                                    activeProfileName: vm.profileStore?.activeProfile?.name ?? "主力身份",
+                                    proxyPort: vm.snapshot.proxy_port,
+                                    isVisible: vm.isDashboardVisible,
+                                    onOpenPromotionRoad: { level in
+                                        withAnimation(ShieldMotion.modalEase) {
+                                            promotionRoadLevel.value = level
+                                        }
+                                    }
+                                )
                             case .settings:
-                                settingsSectionContent(onApplied: onApplied, onHideToMenuBar: onHideToMenuBar, onLaunchClaude: onLaunchClaude, onUninstall: onUninstall)
+                                settingsSectionContent(onUninstall: onUninstall)
                             }
                         }
                         .padding(.horizontal, 24)
@@ -390,14 +445,6 @@ struct ShieldDashboardView: View {
                 )
                 .padding(.bottom, 18)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
-
-            if phoneCheckOpen.value {
-                PhoneCheckSheet(palette: palette) {
-                    withAnimation(ShieldMotion.modalEase) { phoneCheckOpen.value = false }
-                }
-                .transition(.opacity)
-                .zIndex(20)
             }
         }
         .animation(ShieldMotion.modalEase, value: vm.toastMessage)
@@ -438,6 +485,16 @@ struct ShieldDashboardView: View {
                         vm.refresh(force: true, mode: .full, userInitiated: true)
                     }
                     .help("重新检测代理出口、全局出口与 Claude API 响应延迟")
+                } else if nav.selectedSection == .spaces {
+                    ShieldPrimaryButton(
+                        title: "新建空间",
+                        icon: "plus",
+                        height: 32,
+                        palette: palette
+                    ) {
+                        beginNewIdentity()
+                    }
+                    .help("新建独立 Claude 身份空间")
                 }
 
                 Button(action: onHideToMenuBar) {

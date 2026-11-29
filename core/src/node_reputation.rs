@@ -43,10 +43,9 @@ pub fn record(cfg: &ShieldConfig, entry: NodeReputation) -> bool {
         return false;
     }
     let list = upsert(load(cfg), entry);
-    let _ = fs::create_dir_all(&cfg.config_dir);
-    let tmp = cfg.config_dir.join(format!(".{}.{}.tmp", REPUTATION_FILE, std::process::id()));
+    let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
     let Ok(json) = serde_json::to_string(&list) else { return false };
-    fs::write(&tmp, json).is_ok() && fs::rename(&tmp, cfg.config_dir.join(REPUTATION_FILE)).is_ok()
+    crate::fs_atomic::write_atomic(&cfg.config_dir.join(REPUTATION_FILE), json.as_bytes(), 0o600).is_ok()
 }
 
 #[cfg(test)]

@@ -335,3 +335,16 @@
 - README 三张旧截图（雷达 / 纯净度 / 菜单栏）重拍：渲染真实的界面组件，配合一个只在离屏渲染时打开的 `ShieldSnapshot.isRendering` 开关（滚动容器和毛玻璃背景在离屏渲染时画不出来）。数据来自本机缓存，并把出口 IP 替换为 203.0.113.42。**踩坑**：App 读缓存用的是系统主目录接口、不认 `HOME` 环境变量，第一版截图带上了用户的真实 IP，已删除；改为在渲染程序里直接读取替换过的缓存文件。
 - 菜单栏顶部：出现身份名称后，标题会被挤成两行。现在标题固定一行，身份名称截短显示。
 - 和并行会话「身份切换体验优化」的改动合并后：113 个测试全部通过，`dev-reload` 安装成功，Aegis 两项冒烟测试通过。
+
+### v4.4.0 全栈安全加固、性能跃升与防护看板融合（2026-11-30）
+
+- **Aegis 浏览器加固**：`rules.v6` 锚定本地回环白名单并将非回环子资源拦截精细化（允许受信任 Claude Code OAuth 回调），`proxy.excludedDomains` 排除 loopback；无条件阻断遥测、规则编译/自检失败即 fail-closed；`.profileChanged` 终态化防覆盖；`AegisStore` 切换身份同步清零；下载前做实时闸门核验与严格 OAuth 回调判定；媒体与待机 WebView 完整回收。
+- **Rust 内核深度加固**：
+  - `pf` 防火墙：将 IPv6 与 QUIC/WebRTC 阻断规则移至 `pass quick on utun` 之前；`boot_reload_pf_guard` 保留 root 锚点不覆写；root helper 在 `0700` 暂存目录验签通过后再原子发布；`uninstall` 先关 `pf` 再删内核并恢复原生 `~/.local/bin/claude` 软链。
+  - FFI & 原子性：`Cargo.toml` 启用 `panic = "unwind"`，所有 `extern "C"` 包裹 `catch_unwind`；新增 `c_str_opt_allow_empty` 修复无法清空节点绑定的缺陷；`fs_atomic.rs` 统一 `0600` PID+seq 原子写入；`proxy_gate` 握手写失败即 `RST`、状态绑定开机 UUID。
+  - 性能与零虚标：`cmd_exec_cli` 走 `<5ms` 已核验租约快路径；合并 `ProbePool` 冗余客户端；`is_dns_verified` 要求代理 + TUN 双通道均有地理归属；`BLOCKED_CLAUDE_REGIONS` 双端同步补齐 `MM`/`YE`；`proc_audit` 拒绝明文 `socks5://` 并精确识别独立空间桌面进程。
+- **Swift 控制台、空间与防护看板融合打磨**：
+  - 融合全新 3D 像素小 C 守护者通行证、6 阶晋升之路卡册、脉冲图与里程碑看板，并修复 6 项高危问题（mihomo 未就绪编辑空间误清绑定、闸门停止时误显绿灯、14/30 天 X 轴标签重叠、纯净度下跌误解锁「净土跃升」、并发探测踩踏 `spaceTransitionActive`、改端口后跳过重测）。
+  - 性能优化：`ShieldEventsStore` 缓存 `boardSnapshot` 且去除冗余 `@Published isRefreshing`，最小化自动暂停 5s 轮询；`GuardianCardArtworkLayer` 拆出独立 `Equatable` + `.drawingGroup()` 视图并支持减少动态效果；`SpaceLaunchers` 缓存 Dock 状态并把 PNG 编码与串行落盘移出主线程。
+  - 模态框移至根级 `ZStack` 并支持 `Esc` 关闭；更新器增加重定向域名校验与 `codesign --verify --deep --strict`；特权提权改用 `on run argv` + `quoted form of` 零 shell 拼接；`AbandonProcessGroup=true` 保障自更新重启存活。
+- **AI-Native 护栏升级（`scripts/garden_guard/`）**：新增 `FFI_PANIC_SAFE`、`PF_BLOCK_BEFORE_UTUN`、`NO_SHELL_INJECTION_PRIVILEGED`、`SETUP_PRESERVES_NATIVE_SYMLINK`、`UPDATER_ABANDON_PROCESS_GROUP`、`UPDATER_VERIFY_SIGNATURE_AND_REDIRECTS`、`AEGIS_HARDENED_SECURITY`、`EVENTS_ZERO_FAKE_GATE_STATE`、`DNS_VERIFIED_BOTH_CHANNELS`，并将控制台字体/手势/术语护栏扩展到全部新增看板与弹窗文件。

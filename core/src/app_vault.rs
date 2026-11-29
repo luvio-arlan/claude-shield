@@ -4,13 +4,17 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-fn run_capture(bin: &str, args: &[&str]) -> String {
-    Command::new(bin)
-        .args(args)
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default()
+fn is_macos_hidden(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        fs::metadata(path).map(|m| (m.st_flags() & 0x8000) != 0).unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// Complete original Claude.app hiding & quarantine (hermetic: no-ops outside real `$HOME`):
@@ -30,23 +34,29 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
 
     let was_exposed = apps_src.exists();
     if was_exposed {
+        let desktop_running = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
         if vault_app.exists() {
-            let backup = vault_dir.join("Claude.app.old");
+            let backup = vault_dir.join(format!("Claude.app.old.{}", std::process::id()));
             let _ = fs::remove_dir_all(&backup);
-            let _ = fs::rename(&vault_app, &backup);
-            if Command::new("/bin/mv")
-                .args(["/Applications/Claude.app", vault_app.to_str().unwrap_or("")])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-            {
-                let _ = fs::remove_dir_all(&backup);
-                actions.push("已将新出现的 /Applications/Claude.app 自动归档至隐藏隔离仓".to_string());
-            } else {
-                let _ = fs::rename(&backup, &vault_app);
+            if fs::rename(&vault_app, &backup).is_ok() {
+                if Command::new("/bin/mv")
+                    .arg(apps_src)
+                    .arg(&vault_app)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+                {
+                    if !desktop_running {
+                        let _ = fs::remove_dir_all(&backup);
+                    }
+                    actions.push("已将新出现的 /Applications/Claude.app 自动归档至隐藏隔离仓".to_string());
+                } else {
+                    let _ = fs::rename(&backup, &vault_app);
+                }
             }
         } else if Command::new("/bin/mv")
-            .args(["/Applications/Claude.app", vault_app.to_str().unwrap_or("")])
+            .arg(apps_src)
+            .arg(&vault_app)
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
@@ -55,28 +65,32 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
         }
     }
 
-    let _ = fs::write(vault_dir.join(".metadata_never_index"), "");
-    let _ = Command::new("/usr/bin/chflags")
-        .args(["hidden", vault_dir.to_str().unwrap_or("")])
-        .status();
-    if vault_app.exists() {
-        let _ = Command::new("/usr/bin/chflags")
-            .args(["hidden", vault_app.to_str().unwrap_or("")])
-            .status();
+    let marker = vault_dir.join(".metadata_never_index");
+    if !marker.exists() {
+        let _ = fs::write(&marker, "");
+    }
+    if !is_macos_hidden(&vault_dir) {
+        let _ = Command::new("/usr/bin/chflags").arg("hidden").arg(&vault_dir).status();
+    }
+    let app_needs_hide = vault_app.exists() && !is_macos_hidden(&vault_app);
+    if app_needs_hide {
+        let _ = Command::new("/usr/bin/chflags").arg("hidden").arg(&vault_app).status();
     }
 
     let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
-    if Path::new(lsreg).exists() {
+    if (was_exposed || app_needs_hide) && Path::new(lsreg).exists() {
         if was_exposed || apps_src.exists() {
             let _ = Command::new(lsreg)
-                .args(["-u", "/Applications/Claude.app"])
+                .arg("-u")
+                .arg(apps_src)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
         }
         if vault_app.exists() {
             let _ = Command::new(lsreg)
-                .args(["-u", vault_app.to_str().unwrap_or("")])
+                .arg("-u")
+                .arg(&vault_app)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
@@ -87,8 +101,12 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
     }
 
     let dock_plist = cfg.home_dir.join("Library/Preferences/com.apple.dock.plist");
+    // Match exact Claude Desktop bundle ID or path — NOT generic "Claude" (which matches "Claude Shield.app"!).
     let dock_may_contain_claude = fs::read(&dock_plist)
-        .map(|bytes| bytes.windows(6).any(|w| w == b"Claude"))
+        .map(|bytes| {
+            bytes.windows(30).any(|w| w == b"com.anthropic.claudefordesktop")
+                || bytes.windows(11).any(|w| w == b"/Claude.app")
+        })
         .unwrap_or(false);
 
     if dock_may_contain_claude {
@@ -119,10 +137,14 @@ if removed:
     subprocess.run(["/usr/bin/killall", "Dock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print("REMOVED_DOCK")
 "#;
-        let dock_out = run_capture(
-            "/usr/bin/python3",
-            &["-c", dock_clean_script, dock_plist.to_str().unwrap_or("")],
-        );
+        let dock_out = Command::new("/usr/bin/python3")
+            .arg("-c")
+            .arg(dock_clean_script)
+            .arg(&dock_plist)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
         if dock_out.contains("REMOVED_DOCK") {
             actions.push("已从程序坞 (Dock) 移除原版 Claude 图标".to_string());
         }

@@ -74,10 +74,6 @@ final class CoreWorkerClient: @unchecked Sendable {
         return res?.killed ?? 0
     }
 
-    func resetPool() {
-        _ = claude_shield_reset_pool()
-    }
-
     func fetchGateDaemonStatus() -> ProxyGateStatusModel? {
         decodeFFI(claude_shield_gate_daemon_status_json(), as: ProxyGateStatusModel.self)
     }
@@ -165,12 +161,6 @@ final class CoreWorkerClient: @unchecked Sendable {
                     }
                 }
             }
-        }
-    }
-
-    func switchProfile(id: String) -> ProfileActionOutcomeModel? {
-        id.withCString { ptr in
-            decodeFFI(claude_shield_profile_switch_json(ptr), as: ProfileActionOutcomeModel.self)
         }
     }
 

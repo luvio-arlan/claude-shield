@@ -78,7 +78,14 @@ pub fn find_real_claude_cli(home: &Path) -> Option<String> {
             .map(|e| e.path())
             .filter(|p| is_exec_and_not_shield(p))
             .collect();
-        versions.sort();
+        versions.sort_by_key(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let nums: Vec<u64> = name
+                .split(['.', '-', '_'])
+                .filter_map(|part| part.parse::<u64>().ok())
+                .collect();
+            (nums, name.to_string())
+        });
         if let Some(latest) = versions.pop() {
             return Some(latest.to_string_lossy().to_string());
         }
@@ -110,6 +117,69 @@ fn is_exec_and_not_shield(path: &Path) -> bool {
         return false;
     }
     !is_shield_managed_wrapper(path)
+}
+
+pub(crate) async fn lookup_ip_geo(
+    geo_clients: &[&reqwest::Client],
+    exit_ip: &str,
+) -> (Option<String>, Option<String>, String, String) {
+    let mut detected_tz: Option<String> = None;
+    let mut country_code: Option<String> = None;
+    let mut city = String::new();
+    let mut isp = String::new();
+
+    if exit_ip.is_empty() {
+        return (detected_tz, country_code, city, isp);
+    }
+
+    let ip_api_url = format!(
+        "http://ip-api.com/json/{}?fields=status,countryCode,city,timezone,isp",
+        exit_ip
+    );
+    for client in geo_clients {
+        if let Ok(resp) = client.get(&ip_api_url).send().await {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                if val.get("status").and_then(|s| s.as_str()) == Some("success") {
+                    if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                        detected_tz = Some(tz.to_string());
+                    }
+                    if let Some(cc) = val.get("countryCode").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                        country_code = Some(cc.to_string());
+                    }
+                    if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
+                        city = c.to_string();
+                    }
+                    if let Some(i) = val.get("isp").and_then(|s| s.as_str()) {
+                        isp = i.to_string();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if city.is_empty() {
+        let ipinfo_url = format!("https://ipinfo.io/{}/json", exit_ip);
+        for client in geo_clients {
+            if let Ok(resp) = client.get(&ipinfo_url).send().await {
+                if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                        detected_tz = Some(tz.to_string());
+                    }
+                    if let Some(cc) = val.get("country").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                        country_code = Some(cc.to_string());
+                    }
+                    if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
+                        city = c.to_string();
+                    }
+                    if let Some(org) = val.get("org").and_then(|s| s.as_str()) {
+                        isp = org.to_string();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    (detected_tz, country_code, city, isp)
 }
 
 pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>) -> DetectResult {
@@ -184,8 +254,6 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
     let mut isp = String::new();
 
     if !exit_ip.is_empty() {
-        // Select only a verified-reachable transport; `build_proxy_client` returns `Some` even
-        // when the local proxy port is closed, so fall back to `direct_client` when proxy failed.
         let mut geo_clients: Vec<&reqwest::Client> = Vec::with_capacity(2);
         if proxy_probe.reachable {
             if let Some(pc) = proxy_client.as_ref() {
@@ -195,54 +263,15 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
         if let Some(dc) = direct_client.as_ref() {
             geo_clients.push(dc);
         }
-
-        let ip_api_url = format!(
-            "http://ip-api.com/json/{}?fields=status,countryCode,city,timezone,isp",
-            exit_ip
-        );
-        for client in &geo_clients {
-            if let Ok(resp) = client.get(&ip_api_url).send().await {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
-                    if val.get("status").and_then(|s| s.as_str()) == Some("success") {
-                        if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                            detected_tz = tz.to_string();
-                        }
-                        if let Some(cc) = val.get("countryCode").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                            country_code = cc.to_string();
-                        }
-                        if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
-                            city = c.to_string();
-                        }
-                        if let Some(i) = val.get("isp").and_then(|s| s.as_str()) {
-                            isp = i.to_string();
-                        }
-                        break;
-                    }
-                }
-            }
+        let (tz_opt, cc_opt, g_city, g_isp) = lookup_ip_geo(&geo_clients, &exit_ip).await;
+        if let Some(tz) = tz_opt {
+            detected_tz = tz;
         }
-        if city.is_empty() {
-            let ipinfo_url = format!("https://ipinfo.io/{}/json", exit_ip);
-            for client in &geo_clients {
-                if let Ok(resp) = client.get(&ipinfo_url).send().await {
-                    if let Ok(val) = resp.json::<serde_json::Value>().await {
-                        if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                            detected_tz = tz.to_string();
-                        }
-                        if let Some(cc) = val.get("country").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                            country_code = cc.to_string();
-                        }
-                        if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
-                            city = c.to_string();
-                        }
-                        if let Some(org) = val.get("org").and_then(|s| s.as_str()) {
-                            isp = org.to_string();
-                        }
-                        break;
-                    }
-                }
-            }
+        if let Some(cc) = cc_opt {
+            country_code = cc;
         }
+        city = g_city;
+        isp = g_isp;
     }
 
     let orig_in_apps = Path::new("/Applications/Claude.app").exists();

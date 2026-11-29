@@ -1,12 +1,15 @@
 use crate::config::ShieldConfig;
+pub use crate::pf_rules::generate_anchor_rules;
+use crate::pf_rules::{
+    acquire_pf_enable_token, anchor_content_hash, insert_pf_conf_anchor_block,
+    release_pf_enable_token, remove_pf_conf_anchor_block, syntax_check_anchor_rules,
+    write_atomic_root_file, BEGIN_MARKER,
+};
 use crate::setup::xml_escape;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::net::Ipv4Addr;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -21,8 +24,6 @@ pub const PF_HELPER_PATH: &str = "/Library/PrivilegedHelperTools/com.local.claud
 pub const PF_RECEIPT_PATH: &str = "/var/run/claude-shield-pf.json";
 pub const PF_TOKEN_PATH: &str = "/var/run/claude-shield-pf.token";
 const PF_CONF_PATH: &str = "/etc/pf.conf";
-const BEGIN_MARKER: &str = "# BEGIN claude-shield anchor";
-const END_MARKER: &str = "# END claude-shield anchor";
 
 extern "C" {
     fn geteuid() -> u32;
@@ -47,17 +48,6 @@ pub(crate) fn current_boot_session_uuid() -> String {
                 .unwrap_or_default()
         })
         .clone()
-}
-
-/// Deterministic 64-bit FNV-1a hash of the anchor file content so any external tampering
-/// or drift immediately invalidates the kernel verification receipt.
-pub(crate) fn anchor_content_hash(content: &str) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in content.as_bytes() {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{:016x}", hash)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,118 +102,8 @@ fn invalidate_pf_cache() {
     }
 }
 
-fn discover_utun_interfaces() -> Vec<String> {
-    let mut indices: BTreeSet<u32> = (0..=15).collect();
-    // Clash Verge Rev / Mihomo commonly creates utun1024 on macOS
-    indices.insert(1024);
-
-    if let Ok(output) = Command::new("/sbin/ifconfig").arg("-l").output() {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for iface in text.split_whitespace() {
-                if let Some(num_str) = iface.strip_prefix("utun") {
-                    if let Ok(n) = num_str.parse::<u32>() {
-                        indices.insert(n);
-                    }
-                }
-            }
-        }
-    }
-
-    indices.into_iter().map(|n| format!("utun{}", n)).collect()
-}
-
-/// Generate a minimal, self-contained macOS `pf` anti-leak anchor:
-/// - Permits loopback (`lo0`) and local proxy / 0ms gate ports
-/// - Permits `utun` interface group + active `utun*` (including `utun1024`)
-/// - Preserves IPv6 link-local (`fe80::/10`) & Bonjour/mDNS (`ff02::/16`), drops all global IPv6 (TCP/UDP/ICMPv6)
-/// - Drops direct public IPv4 DNS (UDP/TCP 53) & DoT (TCP 853) on physical interfaces while allowing local/RFC1918/Fake-IP resolvers
-/// - Drops user-space QUIC (UDP/443) & WebRTC STUN/TURN (UDP 3478/5349/19302-19309) while allowing root Clash/Mihomo Service upstream Hysteria2/TUIC tunnels
-pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
-    let utuns = discover_utun_interfaces();
-    let mut rules = format!(
-        "# Claude Shield Kernel-Level Anti-Leak PF Anchor ({anchor})\n\
-         # Managed by `claude-shield-core pf-guard`. Safe to inspect or remove.\n\
-         pass quick on lo0 all\n\
-         pass out quick inet proto tcp from 127.0.0.1 to 127.0.0.1 port {port}\n",
-        anchor = PF_ANCHOR_NAME,
-        port = cfg.proxy_port
-    );
-    if cfg.gate_port != cfg.proxy_port {
-        rules.push_str(&format!(
-            "pass out quick inet proto tcp from 127.0.0.1 to 127.0.0.1 port {}\n",
-            cfg.gate_port
-        ));
-    }
-    rules.push_str("pass quick on utun all\n");
-    for iface in utuns {
-        rules.push_str(&format!("pass quick on {} all\n", iface));
-    }
-    rules.push_str(
-        "# Preserve link-local IPv6 (fe80::/10) and Bonjour/mDNS multicast (ff02::/16), block all global IPv6 leaks\n\
-         pass out quick inet6 from any to fe80::/10\n\
-         pass out quick inet6 from any to ff02::/16\n\
-         block drop out quick inet6 from any to any\n\
-         # Allow local/LAN/Fake-IP DNS resolvers; block direct public IPv4 DNS (53) & DoT (853) leaks on physical interfaces\n\
-         pass out quick inet proto { udp, tcp } from any to { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 } port { 53, 853 }\n\
-         block drop out quick inet proto { udp, tcp } from any to any port { 53, 853 }\n\
-         # Preserve root-owned Clash/Mihomo TUN Service upstream Hysteria2/TUIC (UDP/443) tunnels\n\
-         pass out quick inet proto udp from any to any port 443 user root\n",
-    );
-    if let Ok(ip) = cfg.expected_ip.trim().parse::<Ipv4Addr>() {
-        rules.push_str(&format!(
-            "pass out quick inet proto udp from any to {} port 443\n",
-            ip
-        ));
-    }
-    rules.push_str(
-        "# Block user-space QUIC (UDP/443) & WebRTC STUN/TURN leaks (including full Google STUN 19302-19309)\n\
-         block drop out quick inet proto udp from any to any port { 443, 3478, 5349, 19302:19309 }\n",
-    );
-    rules
-}
-
-pub(crate) fn insert_pf_conf_anchor_block(existing: &str) -> String {
-    let cleaned = remove_pf_conf_anchor_block(existing);
-    let mut out = cleaned.trim_end().to_string();
-    if !out.is_empty() {
-        out.push_str("\n\n");
-    }
-    out.push_str(&format!(
-        "{begin}\nanchor \"{anchor}\"\nload anchor \"{anchor}\" from \"{path}\"\n{end}\n",
-        begin = BEGIN_MARKER,
-        anchor = PF_ANCHOR_NAME,
-        path = PF_ANCHOR_PATH,
-        end = END_MARKER
-    ));
-    out
-}
-
-pub(crate) fn remove_pf_conf_anchor_block(existing: &str) -> String {
-    let mut out = Vec::new();
-    let mut skipping = false;
-    for line in existing.lines() {
-        if line.trim() == BEGIN_MARKER {
-            skipping = true;
-            continue;
-        }
-        if line.trim() == END_MARKER {
-            skipping = false;
-            continue;
-        }
-        if !skipping {
-            out.push(line);
-        }
-    }
-    let mut joined = out.join("\n");
-    if !joined.is_empty() {
-        joined.push('\n');
-    }
-    joined
-}
-
-/// Query live kernel `pf` status and loaded anchor rules (requires root).
-fn query_live_kernel_pf() -> Option<(bool, usize, String)> {
+/// Query live kernel `pf` status, main-ruleset anchor mount, and loaded anchor rules (requires root).
+fn query_live_kernel_pf() -> Option<(bool, bool, usize, String)> {
     let info = Command::new("/sbin/pfctl").args(["-s", "info"]).output().ok()?;
     if !info.status.success() {
         return None;
@@ -233,12 +113,18 @@ fn query_live_kernel_pf() -> Option<(bool, usize, String)> {
         .lines()
         .any(|line| line.trim().starts_with("Status:") && line.contains("Enabled"));
 
+    let main_rules = Command::new("/sbin/pfctl").args(["-sr"]).output().ok()?;
+    let anchor_mounted = main_rules.status.success()
+        && String::from_utf8_lossy(&main_rules.stdout)
+            .lines()
+            .any(|l| l.contains(&format!("anchor \"{}\"", PF_ANCHOR_NAME)));
+
     let rules_out = Command::new("/sbin/pfctl")
         .args(["-a", PF_ANCHOR_NAME, "-sr"])
         .output()
         .ok()?;
     if !rules_out.status.success() {
-        return Some((pf_enabled, 0, String::new()));
+        return Some((pf_enabled, anchor_mounted, 0, String::new()));
     }
     let loaded_rules = String::from_utf8_lossy(&rules_out.stdout)
         .lines()
@@ -251,7 +137,7 @@ fn query_live_kernel_pf() -> Option<(bool, usize, String)> {
     } else {
         loaded_rules.lines().count()
     };
-    Some((pf_enabled, count, loaded_rules))
+    Some((pf_enabled, anchor_mounted, count, loaded_rules))
 }
 
 fn read_verified_receipt(expected_anchor_hash: &str) -> Option<PfKernelReceipt> {
@@ -277,39 +163,14 @@ fn read_verified_receipt(expected_anchor_hash: &str) -> Option<PfKernelReceipt> 
     Some(receipt)
 }
 
-fn write_atomic_root_file(path: &str, content: &[u8], mode: u32) -> Result<(), String> {
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = format!("{}.tmp.{}.{}", path, std::process::id(), nanos);
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp)
-        .map_err(|e| format!("无法安全创建临时文件 {}: {}", tmp, e))?;
-    if let Err(e) = f.write_all(content) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("无法写入 {}: {}", path, e));
-    }
-    drop(f);
-    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("无法原子落盘 {}: {}", path, e)
-    })
-}
-
 fn write_kernel_receipt(
     anchor_content: &str,
     pf_enabled: bool,
     active_rules_count: usize,
     loaded_rules: &str,
 ) -> Result<(), String> {
-    let boot_uuid = current_boot_session_uuid();
     let receipt = PfKernelReceipt {
-        boot_session_uuid: boot_uuid,
+        boot_session_uuid: current_boot_session_uuid(),
         pf_enabled,
         anchor_name: PF_ANCHOR_NAME.to_string(),
         active_rules_count,
@@ -320,49 +181,6 @@ fn write_kernel_receipt(
     let json = serde_json::to_string_pretty(&receipt)
         .map_err(|e| format!("无法序列化内核验证凭据: {}", e))?;
     write_atomic_root_file(PF_RECEIPT_PATH, format!("{}\n", json).as_bytes(), 0o644)
-}
-
-fn parse_pf_enable_token(output: &str) -> Option<String> {
-    for line in output.lines() {
-        if let Some((_, rhs)) = line.split_once("Token") {
-            if let Some((_, tok)) = rhs.split_once(':') {
-                let clean = tok.trim();
-                if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit()) {
-                    return Some(clean.to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-fn acquire_pf_enable_token() {
-    // Only acquire a new reference token if we don't already hold one from this boot.
-    if let Ok(existing) = fs::read_to_string(PF_TOKEN_PATH) {
-        if !existing.trim().is_empty() {
-            return;
-        }
-    }
-    if let Ok(out) = Command::new("/sbin/pfctl").arg("-E").output() {
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        if let Some(tok) = parse_pf_enable_token(&combined) {
-            let _ = write_atomic_root_file(PF_TOKEN_PATH, format!("{}\n", tok).as_bytes(), 0o600);
-        }
-    }
-}
-
-fn release_pf_enable_token() {
-    if let Ok(tok) = fs::read_to_string(PF_TOKEN_PATH) {
-        let clean = tok.trim();
-        if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit()) {
-            let _ = Command::new("/sbin/pfctl").args(["-X", clean]).output();
-        }
-        let _ = fs::remove_file(PF_TOKEN_PATH);
-    }
 }
 
 fn build_launch_daemon_plist(exec_path: &str, proxy_port: u16) -> String {
@@ -381,8 +199,8 @@ fn build_launch_daemon_plist(exec_path: &str, proxy_port: u16) -> String {
     )
 }
 
-/// Copy the verified binary into root-owned `/Library/PrivilegedHelperTools` (`0755`, root:wheel)
-/// so the boot LaunchDaemon NEVER executes a user-writable binary (prevents local root LPE).
+/// Verify signature on a root-owned 0700 staged copy BEFORE publishing into `/Library/PrivilegedHelperTools`
+/// (`0755`, root:wheel) so a tampered or ad-hoc-stripped binary is never exposed (zero TOCTOU).
 fn install_root_helper_binary() -> Result<String, String> {
     let source = std::env::current_exe()
         .ok()
@@ -396,6 +214,7 @@ fn install_root_helper_binary() -> Result<String, String> {
     if source.as_path() == Path::new(PF_HELPER_PATH) {
         if let Ok(meta) = fs::metadata(PF_HELPER_PATH) {
             if meta.uid() == 0 && (meta.mode() & 0o022) == 0 {
+                crate::pf_sign_verify::enforce_installed_helper(PF_HELPER_PATH)?;
                 return Ok(PF_HELPER_PATH.to_string());
             }
         }
@@ -407,8 +226,17 @@ fn install_root_helper_binary() -> Result<String, String> {
 
     let bytes = fs::read(&source)
         .map_err(|e| format!("无法读取助手程序 {}: {}", source.display(), e))?;
-    write_atomic_root_file(PF_HELPER_PATH, &bytes, 0o755)?;
 
+    // Pre-verify signature on a private root-only staged file before publishing PF_HELPER_PATH.
+    let stage_path = format!("{}/.stage.{}.bin", PF_HELPER_DIR, std::process::id());
+    write_atomic_root_file(&stage_path, &bytes, 0o700)?;
+    if let Err(e) = crate::pf_sign_verify::enforce_installed_helper(&stage_path) {
+        let _ = fs::remove_file(&stage_path);
+        return Err(e);
+    }
+    let _ = fs::remove_file(&stage_path);
+
+    write_atomic_root_file(PF_HELPER_PATH, &bytes, 0o755)?;
     let meta = fs::metadata(PF_HELPER_PATH).map_err(|e| format!("无法校验助手程序权限: {}", e))?;
     if meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
         let _ = fs::remove_file(PF_HELPER_PATH);
@@ -426,11 +254,15 @@ fn install_pf_launch_daemon(proxy_port: u16) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    let _ = Command::new("/bin/launchctl")
+    let st = Command::new("/bin/launchctl")
         .args(["bootstrap", "system", PF_DAEMON_PLIST])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .map_err(|e| format!("无法执行 launchctl bootstrap: {}", e))?;
+    if !st.success() {
+        return Err("launchctl bootstrap 系统守护失败".to_string());
+    }
     Ok(())
 }
 
@@ -510,8 +342,8 @@ fn compute_pf_guard_status() -> PfGuardStatus {
     let configured = anchor_file_exists && pf_conf_hooked;
 
     if is_root() {
-        if let Some((pf_enabled, count, loaded_rules)) = query_live_kernel_pf() {
-            let kernel_verified = configured && pf_enabled && count > 0;
+        if let Some((pf_enabled, anchor_mounted, count, loaded_rules)) = query_live_kernel_pf() {
+            let kernel_verified = configured && pf_enabled && anchor_mounted && count > 0;
             let verified_at = if kernel_verified {
                 if let Some(ref content) = anchor_content {
                     let _ = write_kernel_receipt(content, pf_enabled, count, &loaded_rules);
@@ -570,16 +402,17 @@ fn enable_and_verify_kernel_pf(anchor_content: &str, reload_main_conf: bool) -> 
         }
     }
 
-    // Use Apple's reference-counted `-E` enable model so we never fight macOS system anchors.
-    acquire_pf_enable_token();
+    // Use Apple's reference-counted `-E` enable model; re-acquire if pf was disabled externally.
+    let currently_enabled = query_live_kernel_pf().map(|(e, _, _, _)| e).unwrap_or(false);
+    acquire_pf_enable_token(currently_enabled);
 
-    let Some((pf_enabled, count, loaded_rules)) = query_live_kernel_pf() else {
+    let Some((pf_enabled, anchor_mounted, count, loaded_rules)) = query_live_kernel_pf() else {
         return Err("无法读取 macOS 系统防火墙实时状态（需要管理员权限）".to_string());
     };
-    if !pf_enabled || count == 0 {
+    if !pf_enabled || !anchor_mounted || count == 0 {
         return Err(format!(
-            "防火墙生效校验未通过（pf_enabled={}, active_rules={}），已中止并回滚",
-            pf_enabled, count
+            "防火墙生效校验未通过（pf_enabled={}, mounted={}, active_rules={}），已中止并回滚",
+            pf_enabled, anchor_mounted, count
         ));
     }
     write_kernel_receipt(anchor_content, pf_enabled, count, &loaded_rules)?;
@@ -587,46 +420,9 @@ fn enable_and_verify_kernel_pf(anchor_content: &str, reload_main_conf: bool) -> 
     Ok((count, loaded_rules))
 }
 
-fn syntax_check_anchor_rules(rules: &str) -> Result<(), String> {
-    let dir = if is_root() && Path::new("/var/run").is_dir() {
-        PathBuf::from("/var/run")
-    } else {
-        std::env::temp_dir()
-    };
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_anchor = dir.join(format!("claude-shield-pf-check-{}-{}.conf", std::process::id(), nanos));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp_anchor)
-        .map_err(|e| format!("无法安全创建规则校验临时文件: {}", e))?;
-    if let Err(e) = f.write_all(rules.as_bytes()) {
-        let _ = fs::remove_file(&tmp_anchor);
-        return Err(format!("无法写入规则校验临时文件: {}", e));
-    }
-    drop(f);
-    let syntax_check = Command::new("/sbin/pfctl")
-        .args(["-nf", tmp_anchor.to_str().unwrap_or("")])
-        .output();
-    let _ = fs::remove_file(&tmp_anchor);
-    if let Ok(out) = syntax_check {
-        if !out.status.success() {
-            return Err(format!(
-                "防火墙规则语法预检未通过，已中止写入: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-    }
-    Ok(())
-}
-
 pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
     let rules = generate_anchor_rules(cfg);
-    syntax_check_anchor_rules(&rules)?;
+    syntax_check_anchor_rules(&rules, is_root())?;
 
     let prev_anchor = fs::read_to_string(PF_ANCHOR_PATH).ok();
     write_atomic_root_file(PF_ANCHOR_PATH, rules.as_bytes(), 0o644)
@@ -637,9 +433,9 @@ pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
     let already_hooked = original_pf_conf.contains(BEGIN_MARKER) && original_pf_conf.contains(PF_ANCHOR_NAME);
     let updated_conf = insert_pf_conf_anchor_block(&original_pf_conf);
     if !already_hooked || updated_conf != original_pf_conf {
-        if let Err(e) = fs::write(PF_CONF_PATH, &updated_conf) {
+        if let Err(e) = write_atomic_root_file(PF_CONF_PATH, updated_conf.as_bytes(), 0o644) {
             if let Some(old) = prev_anchor {
-                let _ = fs::write(PF_ANCHOR_PATH, old);
+                let _ = write_atomic_root_file(PF_ANCHOR_PATH, old.as_bytes(), 0o644);
             } else {
                 let _ = fs::remove_file(PF_ANCHOR_PATH);
             }
@@ -647,12 +443,13 @@ pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
         }
     }
 
-    let (count, _) = match enable_and_verify_kernel_pf(&rules, !already_hooked) {
+    let anchor_mounted = query_live_kernel_pf().map(|(_, m, _, _)| m).unwrap_or(false);
+    let (count, _) = match enable_and_verify_kernel_pf(&rules, !already_hooked || !anchor_mounted) {
         Ok(ok) => ok,
         Err(err) => {
-            let _ = fs::write(PF_CONF_PATH, &original_pf_conf);
+            let _ = write_atomic_root_file(PF_CONF_PATH, original_pf_conf.as_bytes(), 0o644);
             if let Some(old) = prev_anchor {
-                let _ = fs::write(PF_ANCHOR_PATH, old);
+                let _ = write_atomic_root_file(PF_ANCHOR_PATH, old.as_bytes(), 0o644);
             } else {
                 let _ = fs::remove_file(PF_ANCHOR_PATH);
             }
@@ -678,24 +475,30 @@ pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
 }
 
 /// Invoked at macOS boot by `/Library/LaunchDaemons/com.local.claude.shield.pf.plist`.
+/// Preserves the root-owned anchor written by `enable_pf_guard` (never clobbers `expected_ip`
+/// or `gate_port` with `/var/root` defaults!).
 pub fn boot_reload_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
-    if !Path::new(PF_ANCHOR_PATH).exists() {
-        return Err("未找到防火墙锚点文件，跳过开机加载".to_string());
-    }
-    let rules = generate_anchor_rules(cfg);
-    write_atomic_root_file(PF_ANCHOR_PATH, rules.as_bytes(), 0o644)
-        .map_err(|e| format!("开机刷新锚点失败: {}", e))?;
+    let existing = fs::read_to_string(PF_ANCHOR_PATH)
+        .map_err(|_| "未找到防火墙锚点文件，跳过开机加载".to_string())?;
+    let rules = if !existing.trim().is_empty() && syntax_check_anchor_rules(&existing, is_root()).is_ok() {
+        existing
+    } else {
+        let generated = generate_anchor_rules(cfg);
+        syntax_check_anchor_rules(&generated, is_root())?;
+        write_atomic_root_file(PF_ANCHOR_PATH, generated.as_bytes(), 0o644)
+            .map_err(|e| format!("开机刷新锚点失败: {}", e))?;
+        generated
+    };
 
     let mut need_main_reload = false;
     if let Ok(pf_conf) = fs::read_to_string(PF_CONF_PATH) {
         if !pf_conf.contains(BEGIN_MARKER) {
             let updated = insert_pf_conf_anchor_block(&pf_conf);
-            let _ = fs::write(PF_CONF_PATH, updated);
+            let _ = write_atomic_root_file(PF_CONF_PATH, updated.as_bytes(), 0o644);
             need_main_reload = true;
         }
     }
-    // Always load main conf on fresh boot if anchor wasn't already mounted into live pf.
-    let anchor_mounted = query_live_kernel_pf().map(|(_, c, _)| c > 0).unwrap_or(false);
+    let anchor_mounted = query_live_kernel_pf().map(|(_, m, c, _)| m && c > 0).unwrap_or(false);
     let (count, _) = enable_and_verify_kernel_pf(&rules, need_main_reload || !anchor_mounted)?;
     Ok(format!("开机已恢复系统级防泄露（{} 条规则生效）", count))
 }
@@ -716,7 +519,7 @@ pub fn disable_pf_guard() -> Result<String, String> {
     if let Ok(pf_conf) = fs::read_to_string(PF_CONF_PATH) {
         if pf_conf.contains(BEGIN_MARKER) || pf_conf.contains(PF_ANCHOR_NAME) {
             let cleaned = remove_pf_conf_anchor_block(&pf_conf);
-            fs::write(PF_CONF_PATH, cleaned)
+            write_atomic_root_file(PF_CONF_PATH, cleaned.as_bytes(), 0o644)
                 .map_err(|e| format!("无法还原 {}: {}", PF_CONF_PATH, e))?;
             let _ = Command::new("/sbin/pfctl").args(["-f", PF_CONF_PATH]).output();
         }
@@ -727,7 +530,7 @@ pub fn disable_pf_guard() -> Result<String, String> {
     invalidate_pf_cache();
 
     // Post-reset verification: confirm 0 residual rules in our anchor.
-    if let Some((_, remaining, _)) = query_live_kernel_pf() {
+    if let Some((_, _, remaining, _)) = query_live_kernel_pf() {
         if remaining > 0 {
             return Err(format!(
                 "还原后仍检测到 {} 条残留规则，请重试",
@@ -742,24 +545,31 @@ pub fn disable_pf_guard() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pf_rules::parse_pf_enable_token;
 
     #[test]
-    fn generate_anchor_rules_blocks_ipv6_dns_quic_webrtc_and_preserves_bonjour_and_root_proxy() {
+    fn generate_anchor_rules_blocks_ipv6_dns_quic_webrtc_before_utun_and_preserves_root_proxy() {
         let mut cfg = ShieldConfig::from_home(PathBuf::from("/tmp/nonexistent-pf-test"));
         cfg.expected_ip = "203.0.113.10".to_string();
         let rules = generate_anchor_rules(&cfg);
         assert!(rules.contains("pass quick on lo0 all"));
         assert!(rules.contains("port 7897"));
         assert!(rules.contains("port 17897"));
-        assert!(rules.contains("pass quick on utun all"));
-        assert!(rules.contains("pass quick on utun1024 all"));
+        assert!(rules.contains("pass quick on utun inet all"));
+        assert!(rules.contains("pass quick on utun1024 inet all"));
         assert!(rules.contains("pass out quick inet6 from any to fe80::/10"));
         assert!(rules.contains("pass out quick inet6 from any to ff02::/16"));
         assert!(rules.contains("block drop out quick inet6 from any to any"));
-        assert!(rules.contains("port { 53, 853 }"));
+        assert!(rules.contains("port { 53, 853 } user root"));
         assert!(rules.contains("port 443 user root"));
         assert!(rules.contains("203.0.113.10 port 443"));
         assert!(rules.contains("443, 3478, 5349, 19302:19309"));
+        assert!(rules.contains("proto tcp from any to any port { 3478, 5349 }"));
+        // Critical ordering: IPv6 and QUIC/WebRTC blocks must precede `pass quick on utun`.
+        let v6_idx = rules.find("block drop out quick inet6").expect("v6");
+        let quic_idx = rules.find("block drop out quick inet proto udp").expect("quic");
+        let utun_idx = rules.find("pass quick on utun inet all").expect("utun");
+        assert!(v6_idx < utun_idx && quic_idx < utun_idx);
     }
 
     #[test]
@@ -767,7 +577,7 @@ mod tests {
         let mut cfg = ShieldConfig::from_home(PathBuf::from("/tmp/nonexistent-pf-syntax"));
         cfg.expected_ip = "203.0.113.10".to_string();
         let rules = generate_anchor_rules(&cfg);
-        assert!(syntax_check_anchor_rules(&rules).is_ok());
+        assert!(syntax_check_anchor_rules(&rules, false).is_ok());
     }
 
     #[test]

@@ -4,10 +4,6 @@ import SwiftUI
 // MARK: - ShieldViewModel Secondary Actions (Navigation, Updates & Uninstall)
 
 extension ShieldViewModel {
-    func openSetupWizard(isFirstRun: Bool = false) {
-        openDashboard(section: .settings, isFirstRun: isFirstRun)
-    }
-
     func openDashboard(section: ShieldDashboardSection = .radar, isFirstRun: Bool = false) {
         onRequestClosePopover?()
         onShowDashboard?(section, isFirstRun)
@@ -225,8 +221,10 @@ extension ShieldViewModel {
     }
 
     func launchClaudeSafe() {
-        // Only short-circuit to focusing an existing Desktop window when current telemetry is verified safe
-        if findRunningClaudeApp() != nil,
+        // Only short-circuit to focusing an existing Desktop window when telemetry is fresh (<10s) and safe.
+        let telemetryFresh = lastRefreshAt.map { Date().timeIntervalSince($0) < 10.0 } ?? false
+        if telemetryFresh,
+           findRunningClaudeApp() != nil,
            snapshot.expected_ip != "检测中...",
            snapshot.isSafe,
            !snapshot.desktopUnprotected {
@@ -419,15 +417,21 @@ extension ShieldViewModel {
 
         guard confirm.runModal() == .alertFirstButtonReturn else { return }
 
-        let needsPfCleanup = pfStatus?.hasAnySystemArtifact ?? false
         Task.detached(priority: .userInitiated) {
+            let livePf = RustCoreBridge.fetchPfStatus()
+            let needsPfCleanup = livePf?.hasAnySystemArtifact ?? false
             var pfRestoredNote: String? = nil
             if needsPfCleanup {
                 let pfRes = RustCoreBridge.togglePfGuardPrivileged(enable: false)
-                if pfRes.ok {
-                    pfRestoredNote = pfRes.message
+                guard pfRes.ok else {
+                    await MainActor.run {
+                        self.showToast("需管理员授权还原系统防火墙后才能完成卸载（\(pfRes.message)）")
+                    }
+                    return
                 }
+                pfRestoredNote = pfRes.message
             }
+            await MainActor.run { SpaceLaunchers.removeAllDockTiles() }
             SystemURLRouter.restorePreviousDefaultBrowser()
             let report = RustCoreBridge.runUninstall()
             var trashedApp = false
@@ -487,17 +491,6 @@ extension ShieldViewModel {
         }
     }
 
-    func refreshGateStatusOnly() {
-        Task.detached(priority: .utility) {
-            let st = RustCoreBridge.fetchGateDaemonStatus()
-            await MainActor.run {
-                if let st = st {
-                    self.gateStatus = st
-                }
-            }
-        }
-    }
-
     func refreshProtectionStatus() {
         Task.detached(priority: .utility) {
             let gate = RustCoreBridge.fetchGateDaemonStatus()
@@ -505,10 +498,10 @@ extension ShieldViewModel {
             let aegis = RustCoreBridge.fetchAegisStatus()
             let profiles = RustCoreBridge.fetchProfiles()
             await MainActor.run {
-                if let gate = gate { self.gateStatus = gate }
-                if let pf = pf { self.pfStatus = pf }
-                if let aegis = aegis { self.applyAegisStatus(aegis) }
-                if let profiles = profiles { self.profileStore = profiles }
+                if let gate, gate != self.gateStatus { self.gateStatus = gate }
+                if let pf, pf != self.pfStatus { self.pfStatus = pf }
+                if let aegis { self.applyAegisStatus(aegis) }
+                if let profiles, profiles != self.profileStore { self.profileStore = profiles }
             }
         }
     }
@@ -631,15 +624,19 @@ extension ShieldViewModel {
 
     func applyAegisStatus(_ fresh: AegisStatusModel, forceRunning: Bool? = nil) {
         let effectiveRunning = forceRunning ?? (fresh.running || Self.isAegisProcessRunning)
+        let target: AegisStatusModel
         if effectiveRunning == fresh.running {
-            aegisStatus = fresh
+            target = fresh
         } else {
-            aegisStatus = AegisStatusModel(
+            target = AegisStatusModel(
                 brand: fresh.brand, installed: fresh.installed, app_path: fresh.app_path,
                 running: effectiveRunning, supported: fresh.supported, configured: fresh.configured,
                 oauth_takeover: fresh.oauth_takeover, gate_ready: fresh.gate_ready, gate_port: fresh.gate_port,
                 identity: fresh.identity
             )
+        }
+        if aegisStatus != target {
+            aegisStatus = target
         }
     }
 

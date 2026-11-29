@@ -1,12 +1,16 @@
-use claude_shield_core::aegis::{aegis_status, handle_oauth_url, open_in_aegis, set_oauth_takeover, AegisLaunchOutcome};
+use claude_shield_core::aegis::{
+    aegis_status, handle_oauth_url, open_in_aegis, set_oauth_takeover,
+    sync_verified_exit_lease_from_gate, AegisLaunchOutcome,
+};
 use claude_shield_core::aegis_install::{find_embedded_aegis, sync_aegis_bundle};
 use claude_shield_core::autopilot::ensure_protection;
 use claude_shield_core::config::ShieldConfig;
 use claude_shield_core::detect::{
     detect_environment, find_real_claude_cli, is_shield_managed_wrapper,
 };
+use claude_shield_core::exit_lease::check_verified_exit_lease;
 use claude_shield_core::gate_ipc::{
-    ensure_gate_daemon_started, query_gate_status, send_gate_control,
+    ensure_gate_daemon_started, query_gate_status, query_gate_status_brief, send_gate_control,
 };
 use claude_shield_core::guard::{
     apply_hardened_env, audit_local_defenses, escape_applescript, hide_original_claude_app,
@@ -51,6 +55,9 @@ async fn main() {
             if let Some(p) = arg_value(&args, "--port").and_then(|s| s.parse::<u16>().ok()) {
                 if p > 0 {
                     pf_cfg.proxy_port = p;
+                    if pf_cfg.gate_port == p {
+                        pf_cfg.gate_port = if p == 17991 { 17992 } else { 17991 };
+                    }
                 }
             }
             cmd_pf_guard(&pf_cfg, action, json_mode);
@@ -540,23 +547,13 @@ fn print_patrol_human(report: &patrol::PatrolReport) {
     }
 }
 
-async fn cmd_exec_cli(cfg: &ShieldConfig, real_bin: &str, pass_args: &[String]) {
-    let gate = evaluate_gate(cfg).await;
-    if !gate.ok {
-        eprintln!(
-            "\x1b[1;31m[Claude Shield 熔断拦截]\x1b[0m {}",
-            gate.error.unwrap_or_else(|| "IP 校验失败".into())
-        );
-        std::process::exit(1);
-    }
-
-    // Prevent wrapper self-recursion if PATH resolution ever points back to ~/.local/bin/claude
+fn resolve_cli_target_bin(cfg: &ShieldConfig, real_bin: &str) -> String {
     let wrapper_self = cfg.home_dir.join(".local/bin/claude");
     let target_path = Path::new(real_bin);
     let points_to_self = is_shield_managed_wrapper(target_path)
         || (std::fs::canonicalize(target_path).ok() == std::fs::canonicalize(&wrapper_self).ok()
             && wrapper_self.exists());
-    let resolved_bin = if points_to_self {
+    if points_to_self {
         match find_real_claude_cli(&cfg.home_dir) {
             Some(found) => found,
             None => {
@@ -568,28 +565,83 @@ async fn cmd_exec_cli(cfg: &ShieldConfig, real_bin: &str, pass_args: &[String]) 
         }
     } else {
         real_bin.to_string()
+    }
+}
+
+async fn cmd_exec_cli(cfg: &ShieldConfig, real_bin: &str, pass_args: &[String]) {
+    let resolved_bin = resolve_cli_target_bin(cfg, real_bin);
+
+    // Local metadata flags (`--version` / `--help`) never need a live exit probe; still apply hardened env.
+    let is_local_meta = pass_args.len() == 1
+        && matches!(pass_args[0].as_str(), "--version" | "-v" | "-V" | "--help" | "-h");
+    if is_local_meta {
+        let mut cmd = Command::new(&resolved_bin);
+        cmd.args(pass_args);
+        apply_hardened_env(&mut cmd, cfg);
+        let err = cmd.exec();
+        eprintln!("\x1b[1;31m[Claude Shield]\x1b[0m 无法执行 {}: {}", resolved_bin, err);
+        std::process::exit(127);
+    }
+
+    // Fast-path (<5ms): when the 0ms gate is live & open AND a boot-bound verified exit lease is fresh,
+    // skip cold 2-client TLS probes — the gate itself cuts connections in 0ms on any drift.
+    let fast_lease = if cfg.gate_enabled {
+        let st = query_gate_status_brief(cfg);
+        if st.running && st.mode == "open" {
+            check_verified_exit_lease(cfg)
+        } else {
+            None
+        }
+    } else {
+        None
     };
 
-    if cfg.gate_enabled {
-        if let Err(err) = ensure_gate_daemon_started(cfg) {
+    if let Some((_loc, colo)) = fast_lease {
+        eprintln!(
+            "\x1b[0;32m[Claude Shield v{}]\x1b[0m ✅ IP={} ({}) | TZ={} | Proxy=127.0.0.1:{} (0ms Gate) | Lease | IPv4-Only",
+            env!("CARGO_PKG_VERSION"),
+            cfg.expected_ip,
+            colo.as_deref().unwrap_or("CF"),
+            cfg.target_tz,
+            cfg.client_proxy_port(),
+        );
+    } else {
+        let gate = evaluate_gate(cfg).await;
+        if !gate.ok {
             eprintln!(
-                "\x1b[1;31m[Claude Shield 0ms 闸门熔断]\x1b[0m {}",
-                err
+                "\x1b[1;31m[Claude Shield 熔断拦截]\x1b[0m {}",
+                gate.error.unwrap_or_else(|| "IP 校验失败".into())
             );
             std::process::exit(1);
         }
+        if cfg.gate_enabled {
+            match ensure_gate_daemon_started(cfg) {
+                Ok(st) if st.running && st.mode == "open" => {}
+                Ok(st) => {
+                    eprintln!(
+                        "\x1b[1;31m[Claude Shield 0ms 闸门熔断]\x1b[0m 保护闸门当前未放行（{}），已中止启动。请在 Claude Shield 中检查出口后恢复。",
+                        st.mode
+                    );
+                    std::process::exit(1);
+                }
+                Err(err) => {
+                    eprintln!("\x1b[1;31m[Claude Shield 0ms 闸门熔断]\x1b[0m {}", err);
+                    std::process::exit(1);
+                }
+            }
+        }
+        sync_verified_exit_lease_from_gate(cfg, &gate);
+        eprintln!(
+            "\x1b[0;32m[Claude Shield v{}]\x1b[0m ✅ IP={} ({}) | TZ={} | Proxy=127.0.0.1:{}{} | Gate={}ms | IPv4-Only",
+            env!("CARGO_PKG_VERSION"),
+            gate.proxy_ip,
+            gate.claude_colo.as_deref().unwrap_or("CF"),
+            cfg.target_tz,
+            cfg.client_proxy_port(),
+            if cfg.gate_enabled { " (0ms Gate)" } else { "" },
+            gate.elapsed_ms
+        );
     }
-
-    eprintln!(
-        "\x1b[0;32m[Claude Shield v{}]\x1b[0m ✅ IP={} ({}) | TZ={} | Proxy=127.0.0.1:{}{} | Gate={}ms | IPv4-Only",
-        env!("CARGO_PKG_VERSION"),
-        gate.proxy_ip,
-        gate.claude_colo.as_deref().unwrap_or("CF"),
-        cfg.target_tz,
-        cfg.client_proxy_port(),
-        if cfg.gate_enabled { " (0ms Gate)" } else { "" },
-        gate.elapsed_ms
-    );
 
     let mut cmd = Command::new(&resolved_bin);
     cmd.args(pass_args);

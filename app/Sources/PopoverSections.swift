@@ -54,7 +54,7 @@ extension ShieldPopoverView {
                     .foregroundColor(dotColor)
                 Text(ip)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundColor(.primary)
+                    .foregroundColor(inkPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
@@ -255,7 +255,7 @@ extension ShieldPopoverView {
                         HStack(spacing: 5) {
                             Text(p.ip_type)
                                 .font(ShieldType.captionSemibold)
-                                .foregroundColor(.primary)
+                                .foregroundColor(inkPrimary)
                             Text(p.country_code)
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .foregroundColor(p.region_supported ? safeGreen : dangerRed)
@@ -301,7 +301,7 @@ extension ShieldPopoverView {
                                         HStack {
                                             Text(f.title)
                                                 .font(ShieldType.caption2Semibold)
-                                                .foregroundColor(.primary)
+                                                .foregroundColor(inkPrimary)
                                             Spacer()
                                             if f.penalty < 0 {
                                                 Text("\(f.penalty)")

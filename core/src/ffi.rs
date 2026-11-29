@@ -250,115 +250,103 @@ fn into_raw_c_string(opt: Option<String>) -> *mut c_char {
         .unwrap_or(ptr::null_mut())
 }
 
+fn ffi_catch_ptr<F: FnOnce() -> *mut c_char>(f: F) -> *mut c_char {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(ptr::null_mut())
+}
+
+fn ffi_catch_bool<F: FnOnce() -> bool>(f: F) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(false)
+}
+
+fn ffi_catch_unit<F: FnOnce()>(f: F) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+}
+
+fn send_engine_job_json(make_job: impl FnOnce(mpsc::SyncSender<Option<String>>) -> EngineJob) -> *mut c_char {
+    let Some(tx) = FfiEngine::global().ensure_sender() else {
+        return ptr::null_mut();
+    };
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    if tx.send(make_job(reply_tx)).is_err() {
+        return ptr::null_mut();
+    }
+    into_raw_c_string(reply_rx.recv().ok().flatten())
+}
+
+/// # Safety
+/// `ptr` must be null or point to a valid NUL-terminated C string.
+unsafe fn c_str_opt<'a>(ptr: *const c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .ok()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Like `c_str_opt`, but preserves `Some("")` for non-null empty C strings so callers can
+/// distinguish "leave field untouched" (`NULL`) from "explicitly clear binding" (`""`).
+///
+/// # Safety
+/// `ptr` must be null or point to a valid NUL-terminated C string.
+unsafe fn c_str_opt_allow_empty<'a>(ptr: *const c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(ptr) }.to_str().ok().map(str::trim)
+}
+
 #[no_mangle]
 pub extern "C" fn claude_shield_telemetry_json(
     light: bool,
     reset_pool: bool,
     skip_api: bool,
 ) -> *mut c_char {
-    let Some(tx) = FfiEngine::global().ensure_sender() else {
-        return ptr::null_mut();
-    };
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if tx
-        .send(EngineJob::Telemetry {
-            light,
-            reset_pool,
-            skip_api,
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        return ptr::null_mut();
-    }
-    into_raw_c_string(reply_rx.recv().ok().flatten())
+    ffi_catch_ptr(|| {
+        send_engine_job_json(|reply| EngineJob::Telemetry { light, reset_pool, skip_api, reply })
+    })
 }
 
 /// Synchronous zero-fork local defense audit (< 1ms directly on caller's background thread).
 #[no_mangle]
 pub extern "C" fn claude_shield_defenses_json() -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    let defenses = audit_local_defenses(&cfg);
-    into_raw_c_string(serde_json::to_string(&defenses).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load_cached();
+        into_raw_c_string(serde_json::to_string(&audit_local_defenses(&cfg)).ok())
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_gate_json(reset_pool: bool) -> *mut c_char {
-    let Some(tx) = FfiEngine::global().ensure_sender() else {
-        return ptr::null_mut();
-    };
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if tx
-        .send(EngineJob::Gate {
-            reset_pool,
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        return ptr::null_mut();
-    }
-    into_raw_c_string(reply_rx.recv().ok().flatten())
+    ffi_catch_ptr(|| send_engine_job_json(|reply| EngineJob::Gate { reset_pool, reply }))
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_purity_json() -> *mut c_char {
-    let Some(tx) = FfiEngine::global().ensure_sender() else {
-        return ptr::null_mut();
-    };
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if tx.send(EngineJob::Purity { reply: reply_tx }).is_err() {
-        return ptr::null_mut();
-    }
-    into_raw_c_string(reply_rx.recv().ok().flatten())
+    ffi_catch_ptr(|| send_engine_job_json(|reply| EngineJob::Purity { reply }))
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_patrol_json(notify: bool, auto_kill: bool) -> *mut c_char {
-    let Some(tx) = FfiEngine::global().ensure_sender() else {
-        return ptr::null_mut();
-    };
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if tx
-        .send(EngineJob::Patrol {
-            notify,
-            auto_kill,
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        return ptr::null_mut();
-    }
-    into_raw_c_string(reply_rx.recv().ok().flatten())
+    ffi_catch_ptr(|| send_engine_job_json(|reply| EngineJob::Patrol { notify, auto_kill, reply }))
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_detect_json(preferred_port: i32) -> *mut c_char {
-    let Some(tx) = FfiEngine::global().ensure_sender() else {
-        return ptr::null_mut();
-    };
-    let port_opt = if (1..=65535).contains(&preferred_port) {
-        Some(preferred_port as u16)
-    } else {
-        None
-    };
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if tx
-        .send(EngineJob::Detect {
-            preferred_port: port_opt,
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        return ptr::null_mut();
-    }
-    into_raw_c_string(reply_rx.recv().ok().flatten())
+    ffi_catch_ptr(|| {
+        let port_opt = (1..=65535).contains(&preferred_port).then_some(preferred_port as u16);
+        send_engine_job_json(|reply| EngineJob::Detect { preferred_port: port_opt, reply })
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_hide_original_json() -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    let actions = hide_original_claude_app(&cfg);
-    into_raw_c_string(serde_json::to_string(&actions).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        into_raw_c_string(serde_json::to_string(&hide_original_claude_app(&cfg)).ok())
+    })
 }
 
 /// Launch or focus hardened Claude Desktop in-process.
@@ -370,38 +358,18 @@ pub unsafe extern "C" fn claude_shield_launch_desktop_json(
     skip_gate: bool,
     verified_ip: *const c_char,
 ) -> *mut c_char {
-    let ip_opt = if verified_ip.is_null() {
-        None
-    } else {
-        unsafe { CStr::from_ptr(verified_ip) }
-            .to_str()
-            .ok()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-    };
-    let Some(tx) = FfiEngine::global().ensure_sender() else {
-        return ptr::null_mut();
-    };
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if tx
-        .send(EngineJob::LaunchDesktop {
-            skip_gate,
-            verified_ip: ip_opt,
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        return ptr::null_mut();
-    }
-    into_raw_c_string(reply_rx.recv().ok().flatten())
+    ffi_catch_ptr(|| {
+        let ip_opt = unsafe { c_str_opt(verified_ip) }.map(String::from);
+        send_engine_job_json(|reply| EngineJob::LaunchDesktop { skip_gate, verified_ip: ip_opt, reply })
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_kill_claude_json(include_cli: bool) -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    let out = kill_claude_sessions(&cfg, include_cli);
-    into_raw_c_string(serde_json::to_string(&out).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load_cached();
+        into_raw_c_string(serde_json::to_string(&kill_claude_sessions(&cfg, include_cli)).ok())
+    })
 }
 
 /// Kill specific comma-separated PIDs using direct POSIX `kill(pid, SIGKILL)`.
@@ -410,39 +378,38 @@ pub extern "C" fn claude_shield_kill_claude_json(include_cli: bool) -> *mut c_ch
 /// `csv_pids` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_kill_pids_json(csv_pids: *const c_char) -> *mut c_char {
-    let pids: Vec<String> = if csv_pids.is_null() {
-        Vec::new()
-    } else {
-        unsafe { CStr::from_ptr(csv_pids) }
-            .to_str()
+    ffi_catch_ptr(|| {
+        let pids: Vec<String> = unsafe { c_str_opt(csv_pids) }
             .unwrap_or("")
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .collect()
-    };
-    let killed = kill_pids(&pids);
-    into_raw_c_string(Some(serde_json::json!({ "killed": killed }).to_string()))
+            .collect();
+        into_raw_c_string(Some(serde_json::json!({ "killed": kill_pids(&pids) }).to_string()))
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_reset_pool() -> bool {
-    let Some(tx) = FfiEngine::global().ensure_sender() else {
-        return false;
-    };
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if tx.send(EngineJob::ResetPool { reply: reply_tx }).is_err() {
-        return false;
-    }
-    reply_rx.recv().unwrap_or(false)
+    ffi_catch_bool(|| {
+        let Some(tx) = FfiEngine::global().ensure_sender() else {
+            return false;
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        if tx.send(EngineJob::ResetPool { reply: reply_tx }).is_err() {
+            return false;
+        }
+        reply_rx.recv().unwrap_or(false)
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_gate_daemon_status_json() -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    let status = query_gate_status(&cfg);
-    into_raw_c_string(serde_json::to_string(&status).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load_cached();
+        into_raw_c_string(serde_json::to_string(&query_gate_status(&cfg)).ok())
+    })
 }
 
 /// Control the 0ms Fail-Closed Proxy Gate daemon synchronously over local Unix IPC.
@@ -454,54 +421,34 @@ pub unsafe extern "C" fn claude_shield_gate_daemon_control_json(
     action: *const c_char,
     reason: *const c_char,
 ) -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    let act = if action.is_null() {
-        "status"
-    } else {
-        unsafe { CStr::from_ptr(action) }.to_str().unwrap_or("status")
-    };
-    let rsn = if reason.is_null() {
-        None
-    } else {
-        unsafe { CStr::from_ptr(reason) }
-            .to_str()
-            .ok()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    };
-    let out = match act {
-        "start" => ensure_gate_daemon_started(&cfg),
-        "status" => Ok(query_gate_status(&cfg)),
-        other => send_gate_control(&cfg, other, rsn),
-    };
-    match out {
-        Ok(st) => into_raw_c_string(serde_json::to_string(&st).ok()),
-        Err(_) => into_raw_c_string(serde_json::to_string(&query_gate_status(&cfg)).ok()),
-    }
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load_cached();
+        let act = unsafe { c_str_opt(action) }.unwrap_or("status");
+        let rsn = unsafe { c_str_opt(reason) };
+        let out = match act {
+            "start" => ensure_gate_daemon_started(&cfg),
+            "status" => Ok(query_gate_status(&cfg)),
+            other => send_gate_control(&cfg, other, rsn),
+        };
+        match out {
+            Ok(st) => into_raw_c_string(serde_json::to_string(&st).ok()),
+            Err(_) => into_raw_c_string(serde_json::to_string(&query_gate_status(&cfg)).ok()),
+        }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_pf_status_json() -> *mut c_char {
-    let st = pf_guard_status();
-    into_raw_c_string(serde_json::to_string(&st).ok())
-}
-
-fn c_str_opt<'a>(ptr: *const c_char) -> Option<&'a str> {
-    if ptr.is_null() {
-        return None;
-    }
-    unsafe { CStr::from_ptr(ptr) }
-        .to_str()
-        .ok()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&pf_guard_status()).ok()))
 }
 
 /// Console snapshot of the single Aegis browser (installed / running / protected / identity).
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_status_json() -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    into_raw_c_string(serde_json::to_string(&aegis_status(&cfg)).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load_cached();
+        into_raw_c_string(serde_json::to_string(&aegis_status(&cfg)).ok())
+    })
 }
 
 /// Open Aegis, optionally on `url` (fail-closed: refuses when the gate cannot be ensured).
@@ -510,9 +457,10 @@ pub extern "C" fn claude_shield_aegis_status_json() -> *mut c_char {
 /// `url` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_aegis_open_json(url: *const c_char) -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    let out = open_in_aegis(&cfg, c_str_opt(url));
-    into_raw_c_string(serde_json::to_string(&out).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        into_raw_c_string(serde_json::to_string(&open_in_aegis(&cfg, unsafe { c_str_opt(url) })).ok())
+    })
 }
 
 /// Handle an intercepted Claude/Anthropic login or OAuth URL (shared by Desktop URL router & CLI).
@@ -521,39 +469,44 @@ pub unsafe extern "C" fn claude_shield_aegis_open_json(url: *const c_char) -> *m
 /// `url` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_aegis_handle_oauth_json(url: *const c_char) -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    let out = handle_oauth_url(&cfg, c_str_opt(url).unwrap_or(""));
-    into_raw_c_string(serde_json::to_string(&out).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        into_raw_c_string(serde_json::to_string(&handle_oauth_url(&cfg, unsafe { c_str_opt(url) }.unwrap_or(""))).ok())
+    })
 }
 
 /// Persist the single "Claude login opens in Aegis" switch and return the fresh status.
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_set_oauth_json(enabled: bool) -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    let _ = set_oauth_takeover(&cfg, enabled);
-    let fresh = ShieldConfig::load();
-    into_raw_c_string(serde_json::to_string(&aegis_status(&fresh)).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        let _ = set_oauth_takeover(&cfg, enabled);
+        into_raw_c_string(serde_json::to_string(&aegis_status(&ShieldConfig::load())).ok())
+    })
 }
 
 /// Runtime contract for the Aegis app itself (ensures the gate before any page loads).
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_runtime_json() -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    into_raw_c_string(serde_json::to_string(&aegis_runtime(&cfg)).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        into_raw_c_string(serde_json::to_string(&aegis_runtime(&cfg)).ok())
+    })
 }
 
 /// Drain URLs queued for Aegis (JSON array of validated http(s) strings).
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_drain_inbox_json() -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    into_raw_c_string(serde_json::to_string(&drain_inbox(&cfg)).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load_cached();
+        into_raw_c_string(serde_json::to_string(&drain_inbox(&cfg)).ok())
+    })
 }
 
 /// Record (or clear) the calling process as the running Aegis instance.
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_mark_running(running: bool) -> bool {
-    let cfg = ShieldConfig::load_cached();
-    mark_aegis_running(&cfg, running)
+    ffi_catch_bool(|| mark_aegis_running(&ShieldConfig::load_cached(), running))
 }
 
 /// Autopilot: converge gate + Aegis to the protected state (no user-facing switches).
@@ -562,16 +515,16 @@ pub extern "C" fn claude_shield_aegis_mark_running(running: bool) -> bool {
 /// `app_bundle` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_ensure_protection_json(app_bundle: *const c_char) -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    let bundle = c_str_opt(app_bundle).map(std::path::Path::new);
-    let report = ensure_protection(&cfg, bundle);
-    into_raw_c_string(serde_json::to_string(&report).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        let bundle = unsafe { c_str_opt(app_bundle) }.map(std::path::Path::new);
+        into_raw_c_string(serde_json::to_string(&ensure_protection(&cfg, bundle)).ok())
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_profiles_json() -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    into_raw_c_string(serde_json::to_string(&load_profiles(&cfg)).ok())
+    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&load_profiles(&ShieldConfig::load())).ok()))
 }
 
 /// Create or update an isolated identity profile.
@@ -589,23 +542,24 @@ pub unsafe extern "C" fn claude_shield_profile_upsert_json(
     mihomo_group: *const c_char,
     mihomo_node: *const c_char,
 ) -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    let input = ProfileUpsertInput {
-        id: c_str_opt(id).map(String::from),
-        name: c_str_opt(name).unwrap_or("").to_string(),
-        color: c_str_opt(color).unwrap_or("jade").to_string(),
-        expected_ip: c_str_opt(expected_ip).unwrap_or("").to_string(),
-        proxy_port,
-        target_tz: c_str_opt(target_tz).unwrap_or("").to_string(),
-        mihomo_group: c_str_opt(mihomo_group).map(String::from),
-        mihomo_node: c_str_opt(mihomo_node).map(String::from),
-    };
-    if let Err(message) = crate::space_exit::guard_upsert(&cfg, input.id.as_deref(), &input.expected_ip) {
-        let out = crate::profiles::ProfileActionOutcome { ok: false, message, store: load_profiles(&cfg) };
-        return into_raw_c_string(serde_json::to_string(&out).ok());
-    }
-    let out = upsert_profile(&cfg, input);
-    into_raw_c_string(serde_json::to_string(&out).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        let input = ProfileUpsertInput {
+            id: unsafe { c_str_opt(id) }.map(String::from),
+            name: unsafe { c_str_opt(name) }.unwrap_or("").to_string(),
+            color: unsafe { c_str_opt(color) }.unwrap_or("jade").to_string(),
+            expected_ip: unsafe { c_str_opt(expected_ip) }.unwrap_or("").to_string(),
+            proxy_port,
+            target_tz: unsafe { c_str_opt(target_tz) }.unwrap_or("").to_string(),
+            mihomo_group: unsafe { c_str_opt_allow_empty(mihomo_group) }.map(String::from),
+            mihomo_node: unsafe { c_str_opt_allow_empty(mihomo_node) }.map(String::from),
+        };
+        if let Err(message) = crate::space_exit::guard_upsert(&cfg, input.id.as_deref(), &input.expected_ip) {
+            let out = crate::profiles::ProfileActionOutcome { ok: false, message, store: load_profiles(&cfg) };
+            return into_raw_c_string(serde_json::to_string(&out).ok());
+        }
+        into_raw_c_string(serde_json::to_string(&upsert_profile(&cfg, input)).ok())
+    })
 }
 
 /// 身份空间 actions: `begin`(id) · `verify` · `rollback` · `inflight` · `verified` ·
@@ -615,8 +569,14 @@ pub unsafe extern "C" fn claude_shield_profile_upsert_json(
 /// Every pointer must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_space_json(action: *const c_char, a: *const c_char, b: *const c_char, c: *const c_char, d: *const c_char) -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    into_raw_c_string(crate::space_exit::dispatch(&cfg, c_str_opt(action).unwrap_or(""), [c_str_opt(a), c_str_opt(b), c_str_opt(c), c_str_opt(d)]))
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        into_raw_c_string(crate::space_exit::dispatch(
+            &cfg,
+            unsafe { c_str_opt(action) }.unwrap_or(""),
+            [unsafe { c_str_opt(a) }, unsafe { c_str_opt(b) }, unsafe { c_str_opt(c) }, unsafe { c_str_opt(d) }],
+        ))
+    })
 }
 
 /// Switch the active identity space across Claude Shield, CLI, Desktop and Aegis.
@@ -625,9 +585,10 @@ pub unsafe extern "C" fn claude_shield_space_json(action: *const c_char, a: *con
 /// `id` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_profile_switch_json(id: *const c_char) -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    let out = switch_active_profile(&cfg, c_str_opt(id).unwrap_or(""));
-    into_raw_c_string(serde_json::to_string(&out).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        into_raw_c_string(serde_json::to_string(&switch_active_profile(&cfg, unsafe { c_str_opt(id) }.unwrap_or(""))).ok())
+    })
 }
 
 /// Delete a non-primary identity space and its isolated CLI home.
@@ -636,44 +597,48 @@ pub unsafe extern "C" fn claude_shield_profile_switch_json(id: *const c_char) ->
 /// `id` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_profile_delete_json(id: *const c_char) -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    let out = delete_profile(&cfg, c_str_opt(id).unwrap_or(""));
-    into_raw_c_string(serde_json::to_string(&out).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        into_raw_c_string(serde_json::to_string(&delete_profile(&cfg, unsafe { c_str_opt(id) }.unwrap_or(""))).ok())
+    })
 }
 
 /// Protection timeline events with `ts >= since_ts` (local-only, category + count, no URLs/hosts).
 #[no_mangle]
 pub extern "C" fn claude_shield_events_json(since_ts: i64) -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    crate::shield_events::flush(&cfg);
-    into_raw_c_string(serde_json::to_string(&crate::shield_events::load_events(&cfg, since_ts)).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load_cached();
+        crate::shield_events::flush(&cfg);
+        into_raw_c_string(serde_json::to_string(&crate::shield_events::load_events(&cfg, since_ts)).ok())
+    })
 }
 
 /// This week's protection counters (+ last week's total for the Monday notification).
 #[no_mangle]
 pub extern "C" fn claude_shield_events_weekly_summary_json() -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    crate::shield_events::flush(&cfg);
-    into_raw_c_string(serde_json::to_string(&crate::shield_events::weekly_summary(&cfg)).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load_cached();
+        crate::shield_events::flush(&cfg);
+        into_raw_c_string(serde_json::to_string(&crate::shield_events::weekly_summary(&cfg)).ok())
+    })
 }
 
 /// Open the one-time LAN phone-check page (new 128-bit token, random port, 5-minute window).
 #[no_mangle]
 pub extern "C" fn claude_shield_phone_check_start_json() -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    into_raw_c_string(serde_json::to_string(&crate::phone_check::start(&cfg)).ok())
+    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::phone_check::start(&ShieldConfig::load())).ok()))
 }
 
 /// Poll the phone check: waiting (with remaining seconds) → checking → done (result) / expired.
 #[no_mangle]
 pub extern "C" fn claude_shield_phone_check_status_json() -> *mut c_char {
-    into_raw_c_string(serde_json::to_string(&crate::phone_check::snapshot()).ok())
+    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::phone_check::snapshot()).ok()))
 }
 
 /// Close the phone-check page immediately (sheet dismissed).
 #[no_mangle]
 pub extern "C" fn claude_shield_phone_check_stop() {
-    crate::phone_check::stop();
+    ffi_catch_unit(crate::phone_check::stop);
 }
 
 /// One whitelisted request (GET/PUT, /proxies & /connections only) to the user's own mihomo
@@ -683,15 +648,22 @@ pub extern "C" fn claude_shield_phone_check_stop() {
 /// All pointers must be null or valid NUL-terminated UTF-8 C strings.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_mihomo_request_json(method: *const c_char, path: *const c_char, body: *const c_char) -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    let out = crate::mihomo_ctl::request(&cfg, c_str_opt(method).unwrap_or("GET"), c_str_opt(path).unwrap_or("/"), c_str_opt(body));
-    into_raw_c_string(serde_json::to_string(&out).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load_cached();
+        let out = crate::mihomo_ctl::request(
+            &cfg,
+            unsafe { c_str_opt(method) }.unwrap_or("GET"),
+            unsafe { c_str_opt(path) }.unwrap_or("/"),
+            unsafe { c_str_opt(body) },
+        );
+        into_raw_c_string(serde_json::to_string(&out).ok())
+    })
 }
 
 /// Whether the user's own mihomo controller answers (discovers + caches it).
 #[no_mangle]
 pub extern "C" fn claude_shield_mihomo_available() -> bool {
-    crate::mihomo_ctl::discover(&ShieldConfig::load_cached()).is_some()
+    ffi_catch_bool(|| crate::mihomo_ctl::discover(&ShieldConfig::load_cached()).is_some())
 }
 
 /// Same-region node failover: decide (none / notify / switch) from mihomo candidates + signals.
@@ -700,11 +672,15 @@ pub extern "C" fn claude_shield_mihomo_available() -> bool {
 /// `input_json` must be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_node_switch_plan_json(input_json: *const c_char) -> *mut c_char {
-    let cfg = ShieldConfig::load_cached();
-    let Some(input) = c_str_opt(input_json).and_then(|s| serde_json::from_str::<crate::node_switch::PlanInput>(s).ok()) else {
-        return ptr::null_mut();
-    };
-    into_raw_c_string(serde_json::to_string(&crate::node_switch::plan(&cfg, &input)).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load_cached();
+        let Some(input) = unsafe { c_str_opt(input_json) }
+            .and_then(|s| serde_json::from_str::<crate::node_switch::PlanInput>(s).ok())
+        else {
+            return ptr::null_mut();
+        };
+        into_raw_c_string(serde_json::to_string(&crate::node_switch::plan(&cfg, &input)).ok())
+    })
 }
 
 /// Pause the gate and record the attempt before Swift selects the new node (fail closed).
@@ -713,30 +689,29 @@ pub unsafe extern "C" fn claude_shield_node_switch_plan_json(input_json: *const 
 /// All pointers must be null or valid NUL-terminated UTF-8 C strings.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_node_switch_begin_json(group: *const c_char, from: *const c_char, to: *const c_char, country: *const c_char) -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    let s = |p| c_str_opt(p).unwrap_or("");
-    into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::begin(&cfg, s(group), s(from), s(to), s(country))).ok())
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        let s = |p| unsafe { c_str_opt(p) }.unwrap_or("");
+        into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::begin(&cfg, s(group), s(from), s(to), s(country))).ok())
+    })
 }
 
 /// Verify the new exit (three points, same country), rebind the identity and reopen.
 #[no_mangle]
 pub extern "C" fn claude_shield_node_switch_complete_json() -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::complete(&cfg)).ok())
+    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::complete(&ShieldConfig::load())).ok()))
 }
 
 /// After a failed switch or a crash mid-switch: verify the bound exit, reopen or hand to the radar.
 #[no_mangle]
 pub extern "C" fn claude_shield_node_switch_restore_json() -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::restore(&cfg)).ok())
+    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::restore(&ShieldConfig::load())).ok()))
 }
 
 /// In-flight switch marker (JSON object) or `null`.
 #[no_mangle]
 pub extern "C" fn claude_shield_node_switch_inflight_json() -> *mut c_char {
-    let cfg = ShieldConfig::load();
-    into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::load_inflight(&cfg)).ok())
+    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::load_inflight(&ShieldConfig::load())).ok()))
 }
 
 /// Remember a node's purity after a COMPLETE audit (ranking input for same-region failover).
@@ -745,14 +720,16 @@ pub extern "C" fn claude_shield_node_switch_inflight_json() -> *mut c_char {
 /// All pointers must be null or valid NUL-terminated UTF-8 C strings.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_node_reputation_record(node: *const c_char, exit_ip: *const c_char, country: *const c_char, score: u8) -> bool {
-    let cfg = ShieldConfig::load_cached();
-    let s = |p| c_str_opt(p).unwrap_or("").to_string();
-    crate::node_reputation::record(&cfg, crate::node_reputation::NodeReputation { node_name: s(node), exit_ip: s(exit_ip), country: s(country).to_ascii_uppercase(), score, ts: crate::shield_events::now_ts() })
+    ffi_catch_bool(|| {
+        let cfg = ShieldConfig::load_cached();
+        let s = |p| unsafe { c_str_opt(p) }.unwrap_or("").to_string();
+        crate::node_reputation::record(&cfg, crate::node_reputation::NodeReputation { node_name: s(node), exit_ip: s(exit_ip), country: s(country).to_ascii_uppercase(), score, ts: crate::shield_events::now_ts() })
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn claude_shield_shutdown() {
-    FfiEngine::global().shutdown();
+    ffi_catch_unit(|| FfiEngine::global().shutdown());
 }
 
 /// Free a UTF-8 JSON string returned by any `claude_shield_*_json` FFI function.
@@ -782,5 +759,22 @@ mod tests {
         assert!(parsed.get("desktop_proxy_bound").is_some());
         assert!(parsed.get("desktop_bypass_locked").is_some());
         assert!(parsed.get("active_cli_pids").is_some());
+    }
+
+    #[test]
+    fn ffi_helpers_preserve_empty_strings_for_clearing_and_contain_panics() {
+        let empty = CString::new("").expect("empty");
+        let spaces = CString::new("  ").expect("spaces");
+        let val = CString::new(" US-01 ").expect("val");
+        unsafe {
+            assert_eq!(c_str_opt(ptr::null()), None);
+            assert_eq!(c_str_opt(empty.as_ptr()), None);
+            assert_eq!(c_str_opt_allow_empty(ptr::null()), None);
+            assert_eq!(c_str_opt_allow_empty(empty.as_ptr()), Some(""));
+            assert_eq!(c_str_opt_allow_empty(spaces.as_ptr()), Some(""));
+            assert_eq!(c_str_opt_allow_empty(val.as_ptr()), Some("US-01"));
+        }
+        assert!(ffi_catch_ptr(|| panic!("boom")).is_null());
+        assert!(!ffi_catch_bool(|| panic!("boom")));
     }
 }

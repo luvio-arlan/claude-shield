@@ -65,7 +65,8 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        // Keep focus natural so clicking buttons on the start page works on the very first click.
+        // Wake paused recovery immediately when user returns to an Aegis window.
+        model.guardian.onWindowBecameActive()
     }
 }
 
@@ -108,14 +109,19 @@ enum AegisSession {
             .filter { !$0.isEmpty }
     }
 
-    static func save(_ windows: [[String]], profileID: String) {
+    static func save(_ windows: [[String]], profileID: String, sync: Bool = false) {
         let snap = Snapshot(windows: windows.filter { !$0.isEmpty })
         let target = fileURL(for: profileID)
         let parent = target.deletingLastPathComponent()
-        Task.detached(priority: .utility) {
+        let write = {
             guard let data = try? JSONEncoder().encode(snap) else { return }
             try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
             try? data.write(to: target, options: .atomic)
+        }
+        if sync {
+            write()
+        } else {
+            Task.detached(priority: .utility) { write() }
         }
     }
 }

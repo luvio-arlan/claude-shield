@@ -74,8 +74,9 @@ final class ShieldViewModel: ObservableObject {
     private var lastPathSignature: String?
     private var lastConfigFilesStamp: String?
     private var consecutiveUnreachableCount = 0
-    private var lastRefreshAt: Date?
-    private var lastFullRefreshAt: Date?
+    private(set) var lastRefreshAt: Date?
+    private var configWatcherArmed = false
+    private var claudeDirWatcherArmed = false
     private var currentTimerInterval: TimeInterval?
     private var isSystemAsleep: Bool = false
     private var isScreenOff: Bool = false
@@ -160,7 +161,13 @@ final class ShieldViewModel: ObservableObject {
         return (isLowPowerMode || isScreenOff) ? 25.0 : 15.0
     }
 
+    private func syncMihomoLowPower() {
+        let idle = !isUIVisible && !snapshot.anyClaudeRunning && snapshot.isSafe
+        mihomoMonitor.setLowPowerMode(isLowPowerMode || isScreenOff || idle)
+    }
+
     private func rescheduleTimer() {
+        syncMihomoLowPower()
         let target = desiredTimerInterval()
         if target == currentTimerInterval {
             return
@@ -308,7 +315,7 @@ final class ShieldViewModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             _ = RustCoreBridge.controlGateDaemon(action: "freeze", reason: "system_sleep")
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 self.isSystemAsleep = true
                 self.mihomoMonitor.setPaused(true)
@@ -447,7 +454,8 @@ final class ShieldViewModel: ObservableObject {
         // Kernel kqueue VNODE watchers (0% idle CPU, Apple Silicon E-Core queue)
         for w in vnodeWatchers { w.stop() }
         vnodeWatchers.removeAll()
-        let homePath = FileManager.default.homeDirectoryForCurrentUser.path
+        configWatcherArmed = false
+        claudeDirWatcherArmed = false
         let appsWatcher = VnodeWatcher(path: "/Applications", debounceInterval: 0.40) { [weak self] in
             Task { @MainActor in
                 guard let self = self, !self.isSystemAsleep else { return }
@@ -457,33 +465,7 @@ final class ShieldViewModel: ObservableObject {
             }
         }
         if appsWatcher.start() { vnodeWatchers.append(appsWatcher) }
-
-        let configDir = "\(homePath)/.config/claude-guard"
-        if FileManager.default.fileExists(atPath: configDir) {
-            self.lastConfigFilesStamp = Self.captureConfigFilesStamp(configDir: configDir)
-            let cfgWatcher = VnodeWatcher(path: configDir, debounceInterval: 0.50) { [weak self] in
-                let newStamp = Self.captureConfigFilesStamp(configDir: configDir)
-                Task { @MainActor in
-                    guard let self = self, !self.isSystemAsleep else { return }
-                    // Ignore internal cache writes (last_telemetry.json / last_purity.json)
-                    guard newStamp != self.lastConfigFilesStamp else { return }
-                    self.lastConfigFilesStamp = newStamp
-                    self.refresh(force: true, mode: .light, resetPool: true)
-                }
-            }
-            if cfgWatcher.start() { vnodeWatchers.append(cfgWatcher) }
-        }
-
-        let claudeDir = "\(homePath)/.claude"
-        if FileManager.default.fileExists(atPath: claudeDir) {
-            let settingsWatcher = VnodeWatcher(path: claudeDir, debounceInterval: 0.50) { [weak self] in
-                Task { @MainActor in
-                    guard let self = self, !self.isSystemAsleep else { return }
-                    self.auditDefensesImmediately()
-                }
-            }
-            if settingsWatcher.start() { vnodeWatchers.append(settingsWatcher) }
-        }
+        ensureConfigWatchers()
 
         // Dual-layer Clash Verge Rev / Mihomo real-time proxy switch & TUN monitor
         mihomoMonitor.start { [weak self] _ in
@@ -494,6 +476,42 @@ final class ShieldViewModel: ObservableObject {
             }
         }
         rescheduleTimer()
+    }
+
+    /// Arm kqueue directory watchers for `~/.config/claude-guard` and `~/.claude` once they exist
+    /// (called at startup AND right after first-run onboarding creates those directories).
+    func ensureConfigWatchers() {
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.path
+        let configDir = "\(homePath)/.config/claude-guard"
+        if !configWatcherArmed && FileManager.default.fileExists(atPath: configDir) {
+            self.lastConfigFilesStamp = Self.captureConfigFilesStamp(configDir: configDir)
+            let cfgWatcher = VnodeWatcher(path: configDir, debounceInterval: 0.50) { [weak self] in
+                let newStamp = Self.captureConfigFilesStamp(configDir: configDir)
+                Task { @MainActor in
+                    guard let self = self, !self.isSystemAsleep else { return }
+                    guard newStamp != self.lastConfigFilesStamp else { return }
+                    self.lastConfigFilesStamp = newStamp
+                    self.refresh(force: true, mode: .light, resetPool: true)
+                }
+            }
+            if cfgWatcher.start() {
+                vnodeWatchers.append(cfgWatcher)
+                configWatcherArmed = true
+            }
+        }
+        let claudeDir = "\(homePath)/.claude"
+        if !claudeDirWatcherArmed && FileManager.default.fileExists(atPath: claudeDir) {
+            let settingsWatcher = VnodeWatcher(path: claudeDir, debounceInterval: 0.50) { [weak self] in
+                Task { @MainActor in
+                    guard let self = self, !self.isSystemAsleep else { return }
+                    self.auditDefensesImmediately()
+                }
+            }
+            if settingsWatcher.start() {
+                vnodeWatchers.append(settingsWatcher)
+                claudeDirWatcherArmed = true
+            }
+        }
     }
 
     func auditDefensesImmediately() {
@@ -556,9 +574,6 @@ final class ShieldViewModel: ObservableObject {
             return
         }
         lastRefreshAt = Date()
-        if resolvedMode == .full {
-            lastFullRefreshAt = Date()
-        }
         isProbeInFlight = true
         if userInitiated {
             isRefreshing = true
@@ -597,7 +612,9 @@ final class ShieldViewModel: ObservableObject {
 
     private func applyTelemetryResult(_ result: TelemetrySnapshot?) {
         guard let result = result else { return }
-        self.snapshot = result
+        if self.snapshot != result {
+            self.snapshot = result
+        }
         if self.loginAutoStart != result.defenses.login_item_enabled {
             self.loginAutoStart = result.defenses.login_item_enabled
         }
@@ -618,6 +635,7 @@ final class ShieldViewModel: ObservableObject {
         }
         // Entering a space / measuring its exit: the mismatch is expected and the gate is paused.
         if spaceTransitionActive { return }
+        if MihomoNodeSwitcher.shared.isSwitching { return }
 
         if self.autoKillOnBreach {
             var killedAllSessions = false

@@ -1,12 +1,11 @@
+use crate::fs_atomic::{ensure_dir_private, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
-
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
@@ -36,13 +35,11 @@ struct ConfigStamps {
     gate_keep_alive: FileStamp,
     gate_block_telemetry: FileStamp,
     oauth_browser_mode: FileStamp,
-    gate_plist: FileStamp,
 }
 
 impl ConfigStamps {
     fn capture(home_dir: &Path) -> Self {
         let dir = home_dir.join(".config/claude-guard");
-        let gate_plist = home_dir.join("Library/LaunchAgents/com.local.claude.shield.gate.plist");
         Self {
             home_dir: home_dir.to_path_buf(),
             expected_ip: file_stamp(&dir.join("expected_ip")),
@@ -54,7 +51,6 @@ impl ConfigStamps {
             gate_keep_alive: file_stamp(&dir.join("gate_keep_alive")),
             gate_block_telemetry: file_stamp(&dir.join("gate_block_telemetry")),
             oauth_browser_mode: file_stamp(&dir.join("oauth_browser_mode")),
-            gate_plist: file_stamp(&gate_plist),
         }
     }
 }
@@ -174,10 +170,6 @@ impl ShieldConfig {
         format!("http://127.0.0.1:{}", self.proxy_port)
     }
 
-    pub fn proxy_socks_url(&self) -> String {
-        format!("socks5h://127.0.0.1:{}", self.proxy_port)
-    }
-
     /// Port that Claude Desktop, Claude Code CLI and the Aegis browser bind to.
     /// When the 0ms Fail-Closed Gate is enabled, all client traffic funnels through `gate_port`.
     pub fn client_proxy_port(&self) -> u16 {
@@ -204,37 +196,36 @@ impl ShieldConfig {
         !self.expected_ip.is_empty() && self.expected_ip != "未配置"
     }
 
-    fn unique_tmp_path(&self, name: &str) -> PathBuf {
-        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        self.config_dir
-            .join(format!(".{}.{}.{}.tmp", name, std::process::id(), seq))
+    pub fn write_cache_json<T: Serialize>(&self, name: &str, value: &T) {
+        let _ = self.write_config_json(name, value);
     }
 
-    pub fn write_cache_json<T: Serialize>(&self, name: &str, value: &T) {
-        let _ = fs::create_dir_all(&self.config_dir);
-        if let Ok(json) = serde_json::to_string_pretty(value) {
-            let tmp = self.unique_tmp_path(name);
-            let dst = self.config_dir.join(name);
-            if fs::write(&tmp, json).is_ok() {
-                if fs::rename(&tmp, &dst).is_err() {
-                    let _ = fs::remove_file(&tmp);
-                }
-            } else {
-                let _ = fs::remove_file(&tmp);
-            }
-        }
+    pub fn write_config_json<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
+        ensure_dir_private(&self.config_dir).map_err(|e| e.to_string())?;
+        let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+        write_atomic(&self.config_dir.join(name), json.as_bytes(), 0o600).map_err(|e| e.to_string())
     }
 
     /// Append a JSON line while keeping the file bounded to `max_lines` most recent entries.
     pub fn append_jsonl_capped<T: Serialize>(&self, name: &str, value: &T, max_lines: usize) {
-        let _ = fs::create_dir_all(&self.config_dir);
+        if max_lines == 0 {
+            return;
+        }
+        let _ = ensure_dir_private(&self.config_dir);
         let dst = self.config_dir.join(name);
         let Ok(line) = serde_json::to_string(value) else {
             return;
         };
-
-        if max_lines == 0 {
-            return;
+        let lock_path = self.config_dir.join(format!(".{}.lock", name));
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path)
+            .ok();
+        if let Some(ref f) = lock {
+            let _ = f.lock();
         }
 
         if let Ok(existing) = fs::read_to_string(&dst) {
@@ -248,20 +239,19 @@ impl ShieldConfig {
                 }
                 rotated.push_str(&line);
                 rotated.push('\n');
-                let tmp = self.unique_tmp_path(name);
-                if fs::write(&tmp, rotated).is_ok() {
-                    if fs::rename(&tmp, &dst).is_err() {
-                        let _ = fs::remove_file(&tmp);
-                    }
-                } else {
-                    let _ = fs::remove_file(&tmp);
+                let _ = write_atomic(&dst, rotated.as_bytes(), 0o600);
+                if let Some(ref f) = lock {
+                    let _ = f.unlock();
                 }
                 return;
             }
         }
 
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(dst) {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).mode(0o600).open(dst) {
             let _ = writeln!(f, "{}", line);
+        }
+        if let Some(ref f) = lock {
+            let _ = f.unlock();
         }
     }
 }

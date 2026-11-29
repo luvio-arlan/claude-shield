@@ -129,9 +129,7 @@ final class AegisStore: ObservableObject {
         AegisFavorite(id: "google", title: "Google", url: "https://www.google.com/", symbol: "magnifyingglass", isBuiltin: true)
     ]
 
-    private init() {
-        load(profileID: "primary")
-    }
+    private init() {}
 
     private func fileURL(for pid: String) -> URL {
         let safe = pid.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
@@ -143,7 +141,14 @@ final class AegisStore: ObservableObject {
     }
 
     func load(profileID pid: String) {
+        saveTask?.cancel()
+        saveTask = nil
         profileID = pid
+        // Always reset in-memory state first so a new profile never inherits another space's history/bookmarks.
+        searchEngine = .google
+        favorites = Self.defaultFavorites
+        bookmarks = []
+        history = []
         let url = fileURL(for: pid)
         Task.detached(priority: .utility) {
             guard let data = try? Data(contentsOf: url),
@@ -215,7 +220,7 @@ final class AegisStore: ObservableObject {
     func addFavorite(title: String, rawURL: String) -> Bool {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty,
-              let resolved = AegisAddress.resolve(rawURL, engine: searchEngine),
+              let resolved = AegisAddress.directURLIfHostLike(rawURL),
               let scheme = resolved.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             return false
@@ -333,6 +338,23 @@ final class AegisStore: ObservableObject {
         }
 
         return out
+    }
+
+    func flushSaveSync() {
+        guard saveTask != nil else { return }
+        saveTask?.cancel()
+        saveTask = nil
+        let snap = Snapshot(
+            searchEngine: searchEngine,
+            favorites: favorites,
+            bookmarks: bookmarks,
+            history: history
+        )
+        let dst = fileURL(for: profileID)
+        if let data = try? JSONEncoder().encode(snap) {
+            try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: dst, options: .atomic)
+        }
     }
 
     private func scheduleSave() {

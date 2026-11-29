@@ -222,7 +222,11 @@ struct ShieldPrimaryButton: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 if isLoading {
-                    ProgressView().controlSize(.small).scaleEffect(0.75).frame(width: 14, height: 14)
+                    ProgressView()
+                        .controlSize(.small)
+                        .colorScheme(palette.isDark ? .light : .dark)
+                        .scaleEffect(0.75)
+                        .frame(width: 14, height: 14)
                 } else if let icon {
                     Image(systemName: icon).font(.system(size: 12.5, weight: .semibold))
                 }

@@ -1,0 +1,158 @@
+//! Single-source crash-atomic file persistence (unique PID + sequence temp file, strict POSIX
+//! permissions, atomic rename) and global-IP validation shared across core modules.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Create `dir` (and parents) and lock its leaf permissions to `0o700`.
+pub(crate) fn ensure_dir_private(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    Ok(())
+}
+
+/// Write `bytes` atomically to `path` via a unique same-directory `create_new` temp file + rename.
+/// Safe across concurrent threads in the same process (PID + atomic sequence) and never leaves a
+/// truncated destination file or follows an existing symlink target.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent directory")
+    })?;
+    fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{}.{}.{}.tmp", file_name, std::process::id(), seq));
+
+    let write_res = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(bytes));
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Returns `true` only for globally routable unicast IPv4 / IPv6 addresses (blocks loopback,
+/// RFC1918, link-local, CGNAT, documentation, multicast, unspecified, and IPv4-mapped private IPv6).
+pub(crate) fn is_public_global_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_global_v4(v4),
+        IpAddr::V6(v6) => is_public_global_v6(v6),
+    }
+}
+
+fn is_public_global_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    if ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+    {
+        return false;
+    }
+    if a == 0 || (a == 100 && (64..=127).contains(&b)) {
+        return false; // 0.0.0.0/8, CGNAT 100.64.0.0/10
+    }
+    if a == 192 && b == 0 && c == 0 {
+        return false; // 192.0.0.0/24 IETF protocol assignments
+    }
+    if a == 198 && (b == 18 || b == 19) {
+        return false; // 198.18.0.0/15 benchmark / Fake-IP
+    }
+    if a >= 240 {
+        return false; // reserved
+    }
+    true
+}
+
+fn is_public_global_v6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_global_v4(v4);
+    }
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    let segs = ip.segments();
+    if (segs[0] & 0xfe00) == 0xfc00 {
+        return false; // fc00::/7 ULA
+    }
+    if (segs[0] & 0xffc0) == 0xfe80 {
+        return false; // fe80::/10 link-local
+    }
+    if segs[0] == 0x2001 && segs[1] == 0x0db8 {
+        return false; // documentation
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_global_ip_rejects_local_private_cgnat_and_mapped_v6() {
+        assert!(is_public_global_ip("1.1.1.1".parse().unwrap()));
+        assert!(is_public_global_ip("2606:4700:4700::1111".parse().unwrap()));
+        for bad in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "198.18.0.1",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+            "::ffff:192.168.1.1",
+        ] {
+            assert!(!is_public_global_ip(bad.parse().unwrap()), "should reject {}", bad);
+        }
+    }
+
+    #[test]
+    fn write_atomic_handles_concurrent_same_pid_writes() {
+        let dir = std::env::temp_dir().join(format!("cs-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let dst = dir.join("state.json");
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let p = dst.clone();
+                std::thread::spawn(move || {
+                    for j in 0..10 {
+                        write_atomic(&p, format!("{}-{}", i, j).as_bytes(), 0o600).expect("write");
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("join");
+        }
+        assert!(dst.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

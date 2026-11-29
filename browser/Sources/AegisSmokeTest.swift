@@ -64,8 +64,20 @@ enum AegisSmokeTest {
             fflush(stdout)
             NSApp.terminate(nil)
         }
+        func encodeJSON(_ obj: [String: Any]) -> String {
+            guard let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+                  let text = String(data: data, encoding: .utf8) else {
+                return "{\"ok\":false,\"error\":\"encode\"}"
+            }
+            return text
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 45) {
-            report("{\"ok\":false,\"error\":\"timeout\",\"phase\":\"\(guardian.statusTitle)\",\"detail\":\"\(guardian.statusDetail.replacingOccurrences(of: "\"", with: "'"))\"}")
+            report(encodeJSON([
+                "ok": false,
+                "error": "timeout",
+                "phase": guardian.statusTitle,
+                "detail": guardian.statusDetail
+            ]))
         }
         var pausedSince: Date?
         func poll() {
@@ -74,7 +86,7 @@ enum AegisSmokeTest {
                 let since = pausedSince ?? Date()
                 pausedSince = since
                 if Date().timeIntervalSince(since) > 8 {
-                    report("{\"ok\":false,\"blocked\":true,\"reason\":\"\(why.replacingOccurrences(of: "\"", with: "'"))\"}")
+                    report(encodeJSON(["ok": false, "blocked": true, "reason": why]))
                     return
                 }
             } else {
@@ -87,10 +99,12 @@ enum AegisSmokeTest {
             guard let tab = model.selected else { return }
             if tab.isStartPage || tab.url == nil { tab.load(url) }
             if let failure = tab.failure {
-                report("{\"ok\":false,\"error\":\"\(failure.detail.replacingOccurrences(of: "\"", with: "'"))\"}")
+                report(encodeJSON(["ok": false, "error": failure.detail]))
                 return
             }
-            guard let web = tab.webView, !web.isLoading, web.url?.host == url.host else {
+            guard let web = tab.webView, !web.isLoading,
+                  let loadedURL = web.url, loadedURL.absoluteString != "about:blank",
+                  loadedURL.host != nil else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { poll() }
                 return
             }
@@ -104,7 +118,8 @@ enum AegisSmokeTest {
                     } else {
                         report(text)
                     }
-                case .failure(let err): report("{\"ok\":false,\"error\":\"\(err.localizedDescription)\"}")
+                case .failure(let err):
+                    report(encodeJSON(["ok": false, "error": err.localizedDescription]))
                 }
             }
         }

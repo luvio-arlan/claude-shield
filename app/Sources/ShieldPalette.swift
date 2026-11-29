@@ -7,7 +7,6 @@ enum ShieldMotion {
     static let fast: Double = 0.12
     static let hover: Double = 0.15
     static let toggle: Double = 0.20
-    static let exit: Double = 0.18
     static let modal: Double = 0.28
 
     /// BoardUI signature modal open/close curve: cubic-bezier(0.32, 0.72, 0, 1).

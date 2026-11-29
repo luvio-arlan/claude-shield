@@ -146,13 +146,10 @@ final class MihomoEventMonitor: @unchecked Sendable {
     private var isPaused = false
     private var isLowPower = false
 
-    var hasRealtimeWatch: Bool {
-        queue.sync { !watchers.isEmpty || controllerAvailable }
-    }
-
     func start(onChange: @escaping @Sendable (String) -> Void) {
-        queue.sync {
-            stopLocked()
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.stopLocked()
             self.onProxyStateChanged = onChange
             self.isActive = true
             self.isPaused = false
@@ -186,8 +183,8 @@ final class MihomoEventMonitor: @unchecked Sendable {
                 }
             }
 
-            refreshControllerDiscoveryLocked()
-            startControllerLoopLocked()
+            self.refreshControllerDiscoveryLocked()
+            self.startControllerLoopLocked()
         }
     }
 
@@ -211,7 +208,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self, self.isActive, self.isLowPower != lowPower else { return }
             self.isLowPower = lowPower
-            if !self.isPaused && self.controllerAvailable {
+            if !self.isPaused {
                 self.startControllerLoopLocked()
             }
         }
@@ -249,9 +246,11 @@ final class MihomoEventMonitor: @unchecked Sendable {
     private func startControllerLoopLocked(intervalSeconds: Int? = nil) {
         controllerTimer?.cancel()
         controllerTimer = nil
-        guard !isPaused, controllerAvailable else { return }
+        guard isActive, !isPaused else { return }
 
-        let interval = intervalSeconds ?? (isLowPower ? 20 : 6)
+        // Keep a 20s discovery recovery tick alive even when the controller is temporarily offline,
+        // so starting Clash Verge / mihomo after Claude Shield auto-recovers without restart.
+        let interval = intervalSeconds ?? (controllerAvailable ? (isLowPower ? 20 : 6) : 20)
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + .seconds(min(3, interval)), repeating: .seconds(interval), leeway: .seconds(1))
         timer.setEventHandler { [weak self] in
@@ -267,7 +266,13 @@ final class MihomoEventMonitor: @unchecked Sendable {
     }
 
     private func pollLoopbackControllerAsyncLocked() {
-        guard isActive, !isPaused, !isPollingController, controllerAvailable else { return }
+        guard isActive, !isPaused, !isPollingController else { return }
+        if !controllerAvailable {
+            refreshControllerDiscoveryLocked()
+            guard controllerAvailable else { return }
+            consecutiveControllerFailures = 0
+            startControllerLoopLocked()
+        }
         isPollingController = true
         let group = DispatchGroup()
 
@@ -336,40 +341,59 @@ final class MihomoEventMonitor: @unchecked Sendable {
 /// macOS `SCDynamicStore` kernel route/DNS/proxy observer: fires with ~0ms latency whenever the
 /// default IPv4 route (`utun` drop), global DNS, or system proxy dictionary changes.
 final class SystemRouteWatcher: @unchecked Sendable {
+    private final class CallbackBox {
+        weak var owner: SystemRouteWatcher?
+        init(_ owner: SystemRouteWatcher) { self.owner = owner }
+    }
+
     private let queue = DispatchQueue(label: "com.local.claude.shield.scstore", qos: .utility)
     private var store: SCDynamicStore?
     private var onRouteChange: (@Sendable ([String]) -> Void)?
 
     func start(onChange: @escaping @Sendable ([String]) -> Void) {
-        stop()
-        self.onRouteChange = onChange
-        var ctx = SCDynamicStoreContext(
-            version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil,
-            release: nil,
-            copyDescription: nil
-        )
-        let callback: SCDynamicStoreCallBack = { _, changedKeys, info in
-            guard let info else { return }
-            let watcher = Unmanaged<SystemRouteWatcher>.fromOpaque(info).takeUnretainedValue()
-            let keys = (changedKeys as? [String]) ?? []
-            watcher.onRouteChange?(keys)
+        queue.sync {
+            stopLocked()
+            self.onRouteChange = onChange
+            let box = CallbackBox(self)
+            var ctx = SCDynamicStoreContext(
+                version: 0,
+                info: Unmanaged.passRetained(box).toOpaque(),
+                retain: { info in
+                    _ = Unmanaged<CallbackBox>.fromOpaque(info).retain()
+                    return info
+                },
+                release: { info in
+                    Unmanaged<CallbackBox>.fromOpaque(info).release()
+                },
+                copyDescription: nil
+            )
+            let callback: SCDynamicStoreCallBack = { _, changedKeys, info in
+                guard let info else { return }
+                let box = Unmanaged<CallbackBox>.fromOpaque(info).takeUnretainedValue()
+                guard let owner = box.owner else { return }
+                let keys = (changedKeys as? [String]) ?? []
+                owner.onRouteChange?(keys)
+            }
+            let sc = SCDynamicStoreCreate(nil, "com.local.claude.shield.route" as CFString, callback, &ctx)
+            // Balance our initial passRetained; SCDynamicStore retained its own copy via ctx.retain.
+            Unmanaged.passUnretained(box).release()
+            guard let sc else { return }
+            let keys: [CFString] = [
+                "State:/Network/Global/IPv4" as CFString,
+                "State:/Network/Global/DNS" as CFString,
+                "State:/Network/Global/Proxies" as CFString,
+            ]
+            SCDynamicStoreSetNotificationKeys(sc, keys as CFArray, nil)
+            SCDynamicStoreSetDispatchQueue(sc, queue)
+            store = sc
         }
-        guard let sc = SCDynamicStoreCreate(nil, "com.local.claude.shield.route" as CFString, callback, &ctx) else {
-            return
-        }
-        let keys: [CFString] = [
-            "State:/Network/Global/IPv4" as CFString,
-            "State:/Network/Global/DNS" as CFString,
-            "State:/Network/Global/Proxies" as CFString,
-        ]
-        SCDynamicStoreSetNotificationKeys(sc, keys as CFArray, nil)
-        SCDynamicStoreSetDispatchQueue(sc, queue)
-        store = sc
     }
 
     func stop() {
+        queue.sync { stopLocked() }
+    }
+
+    private func stopLocked() {
         if let sc = store {
             SCDynamicStoreSetDispatchQueue(sc, nil)
             store = nil
@@ -377,5 +401,9 @@ final class SystemRouteWatcher: @unchecked Sendable {
         onRouteChange = nil
     }
 
-    deinit { stop() }
+    deinit {
+        if let sc = store {
+            SCDynamicStoreSetDispatchQueue(sc, nil)
+        }
+    }
 }

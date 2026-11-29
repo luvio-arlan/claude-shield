@@ -211,12 +211,14 @@ private struct LatencySparklineChart: View {
                             p.addLine(to: CGPoint(x: w - 8, y: y))
                         }
                         .stroke(palette.subtleLabelColor.opacity(0.55), style: StrokeStyle(lineWidth: 0.8, dash: [3, 4]))
-                        Text("日常 \(base) ms")
-                            .font(ShieldType.monoCaption)
-                            .foregroundColor(palette.subtleLabelColor)
-                            .padding(.horizontal, 5)
-                            .background(Capsule().fill(palette.recessedTray))
-                            .position(x: w - 46, y: max(9, y - 9))
+                        if hoverIdx == nil {
+                            Text("日常 \(base) ms")
+                                .font(ShieldType.monoCaption)
+                                .foregroundColor(palette.subtleLabelColor)
+                                .padding(.horizontal, 5)
+                                .background(Capsule().fill(palette.recessedTray))
+                                .position(x: w - 46, y: max(9, y - 9))
+                        }
                     }
 
                     curve
@@ -232,11 +234,11 @@ private struct LatencySparklineChart: View {
                         .stroke(accent.opacity(0.38), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
                         Text("\(samples[active]) ms")
                             .font(ShieldType.monoCaption)
-                            .foregroundColor(palette.cardSurface)
+                            .foregroundColor(palette.primaryCTAForeground)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(accent))
-                            .position(x: min(max(pt.x, 30), w - 30), y: max(10, pt.y - 14))
+                            .position(x: min(max(pt.x, 34), w - 34), y: max(12, pt.y - 14))
                     }
                     Circle()
                         .fill(accent)

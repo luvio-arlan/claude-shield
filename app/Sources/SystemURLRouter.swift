@@ -31,14 +31,20 @@ enum SystemURLRouter {
     ]
 
     static func isClaudeURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+        isClaudeURL(url, depth: 0)
+    }
+
+    private static func isClaudeURL(_ url: URL, depth: Int) -> Bool {
+        guard depth <= 2,
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return false
         }
         let host = (url.host ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
         if isClaudeHost(host) {
             return true
         }
-        // Only intercept known SSO/OAuth IdPs when a structured redirect parameter targets a Claude host.
+        // Only intercept known SSO/OAuth IdPs when a structured redirect parameter (up to 2 hops,
+        // e.g. Google ServiceLogin?continue=oauth2?redirect_uri=claude.ai) targets a Claude host.
         guard isKnownOAuthIdPHost(host),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let items = components.queryItems else {
@@ -47,9 +53,14 @@ enum SystemURLRouter {
         for item in items where oauthRedirectParams.contains(item.name.lowercased()) {
             guard let rawVal = item.value, !rawVal.isEmpty else { continue }
             let decoded = rawVal.removingPercentEncoding ?? rawVal
-            if let targetHost = URL(string: decoded)?.host?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(),
-               isClaudeHost(targetHost) {
-                return true
+            if let nested = URL(string: decoded) {
+                if let targetHost = nested.host?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(),
+                   isClaudeHost(targetHost) {
+                    return true
+                }
+                if depth < 2 && isClaudeURL(nested, depth: depth + 1) {
+                    return true
+                }
             }
         }
         return false
@@ -98,8 +109,9 @@ enum SystemURLRouter {
         snapshotCurrentDailyBrowserIfNeeded()
         guard !isDefaultForHTTPS() else { return }
 
-        NSWorkspace.shared.setDefaultApplication(at: appURL, toOpenURLsWithScheme: "http") { _ in }
-        NSWorkspace.shared.setDefaultApplication(at: appURL, toOpenURLsWithScheme: "https") { _ in }
+        NSWorkspace.shared.setDefaultApplication(at: appURL, toOpenURLsWithScheme: "http") { _ in
+            NSWorkspace.shared.setDefaultApplication(at: appURL, toOpenURLsWithScheme: "https") { _ in }
+        }
     }
 
     static func restorePreviousDefaultBrowser() {

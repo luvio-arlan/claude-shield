@@ -226,6 +226,13 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         "无法连通".to_string()
     };
     if exit_ip == "无法连通" {
+        tun_fut.abort();
+        if let Some(h) = ippure_fut.take() {
+            h.abort();
+        }
+        edns_proxy_fut.abort();
+        edns_tun_fut.abort();
+        ipv6_fut.abort();
         return fallback_error_report(cfg, checked_at);
     }
 

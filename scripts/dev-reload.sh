@@ -28,5 +28,15 @@ fi
 launchctl kickstart -k "gui/$(id -u)/com.local.claude.shield.gate" >/dev/null 2>&1 || true
 "${APP}/Contents/MacOS/claude-shield-core" aegis install --from "${APP}" || true
 
+# Founder-only opt-in (`SHIELD_FOUNDER_BUILD=1`) reserves Guardian Pass NO.0001 once (never overwrites).
+SERIAL_FILE="${HOME}/.config/claude-guard/guardian-serial.json"
+if [[ "${SHIELD_FOUNDER_BUILD:-0}" == "1" && ! -f "${SERIAL_FILE}" ]]; then
+  mkdir -p "$(dirname "${SERIAL_FILE}")"
+  chmod 700 "$(dirname "${SERIAL_FILE}")"
+  umask 077
+  printf '{"serial":1,"source":"founder","assigned_at":%s}\n' "$(date +%s)" > "${SERIAL_FILE}"
+  chmod 600 "${SERIAL_FILE}"
+fi
+
 open -a "${APP}" --args --radar-only
 echo "✅ Reloaded Claude Shield v${VERSION} + Aegis"

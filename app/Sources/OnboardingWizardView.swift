@@ -178,7 +178,7 @@ struct OnboardingWizardView: View {
                         Circle()
                             .fill(info.tun_matches ? palette.safeGreen : palette.warnAmber)
                             .frame(width: 8, height: 8)
-                        Text("\(info.country_code.isEmpty ? "US" : info.country_code) · \(info.city.isEmpty ? "已识别" : info.city)\(info.isp.isEmpty ? "" : " · \(info.isp)")")
+                        Text("\(info.country_code.isEmpty ? "未知地区" : info.country_code) · \(info.city.isEmpty ? "已识别" : info.city)\(info.isp.isEmpty ? "" : " · \(info.isp)")")
                             .font(ShieldType.body2Medium)
                             .foregroundColor(palette.inkPrimary)
                             .lineLimit(1)
@@ -362,9 +362,9 @@ struct OnboardingWizardView: View {
                     ShieldTaskProgressCard(
                         heading: "正在为你部署全套安全防线…",
                         steps: [
-                            .init(id: "cfg", title: "写入出口绑定与身份配置", detail: "本地隔离目录", isActive: false, isDone: true),
-                            .init(id: "aegis", title: "同步 Aegis 浏览器与断线保护", detail: "自动就绪", isActive: !state.enableSystemPfGuard, isDone: state.enableSystemPfGuard),
-                            .init(id: "pf", title: state.enableSystemPfGuard ? "激活系统级防火墙防泄露" : "跳过防火墙配置", detail: state.enableSystemPfGuard ? "请在系统弹窗验证授权" : "可随时在设置中开启", isActive: state.enableSystemPfGuard, isDone: false)
+                            .init(id: "cfg", title: "写入出口绑定与身份配置", detail: "本地隔离目录", isActive: state.applyStage == 0, isDone: state.applyStage > 0),
+                            .init(id: "aegis", title: "同步 Aegis 浏览器与断线保护", detail: "自动就绪", isActive: state.applyStage == 0, isDone: state.applyStage > 0),
+                            .init(id: "pf", title: state.enableSystemPfGuard ? "激活系统级防火墙防泄露" : "跳过防火墙配置", detail: state.enableSystemPfGuard ? "请在系统弹窗验证授权" : "可随时在设置中开启", isActive: state.applyStage >= 1 && state.enableSystemPfGuard, isDone: state.applyStage >= 2)
                         ],
                         palette: palette
                     )
@@ -429,18 +429,20 @@ struct OnboardingWizardView: View {
     private var readyStep: some View {
         let pfActive = vm.pfStatus?.active ?? state.pfActivatedOK
         let ruleCount = vm.pfStatus?.active_rules_count ?? 0
-        let port = Int(state.proxyPortText) ?? 7897
+        let port = Int(state.proxyPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 7897
+        let hasDesktop = RustCoreBridge.claudeDesktopAppURL() != nil
 
         return DeploymentCompletionView(
             title: "全套防线已准备就绪",
             subtitle: "你的 Claude 专属安全环境已锁定，随时开始安心使用",
-            expectedIP: state.expectedIP,
+            expectedIP: state.expectedIP.trimmingCharacters(in: .whitespacesAndNewlines),
             proxyPort: port,
-            targetTZ: state.targetTZ,
+            targetTZ: state.targetTZ.trimmingCharacters(in: .whitespacesAndNewlines),
             actions: state.setupReport?.actions ?? [],
             pfActive: pfActive,
             pfRuleCount: ruleCount,
             pfMessage: state.pfActivationMessage,
+            desktopInstalled: hasDesktop,
             palette: palette,
             onOpenAegis: {
                 vm.openAegis(url: "https://claude.ai/")

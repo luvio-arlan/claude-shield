@@ -37,6 +37,9 @@ final class MihomoNodeSwitcher: ObservableObject {
     private var lastEvaluation = Date.distantPast
     private var isEvaluating = false
     private var currentNode: String?
+    /// Last verified country code per active profile ID so failover still knows the same-region
+    /// target country when the active node dies (`snap.claude_edge.loc == nil`).
+    private var lastVerifiedCountryByProfile: [String: String] = [:]
 
     private init() {
         autoSwitchEnabled = UserDefaults.standard.object(forKey: Self.autoKey) as? Bool ?? false
@@ -91,6 +94,7 @@ final class MihomoNodeSwitcher: ObservableObject {
             }
         }
         if let manual = preferredGroup, let g = await selector(manual) { return (manual, g.now, g.all) }
+        if let detected = detectedGroup, let g = await selector(detected) { return (detected, g.now, g.all) }
         return nil
     }
 
@@ -119,12 +123,33 @@ final class MihomoNodeSwitcher: ObservableObject {
     // MARK: Evaluation
 
     private func evaluateIfDue() {
+        guard let vm else { return }
+        let snap = vm.snapshot
+        let profileKey = vm.profileStore?.active_profile_id ?? "primary"
+        if snap.isSafe,
+           let loc = (snap.claude_edge.loc ?? snap.tun.loc)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+           loc.count == 2 {
+            lastVerifiedCountryByProfile[profileKey] = loc
+        }
         guard !isEvaluating, !isSwitching, Date().timeIntervalSince(lastEvaluation) >= Self.evaluateEvery,
-              let vm, !vm.spaceTransitionActive else { return }
+              !vm.spaceTransitionActive else { return }
         lastEvaluation = Date()
         isEvaluating = true
-        let snap = vm.snapshot
         let purity = vm.purity
+        let resolvedCountry: String? = {
+            if let live = (snap.claude_edge.loc ?? snap.tun.loc)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+               live.count == 2 {
+                return live
+            }
+            if let cached = lastVerifiedCountryByProfile[profileKey] {
+                return cached
+            }
+            if let pCC = purity?.country_code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+               pCC.count == 2 {
+                return pCC
+            }
+            return nil
+        }()
         Task {
             defer { isEvaluating = false }
             guard let g = await discoverGroup() else { return }
@@ -133,7 +158,7 @@ final class MihomoNodeSwitcher: ObservableObject {
             var input: [String: Any] = [
                 "group": g.group, "current": g.now,
                 "candidates": g.all.map { ["name": $0] },
-                "exit_country": snap.claude_edge.loc as Any,
+                "exit_country": resolvedCountry as Any,
                 "auto_enabled": autoSwitchEnabled,
                 "stage": "check",
                 "signals": [
@@ -147,7 +172,7 @@ final class MihomoNodeSwitcher: ObservableObject {
                     "exit_verified": snap.proxy.reachable && snap.claude_edge.reachable,
                 ],
             ]
-            guard let check = plan(input), check.action == "probe" else { return }
+            guard let check = await planAsync(input), check.action == "probe" else { return }
             var timed: [[String: Any]] = []
             await withTaskGroup(of: (String, UInt64?).self) { group in
                 for name in check.probe_names { group.addTask { (name, await self.delay(name)) } }
@@ -155,10 +180,10 @@ final class MihomoNodeSwitcher: ObservableObject {
             }
             input["candidates"] = timed
             input["stage"] = "decide"
-            guard let decision = plan(input) else { return }
+            guard let decision = await planAsync(input) else { return }
             switch decision.action {
             case "switch":
-                if let target = decision.target, let country = snap.claude_edge.loc {
+                if let target = decision.target, let country = resolvedCountry {
                     await performSwitch(group: g.group, from: g.now, to: target, country: country, announce: decision.message)
                 }
             case "notify":
@@ -170,9 +195,10 @@ final class MihomoNodeSwitcher: ObservableObject {
         }
     }
 
-    private func plan(_ input: [String: Any]) -> NodeSwitchPlanModel? {
-        guard let data = try? JSONSerialization.data(withJSONObject: Self.nullify(input)), let s = String(data: data, encoding: .utf8) else { return nil }
-        return CoreWorkerClient.shared.planNodeSwitch(s)
+    private func planAsync(_ input: [String: Any]) async -> NodeSwitchPlanModel? {
+        guard let data = try? JSONSerialization.data(withJSONObject: Self.nullify(input)),
+              let s = String(data: data, encoding: .utf8) else { return nil }
+        return await Task.detached(priority: .utility) { CoreWorkerClient.shared.planNodeSwitch(s) }.value
     }
 
     /// JSONSerialization cannot encode Swift `nil` inside `Any`; map them to NSNull recursively.

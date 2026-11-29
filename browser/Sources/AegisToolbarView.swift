@@ -10,11 +10,13 @@ struct AegisToolbarView: View {
     @ObservedObject private var store = AegisStore.shared
     let palette: ShieldPalette
     @FocusState private var addressFocused: Bool
+    @StateObject private var dropdownVisible = AegisLocal(false)
+    @StateObject private var blurHideTask = AegisLocal<Task<Void, Never>?>(nil)
     @StateObject private var selectedSuggestionIdx = AegisLocal(0)
     @StateObject private var engineMenuOpen = AegisLocal(false)
 
     private var suggestions: [AegisSuggestion] {
-        guard addressFocused else { return [] }
+        guard dropdownVisible.value else { return [] }
         return store.suggestions(for: model.addressText, openTabs: model.tabs)
     }
 
@@ -68,17 +70,32 @@ struct AegisToolbarView: View {
         .onChange(of: model.addressFocusToken) { _, _ in addressFocused = true }
         .onChange(of: model.addressText) { _, _ in selectedSuggestionIdx.value = 0 }
         .onChange(of: addressFocused) { _, focused in
-            if !focused { model.syncAddress() }
+            model.isAddressFocused = focused
+            blurHideTask.value?.cancel()
+            if focused {
+                dropdownVisible.value = true
+            } else {
+                // Keep dropdown/clear button alive briefly so mouseUp inside them completes before blur collapses it.
+                blurHideTask.value = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 140_000_000)
+                    guard !Task.isCancelled, !model.isAddressFocused else { return }
+                    dropdownVisible.value = false
+                    model.syncAddress()
+                }
+            }
         }
         .overlay(alignment: .top) {
-            if addressFocused && !suggestions.isEmpty {
+            if dropdownVisible.value && !suggestions.isEmpty {
                 AegisOmniboxDropdown(
                     suggestions: suggestions,
                     selectedIndex: selectedSuggestionIdx.value,
                     palette: palette,
                     onSelect: { item in
-                        model.applySuggestion(item)
+                        blurHideTask.value?.cancel()
+                        dropdownVisible.value = false
                         addressFocused = false
+                        model.isAddressFocused = false
+                        model.applySuggestion(item)
                     }
                 )
                 .padding(.top, 46)
@@ -87,7 +104,7 @@ struct AegisToolbarView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
         }
-        .animation(.easeOut(duration: ShieldMotion.hover), value: addressFocused && !suggestions.isEmpty)
+        .animation(.easeOut(duration: ShieldMotion.hover), value: dropdownVisible.value && !suggestions.isEmpty)
     }
 
     private func navButton(
@@ -112,14 +129,22 @@ struct AegisToolbarView: View {
     private var addressField: some View {
         let bookmarked = store.isBookmarked(tab.sessionURL)
         return HStack(spacing: 8) {
-            Button(action: { engineMenuOpen.value.toggle() }) {
+            let showEnginePicker = tab.isStartPage || addressFocused
+            Button(action: {
+                if showEnginePicker {
+                    engineMenuOpen.value.toggle()
+                } else {
+                    guardian.reloadProfiles()
+                    model.identityPanelVisible.toggle()
+                }
+            }) {
                 HStack(spacing: 4) {
                     Image(systemName: lockIcon)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(lockTint)
-                    if tab.isStartPage || addressFocused {
+                    if showEnginePicker {
                         Text(store.searchEngine.shortLabel)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(ShieldType.captionSemibold)
                             .foregroundColor(palette.labelColor)
                     }
                 }
@@ -127,11 +152,11 @@ struct AegisToolbarView: View {
                 .frame(height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                        .fill(tab.isStartPage || addressFocused ? palette.recessedTray : Color.clear)
+                        .fill(showEnginePicker ? palette.recessedTray : Color.clear)
                 )
             }
             .buttonStyle(ShieldTonalPressStyle())
-            .help("切换默认搜索引擎")
+            .help(showEnginePicker ? "切换默认搜索引擎" : "查看连接安全与隔离身份")
             .popover(isPresented: $engineMenuOpen.value, arrowEdge: .bottom) {
                 AegisSearchEnginePopover(store: store, palette: palette) {
                     engineMenuOpen.value = false
@@ -168,8 +193,12 @@ struct AegisToolbarView: View {
                 }
                 .disableAutocorrection(true)
 
-            if !model.addressText.isEmpty && addressFocused {
-                Button(action: { model.addressText = "" }) {
+            if !model.addressText.isEmpty && dropdownVisible.value {
+                Button(action: {
+                    blurHideTask.value?.cancel()
+                    model.addressText = ""
+                    addressFocused = true
+                }) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12.5))
                         .foregroundColor(palette.subtleLabelColor)
@@ -205,12 +234,18 @@ struct AegisToolbarView: View {
 
     private var lockIcon: String {
         if tab.isStartPage || tab.url == nil { return "magnifyingglass" }
-        return tab.url?.scheme == "https" ? "lock.fill" : "exclamationmark.triangle.fill"
+        if tab.url?.scheme == "https" {
+            return tab.isLoading || tab.hasOnlySecureContent ? "lock.fill" : "exclamationmark.triangle.fill"
+        }
+        return "exclamationmark.triangle.fill"
     }
 
     private var lockTint: Color {
         if tab.isStartPage || tab.url == nil { return palette.subtleLabelColor }
-        return tab.url?.scheme == "https" ? palette.safeGreen : palette.warnAmber
+        if tab.url?.scheme == "https" && (tab.isLoading || tab.hasOnlySecureContent) {
+            return palette.safeGreen
+        }
+        return palette.warnAmber
     }
 }
 
@@ -425,7 +460,7 @@ struct AegisShieldPill: View {
             }
             return palette.safeGreen
         case .preparing, .verifying: return palette.titaniumAccent
-        case .paused, .notConfigured: return guardian.isCriticalBlock ? palette.dangerRed : palette.warnAmber
+        case .paused, .profileChanged, .notConfigured: return guardian.isCriticalBlock ? palette.dangerRed : palette.warnAmber
         }
     }
 
@@ -500,11 +535,11 @@ struct AegisIdentityPanel: View {
                 row("出口节点", guardian.isReady ? guardian.statusDetail : "—")
                 row("锁定位置与时区", expectedTZ.isEmpty ? "—" : expectedTZ)
                 row("浏览器语言", "English (US)")
-                row("真实 IP 防漏", integrity.webrtcDisabled ? "已关闭 WebRTC" : "已拦截")
+                row("真实 IP 防漏", integrity.webrtcDisabled ? "已关闭 WebRTC" : (AegisEngine.shared.isConfigured ? "脚本拦截" : "准备中"))
                 row("本地防探测", integrity.localPortScanBlocked ? "已拦截" : "准备中")
                 row("追踪器拦截", integrity.trackerBlockerActive ? "已开启" : "准备中")
                 row("安全连接", integrity.httpsFirstEnabled ? "优先 HTTPS" : "关闭")
-                row("环境一致性", coherent ? "页面与后台一致" : "检测中…", last: true)
+                row("环境一致性", integrity.selfTest == nil ? "检测中…" : (coherent ? "页面与后台一致" : "检测未通过"), last: true)
             }
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.recessedTray))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
@@ -520,6 +555,7 @@ struct AegisIdentityPanel: View {
                             active: prof.id == id?.profile_id,
                             palette: palette
                         ) {
+                            model.identityPanelVisible = false
                             guardian.switchProfileAndRelaunch(id: prof.id)
                         }
                     }
@@ -627,7 +663,7 @@ struct AegisFindBar: View {
                 .frame(width: 196)
                 .focused($focused)
                 .onSubmit { model.selected?.find(model.findText) }
-                .onExitCommand { model.findVisible = false }
+                .onExitCommand { model.dismissFind() }
             AegisToolbarIconButton(icon: "chevron.up", enabled: true, palette: palette, help: "上一个 (⇧⌘G)") {
                 model.selected?.find(model.findText, backwards: true)
             }
@@ -635,7 +671,7 @@ struct AegisFindBar: View {
                 model.selected?.find(model.findText)
             }
             ShieldCloseButton(size: 24, helpText: "关闭查找 (Esc)", palette: palette) {
-                model.findVisible = false
+                model.dismissFind()
             }
         }
         .foregroundColor(palette.labelColor)
@@ -648,5 +684,6 @@ struct AegisFindBar: View {
         )
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
         .onAppear { focused = true }
+        .onChange(of: model.findFocusToken) { _, _ in focused = true }
     }
 }

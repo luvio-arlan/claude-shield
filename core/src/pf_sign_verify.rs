@@ -71,9 +71,22 @@ pub fn evaluate(expected_team: Option<&str>, strict_verify_ok: bool, info: &Sign
     }
 }
 
-fn inspect(path: &Path) -> (bool, SignInfo) {
-    let strict_ok = Command::new(CODESIGN)
-        .args(["--verify", "--strict"])
+fn developer_id_requirement(team: &str) -> String {
+    format!(
+        "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] \
+         and certificate leaf[field.1.2.840.113635.100.6.1.13] \
+         and certificate leaf[subject.OU] = \"{}\"",
+        team
+    )
+}
+
+fn inspect(path: &Path, expected_team: Option<&str>) -> (bool, SignInfo) {
+    let mut verify = Command::new(CODESIGN);
+    verify.args(["--verify", "--strict"]);
+    if let Some(team) = expected_team {
+        verify.args(["-R", &developer_id_requirement(team)]);
+    }
+    let strict_ok = verify
         .arg(path)
         .output()
         .map(|o| o.status.success())
@@ -89,8 +102,9 @@ fn inspect(path: &Path) -> (bool, SignInfo) {
 
 /// Verify the freshly installed helper. On rejection the file is removed (fail closed).
 pub fn enforce_installed_helper(path: &str) -> Result<(), String> {
-    let (strict_ok, info) = inspect(Path::new(path));
-    match evaluate(expected_team_id(), strict_ok, &info) {
+    let expected = expected_team_id();
+    let (strict_ok, info) = inspect(Path::new(path), expected);
+    match evaluate(expected, strict_ok, &info) {
         Verdict::Trusted => Ok(()),
         Verdict::AdhocWarn(msg) => {
             eprintln!("⚠️  {}", msg);

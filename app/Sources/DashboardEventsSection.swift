@@ -1,27 +1,63 @@
 import SwiftUI
 
-// MARK: - Studio Console Section: 防护记录 (protection timeline, local-only)
+// MARK: - Studio Console Section: 防护记录 (Floating Clawd ID Card + Quiet Editorial Timeline)
 
 struct DashboardEventsSection: View {
     @ObservedObject var store: ShieldEventsStore
+    @ObservedObject var serialStore = GuardianSerialStore.shared
     let palette: ShieldPalette
     let wide: Bool
-    /// Live gate truth (nil = unknown). "暂停中" is only shown when the gate really is closed now,
-    /// never inferred from the log alone (zero-fake).
-    var gatePausedNow: Bool? = nil
+    /// Live gate truth (zero-fake: never shows "静默守护中" when gate is stopped or unknown).
+    var gateState: LiveGateState = .unknown
+    var profiles: [IdentityProfileModel] = []
+    var activeProfileName: String = "主力身份"
+    var proxyPort: Int = 7897
+    var isVisible: Bool = true
+    var onOpenPromotionRoad: ((Int) -> Void)? = nil
+
+    @StateObject private var scope = LocalState<EventsTimeScope>(.week)
+    @StateObject private var categoryFilter = LocalState<EventsCategoryFilter>(.all)
+    @StateObject private var pulseGranularityOverride = LocalState<EventsPulseGranularity?>(nil)
+    @StateObject private var expandedDays = LocalState<Set<Date>>([])
+
+    private static let collapsedDayRowLimit = 15
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            statsGrid
-            timeline
-            Text("防护记录只保存在这台 Mac 上，只记录事件类别和次数，不记录你访问的网址或内容。")
-                .font(ShieldType.captionRegular)
-                .foregroundColor(palette.subtleLabelColor)
-                .padding(.horizontal, 4)
+        let snapshot = store.boardSnapshot
+        let activePulse = pulseGranularityOverride.value ?? snapshot.recommendedPulse
+
+        VStack(alignment: .leading, spacing: 18) {
+            if !store.hasLoaded {
+                loadingSkeleton
+            } else {
+                // 1. Luxury Hero Showcase (Floating 3D Clawd ID Card + Clean Summary + Promotion Road)
+                GuardianHeroBanner(
+                    snapshot: snapshot,
+                    scope: $scope.value,
+                    activeFilter: $categoryFilter.value,
+                    serialText: serialStore.formattedSerial,
+                    holderLabel: activeProfileName,
+                    gateState: gateState,
+                    isVisible: isVisible,
+                    wide: wide,
+                    palette: palette
+                ) { level in
+                    onOpenPromotionRoad?(level)
+                }
+
+                // 2. Quiet Bento Row: Single-Tone Terracotta Pulse + Minimalist Milestone Shelf
+                bentoRow(snapshot: snapshot, activePulse: activePulse)
+
+                // 3. Ultra-Clean Editorial Timeline (Zero Rainbow Pill Clutter)
+                cleanTimeline(snapshot: snapshot)
+            }
+
+            privacyFooter
         }
-        // Live while visible: a pause that happens with the Console open shows up within seconds,
-        // so no manual refresh button. `.task` is cancelled when the tab/window goes away → 0% idle.
-        .task {
+        // Live while visible: cancelled automatically when the window minimizes or closes → 0% idle CPU.
+        .task(id: isVisible) {
+            guard isVisible else { return }
+            serialStore.ensureLoaded(proxyPort: proxyPort)
             while !Task.isCancelled {
                 store.refreshTimeline()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -29,149 +65,347 @@ struct DashboardEventsSection: View {
         }
     }
 
-    private var statsGrid: some View {
-        let s = store.summary
-        let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 4 : 2)
-        return LazyVGrid(columns: cols, spacing: 12) {
-            statCard(icon: "bolt.shield.fill", title: "本周自动断流", value: s?.gate_trips, caption: "唤醒、出口变化或断网时自动暂停", tone: .warn)
-            statCard(icon: "hand.raised.fill", title: "拦截泄露", value: s?.leaks_blocked, caption: "暂停期间被挡下的连接尝试", tone: .warn)
-            statCard(icon: "eye.slash.fill", title: "拦截遥测", value: s?.telemetry_blocked, caption: "已拦截的后台统计与上报", tone: .info)
-            statCard(icon: "sparkle.magnifyingglass", title: "纯净度变化", value: s?.purity_changes, caption: "出口分数变化 10 分以上", tone: .info)
-        }
-    }
-
-    private func statCard(icon: String, title: String, value: UInt64?, caption: String, tone: ShieldTone) -> some View {
-        ShieldCard(palette: palette, padding: 16, radius: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: icon)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(palette.color(for: tone))
-                    Text(title)
-                        .font(ShieldType.captionSemibold)
-                        .foregroundColor(palette.labelColor)
-                }
-                Text(value.map { String($0) } ?? "—")
-                    .font(ShieldType.title2)
-                    .foregroundColor(palette.inkPrimary)
-                    .monospacedDigit()
-                Text(caption)
-                    .font(ShieldType.caption2Medium)
-                    .foregroundColor(palette.subtleLabelColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.9)
-            }
-        }
-    }
+    // MARK: - Bento Analytics Row
 
     @ViewBuilder
-    private var timeline: some View {
-        if !store.hasLoaded {
-            ShieldCard(palette: palette, padding: 20, radius: 18) {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(0..<3, id: \.self) { _ in ShieldSkeleton(height: 18, palette: palette) }
-                }
-            }
-        } else if store.events.isEmpty {
-            ShieldCard(palette: palette, padding: 28, radius: 18) {
-                ShieldEmptyState(
-                    icon: "clock.arrow.circlepath",
-                    title: "最近 \(ShieldEventsStore.timelineDays) 天还没有防护记录",
-                    detail: "Shield 在电脑唤醒、出口变化或断网时自动暂停访问后，会在这里留下记录。",
+    private func bentoRow(snapshot: GuardianBoardSnapshot, activePulse: EventsPulseGranularity) -> some View {
+        let pulseBinding = Binding<EventsPulseGranularity>(
+            get: { pulseGranularityOverride.value ?? snapshot.recommendedPulse },
+            set: { pulseGranularityOverride.value = $0 }
+        )
+
+        if wide {
+            HStack(alignment: .top, spacing: 14) {
+                GuardianPulseChartCard(
+                    buckets: snapshot.pulse(for: activePulse),
+                    granularity: pulseBinding,
                     palette: palette
                 )
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                GuardianAchievementWallCard(
+                    achievements: snapshot.achievements,
+                    unlockedCount: snapshot.unlockedCount,
+                    palette: palette
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .fixedSize(horizontal: false, vertical: true)
         } else {
-            ForEach(groupedByDay, id: \.day) { group in
-                ShieldCard(palette: palette, padding: 0, radius: 18) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(group.label)
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(palette.labelColor)
-                            .padding(.horizontal, 20)
-                            .padding(.top, 14)
-                            .padding(.bottom, 6)
-                        ForEach(Array(group.rows.enumerated()), id: \.element.id) { idx, row in
-                            if idx > 0 {
-                                Rectangle().fill(palette.dividerColor).frame(height: 1).padding(.leading, 60)
+            VStack(spacing: 14) {
+                GuardianPulseChartCard(
+                    buckets: snapshot.pulse(for: activePulse),
+                    granularity: pulseBinding,
+                    palette: palette
+                )
+                GuardianAchievementWallCard(
+                    achievements: snapshot.achievements,
+                    unlockedCount: snapshot.unlockedCount,
+                    palette: palette
+                )
+            }
+        }
+    }
+
+    // MARK: - Ultra-Clean Editorial Timeline
+
+    private func cleanTimeline(snapshot: GuardianBoardSnapshot) -> some View {
+        let weekStart = store.summary?.week_start_ts ?? GuardianBoardSnapshot.mondayStartTimestamp(for: Date(), calendar: Calendar.current)
+        let groups = snapshot.filteredGroups(filter: categoryFilter.value, scope: scope.value, weekStartTs: weekStart)
+        let filteredCount = groups.reduce(0) { $0 + $1.rows.count }
+        let openPauseID = snapshot.latestOpenPauseID()
+        let profileLookup = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+
+        return VStack(alignment: .leading, spacing: 12) {
+            // Minimal Monochrome Header + Clean Filter Control
+            HStack(alignment: .center, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("明细记录")
+                        .font(ShieldType.headline)
+                        .foregroundColor(palette.inkPrimary)
+                    Text("\(filteredCount) 条")
+                        .font(ShieldType.captionRegular)
+                        .foregroundColor(palette.subtleLabelColor)
+                        .monospacedDigit()
+                }
+
+                Spacer(minLength: 8)
+
+                ShieldSegmentedControl(
+                    items: EventsCategoryFilter.allCases.map { .init(id: $0, title: $0.title) },
+                    selection: categoryFilter.value,
+                    fullWidth: false,
+                    height: 26,
+                    palette: palette
+                ) { categoryFilter.value = $0 }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            if store.events.isEmpty {
+                ShieldCard(palette: palette, padding: 26, radius: 18) {
+                    ShieldEmptyState(
+                        icon: "clock.arrow.circlepath",
+                        title: "最近 \(ShieldEventsStore.timelineDays) 天还没有防护事件",
+                        detail: "电脑唤醒、出口变化或断网时自动暂停访问后，会在这里留下记录。",
+                        palette: palette
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+            } else if groups.isEmpty {
+                ShieldCard(palette: palette, padding: 22, radius: 18) {
+                    VStack(spacing: 10) {
+                        ShieldEmptyState(
+                            icon: "line.3.horizontal.decrease.circle",
+                            title: "当前筛选条件下没有记录",
+                            detail: scope.value == .week
+                                ? "本周暂无该类别记录，可切换至「近 30 天」或查看「全部」。"
+                                : "近 30 天内没有该类别记录。",
+                            palette: palette
+                        )
+                        HStack(spacing: 10) {
+                            if categoryFilter.value != .all {
+                                ShieldSecondaryButton(title: "查看全部", icon: "arrow.uturn.backward", height: 32, palette: palette) {
+                                    withAnimation(ShieldMotion.snappySpring) { categoryFilter.value = .all }
+                                }
                             }
-                            eventRow(row)
+                            if scope.value == .week {
+                                ShieldSecondaryButton(title: "切换近 30 天", icon: "calendar", height: 32, palette: palette) {
+                                    withAnimation(ShieldMotion.snappySpring) { scope.value = .month }
+                                }
+                            }
                         }
                     }
-                    .padding(.bottom, 6)
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                ForEach(groups) { group in
+                    dayGroupCard(
+                        group: group,
+                        openPauseID: openPauseID,
+                        profileLookup: profileLookup
+                    )
                 }
             }
         }
     }
 
-    private func eventRow(_ row: ShieldTimelineRow) -> some View {
-        let ev = row.event
-        return HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(palette.recessedTray).frame(width: 28, height: 28)
-                Image(systemName: ev.icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(palette.color(for: ev.tone))
+    private func dayGroupCard(
+        group: GuardianDayGroup,
+        openPauseID: String?,
+        profileLookup: [String: IdentityProfileModel]
+    ) -> some View {
+        let isExpanded = expandedDays.value.contains(group.day) || group.rows.count <= Self.collapsedDayRowLimit
+        let visibleRows = isExpanded ? group.rows : Array(group.rows.prefix(Self.collapsedDayRowLimit))
+        let hiddenCount = group.rows.count - visibleRows.count
+
+        let dayStats: String = {
+            var parts: [String] = []
+            if group.trips > 0 { parts.append("断流 \(group.trips)") }
+            if group.leaks > 0 { parts.append("拦停 \(group.leaks) 次") }
+            if let avg = group.avgRestoreSeconds { parts.append("均 \(ShieldTimelineRow.durationText(avg))复原") }
+            return parts.joined(separator: " · ")
+        }()
+
+        return ShieldCard(palette: palette, padding: 0, radius: 18) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Clean Editorial Day Header (Plain Quiet Text, Zero Colored Pills)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(group.label)
+                        .font(ShieldType.body2Semibold)
+                        .foregroundColor(palette.inkPrimary)
+
+                    Spacer(minLength: 8)
+
+                    if !dayStats.isEmpty {
+                        Text(dayStats)
+                            .font(ShieldType.captionRegular)
+                            .foregroundColor(palette.subtleLabelColor)
+                            .monospacedDigit()
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+
+                Rectangle().fill(palette.dividerColor).frame(height: 1)
+
+                VStack(spacing: 0) {
+                    ForEach(Array(visibleRows.enumerated()), id: \.element.id) { idx, row in
+                        if idx > 0 {
+                            Rectangle()
+                                .fill(palette.dividerColor)
+                                .frame(height: 1)
+                                .padding(.leading, 48)
+                        }
+                        CleanTimelineRow(
+                            row: row,
+                            isOpenPause: row.id == openPauseID && gateState == .paused,
+                            profile: profileLookup[row.event.profile_id],
+                            palette: palette
+                        )
+                    }
+                }
+                .padding(.vertical, 4)
+
+                if hiddenCount > 0 {
+                    Rectangle().fill(palette.dividerColor).frame(height: 1)
+                    Button {
+                        withAnimation(ShieldMotion.decelEase) {
+                            _ = expandedDays.value.insert(group.day)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("展开其余 \(hiddenCount) 条")
+                                .font(ShieldType.captionSemibold)
+                        }
+                        .foregroundColor(palette.labelColor)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(ShieldTonalPressStyle())
+                }
             }
-            Text(ev.title)
-                .font(ShieldType.body2Medium)
-                .foregroundColor(palette.inkPrimary)
-                .lineLimit(1)
+        }
+    }
+
+    // MARK: - Loading Skeleton & Quiet Privacy Footer
+
+    private var loadingSkeleton: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ShieldCard(palette: palette, padding: 22, radius: 20) {
+                HStack(spacing: 22) {
+                    ShieldSkeleton(height: 180, radius: 18, palette: palette).frame(width: 288)
+                    VStack(alignment: .leading, spacing: 12) {
+                        ShieldSkeleton(height: 28, radius: 6, palette: palette).frame(width: 200)
+                        ShieldSkeleton(height: 14, radius: 5, palette: palette).frame(width: 300)
+                        ShieldSkeleton(height: 36, radius: 6, palette: palette)
+                    }
+                }
+            }
+            ShieldCard(palette: palette, padding: 20, radius: 18) {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(0..<4, id: \.self) { _ in ShieldSkeleton(height: 18, palette: palette) }
+                }
+            }
+        }
+    }
+
+    private var privacyFooter: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "lock.shield")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(palette.subtleLabelColor)
+            Text("防护记录仅存于本机，只统计事件类别与次数，不记录访问网址或内容。")
+                .font(ShieldType.captionRegular)
+                .foregroundColor(palette.subtleLabelColor)
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
+// MARK: - Ultra-Clean Editorial Timeline Row (Calm Monochrome + Single Subtle Accent)
+
+private struct CleanTimelineRow: View {
+    let row: ShieldTimelineRow
+    let isOpenPause: Bool
+    let profile: IdentityProfileModel?
+    let palette: ShieldPalette
+
+    @StateObject private var hover = LocalState(false)
+
+    private var ev: ShieldEventModel { row.event }
+
+    private var iconTint: Color {
+        switch ev.kind {
+        case "gate_trip": return palette.warnAmber
+        case "leak_blocked": return palette.claudeSpark
+        case "gate_restore": return palette.safeGreen
+        case "purity_change":
+            if let p = ev.purityDelta { return p.to >= p.from ? palette.safeGreen : palette.warnAmber }
+            return palette.subtleLabelColor
+        default:
+            return palette.subtleLabelColor
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: ev.icon)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(iconTint)
+                .frame(width: 18, alignment: .center)
+
+            HStack(spacing: 6) {
+                Text(ev.title)
+                    .font(ShieldType.body2Medium)
+                    .foregroundColor(palette.inkPrimary)
+                    .lineLimit(1)
+
+                if ev.kind == "profile_switch", let prof = profile {
+                    Text("· \(prof.name)")
+                        .font(ShieldType.captionRegular)
+                        .foregroundColor(palette.subtleLabelColor)
+                        .lineLimit(1)
+                }
+            }
+
             Spacer(minLength: 12)
-            if let restored = row.restoreLabel {
-                ShieldChip(text: restored, icon: "checkmark", tone: .good, palette: palette)
-            } else if row.id == latestOpenPauseID, gatePausedNow == true {
-                ShieldChip(text: "暂停中 · 等待出口核验", icon: "pause.fill", tone: .warn, palette: palette)
-            }
+
+            trailingReadout
+
             Text(Self.timeFormatter.string(from: ev.date))
                 .font(ShieldType.monoCaption)
                 .foregroundColor(palette.subtleLabelColor)
+                .frame(width: 42, alignment: .trailing)
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 9)
+        .frame(height: 42)
+        .background(hover.value ? palette.recessedTray.opacity(palette.isDark ? 0.42 : 0.45) : Color.clear)
+        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
     }
 
-    /// The newest pause that has no restore yet, and only if no newer restore exists.
-    private var latestOpenPauseID: String? {
-        let rows = ShieldTimelineRow.build(from: store.events)
-        guard let newestGate = rows.first(where: { $0.event.kind == "gate_trip" || $0.event.kind == "gate_restore" }),
-              newestGate.event.kind == "gate_trip", newestGate.pausedSeconds == nil else { return nil }
-        return newestGate.id
-    }
-
-    private struct DayGroup {
-        let day: Date
-        let label: String
-        let rows: [ShieldTimelineRow]
-    }
-
-    private var groupedByDay: [DayGroup] {
-        let cal = Calendar.current
-        let groups = Dictionary(grouping: ShieldTimelineRow.build(from: store.events)) { cal.startOfDay(for: $0.event.date) }
-        return groups.keys.sorted(by: >).map { day in
-            let label: String
-            if cal.isDateInToday(day) {
-                label = "今天"
-            } else if cal.isDateInYesterday(day) {
-                label = "昨天"
-            } else {
-                label = Self.dayFormatter.string(from: day)
+    @ViewBuilder
+    private var trailingReadout: some View {
+        if isOpenPause {
+            ShieldChip(text: "暂停中", icon: "pause.fill", tone: .warn, palette: palette)
+        } else if let sec = row.pausedSeconds {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text("已恢复 · \(ShieldTimelineRow.durationText(sec))")
+                    .font(ShieldType.captionMedium)
+                    .monospacedDigit()
             }
-            return DayGroup(day: day, label: label, rows: groups[day] ?? [])
+            .foregroundColor(palette.safeGreen.opacity(0.90))
+        } else if ev.kind == "leak_blocked" {
+            Text("×\(ev.count)")
+                .font(ShieldType.monoCaption)
+                .foregroundColor(palette.claudeSpark)
+                .monospacedDigit()
+        } else if ev.kind == "purity_change", let p = ev.purityDelta {
+            let d = p.to - p.from
+            Text(d >= 0 ? "+\(d)" : "\(d)")
+                .font(ShieldType.monoCaption)
+                .foregroundColor(d >= 0 ? palette.safeGreen : palette.warnAmber)
+                .monospacedDigit()
+        } else if ev.kind == "telemetry_blocked" {
+            Text("×\(ev.count)")
+                .font(ShieldType.monoCaption)
+                .foregroundColor(palette.subtleLabelColor)
+        } else if ev.kind == "patrol_result" {
+            let passed = ev.detail == "passed"
+            Text(passed ? "通过" : "需关注")
+                .font(ShieldType.captionMedium)
+                .foregroundColor(passed ? palette.safeGreen : palette.warnAmber)
         }
     }
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
-        return f
-    }()
-
-    private static let dayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日 EEEE"
         return f
     }()
 }

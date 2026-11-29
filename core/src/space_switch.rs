@@ -118,30 +118,53 @@ fn bound_selection(p: &IdentityProfile) -> Option<(String, String)> {
     }
 }
 
-/// Close the apps that still carry the previous space's login: Claude Desktop gets SIGTERM
-/// (Electron quits cleanly), then the hard sweep; Aegis is stopped the usual way.
-fn close_space_apps(cfg: &ShieldConfig) {
+/// Close the apps that still carry the previous space's login: Aegis, Claude Desktop (SIGTERM then
+/// hard sweep), and active Claude Code CLI sessions so no old-identity session talks over the new IP.
+pub(crate) fn close_space_apps(cfg: &ShieldConfig) {
     if !crate::aegis_install::is_real_home(cfg) {
-        return;
-    }
-    crate::aegis_install::stop_running_aegis(cfg);
-    let pids = crate::proc_audit::find_all_claude_desktop_bundle_pids();
-    if pids.is_empty() {
         return;
     }
     extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
-    for pid in pids.iter().filter_map(|p| p.parse::<i32>().ok()) {
-        // SAFETY: plain signal delivery to a PID we just enumerated.
+    crate::aegis_install::stop_running_aegis(cfg);
+
+    let desktop_pids = crate::proc_audit::find_all_claude_desktop_bundle_pids();
+    let cli_pids = crate::proc_audit::inspect_claude_processes(cfg.client_proxy_port()).active_cli_pids;
+    for pid in desktop_pids
+        .iter()
+        .chain(cli_pids.iter())
+        .filter_map(|p| p.parse::<i32>().ok())
+        .filter(|&p| p > 1 && p != std::process::id() as i32)
+    {
+        // SAFETY: plain SIGTERM delivery to PIDs we just enumerated.
         let _ = unsafe { kill(pid, 15) };
     }
-    let deadline = Instant::now() + Duration::from_millis(2500);
-    while Instant::now() < deadline && !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty() {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    if !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty() {
-        crate::guard::kill_claude_desktop();
+    if !desktop_pids.is_empty() || !cli_pids.is_empty() {
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < deadline {
+            let desktop_alive = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
+            let cli_alive = cli_pids
+                .iter()
+                .filter_map(|p| p.parse::<i32>().ok())
+                .any(|p| unsafe { kill(p, 0) } == 0);
+            if !desktop_alive && !cli_alive {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty() {
+            crate::guard::kill_claude_desktop();
+        }
+        if !cli_pids.is_empty() {
+            let still_alive: Vec<String> = cli_pids
+                .into_iter()
+                .filter(|p| p.parse::<i32>().map(|pid| unsafe { kill(pid, 0) } == 0).unwrap_or(false))
+                .collect();
+            if !still_alive.is_empty() {
+                crate::guard::kill_pids(&still_alive);
+            }
+        }
     }
 }
 
@@ -169,9 +192,26 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
         prev_node,
         started_at: crate::shield_events::now_ts(),
     };
-    let _ = fs::create_dir_all(&cfg.config_dir);
-    if fs::write(cfg.config_dir.join(INFLIGHT_FILE), serde_json::to_string(&marker).unwrap_or_default()).is_err() {
-        return outcome(cfg, false, "failed", "无法记录切换状态，已取消".into(), names, (None, None));
+    let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
+    let marker_json = serde_json::to_string(&marker).unwrap_or_default();
+    let inflight_path = cfg.config_dir.join(INFLIGHT_FILE);
+    let created_lock = {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&inflight_path)
+            .and_then(|mut f| f.write_all(marker_json.as_bytes()))
+    };
+    if let Err(e) = created_lock {
+        let msg = if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "上一次切换还没完成，请稍等几秒再试".into()
+        } else {
+            "无法记录切换状态，已取消".into()
+        };
+        return outcome(cfg, false, "failed", msg, names, (None, None));
     }
     if cfg.gate_enabled {
         if let Err(e) = send_gate_control(cfg, "pause", Some(PAUSE_REASON)) {
@@ -194,27 +234,31 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
             let _ = select_node(cfg, &g, &n);
         }
     }
-    crate::shield_events::record_now(cfg, crate::shield_events::kind::PROFILE_SWITCH, "");
     outcome(cfg, true, "begun", format!("正在进入「{}」", target.name), names, (Some(target.expected_ip.clone()), None))
 }
 
-async fn probe_three(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
-    let mut pool = crate::probe_pool::ProbePool::new(cfg);
-    pool.probe_gate(cfg, true).await
-}
-
 /// Probe until the ACTIVE space's bound exit passes the three-point check or the budget ends.
+/// Hermetic (reloads from `base_cfg.home_dir`) and reuses one `ProbePool` across retry ticks.
 /// Returns `(verified, last observed proxy exit)`.
-pub fn verify_active_exit(budget: Duration) -> (bool, Option<String>) {
+pub fn verify_active_exit(base_cfg: &ShieldConfig, budget: Duration) -> (bool, Option<String>) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         return (false, None);
     };
     let deadline = Instant::now() + budget;
     let mut observed = None;
+    let fresh0 = ShieldConfig::from_home(base_cfg.home_dir.clone());
+    let mut pool = crate::probe_pool::ProbePool::new(&fresh0);
+    let mut first = true;
     loop {
-        let cfg = ShieldConfig::load();
+        let cfg = ShieldConfig::from_home(base_cfg.home_dir.clone());
         let left = deadline.saturating_duration_since(Instant::now());
-        let probes = rt.block_on(async { tokio::time::timeout(left.max(Duration::from_secs(2)), probe_three(&cfg)).await.ok() });
+        let reset = first;
+        first = false;
+        let probes: Option<(ChannelProbe, ChannelProbe, ChannelProbe)> = rt.block_on(async {
+            tokio::time::timeout(left.max(Duration::from_secs(2)), pool.probe_gate(&cfg, reset))
+                .await
+                .ok()
+        });
         if let Some((p, t, e)) = probes {
             if p.reachable {
                 observed = Some(p.ip.clone());
@@ -241,15 +285,22 @@ pub fn verify(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     let Some(target) = profile(&store, &marker.to_id) else {
         return rollback(cfg);
     };
-    let (ok, observed) = verify_active_exit(VERIFY_BUDGET);
+    let (ok, observed) = verify_active_exit(cfg, VERIFY_BUDGET);
     let names = (from_name.as_str(), target.name.as_str());
     if !ok {
         return outcome(cfg, false, "failed", "出口核验没有通过".into(), names, (Some(target.expected_ip.clone()), observed));
     }
-    let fresh = ShieldConfig::load();
-    let _ = send_gate_control(&fresh, "open", None);
+    let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
+    if fresh.gate_enabled {
+        if let Err(e) = send_gate_control(&fresh, "open", None) {
+            return outcome(cfg, false, "failed", format!("出口核验通过，但恢复 0ms 闸门失败：{}", e), names, (Some(target.expected_ip.clone()), observed));
+        }
+    }
     clear_inflight(cfg);
     remember_verified(cfg, &target.id);
+    if !target.expected_ip.is_empty() && target.expected_ip != "未配置" {
+        let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join("last_launch_ip"), format!("{}\n", target.expected_ip).as_bytes(), 0o600);
+    }
     outcome(cfg, true, "verified", format!("已进入「{}」，出口 {} 核验通过", target.name, target.expected_ip), names, (Some(target.expected_ip.clone()), observed))
 }
 
@@ -276,13 +327,16 @@ pub fn rollback(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
         }
         _ => {}
     }
-    let fresh = ShieldConfig::load();
-    let (ok, _) = verify_active_exit(Duration::from_secs(10));
+    let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
+    let (ok, _) = verify_active_exit(&fresh, Duration::from_secs(10));
     clear_inflight(cfg);
     let names = (from.name.as_str(), attempted.as_str());
     if ok {
         let _ = send_gate_control(&fresh, "open", None);
         remember_verified(cfg, &from.id);
+        if !from.expected_ip.is_empty() && from.expected_ip != "未配置" {
+            let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join("last_launch_ip"), format!("{}\n", from.expected_ip).as_bytes(), 0o600);
+        }
         outcome(cfg, true, "returned", format!("已回到「{}」，访问已恢复", from.name), names, (expected, None))
     } else {
         // Hand over to the radar: it reopens only after a verified exit.

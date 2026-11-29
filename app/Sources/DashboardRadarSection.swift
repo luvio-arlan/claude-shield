@@ -37,7 +37,13 @@ extension ShieldDashboardView {
                         )
 
                         if let prof = vm.profileStore?.activeProfile {
-                            ShieldChip(text: prof.name, tone: .neutral, palette: palette)
+                            Button {
+                                withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .spaces }
+                            } label: {
+                                ShieldChip(text: prof.name, tone: .neutral, palette: palette)
+                            }
+                            .buttonStyle(ShieldTonalPressStyle())
+                            .help("前往「身份空间」切换或编辑身份")
                         }
                     }
 
@@ -170,7 +176,7 @@ extension ShieldDashboardView {
                         ok: tzOK,
                         palette: palette
                     ) {
-                        withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .purity }
+                        withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = tzOK ? .purity : .spaces }
                     }
 
                     DashboardDefenseTile(

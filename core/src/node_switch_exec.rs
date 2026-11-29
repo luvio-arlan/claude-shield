@@ -49,6 +49,9 @@ fn clear_inflight(cfg: &ShieldConfig) {
 }
 
 pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &str) -> NodeSwitchOutcome {
+    if load_inflight(cfg).is_some() || crate::space_switch::load_inflight(cfg).is_some() {
+        return outcome(false, "已有切换正在进行中，请稍候", None, None);
+    }
     let now = crate::shield_events::now_ts();
     let profile = active_profile(cfg).id;
     let mut all = load_history(cfg);
@@ -63,8 +66,11 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
     all.entry(profile).or_default().switches.push(now);
     save_history(cfg, &all);
     let marker = NodeSwitchInflight { group: group.into(), from: from.into(), to: to.into(), country: country.to_ascii_uppercase(), started_at: now };
-    let _ = fs::create_dir_all(&cfg.config_dir);
-    if fs::write(cfg.config_dir.join(INFLIGHT_FILE), serde_json::to_string(&marker).unwrap_or_default()).is_err() {
+    let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
+    let Ok(marker_json) = serde_json::to_string(&marker) else {
+        return outcome(false, "无法序列化切换状态，已取消", None, None);
+    };
+    if crate::fs_atomic::write_atomic(&cfg.config_dir.join(INFLIGHT_FILE), marker_json.as_bytes(), 0o600).is_err() {
         return outcome(false, "无法记录切换状态，已取消", None, None);
     }
     if let Err(e) = send_gate_control(cfg, "pause", Some(PAUSE_REASON)) {
@@ -122,20 +128,35 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         return outcome(false, format!("无法更新身份空间的出口：{}", saved.message), None, None);
     }
     crate::shield_events::record_now(cfg, crate::shield_events::kind::NODE_SWITCH, &marker.to.chars().take(64).collect::<String>());
-    let _ = send_gate_control(cfg, "open", None);
+    if let Err(e) = send_gate_control(cfg, "open", None) {
+        return outcome(false, format!("新节点已绑定，但重新打开闸门失败：{}", e), Some(new_ip), Some(country));
+    }
     clear_inflight(cfg);
     reset_triggers();
     outcome(true, format!("已切换到同地区节点「{}」，新出口通过核验，访问已恢复", marker.to), Some(new_ip), Some(country))
 }
 
-/// After a failed switch (Swift already selected the old node again) or a crash mid-switch.
+/// After a failed switch or a crash mid-switch: revert mihomo to `inflight.from` if needed,
+/// then verify the bound exit and reopen or hand over to the radar.
 pub fn restore(cfg: &ShieldConfig) -> NodeSwitchOutcome {
+    if let Some(marker) = load_inflight(cfg) {
+        if !marker.group.is_empty() && !marker.from.is_empty() {
+            let current = crate::space_switch::selected_node(cfg, &marker.group);
+            if current.as_deref() != Some(marker.from.as_str())
+                && crate::space_switch::select_node(cfg, &marker.group, &marker.from)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
+        }
+    }
     let bound = cfg.expected_ip.clone();
     let verified = probe_blocking(cfg).map(|(p, t, e)| crate::evaluate_gate_with_probes(cfg, p, t, e, 0)).map(|g| g.ok).unwrap_or(false);
     clear_inflight(cfg);
     reset_triggers();
     if verified {
-        let _ = send_gate_control(cfg, "open", None);
+        if let Err(e) = send_gate_control(cfg, "open", None) {
+            return outcome(false, format!("已回到原节点，但放行闸门失败：{}", e), None, None);
+        }
         outcome(true, "已回到原节点，出口核验通过，访问已恢复", Some(bound), None)
     } else {
         // Hand over to the normal radar flow, which reopens only after a verified exit.

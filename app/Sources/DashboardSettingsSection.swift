@@ -1,77 +1,25 @@
 import SwiftUI
 
-// MARK: - Studio Console Section 3: 防护设置 (BoardUI Monochrome Craft + Shared Completion)
+// MARK: - Studio Console Section: 系统设置 (Instant-Apply Preferences, Zero Duplicate Exit Form)
+// Identities & exits live solely in 「身份空间」; every switch here takes effect immediately.
 
 extension ShieldDashboardView {
     private var builtinSummary: String {
-        "断线自动保护 · 登录接管 · 终端门禁 · 系统沙盒 · 隐私静音"
+        "断线保护 · 登录接管 · 终端门禁 · 系统沙盒 · 隐私静音"
     }
 
     func settingsSectionContent(
-        onApplied: @escaping () -> Void,
-        onHideToMenuBar: @escaping () -> Void,
-        onLaunchClaude: @escaping () -> Void,
         onUninstall: @escaping () -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            if !state.isFirstRun, shouldShowSettingsUpdateCard {
+        VStack(alignment: .leading, spacing: 18) {
+            if shouldShowSettingsUpdateCard {
                 settingsUpdateCard
             }
 
-            if let report = state.setupReport {
-                DeploymentCompletionView(
-                    title: "配置已更新并生效",
-                    subtitle: "所有本地防护与出口绑定已同步，放心继续使用 Claude",
-                    expectedIP: report.expected_ip,
-                    proxyPort: report.proxy_port,
-                    targetTZ: report.target_tz,
-                    actions: report.actions,
-                    pfActive: vm.pfStatus?.active,
-                    pfRuleCount: vm.pfStatus?.active_rules_count ?? 0,
-                    pfMessage: nil,
-                    palette: palette,
-                    onOpenAegis: {
-                        state.setupReport = nil
-                        vm.openAegis(url: "https://claude.ai/")
-                    },
-                    onLaunchClaude: {
-                        state.setupReport = nil
-                        onHideToMenuBar()
-                        onLaunchClaude()
-                    },
-                    onPrimaryFinish: {
-                        state.setupReport = nil
-                        withAnimation(ShieldMotion.snappySpring) {
-                            nav.selectedSection = .radar
-                        }
-                    },
-                    primaryFinishTitle: "返回实时雷达",
-                    onSecondaryAction: {
-                        state.setupReport = nil
-                        onHideToMenuBar()
-                    },
-                    secondaryActionTitle: "收至状态栏"
-                )
-            } else {
-                networkConfigCard
-                optionsCard
-                if !state.isFirstRun {
-                    advancedCard
-                    maintenanceCard(onUninstall: onUninstall)
-                }
-
-                if let err = state.errorMessage {
-                    ShieldAnnouncementBanner(
-                        icon: "exclamationmark.triangle.fill",
-                        title: "配置需要调整",
-                        detail: err,
-                        tone: .warn,
-                        palette: palette
-                    )
-                }
-
-                bottomActionRow(onApplied: onApplied, onUninstall: onUninstall)
-            }
+            protectionOptionsCard
+            nodeFailoverCard
+            systemFirewallCard
+            maintenanceCard(onUninstall: onUninstall)
         }
     }
 
@@ -192,98 +140,14 @@ extension ShieldDashboardView {
         }
     }
 
-    var networkConfigCard: some View {
-        ShieldCard(palette: palette, padding: 24, radius: 18) {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(state.isFirstRun ? "出口节点与时区" : "出口与身份空间")
-                            .font(ShieldType.title3)
-                            .foregroundColor(inkPrimary)
-                        Text(state.isFirstRun ? "修改后点击底部「保存并应用」生效" : "下面的出口、端口和时区属于当前身份，修改后点击底部「保存并应用」生效")
-                            .font(ShieldType.captionRegular)
-                            .foregroundColor(subtleLabelColor)
-                    }
-
-                    Spacer()
-
-                    ShieldSecondaryButton(
-                        title: state.isDetecting ? "检测中…" : "自动检测节点",
-                        icon: "wand.and.stars",
-                        isLoading: state.isDetecting,
-                        palette: palette
-                    ) {
-                        state.runAutoDetect()
-                    }
-                }
-
-                if !state.isFirstRun {
-                    identityStrip
-                }
-
-                if let info = state.detectedInfo, !info.exit_ip.isEmpty {
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(info.tun_matches ? safeGreen : warnAmber)
-                            .frame(width: 7.5, height: 7.5)
-                        Text("\(info.country_code.isEmpty ? "US" : info.country_code)\(info.city.isEmpty ? "" : " · \(info.city)")\(info.isp.isEmpty ? "" : " · \(info.isp)")")
-                            .font(ShieldType.body2Medium)
-                            .foregroundColor(inkPrimary)
-                            .lineLimit(1)
-                        Spacer()
-                        Text(info.tun_matches ? "代理与全局出口一致" : "建议在代理客户端开启 TUN 模式")
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(info.tun_matches ? safeGreen : warnAmber)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(palette.recessedTray))
-                }
-
-                HStack(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(state.isFirstRun ? "已绑定出口 IP" : "「\(activeIdentity?.name ?? "当前身份")」的出口 IP")
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(labelColor)
-                        ShieldTextField(placeholder: "例如 45.77.12.34", text: $state.expectedIP, palette: palette)
-                    }
-
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text("本地代理端口")
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(labelColor)
-                        ShieldTextField(placeholder: "7897", text: $state.proxyPortText, palette: palette)
-                            .frame(width: 140)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("目标时区")
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(labelColor)
-                        Spacer()
-                        Text("语言自动锁定 en-US")
-                            .font(ShieldType.captionMedium)
-                            .foregroundColor(subtleLabelColor)
-                    }
-
-                    ShieldTextField(placeholder: "America/Los_Angeles", text: $state.targetTZ, palette: palette)
-                    ShieldTimezonePicker(selectedTZ: $state.targetTZ, palette: palette)
-                }
-
-                if !state.isFirstRun {
-                    nodeBindingRow
-                }
-            }
-        }
-    }
+    // MARK: Instant-Apply Protection Switches
 
     private func policyRow(
         icon: String,
         title: String,
         subtitle: String,
-        isOn: Binding<Bool>
+        isOn: Bool,
+        onToggle: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 14) {
             ZStack {
@@ -292,7 +156,7 @@ extension ShieldDashboardView {
                     .frame(width: 34, height: 34)
                 Image(systemName: icon)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(isOn.wrappedValue ? safeGreen : subtleLabelColor)
+                    .foregroundColor(isOn ? safeGreen : subtleLabelColor)
             }
 
             VStack(alignment: .leading, spacing: 2.5) {
@@ -307,24 +171,32 @@ extension ShieldDashboardView {
 
             Spacer(minLength: 14)
 
-            ShieldSwitch(isOn: isOn.wrappedValue, palette: palette) {
-                isOn.wrappedValue.toggle()
-            }
+            ShieldSwitch(isOn: isOn, palette: palette, action: onToggle)
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 15)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var optionsCard: some View {
+    private var protectionOptionsCard: some View {
         ShieldCard(palette: palette, padding: 0, radius: 18) {
             VStack(spacing: 0) {
                 policyRow(
                     icon: "eye.slash.fill",
                     title: "隐藏原版 Claude.app",
-                    subtitle: "防止误点原版应用导致直连，卸载时自动恢复原位",
-                    isOn: $state.hideOriginal
-                )
+                    subtitle: "防止误点原版应用导致直连，卸载时自动恢复",
+                    isOn: state.hideOriginal
+                ) {
+                    guard !state.isSavingPreferences else { return }
+                    let prev = state.hideOriginal
+                    state.hideOriginal.toggle()
+                    state.applyPreferences(
+                        vm: vm,
+                        toast: state.hideOriginal ? "已开启隐藏原版 Claude.app" : "已关闭自动隐藏原版"
+                    ) {
+                        state.hideOriginal = prev
+                    }
+                }
 
                 Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
 
@@ -332,30 +204,42 @@ extension ShieldDashboardView {
                     icon: "bolt.shield.fill",
                     title: "开机自动启动状态栏雷达",
                     subtitle: "登录后在后台静默守护休眠唤醒与网络变动",
-                    isOn: $state.enableAutostart
-                )
+                    isOn: vm.loginAutoStart
+                ) {
+                    let next = !vm.loginAutoStart
+                    state.enableAutostart = next
+                    vm.setLoginAutoStart(next)
+                }
 
                 Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
 
                 policyRow(
                     icon: "sparkle.magnifyingglass",
-                    title: "每日 09:30 自动安全巡检",
-                    subtitle: "自动检测出口纯净度与本地防护，异常时发送通知",
-                    isOn: $state.enableDailyPatrol
-                )
+                    title: "每日 09:30 自动巡检",
+                    subtitle: "检测出口纯净度与本地防线，异常时发送通知",
+                    isOn: state.enableDailyPatrol
+                ) {
+                    guard !state.isSavingPreferences else { return }
+                    let prev = state.enableDailyPatrol
+                    state.enableDailyPatrol.toggle()
+                    state.applyPreferences(
+                        vm: vm,
+                        toast: state.enableDailyPatrol ? "已开启每日 09:30 自动巡检" : "已关闭每日自动巡检"
+                    ) {
+                        state.enableDailyPatrol = prev
+                    }
+                }
 
                 Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
 
                 policyRow(
                     icon: "clock.arrow.circlepath",
-                    title: "每周一发送防护报告通知",
-                    subtitle: "每周一首次唤醒时，告诉你上周 Shield 自动拦截了多少次风险",
-                    isOn: $events.weeklyDigestEnabled
-                )
-
-                Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
-
-                NodeSwitchSettingsRows(switcher: nodeSwitcher, palette: palette)
+                    title: "每周一防护周报",
+                    subtitle: "每周一首次唤醒时汇总上周自动拦截次数",
+                    isOn: events.weeklyDigestEnabled
+                ) {
+                    events.weeklyDigestEnabled.toggle()
+                }
 
                 Rectangle().fill(dividerColor).frame(height: 1)
 
@@ -371,15 +255,22 @@ extension ShieldDashboardView {
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 22)
-                .padding(.vertical, 14)
+                .padding(.vertical, 13)
                 .background(palette.recessedTray.opacity(0.45))
             }
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
     }
 
+    private var nodeFailoverCard: some View {
+        ShieldCard(palette: palette, padding: 0, radius: 18) {
+            NodeSwitchSettingsRows(switcher: nodeSwitcher, palette: palette)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+    }
+
     /// System-level firewall protection: instant toggle with real kernel verification & 1-click restore.
-    private var advancedCard: some View {
+    private var systemFirewallCard: some View {
         let pf = vm.pfStatus
         let pfOn = pf?.active ?? false
         let hasArtifact = pf?.hasAnySystemArtifact ?? false
@@ -419,7 +310,7 @@ extension ShieldDashboardView {
                             )
                         }
 
-                        Text("在 macOS 防火墙层自动拦截 IPv6、QUIC、WebRTC 与直连 DNS 泄露，开关即时生效")
+                        Text("在 macOS 防火墙层阻断 IPv6、QUIC、WebRTC 与直连 DNS 泄露")
                             .font(ShieldType.body2Regular)
                             .foregroundColor(labelColor)
                             .fixedSize(horizontal: false, vertical: true)
@@ -489,10 +380,10 @@ extension ShieldDashboardView {
         ShieldCard(palette: palette, padding: 18, radius: 18) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("引导与维护")
+                    Text("向导与卸载")
                         .font(ShieldType.bodyMedium)
                         .foregroundColor(inkPrimary)
-                    Text("随时重新运行初始化向导，或完整还原所有系统改动")
+                    Text("重新运行初始化向导，或一键还原全部系统改动")
                         .font(ShieldType.captionRegular)
                         .foregroundColor(labelColor)
                 }
@@ -516,33 +407,5 @@ extension ShieldDashboardView {
                 )
             }
         }
-    }
-
-    private func bottomActionRow(onApplied: @escaping () -> Void, onUninstall: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
-            if state.isFirstRun {
-                Spacer(minLength: 12)
-            } else {
-                Text("更改节点、端口、时区或上方选项后点击保存")
-                    .font(ShieldType.captionRegular)
-                    .foregroundColor(subtleLabelColor)
-                Spacer(minLength: 12)
-            }
-
-            ShieldPrimaryButton(
-                title: state.isApplying ? "正在应用…" : (state.isFirstRun ? "一键开启防护" : "保存并应用"),
-                icon: "checkmark.shield.fill",
-                isLoading: state.isApplying,
-                palette: palette
-            ) {
-                let ip = state.expectedIP.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let clash = vm.profileStore?.profiles.first(where: { $0.id != vm.profileStore?.active_profile_id && $0.expected_ip == ip }) {
-                    state.errorMessage = "身份「\(clash.name)」已经在用出口 \(ip)。两个身份共用同一个出口，账号之间会产生关联，请换一个出口 IP，或直接切换到「\(clash.name)」。"
-                    return
-                }
-                state.applySetup(onSuccess: onApplied)
-            }
-        }
-        .padding(.top, 4)
     }
 }

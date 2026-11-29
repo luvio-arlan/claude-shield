@@ -12,11 +12,10 @@
 //! would otherwise rename a file 1200x/hour) while staying far inside the 45s TTL.
 
 use crate::config::ShieldConfig;
+use crate::fs_atomic::{ensure_dir_private, write_atomic};
 use crate::purity_score::is_region_supported;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -83,27 +82,12 @@ pub fn record_verified_exit_lease(cfg: &ShieldConfig, loc: Option<&str>, colo: O
     let Ok(bytes) = serde_json::to_vec(&lease) else {
         return;
     };
-    let _ = fs::create_dir_all(&cfg.config_dir);
-    let tmp = cfg.config_dir.join(format!(
-        ".{}.{}.tmp",
-        VERIFIED_LEASE_FILE,
-        std::process::id()
-    ));
-    if let Ok(mut f) = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-    {
-        if f.write_all(&bytes).is_ok() && fs::rename(&tmp, &dest).is_ok() {
-            if let Ok(mut last) = LAST_WRITE.lock() {
-                *last = Some((key, lease.verified_at_unix_ms));
-            }
-            return;
+    let _ = ensure_dir_private(&cfg.config_dir);
+    if write_atomic(&dest, &bytes, 0o600).is_ok() {
+        if let Ok(mut last) = LAST_WRITE.lock() {
+            *last = Some((key, lease.verified_at_unix_ms));
         }
     }
-    let _ = fs::remove_file(&tmp);
 }
 
 /// Immediately invalidate any cached verified exit lease (drift, sleep, trip, or profile switch).
@@ -115,6 +99,7 @@ pub fn invalidate_verified_exit_lease(cfg: &ShieldConfig) {
 }
 
 pub fn sync_verified_exit_lease_from_telemetry(cfg: &ShieldConfig, t: &crate::TelemetryJson) {
+    let has_loc = t.claude_edge.loc.is_some() || t.tun.loc.is_some();
     let all_match = cfg.is_ip_configured()
         && t.expected_ip == cfg.expected_ip
         && t.proxy.reachable
@@ -123,6 +108,7 @@ pub fn sync_verified_exit_lease_from_telemetry(cfg: &ShieldConfig, t: &crate::Te
         && t.tun.ip == cfg.expected_ip
         && t.claude_edge.reachable
         && t.claude_edge.ip == cfg.expected_ip
+        && has_loc
         && t.claude_edge
             .loc
             .as_deref()
@@ -137,7 +123,7 @@ pub fn sync_verified_exit_lease_from_telemetry(cfg: &ShieldConfig, t: &crate::Te
     if all_match && gate_ok {
         record_verified_exit_lease(
             cfg,
-            t.claude_edge.loc.as_deref(),
+            t.claude_edge.loc.as_deref().or(t.tun.loc.as_deref()),
             t.claude_edge.colo.as_deref(),
         );
     } else {
@@ -150,7 +136,7 @@ pub fn sync_verified_exit_lease_from_gate(cfg: &ShieldConfig, g: &crate::GateJso
         .claude_loc
         .as_deref()
         .map(is_region_supported)
-        .unwrap_or(true);
+        .unwrap_or(false);
     if g.ok && cfg.is_ip_configured() && g.expected_ip == cfg.expected_ip && region_ok {
         record_verified_exit_lease(cfg, g.claude_loc.as_deref(), g.claude_colo.as_deref());
     } else {
@@ -165,15 +151,18 @@ pub fn check_verified_exit_lease(cfg: &ShieldConfig) -> Option<(Option<String>, 
         return None;
     }
     let boot = crate::pf_guard::current_boot_session_uuid();
-    if !boot.is_empty() && lease.boot_session_uuid != boot {
+    if boot.is_empty() || lease.boot_session_uuid != boot {
         return None;
     }
-    if let Some(ref loc) = lease.loc {
-        if !is_region_supported(loc) {
-            return None;
-        }
+    let loc = lease.loc.as_deref()?;
+    if !is_region_supported(loc) {
+        return None;
     }
-    let age_ms = now_unix_ms().saturating_sub(lease.verified_at_unix_ms);
+    let now = now_unix_ms();
+    if lease.verified_at_unix_ms > now.saturating_add(1_000) {
+        return None;
+    }
+    let age_ms = now.saturating_sub(lease.verified_at_unix_ms);
     if age_ms > FAST_VERIFY_LEASE_TTL.as_millis() as u64 {
         return None;
     }

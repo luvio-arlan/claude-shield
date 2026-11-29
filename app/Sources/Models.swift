@@ -82,8 +82,8 @@ struct KillOutcomeModel: Codable, Sendable {
     let killed_cli: Int
 }
 
-struct TelemetrySnapshot: Codable, Sendable {
-    static let blockedRegions: Set<String> = ["CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "VE", "AF"]
+struct TelemetrySnapshot: Codable, Sendable, Equatable {
+    static let blockedRegions: Set<String> = ["CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "VE", "AF", "MM", "YE"]
 
     let expected_ip: String
     let proxy_port: Int
@@ -309,8 +309,9 @@ enum DnsAuditStatus: Equatable, Sendable {
 }
 
 extension PurityReport {
+    /// Mirrors Rust `is_dns_verified`: BOTH proxy and TUN DNS probes must return geo data.
     var dnsVerified: Bool {
-        dns_proxy.geo != nil || dns_tun.geo != nil || dns_proxy.ip != nil || dns_tun.ip != nil
+        dns_proxy.geo != nil && dns_tun.geo != nil
     }
 
     var dnsStatus: DnsAuditStatus {
@@ -431,7 +432,7 @@ struct LaunchGuardContext: Sendable {
     }
 }
 
-struct GateAuditEntryModel: Codable, Sendable, Identifiable {
+struct GateAuditEntryModel: Codable, Sendable, Identifiable, Equatable {
     var id: String { "\(timestamp)-\(host)-\(port)-\(action)" }
     let timestamp: String
     let host: String
@@ -440,7 +441,7 @@ struct GateAuditEntryModel: Codable, Sendable, Identifiable {
     let action: String
 }
 
-struct ProxyGateStatusModel: Codable, Sendable {
+struct ProxyGateStatusModel: Codable, Sendable, Equatable {
     let running: Bool
     let mode: String
     let reason: String?
@@ -455,21 +456,9 @@ struct ProxyGateStatusModel: Codable, Sendable {
     let recent_audit: [GateAuditEntryModel]
 
     var isOpen: Bool { running && mode == "open" }
-    var isFrozenOrTripped: Bool { running && (mode == "frozen_sleep" || mode == "tripped_drift" || mode == "paused") }
-
-    var modeDisplayText: String {
-        if !running { return "未启动" }
-        switch mode {
-        case "open": return "0ms 放行中"
-        case "frozen_sleep": return "休眠冻结中"
-        case "tripped_drift": return "出口变化 · 已断开"
-        case "paused": return "手动阻断中"
-        default: return mode
-        }
-    }
 }
 
-struct PfGuardStatusModel: Codable, Sendable {
+struct PfGuardStatusModel: Codable, Sendable, Equatable {
     let anchor_name: String
     let anchor_file_exists: Bool
     let pf_conf_hooked: Bool
@@ -505,7 +494,7 @@ struct AegisIdentityModel: Codable, Sendable, Equatable {
     }
 }
 
-struct AegisStatusModel: Codable, Sendable {
+struct AegisStatusModel: Codable, Sendable, Equatable {
     let brand: String
     let installed: Bool
     let app_path: String?

@@ -1,8 +1,13 @@
 import Cocoa
+import Darwin
 
 // Aegis — the native, isolated browser of the Claude Shield suite.
-// Pin the engine language BEFORE AppKit/WebKit initialise: it drives navigator.language,
-// the Intl default locale and Date strings in every web process (verified on macOS 27).
+// Drop shell-inherited TZ/LANG/LC_ALL so the engine pins control locale/timezone cleanly,
+// then pin the engine language BEFORE AppKit/WebKit initialise (drives navigator.language,
+// Intl default locale and Date strings in every web process).
+unsetenv("TZ")
+unsetenv("LANG")
+unsetenv("LC_ALL")
 AegisIdentityPin.pinLanguage()
 
 MainActor.assumeIsolated {

@@ -143,9 +143,13 @@ fn synthesize_primary(cfg: &ShieldConfig) -> IdentityProfile {
 }
 
 fn save_profiles(cfg: &ShieldConfig, store: &ProfileStoreSnapshot) -> Result<(), String> {
-    fs::create_dir_all(&cfg.config_dir).map_err(|e| format!("无法创建配置目录: {}", e))?;
-    cfg.write_cache_json(PROFILES_FILE, store);
-    Ok(())
+    cfg.write_config_json(PROFILES_FILE, store)
+}
+
+fn is_safe_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Sync the active profile's network parameters back to the flat config files read by the
@@ -155,22 +159,26 @@ fn apply_active_profile_to_disk(
     profile: &IdentityProfile,
     trip_gate_and_stop_aegis: bool,
 ) -> Result<(), String> {
-    fs::create_dir_all(&cfg.config_dir).map_err(|e| format!("无法创建配置目录: {}", e))?;
+    crate::fs_atomic::ensure_dir_private(&cfg.config_dir)
+        .map_err(|e| format!("无法创建配置目录: {}", e))?;
     if !profile.expected_ip.is_empty() && profile.expected_ip != "未配置" {
-        fs::write(
-            cfg.config_dir.join("expected_ip"),
-            format!("{}\n", profile.expected_ip),
+        crate::fs_atomic::write_atomic(
+            &cfg.config_dir.join("expected_ip"),
+            format!("{}\n", profile.expected_ip).as_bytes(),
+            0o600,
         )
         .map_err(|e| format!("写入 expected_ip 失败: {}", e))?;
     }
-    fs::write(
-        cfg.config_dir.join("proxy_port"),
-        format!("{}\n", profile.proxy_port),
+    crate::fs_atomic::write_atomic(
+        &cfg.config_dir.join("proxy_port"),
+        format!("{}\n", profile.proxy_port).as_bytes(),
+        0o600,
     )
     .map_err(|e| format!("写入 proxy_port 失败: {}", e))?;
-    fs::write(
-        cfg.config_dir.join("target_tz"),
-        format!("{}\n", profile.target_tz),
+    crate::fs_atomic::write_atomic(
+        &cfg.config_dir.join("target_tz"),
+        format!("{}\n", profile.target_tz).as_bytes(),
+        0o600,
     )
     .map_err(|e| format!("写入 target_tz 失败: {}", e))?;
 
@@ -194,14 +202,12 @@ fn apply_active_profile_to_disk(
     }
     if trip_gate_and_stop_aegis {
         let _ = send_gate_control(&updated_cfg, "trip", Some("profile_switch"));
-        if crate::aegis_install::is_real_home(cfg) {
-            crate::aegis_install::stop_running_aegis(cfg);
-        }
+        crate::space_switch::close_space_apps(cfg);
     }
     Ok(())
 }
 
-fn ensure_profile_cli_settings(dir: &Path, cfg: &ShieldConfig, profile: &IdentityProfile) {
+pub(crate) fn ensure_profile_cli_settings(dir: &Path, cfg: &ShieldConfig, profile: &IdentityProfile) {
     let settings_path = dir.join("settings.json");
     let mut val: serde_json::Value = fs::read_to_string(&settings_path)
         .ok()
@@ -233,6 +239,7 @@ fn ensure_profile_cli_settings(dir: &Path, cfg: &ShieldConfig, profile: &Identit
             env_obj.insert("all_proxy".to_string(), serde_json::json!(&proxy_socks));
             env_obj.insert("NO_PROXY".to_string(), serde_json::json!("localhost,127.0.0.1,::1"));
             env_obj.insert("no_proxy".to_string(), serde_json::json!("localhost,127.0.0.1,::1"));
+            env_obj.insert("NODE_OPTIONS".to_string(), serde_json::json!("--dns-result-order=ipv4first"));
             env_obj.insert("NODE_USE_ENV_PROXY".to_string(), serde_json::json!("1"));
             env_obj.insert("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(), serde_json::json!("1"));
             env_obj.insert("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), serde_json::json!("1"));
@@ -246,7 +253,7 @@ fn ensure_profile_cli_settings(dir: &Path, cfg: &ShieldConfig, profile: &Identit
         }
     }
     if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-        let _ = fs::write(&settings_path, format!("{}\n", pretty));
+        let _ = crate::fs_atomic::write_atomic(&settings_path, format!("{}\n", pretty).as_bytes(), 0o600);
     }
 }
 
@@ -348,10 +355,10 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
             }
         }
     };
-    if input.proxy_port == 0 {
+    if input.proxy_port == 0 || (cfg.gate_enabled && input.proxy_port == cfg.gate_port) {
         return ProfileActionOutcome {
             ok: false,
-            message: "请输入有效的本地代理端口（1–65535）".to_string(),
+            message: format!("本地代理端口不能为 0 或与 0ms 保护闸门端口（{}）相同", cfg.gate_port),
             store,
         };
     }
@@ -548,29 +555,29 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
     }
 
     let removed = store.profiles.remove(idx);
-    if let Some(ref cli_dir) = removed.cli_config_dir {
-        let dir_path = PathBuf::from(cli_dir);
-        let safe_root = cfg.config_dir.join("profiles");
-        if dir_path.starts_with(&safe_root) {
-            if let Some(parent) = dir_path.parent() {
-                let _ = fs::remove_dir_all(parent);
+    if is_safe_profile_id(&removed.id) {
+        if let Some(ref cli_dir) = removed.cli_config_dir {
+            let dir_path = PathBuf::from(cli_dir);
+            let safe_root = cfg.config_dir.join("profiles");
+            let has_parent_dir = dir_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+            if !has_parent_dir && dir_path.starts_with(&safe_root) {
+                if let Some(parent) = dir_path.parent() {
+                    if parent != safe_root && parent.starts_with(&safe_root) {
+                        let _ = fs::remove_dir_all(parent);
+                    }
+                }
             }
         }
+        let aegis_prof_dir = cfg
+            .home_dir
+            .join("Library/Application Support/Aegis/profiles")
+            .join(&removed.id);
+        if aegis_prof_dir.exists() {
+            let _ = fs::remove_dir_all(&aegis_prof_dir);
+        }
     }
-    let aegis_prof_dir = cfg
-        .home_dir
-        .join("Library/Application Support/Aegis/profiles")
-        .join(&removed.id);
-    if aegis_prof_dir.exists() {
-        let _ = fs::remove_dir_all(&aegis_prof_dir);
-    }
-
-    let switched = if store.active_profile_id == removed.id {
-        store.active_profile_id = store.profiles[0].id.clone();
-        true
-    } else {
-        false
-    };
 
     if let Err(e) = save_profiles(cfg, &store) {
         return ProfileActionOutcome {
@@ -578,9 +585,6 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
             message: e,
             store,
         };
-    }
-    if switched {
-        let _ = apply_active_profile_to_disk(cfg, &store.profiles[0], true);
     }
 
     ProfileActionOutcome {

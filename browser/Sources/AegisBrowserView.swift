@@ -111,20 +111,29 @@ private struct AegisTabItem: View {
     @StateObject private var hovering = AegisLocal(false)
 
     var body: some View {
-        HStack(spacing: 7) {
-            AegisFavicon(tab: tab, palette: palette)
-            Text(tab.title)
-                .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
-                .foregroundColor(isActive ? palette.inkPrimary : palette.labelColor)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 2)
+        HStack(spacing: 4) {
+            Button(action: onSelect) {
+                HStack(spacing: 7) {
+                    AegisFavicon(tab: tab, palette: palette)
+                    Text(tab.title)
+                        .font(isActive ? ShieldType.captionSemibold : ShieldType.captionMedium)
+                        .foregroundColor(isActive ? palette.inkPrimary : palette.labelColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 2)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundColor(palette.subtleLabelColor)
                     .frame(width: 19, height: 19)
                     .background(Circle().fill(hovering.value ? palette.recessedTray : Color.clear))
+                    .contentShape(Circle())
             }
             .buttonStyle(ShieldTonalPressStyle())
             .opacity(isActive || hovering.value ? 1 : 0)
@@ -144,7 +153,6 @@ private struct AegisTabItem: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
         .onHover { hovering.value = $0 }
-        .simultaneousGesture(TapGesture().onEnded(onSelect))
         .help(tab.url?.absoluteString ?? tab.title)
     }
 }
@@ -177,16 +185,18 @@ struct AegisFavicon: View {
 // MARK: Content + Isolated Loading Bar (zero full-toolbar re-diff during load)
 
 private struct AegisLoadingProgressBar: View {
-    @ObservedObject var tab: AegisTab
+    @ObservedObject var progress: AegisTabProgress
+    let isLoading: Bool
+    let isStartPage: Bool
     let palette: ShieldPalette
 
     var body: some View {
-        if tab.isLoading && !tab.isStartPage {
+        if isLoading && !isStartPage {
             GeometryReader { geo in
                 Rectangle()
                     .fill(palette.safeGreen)
-                    .frame(width: max(28, geo.size.width * CGFloat(tab.progress)), height: 2.5)
-                    .animation(.easeOut(duration: 0.18), value: tab.progress)
+                    .frame(width: max(28, geo.size.width * CGFloat(progress.value)), height: 2.5)
+                    .animation(.easeOut(duration: 0.18), value: progress.value)
             }
             .frame(height: 2.5)
         }
@@ -225,7 +235,12 @@ private struct AegisContentArea: View {
                     AegisGuardPanel(model: model, guardian: guardian, palette: palette)
                 }
             }
-            AegisLoadingProgressBar(tab: tab, palette: palette)
+            AegisLoadingProgressBar(
+                progress: tab.progressModel,
+                isLoading: tab.isLoading,
+                isStartPage: tab.isStartPage,
+                palette: palette
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .topTrailing) {
@@ -422,6 +437,22 @@ private struct AegisGuardPanel: View {
                     ("当前身份", guardian.identity?.profile_name ?? tz)
                 ],
                 primary: ("重新检测", { model.recheckExit() }),
+                secondary: ("打开控制台", { AegisShell.openShield(radarOnly: false) }),
+                palette: palette
+            )
+        case .profileChanged:
+            AegisNoticePanel(
+                icon: "person.2.badge.key.fill",
+                badge: "隔离保护",
+                tint: palette.warnAmber,
+                isCritical: false,
+                title: "身份空间已切换，请重启 Aegis",
+                detail: "\(guardian.statusDetail)。为防止跨账号 Cookie 与出口 IP 关联，当前窗口已永久锁定联网。",
+                metrics: [
+                    ("原空间", guardian.identity?.profile_name ?? "—"),
+                    ("原锁定节点", expected)
+                ],
+                primary: ("重启并进入新空间", { guardian.relaunchForNewSpace() }),
                 secondary: ("打开控制台", { AegisShell.openShield(radarOnly: false) }),
                 palette: palette
             )

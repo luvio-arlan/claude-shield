@@ -66,7 +66,15 @@ pub(crate) fn remove_shell_path_block(rc_path: &Path) -> bool {
     if !final_text.is_empty() {
         final_text.push('\n');
     }
-    fs::write(rc_path, final_text).is_ok()
+    crate::fs_atomic::write_atomic(rc_path, final_text.as_bytes(), 0o644).is_ok()
+}
+
+fn is_valid_bundle_id(bid: &str) -> bool {
+    !bid.is_empty()
+        && bid.len() <= 128
+        && bid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
@@ -90,28 +98,26 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
     if is_real_home(cfg) {
-        let _ = Command::new("/usr/bin/chflags")
-            .args(["nohidden", vault_dir.to_str().unwrap_or("")])
-            .status();
+        if vault_dir.exists() {
+            let _ = Command::new("/usr/bin/chflags").arg("nohidden").arg(&vault_dir).status();
+        }
 
         if vault_app.exists() {
-            let _ = Command::new("/usr/bin/chflags")
-                .args(["nohidden", vault_app.to_str().unwrap_or("")])
-                .status();
+            let _ = Command::new("/usr/bin/chflags").arg("nohidden").arg(&vault_app).status();
 
             if !apps_dst.exists() {
                 let moved = Command::new("/bin/mv")
-                    .args([vault_app.to_str().unwrap_or(""), "/Applications/Claude.app"])
+                    .arg(&vault_app)
+                    .arg(&apps_dst)
                     .status()
                     .map(|s| s.success())
                     .unwrap_or(false);
                 if moved {
-                    let _ = Command::new("/usr/bin/chflags")
-                        .args(["nohidden", "/Applications/Claude.app"])
-                        .status();
+                    let _ = Command::new("/usr/bin/chflags").arg("nohidden").arg(&apps_dst).status();
                     if Path::new(lsreg).exists() {
                         let _ = Command::new(lsreg)
-                            .args(["-f", "/Applications/Claude.app"])
+                            .arg("-f")
+                            .arg(&apps_dst)
                             .stdout(Stdio::null())
                             .stderr(Stdio::null())
                             .status();
@@ -124,7 +130,8 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                 let _ = fs::remove_dir_all(&vault_app);
                 if Path::new(lsreg).exists() {
                     let _ = Command::new(lsreg)
-                        .args(["-f", "/Applications/Claude.app"])
+                        .arg("-f")
+                        .arg(&apps_dst)
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status();
@@ -156,7 +163,7 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                             "TZ", "LANG", "LC_ALL",
                             "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
                             "http_proxy", "https_proxy", "all_proxy",
-                            "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY",
+                            "NO_PROXY", "no_proxy", "NODE_OPTIONS", "NODE_USE_ENV_PROXY",
                             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
                             "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
                             "CLAUDE_CODE_ENABLE_TELEMETRY",
@@ -194,7 +201,7 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                 }
                 if touched {
                     if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                        let _ = fs::write(&settings_path, format!("{}\n", pretty));
+                        let _ = crate::fs_atomic::write_atomic(&settings_path, format!("{}\n", pretty).as_bytes(), 0o600);
                     }
                     restored.push("已还原 ~/.claude/settings.json（恢复原有环境变量并清除注入项）".to_string());
                 }
@@ -208,6 +215,17 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
         Err(e) => warnings.push(e),
     }
 
+    // Disable kernel pf guard BEFORE deleting claude-shield-core so the root helper / binary is still available.
+    if is_real_home(cfg) && (Path::new(PF_ANCHOR_PATH).exists() || Path::new(PF_DAEMON_PLIST).exists()) {
+        match disable_pf_guard() {
+            Ok(msg) => restored.push(msg),
+            Err(_) => warnings.push(format!(
+                "检测到系统级内核 pf 锚点仍存在，请在界面确认管理员授权或执行: sudo {} pf-guard reset",
+                crate::pf_guard::PF_HELPER_PATH
+            )),
+        }
+    }
+
     let local_bin = home.join(".local/bin");
     let mut removed_cli = false;
 
@@ -218,6 +236,11 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                 && fs::remove_file(&claude_wrapper).is_ok()
             {
                 removed_cli = true;
+                if let Some(ref orig_target) = backup_meta.orig_claude_symlink {
+                    if std::os::unix::fs::symlink(orig_target, &claude_wrapper).is_ok() {
+                        restored.push("已恢复原生 Claude Code CLI 符号链接 (~/.local/bin/claude)".to_string());
+                    }
+                }
             }
         }
     }
@@ -235,32 +258,41 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
         restored.push("已移除 Claude Code CLI 代理门禁与 OAuth 弹窗拦截器".to_string());
     }
 
-    let mut cleaned_rc = false;
+    let mut cleaned_rc_names = Vec::new();
     if remove_shell_path_block(&home.join(".zshrc")) {
-        cleaned_rc = true;
+        cleaned_rc_names.push("~/.zshrc");
     }
     if remove_shell_path_block(&home.join(".bash_profile")) {
-        cleaned_rc = true;
+        cleaned_rc_names.push("~/.bash_profile");
     }
-    if cleaned_rc {
-        restored.push("已清理 Shell 配置 (~/.zshrc) 中的路径注入块".to_string());
+    if !cleaned_rc_names.is_empty() {
+        restored.push(format!("已清理 Shell 配置 ({}) 中的路径注入块", cleaned_rc_names.join("、")));
     }
 
     let (aegis_restored, aegis_warnings) = remove_aegis(cfg);
     restored.extend(aegis_restored);
     warnings.extend(aegis_warnings);
 
+    let space_launchers_dir = home.join("Applications/Claude Shield 空间");
+    if is_real_home(cfg) && space_launchers_dir.exists() && fs::remove_dir_all(&space_launchers_dir).is_ok() {
+        restored.push("已清理身份空间启动图标（~/Applications/Claude Shield 空间）".to_string());
+    }
+
     // Restore previous system default browser (if Claude Shield registered as router) before wiping config_dir.
+    // Passes validated bundle ID via argv (zero code interpolation).
     if is_real_home(cfg) {
         if let Ok(prev_bid) = fs::read_to_string(config_dir.join("previous_default_browser")) {
             let bid = prev_bid.trim();
-            if !bid.is_empty() && bid != "com.local.claude.shield" {
-                let swift_restore = format!(
-                    "import CoreServices; let s = \"{}\" as CFString; LSSetDefaultHandlerForURLScheme(\"http\" as CFString, s); LSSetDefaultHandlerForURLScheme(\"https\" as CFString, s)",
-                    bid.replace('"', "")
-                );
+            if is_valid_bundle_id(bid) && bid != "com.local.claude.shield" {
+                const RESTORE_SWIFT: &str = r#"import CoreServices
+let args = CommandLine.arguments
+if args.count >= 2 {
+    let s = args[1] as CFString
+    _ = LSSetDefaultHandlerForURLScheme("http" as CFString, s)
+    _ = LSSetDefaultHandlerForURLScheme("https" as CFString, s)
+}"#;
                 if Command::new("/usr/bin/swift")
-                    .args(["-e", &swift_restore])
+                    .args(["-e", RESTORE_SWIFT, "--", bid])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
@@ -281,16 +313,6 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
         let shield_app = Path::new("/Applications/Claude Shield.app");
         if shield_app.exists() && fs::remove_dir_all(shield_app).is_ok() {
             restored.push("已移除 /Applications/Claude Shield.app".to_string());
-        }
-    }
-
-    if is_real_home(cfg) && (Path::new(PF_ANCHOR_PATH).exists() || Path::new(PF_DAEMON_PLIST).exists()) {
-        match disable_pf_guard() {
-            Ok(msg) => restored.push(msg),
-            Err(_) => warnings.push(
-                "检测到系统级内核 pf 锚点仍存在，请在界面确认管理员授权或执行: sudo claude-shield-core pf-guard reset"
-                    .to_string(),
-            ),
         }
     }
 

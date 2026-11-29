@@ -16,10 +16,20 @@ def check_swift_guardrails(errors: list[str]) -> None:
 
     all_swift = "\n".join(p.read_text(encoding="utf-8") for p in files)
 
+    console_ui_names = {
+        "ClawdGuardianCard.swift",
+        "GuardianPromotionSheet.swift",
+        "SpaceEditorSheet.swift",
+        "PhoneCheckSheet.swift",
+        "LaunchGuardView.swift",
+        "OnboardingWizardView.swift",
+        "PfRulesInspectorView.swift",
+        "NodeSwitchViews.swift",
+    }
     dashboard_texts = [
         (p.name, p.read_text(encoding="utf-8"))
         for p in files
-        if p.name.startswith("Dashboard") and p.name != "DashboardState.swift"
+        if (p.name.startswith("Dashboard") and p.name != "DashboardState.swift") or p.name in console_ui_names
     ]
     for name, body in dashboard_texts:
         if ".onTapGesture" in body:
@@ -152,6 +162,26 @@ def check_swift_guardrails(errors: list[str]) -> None:
                     "Use `guard let sumURL = info.checksumURL else { throw UpdateError.missingChecksumAsset }` so updates always fail closed.",
                 )
             )
+        if '"--verify", "--deep", "--strict"' not in updater_text or "willPerformHTTPRedirection" not in updater_text:
+            errors.append(
+                fail(
+                    "UPDATER_VERIFY_SIGNATURE_AND_REDIRECTS",
+                    "app/Sources/Updater.swift does not verify extracted app codesign or redirect host trust.",
+                    "Verify `codesign --verify --deep --strict` before bundle swap and validate HTTP redirects via `willPerformHTTPRedirection`.",
+                )
+            )
+
+    hero_path = APP_SOURCES_DIR / "DashboardEventsHero.swift"
+    if hero_path.exists():
+        hero_text = hero_path.read_text(encoding="utf-8")
+        if "gateState: LiveGateState" not in hero_text or "case .stopped:" not in hero_text or "case .unknown:" not in hero_text:
+            errors.append(
+                fail(
+                    "EVENTS_ZERO_FAKE_GATE_STATE",
+                    "DashboardEventsHero.swift does not distinguish stopped/unknown gate states via LiveGateState.",
+                    "Pass 4-state `LiveGateState` (`.open`, `.paused`, `.stopped`, `.unknown`) so a stopped gate never displays green '静默守护中'.",
+                )
+            )
 
     vm_path = APP_SOURCES_DIR / "ShieldViewModel.swift"
     if vm_path.exists():
@@ -282,6 +312,12 @@ def check_aegis_invariants(errors: list[str]) -> None:
         ("AEGIS_NO_CRYPTIC_BANG_UI",
          all("bangPrefix" not in t and not re.search(r'"!(g|d|p|b)"', t) for t in texts.values()),
          "Do not expose cryptic `!g`/`!d`/`!p`/`!b` bang symbols in Aegis UI; use clear plain-language search engine subtitles."),
+        ("AEGIS_HARDENED_SECURITY",
+         'case profileChanged(' in texts.get("AegisGuard.swift", "")
+         and 'proxy.excludedDomains = ["localhost", "127.0.0.1", "::1"]' in engine
+         and "localTopWhitelist" in engine
+         and "saveTask?.cancel()" in store,
+         "Keep Aegis `.profileChanged` terminal, exclude loopback from CONNECT proxy, anchor `localTopWhitelist`, and reset AegisStore synchronously on profile switch."),
     ]
     pin_idx = main.find("AegisIdentityPin.pinLanguage()")
     app_idx = main.find("NSApplication.shared")
@@ -308,7 +344,20 @@ def check_product_simplicity(errors: list[str]) -> None:
         for banned in ("Camoufox", "fingerprint_chromium", "Fingerprint-Chromium", "regenerate_fingerprint", "external_clipboard"):
             if banned in text:
                 errors.append(fail("NO_MULTI_ENGINE_BROWSER", f"Found legacy multi-engine token `{banned}` in {p.relative_to(ROOT)}.", "Aegis is the single engine; do not reintroduce engine tiers or fingerprint seeds."))
-    ui_files = [p for p in swift_files() if p.name.startswith(("Dashboard", "Popover"))]
+    ui_files = [
+        p for p in swift_files()
+        if p.name.startswith(("Dashboard", "Popover"))
+        or p.name in {
+            "ClawdGuardianCard.swift",
+            "GuardianPromotionSheet.swift",
+            "SpaceEditorSheet.swift",
+            "PhoneCheckSheet.swift",
+            "LaunchGuardView.swift",
+            "OnboardingWizardView.swift",
+            "PfRulesInspectorView.swift",
+            "NodeSwitchViews.swift",
+        }
+    ]
     banned_copy = ("Tier ", "三级", "指纹种子", "刷新指纹", "内核护盾", "内核锁死", "手动阻断闸门", "放行 / 启动闸门", "CDP", "Camoufox")
     for p in ui_files:
         text = p.read_text(encoding="utf-8")
@@ -330,20 +379,24 @@ def check_user_local_clock(errors: list[str]) -> None:
 def check_identity_spaces(errors: list[str]) -> None:
     """身份空间: one exit per identity (shared exit = linked accounts), edited in ONE place."""
     profiles_rs = (ROOT / "core" / "src" / "profiles.rs").read_text(encoding="utf-8")
-    section = (APP_SOURCES_DIR / "DashboardProfilesSection.swift").read_text(encoding="utf-8")
+    editor_path = APP_SOURCES_DIR / "SpaceEditorSheet.swift"
+    editor = editor_path.read_text(encoding="utf-8") if editor_path.exists() else ""
+    settings = (APP_SOURCES_DIR / "DashboardSettingsSection.swift").read_text(encoding="utf-8")
     state = (APP_SOURCES_DIR / "DashboardState.swift").read_text(encoding="utf-8")
     upsert = profiles_rs[profiles_rs.find("pub fn upsert_profile"):profiles_rs.find("pub fn switch_active_profile")]
     if "p.expected_ip == clean_ip" not in upsert or "关联" not in upsert:
         errors.append(fail("PROFILE_UNIQUE_EXIT", "upsert_profile no longer refuses an exit IP already used by another identity.", "Two identities on one exit link their accounts — keep the duplicate-exit guard in core/src/profiles.rs."))
-    begin = section[section.find("func beginNewIdentity"):section.find("private var newIdentityEditor")]
-    if 'draftProfileIP.value = ""' not in begin:
-        errors.append(fail("PROFILE_UNIQUE_EXIT", "New identity editor prefills the current exit IP.", "Start with an empty IP; a new identity needs a different node's exit."))
+    if '_draftProfileIP = StateObject(wrappedValue: LocalState(""))' not in editor:
+        errors.append(fail("PROFILE_UNIQUE_EXIT", "New identity editor prefills the current exit IP.", "Start with an empty IP in SpaceEditorSheet.swift; a new identity needs a different node's exit."))
     actions = (APP_SOURCES_DIR / "ShieldViewModelActions.swift").read_text(encoding="utf-8")
     up = actions[actions.find("func upsertProfile("):actions.find("func switchProfile(")]
     if "if networkChanged { self.refresh(" not in up or "&& network_changed" not in profiles_rs:
         errors.append(fail("PROFILE_QUIET_EDIT", "A name/color/node-binding edit re-probes the exit (radar flashes 异常).", "Only re-apply + refresh when expected_ip / proxy_port / target_tz actually change (Swift `networkChanged`, Rust `network_changed`)."))
-    if re.search(r"^\s*case profiles\b", state, re.M):
-        errors.append(fail("PROFILE_SINGLE_EDITOR", "A separate 身份空间 Console page is back.", "Identities live in 防护设置 → 出口与身份空间 so an exit is edited in exactly one place."))
+    if not re.search(r"^\s*case spaces\b", state, re.M) or any(tok in settings for tok in ("expectedIP", "targetTZ", "ShieldTimezonePicker", "proxyPortText")):
+        errors.append(fail("PROFILE_SINGLE_EDITOR", "Exit/IP editing is duplicated outside the dedicated 身份空间 tab.", "Keep identities and exit editing solely in the 「身份空间」 tab (`case spaces`), never duplicated inside 系统设置."))
+    uninstall_rs = (ROOT / "core" / "src" / "uninstall.rs").read_text(encoding="utf-8")
+    if "Claude Shield 空间" not in uninstall_rs:
+        errors.append(fail("SPACE_UNINSTALL_CLEANUP", "core/src/uninstall.rs does not clean up ~/Applications/Claude Shield 空间.", "Remove generated space launcher bundles on uninstall (guarded by is_real_home)."))
 
 
 def check_space_transition(errors: list[str]) -> None:

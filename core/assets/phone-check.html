@@ -167,9 +167,11 @@ function render(result) {
   const badge = el("span", { cls: "badge", style: "color:" + color + ";background:color-mix(in srgb," + color + " 15%,transparent)" },
     (LEVEL_ICON[level.tone] || "?") + "  " + (level.grade === "?" ? level.label : level.grade + " · " + level.label));
   const same = result.phone_ip && result.phone_ip === result.mac_ip;
-  const sameCountry = result.phone_country && result.phone_country === result.mac_country;
-  const linkText = same ? "= 同一出口" : sameCountry ? "⇄ 同一地区" : (result.phone_ip && result.mac_ip ? "≠ 不同国家" : "? 无法比对");
-  const linkColor = same || sameCountry ? "var(--good)" : (result.phone_ip && result.mac_ip ? "var(--danger)" : "var(--unknown)");
+  const bothCountries = !!(result.phone_country && result.mac_country);
+  const sameCountry = bothCountries && result.phone_country === result.mac_country;
+  const diffCountry = bothCountries && result.phone_country !== result.mac_country;
+  const linkText = same ? "= 同一出口" : sameCountry ? "⇄ 同一地区" : diffCountry ? "≠ 不同国家" : (result.phone_ip && result.mac_ip ? "! 地区待确认" : "? 无法比对");
+  const linkColor = same || sameCountry ? "var(--good)" : diffCountry ? "var(--danger)" : (result.phone_ip && result.mac_ip ? "var(--warn)" : "var(--unknown)");
   const side = (label, ip, cc) => el("div", { cls: "side" }, el("small", {}, label), el("div", {}, (ip || "未知") + (cc ? "  " + cc : "")));
   const lost = (result.items || []).reduce((a, i) => a + (i.penalty || 0), 0);
   hero.replaceChildren(
@@ -217,15 +219,18 @@ function render(result) {
 }
 
 async function run() {
-  const [ip, ip64, rtc] = await Promise.all([
+  const [ip, ip6Only, ip64, rtc] = await Promise.all([
     echoIp("https://api.ipify.org?format=json"),
+    echoIp("https://api6.ipify.org?format=json"),
     echoIp("https://api64.ipify.org?format=json"),
     webrtcProbe()
   ]);
+  const v6Found = (ip6Only && ip6Only.includes(":")) ? ip6Only : (ip64 && ip64.includes(":") ? ip64 : null);
+  const ipv6Status = v6Found ? "ok" : (ip || ip64 ? "ok" : "failed");
   let tz = null;
   try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) {}
   const report = {
-    ip, ipv6: ip64, ipv6_status: ip64 ? "ok" : "failed",
+    ip, ipv6: v6Found || ip64, ipv6_status: ipv6Status,
     webrtc_ips: rtc.ips, webrtc_status: rtc.status,
     timezone: tz, languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean).slice(0, 5)
   };

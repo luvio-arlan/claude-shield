@@ -14,12 +14,14 @@ final class ShieldEventsStore: ObservableObject {
 
     @Published private(set) var events: [ShieldEventModel] = []
     @Published private(set) var summary: ShieldEventsWeeklySummaryModel?
+    @Published private(set) var boardSnapshot: GuardianBoardSnapshot = GuardianBoardSnapshot.build(events: [], summary: nil)
     @Published private(set) var hasLoaded = false
     @Published var weeklyDigestEnabled: Bool {
         didSet { UserDefaults.standard.set(weeklyDigestEnabled, forKey: Self.digestKey) }
     }
 
-    @Published private(set) var isRefreshing = false
+    private var isRefreshing = false
+    private var lastSnapshotHour: Int64 = Int64(Date().timeIntervalSince1970) / 3600
 
     private var wakeObserver: NSObjectProtocol?
 
@@ -45,7 +47,10 @@ final class ShieldEventsStore: ObservableObject {
             let s = CoreWorkerClient.shared.fetchWeeklyEventSummary()
             await MainActor.run {
                 let store = ShieldEventsStore.shared
-                if let s { store.summary = s }
+                if let s, s != store.summary {
+                    store.summary = s
+                    store.rebuildSnapshotIfNeeded(force: true)
+                }
                 if checkDigest, let s { store.maybeSendWeeklyDigest(s) }
             }
         }
@@ -60,12 +65,31 @@ final class ShieldEventsStore: ObservableObject {
             let s = CoreWorkerClient.shared.fetchWeeklyEventSummary()
             await MainActor.run {
                 let store = ShieldEventsStore.shared
+                var changed = false
                 // Keep on-disk (chronological) order: same-second trip → restore pairs stay ordered.
-                if let list, list != store.events { store.events = list }
-                if let s, s != store.summary { store.summary = s }
-                store.hasLoaded = true
+                if let list, list != store.events {
+                    store.events = list
+                    changed = true
+                }
+                if let s, s != store.summary {
+                    store.summary = s
+                    changed = true
+                }
+                store.rebuildSnapshotIfNeeded(force: changed || !store.hasLoaded)
+                if !store.hasLoaded { store.hasLoaded = true }
                 store.isRefreshing = false
             }
+        }
+    }
+
+    private func rebuildSnapshotIfNeeded(force: Bool) {
+        let now = Date()
+        let curHour = Int64(now.timeIntervalSince1970) / 3600
+        guard force || curHour != lastSnapshotHour else { return }
+        lastSnapshotHour = curHour
+        let next = GuardianBoardSnapshot.build(events: events, summary: summary, now: now)
+        if next != boardSnapshot {
+            boardSnapshot = next
         }
     }
 
@@ -92,12 +116,19 @@ final class ShieldEventsStore: ObservableObject {
         func esc(_ s: String) -> String {
             s.replacingOccurrences(of: "\\", with: "\\\\")
                 .replacingOccurrences(of: "\"", with: "'")
+                .replacingOccurrences(of: "\r", with: " ")
                 .replacingOccurrences(of: "\n", with: " ")
         }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", "display notification \"\(esc(body))\" with title \"\(esc(title))\""]
-        try? proc.run()
+        let script = "display notification \"\(esc(body))\" with title \"\(esc(title))\""
+        Task.detached(priority: .utility) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", script]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+            proc.waitUntilExit()
+        }
     }
 }
 

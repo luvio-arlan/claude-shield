@@ -8,16 +8,18 @@
 //!   is 404. It never forwards or proxies traffic. Hand-rolled std `TcpListener`, no new deps.
 
 use crate::config::ShieldConfig;
-use crate::phone_check_verdict::{evaluate, mac_exit, score_ip, PhoneCheckResult, PhoneReport};
+use crate::phone_check_verdict::{evaluate, intel_from_phase2, mac_exit, score_ip, PhoneCheckResult, PhoneReport};
 use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const PHONE_CHECK_TTL_SECS: u64 = 300;
 const MAX_HEAD_BYTES: usize = 8 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024;
+const MAX_CONCURRENT_CONNS: usize = 8;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const SCORE_TIMEOUT: Duration = Duration::from_secs(15);
 const PAGE_HTML: &str = include_str!("../assets/phone-check.html");
@@ -63,12 +65,87 @@ fn csprng_token() -> Option<String> {
     Some(b.iter().map(|x| format!("{:02x}", x)).collect())
 }
 
-/// This Mac's private Wi-Fi/Ethernet IPv4 (never the TUN `utun*` address, never a public IP).
+/// Zero-fork private Wi-Fi/Ethernet IPv4 discovery via POSIX `getifaddrs`
+/// (prefers `en0..en15`, skips `utun*`/`lo*`/`bridge*`, never returns a public IP).
+#[cfg(target_os = "macos")]
 fn lan_ipv4() -> Option<Ipv4Addr> {
-    (0..9).find_map(|n| {
-        let out = std::process::Command::new("/usr/sbin/ipconfig").args(["getifaddr", &format!("en{}", n)]).output().ok()?;
-        String::from_utf8_lossy(&out.stdout).trim().parse::<Ipv4Addr>().ok().filter(|ip| ip.is_private())
-    })
+    use std::ffi::{c_char, c_void, CStr};
+
+    #[repr(C)]
+    struct SockAddr {
+        sa_len: u8,
+        sa_family: u8,
+        sa_data: [c_char; 14],
+    }
+
+    #[repr(C)]
+    struct SockAddrIn {
+        sin_len: u8,
+        sin_family: u8,
+        sin_port: u16,
+        sin_addr: u32,
+        sin_zero: [c_char; 8],
+    }
+
+    #[repr(C)]
+    struct IfAddrs {
+        ifa_next: *mut IfAddrs,
+        ifa_name: *mut c_char,
+        ifa_flags: u32,
+        ifa_addr: *mut SockAddr,
+        ifa_netmask: *mut SockAddr,
+        ifa_dstaddr: *mut SockAddr,
+        ifa_data: *mut c_void,
+    }
+
+    extern "C" {
+        fn getifaddrs(ifap: *mut *mut IfAddrs) -> i32;
+        fn freeifaddrs(ifa: *mut IfAddrs);
+    }
+
+    const AF_INET: u8 = 2;
+    const IFF_UP: u32 = 0x1;
+    const IFF_RUNNING: u32 = 0x40;
+
+    let mut head: *mut IfAddrs = std::ptr::null_mut();
+    if unsafe { getifaddrs(&mut head) } != 0 || head.is_null() {
+        return None;
+    }
+
+    let mut best: Option<(u32, Ipv4Addr)> = None;
+    let mut cur = head;
+    while !cur.is_null() {
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() {
+            continue;
+        }
+        if (ifa.ifa_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING) {
+            continue;
+        }
+        let sa = unsafe { &*ifa.ifa_addr };
+        if sa.sa_family != AF_INET {
+            continue;
+        }
+        let Ok(name) = unsafe { CStr::from_ptr(ifa.ifa_name) }.to_str() else {
+            continue;
+        };
+        let Some(en_idx) = name.strip_prefix("en").and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let sin = unsafe { &*(ifa.ifa_addr as *const SockAddrIn) };
+        let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr));
+        if ip.is_private() && best.map(|(b, _)| en_idx < b).unwrap_or(true) {
+            best = Some((en_idx, ip));
+        }
+    }
+    unsafe { freeifaddrs(head) };
+    best.map(|(_, ip)| ip)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn lan_ipv4() -> Option<Ipv4Addr> {
+    None
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -158,38 +235,73 @@ fn is_current(generation: u64) -> bool {
 }
 
 fn serve(listener: TcpListener, generation: u64, deadline: Instant, cfg: &ShieldConfig) {
+    let active = Arc::new(AtomicUsize::new(0));
+    let mut consecutive_errs = 0u32;
     while is_current(generation) && Instant::now() < deadline {
         match listener.accept() {
             Ok((stream, _)) => {
-                if handle(stream, generation, cfg) {
-                    return;
+                consecutive_errs = 0;
+                if active.load(Ordering::Acquire) >= MAX_CONCURRENT_CONNS {
+                    drop(stream);
+                    continue;
+                }
+                active.fetch_add(1, Ordering::AcqRel);
+                let active_c = Arc::clone(&active);
+                let cfg_c = cfg.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("shield-phone-conn".into())
+                    .spawn(move || {
+                        let _ = handle(stream, generation, &cfg_c);
+                        active_c.fetch_sub(1, Ordering::AcqRel);
+                    });
+                if spawned.is_err() {
+                    active.fetch_sub(1, Ordering::AcqRel);
                 }
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(100)),
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => {
+                consecutive_errs = consecutive_errs.saturating_add(1);
+                if consecutive_errs >= 20 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     }
     let _ = snapshot(); // flips `waiting` → `expired` once the window has passed
 }
 
-struct Request {
+struct RequestHead {
     method: String,
     path: String,
-    body: Vec<u8>,
+    content_length: usize,
+    chunked: bool,
+    trailing: Vec<u8>,
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<Request> {
+fn read_with_deadline(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Option<usize> {
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        return None;
+    }
+    let _ = stream.set_read_timeout(Some(rem));
+    stream.read(buf).ok()
+}
+
+fn read_request_head(stream: &mut TcpStream, deadline: Instant) -> Option<RequestHead> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
+    let mut scan_from = 0usize;
     let head_end = loop {
-        let n = stream.read(&mut chunk).ok()?;
+        let n = read_with_deadline(stream, &mut chunk, deadline)?;
         if n == 0 {
             return None;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
+        if let Some(pos) = buf[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            break scan_from + pos + 4;
         }
+        scan_from = buf.len().saturating_sub(3);
         if buf.len() > MAX_HEAD_BYTES {
             return None;
         }
@@ -198,32 +310,52 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let mut first = head.lines().next()?.split_whitespace();
     let method = first.next()?.to_string();
     let path = first.next()?.split('?').next()?.to_string();
-    let content_length = head
-        .lines()
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
-        .unwrap_or(0);
+    let mut content_length = 0usize;
+    let mut chunked = false;
+    for (k, v) in head.lines().skip(1).filter_map(|l| l.split_once(':')) {
+        if k.trim().eq_ignore_ascii_case("content-length") {
+            content_length = v.trim().parse::<usize>().ok()?;
+        } else if k.trim().eq_ignore_ascii_case("transfer-encoding")
+            && v.to_ascii_lowercase().contains("chunked")
+        {
+            chunked = true;
+        }
+    }
     if content_length > MAX_BODY_BYTES {
         return None;
     }
-    let mut body = buf[head_end..].to_vec();
+    Some(RequestHead {
+        method,
+        path,
+        content_length,
+        chunked,
+        trailing: buf[head_end..].to_vec(),
+    })
+}
+
+fn read_request_body(
+    stream: &mut TcpStream,
+    mut body: Vec<u8>,
+    content_length: usize,
+    deadline: Instant,
+) -> Option<Vec<u8>> {
+    let mut chunk = [0u8; 2048];
     while body.len() < content_length {
-        let n = stream.read(&mut chunk).ok()?;
+        let n = read_with_deadline(stream, &mut chunk, deadline)?;
         if n == 0 {
             return None;
         }
         body.extend_from_slice(&chunk[..n]);
     }
     body.truncate(content_length);
-    Some(Request { method, path, body })
+    Some(body)
 }
 
 fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n\
-         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self' https://api.ipify.org https://api64.ipify.org; base-uri 'none'; form-action 'none'\r\n\r\n",
+         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self' https://api.ipify.org https://api6.ipify.org https://api64.ipify.org; base-uri 'none'; form-action 'none'\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
@@ -235,21 +367,24 @@ fn not_found(stream: &mut TcpStream) {
     respond(stream, "404 Not Found", "text/plain; charset=utf-8", b"Not Found");
 }
 
-/// Returns `true` once a result was accepted (server shuts down: the token is single-use).
-fn handle(mut stream: TcpStream, generation: u64, cfg: &ShieldConfig) -> bool {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let Some(req) = read_request(&mut stream) else {
-        return false;
-    };
-    let token_ok = state()
+fn token_matches(path: &str, generation: u64) -> bool {
+    state()
         .lock()
         .ok()
         .and_then(|s| (s.generation == generation && s.phase == "waiting").then(|| s.token.clone()).flatten())
-        .map(|t| req.path.strip_prefix("/c/").map(|p| constant_time_eq(p, &t)).unwrap_or(false))
-        .unwrap_or(false);
-    if !token_ok {
+        .map(|t| path.strip_prefix("/c/").map(|p| constant_time_eq(p, &t)).unwrap_or(false))
+        .unwrap_or(false)
+}
+
+/// Returns `true` once a result was accepted (server shuts down: the token is single-use).
+fn handle(mut stream: TcpStream, generation: u64, cfg: &ShieldConfig) -> bool {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let Some(req) = read_request_head(&mut stream, deadline) else {
+        return false;
+    };
+    if !token_matches(&req.path, generation) {
         not_found(&mut stream);
         return false;
     }
@@ -259,18 +394,45 @@ fn handle(mut stream: TcpStream, generation: u64, cfg: &ShieldConfig) -> bool {
             false
         }
         "POST" => {
-            let Ok(report) = serde_json::from_slice::<PhoneReport>(&req.body) else {
+            if req.chunked {
+                respond(&mut stream, "400 Bad Request", "application/json", b"{\"error\":\"chunked_unsupported\"}");
+                return false;
+            }
+            let Some(body_bytes) = read_request_body(&mut stream, req.trailing, req.content_length, deadline) else {
+                respond(&mut stream, "400 Bad Request", "application/json", b"{\"error\":\"incomplete_body\"}");
+                return false;
+            };
+            let Ok(report) = serde_json::from_slice::<PhoneReport>(&body_bytes) else {
                 respond(&mut stream, "400 Bad Request", "application/json", b"{\"error\":\"bad_report\"}");
                 return false;
             };
-            if let Ok(mut s) = state().lock() {
-                (s.phase, s.token) = ("checking", None); // single use from here on
+            // Single atomic transition: validate generation + waiting + token AND consume token.
+            let claimed = state()
+                .lock()
+                .ok()
+                .map(|mut s| {
+                    let ok = s.generation == generation
+                        && s.phase == "waiting"
+                        && s.token
+                            .as_deref()
+                            .and_then(|t| req.path.strip_prefix("/c/").map(|p| constant_time_eq(p, t)))
+                            .unwrap_or(false);
+                    if ok {
+                        (s.phase, s.token) = ("checking", None);
+                    }
+                    ok
+                })
+                .unwrap_or(false);
+            if !claimed {
+                not_found(&mut stream);
+                return false;
             }
             let result = check(cfg, &report);
             let body = serde_json::to_vec(&result).unwrap_or_default();
             if let Ok(mut s) = state().lock() {
                 if s.generation == generation {
                     (s.phase, s.result, s.url, s.deadline) = ("done", Some(result), None, None);
+                    s.generation = s.generation.wrapping_add(1);
                 }
             }
             respond(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
@@ -289,6 +451,13 @@ fn check(cfg: &ShieldConfig, report: &PhoneReport) -> PhoneCheckResult {
         .ip
         .as_deref()
         .and_then(|ip| {
+            let parsed = ip.parse::<std::net::IpAddr>().ok()?;
+            if !crate::fs_atomic::is_public_global_ip(parsed) {
+                return None;
+            }
+            if let Some(cached) = crate::purity_intel::get_cached_phase2_intel(ip) {
+                return Some(intel_from_phase2(ip, &cached));
+            }
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
             rt.block_on(async { tokio::time::timeout(SCORE_TIMEOUT, score_ip(cfg, ip)).await.ok() })
         })

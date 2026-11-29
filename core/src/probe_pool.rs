@@ -23,6 +23,9 @@ pub(crate) fn is_safe_to_probe_anthropic_api(
     if cfg.is_ip_configured() && (claude_edge.ip != cfg.expected_ip || tun.ip != cfg.expected_ip) {
         return false;
     }
+    if claude_edge.loc.is_none() && tun.loc.is_none() {
+        return false;
+    }
     if let Some(ref loc) = claude_edge.loc {
         if !is_region_supported(loc) {
             return false;
@@ -41,8 +44,7 @@ pub(crate) fn is_safe_to_probe_anthropic_api(
 /// spikes / silent idle reconnects through per-channel rolling `ChannelRttTracker`s.
 pub struct ProbePool {
     proxy_port: u16,
-    proxy_cf: Option<Client>,
-    proxy_api: Option<Client>,
+    proxy_client: Option<Client>,
     direct_v4: Option<Client>,
     last_cf_used: Option<Instant>,
     last_tun_used: Option<Instant>,
@@ -57,8 +59,7 @@ impl ProbePool {
     pub fn new(cfg: &ShieldConfig) -> Self {
         let mut pool = Self {
             proxy_port: cfg.proxy_port,
-            proxy_cf: None,
-            proxy_api: None,
+            proxy_client: None,
             direct_v4: None,
             last_cf_used: None,
             last_tun_used: None,
@@ -78,10 +79,9 @@ impl ProbePool {
 
     fn ensure_clients(&mut self, cfg: &ShieldConfig, force_reset: bool) {
         let port_changed = self.proxy_port != cfg.proxy_port;
-        if force_reset || port_changed || self.proxy_cf.is_none() || self.proxy_api.is_none() {
+        if force_reset || port_changed || self.proxy_client.is_none() {
             self.proxy_port = cfg.proxy_port;
-            self.proxy_cf = build_proxy_client(cfg, 6).ok();
-            self.proxy_api = build_proxy_client(cfg, 6).ok();
+            self.proxy_client = build_proxy_client(cfg, 6).ok();
             self.last_cf_used = None;
             self.last_api_used = None;
             self.last_api_warm = None;
@@ -116,7 +116,7 @@ impl ProbePool {
 
         // Phase 1: ONLY verify Proxy/Cloudflare edge + TUN exit IP & region.
         // Never touch api.anthropic.com until Phase 1 confirms a whitelisted, compliant exit IP!
-        let (claude_edge, tun) = match (self.proxy_cf.as_ref(), self.direct_v4.as_ref()) {
+        let (claude_edge, tun) = match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
             (Some(pc_cf), Some(dc)) => {
                 let cf_tracker = &mut self.cf_tracker;
                 let tun_tracker = &mut self.tun_tracker;
@@ -180,7 +180,7 @@ impl ProbePool {
                     },
                     None => ApiLatencyMetrics::empty(),
                 }
-            } else if let Some(pc_api) = self.proxy_api.as_ref() {
+            } else if let Some(pc_api) = self.proxy_client.as_ref() {
                 let api_warm = if api_fresh {
                     self.last_api_warm.as_ref().map(|w| ApiWarmupState {
                         cold_connect_ms: w.cold_connect_ms,
@@ -251,7 +251,7 @@ impl ProbePool {
         reset_pool: bool,
     ) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
         self.ensure_clients(cfg, reset_pool);
-        match (self.proxy_cf.as_ref(), self.direct_v4.as_ref()) {
+        match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
             (Some(pc), Some(dc)) => {
                 let (claude_edge, tun) = tokio::join!(
                     probe_trace_channel(pc, "https://claude.ai/cdn-cgi/trace", false),
@@ -292,11 +292,13 @@ mod tests {
         cfg.expected_ip = "45.77.12.34".to_string();
 
         let good = sample_channel("45.77.12.34", Some("US"), true);
+        let unknown_loc = sample_channel("45.77.12.34", None, true);
         let drifted = sample_channel("1.2.3.4", Some("US"), true);
         let hk = sample_channel("45.77.12.34", Some("HK"), true);
         let down = ChannelProbe::unreachable();
 
         assert!(is_safe_to_probe_anthropic_api(&cfg, &good, &good));
+        assert!(!is_safe_to_probe_anthropic_api(&cfg, &unknown_loc, &unknown_loc));
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &drifted, &good));
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &good, &drifted));
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &hk, &good));

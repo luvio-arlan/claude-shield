@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -106,7 +107,7 @@ pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
         "system_sleep" => Some("wake"),
         "ip_drift" | "region_banned" => Some("drift"),
         "upstream_down" | "tun_lost" => Some("offline"),
-        "profile_switch" | "node_switch" | "shutdown" | "uninstall" | "manual_pause" => None,
+        "profile_switch" | "node_switch" | "space_switch" | "space_probe" | "shutdown" | "uninstall" | "manual_pause" => None,
         _ => Some("unknown_exit"),
     }
 }
@@ -128,6 +129,10 @@ pub fn record_gate_transition(was_open: bool, now_open: bool, reason: Option<&st
         (false, true) if LOGGED_TRIP_PENDING.swap(false, Ordering::Relaxed) => record(kind::GATE_RESTORE, "", 1),
         _ => {}
     }
+}
+
+fn has_pending_events() -> bool {
+    ring().lock().map(|q| !q.is_empty()).unwrap_or(false)
 }
 
 /// Drain the ring buffer to disk (one locked batch write).
@@ -155,8 +160,8 @@ pub fn record_now(cfg: &ShieldConfig, kind: &str, detail: &str) {
 }
 
 fn append_batch(cfg: &ShieldConfig, batch: &[ShieldEvent], max_lines: usize) {
-    let _ = fs::create_dir_all(&cfg.config_dir);
-    let Ok(lock) = OpenOptions::new().create(true).truncate(false).write(true).open(cfg.config_dir.join(LOCK_FILE)) else {
+    let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
+    let Ok(lock) = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(cfg.config_dir.join(LOCK_FILE)) else {
         return;
     };
     if lock.lock().is_err() {
@@ -167,16 +172,14 @@ fn append_batch(cfg: &ShieldConfig, batch: &[ShieldEvent], max_lines: usize) {
     let existing = fs::read_to_string(&dst).unwrap_or_default();
     let mut lines: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
     if lines.len() + new_lines.len() <= max_lines {
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&dst) {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).mode(0o600).open(&dst) {
             let _ = f.write_all(new_lines.iter().map(|l| format!("{}\n", l)).collect::<String>().as_bytes());
         }
     } else {
         lines.extend(new_lines.iter().map(String::as_str));
         let keep = &lines[lines.len().saturating_sub(max_lines)..];
-        let tmp = cfg.config_dir.join(format!(".{}.{}.tmp", EVENTS_FILE, std::process::id()));
-        if fs::write(&tmp, format!("{}\n", keep.join("\n"))).is_ok() && fs::rename(&tmp, &dst).is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
+        let content = format!("{}\n", keep.join("\n"));
+        let _ = crate::fs_atomic::write_atomic(&dst, content.as_bytes(), 0o600);
     }
     let _ = lock.unlock();
 }
@@ -237,17 +240,30 @@ pub fn weekly_summary(cfg: &ShieldConfig) -> ShieldEventsWeeklySummary {
 }
 
 /// Record a purity change only for COMPLETE reports (fraud engines answered) and only when the
-/// score moved by >= 10 points or the grade changed — never from fallback/offline reports.
+/// score moved by >= 10 points or the grade changed on the SAME identity/exit — never from
+/// fallback/offline reports or cross-space switches.
 pub fn record_purity(cfg: &ShieldConfig, score: u8, grade: &str, engines_answered: bool) {
     if !engines_answered {
         return;
     }
+    let active_id = crate::profiles::active_profile(cfg).id;
+    let key = format!("{}|{}", active_id, cfg.expected_ip.trim());
     let state = cfg.config_dir.join("shield-events-purity.last");
     let prev = fs::read_to_string(&state).ok().and_then(|s| {
-        let (sc, gr) = s.trim().split_once(':')?;
+        let trimmed = s.trim();
+        let score_part = if let Some((saved_key, rest)) = trimmed.rsplit_once('|') {
+            if saved_key != key {
+                return None;
+            }
+            rest
+        } else {
+            trimmed
+        };
+        let (sc, gr) = score_part.split_once(':')?;
         Some((sc.parse::<i32>().ok()?, gr.to_string()))
     });
-    let _ = fs::write(&state, format!("{}:{}\n", score, grade));
+    let payload = format!("{}|{}:{}\n", key, score, grade);
+    let _ = crate::fs_atomic::write_atomic(&state, payload.as_bytes(), 0o600);
     if let Some(detail) = purity_change_detail(prev.as_ref().map(|(s, g)| (*s, g.as_str())), score, grade) {
         record_now(cfg, kind::PURITY_CHANGE, &detail);
     }
@@ -258,11 +274,11 @@ pub fn purity_change_detail(prev: Option<(i32, &str)>, score: u8, grade: &str) -
     ((score as i32 - ps).abs() >= PURITY_CHANGE_MIN_DELTA || pg != grade).then(|| format!("{}:{}", ps, score))
 }
 
-/// Gate-daemon worker: flush every 5s; once a minute turn counter deltas into aggregated events.
+/// Gate-daemon worker: flush every 5s when events exist; once a minute turn counter deltas into aggregated events.
 pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRuntime>) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
-        let st = rt.status();
+        let st = rt.status_brief();
         // Daemon restarted while still tripped (crash-safe persisted state): the trip was logged
         // by the previous process, so the upcoming restore must still be recorded.
         if st.mode != crate::gate_policy::GateMode::Open.as_str() {
@@ -273,7 +289,7 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
             ticker.tick().await;
             tick = tick.wrapping_add(1);
             if tick % COUNTER_SAMPLE_EVERY_TICKS == 0 {
-                let st = rt.status();
+                let st = rt.status_brief();
                 let (leak, tel) = (st.blocked_fail_closed, st.blocked_telemetry);
                 if leak > last_leak {
                     record(kind::LEAK_BLOCKED, "", leak - last_leak);
@@ -283,8 +299,10 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
                 }
                 (last_leak, last_tel) = (leak, tel);
             }
-            let c = cfg.clone();
-            let _ = tokio::task::spawn_blocking(move || flush(&c)).await;
+            if has_pending_events() {
+                let c = cfg.clone();
+                let _ = tokio::task::spawn_blocking(move || flush(&c)).await;
+            }
         }
     });
 }
@@ -367,6 +385,8 @@ mod tests {
         assert_eq!(trip_detail(Some("region_banned")), Some("drift"));
         assert_eq!(trip_detail(Some("tun_lost")), Some("offline"));
         assert_eq!(trip_detail(Some("profile_switch")), None);
+        assert_eq!(trip_detail(Some("space_switch")), None);
+        assert_eq!(trip_detail(Some("space_probe")), None);
         assert_eq!(trip_detail(Some("weird")), Some("unknown_exit"));
         assert_eq!(purity_change_detail(None, 80, "A"), None);
         assert_eq!(purity_change_detail(Some((85, "A")), 80, "A"), None);

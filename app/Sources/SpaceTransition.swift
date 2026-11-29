@@ -22,12 +22,24 @@ final class SpaceTransition: ObservableObject {
     @Published private(set) var detail = ""
     /// Unix seconds each space last passed the three-point check.
     @Published private(set) var verifiedAt: [String: Int64] = [:]
+    @Published private(set) var isMeasuring = false
 
     private weak var vm: ShieldViewModel?
     private var hud: NSPanel?
     private var hideTask: Task<Void, Never>?
+    private var quietTransitionCount = 0
 
     var isBusy: Bool { [.entering, .verifying, .returning].contains(phase) }
+
+    private func beginQuietTransition() {
+        quietTransitionCount += 1
+        vm?.spaceTransitionActive = true
+    }
+
+    private func endQuietTransition() {
+        quietTransitionCount = max(0, quietTransitionCount - 1)
+        vm?.spaceTransitionActive = quietTransitionCount > 0
+    }
 
     func attach(vm: ShieldViewModel) {
         self.vm = vm
@@ -43,7 +55,7 @@ final class SpaceTransition: ObservableObject {
     }
 
     func enter(id: String, then: Then = .none) {
-        guard !isBusy, let vm else { return }
+        guard !isBusy, !isMeasuring, let vm else { return }
         let store = vm.profileStore ?? RustCoreBridge.fetchProfiles()
         guard let space = store?.profiles.first(where: { $0.id == id }) else {
             vm.showToast("没有找到这个身份空间，它可能已被删除")
@@ -58,7 +70,7 @@ final class SpaceTransition: ObservableObject {
         fromName = store?.activeProfile?.name ?? ""
         detail = "暂停 Claude 访问，关闭「\(fromName)」里的 Claude 和 Aegis"
         phase = .entering
-        vm.spaceTransitionActive = true
+        beginQuietTransition()
         showHUD()
 
         Task.detached(priority: .userInitiated) {
@@ -115,7 +127,7 @@ final class SpaceTransition: ObservableObject {
         if let store { vm?.profileStore = store }
         phase = ok ? .succeeded : .failed
         detail = message
-        vm?.spaceTransitionActive = false
+        endQuietTransition()
         vm?.refresh(force: true, mode: .full, resetPool: true)
         if ok { vm?.refreshPurity(silent: true) }
         reloadVerifiedTimes()
@@ -131,14 +143,20 @@ final class SpaceTransition: ObservableObject {
     /// Measure the exit a new space would get (core/src/space_exit.rs). Probing a node on the
     /// shared port pauses the gate for a few seconds, so the radar stays quiet meanwhile.
     func measure(port: Int, group: String?, node: String?, editingID: String?, completion: @escaping (SpaceExitMeasurementModel?) -> Void) {
+        guard !isBusy, !isMeasuring else {
+            completion(nil)
+            return
+        }
+        isMeasuring = true
         let routes = node != nil
-        if routes { vm?.spaceTransitionActive = true }
+        if routes { beginQuietTransition() }
         Task.detached(priority: .userInitiated) {
             let m = CoreWorkerClient.shared.measureSpaceExit(port: port, group: group, node: node, editingID: editingID)
             await MainActor.run {
                 let t = SpaceTransition.shared
+                t.isMeasuring = false
                 if routes {
-                    t.vm?.spaceTransitionActive = false
+                    t.endQuietTransition()
                     t.vm?.refresh(force: true, mode: .full, resetPool: true)
                 }
                 completion(m)
@@ -148,7 +166,7 @@ final class SpaceTransition: ObservableObject {
 
     func openSettings() {
         NSApp.activate(ignoringOtherApps: true)
-        vm?.openDashboard(section: .settings)
+        vm?.openDashboard(section: .spaces)
     }
 
     func dismiss() {
@@ -173,11 +191,14 @@ final class SpaceTransition: ObservableObject {
     private func recoverInterruptedSwitch() {
         Task.detached(priority: .utility) {
             guard CoreWorkerClient.shared.spaceSwitchInflight() != nil else { return }
+            await MainActor.run { SpaceTransition.shared.beginQuietTransition() }
             let back = CoreWorkerClient.shared.rollbackSpaceSwitch()
             await MainActor.run {
-                if let store = back?.store { SpaceTransition.shared.vm?.profileStore = store }
-                if let msg = back?.message { SpaceTransition.shared.vm?.showToast("上次切换身份空间被中断。\(msg)") }
-                SpaceTransition.shared.vm?.refresh(force: true, mode: .full, resetPool: true)
+                let t = SpaceTransition.shared
+                t.endQuietTransition()
+                if let store = back?.store { t.vm?.profileStore = store }
+                if let msg = back?.message { t.vm?.showToast("上次切换身份空间被中断。\(msg)") }
+                t.vm?.refresh(force: true, mode: .full, resetPool: true)
             }
         }
     }
@@ -220,7 +241,11 @@ struct SpaceGlyph: View {
         let initial = String(name.trimmingCharacters(in: .whitespaces).prefix(1))
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.235, style: .continuous)
-                .fill(LinearGradient(colors: [base.opacity(0.82), base], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .fill(LinearGradient(colors: [base.opacity(0.84), base], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.235, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.22), lineWidth: max(0.75, size * 0.018))
+                )
             if let spark = Self.spark {
                 Image(nsImage: spark).renderingMode(.template).resizable().scaledToFit()
                     .foregroundColor(.white).frame(width: size * 0.5, height: size * 0.5)
@@ -234,12 +259,12 @@ struct SpaceGlyph: View {
                     .frame(width: size * 0.36, height: size * 0.36)
                     .background(Circle().fill(Color.white))
                     .overlay(Circle().strokeBorder(base.opacity(0.35), lineWidth: max(1, size * 0.02)))
-                    .offset(x: size * 0.33, y: size * 0.33)
+                    .offset(x: size * 0.25, y: size * 0.25)
             } else if isPrimary {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: size * 0.2, weight: .bold))
                     .foregroundColor(.white)
-                    .offset(x: size * 0.31, y: size * 0.31)
+                    .offset(x: size * 0.26, y: size * 0.26)
             }
         }
         .frame(width: size, height: size)

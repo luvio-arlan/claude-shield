@@ -99,10 +99,8 @@ pub fn running_aegis_pid(cfg: &ShieldConfig) -> Option<i32> {
 pub fn mark_aegis_running(cfg: &ShieldConfig, running: bool) -> bool {
     let path = pid_file(cfg);
     if running {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        fs::write(&path, format!("{}\n", std::process::id())).is_ok()
+        let content = format!("{}\n", std::process::id());
+        crate::fs_atomic::write_atomic(&path, content.as_bytes(), 0o600).is_ok()
     } else {
         let mine = fs::read_to_string(&path)
             .ok()
@@ -192,8 +190,12 @@ pub fn stop_running_aegis(cfg: &ShieldConfig) {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let _ = unsafe { kill(pid, SIGKILL) };
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // Re-verify executable identity before SIGKILL so a recycled PID is never killed.
+        let expected_suffix = format!("{}/{}", AEGIS_APP_DIR_NAME, AEGIS_EXEC_REL);
+        if pid_executable_path(pid).is_some_and(|e| e.ends_with(&expected_suffix)) {
+            let _ = unsafe { kill(pid, SIGKILL) };
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
 }
 
@@ -220,10 +222,13 @@ fn lsregister(args: &[&str], path: &Path) {
 }
 
 fn install_into(src: &Path, dst: &Path) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let parent = dst.parent().ok_or_else(|| "无效的 Aegis 安装路径".to_string())?;
     fs::create_dir_all(parent).map_err(|e| format!("无法创建 {}: {}", parent.display(), e))?;
-    let tmp = parent.join(format!(".Aegis.app.{}.tmp", std::process::id()));
-    let old = parent.join(format!(".Aegis.app.{}.old", std::process::id()));
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".Aegis.app.{}.{}.tmp", std::process::id(), seq));
+    let old = parent.join(format!(".Aegis.app.{}.{}.old", std::process::id(), seq));
     let _ = fs::remove_dir_all(&tmp);
     if !ditto(src, &tmp) {
         let _ = fs::remove_dir_all(&tmp);
@@ -294,12 +299,13 @@ pub fn aegis_data_paths(cfg: &ShieldConfig) -> Vec<PathBuf> {
 }
 
 fn remove_path(path: &Path) -> bool {
-    if path.is_dir() {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_dir() {
         fs::remove_dir_all(path).is_ok()
-    } else if path.exists() {
-        fs::remove_file(path).is_ok()
     } else {
-        false
+        fs::remove_file(path).is_ok()
     }
 }
 

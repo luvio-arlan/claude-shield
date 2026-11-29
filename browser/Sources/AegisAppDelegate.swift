@@ -98,7 +98,8 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         guard !AegisSmokeTest.isActive else { return }
-        saveSessionNow()
+        saveSessionNow(sync: true)
+        AegisStore.shared.flushSaveSync()
         AegisCore.markRunning(false)
         inboxSource?.cancel()
     }
@@ -120,6 +121,9 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         controller.onClose = { [weak self] closed in
             guard let self else { return }
             self.controllers.removeAll { $0 === closed }
+            if self.controllers.isEmpty {
+                AegisEngine.shared.releaseStandbyWebView()
+            }
             self.scheduleSessionSave()
         }
         controller.model.onChange = { [weak self] in self?.scheduleSessionSave() }
@@ -138,7 +142,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     // MARK: URL inbox (Claude Shield / OAuth handoff → new tabs)
 
     private func openInboxURLs() {
-        guard !AegisSmokeTest.isActive else { return }
+        guard !AegisSmokeTest.isActive, sessionRestored else { return }
         let urls = AegisCore.drainInbox()
         guard !urls.isEmpty else { return }
         let controller = currentController ?? openWindow(urls: [])
@@ -191,9 +195,9 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func saveSessionNow() {
+    private func saveSessionNow(sync: Bool = false) {
         guard !AegisSmokeTest.isActive, sessionRestored, let pid = guardian.identity?.profile_id else { return }
-        AegisSession.save(controllers.map { $0.model.sessionURLs }, profileID: pid)
+        AegisSession.save(controllers.map { $0.model.sessionURLs }, profileID: pid, sync: sync)
     }
 
     // MARK: Menu actions (forwarded to the key window)
@@ -228,7 +232,11 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     @objc func selectTabByNumber(_ sender: NSMenuItem) {
         currentModel?.selectTab(index: sender.tag == 9 ? -1 : sender.tag - 1)
     }
-    @objc func showFind(_ sender: Any?) { currentModel?.findVisible = true }
+    @objc func showFind(_ sender: Any?) {
+        guard let m = currentModel, m.selected?.isStartPage == false else { return }
+        m.findVisible = true
+        m.findFocusToken &+= 1
+    }
     @objc func findNext(_ sender: Any?) {
         guard let m = currentModel else { return }
         m.selected?.find(m.findText)
@@ -237,6 +245,9 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         guard let m = currentModel else { return }
         m.selected?.find(m.findText, backwards: true)
     }
-    @objc func showIdentity(_ sender: Any?) { currentModel?.identityPanelVisible = true }
+    @objc func showIdentity(_ sender: Any?) {
+        guardian.reloadProfiles()
+        currentModel?.identityPanelVisible = true
+    }
     @objc func openShield(_ sender: Any?) { AegisShell.openShield(radarOnly: false) }
 }

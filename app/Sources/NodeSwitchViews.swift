@@ -12,10 +12,10 @@ struct NodeSwitchSettingsRows: View {
             HStack(spacing: 14) {
                 iconTile("arrow.triangle.swap", on: switcher.autoSwitchEnabled)
                 VStack(alignment: .leading, spacing: 2.5) {
-                    Text("同地区自动切换节点")
+                    Text("同地区自动换节点")
                         .font(ShieldType.bodyMedium)
                         .foregroundColor(palette.inkPrimary)
-                    Text("节点变差时自动换到同一地区的更好节点，不会跨国切换；关闭时只提醒")
+                    Text("节点变差时自动切换到同地区更好节点，不跨国；关闭时仅提醒")
                         .font(ShieldType.captionRegular)
                         .foregroundColor(palette.labelColor)
                         .lineLimit(1)
@@ -28,8 +28,13 @@ struct NodeSwitchSettingsRows: View {
             .padding(.horizontal, 22)
             .padding(.vertical, 15)
 
+            Rectangle()
+                .fill(palette.dividerColor)
+                .frame(height: 1)
+                .padding(.leading, 70)
+
             HStack(spacing: 10) {
-                Text("Claude 使用的节点组")
+                Text("策略组")
                     .font(ShieldType.captionSemibold)
                     .foregroundColor(palette.labelColor)
                 Spacer(minLength: 10)
@@ -50,7 +55,7 @@ struct NodeSwitchSettingsRows: View {
             }
             .padding(.leading, 70)
             .padding(.trailing, 22)
-            .padding(.bottom, 13)
+            .padding(.vertical, 12)
             .onAppear { switcher.refreshSelectorGroups() }
         }
     }
@@ -92,10 +97,20 @@ struct ShieldLastNodeSwitchLine: View {
         }
     }
 
+    private static let todayFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "今天 HH:mm"; return f
+    }()
+    private static let yesterdayFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "昨天 HH:mm"; return f
+    }()
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "M月d日 HH:mm"; return f
+    }()
+
     static func when(_ ts: Int64) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(ts))
-        let f = DateFormatter()
-        f.dateFormat = Calendar.current.isDateInToday(date) ? "今天 HH:mm" : (Calendar.current.isDateInYesterday(date) ? "昨天 HH:mm" : "M月d日 HH:mm")
-        return f.string(from: date)
+        if Calendar.current.isDateInToday(date) { return todayFormatter.string(from: date) }
+        if Calendar.current.isDateInYesterday(date) { return yesterdayFormatter.string(from: date) }
+        return dateFormatter.string(from: date)
     }
 }

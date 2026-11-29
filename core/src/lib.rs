@@ -8,12 +8,14 @@ pub mod detect;
 pub mod dns_leak;
 pub mod exit_lease;
 pub mod ffi;
+pub mod fs_atomic;
 pub mod gate_ipc;
 pub mod gate_policy;
 pub mod guard;
 pub mod latency;
 pub mod patrol;
 pub mod pf_guard;
+pub mod pf_rules;
 pub mod pf_sign_verify;
 pub mod mihomo_ctl;
 pub mod node_reputation;
@@ -31,6 +33,7 @@ pub mod purity_intel;
 pub mod purity_score;
 pub mod risk_level;
 pub mod setup;
+pub mod setup_scripts;
 pub mod shield_events;
 pub mod space_exit;
 pub mod space_switch;
@@ -135,6 +138,9 @@ pub fn evaluate_gate_with_probes(
                 error = Some(format!("TUN 默认路由识别到封禁地区 ({})，已强制熔断！", loc));
             }
         }
+    }
+    if error.is_none() && edge.loc.is_none() && tun.loc.is_none() {
+        error = Some("无法确认出口归属地区（Cloudflare 边缘未返回地区码），已按安全优先暂停放行。".to_string());
     }
 
     GateJson {

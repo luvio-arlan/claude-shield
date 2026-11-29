@@ -28,9 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let launchGuardController = LaunchGuardWindowController()
     private let dashboardController = ShieldDashboardWindowController()
     private var hasCompletedInitialLaunch = false
+    private var launchedForIncomingURL = false
     private var lastPopoverClosedAt: Date = .distantPast
     private var popoverGlobalMonitor: Any?
     private var popoverLocalMonitor: Any?
+    private var resignActiveObserver: NSObjectProtocol?
     private var lastStatusState: MenuBarShieldState?
     private var lastStatusText: String?
     private var lastStatusBaseKey: String?
@@ -38,7 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let spaceRequest = Self.enterSpaceRequest
-        let radarOnly = CommandLine.arguments.contains("--radar-only") || spaceRequest != nil
+        let currentAE = NSAppleEventManager.shared().currentAppleEvent
+        let isColdURLOpen = launchedForIncomingURL
+            || (currentAE?.eventClass == AEEventClass(kInternetEventClass) && currentAE?.eventID == AEEventID(kAEGetURL))
+        let radarOnly = CommandLine.arguments.contains("--radar-only") || spaceRequest != nil || isColdURLOpen
 
         if let icnsURL = Bundle.main.url(forResource: "app", withExtension: "icns"),
            let icon = NSImage(contentsOf: icnsURL) {
@@ -55,7 +60,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                         userInfo: ["id": req.id, "then": req.then.rawValue], deliverImmediately: true
                     )
                 } else if !radarOnly {
-                    DistributedNotificationCenter.default().post(name: Self.reopenNotification, object: nil)
+                    DistributedNotificationCenter.default().postNotificationName(
+                        Self.reopenNotification, object: nil, userInfo: nil, deliverImmediately: true
+                    )
                 }
                 NSApp.terminate(nil)
                 return
@@ -123,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        launchedForIncomingURL = true
         SystemURLRouter.handleIncomingURLs(urls) { [weak self] in
             self?.viewModel.refreshAegisStatus()
         }
@@ -235,6 +243,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             return event
         }
+
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                if self?.popover?.isShown == true {
+                    self?.popover?.performClose(nil)
+                }
+            }
+        }
     }
 
     private func teardownPopoverMonitors() {
@@ -245,6 +265,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let local = popoverLocalMonitor {
             NSEvent.removeMonitor(local)
             popoverLocalMonitor = nil
+        }
+        if let resign = resignActiveObserver {
+            NotificationCenter.default.removeObserver(resign)
+            resignActiveObserver = nil
         }
     }
 

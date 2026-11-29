@@ -1,8 +1,8 @@
 use crate::config::ShieldConfig;
-use crate::desktop_locale::ensure_desktop_locale_pin;
-use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status};
+use crate::desktop_locale::ensure_desktop_locale_pin_fresh;
+use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status_brief};
 use crate::pf_guard::is_pf_kernel_verified;
-use crate::proc_audit::{inspect_claude_processes, inspect_claude_processes_ports};
+use crate::proc_audit::{desktop_pid_matches_space, inspect_claude_processes, inspect_claude_processes_ports};
 use crate::profiles::active_profile;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -42,16 +42,21 @@ fn read_settings_flags_cached(settings_path: &Path) -> (bool, bool) {
         .and_then(|v| v.pointer("/sandbox/enabled"))
         .and_then(|x| x.as_bool())
         .unwrap_or(false);
+    let is_truthy_env = |v: &serde_json::Value, key: &str| -> bool {
+        match v.pointer(key) {
+            Some(serde_json::Value::Bool(b)) => *b,
+            Some(serde_json::Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true"),
+            Some(serde_json::Value::Number(n)) => n.as_i64() == Some(1),
+            _ => false,
+        }
+    };
     let telemetry_disabled = settings_json
         .as_ref()
         .map(|v| {
-            v.pointer("/env/CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC").is_some()
-                && v.pointer("/env/DISABLE_TELEMETRY").is_some()
+            is_truthy_env(v, "/env/CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
+                && is_truthy_env(v, "/env/DISABLE_TELEMETRY")
         })
-        .unwrap_or_else(|| {
-            settings_text.contains("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
-                && settings_text.contains("DISABLE_TELEMETRY")
-        });
+        .unwrap_or(false);
 
     if let Ok(mut guard) = cache.lock() {
         *guard = Some(CachedSettingsFlags {
@@ -152,8 +157,8 @@ fn is_shield_wrapper_token(token: &str) -> bool {
         || token.contains("Claude.app/")
 }
 
-fn is_claude_code_js_entrypoint(script: &str) -> bool {
-    let normalized = script.replace('\\', "/");
+fn matches_claude_code_js_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
     normalized.ends_with("/@anthropic-ai/claude-code/cli.js")
         || normalized.ends_with("/@anthropic-ai/claude-code/cli.mjs")
         || normalized.ends_with("/@anthropic-ai/claude-code/bin/claude")
@@ -165,6 +170,36 @@ fn is_claude_code_js_entrypoint(script: &str) -> bool {
         || normalized.ends_with("/claude-code/bin/claude")
         || normalized.ends_with("/claude-code/bin/claude.js")
         || normalized.ends_with("/claude-code/bin/claude.mjs")
+}
+
+fn is_claude_code_js_entrypoint(script: &str) -> bool {
+    if matches_claude_code_js_path(script) {
+        return true;
+    }
+    // Resolve npm / Homebrew symlinks (e.g., `/opt/homebrew/bin/claude` -> `.../claude-code/cli.js`) via bounded cache.
+    let base = script.rsplit(['/', '\\']).next().unwrap_or(script);
+    if base == "claude" && !is_shield_wrapper_token(script) {
+        use std::collections::HashMap;
+        static CANON_CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+        let cache = CANON_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(g) = cache.lock() {
+            if let Some(&hit) = g.get(script) {
+                return hit;
+            }
+        }
+        let resolved = fs::canonicalize(script)
+            .ok()
+            .and_then(|p| p.to_str().map(matches_claude_code_js_path))
+            .unwrap_or(false);
+        if let Ok(mut g) = cache.lock() {
+            if g.len() > 32 {
+                g.clear();
+            }
+            g.insert(script.to_string(), resolved);
+        }
+        return resolved;
+    }
+    false
 }
 
 fn extract_js_runtime_entrypoint(args: &[String]) -> Option<(usize, &str)> {
@@ -343,12 +378,14 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
     };
 
     let existing_node_opts = std::env::var("NODE_OPTIONS").unwrap_or_default();
-    let node_opts = if existing_node_opts.contains("--dns-result-order=") {
-        existing_node_opts
-    } else if existing_node_opts.is_empty() {
+    let stripped_node_opts: Vec<&str> = existing_node_opts
+        .split_whitespace()
+        .filter(|tok| !tok.starts_with("--dns-result-order="))
+        .collect();
+    let node_opts = if stripped_node_opts.is_empty() {
         "--dns-result-order=ipv4first".to_string()
     } else {
-        format!("{} --dns-result-order=ipv4first", existing_node_opts)
+        format!("{} --dns-result-order=ipv4first", stripped_node_opts.join(" "))
     };
 
     cmd.env("TZ", &cfg.target_tz)
@@ -380,6 +417,9 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
     if let Some(ref cli_dir) = prof.cli_config_dir {
         let _ = fs::create_dir_all(cli_dir);
         cmd.env("CLAUDE_CONFIG_DIR", cli_dir);
+    } else {
+        // Prevent inheriting another space's CLAUDE_CONFIG_DIR from the parent shell into primary space.
+        cmd.env_remove("CLAUDE_CONFIG_DIR");
     }
 }
 
@@ -391,10 +431,15 @@ pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
     let orig_in_vault = cfg.home_dir.join(".local/apps/Claude.app").exists();
     let original_hidden = !orig_in_apps && orig_in_vault;
 
-    let settings_path = cfg.home_dir.join(".claude/settings.json");
+    let active_prof = active_profile(cfg);
+    let settings_path = active_prof
+        .cli_config_dir
+        .as_ref()
+        .map(|d| PathBuf::from(d).join("settings.json"))
+        .unwrap_or_else(|| cfg.home_dir.join(".claude/settings.json"));
     let (sandbox_enabled, telemetry_disabled) = read_settings_flags_cached(&settings_path);
 
-    let gate_st = query_gate_status(cfg);
+    let gate_st = query_gate_status_brief(cfg);
     // When the 0ms gate is enabled & running, processes bypassing it directly to upstream proxy_port
     // MUST NOT be marked protected (otherwise they survive fail-closed drift/sleep cuts).
     let allowed_ports: Vec<u16> = if cfg.gate_enabled && gate_st.running {
@@ -472,12 +517,9 @@ pub fn kill_claude_desktop() -> usize {
     if pids.is_empty() {
         pids = inspect_claude_processes(0).desktop_pids;
     }
-    let mut killed = kill_pids(&pids);
-    // Fallback sweep for any transient Electron process spawned mid-kill
+    let killed = kill_pids(&pids);
+    // Fallback sweep for any transient Electron helper spawned mid-kill
     let _ = Command::new("/usr/bin/pkill").args(["-9", "-f", "/Claude.app/Contents/"]).status();
-    if killed == 0 && !pids.is_empty() {
-        killed = pids.len();
-    }
     killed
 }
 
@@ -519,20 +561,28 @@ pub fn spawn_hardened_claude_desktop(
         };
     };
 
+    let active_prof = active_profile(cfg);
+    let expected_data_dir = crate::profiles::desktop_user_data_dir(cfg, &active_prof);
     let defenses = audit_local_defenses(cfg);
-    if defenses.desktop_pid.is_some() {
-        if defenses.desktop_proxy_bound
+    if let Some(ref pid_str) = defenses.desktop_pid {
+        let space_matches = pid_str
+            .parse::<i32>()
+            .map(|pid| desktop_pid_matches_space(pid, expected_data_dir.as_deref(), &cfg.target_tz))
+            .unwrap_or(false);
+        if space_matches
+            && defenses.desktop_proxy_bound
             && defenses.desktop_bypass_locked
             && defenses.desktop_quic_disabled
             && defenses.desktop_webrtc_locked
         {
             let _ = Command::new("/usr/bin/open")
-                .args(["-a", app_path.to_str().unwrap_or("/Applications/Claude.app")])
+                .arg("-a")
+                .arg(&app_path)
                 .status();
             return LaunchDesktopOutcome {
                 ok: true,
                 already_running: true,
-                pid: defenses.desktop_pid.and_then(|s| s.parse::<u32>().ok()),
+                pid: pid_str.parse::<u32>().ok(),
                 message: "已将受保护的 Claude 桌面版拉至前台".to_string(),
             };
         }
@@ -543,25 +593,39 @@ pub fn spawn_hardened_claude_desktop(
     if let Some(ip) = verified_ip {
         let trimmed = ip.trim();
         if !trimmed.is_empty() && trimmed != "无法连通" && trimmed != "未配置" {
-            let _ = fs::create_dir_all(&cfg.config_dir);
-            let _ = fs::write(cfg.config_dir.join("last_launch_ip"), format!("{}\n", trimmed));
+            let _ = crate::fs_atomic::write_atomic(
+                &cfg.config_dir.join("last_launch_ip"),
+                format!("{}\n", trimmed).as_bytes(),
+                0o600,
+            );
         }
     }
 
     if cfg.gate_enabled {
-        if let Err(err) = ensure_gate_daemon_started(cfg) {
-            return LaunchDesktopOutcome {
-                ok: false,
-                already_running: false,
-                pid: None,
-                message: format!("本地 0ms 安全闸门启动失败（已熔断中止）：{}", err),
-            };
+        match ensure_gate_daemon_started(cfg) {
+            Ok(st) if st.running && st.mode == "open" => {}
+            Ok(st) => {
+                return LaunchDesktopOutcome {
+                    ok: false,
+                    already_running: false,
+                    pid: None,
+                    message: format!("本地 0ms 安全闸门当前未放行（{}），已中止启动", st.mode),
+                };
+            }
+            Err(err) => {
+                return LaunchDesktopOutcome {
+                    ok: false,
+                    already_running: false,
+                    pid: None,
+                    message: format!("本地 0ms 安全闸门启动失败（已熔断中止）：{}", err),
+                };
+            }
         }
     }
 
     // `--lang` does not reach Chromium's Cocoa language list (navigator.languages,
-    // window.desktopPreferredLanguages): the per-app pin must exist before Desktop starts.
-    let _ = ensure_desktop_locale_pin(cfg);
+    // window.desktopPreferredLanguages): re-verify uncached right before Desktop starts.
+    let _ = ensure_desktop_locale_pin_fresh(cfg);
 
     let bin = app_path.join("Contents/MacOS/Claude");
     let mut cmd = Command::new(&bin);
@@ -573,7 +637,7 @@ pub fn spawn_hardened_claude_desktop(
         "--lang=en-US",
     ]);
     // Every non-primary 身份空间 gets its own Desktop data folder = its own Claude login.
-    if let Some(dir) = crate::profiles::desktop_user_data_dir(cfg, &active_profile(cfg)) {
+    if let Some(dir) = expected_data_dir {
         let _ = fs::create_dir_all(&dir);
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }
@@ -594,6 +658,12 @@ pub fn spawn_hardened_claude_desktop(
                     message: format!("Claude 桌面版异常退出 (code: {:?})", status.code()),
                 };
             }
+            // Reap the child process asynchronously on exit so ClaudeShield never leaks zombie PIDs.
+            let _ = std::thread::Builder::new()
+                .name("cs-desktop-reaper".to_string())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
             LaunchDesktopOutcome {
                 ok: true,
                 already_running: false,

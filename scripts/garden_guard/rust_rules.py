@@ -96,6 +96,17 @@ def check_rust_guardrails(errors: list[str]) -> None:
                     "Check `is_embedded_multicall_applet_argv0(args)` inside `is_genuine_claude_cli_args` so sandboxed grep/find/rg invocations of the claude binary are never falsely killed.",
                 )
             )
+    cargo_text = CARGO_TOML.read_text(encoding="utf-8") if CARGO_TOML.exists() else ""
+    ffi_rs = ROOT / "core" / "src" / "ffi.rs"
+    ffi_text = ffi_rs.read_text(encoding="utf-8") if ffi_rs.exists() else ""
+    if 'panic = "unwind"' not in cargo_text or "std::panic::catch_unwind" not in ffi_text or "c_str_opt_allow_empty" not in ffi_text:
+        errors.append(
+            fail(
+                "FFI_PANIC_SAFE",
+                "FFI boundary lost panic unwind protection or empty-string node unbind helper.",
+                'Keep `panic = "unwind"` in core/Cargo.toml, wrap every `extern "C"` entrypoint in `catch_unwind`, and use `c_str_opt_allow_empty` for `mihomo_group`/`mihomo_node`.',
+            )
+        )
     for path in rust_files():
         rel = path.relative_to(ROOT).as_posix()
         text = path.read_text(encoding="utf-8")
@@ -153,11 +164,34 @@ def check_kernel_pf_and_commercial_ux(errors: list[str]) -> None:
     setup_rs = (ROOT / "core" / "src" / "setup.rs").read_text(encoding="utf-8")
     vault_rs = (ROOT / "core" / "src" / "app_vault.rs").read_text(encoding="utf-8")
 
+    pf_rules_rs = (ROOT / "core" / "src" / "pf_rules.rs").read_text(encoding="utf-8")
+    bridge_sw = (APP_SOURCES_DIR / "RustCoreBridge.swift").read_text(encoding="utf-8")
+    setup_scripts_rs = (ROOT / "core" / "src" / "setup_scripts.rs").read_text(encoding="utf-8")
+    uninstall_rs = (ROOT / "core" / "src" / "uninstall.rs").read_text(encoding="utf-8")
+    idx_inet6 = pf_rules_rs.find("block drop out quick inet6")
+    idx_udp_quic = pf_rules_rs.find("block drop out quick inet proto udp")
+    idx_utun = pf_rules_rs.find("pass quick on utun")
+    boot_body = pf_rs[pf_rs.find("pub fn boot_reload_pf_guard"):]
+
     checks.extend([
         ("PF_DAEMON_ROOT_OWNED_HELPER",
          'PF_HELPER_PATH: &str = "/Library/PrivilegedHelperTools/com.local.claude.shield.pf"' in pf_rs
          and "write_atomic_root_file(PF_HELPER_PATH" in pf_rs,
          "Copy the pf boot helper binary into root-owned /Library/PrivilegedHelperTools/com.local.claude.shield.pf (0:0 0755) and point LaunchDaemon exclusively to it."),
+        ("PF_BLOCK_BEFORE_UTUN",
+         idx_inet6 != -1 and idx_udp_quic != -1 and idx_utun != -1 and idx_inet6 < idx_utun and idx_udp_quic < idx_utun
+         and "fs::read_to_string(PF_ANCHOR_PATH)" in boot_body,
+         "Place IPv6 and QUIC/WebRTC blocks BEFORE `pass quick on utun` in core/src/pf_rules.rs, and preserve the root-owned anchor file in `boot_reload_pf_guard`."),
+        ("NO_SHELL_INJECTION_PRIVILEGED",
+         "on run argv" in bridge_sw and "quoted form of" in bridge_sw and 'do shell script "\\(shellCmd)"' not in bridge_sw
+         and "CommandLine.arguments" in uninstall_rs,
+         "Pass privileged pf-guard arguments via AppleScript `on run argv` + `quoted form of` (never shell string interpolation) and pass bundle IDs to Swift via `CommandLine.arguments`."),
+        ("SETUP_PRESERVES_NATIVE_SYMLINK",
+         "symlink_metadata" in setup_rs and "orig_claude_symlink" in setup_rs and "orig_claude_symlink" in uninstall_rs,
+         "Detect and preserve native `~/.local/bin/claude` symlinks in core/src/setup.rs and restore them in core/src/uninstall.rs."),
+        ("UPDATER_ABANDON_PROCESS_GROUP",
+         "<key>AbandonProcessGroup</key><true/>" in setup_scripts_rs and "<key>AbandonProcessGroup</key><true/>" in bridge_sw,
+         "Set `<key>AbandonProcessGroup</key><true/>` on the radar LaunchAgent plist in both Rust and Swift so detached self-updaters survive app quit."),
         ("GATE_INTERACTIVE_QOS",
          "<string>Interactive</string>" in gate_ipc_rs and "<string>Background</string>" not in gate_ipc_rs,
          "Run the 0ms proxy gate LaunchAgent with ProcessType=Interactive so Apple Silicon does not throttle traffic on E-cores."),
@@ -248,8 +282,8 @@ def check_shield_events_privacy(errors: list[str]) -> None:
     if speed == -1 or "nav.selectedSection == .radar" not in dash[max(0, speed - 400):speed]:
         errors.append(fail("EVENTS_TAB_NO_SPEEDTEST", "The Console header shows 重新测速 outside the radar page.", "Wrap the speed-test button in `if nav.selectedSection == .radar` — every other page has its own action (重新体检, live timeline…)."))
     sec = (APP_SOURCES_DIR / "DashboardEventsSection.swift").read_text(encoding="utf-8")
-    if re.search(r"static\s+let\s+\w+\s*=\s*Timer\.publish", sec) or ".task {" not in sec:
-        errors.append(fail("EVENTS_LIVE_REFRESH_CANCELLABLE", "防护记录 live refresh must be a cancellable `.task` loop.", "A static `Timer.publish(...).autoconnect()` never stops and breaks 0% idle CPU; use `.task { while !Task.isCancelled { ... } }`."))
+    if re.search(r"static\s+let\s+\w+\s*=\s*Timer\.publish", sec) or ".task(id: isVisible)" not in sec:
+        errors.append(fail("EVENTS_LIVE_REFRESH_CANCELLABLE", "防护记录 live refresh must be a visibility-gated `.task(id: isVisible)` loop.", "A static Timer or ungated task keeps waking minimized windows; use `.task(id: isVisible) { guard isVisible else { return }; while !Task.isCancelled { ... } }`."))
     if "fn record(" not in ev or "RING_CAPACITY" not in ev or "MAX_EVENTS: usize = 2000" not in ev:
         errors.append(fail("EVENTS_OFF_HOT_PATH", "shield_events.rs lost its ring buffer / 2000-line cap.", "Keep `record()` I/O-free (ring buffer) and the 2000-line rotation cap."))
 

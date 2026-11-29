@@ -86,8 +86,10 @@ extension ShieldDashboardView {
                     case .open: vm.openAegis()
                     case .install: vm.runAutopilot()
                     case .setup:
-                        withAnimation(ShieldMotion.snappySpring) {
-                            nav.selectedSection = .settings
+                        withAnimation(ShieldMotion.modalEase) {
+                            self.state.onboardingStep = 0
+                            self.state.setupReport = nil
+                            self.state.showOnboarding = true
                         }
                     }
                 }

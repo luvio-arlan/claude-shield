@@ -91,16 +91,16 @@
 
 ## 核心技术亮点
 
-- **0ms 断线保护（无锁 CAS 闸门）**：闸门状态打包在单个原子字中，所有切换走 compare-and-swap，任何并发重载都无法把「已断开」覆盖回「放行」；断网指令先广播 TCP `RST` 再落盘，状态文件原子写入（tmp + rename），即使崩溃或文件损坏也只会保持断开。`Interactive` QoS LaunchAgent + 64KB 转发缓冲，杜绝直连原代理端口绕过。
-- **Aegis 秒开（已核验出口租约）**：雷达每次三点核验通过即写入与本次开机绑定、45 秒有效的出口租约；Aegis 启动时直接读取，首帧即显示「已受保护」，同时后台静默复核。漂移、休眠、断网、切换身份时租约立即作废。
-- **内核级 `pf` 防泄露**：root 独立 helper（`/Library/PrivilegedHelperTools/com.local.claude.shield.pf`）+ `pfctl -E/-X` 引用计数锚点 + 开机 LaunchDaemon；保留局域网/Bonjour 与代理节点 UDP/443，阻断公网 IPv6、QUIC、WebRTC STUN/TURN 与直连 DNS/DoT；规则可在控制台实时查看、一键还原。
+- **0ms 断线保护（无锁 CAS 闸门）**：闸门状态打包在单个原子字中，所有切换走 compare-and-swap，任何并发重载都无法把「已断开」覆盖回「放行」；断网指令先广播 TCP `RST` 再落盘，状态文件绑定本次开机 UUID 并原子写入（`0600` tmp + rename），即使崩溃或文件损坏也只会保持断开。`Interactive` QoS LaunchAgent + 64KB 转发缓冲，杜绝直连原代理端口绕过。
+- **Aegis 秒开与引擎级加固**：雷达每次三点核验通过即写入与本次开机绑定、45 秒有效的出口租约，Aegis 启动首帧即就绪并后台静默复核；WebKit 引擎层锁定时区与 `en-US` 语言、禁用 WebRTC、`allowFailover = false`、C++ `rules.v6` 0ms 拦截本地端口扫描与遥测，严控 OAuth 回调并按空间彻底隔离历史/书签/会话。
+- **内核级 `pf` 防泄露**：root 独立 helper（`/Library/PrivilegedHelperTools/com.local.claude.shield.pf`）+ `pfctl -E/-X` 引用计数锚点 + 开机 LaunchDaemon（保留既有锚点、安装前暂存验签）；IPv6 / QUIC / WebRTC 阻断规则位于 `utun` 放行之前，完整堵死旁路泄露，规则可在控制台实时查看、一键还原。
 - **真实可信的延迟测量**：HTTP/2 热连接直测 `api.anthropic.com`，Hampel-MAD 抗毛刺 + CUSUM 跃迁快切 + RFC 3550 抖动；P95 采用线性插值分位（不再被单个重传钉成窗口最大值）；控制台曲线使用单调三次样条，平滑但绝不虚构波谷。
-- **多源 IP 纯净度融合**：流式并行 + 15 分钟缓存 + 429 熔断保护；4 大风控源对称 Huber IRLS 抗离群加权，低覆盖率自动封顶扣分，绝不虚标高分。
-- **防护记录（只存本机）**：休眠唤醒、出口变化、断网时的每一次自动断流与恢复都会留下记录，暂停期间被挡下的连接、被拦截的遥测按分钟汇总计数；控制台按天展示时间线，菜单栏显示「本周已自动保护 N 次」，每周一给一次本地报告。只记录类别和次数，绝不记录你访问的网址。
+- **多源 IP 纯净度融合**：流式并行 + 15 分钟缓存 + 429 熔断保护；4 大风控源对称 Huber IRLS 抗离群加权，双通道（代理 + TUN）EDNS 均验证通过才标记零 DNS 泄露，低覆盖率自动封顶扣分，绝不虚标高分。
+- **防护记录看板与守护者通行证（v4.4）**：休眠唤醒、出口变化、断网时的每一次自动断流与恢复都会留下本机记录；控制台全新呈现 **3D 像素小 C 守护者通行证**、6 阶晋升之路卡册、24h/14天/30天拦截脉冲图、6 大守护里程碑与极简时间线，菜单栏显示「本周已自动保护 N 次」，每周一给一次本地报告。只记录类别和次数，绝不记录你访问的网址。
 - **统一的暴露风险评分**：电脑端纯净度体检和手机体检共用一套 S / A / B / C / F 等级（极低风险 → 高风险）与一句话结论；每一项扣了几分都看得见，红线问题直接封顶，测不出来的项目绝不算通过。
 - **扫码给手机体检**：控制台生成一次性二维码（128 位随机令牌、5 分钟自动失效、只在局域网开放），手机扫码后自动检测出口 IP、地区、与 Mac 是否同出口、纯净度、WebRTC / IPv6 泄露、时区与语言，结果同时显示在手机和 Mac 上，并附手机推荐设置。
 - **同地区自动换节点（可选）**：节点纯净度变差、延迟持续劣化或出口无法核验时，只在**同一个国家**内找更好的节点；切换全程断流，新出口三点核验通过才放行；每个身份 30 分钟最多 1 次、每天最多 3 次。默认只提醒，开启后才自动切换。支持 Clash Verge Rev 服务模式的本机控制接口。
-- **多账号身份空间**：默认 1 个主力身份，按需新增隔离空间——各自独立出口 IP、时区、Aegis 数据容器、标签会话与 `CLAUDE_CONFIG_DIR`。
+- **多账号身份空间（v4.4）**：专属「身份空间」工作台，创建/编辑统一核验真实出口 IP 与节点绑定，禁止跨空间共用出口；切换全程走原子事务（暂停闸门 → 关闭旧空间 Claude/Aegis → 切换节点 → 三点核验 → 放行，失败自动回滚），每个空间拥有独立 Claude 桌面版数据目录、Aegis 容器、CLI `CLAUDE_CONFIG_DIR` 与可固定到程序坞的专属空间图标。
 
 ---
 
@@ -109,7 +109,7 @@
 ### 1. 下载安装
 
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v4.3.0-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
+- **`Claude-Shield-v4.4.0-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
 
 > **首次打开提示**：开源版本采用本地签名（暂未进行 Apple 公证），首次打开如遇 macOS 安全提示，执行一次即可永久放行：
 > ```bash
@@ -192,13 +192,13 @@ cd claude-shield
 ./scripts/dev-reload.sh
 
 # 打包独立的 macOS .app / .dmg / .zip 与 SHA256SUMS.txt（输出至 dist/）
-bash scripts/build-release.sh 4.3.0
+bash scripts/build-release.sh 4.4.0
 
 # 可选：Developer ID 签名 + Apple 公证（凭据只存在钥匙串，绝不写进仓库）
 xcrun notarytool store-credentials claude-shield-notary   # 仅首次，交互式输入
 SHIELD_SIGN_IDENTITY="Developer ID Application: 你的名字 (TEAMID)" \
 SHIELD_NOTARY_PROFILE=claude-shield-notary \
-bash scripts/build-release.sh 4.3.0
+bash scripts/build-release.sh 4.4.0
 ```
 
 > 支持作为 AI Agent Skill 集成使用：将根目录 [SKILL.md](./SKILL.md) 同步至 `~/.gemini/config/skills/claude-shield/SKILL.md` 或 `~/.claude/skills/claude-shield/SKILL.md` 即可。

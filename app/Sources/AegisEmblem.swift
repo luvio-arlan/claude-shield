@@ -7,7 +7,6 @@ import SwiftUI
 enum AegisBrand {
     static let name = "Aegis"
     static let slogan = "一盾一身份，静默护航每一次访问"
-    static let englishSubtitle = "Fixed Identity · Zero-Leak Native Browser"
 }
 
 // MARK: - Aegis Emblem (Faceted Emerald-Jade Shield + Precision Meridian Compass)

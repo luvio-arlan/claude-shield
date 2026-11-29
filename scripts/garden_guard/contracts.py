@@ -118,6 +118,16 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
                 )
             )
 
+    purity_score_rs = (ROOT / "core" / "src" / "purity_score.rs").read_text(encoding="utf-8")
+    if "proxy_ok && tun_ok" not in purity_score_rs or "dns_proxy.geo != nil && dns_tun.geo != nil" not in swift_models:
+        errors.append(
+            fail(
+                "DNS_VERIFIED_BOTH_CHANNELS",
+                "Rust or Swift DNS verification accepts a single channel instead of requiring BOTH Proxy and TUN geo.",
+                "Require both `dns_proxy.geo` and `dns_tun.geo` in core/src/purity_score.rs::is_dns_verified and app/Sources/Models.swift::PurityReport.dnsVerified.",
+            )
+        )
+
 
 def check_version_parity(errors: list[str]) -> None:
     cargo_match = re.search(r'^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', CARGO_TOML.read_text(encoding="utf-8"), re.M)

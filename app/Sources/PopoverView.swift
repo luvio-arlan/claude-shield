@@ -16,12 +16,36 @@ struct ShieldPopoverView: View {
     var titaniumAccent: Color { palette.titaniumAccent }
     var inkPrimary: Color { palette.inkPrimary }
 
+    var isLoadingInitial: Bool {
+        vm.snapshot.expected_ip == "检测中..."
+    }
+
     var accentColor: Color {
+        if isLoadingInitial { return titaniumAccent }
         if vm.snapshot.isSafe { return safeGreen }
         if vm.snapshot.regionBanned || vm.snapshot.isConfirmedIPDrift || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI {
             return dangerRed
         }
         return warnAmber
+    }
+
+    private var headerTitle: String {
+        if isLoadingInitial { return "正在检测出口" }
+        if vm.snapshot.isSafe { return "防护正常运行" }
+        if vm.snapshot.regionBanned { return "出口地区受限" }
+        if !vm.snapshot.isConfirmedIPDrift && (vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI) {
+            return "发现未保护进程"
+        }
+        return "检测到出口异常"
+    }
+
+    private var headerBadge: String {
+        if isLoadingInitial { return "检测中" }
+        if vm.snapshot.isSafe { return "正常" }
+        if !vm.snapshot.isConfirmedIPDrift && !vm.snapshot.regionBanned && (vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI) {
+            return "需处理"
+        }
+        return "已拦截"
     }
 
     var cardSurface: Color { palette.popoverCardSurface }
@@ -85,11 +109,13 @@ struct ShieldPopoverView: View {
             .padding(.bottom, 11)
 
             if let toast = vm.toastMessage {
+                let isWarn = toast.contains("失败") || toast.contains("异常") || toast.contains("拦截") || toast.contains("中断") || toast.contains("受限")
                 ShieldToastBanner(
                     message: toast,
-                    tone: toast.contains("失败") || toast.contains("异常") ? .warn : .good,
+                    tone: isWarn ? .warn : .good,
                     palette: palette
                 )
+                .padding(.horizontal, 14)
                 .padding(.bottom, 12)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
@@ -158,13 +184,13 @@ struct ShieldPopoverView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(vm.snapshot.isSafe ? "防护正常运行" : "检测到出口异常")
+                    Text(headerTitle)
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(inkPrimary)
                         .lineLimit(1)
                         .fixedSize() // the title never wraps; the identity name truncates instead
 
-                    Text(vm.snapshot.isSafe ? "正常" : "已拦截")
+                    Text(headerBadge)
                         .font(ShieldType.caption2Semibold)
                         .foregroundColor(accentColor)
                         .padding(.horizontal, 7)

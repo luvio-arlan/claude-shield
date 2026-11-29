@@ -1,0 +1,392 @@
+import SwiftUI
+
+// MARK: - 防护记录 Luxury Hero Showcase (Floating 3D Clawd ID Card + Minimalist Stats + Promotion Road)
+
+struct GuardianHeroBanner: View {
+    let snapshot: GuardianBoardSnapshot
+    @Binding var scope: EventsTimeScope
+    @Binding var activeFilter: EventsCategoryFilter
+    let serialText: String
+    let holderLabel: String
+    let gateState: LiveGateState
+    let isVisible: Bool
+    let wide: Bool
+    let palette: ShieldPalette
+    let onOpenPromotion: (Int) -> Void
+
+    @StateObject private var roadHover = LocalState(false)
+
+    private var metrics: GuardianScopedMetrics { snapshot.metrics(for: scope) }
+    private var finish: GuardianCardFinish { GuardianCardFinish.forLevel(snapshot.tier.level) }
+    private var surfaceAccent: Color { GuardianCardFinish.surfaceAccent(forLevel: snapshot.tier.level, palette: palette) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            // Top Stage: Floating 3D Clawd ID Card + Quiet Editorial Summary
+            if wide {
+                HStack(alignment: .center, spacing: 26) {
+                    cardStage
+                    summaryStage
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 18) {
+                    cardStage
+                    summaryStage
+                }
+            }
+
+            Rectangle().fill(palette.dividerColor).frame(height: 1)
+
+            // Bottom Strip: Interactive 6-Rank Promotion Road (晋升之路)
+            promotionRoadStrip
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 22)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(palette.cardSurface)
+                LinearGradient(
+                    colors: [
+                        finish.foilPrimary.opacity(palette.isDark ? 0.08 : 0.045),
+                        Color.clear
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .center
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+            .shadow(color: palette.cardShadow, radius: 10, y: 3)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(palette.cardBorder, lineWidth: 0.9)
+        )
+    }
+
+    private var cardStage: some View {
+        GuardianIdCardView(
+            edition: snapshot.tier.edition,
+            serialText: serialText,
+            holderLabel: holderLabel,
+            isLocked: false,
+            cardWidth: wide ? 292 : 280
+        ) {
+            onOpenPromotion(snapshot.tier.level)
+        }
+        .help("悬停感受卡面光效，点击查看晋升之路与全部限定 ID 卡")
+    }
+
+    private var summaryStage: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Quiet status + Time Scope toggle
+            HStack(alignment: .center, spacing: 10) {
+                HStack(spacing: 6) {
+                    let (dot, statusText, shouldPulse): (Color, String, Bool) = {
+                        switch gateState {
+                        case .open: return (palette.safeGreen, "静默守护中", true)
+                        case .paused: return (palette.warnAmber, "闸门拦截中", true)
+                        case .stopped: return (palette.warnAmber, "闸门未运行", false)
+                        case .unknown: return (palette.subtleLabelColor, "检测闸门中", false)
+                        }
+                    }()
+                    PulsingOpacityView(isActive: isVisible && shouldPulse, duration: 2.2, minOpacity: 0.4, maxOpacity: 1.0) {
+                        Circle().fill(dot)
+                    }
+                    .frame(width: 7, height: 7)
+                    Text(statusText)
+                        .font(ShieldType.captionSemibold)
+                        .foregroundColor(dot)
+                }
+
+                Spacer(minLength: 8)
+
+                ShieldSegmentedControl(
+                    items: EventsTimeScope.allCases.map { .init(id: $0, title: $0.title) },
+                    selection: scope,
+                    fullWidth: false,
+                    height: 26,
+                    palette: palette
+                ) { scope = $0 }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            // Hero Big Number + Single Crisp Sentence
+            VStack(alignment: .leading, spacing: 6) {
+                if metrics.protections > 0 {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(metrics.protections)")
+                            .font(.system(size: 40, weight: .bold, design: .rounded))
+                            .foregroundColor(palette.inkPrimary)
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(ShieldMotion.decelEase, value: metrics.protections)
+                        Text(scope == .week ? "次风险本周已挡下" : "次风险近 30 天已挡下")
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundColor(palette.labelColor)
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("稳如磐石")
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .foregroundColor(palette.inkPrimary)
+                        Text(scope == .week ? "本周 0 次突发险情" : "近 30 天 0 次险情")
+                            .font(ShieldType.body2Medium)
+                            .foregroundColor(palette.safeGreen)
+                    }
+                }
+
+                Text(conciseStoryline)
+                    .font(ShieldType.body2Regular)
+                    .foregroundColor(palette.labelColor)
+                    .lineSpacing(2.5)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Clean 4-Column Typographic Stat Strip (Zero Box Clutter)
+            HStack(spacing: 0) {
+                inlineStatButton(
+                    value: "\(metrics.gateTrips)",
+                    label: "自动断流",
+                    selected: activeFilter == .trips
+                ) { toggleFilter(.trips) }
+
+                statDivider
+
+                inlineStatButton(
+                    value: "\(metrics.leaksBlocked)",
+                    label: "拦截泄露",
+                    selected: activeFilter == .leaks
+                ) { toggleFilter(.leaks) }
+
+                statDivider
+
+                inlineStatButton(
+                    value: recoveryDisplayValue,
+                    label: metrics.avgRestoreSeconds != nil ? "平均复原" : "断流响应",
+                    selected: false
+                ) { toggleFilter(.trips) }
+
+                statDivider
+
+                if metrics.telemetryBlocked > 0 {
+                    inlineStatButton(
+                        value: "\(metrics.telemetryBlocked)",
+                        label: "拦截遥测",
+                        selected: false
+                    ) { toggleFilter(.leaks) }
+                } else {
+                    inlineStatButton(
+                        value: "\(metrics.purityChanges)",
+                        label: "纯净变化",
+                        selected: activeFilter == .env
+                    ) { toggleFilter(.env) }
+                }
+            }
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var conciseStoryline: String {
+        switch gateState {
+        case .paused:
+            return "出口正在核验中，本地闸门已暂停放行，待安全确认后自动恢复。"
+        case .stopped:
+            return "本地断线保护闸门当前未运行，请重启状态栏雷达或前往「系统设置」恢复守护。"
+        case .unknown:
+            return "正在读取本地断线保护闸门实时状态，历史防护统计仍可随时查阅。"
+        case .open:
+            break
+        }
+        if metrics.gateTrips > 0 && metrics.leaksBlocked > 0 {
+            let avg = metrics.avgRestoreSeconds.map { "，平均 \(ShieldTimelineRow.durationText($0))复原" } ?? ""
+            return "\(metrics.gateTrips) 次网络波动全部瞬间切流\(avg)，暂停期挡下 \(metrics.leaksBlocked) 次后台重连。"
+        }
+        if metrics.gateTrips > 0 {
+            let avg = metrics.avgRestoreSeconds.map { "，平均 \(ShieldTimelineRow.durationText($0))恢复" } ?? ""
+            return "\(metrics.gateTrips) 次网络突变均已自动断流\(avg)，全程静默护航。"
+        }
+        if metrics.leaksBlocked > 0 {
+            return "在暂停保护窗口挡下 \(metrics.leaksBlocked) 次后台连接尝试，严守固定出口边界。"
+        }
+        return "0ms 闸门已就位，唤醒、断网或出口漂移的瞬间将自动为你切流护航。"
+    }
+
+    private var recoveryDisplayValue: String {
+        switch gateState {
+        case .paused: return "锁定"
+        case .stopped: return "未开启"
+        case .unknown: return "—"
+        case .open:
+            if let avg = metrics.avgRestoreSeconds {
+                return ShieldTimelineRow.durationText(avg)
+            }
+            return "0ms"
+        }
+    }
+
+    private func toggleFilter(_ target: EventsCategoryFilter) {
+        withAnimation(ShieldMotion.snappySpring) {
+            activeFilter = (activeFilter == target) ? .all : target
+        }
+    }
+
+    private var statDivider: some View {
+        Rectangle()
+            .fill(palette.dividerColor)
+            .frame(width: 1, height: 28)
+            .padding(.horizontal, 12)
+    }
+
+    private func inlineStatButton(value: String, label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(value)
+                    .font(ShieldType.kpiMedium)
+                    .foregroundColor(selected ? palette.claudeSpark : palette.inkPrimary)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                Text(label)
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(selected ? palette.claudeSpark : palette.subtleLabelColor)
+                    .lineLimit(1)
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
+    }
+
+    // MARK: - Interactive 6-Node Promotion Road Strip
+
+    private var promotionRoadStrip: some View {
+        let curLevel = snapshot.tier.level
+        let progressText: String = {
+            if let rem = snapshot.tier.remaining, let next = snapshot.tier.nextTitle {
+                return "战力 \(snapshot.tier.power) · 距 LV.\(curLevel + 1) \(next) 还差 \(rem)"
+            }
+            return "战力 \(snapshot.tier.power) · 已达满级段位"
+        }()
+
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center) {
+                Text("晋升之路")
+                    .font(ShieldType.body2Semibold)
+                    .foregroundColor(palette.inkPrimary)
+
+                Text(progressText)
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .monospacedDigit()
+
+                Spacer(minLength: 8)
+
+                Button {
+                    onOpenPromotion(curLevel)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("查看全部卡面")
+                            .font(ShieldType.captionSemibold)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundColor(roadHover.value ? palette.inkPrimary : palette.labelColor)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(
+                        Capsule().fill(roadHover.value ? palette.recessedHover : palette.recessedTray)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(ShieldTonalPressStyle())
+                .onHover { h in withAnimation(ShieldMotion.hoverEase) { roadHover.value = h } }
+            }
+
+            // 6-Node Equal-Width Centered Progression Rail (Zero Truncation)
+            ZStack(alignment: .top) {
+                // Continuous baseline rail passing cleanly through node centers
+                GeometryReader { geo in
+                    let count = CGFloat(GuardianRankEdition.all.count)
+                    let step = geo.size.width / count
+                    let startX = step * 0.5
+                    let spanW = max(1, geo.size.width - step)
+                    let completedFrac = CGFloat(max(0, min(GuardianRankEdition.all.count - 1, curLevel - 1))) / max(1, count - 1)
+                    let partialFrac = CGFloat(snapshot.tier.progress) / max(1, count - 1)
+                    let fillFrac = min(1.0, completedFrac + (curLevel < GuardianRankEdition.all.count ? partialFrac : 0))
+
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(palette.dividerColor)
+                            .frame(width: spanW, height: 2)
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [palette.safeGreen, surfaceAccent],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(2, spanW * fillFrac), height: 2)
+                    }
+                    .offset(x: startX, y: 11)
+                }
+                .frame(height: 24)
+
+                HStack(spacing: 0) {
+                    ForEach(GuardianRankEdition.all) { ed in
+                        let reached = snapshot.tier.power >= ed.minPower
+                        let isCurrent = curLevel == ed.level
+                        let nodeAccent = GuardianCardFinish.surfaceAccent(forLevel: ed.level, palette: palette)
+
+                        Button {
+                            onOpenPromotion(ed.level)
+                        } label: {
+                            VStack(spacing: 6) {
+                                ZStack {
+                                    Circle()
+                                        .fill(palette.cardSurface)
+                                        .frame(width: 24, height: 24)
+
+                                    Circle()
+                                        .fill(
+                                            isCurrent
+                                                ? nodeAccent
+                                                : (reached ? palette.safeGreen.opacity(palette.isDark ? 0.26 : 0.16) : palette.recessedTray)
+                                        )
+                                        .frame(width: isCurrent ? 22 : 18, height: isCurrent ? 22 : 18)
+
+                                    if isCurrent {
+                                        Circle()
+                                            .fill(Color.white)
+                                            .frame(width: 7, height: 7)
+                                    } else if reached {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(palette.safeGreen)
+                                    } else {
+                                        Text("\(ed.level)")
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundColor(palette.subtleLabelColor)
+                                    }
+                                }
+
+                                VStack(spacing: 1.5) {
+                                    Text("LV.\(ed.level)")
+                                        .font(.system(size: 10.5, weight: isCurrent ? .bold : .semibold, design: .monospaced))
+                                        .foregroundColor(isCurrent ? palette.inkPrimary : (reached ? palette.labelColor : palette.subtleLabelColor))
+                                    Text(ed.title)
+                                        .font(ShieldType.caption2Medium)
+                                        .foregroundColor(isCurrent ? palette.inkPrimary : palette.subtleLabelColor)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(ShieldTonalPressStyle())
+                    }
+                }
+            }
+        }
+    }
+}

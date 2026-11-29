@@ -12,6 +12,7 @@ final class SetupWizardState: ObservableObject {
     @Published var onboardingStep: Int = 0
     @Published var isDetecting: Bool = false
     @Published var isApplying: Bool = false
+    @Published var applyStage: Int = 0
     @Published var profileName: String = "主力身份"
     @Published var expectedIP: String = ""
     @Published var proxyPortText: String = "7897"
@@ -92,6 +93,17 @@ final class SetupWizardState: ObservableObject {
             errorMessage = "请选择或填写与出口节点一致的目标时区（例如 America/Los_Angeles）。"
             return false
         }
+        if let info = detectedInfo, info.exit_ip == ip {
+            let cc = info.country_code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if TelemetrySnapshot.blockedRegions.contains(cc) {
+                errorMessage = "当前检测到的出口位于 Claude 不支持的地区（\(cc)），请先在代理软件中切换到美国、日本、新加坡或欧洲等支持地区的节点后再重新检测。"
+                return false
+            }
+            if !info.proxy_reachable {
+                errorMessage = "本地代理端口 :\(port) 当前不可连通，请先启动代理软件并点击「重新检测」。"
+                return false
+            }
+        }
         errorMessage = nil
         return true
     }
@@ -145,6 +157,7 @@ final class SetupWizardState: ObservableObject {
         let pName = profileName
 
         isApplying = true
+        applyStage = 0
         errorMessage = nil
         pfActivationMessage = nil
 
@@ -162,10 +175,13 @@ final class SetupWizardState: ObservableObject {
             guard let report, report.ok else {
                 await MainActor.run {
                     self.isApplying = false
+                    self.applyStage = 0
                     self.errorMessage = report?.warnings.first ?? "本地防护部署失败，请检查权限后重试。"
                 }
                 return
             }
+
+            await MainActor.run { self.applyStage = 1 }
 
             var pfOK = false
             var pfMsg: String? = nil
@@ -176,6 +192,8 @@ final class SetupWizardState: ObservableObject {
             } else {
                 pfMsg = "你选择暂不开启系统级防泄露"
             }
+
+            await MainActor.run { self.applyStage = 2 }
 
             let finalPfOK = pfOK
             let finalPfMsg = pfMsg
@@ -195,6 +213,7 @@ final class SetupWizardState: ObservableObject {
                 if freshAegis?.oauth_takeover ?? true {
                     SystemURLRouter.registerAsDefaultRouterIfNeeded()
                 }
+                vm.ensureConfigWatchers()
                 vm.refresh(force: true, mode: .full, resetPool: true)
                 vm.refreshPurity(silent: true)
                 self.onboardingStep = 3
@@ -202,30 +221,30 @@ final class SetupWizardState: ObservableObject {
         }
     }
 
-    func applySetup(onSuccess: @escaping () -> Void) {
-        let ip = expectedIP.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tz = targetTZ.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !ip.isEmpty, ip != "未配置", Self.isValidIPAddress(ip) else {
-            errorMessage = "请输入有效的 IPv4 或 IPv6 出口地址（例如 45.77.12.34）。"
-            return
-        }
-        guard let port = Int(proxyPortText.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0, port <= 65535 else {
-            errorMessage = "请输入有效的本地代理端口（例如 7897 或 7890）。"
-            return
-        }
-        guard !tz.isEmpty else {
-            errorMessage = "请选择或填写与出口节点一致的目标时区（例如 America/Los_Angeles）。"
-            return
-        }
+    @Published private(set) var isSavingPreferences = false
 
-        isApplying = true
-        errorMessage = nil
+    /// Instant-apply preference toggle from 「系统设置」 without hijacking the view or changing exit IP.
+    func applyPreferences(vm: ShieldViewModel, toast: String, onFailure: (() -> Void)? = nil) {
+        guard !isSavingPreferences else {
+            onFailure?()
+            return
+        }
+        let active = vm.profileStore?.activeProfile
+        let ip = (active?.expected_ip ?? expectedIP).trimmingCharacters(in: .whitespacesAndNewlines)
+        let tz = (active?.target_tz ?? targetTZ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let port = active?.proxy_port ?? (Int(proxyPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 7897)
+        guard !ip.isEmpty, ip != "未配置", Self.isValidIPAddress(ip), !tz.isEmpty, (1...65535).contains(port) else {
+            onFailure?()
+            vm.showToast("请先在「身份空间」配置有效的出口 IP")
+            return
+        }
         let appPath = Bundle.main.bundleURL.pathExtension == "app"
             ? Bundle.main.bundleURL.path
             : "/Applications/Claude Shield.app"
         let hideOrig = hideOriginal
-        let autoStart = enableAutostart
+        let autoStart = vm.loginAutoStart
         let patrol = enableDailyPatrol
+        isSavingPreferences = true
 
         Task.detached(priority: .userInitiated) {
             let report = RustCoreBridge.runSetup(
@@ -238,13 +257,13 @@ final class SetupWizardState: ObservableObject {
                 appPath: appPath
             )
             await MainActor.run {
-                self.isApplying = false
-                if let report = report, report.ok {
-                    self.setupReport = report
-                    SystemURLRouter.registerAsDefaultRouterIfNeeded()
-                    onSuccess()
+                self.isSavingPreferences = false
+                if let report, report.ok {
+                    vm.showToast(toast)
+                    vm.refresh(force: true)
                 } else {
-                    self.errorMessage = report?.warnings.first ?? "本地防护部署失败，请确认应用具有读写用户目录权限。"
+                    onFailure?()
+                    vm.showToast(report?.warnings.first ?? "保存设置失败，请重试")
                 }
             }
         }
@@ -253,6 +272,7 @@ final class SetupWizardState: ObservableObject {
 
 enum ShieldDashboardSection: String, CaseIterable, Identifiable {
     case radar
+    case spaces
     case browser
     case purity
     case events
@@ -260,33 +280,39 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    static let primarySections: [ShieldDashboardSection] = [.radar, .spaces, .browser]
+    static let utilitySections: [ShieldDashboardSection] = [.purity, .events, .settings]
+
     var title: String {
         switch self {
         case .radar: return "实时雷达"
+        case .spaces: return "身份空间"
         case .browser: return "Aegis 浏览器"
         case .purity: return "纯净度体检"
         case .events: return "防护记录"
-        case .settings: return "防护设置"
+        case .settings: return "系统设置"
         }
     }
 
     var icon: String {
         switch self {
         case .radar: return "shield.lefthalf.filled"
+        case .spaces: return "square.stack.3d.up"
         case .browser: return "globe"
         case .purity: return "sparkle.magnifyingglass"
         case .events: return "clock.arrow.circlepath"
-        case .settings: return "slider.horizontal.3"
+        case .settings: return "gearshape"
         }
     }
 
     var caption: String {
         switch self {
         case .radar: return "出口态势与延迟监测"
+        case .spaces: return "多账号隔离与出口绑定"
         case .browser: return "固定身份 · 独立访问"
         case .purity: return "IP 纯净度与防泄露"
         case .events: return "自动保护时间线"
-        case .settings: return "节点绑定与系统防泄露"
+        case .settings: return "自动防护与系统防火墙"
         }
     }
 }

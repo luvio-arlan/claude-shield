@@ -1,8 +1,9 @@
 use crate::config::ShieldConfig;
 use crate::guard::current_uid;
+use crate::setup::xml_escape;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -86,7 +87,7 @@ fn ipc_roundtrip_once(socket_path: &Path, req: &GateControlRequest) -> Result<Ga
         .map_err(|e| format!("发送指令失败: {}", e))?;
     let _ = stream.flush();
 
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(stream.take(128 * 1024));
     let mut resp_line = String::new();
     reader
         .read_line(&mut resp_line)
@@ -122,8 +123,18 @@ pub fn query_gate_status(cfg: &ShieldConfig) -> ProxyGateStatus {
     }
 }
 
-pub fn is_gate_listening(cfg: &ShieldConfig) -> bool {
-    query_gate_status(cfg).running
+/// Lightweight IPC status query for 3s radar defense ticks (skips recent_audit formatting).
+pub fn query_gate_status_brief(cfg: &ShieldConfig) -> ProxyGateStatus {
+    let req = GateControlRequest {
+        cmd: "status_brief".to_string(),
+        reason: None,
+        upstream_port: None,
+        telemetry_block_enabled: None,
+    };
+    match ipc_roundtrip(&cfg.gate_socket_path(), &req) {
+        Ok(resp) if resp.ok => resp.status,
+        _ => query_gate_status(cfg),
+    }
 }
 
 pub fn send_gate_control(
@@ -137,7 +148,7 @@ pub fn send_gate_control(
         upstream_port: Some(cfg.proxy_port),
         telemetry_block_enabled: Some(cfg.gate_block_telemetry),
     };
-    if matches!(cmd, "freeze" | "trip" | "shutdown") {
+    if matches!(cmd, "freeze" | "freeze_sleep" | "trip" | "trip_drift" | "pause" | "shutdown") {
         crate::aegis::invalidate_verified_exit_lease(cfg);
     }
     let resp = ipc_roundtrip(&cfg.gate_socket_path(), &req)?;
@@ -150,14 +161,6 @@ pub fn send_gate_control(
 
 pub fn gate_plist_path(home_dir: &Path) -> PathBuf {
     home_dir.join("Library/LaunchAgents").join(GATE_AGENT_PLIST)
-}
-
-fn xml_escape(raw: &str) -> String {
-    raw.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 pub fn resolve_core_binary_for_daemon(cfg: &ShieldConfig) -> Option<PathBuf> {
@@ -293,7 +296,7 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
         return Err("未找到 claude-shield-core 可执行文件，无法启动本地 0ms 安全闸门".to_string());
     };
     let _ = fs::create_dir_all(&cfg.config_dir);
-    Command::new(&core_bin)
+    let mut child = Command::new(&core_bin)
         .arg("gate-daemon")
         .env("HOME", &cfg.home_dir)
         .stdin(Stdio::null())
@@ -301,6 +304,12 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("拉起本地安全闸门守护进程失败: {}", e))?;
+    // Reap fallback child asynchronously so ClaudeShield never accumulates zombie processes.
+    let _ = std::thread::Builder::new()
+        .name("shield-gate-reaper".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
 
     for _ in 0..28 {
         std::thread::sleep(Duration::from_millis(25));

@@ -157,12 +157,30 @@ pub(crate) fn parse_defaults_array(raw: &str) -> Option<Vec<String>> {
                     '"' => break,
                     '\\' => match chars.next()? {
                         '"' => units.push(u16::from(b'"')),
+                        '\'' => units.push(u16::from(b'\'')),
                         '\\' => units.push(u16::from(b'\\')),
                         'n' => units.push(u16::from(b'\n')),
+                        'r' => units.push(u16::from(b'\r')),
                         't' => units.push(u16::from(b'\t')),
+                        'a' => units.push(0x07),
+                        'b' => units.push(0x08),
+                        'f' => units.push(0x0c),
+                        'v' => units.push(0x0b),
                         'U' => {
                             let hex: String = (0..4).filter_map(|_| chars.next()).collect();
                             units.push(u16::from_str_radix(&hex, 16).ok().filter(|_| hex.len() == 4)?);
+                        }
+                        d @ '0'..='7' => {
+                            let mut val = (d as u16) - (b'0' as u16);
+                            for _ in 0..2 {
+                                if let Some(&nd @ '0'..='7') = chars.peek() {
+                                    chars.next();
+                                    val = (val << 3) | ((nd as u16) - (b'0' as u16));
+                                } else {
+                                    break;
+                                }
+                            }
+                            units.push(val);
                         }
                         _ => return None,
                     },
@@ -222,16 +240,9 @@ fn load_meta(path: &Path) -> BackupMeta {
 }
 
 fn save_meta(path: &Path, meta: &BackupMeta) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| "无效的备份路径".to_string())?;
-    fs::create_dir_all(parent).map_err(|e| format!("无法创建 {}: {}", parent.display(), e))?;
     let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
-    let tmp = parent.join(format!(".meta.json.{}.tmp", std::process::id()));
-    fs::write(&tmp, json)
-        .and_then(|_| fs::rename(&tmp, path))
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("无法写入 {}: {}", path.display(), e)
-        })
+    crate::fs_atomic::write_atomic(path, json.as_bytes(), 0o600)
+        .map_err(|e| format!("无法写入 {}: {}", path.display(), e))
 }
 
 fn pinned_languages() -> Vec<String> {
@@ -287,16 +298,28 @@ fn desktop_locale_verified_cache() -> &'static std::sync::Mutex<Option<std::time
     CACHE.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-/// Pin Claude Desktop to `en-US` / `en_US` (setup, autopilot and right before every launch).
+/// Pin Claude Desktop to `en-US` / `en_US` (setup, autopilot — 60s verification cache).
 /// Hermetic: configs rooted outside the real `$HOME` never touch real defaults.
 pub fn ensure_desktop_locale_pin(cfg: &ShieldConfig) -> Result<bool, String> {
+    ensure_desktop_locale_pin_inner(cfg, true)
+}
+
+/// Uncached variant used immediately before launching Claude Desktop so mid-session changes
+/// in System Settings cannot survive a 60s window.
+pub fn ensure_desktop_locale_pin_fresh(cfg: &ShieldConfig) -> Result<bool, String> {
+    ensure_desktop_locale_pin_inner(cfg, false)
+}
+
+fn ensure_desktop_locale_pin_inner(cfg: &ShieldConfig, use_cache: bool) -> Result<bool, String> {
     if !is_real_home(cfg) {
         return Ok(false);
     }
-    if let Ok(g) = desktop_locale_verified_cache().lock() {
-        if let Some(ts) = *g {
-            if ts.elapsed() < std::time::Duration::from_secs(60) {
-                return Ok(false);
+    if use_cache {
+        if let Ok(g) = desktop_locale_verified_cache().lock() {
+            if let Some(ts) = *g {
+                if ts.elapsed() < std::time::Duration::from_secs(60) {
+                    return Ok(false);
+                }
             }
         }
     }

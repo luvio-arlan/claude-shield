@@ -1,6 +1,9 @@
 //! Connection-level telemetry domain firewall, host validation & HTTP target parsing helpers
 //! for Claude Shield's 0ms local Fail-Closed Proxy Gate.
 
+use crate::gate_ipc::GateAuditEntry;
+use chrono::{Local, TimeZone};
+use std::collections::VecDeque;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::io::AsRawFd;
@@ -8,8 +11,60 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
+use tokio::sync::watch;
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+pub(crate) struct RawAuditEntry {
+    pub(crate) unix_secs: i64,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) proto: &'static str,
+    pub(crate) action: &'static str,
+}
+
+pub(crate) fn format_recent_audit(q: &VecDeque<RawAuditEntry>, limit: usize) -> Vec<GateAuditEntry> {
+    q.iter()
+        .rev()
+        .take(limit)
+        .map(|e| GateAuditEntry {
+            timestamp: Local
+                .timestamp_opt(e.unix_secs, 0)
+                .single()
+                .map(|dt| dt.format("%H:%M:%S").to_string())
+                .unwrap_or_default(),
+            host: e.host.clone(),
+            port: e.port,
+            proto: e.proto.to_string(),
+            action: e.action.to_string(),
+        })
+        .collect()
+}
+
+pub(crate) fn format_mode_state_line(boot: &str, mode: GateMode, reason: Option<&str>) -> String {
+    let prefix = if boot.is_empty() { String::new() } else { format!("boot={}|", boot) };
+    match (mode, reason) {
+        (GateMode::Open, _) => format!("{}open\n", prefix),
+        (_, Some(r)) => format!("{}{}:{}\n", prefix, mode.as_str(), sanitize_header_value(r)),
+        (_, None) => format!("{}{}\n", prefix, mode.as_str()),
+    }
+}
+
+/// Write `data` within `timeout`, aborting immediately (`Err(true)`) if the 0ms gate cut fires.
+pub(crate) async fn write_all_or_cut(
+    stream: &mut TcpStream,
+    data: &[u8],
+    cut_rx: &mut watch::Receiver<u64>,
+    timeout: Duration,
+) -> Result<(), bool> {
+    tokio::select! {
+        res = tokio::time::timeout(timeout, stream.write_all(data)) => match res {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(false),
+        },
+        _ = cut_rx.changed() => Err(true),
+    }
+}
 
 // MARK: - Gate mode state machine (lock-free packed control word + crash-safe persistence)
 
@@ -41,17 +96,41 @@ impl GateMode {
         }
     }
 
-    /// Parse the persisted `gate_mode.state` line. Missing/blank state (first run) is `Open`;
-    /// any unrecognised token fails CLOSED as `TrippedDrift` so a corrupted file can never
-    /// silently re-open traffic after a crash (the radar re-opens only after live verification).
+    /// Parse the persisted `gate_mode.state` line (optionally prefixed with `boot=<uuid>|`).
+    /// A cross-reboot file fails CLOSED as `FrozenSleep("boot_unverified")` so traffic never leaks
+    /// on boot before the radar verifies the exit. An empty/corrupted file fails CLOSED as
+    /// `TrippedDrift("state_corrupt")`.
+    pub(crate) fn from_persisted_for_boot(s: &str, current_boot: &str) -> (Self, Option<String>) {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return (GateMode::TrippedDrift, Some("state_corrupt".to_string()));
+        }
+        let body = if let Some(rest) = trimmed.strip_prefix("boot=") {
+            let Some((saved_boot, after)) = rest.split_once('|') else {
+                return (GateMode::TrippedDrift, Some("state_corrupt".to_string()));
+            };
+            if !current_boot.is_empty() && saved_boot != current_boot {
+                return (GateMode::FrozenSleep, Some("boot_unverified".to_string()));
+            }
+            after.trim()
+        } else {
+            trimmed
+        };
+        Self::from_persisted(body)
+    }
+
+    /// Parse a bare persisted mode token (`open`, `frozen_sleep:reason`, `tripped_drift:reason`, `paused:reason`).
     pub(crate) fn from_persisted(s: &str) -> (Self, Option<String>) {
         let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return (GateMode::TrippedDrift, Some("state_corrupt".to_string()));
+        }
         let (kind, reason) = trimmed
             .split_once(':')
             .map(|(k, r)| (k, (!r.is_empty()).then(|| r.to_string())))
             .unwrap_or((trimmed, None));
         let (mode, reason) = match kind {
-            "" | "open" => (GateMode::Open, None),
+            "open" => (GateMode::Open, None),
             "frozen_sleep" => (GateMode::FrozenSleep, reason),
             "tripped_drift" => (GateMode::TrippedDrift, reason),
             "paused" => (GateMode::Paused, reason),
@@ -76,16 +155,21 @@ pub(crate) fn unpack_ctrl(packed: u64) -> (GateMode, u16, bool) {
     (mode, upstream_port, telemetry_block)
 }
 
-/// Crash-safe persistence of `gate_mode.state` (tmp + rename, 0600).
+/// Crash-safe persistence of `gate_mode.state` (unique PID+seq tmp + rename, 0600).
 pub(crate) fn persist_mode_atomic(path: &Path, bytes: &[u8]) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let Some(dir) = path.parent() else { return };
-    let tmp = dir.join(format!(".gate_mode.state.{}.tmp", std::process::id()));
+    let tmp = dir.join(format!(
+        ".gate_mode.state.{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let written = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&tmp)
         .and_then(|mut f| f.write_all(bytes));
@@ -136,6 +220,7 @@ pub fn verify_ipc_peer_uid(stream: &UnixStream) -> bool {
 }
 
 pub async fn dial_upstream_connect(upstream_port: u16, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>), String> {
+    let deadline = Instant::now() + UPSTREAM_CONNECT_TIMEOUT;
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
     let mut upstream = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
@@ -145,15 +230,27 @@ pub async fn dial_upstream_connect(upstream_port: u16, host: &str, port: u16) ->
 
     let auth = format_connect_authority(host, port);
     let req = format!("CONNECT {} HTTP/1.1\r\nHost: {}\r\nProxy-Connection: Keep-Alive\r\n\r\n", auth, auth);
-    upstream.write_all(req.as_bytes()).await.map_err(|e| format!("向上游发送 CONNECT 失败: {}", e))?;
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        return Err("上游代理握手超时".to_string());
+    }
+    tokio::time::timeout(rem, upstream.write_all(req.as_bytes()))
+        .await
+        .map_err(|_| "向上游发送 CONNECT 超时".to_string())?
+        .map_err(|e| format!("向上游发送 CONNECT 失败: {}", e))?;
 
     let mut resp_buf = Vec::with_capacity(256);
     let mut chunk = [0u8; 512];
+    let mut scan_from = 0usize;
     let header_end = loop {
         if resp_buf.len() >= 4096 {
             return Err("上游代理响应头超长".to_string());
         }
-        let n = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, upstream.read(&mut chunk))
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err("读取上游 CONNECT 响应超时".to_string());
+        }
+        let n = tokio::time::timeout(rem, upstream.read(&mut chunk))
             .await
             .map_err(|_| "读取上游 CONNECT 响应超时".to_string())?
             .map_err(|e| format!("读取上游 CONNECT 响应失败: {}", e))?;
@@ -161,9 +258,10 @@ pub async fn dial_upstream_connect(upstream_port: u16, host: &str, port: u16) ->
             return Err("上游代理提前关闭连接".to_string());
         }
         resp_buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
+        if let Some(pos) = resp_buf[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            break scan_from + pos + 4;
         }
+        scan_from = resp_buf.len().saturating_sub(3);
     };
     let first_line = String::from_utf8_lossy(&resp_buf[..header_end]).lines().next().unwrap_or("").to_string();
     if first_line.split_whitespace().nth(1) != Some("200") {
@@ -368,6 +466,7 @@ pub fn is_valid_proxy_host(raw_host: &str) -> bool {
 }
 
 /// Reject self-loop connections back into the local 0ms gate port (prevents FD exhaustion DoS).
+/// Handles IPv4, IPv6, IPv4-mapped IPv6 (`[::ffff:127.0.0.1]`), `*.localhost`, and shorthand loopback.
 pub fn is_self_loop_target(raw_host: &str, port: u16, gate_port: u16) -> bool {
     if port != gate_port {
         return false;
@@ -378,11 +477,28 @@ pub fn is_self_loop_target(raw_host: &str, port: u16, gate_port: u16) -> bool {
         .trim_end_matches(']')
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if h == "localhost" {
+    if h == "localhost" || h.ends_with(".localhost") {
         return true;
     }
     if let Ok(ip) = h.parse::<IpAddr>() {
-        return ip.is_loopback() || ip.is_unspecified();
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.to_ipv4_mapped().map(|v4| v4.is_loopback() || v4.is_unspecified()).unwrap_or(false)
+            }
+        };
+    }
+    // Reject non-canonical numeric host forms targeting loopback / 0.0.0.0 (127.1, 0x7f000001, 2130706433, 0).
+    if h == "0" || h.starts_with("127.") || h.starts_with("0x7f") || h.starts_with("0177.") {
+        return true;
+    }
+    if h.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(n) = h.parse::<u32>() {
+            let v4 = Ipv4Addr::from(n);
+            return v4.is_loopback() || v4.is_unspecified();
+        }
     }
     false
 }
@@ -435,39 +551,46 @@ pub fn extract_http_target_host_port(method: &str, target: &str, headers: &str) 
             }
         }
     }
-    ("unknown".to_string(), 80)
+    (String::new(), 80)
 }
 
-/// Rewrite a plain HTTP proxy request's header block to force `Connection: close` and
-/// `Proxy-Connection: close` so subsequent keep-alive requests cannot bypass telemetry checks.
+/// Byte-safe rewrite of a plain HTTP proxy request's header block to force `Connection: close`
+/// and `Proxy-Connection: close` without corrupting non-UTF-8 obs-text bytes.
 pub fn rewrite_http_head_connection_close(head: &[u8], header_end: usize) -> Vec<u8> {
     let end = header_end.min(head.len());
-    let head_str = String::from_utf8_lossy(&head[..end]);
-    let mut out = String::with_capacity(end + 48);
-    let mut lines = head_str.split("\r\n");
-    if let Some(req_line) = lines.next() {
-        out.push_str(req_line);
-        out.push_str("\r\n");
-    }
-    for line in lines {
+    let mut out = Vec::with_capacity(head.len() + 48);
+    let mut pos = 0usize;
+    let mut first = true;
+    while pos < end {
+        let rel_end = head[pos..end]
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .unwrap_or(end - pos);
+        let line = &head[pos..pos + rel_end];
+        pos += rel_end + 2.min(end - (pos + rel_end));
+        if first {
+            first = false;
+            out.extend_from_slice(line);
+            out.extend_from_slice(b"\r\n");
+            continue;
+        }
         if line.is_empty() {
             break;
         }
-        if let Some((k, _)) = line.split_once(':') {
-            let kl = k.trim().to_ascii_lowercase();
-            if kl == "connection" || kl == "proxy-connection" {
+        if let Some(colon) = line.iter().position(|&b| b == b':') {
+            let key = line[..colon].trim_ascii();
+            if key.eq_ignore_ascii_case(b"connection") || key.eq_ignore_ascii_case(b"proxy-connection") {
                 continue;
             }
         }
-        out.push_str(line);
-        out.push_str("\r\n");
+        out.extend_from_slice(line);
+        out.extend_from_slice(b"\r\n");
     }
-    out.push_str("Connection: close\r\nProxy-Connection: close\r\n\r\n");
-    let mut bytes = out.into_bytes();
+    out.extend_from_slice(b"Connection: close\r\nProxy-Connection: close\r\n\r\n");
     if end < head.len() {
-        bytes.extend_from_slice(&head[end..]);
+        out.extend_from_slice(&head[end..]);
     }
-    bytes
+    out
 }
 
 pub fn format_connect_authority(host: &str, port: u16) -> String {

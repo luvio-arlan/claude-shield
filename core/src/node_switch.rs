@@ -32,7 +32,7 @@ const HISTORY_FILE: &str = "node-switch-history.json";
 // MARK: - Region from a node name
 
 const REGION_KEYWORDS: &[(&str, &[&str])] = &[
-    ("US", &["美国", "美國", "洛杉矶", "圣何塞", "西雅图", "硅谷", "纽约", "达拉斯", "芝加哥", "凤凰城", "波特兰", "弗里蒙特", "united states", "america", "los angeles", "san jose", "seattle", "new york", "dallas", "chicago"]),
+    ("US", &["美国", "美國", "洛杉矶", "圣何塞", "西雅图", "硅谷", "纽约", "达拉斯", "芝加哥", "凤凰城", "波特兰", "弗里蒙特", "加州", "united states", "america", "california", "fremont", "silicon valley", "los angeles", "san jose", "seattle", "new york", "dallas", "chicago"]),
     ("JP", &["日本", "东京", "東京", "大阪", "japan", "tokyo", "osaka"]),
     ("SG", &["新加坡", "狮城", "singapore"]),
     ("TW", &["台湾", "台灣", "台北", "taiwan", "taipei"]),
@@ -72,6 +72,10 @@ pub fn region_from_name(name: &str) -> Option<String> {
         let tail_ok = token[head.len()..].chars().all(|c| c.is_ascii_digit());
         if tail_ok {
             if let Some((_, cc)) = REGION_CODES.iter().find(|(code, _)| head.eq_ignore_ascii_case(code) && head.chars().all(|c| c.is_ascii_uppercase())) {
+                // `CA` inside a US node name (e.g. `US-CA-01`, `CA-Fremont-01`) means California, not Canada.
+                if *cc == "CA" && found.iter().any(|x| x == "US") {
+                    continue;
+                }
                 found.push(cc.to_string());
             }
         }
@@ -134,9 +138,9 @@ pub fn evaluate_trigger(state: &mut TriggerState, s: &SwitchSignals, now: i64) -
     None
 }
 
-fn trigger_state() -> &'static Mutex<TriggerState> {
-    static S: OnceLock<Mutex<TriggerState>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(TriggerState::default()))
+fn trigger_states() -> &'static Mutex<HashMap<(String, String), TriggerState>> {
+    static S: OnceLock<Mutex<HashMap<(String, String), TriggerState>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 // MARK: - Candidates
@@ -148,16 +152,17 @@ pub struct NodeCandidate {
     pub delay_ms: Option<u64>,
 }
 
-/// SAME-REGION FILTER: keep only nodes provably in `country` (name, else verified history),
-/// drop the current node, pseudo entries, timeouts and nodes with a known-bad purity record;
-/// rank known-good nodes first, then by measured delay.
+/// SAME-REGION FILTER: keep only nodes provably in `country` (measured reputation country takes
+/// precedence over provider name heuristics so mislabeled nodes never slip through), drop the
+/// current node, pseudo entries, timeouts and nodes with a known-bad purity record; rank known-good
+/// nodes first, then by measured delay.
 pub fn same_region_candidates(country: &str, current: &str, candidates: &[NodeCandidate], reputation: &[NodeReputation]) -> Vec<NodeCandidate> {
     let mut kept: Vec<(bool, u64, NodeCandidate)> = candidates
         .iter()
         .filter(|c| c.name != current && !is_pseudo_node(&c.name))
         .filter_map(|c| {
             let rep = node_reputation::lookup(reputation, &c.name);
-            let region = region_from_name(&c.name).or_else(|| rep.map(|r| r.country.clone()))?;
+            let region = rep.map(|r| r.country.clone()).or_else(|| region_from_name(&c.name))?;
             if region != country {
                 return None;
             }
@@ -199,12 +204,22 @@ pub(crate) fn load_history(cfg: &ShieldConfig) -> HashMap<String, SwitchHistory>
 }
 
 pub(crate) fn save_history(cfg: &ShieldConfig, all: &HashMap<String, SwitchHistory>) {
-    let _ = fs::create_dir_all(&cfg.config_dir);
-    if let Ok(json) = serde_json::to_string(all) {
-        let tmp = cfg.config_dir.join(format!(".{}.{}.tmp", HISTORY_FILE, std::process::id()));
-        if fs::write(&tmp, json).is_ok() {
-            let _ = fs::rename(&tmp, cfg.config_dir.join(HISTORY_FILE));
-        }
+    let now = crate::shield_events::now_ts();
+    let pruned: HashMap<String, SwitchHistory> = all
+        .iter()
+        .map(|(k, h)| {
+            let switches = h
+                .switches
+                .iter()
+                .copied()
+                .filter(|&t| now - t < DAY_SECS)
+                .collect();
+            (k.clone(), SwitchHistory { switches, last_notify: h.last_notify })
+        })
+        .collect();
+    let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
+    if let Ok(json) = serde_json::to_string(&pruned) {
+        let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join(HISTORY_FILE), json.as_bytes(), 0o600);
     }
 }
 
@@ -284,11 +299,17 @@ fn decide_unthrottled(input: &PlanInput, trigger: Option<Trigger>, history: &Swi
     NodeSwitchPlan { action: "switch".into(), trigger: Some(trigger.kind.into()), target: Some(best.name.clone()), target_delay_ms: best.delay_ms, message: format!("{}，正在切换到同地区节点「{}」（延迟 {} ms）", trigger.text, best.name, delay), probe_names: Vec::new() }
 }
 
-/// FFI entry: track trigger durations in-process, decide, and remember notifications.
+/// FFI entry: track trigger durations per (profile, node), decide, and remember notifications.
 pub fn plan(cfg: &ShieldConfig, input: &PlanInput) -> NodeSwitchPlan {
     let now = crate::shield_events::now_ts();
-    let trigger = trigger_state().lock().ok().and_then(|mut st| evaluate_trigger(&mut st, &input.signals, now));
     let profile = crate::profiles::active_profile(cfg).id;
+    let trigger = trigger_states().lock().ok().and_then(|mut map| {
+        if map.len() > 32 {
+            map.clear();
+        }
+        let st = map.entry((profile.clone(), input.current.clone())).or_default();
+        evaluate_trigger(st, &input.signals, now)
+    });
     let mut all = load_history(cfg);
     let history = all.get(&profile).cloned().unwrap_or_default();
     let out = decide(input, trigger, &history, &node_reputation::load(cfg), now);
@@ -301,8 +322,8 @@ pub fn plan(cfg: &ShieldConfig, input: &PlanInput) -> NodeSwitchPlan {
 }
 
 pub(crate) fn reset_triggers() {
-    if let Ok(mut st) = trigger_state().lock() {
-        *st = TriggerState::default();
+    if let Ok(mut map) = trigger_states().lock() {
+        map.clear();
     }
 }
 

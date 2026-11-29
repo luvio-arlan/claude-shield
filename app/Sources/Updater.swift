@@ -11,7 +11,7 @@ enum AppReleaseConfig {
            !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return v.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return "4.3.0"
+        return "4.4.0"
     }
 
     static var shortDisplayVersion: String {
@@ -29,7 +29,8 @@ enum AppReleaseConfig {
     static func normalizedVersion(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let withoutV = trimmed.hasPrefix("v") || trimmed.hasPrefix("V") ? String(trimmed.dropFirst()) : trimmed
-        return withoutV.split(separator: "-", maxSplits: 1).first.map(String.init) ?? withoutV
+        let withoutBuild = withoutV.split(separator: "+", maxSplits: 1).first.map(String.init) ?? withoutV
+        return withoutBuild.split(separator: "-", maxSplits: 1).first.map(String.init) ?? withoutBuild
     }
 
     static func isVersion(_ remote: String, newerThan local: String) -> Bool {
@@ -163,9 +164,42 @@ private final class DownloadProgressBridge: NSObject, URLSessionDownloadDelegate
         }
     }
 
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let nextURL = request.url, GitHubUpdater.isTrustedGitHubURL(nextURL) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+            if let cont = takeContinuationOnce() {
+                cont.resume(throwing: GitHubUpdater.UpdateError.untrustedDownloadHost)
+            }
+        }
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error = error, let cont = takeContinuationOnce() else { return }
         cont.resume(throwing: error)
+    }
+}
+
+private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let nextURL = request.url, GitHubUpdater.isTrustedGitHubURL(nextURL) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
     }
 }
 
@@ -181,6 +215,7 @@ enum GitHubUpdater {
         case extractFailed
         case appNotFoundInArchive
         case bundleIdentifierMismatch
+        case signatureVerificationFailed
 
         var errorDescription: String? {
             switch self {
@@ -194,11 +229,12 @@ enum GitHubUpdater {
             case .extractFailed: return "解压更新包失败，请重试或前往 GitHub 手动下载"
             case .appNotFoundInArchive: return "更新包中未找到 Claude Shield.app"
             case .bundleIdentifierMismatch: return "更新包 Bundle ID 校验不匹配，已中止替换"
+            case .signatureVerificationFailed: return "更新包代码签名校验未通过，已中止替换以保障安全"
             }
         }
     }
 
-    private static func isTrustedGitHubURL(_ url: URL) -> Bool {
+    fileprivate static func isTrustedGitHubURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https",
               let host = url.host?.lowercased() else {
             return false
@@ -236,7 +272,8 @@ enum GitHubUpdater {
         }
 
         func attempt(port: Int?) async throws -> (Data, HTTPURLResponse) {
-            let session = makeSession(proxyPort: port, timeout: 12)
+            let redirectGuard = TrustedRedirectDelegate()
+            let session = makeSession(proxyPort: port, timeout: 12, delegate: redirectGuard)
             defer { session.finishTasksAndInvalidate() }
             let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse else {
@@ -245,14 +282,23 @@ enum GitHubUpdater {
             return (data, http)
         }
 
-        do {
-            return try await attempt(port: nil)
-        } catch {
-            if proxyPort > 0 {
-                return try await attempt(port: proxyPort)
+        // Prefer the local proxy first when configured (faster for proxied networks), falling back to direct.
+        let order: [Int?] = proxyPort > 0 ? [proxyPort, nil] : [nil]
+        var lastResult: (Data, HTTPURLResponse)?
+        var lastError: Error?
+        for port in order {
+            do {
+                let res = try await attempt(port: port)
+                if (200...299).contains(res.1.statusCode) || res.1.statusCode == 404 {
+                    return res
+                }
+                lastResult = res
+            } catch {
+                lastError = error
             }
-            throw error
         }
+        if let lastResult { return lastResult }
+        throw lastError ?? UpdateError.httpStatus(0)
     }
 
     private static func summarizeNotes(_ raw: String?) -> String {
@@ -348,15 +394,15 @@ enum GitHubUpdater {
         }
 
         let downloadedTemp: URL
-        do {
-            downloadedTemp = try await downloadOnce(port: nil)
-        } catch {
-            if proxyPort > 0 {
-                onProgress(0)
+        if proxyPort > 0 {
+            do {
                 downloadedTemp = try await downloadOnce(port: proxyPort)
-            } else {
-                throw error
+            } catch {
+                onProgress(0)
+                downloadedTemp = try await downloadOnce(port: nil)
             }
+        } else {
+            downloadedTemp = try await downloadOnce(port: nil)
         }
 
         let fm = FileManager.default
@@ -383,7 +429,8 @@ enum GitHubUpdater {
             .compactMap { line -> String? in
                 let parts = line.split(whereSeparator: { $0.isWhitespace })
                 guard parts.count >= 2 else { return nil }
-                let name = String(parts[1]).replacingOccurrences(of: "*", with: "")
+                let rawName = String(parts[1]).replacingOccurrences(of: "*", with: "")
+                let name = rawName.hasPrefix("./") ? String(rawName.dropFirst(2)) : rawName
                 return name == assetName ? String(parts[0]).lowercased() : nil
             }
             .first
@@ -440,6 +487,17 @@ enum GitHubUpdater {
         try? xattr.run()
         xattr.waitUntilExit()
 
+        let verifySign = Process()
+        verifySign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        verifySign.arguments = ["--verify", "--deep", "--strict", candidateApp.path]
+        verifySign.standardOutput = FileHandle.nullDevice
+        verifySign.standardError = FileHandle.nullDevice
+        try? verifySign.run()
+        verifySign.waitUntilExit()
+        guard verifySign.terminationStatus == 0 else {
+            throw UpdateError.signatureVerificationFailed
+        }
+
         onStage("正在替换应用并重启...")
 
         let targetAppPath: String = {
@@ -481,7 +539,7 @@ enum GitHubUpdater {
         }
 
         if ! replace_direct 2>/dev/null; then
-          /usr/bin/osascript - "${NEW_APP}" "${TARGET_APP}" "${BACKUP_APP}" <<'APPLESCRIPT'
+          if ! /usr/bin/osascript - "${NEW_APP}" "${TARGET_APP}" "${BACKUP_APP}" <<'APPLESCRIPT'
         on run argv
           set newApp to item 1 of argv
           set targetApp to item 2 of argv
@@ -490,6 +548,11 @@ enum GitHubUpdater {
           do shell script cmd with administrator privileges
         end run
         APPLESCRIPT
+          then
+            rm -rf "${STAGING_DIR}"
+            open -n "${TARGET_APP}" --args --radar-only
+            exit 0
+          fi
         fi
 
         /usr/bin/xattr -cr "${TARGET_APP}" 2>/dev/null || true
@@ -500,6 +563,7 @@ enum GitHubUpdater {
             mv -f "${TMP_CORE}" "${HOME}/.local/bin/claude-shield-core" 2>/dev/null || rm -f "${TMP_CORE}"
           fi
         fi
+        /bin/launchctl kickstart -k "gui/$(id -u)/com.local.claude.shield.gate" >/dev/null 2>&1 || true
         LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
         [[ -x "${LSREG}" ]] && "${LSREG}" -f "${TARGET_APP}" >/dev/null 2>&1 || true
 

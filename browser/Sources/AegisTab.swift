@@ -22,13 +22,19 @@ protocol AegisTabHost: AnyObject {
     var hostWindow: NSWindow? { get }
 }
 
+/// Isolated progress publisher so frequent `estimatedProgress` ticks redraw ONLY the 2.5pt progress bar.
+@MainActor
+final class AegisTabProgress: ObservableObject {
+    @Published var value: Double = 0
+}
+
 @MainActor
 final class AegisTab: NSObject, ObservableObject, Identifiable {
     let id = UUID()
+    let progressModel = AegisTabProgress()
     @Published var title = "新标签页"
     @Published private(set) var url: URL?
     @Published var isLoading = false
-    @Published var progress: Double = 0
     @Published var canGoBack = false
     @Published var canGoForward = false
     @Published var hasOnlySecureContent = false
@@ -37,6 +43,10 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
 
     @Published private(set) var webView: WKWebView?
     var pendingURL: URL?
+    /// Host explicitly requested via omnibox/user navigation so decidePolicyFor distinguishes
+    /// intentional local dev URLs from remote-initiated popups/redirects.
+    var explicitUserLoadHost: String?
+    weak var opener: AegisTab?
     private var observations: [NSKeyValueObservation] = []
     weak var host: AegisTabHost?
 
@@ -52,12 +62,15 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     }
 
     /// `window.open` / target=_blank: WebKit hands us the configuration it wants (keeps `opener`).
-    init(popupConfiguration: WKWebViewConfiguration, host: AegisTabHost?) {
+    init(popupConfiguration: WKWebViewConfiguration, host: AegisTabHost?, opener: AegisTab? = nil) {
         self.host = host
+        self.opener = opener
         self.isStartPage = false
         super.init()
         title = "正在打开…"
-        attach(WKWebView(frame: .zero, configuration: popupConfiguration))
+        let view = WKWebView(frame: .zero, configuration: popupConfiguration)
+        AegisEngine.shared.trackPopupWebView(view)
+        attach(view)
     }
 
     var displayHost: String {
@@ -82,7 +95,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
                 Task { @MainActor in self?.isLoading = v.isLoading; self?.notifyHost() }
             },
             view.observe(\.estimatedProgress, options: [.new]) { [weak self] v, _ in
-                Task { @MainActor in self?.progress = v.estimatedProgress }
+                Task { @MainActor in self?.progressModel.value = v.estimatedProgress }
             },
             view.observe(\.canGoBack, options: [.new]) { [weak self] v, _ in
                 Task { @MainActor in self?.canGoBack = v.canGoBack }
@@ -128,6 +141,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     /// Navigate. Until the Guard verifies the exit nothing touches the network: the URL waits.
     func load(_ target: URL) {
         url = target
+        explicitUserLoadHost = target.host?.lowercased()
         isStartPage = false
         failure = nil
         guard host?.guardReady == true, AegisEngine.shared.isConfigured else {
@@ -144,6 +158,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         guard let target = pendingURL, host?.guardReady == true, AegisEngine.shared.isConfigured else { return }
         pendingURL = nil
         failure = nil
+        explicitUserLoadHost = target.host?.lowercased()
         ensureWebView().load(URLRequest(url: target))
     }
 
@@ -177,10 +192,16 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     }
 
     func showStartPage() {
-        webView?.stopLoading()
+        tearDown()
         url = nil
         pendingURL = nil
+        explicitUserLoadHost = nil
         failure = nil
+        isLoading = false
+        canGoBack = false
+        canGoForward = false
+        hasOnlySecureContent = false
+        progressModel.value = 0
         title = "新标签页"
         isStartPage = true
         notifyHost()
@@ -207,6 +228,11 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         webView.find(text, configuration: cfg) { _ in }
     }
 
+    func clearFind() {
+        guard let webView else { return }
+        webView.evaluateJavaScript("window.getSelection && window.getSelection().removeAllRanges()", completionHandler: nil)
+    }
+
     func printPage(in window: NSWindow?) {
         guard let webView, let window else { return }
         let op = webView.printOperation(with: NSPrintInfo.shared)
@@ -222,9 +248,14 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
 
     func tearDown() {
         observations.removeAll()
-        webView?.stopLoading()
-        webView?.navigationDelegate = nil
-        webView?.uiDelegate = nil
+        if let view = webView {
+            view.stopLoading()
+            view.setAllMediaPlaybackSuspended(true)
+            view.closeAllMediaPresentations(completionHandler: nil)
+            view.navigationDelegate = nil
+            view.uiDelegate = nil
+            view.removeFromSuperview()
+        }
         webView = nil
     }
 

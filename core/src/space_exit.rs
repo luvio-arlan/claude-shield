@@ -76,14 +76,26 @@ pub fn judge(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, probes: (C
     if !proxy.reachable || proxy.ip.is_empty() {
         return Err(format!("通过本地端口 {} 连不上 Claude。请确认代理软件已打开、这个节点可用", port));
     }
-    if tun.reachable && tun.ip != proxy.ip {
+    if !tun.reachable || tun.ip.is_empty() {
+        return Err("系统全局 / TUN 通道无法连通。请先在代理软件里打开全局或 TUN 模式再检测".into());
+    }
+    if tun.ip != proxy.ip {
         return Err(format!("系统全局出口是 {}，和这个节点的出口 {} 不一致。请让代理软件的全局 / TUN 模式也走这个节点组，否则进入空间时核验不会通过", tun.ip, proxy.ip));
     }
-    if edge.reachable && edge.ip != proxy.ip {
+    if !edge.reachable || edge.ip != proxy.ip {
         return Err(format!("Claude 看到的出口是 {}，和代理出口 {} 不一致，这个节点不稳定，换一个试试", edge.ip, proxy.ip));
     }
-    let country = edge.loc.clone().or(proxy.loc.clone()).unwrap_or_default().to_ascii_uppercase();
-    if !country.is_empty() && !is_region_supported(&country) {
+    let country = edge
+        .loc
+        .clone()
+        .or(proxy.loc.clone())
+        .or(tun.loc.clone())
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if country.is_empty() {
+        return Err("无法确认这个节点的所属国家/地区，安全起见已拒绝保存，请重试或更换节点".into());
+    }
+    if !is_region_supported(&country) {
         return Err(format!("这个节点在 {}，Claude 不支持这个地区，请换一个节点", country));
     }
     let store = load_profiles(cfg);
@@ -96,6 +108,9 @@ pub fn judge(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, probes: (C
 /// Measure the exit a space would get: `port` = local proxy port, optional mihomo `group`+`node`.
 pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: Option<&str>, node: Option<&str>) -> SpaceExitMeasurement {
     let port = if port == 0 { cfg.proxy_port } else { port };
+    if crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
+        return fail("正在切换空间或节点，请等当前切换完成后再检测出口", port);
+    }
     let selection = group.zip(node).filter(|(g, n)| !g.is_empty() && !n.is_empty());
     let prev = selection.and_then(|(g, _)| selected_node(cfg, g));
     let must_route = matches!((selection, prev.as_deref()), (Some((_, n)), Some(p)) if p != n);
@@ -120,25 +135,41 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     probe_cfg.proxy_port = port;
     let result = tokio::runtime::Builder::new_current_thread().enable_all().build().ok().and_then(|rt| {
         rt.block_on(async {
-            let mut pool = crate::probe_pool::ProbePool::new(&probe_cfg);
-            let both = async { tokio::join!(pool.probe_gate(&probe_cfg, true), crate::detect::detect_environment(&probe_cfg, Some(port))) };
-            tokio::time::timeout(Duration::from_secs(15), both).await.ok()
+            let task = async {
+                let mut pool = crate::probe_pool::ProbePool::new(&probe_cfg);
+                let probes = pool.probe_gate(&probe_cfg, true).await;
+                let geo = if probes.0.reachable && !probes.0.ip.is_empty() {
+                    let pc = crate::probe::build_proxy_client(&probe_cfg, 5).ok();
+                    let dc = crate::probe::build_direct_v4_client(5).ok();
+                    let mut clients: Vec<&reqwest::Client> = Vec::with_capacity(2);
+                    if let Some(ref c) = pc {
+                        clients.push(c);
+                    }
+                    if let Some(ref c) = dc {
+                        clients.push(c);
+                    }
+                    crate::detect::lookup_ip_geo(&clients, &probes.0.ip).await
+                } else {
+                    (None, None, String::new(), String::new())
+                };
+                (probes, geo)
+            };
+            tokio::time::timeout(Duration::from_secs(15), task).await.ok()
         })
     });
     if must_route {
         restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref());
     }
 
-    let Some((probes, geo)) = result else {
+    let Some((probes, (tz_opt, _, city, isp))) = result else {
         return fail("检测超时，这个节点可能不可用", port);
     };
     match judge(cfg, editing_id, port, probes) {
         Ok((ip, country)) => {
             remember_measured(&ip);
-            let city = if geo.exit_ip == ip { geo.city } else { String::new() };
-            let tz = if geo.exit_ip == ip { geo.detected_tz } else { String::new() };
+            let tz = tz_opt.unwrap_or_default();
             let place = if city.is_empty() { country.clone() } else { format!("{} · {}", country, city) };
-            SpaceExitMeasurement { ok: true, message: format!("检测通过：出口 {}（{}）", ip, place), exit_ip: ip, country_code: country, city, detected_tz: tz, isp: geo.isp, proxy_port: port }
+            SpaceExitMeasurement { ok: true, message: format!("检测通过：出口 {}（{}）", ip, place), exit_ip: ip, country_code: country, city, detected_tz: tz, isp, proxy_port: port }
         }
         Err(why) => fail(why, port),
     }
@@ -149,7 +180,7 @@ fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&st
     if let (Some(g), Some(p)) = (group, prev) {
         let _ = select_node(cfg, g, p);
     }
-    let (ok, _) = verify_active_exit(Duration::from_secs(8));
+    let (ok, _) = verify_active_exit(cfg, Duration::from_secs(8));
     let _ = send_gate_control(cfg, if ok { "open" } else { "trip" }, if ok { None } else { Some("ip_drift") });
 }
 

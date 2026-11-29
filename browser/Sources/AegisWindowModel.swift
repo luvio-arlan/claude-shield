@@ -20,10 +20,13 @@ enum AegisAddress {
             return URL(string: text)
         }
         guard !text.contains(" ") else { return nil }
-        if lower.hasPrefix("localhost") || lower.hasPrefix("127.0.0.1") {
+        let hostPart = text.split(separator: "/", maxSplits: 1).first.map(String.init) ?? text
+        let lowerHost = hostPart.lowercased()
+        if lowerHost == "localhost" || lowerHost.hasPrefix("localhost:")
+            || lowerHost == "127.0.0.1" || lowerHost.hasPrefix("127.0.0.1:")
+            || lowerHost == "[::1]" || lowerHost.hasPrefix("[::1]:") {
             return URL(string: "http://\(text)")
         }
-        let hostPart = text.split(separator: "/", maxSplits: 1).first.map(String.init) ?? text
         if hostPart.contains("."), !hostPart.hasPrefix("."), !hostPart.hasSuffix("."),
            let url = URL(string: "https://\(text)"), url.host != nil {
             return url
@@ -49,10 +52,12 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     @Published var addressText = ""
     @Published var addressFocusToken = 0
     @Published var findVisible = false
+    @Published var findFocusToken = 0
     @Published var findText = ""
     @Published var toast: AegisToast?
     @Published var identityPanelVisible = false
 
+    var isAddressFocused = false
     let guardian: AegisGuard
     weak var window: NSWindow?
     var onEmpty: (() -> Void)?
@@ -97,7 +102,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     }
 
     func adoptPopup(configuration: WKWebViewConfiguration, opener: AegisTab) -> WKWebView {
-        let tab = AegisTab(popupConfiguration: configuration, host: self)
+        let tab = AegisTab(popupConfiguration: configuration, host: self, opener: opener)
         insert(tab, after: opener)
         selectTab(tab.id)
         onChange?()
@@ -119,6 +124,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
             if closedURLs.count > 30 { closedURLs.removeFirst() }
         }
         let wasSelected = tab.id == selectedID
+        let openerID = tab.opener?.id
         tab.tearDown()
         tabs.remove(at: idx)
         if tabs.isEmpty {
@@ -126,13 +132,17 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
             return
         }
         if wasSelected {
-            selectTab(tabs[min(idx, tabs.count - 1)].id)
+            if let openerID, tabs.contains(where: { $0.id == openerID }) {
+                selectTab(openerID)
+            } else {
+                selectTab(tabs[min(idx, tabs.count - 1)].id)
+            }
         }
         onChange?()
     }
 
     func tabDidChange(_ tab: AegisTab) {
-        if tab.id == selectedID { syncAddress() }
+        if tab.id == selectedID && !isAddressFocused { syncAddress() }
         if tab.id == selectedID { window?.title = tab.title }
         onChange?()
     }
@@ -266,7 +276,14 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         tabs.compactMap { $0.sessionURL?.absoluteString }
     }
 
+    func dismissFind() {
+        findVisible = false
+        selected?.clearFind()
+    }
+
     func tearDownAll() {
+        toastTask?.cancel()
+        toastTask = nil
         tabs.forEach { $0.tearDown() }
         tabs.removeAll()
         cancellables.removeAll()

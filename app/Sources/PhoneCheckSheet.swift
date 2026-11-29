@@ -24,8 +24,10 @@ final class PhoneCheckModel: ObservableObject {
     }
 
     func poll() {
-        now = Date()
         guard !isStarting, let phase = session?.phase, phase == "waiting" || phase == "checking" else { return }
+        if phase == "waiting" {
+            now = Date()
+        }
         Task.detached(priority: .utility) {
             let s = CoreWorkerClient.shared.phoneCheckStatus()
             await MainActor.run { self.apply(s) }
@@ -89,7 +91,10 @@ struct PhoneCheckSheet: View {
             ZStack {
                 Color.black.opacity(0.28)
                     .ignoresSafeArea()
-                card(listMaxHeight: max(220, geo.size.height - 190))
+                card(
+                    width: min(760, max(560, geo.size.width - 48)),
+                    listMaxHeight: max(220, geo.size.height - 190)
+                )
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -103,13 +108,13 @@ struct PhoneCheckSheet: View {
         }
     }
 
-    private func card(listMaxHeight: CGFloat) -> some View {
+    private func card(width: CGFloat, listMaxHeight: CGFloat) -> some View {
             VStack(alignment: .leading, spacing: 18) {
                 header
                 content(listMaxHeight: listMaxHeight)
             }
             .padding(24)
-            .frame(width: 760)
+            .frame(width: width)
             // Shadow on the card SHAPE only — on the container it haloes every child view.
             .background(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -136,7 +141,8 @@ struct PhoneCheckSheet: View {
                     .foregroundColor(palette.labelColor)
             }
             Spacer()
-            ShieldCloseButton(helpText: "关闭并停止手机体检页", palette: palette, action: onClose)
+            ShieldCloseButton(helpText: "关闭并停止手机体检页 (Esc)", palette: palette, action: onClose)
+                .keyboardShortcut(.cancelAction)
         }
     }
 

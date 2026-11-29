@@ -1,7 +1,7 @@
 use crate::purity::{DnsProbeInfo, RiskFactor};
 
 pub const BLOCKED_CLAUDE_REGIONS: &[&str] = &[
-    "CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "VE", "AF",
+    "CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "VE", "AF", "MM", "YE",
 ];
 
 const LEAKED_DNS_KEYWORDS: &[&str] = &[
@@ -53,20 +53,58 @@ const LEAKED_DNS_KEYWORDS: &[&str] = &[
     "afghanistan",
 ];
 
+/// Additional non-country Cloudflare trace codes (Tor `T1`, unknown `XX`, anonymous proxy `A1`,
+/// satellite `A2`) and Anthropic-unsupported regions rejected in addition to `BLOCKED_CLAUDE_REGIONS`.
+const EXTRA_UNSUPPORTED_REGIONS: &[&str] = &["T1", "XX", "A1", "A2", "O1", "MM", "YE"];
+
+fn contains_token_phrase(haystack: &str, phrase: &str) -> bool {
+    let h = haystack.as_bytes();
+    let p = phrase.as_bytes();
+    if p.is_empty() || h.len() < p.len() {
+        return false;
+    }
+    let is_word = |b: u8| b.is_ascii_alphanumeric();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(phrase) {
+        let idx = start + rel;
+        let end = idx + p.len();
+        let left_ok = idx == 0 || !is_word(h[idx - 1]);
+        let right_ok = end == h.len() || !is_word(h[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 pub(crate) fn is_dns_leaked(geo: &str) -> bool {
     let lower = geo.to_lowercase();
-    LEAKED_DNS_KEYWORDS.iter().any(|k| lower.contains(k))
+    LEAKED_DNS_KEYWORDS
+        .iter()
+        .any(|k| contains_token_phrase(&lower, k))
 }
 
 pub fn is_region_supported(country_code: &str) -> bool {
     let upper = country_code.trim().to_ascii_uppercase();
-    !upper.is_empty() && upper != "??" && !BLOCKED_CLAUDE_REGIONS.contains(&upper.as_str())
+    upper.len() == 2
+        && upper.bytes().all(|b| b.is_ascii_uppercase())
+        && !BLOCKED_CLAUDE_REGIONS.contains(&upper.as_str())
+        && !EXTRA_UNSUPPORTED_REGIONS.contains(&upper.as_str())
 }
 
-/// Both Proxy AND TUN DNS channels must complete verification before claiming zero DNS leaks.
+/// Both Proxy AND TUN DNS channels must return resolver geography before claiming zero DNS leaks.
 pub(crate) fn is_dns_verified(dns_proxy: &DnsProbeInfo, dns_tun: &DnsProbeInfo) -> bool {
-    let proxy_ok = dns_proxy.geo.is_some() || dns_proxy.ip.is_some();
-    let tun_ok = dns_tun.geo.is_some() || dns_tun.ip.is_some();
+    let proxy_ok = dns_proxy
+        .geo
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let tun_ok = dns_tun
+        .geo
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
     proxy_ok && tun_ok
 }
 
@@ -207,7 +245,14 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
 
     if s.dns_leak || s.dns_ecs_leak {
         score -= 35;
-        let title = if s.dns_ecs_leak && !s.dns_proxy.leaked && !s.dns_tun.leaked {
+        let resolver_geo_leaked = |d: &DnsProbeInfo| -> bool {
+            d.geo
+                .as_deref()
+                .map(|g| g.split("[ECS:").next().unwrap_or(g))
+                .map(is_dns_leaked)
+                .unwrap_or(false)
+        };
+        let title = if s.dns_ecs_leak && !resolver_geo_leaked(s.dns_proxy) && !resolver_geo_leaked(s.dns_tun) {
             "检测到 EDNS 子网 (ECS) 泄露"
         } else {
             "检测到 DNS 地区泄露"
@@ -507,8 +552,13 @@ mod tests {
         assert!(is_dns_leaked("China Telecom Jiangsu"));
         assert!(is_dns_leaked("Russia - Rostelecom"));
         assert!(!is_dns_leaked("Cloudflare, Inc. Los Angeles"));
+        assert!(!is_dns_leaked("Albania - Tirana Fiber"));
+        assert!(!is_dns_leaked("United States - BrightCloud"));
         assert!(!is_region_supported("CN"));
         assert!(!is_region_supported("AF"));
+        assert!(!is_region_supported("T1"));
+        assert!(!is_region_supported("XX"));
+        assert!(!is_region_supported("MM"));
         assert!(is_region_supported("US"));
     }
 

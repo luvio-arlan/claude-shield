@@ -1,0 +1,261 @@
+//! macOS `pf` anti-leak rule generation, `pf.conf` anchor markers, syntax verification,
+//! and atomic root file helpers (extracted from `pf_guard.rs` to keep modules concise).
+
+use crate::config::ShieldConfig;
+use crate::pf_guard::{PF_ANCHOR_NAME, PF_ANCHOR_PATH, PF_TOKEN_PATH};
+use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::net::Ipv4Addr;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
+pub(crate) const BEGIN_MARKER: &str = "# BEGIN claude-shield anchor";
+pub(crate) const END_MARKER: &str = "# END claude-shield anchor";
+static ROOT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Deterministic 64-bit FNV-1a hash of the anchor file content so any external tampering
+/// or drift immediately invalidates the kernel verification receipt.
+pub(crate) fn anchor_content_hash(content: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in content.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", hash)
+}
+
+fn discover_utun_interfaces() -> Vec<String> {
+    let mut indices: BTreeSet<u32> = (0..=15).collect();
+    indices.insert(1024);
+
+    if let Ok(output) = Command::new("/sbin/ifconfig").arg("-l").output() {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for iface in text.split_whitespace() {
+                if let Some(num_str) = iface.strip_prefix("utun") {
+                    if let Ok(n) = num_str.parse::<u32>() {
+                        indices.insert(n);
+                    }
+                }
+            }
+        }
+    }
+
+    indices.into_iter().map(|n| format!("utun{}", n)).collect()
+}
+
+/// Generate a fail-closed macOS `pf` anti-leak anchor:
+/// 1. Permits loopback (`lo0`) and local proxy / 0ms gate ports.
+/// 2. Preserves link-local IPv6 (`fe80::/10`) & Bonjour/mDNS (`ff02::/16`), and drops ALL global
+///    IPv6 BEFORE any `utun` pass rule so global IPv6 can never escape over TUN or physical NICs.
+/// 3. Preserves root-owned Clash/Mihomo Service upstream QUIC/Hysteria2/TUIC (UDP/443) and
+///    upstream DNS (53/853), plus the configured `expected_ip` UDP/443.
+/// 4. Drops user-space QUIC (UDP/443) & WebRTC STUN/TURN (UDP/TCP 3478/5349, UDP 19302-19309)
+///    BEFORE `utun` pass rules so browser/Electron leaks cannot short-circuit via `utun*`.
+/// 5. Permits IPv4 traffic on `utun` / active `utun*` (including `utun1024`).
+/// 6. Drops direct public IPv4 DNS (53) & DoT (853) on physical interfaces while allowing
+///    local/LAN/Fake-IP resolvers and root Mihomo service DNS.
+pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
+    let utuns = discover_utun_interfaces();
+    let mut rules = format!(
+        "# Claude Shield Kernel-Level Anti-Leak PF Anchor ({anchor})\n\
+         # Managed by `claude-shield-core pf-guard`. Safe to inspect or remove.\n\
+         pass quick on lo0 all\n\
+         pass out quick inet proto tcp from 127.0.0.1 to 127.0.0.1 port {port}\n",
+        anchor = PF_ANCHOR_NAME,
+        port = cfg.proxy_port
+    );
+    if cfg.gate_port != cfg.proxy_port {
+        rules.push_str(&format!(
+            "pass out quick inet proto tcp from 127.0.0.1 to 127.0.0.1 port {}\n",
+            cfg.gate_port
+        ));
+    }
+    rules.push_str(
+        "# Preserve link-local IPv6 (fe80::/10) and Bonjour/mDNS multicast (ff02::/16), block all global IPv6 leaks (incl. utun)\n\
+         pass out quick inet6 from any to fe80::/10\n\
+         pass out quick inet6 from any to ff02::/16\n\
+         block drop out quick inet6 from any to any\n\
+         # Preserve root-owned Clash/Mihomo TUN Service upstream Hysteria2/TUIC (UDP/443) & proxy-bootstrap DNS (53/853)\n\
+         pass out quick inet proto udp from any to any port 443 user root\n\
+         pass out quick inet proto { udp, tcp } from any to any port { 53, 853 } user root\n",
+    );
+    if let Ok(ip) = cfg.expected_ip.trim().parse::<Ipv4Addr>() {
+        rules.push_str(&format!(
+            "pass out quick inet proto udp from any to {} port 443\n",
+            ip
+        ));
+    }
+    rules.push_str(
+        "# Block user-space QUIC (UDP/443) & WebRTC STUN/TURN leaks (UDP/TCP 3478/5349 + Google STUN 19302-19309) even on utun\n\
+         block drop out quick inet proto udp from any to any port { 443, 3478, 5349, 19302:19309 }\n\
+         block drop out quick inet proto tcp from any to any port { 3478, 5349 }\n\
+         # Permit remaining IPv4 traffic inside TUN interfaces (Clash/Mihomo)\n\
+         pass quick on utun inet all\n",
+    );
+    for iface in utuns {
+        rules.push_str(&format!("pass quick on {} inet all\n", iface));
+    }
+    rules.push_str(
+        "# Allow local/LAN/Fake-IP DNS resolvers; block direct public IPv4 DNS (53) & DoT (853) leaks on physical interfaces\n\
+         pass out quick inet proto { udp, tcp } from any to { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 } port { 53, 853 }\n\
+         block drop out quick inet proto { udp, tcp } from any to any port { 53, 853 }\n",
+    );
+    rules
+}
+
+pub(crate) fn insert_pf_conf_anchor_block(existing: &str) -> String {
+    let cleaned = remove_pf_conf_anchor_block(existing);
+    let mut out = cleaned.trim_end().to_string();
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str(&format!(
+        "{begin}\nanchor \"{anchor}\"\nload anchor \"{anchor}\" from \"{path}\"\n{end}\n",
+        begin = BEGIN_MARKER,
+        anchor = PF_ANCHOR_NAME,
+        path = PF_ANCHOR_PATH,
+        end = END_MARKER
+    ));
+    out
+}
+
+pub(crate) fn remove_pf_conf_anchor_block(existing: &str) -> String {
+    let mut out = Vec::new();
+    let mut skipping = false;
+    for line in existing.lines() {
+        if line.trim() == BEGIN_MARKER {
+            skipping = true;
+            continue;
+        }
+        if line.trim() == END_MARKER {
+            skipping = false;
+            continue;
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    let mut joined = out.join("\n");
+    if !joined.is_empty() {
+        joined.push('\n');
+    }
+    joined
+}
+
+pub(crate) fn write_atomic_root_file(path: &str, content: &[u8], mode: u32) -> Result<(), String> {
+    let seq = ROOT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = format!("{}.tmp.{}.{}.{}", path, std::process::id(), seq, nanos);
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)
+        .map_err(|e| format!("无法安全创建临时文件 {}: {}", tmp, e))?;
+    if let Err(e) = f.write_all(content) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("无法写入 {}: {}", path, e));
+    }
+    drop(f);
+    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("无法原子落盘 {}: {}", path, e)
+    })
+}
+
+pub(crate) fn parse_pf_enable_token(output: &str) -> Option<String> {
+    for line in output.lines() {
+        if let Some((_, rhs)) = line.split_once("Token") {
+            if let Some((_, tok)) = rhs.split_once(':') {
+                let clean = tok.trim();
+                if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit()) {
+                    return Some(clean.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) {
+    // Only reuse an existing token if pf is actually enabled right now (recovers from `pfctl -d`).
+    if pf_currently_enabled {
+        if let Ok(existing) = fs::read_to_string(PF_TOKEN_PATH) {
+            if !existing.trim().is_empty() {
+                return;
+            }
+        }
+    }
+    if let Ok(out) = Command::new("/sbin/pfctl").arg("-E").output() {
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if let Some(tok) = parse_pf_enable_token(&combined) {
+            let _ = write_atomic_root_file(PF_TOKEN_PATH, format!("{}\n", tok).as_bytes(), 0o600);
+        }
+    }
+}
+
+pub(crate) fn release_pf_enable_token() {
+    if let Ok(tok) = fs::read_to_string(PF_TOKEN_PATH) {
+        let clean = tok.trim();
+        if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit()) {
+            let _ = Command::new("/sbin/pfctl").args(["-X", clean]).output();
+        }
+        let _ = fs::remove_file(PF_TOKEN_PATH);
+    }
+}
+
+pub(crate) fn syntax_check_anchor_rules(rules: &str, is_root: bool) -> Result<(), String> {
+    let dir = if is_root && Path::new("/var/run").is_dir() {
+        PathBuf::from("/var/run")
+    } else {
+        std::env::temp_dir()
+    };
+    let seq = ROOT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_anchor = dir.join(format!(
+        "claude-shield-pf-check-{}-{}-{}.conf",
+        std::process::id(),
+        seq,
+        nanos
+    ));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp_anchor)
+        .map_err(|e| format!("无法安全创建规则校验临时文件: {}", e))?;
+    if let Err(e) = f.write_all(rules.as_bytes()) {
+        let _ = fs::remove_file(&tmp_anchor);
+        return Err(format!("无法写入规则校验临时文件: {}", e));
+    }
+    drop(f);
+    let syntax_check = Command::new("/sbin/pfctl")
+        .arg("-nf")
+        .arg(&tmp_anchor)
+        .output();
+    let _ = fs::remove_file(&tmp_anchor);
+    let out = syntax_check.map_err(|e| format!("无法执行 pfctl 进行语法预检: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "防火墙规则语法预检未通过，已中止写入: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}

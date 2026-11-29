@@ -106,10 +106,6 @@ enum RustCoreBridge {
         CoreWorkerClient.shared.killPIDs(pids)
     }
 
-    static func resetWorkerPool() {
-        CoreWorkerClient.shared.resetPool()
-    }
-
     static func loadLastLaunchIP() -> String? {
         let url = cacheDir.appendingPathComponent("last_launch_ip")
         guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
@@ -219,53 +215,69 @@ enum RustCoreBridge {
         return trimmed != "0" && trimmed != "false"
     }
 
-    static func isGateEnabledConfig() -> Bool {
-        let url = cacheDir.appendingPathComponent("gate_enabled")
-        if let raw = try? String(contentsOf: url, encoding: .utf8) {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return trimmed != "0" && trimmed != "false"
-        }
-        let plist = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents/com.local.claude.shield.gate.plist")
-        return FileManager.default.fileExists(atPath: plist.path)
-    }
-
-    static func isGateBlockTelemetryEnabled() -> Bool {
-        let url = cacheDir.appendingPathComponent("gate_block_telemetry")
-        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return true }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return trimmed != "0" && trimmed != "false"
-    }
-
     static func fetchPfStatus() -> PfGuardStatusModel? {
         CoreWorkerClient.shared.fetchPfStatus()
     }
 
+    /// Privileged kernel pf enable/reset using argument-passed AppleScript (`on run argv` + `quoted form of`)
+    /// with zero shell-string interpolation and concurrent pipe draining.
     static func togglePfGuardPrivileged(enable: Bool, proxyPort: Int? = nil) -> (ok: Bool, message: String) {
-        let bin = coreBinaryPath
+        let bundled = Bundle.main.executableURL?
+            .deletingLastPathComponent()
+            .appendingPathComponent("claude-shield-core").path
+        let bin: String
+        if let bundled, FileManager.default.isExecutableFile(atPath: bundled) {
+            bin = bundled
+        } else {
+            bin = coreBinaryPath
+        }
         guard FileManager.default.isExecutableFile(atPath: bin) else {
             return (false, "未找到 claude-shield-core 可执行文件，请先完成防护部署")
         }
         let sub = enable ? "enable" : "reset"
-        let escapedBin = bin.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let portArg: String = {
-            guard enable, let p = proxyPort, p > 0 else { return "" }
-            return " --port \(p)"
-        }()
-        let shellCmd = "\\\"\(escapedBin)\\\" pf-guard \(sub)\(portArg)"
-        let script = "do shell script \"\(shellCmd)\" with administrator privileges"
+        var argv = ["-", bin, sub]
+        if enable, let p = proxyPort, (1...65535).contains(p) {
+            argv.append(String(p))
+        }
+        let appleScript = """
+        on run argv
+          set binPath to item 1 of argv
+          set subCmd to item 2 of argv
+          set cmd to quoted form of binPath & " pf-guard " & quoted form of subCmd
+          if (count of argv) >= 3 then
+            set cmd to cmd & " --port " & quoted form of (item 3 of argv)
+          end if
+          do shell script cmd with administrator privileges
+        end run
+        """
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", script]
+        proc.arguments = argv
+        let inPipe = Pipe()
         let outPipe = Pipe()
         let errPipe = Pipe()
+        proc.standardInput = inPipe
         proc.standardOutput = outPipe
         proc.standardError = errPipe
         do {
             try proc.run()
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            inPipe.fileHandleForWriting.write(Data(appleScript.utf8))
+            try? inPipe.fileHandleForWriting.close()
+            var outData = Data()
+            var errData = Data()
+            let group = DispatchGroup()
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
             proc.waitUntilExit()
+            group.wait()
             if proc.terminationStatus == 0 {
                 let text = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return (true, text.isEmpty ? (enable ? "系统级防泄露已实证生效" : "已彻底还原 macOS 系统防火墙") : text)
@@ -326,10 +338,6 @@ enum RustCoreBridge {
         )
     }
 
-    static func switchProfile(id: String) -> ProfileActionOutcomeModel? {
-        CoreWorkerClient.shared.switchProfile(id: id)
-    }
-
     static func deleteProfile(id: String) -> ProfileActionOutcomeModel? {
         CoreWorkerClient.shared.deleteProfile(id: id)
     }
@@ -375,6 +383,7 @@ enum RustCoreBridge {
               </array>
               <key>RunAtLoad</key><true/>
               <key>KeepAlive</key><false/>
+              <key>AbandonProcessGroup</key><true/>
               <key>ProcessType</key><string>Interactive</string>
             </dict>
             </plist>

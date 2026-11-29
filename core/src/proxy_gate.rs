@@ -1,13 +1,13 @@
 use crate::config::ShieldConfig;
-use crate::gate_ipc::{GateAuditEntry, GateControlRequest, GateControlResponse, ProxyGateStatus};
+use crate::gate_ipc::{GateControlRequest, GateControlResponse, ProxyGateStatus};
 pub use crate::gate_policy::GateMode;
 use crate::gate_policy::{
-    abort_tcp_stream, pack_ctrl, persist_mode_atomic, unpack_ctrl, dial_upstream_connect, extract_http_target_host_port,
-    is_blocked_telemetry_host, is_self_loop_target, is_valid_proxy_host,
-    parse_socks5_connect_request, rewrite_http_head_connection_close, sanitize_header_value,
-    send_socks5_reply, verify_ipc_peer_uid,
+    abort_tcp_stream, dial_upstream_connect, extract_http_target_host_port, format_mode_state_line,
+    format_recent_audit, is_blocked_telemetry_host, is_self_loop_target, is_valid_proxy_host,
+    pack_ctrl, parse_socks5_connect_request, persist_mode_atomic,
+    rewrite_http_head_connection_close, sanitize_header_value, send_socks5_reply, unpack_ctrl,
+    verify_ipc_peer_uid, write_all_or_cut, RawAuditEntry,
 };
-use chrono::{Local, TimeZone};
 use std::collections::VecDeque;
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -31,14 +31,6 @@ const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_HEAD_DEADLINE: Duration = Duration::from_secs(10);
 
-struct RawAuditEntry {
-    unix_secs: i64,
-    host: String,
-    port: u16,
-    proto: &'static str,
-    action: &'static str,
-}
-
 pub struct GateRuntime {
     gate_port: u16,
     packed_ctrl: AtomicU64,
@@ -60,9 +52,10 @@ impl GateRuntime {
 
     pub fn new_for_config(cfg: &ShieldConfig) -> Arc<Self> {
         let state_path = cfg.config_dir.join("gate_mode.state");
+        let boot_uuid = crate::pf_guard::current_boot_session_uuid();
         let (mode, reason) = fs::read_to_string(&state_path)
             .ok()
-            .map(|raw| GateMode::from_persisted(&raw))
+            .map(|raw| GateMode::from_persisted_for_boot(&raw, &boot_uuid))
             .unwrap_or((GateMode::Open, None));
         Self::new_with_state(
             cfg.gate_port,
@@ -138,12 +131,14 @@ impl GateRuntime {
             g.clone_from(&stored_reason);
         }
         if let Some(ref path) = self.mode_state_path {
-            let line = match (&mode, &stored_reason) {
-                (GateMode::Open, _) => "open\n".to_string(),
-                (_, Some(r)) => format!("{}:{}\n", mode.as_str(), sanitize_header_value(r)),
-                (_, None) => format!("{}\n", mode.as_str()),
-            };
+            let boot = crate::pf_guard::current_boot_session_uuid();
+            let line = format_mode_state_line(&boot, mode, stored_reason.as_deref());
             persist_mode_atomic(path, line.as_bytes());
+            if !mode.is_open() {
+                if let Some(dir) = path.parent() {
+                    let _ = fs::remove_file(dir.join("verified_exit_lease.json"));
+                }
+            }
         }
         crate::shield_events::record_gate_transition(prev.is_open(), mode.is_open(), stored_reason.as_deref());
     }
@@ -156,8 +151,11 @@ impl GateRuntime {
         });
     }
 
+    /// Tear down live tunnels immediately without overwriting `gate_mode.state` with `paused:shutdown`
+    /// (which would permanently lock out the gate on next restart since radar never auto-opens `Paused`).
     pub fn trigger_shutdown(&self) {
-        self.set_mode(GateMode::Paused, Some("shutdown".to_string()));
+        let _ = self.update_ctrl(|_, up, tb| (GateMode::Paused, up, tb));
+        self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         let _ = self.shutdown_tx.send(true);
     }
 
@@ -181,32 +179,24 @@ impl GateRuntime {
     }
 
     pub fn status(&self) -> ProxyGateStatus {
+        self.build_status(true)
+    }
+
+    pub fn status_brief(&self) -> ProxyGateStatus {
+        self.build_status(false)
+    }
+
+    fn build_status(&self, include_audit: bool) -> ProxyGateStatus {
         let (mode, upstream_port, telemetry_block_enabled) = self.fast_control();
         let reason = self.current_reason();
-        let recent_audit = self
-            .audit_log
-            .lock()
-            .map(|q| {
-                q.iter()
-                    .rev()
-                    .take(STATUS_AUDIT_RETURN_LIMIT)
-                    .map(|e| {
-                        let ts = Local
-                            .timestamp_opt(e.unix_secs, 0)
-                            .single()
-                            .map(|dt| dt.format("%H:%M:%S").to_string())
-                            .unwrap_or_default();
-                        GateAuditEntry {
-                            timestamp: ts,
-                            host: e.host.clone(),
-                            port: e.port,
-                            proto: e.proto.to_string(),
-                            action: e.action.to_string(),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let recent_audit = if include_audit {
+            self.audit_log
+                .lock()
+                .map(|q| format_recent_audit(&q, STATUS_AUDIT_RETURN_LIMIT))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         ProxyGateStatus {
             running: true,
             mode: mode.as_str().to_string(),
@@ -225,6 +215,14 @@ impl GateRuntime {
 
     fn subscribe_cut(&self) -> watch::Receiver<u64> {
         self.cut_tx.subscribe()
+    }
+
+    fn finish_write_err(&self, cut: bool, client: TcpStream, upstream: TcpStream) {
+        if cut {
+            self.blocked_fail_closed.fetch_add(1, Ordering::Relaxed);
+            abort_tcp_stream(client);
+            abort_tcp_stream(upstream);
+        }
     }
 }
 
@@ -351,20 +349,23 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
                     return;
                 }
                 let ok_hdr = b"HTTP/1.1 200 Connection Established\r\n\r\n";
-                if trailing.is_empty() {
-                    if client.write_all(ok_hdr).await.is_err() {
-                        return;
-                    }
+                let write_client = if trailing.is_empty() {
+                    write_all_or_cut(&mut client, ok_hdr, &mut cut_rx, CLIENT_HANDSHAKE_TIMEOUT).await
                 } else {
                     let mut combined = Vec::with_capacity(ok_hdr.len() + trailing.len());
                     combined.extend_from_slice(ok_hdr);
                     combined.extend_from_slice(&trailing);
-                    if client.write_all(&combined).await.is_err() {
+                    write_all_or_cut(&mut client, &combined, &mut cut_rx, CLIENT_HANDSHAKE_TIMEOUT).await
+                };
+                if let Err(cut) = write_client {
+                    rt.finish_write_err(cut, client, upstream);
+                    return;
+                }
+                if head.len() > header_end {
+                    if let Err(cut) = write_all_or_cut(&mut upstream, &head[header_end..], &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await {
+                        rt.finish_write_err(cut, client, upstream);
                         return;
                     }
-                }
-                if head.len() > header_end && upstream.write_all(&head[header_end..]).await.is_err() {
-                    return;
                 }
                 rt.total_allowed.fetch_add(1, Ordering::Relaxed);
                 rt.record_audit(&host, port, "CONNECT", "allowed");
@@ -406,8 +407,11 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         }
         let _ = upstream.set_nodelay(true);
         let rewritten = rewrite_http_head_connection_close(&head, header_end);
-        if upstream.write_all(&rewritten).await.is_err() {
-            rt.record_audit(&host, port, "HTTP", "upstream_error");
+        if let Err(cut) = write_all_or_cut(&mut upstream, &rewritten, &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await {
+            if !cut {
+                rt.record_audit(&host, port, "HTTP", "upstream_error");
+            }
+            rt.finish_write_err(cut, client, upstream);
             return;
         }
         rt.total_allowed.fetch_add(1, Ordering::Relaxed);
@@ -461,12 +465,18 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
                 abort_tcp_stream(upstream);
                 return;
             }
-            send_socks5_reply(&mut client, 0x00).await;
-            if !trailing.is_empty() && client.write_all(&trailing).await.is_err() {
+            let mut reply = Vec::with_capacity(10 + trailing.len());
+            reply.extend_from_slice(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+            reply.extend_from_slice(&trailing);
+            if let Err(cut) = write_all_or_cut(&mut client, &reply, &mut cut_rx, CLIENT_HANDSHAKE_TIMEOUT).await {
+                rt.finish_write_err(cut, client, upstream);
                 return;
             }
-            if !client_trailing.is_empty() && upstream.write_all(&client_trailing).await.is_err() {
-                return;
+            if !client_trailing.is_empty() {
+                if let Err(cut) = write_all_or_cut(&mut upstream, &client_trailing, &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await {
+                    rt.finish_write_err(cut, client, upstream);
+                    return;
+                }
             }
             rt.total_allowed.fetch_add(1, Ordering::Relaxed);
             rt.record_audit(&host, port, "SOCKS5", "allowed");
@@ -506,8 +516,9 @@ async fn handle_ipc_client(stream: UnixStream, rt: Arc<GateRuntime>) {
         Ok(req) => {
             let mut ok = true;
             let mut err = None;
+            let brief = req.cmd == "status_brief";
             match req.cmd.as_str() {
-                "status" => {}
+                "status" | "status_brief" => {}
                 "freeze" | "freeze_sleep" => rt.set_mode(GateMode::FrozenSleep, Some(req.reason.unwrap_or_else(|| "system_sleep".to_string()))),
                 "trip" | "trip_drift" => rt.set_mode(GateMode::TrippedDrift, Some(req.reason.unwrap_or_else(|| "ip_drift".to_string()))),
                 "pause" => rt.set_mode(GateMode::Paused, Some(req.reason.unwrap_or_else(|| "manual_pause".to_string()))),
@@ -533,7 +544,7 @@ async fn handle_ipc_client(stream: UnixStream, rt: Arc<GateRuntime>) {
             GateControlResponse {
                 ok,
                 error: err,
-                status: rt.status(),
+                status: if brief { rt.status_brief() } else { rt.status() },
             }
         }
         Err(e) => GateControlResponse {
@@ -555,6 +566,10 @@ pub async fn run_gate_daemon_with_listeners(
     socket_path: &Path,
     rt: Arc<GateRuntime>,
 ) {
+    let sock_ino = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino()))
+    };
     let tcp_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TUNNELS));
     let ipc_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_IPC));
     let mut shutdown_rx = rt.shutdown_tx.subscribe();
@@ -591,7 +606,13 @@ pub async fn run_gate_daemon_with_listeners(
             }
         }
     }
-    let _ = fs::remove_file(socket_path);
+    if let Some(bound_id) = sock_ino {
+        use std::os::unix::fs::MetadataExt;
+        let cur_id = fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino()));
+        if cur_id == Some(bound_id) {
+            let _ = fs::remove_file(socket_path);
+        }
+    }
 }
 
 pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
@@ -645,42 +666,38 @@ mod tests {
         port
     }
 
-    #[tokio::test]
-    async fn http_connect_tunnel_forwards_blocks_telemetry_and_cuts_in_zero_ms() {
+    async fn spawn_gate_for_test(tag: &str) -> (u16, Arc<GateRuntime>, tokio::task::JoinHandle<()>) {
         let upstream_port = spawn_mock_upstream_proxy().await;
         let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gate_port = tcp_listener.local_addr().unwrap().port();
-        let sock_path = unique_sock("connect");
+        let sock_path = unique_sock(tag);
         let ipc_listener = UnixListener::bind(&sock_path).unwrap();
         let rt = GateRuntime::new(gate_port, upstream_port, true);
-
         let rt_srv = Arc::clone(&rt);
-        let sock_srv = sock_path.clone();
         let srv = tokio::spawn(async move {
-            run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_srv, rt_srv).await;
+            run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_path, rt_srv).await;
         });
+        (gate_port, rt, srv)
+    }
 
-        // 1. Telemetry host blocked with 403
+    #[tokio::test]
+    async fn http_connect_tunnel_forwards_blocks_telemetry_and_cuts_in_zero_ms() {
+        let (gate_port, rt, srv) = spawn_gate_for_test("connect").await;
+
         let mut t = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
-        t.write_all(b"CONNECT statsig.anthropic.com:443 HTTP/1.1\r\nHost: statsig.anthropic.com:443\r\n\r\n")
-            .await
-            .unwrap();
+        t.write_all(b"CONNECT statsig.anthropic.com:443 HTTP/1.1\r\nHost: statsig.anthropic.com:443\r\n\r\n").await.unwrap();
         let mut resp = [0u8; 256];
         let n = t.read(&mut resp).await.unwrap();
         assert!(String::from_utf8_lossy(&resp[..n]).contains("403 Forbidden"));
 
-        // 2. Self-loop blocked with 403
         let mut lp = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
         let req = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", gate_port, gate_port);
         lp.write_all(req.as_bytes()).await.unwrap();
         let n = lp.read(&mut resp).await.unwrap();
         assert!(String::from_utf8_lossy(&resp[..n]).contains("403 Forbidden"));
 
-        // 3. Allowed host establishes tunnel, echoes data, then 0ms RST cut severs it immediately
         let mut c = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
-        c.write_all(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n")
-            .await
-            .unwrap();
+        c.write_all(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n").await.unwrap();
         let n = c.read(&mut resp).await.unwrap();
         assert!(String::from_utf8_lossy(&resp[..n]).contains("200 Connection Established"));
 
@@ -697,20 +714,11 @@ mod tests {
 
     #[tokio::test]
     async fn socks5_blocks_crlf_smuggling_and_forwards_clean_domains() {
-        let upstream_port = spawn_mock_upstream_proxy().await;
-        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gate_port = tcp_listener.local_addr().unwrap().port();
-        let sock_path = unique_sock("socks5");
-        let ipc_listener = UnixListener::bind(&sock_path).unwrap();
-        let rt = GateRuntime::new(gate_port, upstream_port, true);
-        let (rt_srv, sock_srv) = (Arc::clone(&rt), sock_path.clone());
-        let srv = tokio::spawn(async move {
-            run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_srv, rt_srv).await;
-        });
+        let (gate_port, rt, srv) = spawn_gate_for_test("socks5").await;
+        let (mut mrep, mut srep) = ([0u8; 2], [0u8; 10]);
 
         let mut bad = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
         bad.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
-        let (mut mrep, mut srep) = ([0u8; 2], [0u8; 10]);
         bad.read_exact(&mut mrep).await.unwrap();
         let smuggled = b"evil.com\r\nX-Smuggle: 1";
         let mut req = vec![0x05, 0x01, 0x00, 0x03, smuggled.len() as u8];
@@ -771,8 +779,12 @@ mod tests {
         assert_eq!(mode, GateMode::TrippedDrift);
         assert!((7890..7897).contains(&port));
 
-        assert_eq!(GateMode::from_persisted("").0, GateMode::Open);
+        assert_eq!(GateMode::from_persisted("").0, GateMode::TrippedDrift);
         assert_eq!(GateMode::from_persisted("open\n").0, GateMode::Open);
+        assert_eq!(
+            GateMode::from_persisted_for_boot("boot=OLD-BOOT|open\n", "NEW-BOOT"),
+            (GateMode::FrozenSleep, Some("boot_unverified".to_string()))
+        );
         let (m, r) = GateMode::from_persisted("\u{0}garbage");
         assert_eq!(m, GateMode::TrippedDrift);
         assert_eq!(r.as_deref(), Some("state_corrupt"));

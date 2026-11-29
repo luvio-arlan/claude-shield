@@ -1,0 +1,642 @@
+import Foundation
+
+// MARK: - 防护记录 Analytics Engine (100% derived from local shield-events.jsonl — zero fake metrics)
+
+enum EventsTimeScope: String, CaseIterable, Identifiable {
+    case week
+    case month
+
+    var id: String { rawValue }
+    var title: String { self == .week ? "本周" : "近 30 天" }
+}
+
+enum EventsPulseGranularity: String, CaseIterable, Identifiable {
+    case day24h
+    case days14
+    case days30
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .day24h: return "24h"
+        case .days14: return "14天"
+        case .days30: return "30天"
+        }
+    }
+}
+
+enum EventsCategoryFilter: String, CaseIterable, Identifiable {
+    case all
+    case trips
+    case leaks
+    case env
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .trips: return "自动断流"
+        case .leaks: return "拦截泄露"
+        case .env: return "环境与空间"
+        }
+    }
+
+    func matches(_ event: ShieldEventModel) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .trips:
+            return event.kind == "gate_trip" || event.kind == "gate_restore"
+        case .leaks:
+            return event.kind == "leak_blocked" || event.kind == "telemetry_blocked"
+        case .env:
+            return event.kind == "purity_change"
+                || event.kind == "node_switch"
+                || event.kind == "profile_switch"
+                || event.kind == "patrol_result"
+        }
+    }
+}
+
+enum LiveGateState: Equatable {
+    case unknown
+    case stopped
+    case open
+    case paused
+
+    init(status: ProxyGateStatusModel?) {
+        guard let status else { self = .unknown; return }
+        guard status.running else { self = .stopped; return }
+        self = status.mode == "open" ? .open : .paused
+    }
+}
+
+// MARK: - Guardian Tier (Prestige Rank)
+
+struct GuardianTier: Equatable {
+    let level: Int
+    let title: String
+    let power: Int
+    let minPower: Int
+    let nextPower: Int?
+    let nextTitle: String?
+
+    var edition: GuardianRankEdition {
+        GuardianRankEdition.all.first(where: { $0.level == level }) ?? GuardianRankEdition.all[0]
+    }
+
+    var progress: Double {
+        guard let next = nextPower, next > minPower else { return 1.0 }
+        let clamped = max(0, min(next - minPower, power - minPower))
+        return Double(clamped) / Double(next - minPower)
+    }
+
+    var remaining: Int? {
+        guard let next = nextPower else { return nil }
+        return max(0, next - power)
+    }
+
+    static func resolve(power: Int) -> GuardianTier {
+        let editions = GuardianRankEdition.all
+        var idx = 0
+        for i in editions.indices where power >= editions[i].minPower {
+            idx = i
+        }
+        let cur = editions[idx]
+        let next = (idx + 1 < editions.count) ? editions[idx + 1] : nil
+        return GuardianTier(
+            level: cur.level,
+            title: cur.title,
+            power: power,
+            minPower: cur.minPower,
+            nextPower: next?.minPower,
+            nextTitle: next?.title
+        )
+    }
+}
+
+// MARK: - Tactical Achievements
+
+enum GuardianAchievementAccent: Equatable {
+    case emerald
+    case amber
+    case terracotta
+    case teal
+    case indigo
+}
+
+struct GuardianAchievement: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let icon: String
+    let unlocked: Bool
+    let statLine: String
+    let story: String
+    let progress: Double
+    let accent: GuardianAchievementAccent
+}
+
+// MARK: - Pulse Activity Buckets
+
+struct GuardianPulseBucket: Identifiable, Equatable {
+    let id: Int
+    let title: String
+    let axisLabel: String?
+    let trips: UInt64
+    let leaks: UInt64
+    let telemetry: UInt64
+    let envOps: UInt64
+    let isCurrent: Bool
+
+    var riskCount: UInt64 { trips + leaks }
+    var totalCount: UInt64 { trips + leaks + telemetry + envOps }
+
+    var hoverSummary: String {
+        if totalCount == 0 {
+            return "\(title) · 平稳守护，无异常触发"
+        }
+        var parts: [String] = []
+        if trips > 0 { parts.append("断流 \(trips)") }
+        if leaks > 0 { parts.append("拦停 \(leaks) 次") }
+        if telemetry > 0 { parts.append("遥测 \(telemetry)") }
+        if envOps > 0 { parts.append("环境 \(envOps)") }
+        return "\(title) · " + parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Scoped Metrics & Day Groups
+
+struct GuardianScopedMetrics: Equatable {
+    let gateTrips: UInt64
+    let leaksBlocked: UInt64
+    let telemetryBlocked: UInt64
+    let purityChanges: UInt64
+    let protections: UInt64
+    let offlineTrips: UInt64
+    let wakeTrips: UInt64
+    let avgRestoreSeconds: Int64?
+    let fastestRestoreSeconds: Int64?
+    let restoredTripsCount: Int
+}
+
+struct GuardianDayGroup: Identifiable, Equatable {
+    let day: Date
+    let label: String
+    let rows: [ShieldTimelineRow]
+    let trips: UInt64
+    let leaks: UInt64
+    let avgRestoreSeconds: Int64?
+
+    var id: Date { day }
+}
+
+// MARK: - Complete Snapshot Computed Once per Events Update
+
+struct GuardianBoardSnapshot: Equatable {
+    let allRows: [ShieldTimelineRow]
+    let tier: GuardianTier
+    let weekMetrics: GuardianScopedMetrics
+    let monthMetrics: GuardianScopedMetrics
+    let achievements: [GuardianAchievement]
+    let pulse24h: [GuardianPulseBucket]
+    let pulse14d: [GuardianPulseBucket]
+    let pulse30d: [GuardianPulseBucket]
+    let recommendedPulse: EventsPulseGranularity
+
+    var unlockedCount: Int {
+        achievements.filter(\.unlocked).count
+    }
+
+    func metrics(for scope: EventsTimeScope) -> GuardianScopedMetrics {
+        scope == .week ? weekMetrics : monthMetrics
+    }
+
+    func pulse(for granularity: EventsPulseGranularity) -> [GuardianPulseBucket] {
+        switch granularity {
+        case .day24h: return pulse24h
+        case .days14: return pulse14d
+        case .days30: return pulse30d
+        }
+    }
+
+    func filteredGroups(filter: EventsCategoryFilter, scope: EventsTimeScope, weekStartTs: Int64) -> [GuardianDayGroup] {
+        let cal = Calendar.current
+        let scoped = allRows.filter { row in
+            if scope == .week && row.event.ts < weekStartTs { return false }
+            return filter.matches(row.event)
+        }
+        let grouped = Dictionary(grouping: scoped) { cal.startOfDay(for: $0.event.date) }
+        return grouped.keys.sorted(by: >).map { day in
+            let dayRows = grouped[day] ?? []
+            let label: String
+            if cal.isDateInToday(day) {
+                label = "今天"
+            } else if cal.isDateInYesterday(day) {
+                label = "昨天"
+            } else {
+                label = Self.dayFormatter.string(from: day)
+            }
+            var trips: UInt64 = 0
+            var leaks: UInt64 = 0
+            var restoreSum: Int64 = 0
+            var restoreCount: Int64 = 0
+            for r in dayRows {
+                if r.event.kind == "gate_trip" {
+                    trips += r.event.count
+                    if let s = r.pausedSeconds {
+                        restoreSum += max(1, s)
+                        restoreCount += 1
+                    }
+                } else if r.event.kind == "leak_blocked" {
+                    leaks += r.event.count
+                }
+            }
+            let avgSec = restoreCount > 0 ? (restoreSum / restoreCount) : nil
+            return GuardianDayGroup(day: day, label: label, rows: dayRows, trips: trips, leaks: leaks, avgRestoreSeconds: avgSec)
+        }
+    }
+
+    func latestOpenPauseID() -> String? {
+        guard let newestGate = allRows.first(where: { $0.event.kind == "gate_trip" || $0.event.kind == "gate_restore" }),
+              newestGate.event.kind == "gate_trip", newestGate.pausedSeconds == nil else {
+            return nil
+        }
+        return newestGate.id
+    }
+
+    // MARK: - Factory
+
+    static func build(events: [ShieldEventModel], summary: ShieldEventsWeeklySummaryModel?, now: Date = Date()) -> GuardianBoardSnapshot {
+        let rows = ShieldTimelineRow.build(from: events)
+        let cal = Calendar.current
+        let weekStartTs = summary?.week_start_ts ?? Self.mondayStartTimestamp(for: now, calendar: cal)
+
+        let weekEvents = events.filter { $0.ts >= weekStartTs }
+        let weekRows = rows.filter { $0.event.ts >= weekStartTs }
+
+        let weekMetrics = computeMetrics(events: weekEvents, rows: weekRows, summaryOverride: summary)
+        let monthMetrics = computeMetrics(events: events, rows: rows, summaryOverride: nil)
+
+        let activeDays = Set(events.map { cal.startOfDay(for: $0.date) })
+        let activeDaysCount = activeDays.count
+
+        let nodeSwitches30d = events.filter { $0.kind == "node_switch" }.reduce(0) { $0 + Int(clamping: $1.count) }
+        let passedPatrols30d = events.filter { $0.kind == "patrol_result" && $0.detail == "passed" }.reduce(0) { $0 + Int(clamping: $1.count) }
+        let totalPatrols30d = events.filter { $0.kind == "patrol_result" }.reduce(0) { $0 + Int(clamping: $1.count) }
+        let profileSwitches30d = events.filter { $0.kind == "profile_switch" }.reduce(0) { $0 + Int(clamping: $1.count) }
+
+        let power = Int(clamping: monthMetrics.gateTrips) * 15
+            + Int(clamping: monthMetrics.leaksBlocked)
+            + Int(clamping: monthMetrics.telemetryBlocked)
+            + nodeSwitches30d * 20
+            + passedPatrols30d * 10
+            + activeDaysCount * 12
+
+        let tier = GuardianTier.resolve(power: power)
+        let achievements = computeAchievements(
+            events: events,
+            monthMetrics: monthMetrics,
+            nodeSwitches30d: nodeSwitches30d,
+            totalPatrols30d: totalPatrols30d,
+            profileSwitches30d: profileSwitches30d
+        )
+
+        let pulse24h = build24hBuckets(events: events, now: now, cal: cal)
+        let pulse14d = buildDailyBuckets(days: 14, events: events, now: now, cal: cal)
+        let pulse30d = buildDailyBuckets(days: 30, events: events, now: now, cal: cal)
+
+        let todayStart = cal.startOfDay(for: now)
+        let hasOlderThanToday = activeDays.contains(where: { $0 < todayStart })
+        let recommended: EventsPulseGranularity = hasOlderThanToday ? .days14 : .day24h
+
+        return GuardianBoardSnapshot(
+            allRows: rows,
+            tier: tier,
+            weekMetrics: weekMetrics,
+            monthMetrics: monthMetrics,
+            achievements: achievements,
+            pulse24h: pulse24h,
+            pulse14d: pulse14d,
+            pulse30d: pulse30d,
+            recommendedPulse: recommended
+        )
+    }
+
+    private static func computeMetrics(
+        events: [ShieldEventModel],
+        rows: [ShieldTimelineRow],
+        summaryOverride: ShieldEventsWeeklySummaryModel?
+    ) -> GuardianScopedMetrics {
+        var trips: UInt64 = 0
+        var leaks: UInt64 = 0
+        var telemetry: UInt64 = 0
+        var purityChanges: UInt64 = 0
+        var offline: UInt64 = 0
+        var wake: UInt64 = 0
+
+        for ev in events {
+            switch ev.kind {
+            case "gate_trip":
+                trips += ev.count
+                if ev.detail == "offline" { offline += ev.count }
+                else if ev.detail == "wake" { wake += ev.count }
+            case "leak_blocked":
+                leaks += ev.count
+            case "telemetry_blocked":
+                telemetry += ev.count
+            case "purity_change":
+                purityChanges += ev.count
+            default:
+                break
+            }
+        }
+
+        let restoredDurations: [Int64] = rows.compactMap { row in
+            guard row.event.kind == "gate_trip", let s = row.pausedSeconds else { return nil }
+            return max(1, s)
+        }
+        let avgSec: Int64? = restoredDurations.isEmpty ? nil : (restoredDurations.reduce(0, +) / Int64(restoredDurations.count))
+        let fastSec = restoredDurations.min()
+
+        let finalTrips = summaryOverride?.gate_trips ?? trips
+        let finalLeaks = summaryOverride?.leaks_blocked ?? leaks
+        let finalTel = summaryOverride?.telemetry_blocked ?? telemetry
+        let finalPurity = summaryOverride?.purity_changes ?? purityChanges
+        let finalProtections = summaryOverride?.protections ?? (finalTrips + finalLeaks)
+
+        return GuardianScopedMetrics(
+            gateTrips: finalTrips,
+            leaksBlocked: finalLeaks,
+            telemetryBlocked: finalTel,
+            purityChanges: finalPurity,
+            protections: finalProtections,
+            offlineTrips: offline,
+            wakeTrips: wake,
+            avgRestoreSeconds: avgSec,
+            fastestRestoreSeconds: fastSec,
+            restoredTripsCount: restoredDurations.count
+        )
+    }
+
+    private static func computeAchievements(
+        events: [ShieldEventModel],
+        monthMetrics: GuardianScopedMetrics,
+        nodeSwitches30d: Int,
+        totalPatrols30d: Int,
+        profileSwitches30d: Int
+    ) -> [GuardianAchievement] {
+        // 1. Fast Reflex (自动断流并复原)
+        let fastUnlocked = monthMetrics.restoredTripsCount > 0
+        let fastest = monthMetrics.fastestRestoreSeconds
+        let fastBadge = GuardianAchievement(
+            id: "fast_cut",
+            title: "闪电断流",
+            icon: "bolt.shield.fill",
+            unlocked: fastUnlocked,
+            statLine: fastest.map { "最快 \($0) 秒复原" } ?? "待首次触发",
+            story: fastUnlocked
+                ? "共完成 \(monthMetrics.restoredTripsCount) 次自动断流并核验复原，最快仅暂停 \(ShieldTimelineRow.durationText(fastest ?? 1))即恢复安全访问。"
+                : "当网络波动、唤醒或出口变化触发自动断流并自动恢复后解锁。",
+            progress: fastUnlocked ? 1.0 : 0.0,
+            accent: .amber
+        )
+
+        // 2. Iron Wall (累计拦停阶梯)
+        let leaks = monthMetrics.leaksBlocked
+        let wallSteps: [(Int, UInt64)] = [(1, 10), (2, 50), (3, 100), (4, 500), (5, 1000)]
+        var wallLv = 0
+        var nextGoal: UInt64 = 10
+        for (lv, goal) in wallSteps {
+            if leaks >= goal {
+                wallLv = lv
+            } else {
+                nextGoal = goal
+                break
+            }
+        }
+        let wallMaxed = leaks >= 1000
+        let wallProgress = wallMaxed ? 1.0 : min(1.0, Double(leaks) / Double(nextGoal))
+        let wallBadge = GuardianAchievement(
+            id: "iron_wall",
+            title: "百战铁壁",
+            icon: "hand.raised.fill",
+            unlocked: wallLv > 0,
+            statLine: leaks > 0 ? "累计 \(leaks) 次" : "0 / 10",
+            story: wallLv > 0
+                ? "近 30 天在暂停保护期累计挡下 \(leaks) 次后台连接尝试" + (wallMaxed ? "，已达铁壁满级！" : "，距离下一阶（\(nextGoal) 次）还差 \(nextGoal - leaks) 次。")
+                : "累计在暂停保护期挡下 10 次后台连接尝试即可点亮 Lv.1 铁壁徽章。",
+            progress: wallProgress,
+            accent: .terracotta
+        )
+
+        // 3. Wave Breaker (单波高能连挡)
+        let peakEvent = events.filter { $0.kind == "leak_blocked" }.max(by: { $0.count < $1.count })
+        let peakCount = peakEvent?.count ?? 0
+        let waveUnlocked = peakCount >= 15
+        let peakTimeText = peakEvent.map { Self.shortDateTimeFormatter.string(from: $0.date) } ?? ""
+        let waveBadge = GuardianAchievement(
+            id: "wave_breaker",
+            title: "连挡狂潮",
+            icon: "flame.fill",
+            unlocked: waveUnlocked,
+            statLine: peakCount > 0 ? "最高 \(peakCount) 连挡" : "0 / 15",
+            story: waveUnlocked
+                ? "\(peakTimeText) 单次暂停窗口内连续拦下 \(peakCount) 次后台重连尝试，稳稳守住出口防线。"
+                : "单次暂停保护窗口内连续挡下 15 次及以上连接尝试时解锁（当前最高 \(peakCount) 次）。",
+            progress: min(1.0, Double(peakCount) / 15.0),
+            accent: .amber
+        )
+
+        // 4. Night Watch (唤醒 / 代理中断护航)
+        let nightCount = monthMetrics.wakeTrips + monthMetrics.offlineTrips
+        let nightUnlocked = nightCount > 0
+        let nightBadge = GuardianAchievement(
+            id: "night_watch",
+            title: "暗夜守望",
+            icon: "moon.stars.fill",
+            unlocked: nightUnlocked,
+            statLine: nightUnlocked ? "护航 \(nightCount) 次" : "待唤醒触发",
+            story: nightUnlocked
+                ? "在电脑休眠唤醒（\(monthMetrics.wakeTrips) 次）或代理中断（\(monthMetrics.offlineTrips) 次）的瞬间抢先锁闸，防住裸连窗口。"
+                : "当电脑合盖唤醒或代理突然中断、Shield 抢先切断直连时解锁。",
+            progress: nightUnlocked ? 1.0 : 0.0,
+            accent: .indigo
+        )
+
+        // 5. Purity Surge (净土跃升 / 同区换节点)
+        let bestSurge = events.compactMap { ev -> (from: Int, to: Int, delta: Int, date: Date)? in
+            guard ev.kind == "purity_change", let p = ev.purityDelta else { return nil }
+            return (p.from, p.to, p.to - p.from, ev.date)
+        }.max(by: { $0.delta < $1.delta })
+        let surgeFromImprovement = bestSurge.map { $0.delta > 0 && ($0.delta >= 15 || $0.to >= 90) } ?? false
+        let surgeQualified = surgeFromImprovement || nodeSwitches30d > 0
+        let surgeStat: String = {
+            if let s = bestSurge, s.delta > 0 { return "\(s.from) → \(s.to)" }
+            if nodeSwitches30d > 0 { return "自动换节点 \(nodeSwitches30d) 次" }
+            return "等待纯净跃升"
+        }()
+        let surgeStory: String = {
+            if let s = bestSurge, s.delta > 0 && (s.delta >= 15 || s.to >= 90) {
+                return "\(Self.shortDateTimeFormatter.string(from: s.date)) 出口纯净度从 \(s.from) 跃升至 \(s.to)（+\(s.delta)），通道环境重回高纯净状态。"
+            }
+            if nodeSwitches30d > 0 {
+                return "近 30 天已自动切换到同地区更优节点 \(nodeSwitches30d) 次，主动远离劣化出口。"
+            }
+            return "出口纯净度单次提升 15 分以上、升至 90+ 或完成同地区自动换节点后解锁。"
+        }()
+        let surgeBadge = GuardianAchievement(
+            id: "purity_surge",
+            title: "净土跃升",
+            icon: "sparkles",
+            unlocked: surgeQualified,
+            statLine: surgeStat,
+            story: surgeStory,
+            progress: surgeQualified ? 1.0 : min(0.85, Double(max(0, bestSurge?.delta ?? 0)) / 15.0),
+            accent: .emerald
+        )
+
+        // 6. Multi-Space & Patrol Sentinel (秩序巡检 / 空间隔离)
+        let sentinelTotal = profileSwitches30d + totalPatrols30d
+        let sentinelUnlocked = sentinelTotal > 0
+        let sentinelStat: String = {
+            if profileSwitches30d > 0 && totalPatrols30d > 0 {
+                return "空间 \(profileSwitches30d) · 巡检 \(totalPatrols30d)"
+            }
+            if profileSwitches30d > 0 { return "空间切换 \(profileSwitches30d) 次" }
+            if totalPatrols30d > 0 { return "自动巡检 \(totalPatrols30d) 次" }
+            return "待巡检或切换"
+        }()
+        let sentinelBadge = GuardianAchievement(
+            id: "space_sentinel",
+            title: "秩序守门",
+            icon: "person.2.crop.square.stack.fill",
+            unlocked: sentinelUnlocked,
+            statLine: sentinelStat,
+            story: sentinelUnlocked
+                ? "近 30 天记录了 \(profileSwitches30d) 次独立身份空间切换与 \(totalPatrols30d) 次自动巡检，保持环境秩序清晰。"
+                : "切换独立身份空间或完成一次每日自动巡检后即可点亮。",
+            progress: sentinelUnlocked ? 1.0 : 0.0,
+            accent: .teal
+        )
+
+        return [fastBadge, wallBadge, waveBadge, nightBadge, surgeBadge, sentinelBadge]
+    }
+
+    private static func build24hBuckets(events: [ShieldEventModel], now: Date, cal: Calendar) -> [GuardianPulseBucket] {
+        let currentHourStart = cal.dateInterval(of: .hour, for: now)?.start ?? now
+        var slots: [(start: Date, trips: UInt64, leaks: UInt64, tel: UInt64, env: UInt64)] = []
+        for offset in stride(from: -23, through: 0, by: 1) {
+            let start = cal.date(byAdding: .hour, value: offset, to: currentHourStart) ?? currentHourStart
+            slots.append((start, 0, 0, 0, 0))
+        }
+        guard let earliest = slots.first?.start else { return [] }
+        for ev in events where ev.date >= earliest {
+            let diff = Int(ev.date.timeIntervalSince(earliest) / 3600)
+            guard diff >= 0 && diff < slots.count else { continue }
+            accumulate(&slots[diff], event: ev)
+        }
+        return slots.enumerated().map { idx, s in
+            let hour = cal.component(.hour, from: s.start)
+            let nextHour = (hour + 1) % 24
+            let label = String(format: "%02d:00–%02d:00", hour, nextHour)
+            let axis: String? = (idx == 0 || idx == 6 || idx == 12 || idx == 18 || idx == 23)
+                ? (idx == 23 ? "现在" : String(format: "%02d:00", hour))
+                : nil
+            return GuardianPulseBucket(
+                id: idx,
+                title: label,
+                axisLabel: axis,
+                trips: s.trips,
+                leaks: s.leaks,
+                telemetry: s.tel,
+                envOps: s.env,
+                isCurrent: idx == slots.count - 1
+            )
+        }
+    }
+
+    private static func buildDailyBuckets(days: Int, events: [ShieldEventModel], now: Date, cal: Calendar) -> [GuardianPulseBucket] {
+        let todayStart = cal.startOfDay(for: now)
+        var slots: [(start: Date, trips: UInt64, leaks: UInt64, tel: UInt64, env: UInt64)] = []
+        for offset in stride(from: -(days - 1), through: 0, by: 1) {
+            let start = cal.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
+            slots.append((start, 0, 0, 0, 0))
+        }
+        guard let earliest = slots.first?.start else { return [] }
+        for ev in events where ev.date >= earliest {
+            let evDay = cal.startOfDay(for: ev.date)
+            if let diff = cal.dateComponents([.day], from: earliest, to: evDay).day, diff >= 0 && diff < slots.count {
+                accumulate(&slots[diff], event: ev)
+            }
+        }
+        let step = days <= 14 ? 3 : 7
+        let minTailGap = max(2, step / 2)
+        return slots.enumerated().map { idx, s in
+            let title = cal.isDateInToday(s.start) ? "今天" : Self.shortMonthDayFormatter.string(from: s.start)
+            let isEdge = idx == 0 || idx == slots.count - 1 || (idx % step == 0 && (slots.count - 1 - idx) >= minTailGap)
+            let axis: String? = isEdge ? (idx == slots.count - 1 ? "今天" : Self.shortMonthDayFormatter.string(from: s.start)) : nil
+            return GuardianPulseBucket(
+                id: idx,
+                title: title,
+                axisLabel: axis,
+                trips: s.trips,
+                leaks: s.leaks,
+                telemetry: s.tel,
+                envOps: s.env,
+                isCurrent: idx == slots.count - 1
+            )
+        }
+    }
+
+    private static func accumulate(
+        _ slot: inout (start: Date, trips: UInt64, leaks: UInt64, tel: UInt64, env: UInt64),
+        event: ShieldEventModel
+    ) {
+        switch event.kind {
+        case "gate_trip": slot.trips += event.count
+        case "leak_blocked": slot.leaks += event.count
+        case "telemetry_blocked": slot.tel += event.count
+        case "purity_change", "node_switch", "profile_switch", "patrol_result":
+            slot.env += event.count
+        default: break
+        }
+    }
+
+    static func mondayStartTimestamp(for date: Date, calendar: Calendar) -> Int64 {
+        let weekday = calendar.component(.weekday, from: date)
+        let daysFromMonday = (weekday + 5) % 7
+        let startOfToday = calendar.startOfDay(for: date)
+        let monday = calendar.date(byAdding: .day, value: -daysFromMonday, to: startOfToday) ?? startOfToday
+        return Int64(monday.timeIntervalSince1970)
+    }
+
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEEE"
+        return f
+    }()
+
+    private static let shortMonthDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M/d"
+        return f
+    }()
+
+    private static let shortDateTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M/d HH:mm"
+        return f
+    }()
+}
+
+// MARK: - Event Visual Metadata Helpers
+
+extension ShieldEventModel {
+    var purityDelta: (from: Int, to: Int)? {
+        guard kind == "purity_change" else { return nil }
+        let parts = detail.split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2 else { return nil }
+        return (parts[0], parts[1])
+    }
+}

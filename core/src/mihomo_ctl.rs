@@ -14,12 +14,12 @@
 use crate::config::ShieldConfig;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(6);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
@@ -56,6 +56,12 @@ fn current_uid() -> u32 {
 
 fn strip_scalar(raw: &str) -> String {
     let v = raw.trim();
+    if let Some(q) = v.chars().next().filter(|&c| c == '\'' || c == '"') {
+        let rest = &v[q.len_utf8()..];
+        if let Some(end) = rest.find(q) {
+            return rest[..end].to_string();
+        }
+    }
     let v = v.split(" #").next().unwrap_or(v).trim();
     v.trim_matches(|c| c == '\'' || c == '"').to_string()
 }
@@ -82,12 +88,26 @@ pub fn parse_controller_yaml(text: &str) -> (Option<String>, Option<String>, Opt
     (tcp, unix, secret)
 }
 
-/// Accept only loopback TCP controllers (`:9097`, `0.0.0.0:9097` are rewritten to 127.0.0.1).
+/// Accept only literal loopback TCP controllers (`:9097`, `0.0.0.0:9097`, `localhost:9097`
+/// rewrite to `127.0.0.1` with zero DNS resolution).
 pub fn loopback_addr(host_port: &str) -> Option<SocketAddr> {
-    let hp = host_port.trim().trim_start_matches("http://");
-    let hp = if let Some(p) = hp.strip_prefix(':') { format!("127.0.0.1:{}", p) } else { hp.replace("0.0.0.0:", "127.0.0.1:").replace("[::]:", "[::1]:") };
-    let hp = hp.replace("localhost:", "127.0.0.1:");
-    hp.to_socket_addrs().ok()?.find(|a| a.ip().is_loopback())
+    let hp = host_port
+        .trim()
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    let normalized = if let Some(p) = hp.strip_prefix(':') {
+        format!("127.0.0.1:{}", p)
+    } else if let Some(p) = hp.strip_prefix("0.0.0.0:") {
+        format!("127.0.0.1:{}", p)
+    } else if let Some(p) = hp.strip_prefix("[::]:") {
+        format!("[::1]:{}", p)
+    } else if let Some(p) = hp.strip_prefix("localhost:").or_else(|| hp.strip_prefix("LOCALHOST:")) {
+        format!("127.0.0.1:{}", p)
+    } else {
+        hp.to_string()
+    };
+    let addr = normalized.parse::<SocketAddr>().ok()?;
+    addr.ip().is_loopback().then_some(addr)
 }
 
 /// Only a socket owned by the current user (never another account's or a planted file).
@@ -145,13 +165,31 @@ pub fn discover(cfg: &ShieldConfig) -> Option<Controller> {
     found
 }
 
-/// Whitelist: GET /version, /proxies…, /connections; PUT /proxies/<group> only.
+/// Whitelist: GET /version, /configs, /connections, /proxies…; PUT /proxies/<group> only.
+/// Blocks control chars, fragments, backslashes, and dot-segment path traversal.
 pub fn allowed(method: &str, path: &str) -> bool {
-    let p = path.split('?').next().unwrap_or("");
-    let safe = !path.contains(['\r', '\n', ' ']) && path.starts_with('/');
-    safe && match method {
+    if !path.starts_with('/') || path.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'#' || b == b'\\') {
+        return false;
+    }
+    let (p, query) = match path.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path, None),
+    };
+    let lower_p = p.to_ascii_lowercase();
+    if lower_p.contains("%2e") || lower_p.contains("%2f") || lower_p.contains("%5c") {
+        return false;
+    }
+    if p.split('/').any(|seg| seg == "." || seg == "..") {
+        return false;
+    }
+    match method {
         "GET" => p == "/version" || p == "/configs" || p == "/connections" || p == "/proxies" || p.starts_with("/proxies/"),
-        "PUT" => p.starts_with("/proxies/") && p.matches('/').count() == 2,
+        "PUT" => {
+            query.is_none()
+                && p.starts_with("/proxies/")
+                && p.matches('/').count() == 2
+                && !p["/proxies/".len()..].is_empty()
+        }
         _ => false,
     }
 }
@@ -176,30 +214,74 @@ fn connect(c: &Controller, timeout: Duration) -> std::io::Result<Box<dyn Duplex>
     }
 }
 
-/// Decode an HTTP/1.1 response (Content-Length, chunked, or read-to-close).
-pub fn parse_response(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
+struct ParsedHead {
+    status: u16,
+    header_end: usize,
+    chunked: bool,
+    content_length: Option<usize>,
+}
+
+fn parse_head(raw: &[u8]) -> Option<ParsedHead> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&raw[..split]);
     let status = head.lines().next()?.split_whitespace().nth(1)?.parse::<u16>().ok()?;
-    let body = &raw[split + 4..];
-    let chunked = head.lines().any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
-    if !chunked {
-        return Some((status, body.to_vec()));
+    let mut chunked = false;
+    let mut content_length = None;
+    for (k, v) in head.lines().skip(1).filter_map(|l| l.split_once(':')) {
+        if k.trim().eq_ignore_ascii_case("transfer-encoding")
+            && v.to_ascii_lowercase().contains("chunked")
+        {
+            chunked = true;
+        } else if k.trim().eq_ignore_ascii_case("content-length") {
+            content_length = v.trim().parse::<usize>().ok();
+        }
     }
+    Some(ParsedHead {
+        status,
+        header_end: split + 4,
+        chunked,
+        content_length,
+    })
+}
+
+fn decode_chunked_complete(body: &[u8]) -> Option<Vec<u8>> {
     let (mut out, mut rest) = (Vec::new(), body);
     loop {
         let line_end = rest.windows(2).position(|w| w == b"\r\n")?;
-        let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..line_end]).split(';').next()?.trim(), 16).ok()?;
+        let size = usize::from_str_radix(
+            String::from_utf8_lossy(&rest[..line_end]).split(';').next()?.trim(),
+            16,
+        )
+        .ok()?;
         rest = &rest[line_end + 2..];
         if size == 0 {
-            return Some((status, out));
+            if rest.starts_with(b"\r\n") || rest.windows(4).any(|w| w == b"\r\n\r\n") {
+                return Some(out);
+            }
+            return None;
         }
-        if rest.len() < size {
+        if rest.len() < size + 2 || &rest[size..size + 2] != b"\r\n" {
             return None;
         }
         out.extend_from_slice(&rest[..size]);
-        rest = rest.get(size + 2..).unwrap_or(&[]);
+        rest = &rest[size + 2..];
     }
+}
+
+/// Decode an HTTP/1.1 response (strict Content-Length, chunked with CRLF validation, or read-to-close).
+pub fn parse_response(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
+    let head = parse_head(raw)?;
+    let body = &raw[head.header_end..];
+    if head.chunked {
+        return decode_chunked_complete(body).map(|b| (head.status, b));
+    }
+    if let Some(cl) = head.content_length {
+        if body.len() < cl {
+            return None;
+        }
+        return Some((head.status, body[..cl].to_vec()));
+    }
+    Some((head.status, body.to_vec()))
 }
 
 fn send(c: &Controller, method: &str, path: &str, body: Option<&str>, timeout: Duration) -> Result<(u16, String), String> {
@@ -208,12 +290,24 @@ fn send(c: &Controller, method: &str, path: &str, body: Option<&str>, timeout: D
     }
     let mut s = connect(c, timeout).map_err(|e| format!("无法连接代理软件控制器: {}", e))?;
     let body = body.unwrap_or("");
-    let auth = c.secret.as_deref().filter(|x| !x.is_empty()).map(|x| format!("Authorization: Bearer {}\r\n", x)).unwrap_or_default();
+    let auth = c
+        .secret
+        .as_deref()
+        .map(|x| x.replace(['\r', '\n'], ""))
+        .filter(|x| !x.is_empty())
+        .map(|x| format!("Authorization: Bearer {}\r\n", x))
+        .unwrap_or_default();
     let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     let mut buf = [0u8; 16 * 1024];
+    let mut parsed_head: Option<ParsedHead> = None;
+    let mut scan_from = 0usize;
+    let deadline = Instant::now() + timeout;
     loop {
+        if Instant::now() > deadline {
+            return Err("控制器响应超时".into());
+        }
         match s.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
@@ -221,30 +315,37 @@ fn send(c: &Controller, method: &str, path: &str, body: Option<&str>, timeout: D
                 if raw.len() > MAX_RESPONSE {
                     return Err("控制器响应过大".into());
                 }
-                if let Some((st, b)) = parse_response(&raw) {
-                    if complete_enough(&raw) {
-                        return Ok((st, String::from_utf8_lossy(&b).into_owned()));
+                if parsed_head.is_none() {
+                    if raw[scan_from..].windows(4).any(|w| w == b"\r\n\r\n") {
+                        parsed_head = parse_head(&raw);
+                    } else {
+                        scan_from = raw.len().saturating_sub(3);
+                    }
+                }
+                if let Some(ref h) = parsed_head {
+                    let body_slice = &raw[h.header_end..];
+                    if let Some(cl) = h.content_length {
+                        if body_slice.len() >= cl {
+                            return Ok((h.status, String::from_utf8_lossy(&body_slice[..cl]).into_owned()));
+                        }
+                    } else if h.chunked && body_slice.ends_with(b"\r\n\r\n") {
+                        if let Some(decoded) = decode_chunked_complete(body_slice) {
+                            return Ok((h.status, String::from_utf8_lossy(&decoded).into_owned()));
+                        }
                     }
                 }
             }
-            Err(e) if raw.is_empty() => return Err(e.to_string()),
-            Err(_) => break,
+            Err(e) => return Err(e.to_string()),
         }
     }
-    parse_response(&raw).map(|(st, b)| (st, String::from_utf8_lossy(&b).into_owned())).ok_or_else(|| "控制器响应不完整".into())
+    parse_response(&raw)
+        .map(|(st, b)| (st, String::from_utf8_lossy(&b).into_owned()))
+        .ok_or_else(|| "控制器响应不完整".into())
 }
 
-/// A chunked body ends with the zero chunk; a sized body is complete at its length.
+#[cfg(test)]
 fn complete_enough(raw: &[u8]) -> bool {
-    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
-    let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
-    if head.contains("transfer-encoding: chunked") {
-        return raw.ends_with(b"0\r\n\r\n");
-    }
-    head.lines()
-        .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
-        .map(|len| raw.len() >= split + 4 + len)
-        .unwrap_or(false)
+    parse_response(raw).is_some()
 }
 
 /// FFI entry: one whitelisted request to the user's own mihomo controller.
@@ -293,6 +394,12 @@ mod tests {
         assert!(!allowed("PATCH", "/configs"));
         assert!(!allowed("GET", "/configs\r\nX: y"));
         assert!(!allowed("PUT", "/proxies/a/b"));
+        assert!(!allowed("GET", "/proxies/../configs"));
+        assert!(!allowed("GET", "/proxies/%2e%2e/logs"));
+        assert!(!allowed("PUT", "/proxies/.."));
+        assert!(!allowed("PUT", "/proxies/"));
+        assert!(!allowed("PUT", "/proxies/Proxy?x=1"));
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc").is_none());
     }
 
     #[test]

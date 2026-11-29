@@ -124,12 +124,25 @@ pub(crate) fn intel_from_phase2(ip: &str, p: &crate::purity_intel::CachedPhase2I
     let blacklisted = p.scamalytics.as_ref().map(|s| s.is_blacklisted_external).unwrap_or(false);
     let pc_risk = pc.and_then(|v| v.get("risk")).and_then(Value::as_u64);
     let ipq_risk = p.ipquery.as_ref().and_then(|v| v.pointer("/risk/risk_score")).and_then(Value::as_u64);
-    IpIntel { fraud_score: fuse_fraud_scores(scam, pc_risk, ipq_risk, None, blacklisted, false), country_code, timezone }
+    let pc_proxy = pc.and_then(|v| v.get("proxy")).and_then(Value::as_str).map(|s| s.eq_ignore_ascii_case("yes")).unwrap_or(false);
+    let info_data = p.ipinfo.as_ref().and_then(|v| v.get("data"));
+    let hard_proxy_or_tor = pc_proxy
+        || p.scamalytics.as_ref().map(|s| s.is_vpn || s.is_tor || s.is_proxy).unwrap_or(false)
+        || p.ipquery.as_ref().and_then(|v| v.pointer("/risk/is_vpn")).and_then(Value::as_bool).unwrap_or(false)
+        || p.ipquery.as_ref().and_then(|v| v.pointer("/risk/is_proxy")).and_then(Value::as_bool).unwrap_or(false)
+        || p.ipquery.as_ref().and_then(|v| v.pointer("/risk/is_tor")).and_then(Value::as_bool).unwrap_or(false)
+        || info_data.and_then(|v| v.pointer("/privacy/vpn")).and_then(Value::as_bool).unwrap_or(false)
+        || info_data.and_then(|v| v.pointer("/privacy/proxy")).and_then(Value::as_bool).unwrap_or(false)
+        || info_data.and_then(|v| v.pointer("/privacy/tor")).and_then(Value::as_bool).unwrap_or(false);
+    IpIntel { fraud_score: fuse_fraud_scores(scam, pc_risk, ipq_risk, None, blacklisted, hard_proxy_or_tor), country_code, timezone }
 }
 
 /// Score the phone's exit through the Mac's protected proxy (reuses cache + 429 breaker).
 pub async fn score_ip(cfg: &ShieldConfig, ip: &str) -> IpIntel {
-    if !valid_ip(ip) {
+    let Ok(parsed) = ip.parse::<std::net::IpAddr>() else {
+        return IpIntel::default();
+    };
+    if !crate::fs_atomic::is_public_global_ip(parsed) {
         return IpIntel::default();
     }
     let Ok(client) = crate::probe::build_proxy_client(cfg, 8) else {
@@ -173,15 +186,20 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
         None => item("purity", "IP 纯净度", STATUS_UNKNOWN, "无法检测：风控数据源暂时没有返回结果"),
     });
 
-    let leaked: Vec<&String> = report
-        .webrtc_ips
-        .iter()
-        .filter(|ip| valid_ip(ip))
-        .filter(|ip| Some(*ip) != phone_ip.as_ref() && Some(*ip) != report.ipv6.as_ref())
-        .collect();
+    let leaked: Vec<&String> = match phone_ip.as_ref() {
+        Some(pip) => report
+            .webrtc_ips
+            .iter()
+            .filter(|ip| valid_ip(ip))
+            .filter(|ip| *ip != pip)
+            .collect(),
+        None => Vec::new(),
+    };
     items.push(if !leaked.is_empty() {
         let list: Vec<&str> = leaked.iter().map(|s| s.as_str()).collect();
         item("webrtc", "WebRTC 泄露", STATUS_FAIL, format!("浏览器通过 WebRTC 暴露了另一个地址 {}，请在代理软件里开启 UDP 代理或关闭 WebRTC", list.join("、")))
+    } else if !report.webrtc_ips.is_empty() && phone_ip.is_none() {
+        item("webrtc", "WebRTC 泄露", STATUS_UNKNOWN, "无法检测：缺少手机出口 IP，无法比对 WebRTC 地址")
     } else if !report.webrtc_ips.is_empty() && phone_ip.is_some() {
         item("webrtc", "WebRTC 泄露", STATUS_PASS, "WebRTC 暴露的地址与出口一致，没有泄露")
     } else {
@@ -194,7 +212,7 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
 
     items.push(match (report.ipv6_status.as_str(), &report.ipv6) {
         ("ok", Some(v6)) if v6.contains(':') => item("ipv6", "IPv6 出口", STATUS_WARN, format!("手机还有 IPv6 出口 {}，建议在代理软件里关闭 IPv6", v6)),
-        ("ok", Some(_)) => item("ipv6", "IPv6 出口", STATUS_PASS, "没有发现 IPv6 出口"),
+        ("ok", _) => item("ipv6", "IPv6 出口", STATUS_PASS, "没有发现 IPv6 出口"),
         _ => item("ipv6", "IPv6 出口", STATUS_UNKNOWN, "无法检测：IPv6 查询没有返回结果"),
     });
 
@@ -205,11 +223,12 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
         _ => item("timezone", "手机时区", STATUS_UNKNOWN, "无法检测：没有拿到手机或出口的时区"),
     });
 
-    let primary = report.languages.first().map(|l| l.to_ascii_lowercase());
-    items.push(match primary.as_deref() {
-        Some(l) if l.starts_with("zh") => item("language", "系统语言", STATUS_WARN, "手机首选语言是中文，建议把英文设为首选语言"),
-        Some(_) => item("language", "系统语言", STATUS_PASS, format!("首选语言 {}", report.languages.first().map(String::as_str).unwrap_or(""))),
-        None => item("language", "系统语言", STATUS_UNKNOWN, "无法检测：浏览器没有提供语言信息"),
+    let primary_raw = report.languages.iter().map(|s| s.trim()).find(|s| !s.is_empty());
+    let primary = primary_raw.map(|l| l.to_ascii_lowercase());
+    items.push(match (primary.as_deref(), primary_raw) {
+        (Some(l), _) if l.starts_with("zh") => item("language", "系统语言", STATUS_WARN, "手机首选语言是中文，建议把英文设为首选语言"),
+        (Some(_), Some(orig)) => item("language", "系统语言", STATUS_PASS, format!("首选语言 {}", orig)),
+        _ => item("language", "系统语言", STATUS_UNKNOWN, "无法检测：浏览器没有提供语言信息"),
     });
 
     // A browser cannot see which resolver it uses — say so plainly instead of guessing.
