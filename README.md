@@ -44,6 +44,16 @@
       <sub><b>深色主题 · 多源 IP 纯净度体检</b>（4 源风控加权融合 + 双通道 EDNS DNS / IPv6 零泄露检测）</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./assets/screenshot-console-events.png" alt="防护记录 — 本机自动保护时间线" /><br/>
+      <sub><b>防护记录</b>（每次自动断流与恢复、拦截计数、纯净度变化 · 只存本机，不记录网址）</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./assets/screenshot-phone-check.png" alt="扫码给手机体检 — 结果" /><br/>
+      <sub><b>扫码给手机体检</b>（与 Mac 共用 S–F 风险等级，问题优先、扣分可见）</sub>
+    </td>
+  </tr>
 </table>
 
 ---

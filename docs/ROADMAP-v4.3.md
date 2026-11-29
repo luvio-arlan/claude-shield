@@ -304,3 +304,14 @@
 - 纯净度顶部：分数环 + 风险徽章 + 一句话结论；新增出口类型标签（「家庭宽带」绿色 / 「机房 IP」琥珀、IP 类型、国旗 + 城市）；IP · ASN · ISP 单独一行等宽小字；两个按钮竖向叠放。去掉“综合风险 N”这个标签，改为在「风控评分明细」标题行写“综合风控评分 N / 100，越低越干净 · 4 家风控数据源加权”。
 - 「重新测速」只在雷达页显示（规则 `EVENTS_TAB_NO_SPEEDTEST` 改为要求 `nav.selectedSection == .radar`）。
 - 沉淀规则：`PROFILE_UNIQUE_EXIT`（Rust 端禁止重复出口 IP；新建身份不预填 IP）、`PROFILE_SINGLE_EDITOR`（不能再出现单独的身份空间页）。已用“故意改坏”验证过会报错。
+
+### Phase 6 — 收尾（2026-11-29）
+
+- AGENTS.md：架构地图补上了 v4.3 的全部新文件（含 `mihomo_ctl.rs` 和 `garden_guard/` 包），第 3 节新增原则 6 和原则 7。
+- README / SKILL.md：补上“核心技术亮点”和能力表格里的 v4.3 新功能（防护记录、统一风险评分、扫码给手机体检、同地区自动换节点），“界面预览”新增两张图。
+- 截图：`assets/screenshot-console-events.png` 和 `assets/screenshot-phone-check.png` 是用 `ImageRenderer` 渲染真实的 App 组件得到的，数据是示例（文档专用 IP 段 203.0.113.x），避免把用户的真实出口 IP 发到公开的 README 里。原有的三张截图（雷达 / 菜单栏 / 纯净度）还是旧版界面，纯净度顶部已经改版，需要用户实机重拍。
+- 实机验证：
+  - `dev-reload` 安装成功。
+  - Aegis 冒烟测试两项都通过：`cdn-cgi/trace` 显示 tz=America/Los_Angeles、en-US、webrtc=false，Web Worker 内一致，出口 LAX / US；`claude.ai/login` 正常加载出登录页，没有人机验证。这也确认了清掉 App 的 `TZ` 没有影响 Aegis 的时区锁定。
+  - 用户本人已用真手机扫码体检（Asia/Shanghai 时区、中文系统 → 85 分 A），并实际产生过一次「代理中断 → 已恢复 · 暂停 30 秒」的防护记录。
+- 仍需用户实测：合盖唤醒后查看「防护记录」；在有多个同地区节点的订阅上开启「同地区自动切换节点」，实际切换一次；Developer ID 签名与公证（需要证书）。
