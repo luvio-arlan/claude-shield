@@ -1,5 +1,6 @@
 use crate::aegis_install::remove_aegis;
 use crate::config::ShieldConfig;
+use crate::desktop_locale::restore_desktop_locale;
 use crate::gate_ipc::remove_gate_launch_agent;
 use crate::guard::current_uid;
 use crate::pf_guard::PF_ANCHOR_PATH;
@@ -197,6 +198,12 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                 }
             }
         }
+    }
+
+    match restore_desktop_locale(cfg, backup_meta.desktop_locale.as_ref()) {
+        Ok(true) => restored.push("已还原 Claude 桌面版原有的语言与地区设置".to_string()),
+        Ok(false) => {}
+        Err(e) => warnings.push(e),
     }
 
     let local_bin = home.join(".local/bin");

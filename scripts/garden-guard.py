@@ -553,6 +553,32 @@ def check_aegis_invariants(errors: list[str]) -> None:
         errors.append(fail("AEGIS_NO_URL_HANDLER", "An app Info.plist template declares URL types.", "Aegis must never claim http(s): links from other apps must not land in the isolated Claude identity."))
 
 
+def check_desktop_locale_pin(errors: list[str]) -> None:
+    """Claude Desktop (Electron) takes its language list from Cocoa, not from `--lang`."""
+    src = ROOT / "core" / "src"
+    read = lambda n: (src / n).read_text(encoding="utf-8") if (src / n).exists() else ""
+    loc, guard, setup, auto, unin = (read(n) for n in ("desktop_locale.rs", "guard.rs", "setup.rs", "autopilot.rs", "uninstall.rs"))
+    checks = [
+        ("DESKTOP_LOCALE_PER_APP_DOMAIN",
+         'CLAUDE_DESKTOP_BUNDLE_ID: &str = "com.anthropic.claudefordesktop"' in loc and "AppleLanguages" in loc and "AppleLocale" in loc
+         and '"-g"' not in loc and "NSGlobalDomain" not in loc,
+         "Pin AppleLanguages/AppleLocale only in the com.anthropic.claudefordesktop domain (never -g/NSGlobalDomain)."),
+        ("DESKTOP_LOCALE_HERMETIC", "is_real_home(cfg)" in loc,
+         "Gate every defaults read/write in desktop_locale.rs on aegis_install::is_real_home so tests never touch real defaults."),
+        ("DESKTOP_LOCALE_APPLIED_EVERYWHERE",
+         "ensure_desktop_locale_pin" in guard and "ensure_desktop_locale_pin" in setup and "ensure_desktop_locale_pin" in auto,
+         "Call ensure_desktop_locale_pin from spawn_hardened_claude_desktop, setup and autopilot."),
+        ("DESKTOP_LOCALE_RESTORED_ON_UNINSTALL", "restore_desktop_locale" in unin and "desktop_locale" in setup,
+         "Record the pristine values in BackupMeta.desktop_locale and restore them in run_uninstall."),
+    ]
+    for code, ok, fix in checks:
+        if not ok:
+            errors.append(fail(code, f"Claude Desktop locale invariant `{code}` is violated.", fix))
+    if re.search(r'"-AppleLanguages"|-AppleLanguages\s*\(', guard):
+        errors.append(fail("NO_APPLELANGUAGES_ARGV", "guard.rs passes -AppleLanguages on Desktop's argv.",
+                           "Chromium treats `(en-US)` as a URL/file argument; use the per-app defaults pin."))
+
+
 def check_product_simplicity(errors: list[str]) -> None:
     """One browser, one identity, one switch — no engineering jargon or manual gate controls in the UI."""
     sources = [*swift_files(), *browser_swift_files(), *rust_files()]
@@ -656,6 +682,7 @@ def main() -> int:
     check_version_parity(errors)
     check_toolchain_single_source(errors)
     check_aegis_invariants(errors)
+    check_desktop_locale_pin(errors)
     check_product_simplicity(errors)
     check_ffi_header_parity(errors)
     check_shell_and_single_rule_entry(errors)

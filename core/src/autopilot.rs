@@ -6,6 +6,7 @@
 
 use crate::aegis_install::{find_aegis_app, find_embedded_aegis, sync_aegis_bundle};
 use crate::config::ShieldConfig;
+use crate::desktop_locale::{ensure_desktop_locale_pin, DESKTOP_LOCALE_PINNED_ACTION};
 use crate::gate_ipc::{ensure_gate_daemon_started, gate_plist_path, install_gate_launch_agent};
 use crate::setup::{write_executable, OAUTH_INTERCEPTOR_SCRIPT};
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,8 @@ pub struct ProtectionReport {
 /// Converge to the protected state:
 /// 1. persist `gate_enabled=1` (the gate is on by default since v4.0; shell wrappers read the file),
 /// 2. keep the 0ms fail-closed gate daemon + keep-alive LaunchAgent running,
-/// 3. sync `/Applications/Aegis.app` from the copy embedded in Claude Shield.app.
+/// 3. sync `/Applications/Aegis.app` from the copy embedded in Claude Shield.app,
+/// 4. pin Claude Desktop's own language/region to `en-US` (per-app defaults, see `desktop_locale`).
 pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> ProtectionReport {
     let mut actions = Vec::new();
     let mut warnings = Vec::new();
@@ -49,6 +51,14 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
 
     if configured && refresh_legacy_oauth_interceptor(cfg) {
         actions.push("已升级 Claude 登录接管（授权页在 Aegis 中打开）".to_string());
+    }
+
+    if configured {
+        match ensure_desktop_locale_pin(cfg) {
+            Ok(true) => actions.push(DESKTOP_LOCALE_PINNED_ACTION.to_string()),
+            Ok(false) => {}
+            Err(e) => warnings.push(e),
+        }
     }
 
     // Aegis is deployed by setup; afterwards it is kept in lockstep with the shipped copy.

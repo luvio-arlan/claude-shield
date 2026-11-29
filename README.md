@@ -69,7 +69,7 @@
 ### 1. 下载安装
 
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v4.0.0-macOS-arm64.dmg`**（推荐，双击打开后拖入 `Applications` 文件夹即可；Aegis 浏览器已内置，部署时自动安装）
+- **`Claude-Shield-v4.0.1-macOS-arm64.dmg`**（推荐，双击打开后拖入 `Applications` 文件夹即可；Aegis 浏览器已内置，部署时自动安装）
 
 > **首次打开提示**：由于开源版本采用 Ad-hoc 本地签名（未购买 Apple 付费公证证书），首次打开若遇到 macOS 安全提示，请在终端执行一次即可永久放行：
 > ```bash
@@ -86,6 +86,7 @@
 3. 点击 **「一键部署全套防封防护」**，App 自动为您完成全部本地配置：
    - ✅ 锁定白名单专属出口 IP 与本地代理端口
    - ✅ 自动注入进程级时区（`TZ`）与英文语言环境（`LANG=en_US.UTF-8`、`LC_ALL=en_US.UTF-8`）
+   - ✅ 自动将 Claude 桌面版的系统语言/地区固定为 `en-US`（仅写入桌面版自己的偏好域，不影响其他应用；卸载时精确还原）——否则 Electron 仍会向页面暴露中文系统语言
    - ✅ 自动将原版 `/Applications/Claude.app` 移入隐藏隔离仓并注销启动台 / Spotlight 索引（防手滑裸连）
    - ✅ 自动部署 Claude Code CLI 代理门禁与 IPv4-Only 包装器（并写入 `~/.zshrc` PATH）
    - ✅ 自动安装 **Aegis 纯净浏览器**至「应用程序」，并开启 Claude 登录接管（终端登录时授权页直接在 Aegis 中打开）
@@ -179,7 +180,7 @@ git clone https://github.com/luvio-arlan/claude-shield.git
 cd claude-shield
 
 # 打包独立的 macOS .app / .dmg / .zip（输出至 dist/）
-bash scripts/build-release.sh 4.0.0
+bash scripts/build-release.sh 4.0.1
 
 # 或直接通过命令行安装到本机
 bash scripts/install.sh \

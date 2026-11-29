@@ -3,6 +3,7 @@ pub mod aegis_install;
 pub mod app_vault;
 pub mod autopilot;
 pub mod config;
+pub mod desktop_locale;
 pub mod detect;
 pub mod ffi;
 pub mod gate_ipc;

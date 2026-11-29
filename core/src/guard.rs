@@ -1,4 +1,5 @@
 use crate::config::ShieldConfig;
+use crate::desktop_locale::ensure_desktop_locale_pin;
 use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status};
 use crate::pf_guard::PF_ANCHOR_PATH;
 use crate::proc_audit::{inspect_claude_processes, inspect_claude_processes_ports};
@@ -545,6 +546,10 @@ pub fn spawn_hardened_claude_desktop(
             };
         }
     }
+
+    // `--lang` does not reach Chromium's Cocoa language list (navigator.languages,
+    // window.desktopPreferredLanguages): the per-app pin must exist before Desktop starts.
+    let _ = ensure_desktop_locale_pin(cfg);
 
     let bin = app_path.join("Contents/MacOS/Claude");
     let mut cmd = Command::new(&bin);

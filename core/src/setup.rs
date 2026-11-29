@@ -1,5 +1,6 @@
 use crate::aegis_install::{find_embedded_aegis, sync_aegis_bundle};
 use crate::config::ShieldConfig;
+use crate::desktop_locale::{ensure_desktop_locale_pin, DesktopLocaleBackup, DESKTOP_LOCALE_PINNED_ACTION};
 use crate::detect::find_real_claude_cli;
 use crate::gate_ipc::{install_gate_launch_agent, remove_gate_launch_agent};
 use crate::guard::{current_uid, hide_original_claude_app};
@@ -43,6 +44,9 @@ pub(crate) struct BackupMeta {
     pub had_settings_file: bool,
     pub had_sandbox_enabled: bool,
     pub had_auto_allow_bash: bool,
+    /// Claude Desktop's own `AppleLanguages` / `AppleLocale` before the first pin (see `desktop_locale`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_locale: Option<DesktopLocaleBackup>,
 }
 
 /// OAuth interceptor placed first on PATH for Claude Code sessions (`open` / `$BROWSER`).
@@ -386,6 +390,7 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
             had_settings_file: settings_path.exists(),
             had_sandbox_enabled: settings_val.pointer("/sandbox/enabled").is_some(),
             had_auto_allow_bash: settings_val.pointer("/sandbox/autoAllowBashIfSandboxed").is_some(),
+            desktop_locale: None,
         };
         if settings_path.exists() {
             let _ = fs::copy(&settings_path, backup_dir.join("settings.json.orig"));
@@ -443,6 +448,12 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
     }
 
     let updated_cfg = ShieldConfig::from_home(cfg.home_dir.clone());
+    // After the settings backup above: the pin records Claude Desktop's own values in the same meta.json.
+    match ensure_desktop_locale_pin(&updated_cfg) {
+        Ok(true) => actions.push(DESKTOP_LOCALE_PINNED_ACTION.to_string()),
+        Ok(false) => {}
+        Err(e) => warnings.push(e),
+    }
     if opts.enable_proxy_gate {
         if opts.gate_keep_alive {
             if install_gate_launch_agent(&updated_cfg, true) {

@@ -49,6 +49,7 @@ The JSON line must show the whitelisted `ip=`, the target timezone in BOTH `tz` 
 - **WebRTC**: `peerConnectionEnabled = false` at the engine (user-script fallback only if the SPI disappears).
 - **Identity isolation**: own bundle id + persistent store; Info.plist declares **no URL types** (never a default-browser candidate, so links from other apps can't enter the Claude identity). Why not a second Chrome instance: it shares Chrome's app identity (Dock/LaunchServices route links into it) and needs argv hacks for locale.
 - **URL handoff**: Rust writes 0600 files into `~/.config/claude-guard/aegis/inbox/` then `open -a Aegis.app`; Aegis drains on launch/activation/kqueue. No Apple Events, no URL schemes.
+- **Claude Desktop locale**: Electron/Chromium reads Cocoa `AppleLanguages`/`AppleLocale`, not `--lang` (proven with a probe on Electron 45 / zh-Hans Mac: `--lang=en-US` still leaked `navigator.languages=["en-US","zh-Hans-CN"]`, `window.desktopPreferredLanguages`, `getSystemLocale()=zh-CN`). `core/src/desktop_locale.rs` pins `en-US`/`en_US` in `com.anthropic.claudefordesktop` only (setup, autopilot, before every launch); pristine values live in `backup/meta.json` and uninstall restores them. Never `-AppleLanguages (en-US)` on argv (Chromium treats it as a URL) and never touch the global domain.
 - **SwiftUI**: never use the `@State` macro (plain `swiftc` can't load the SwiftUI macro plugin) — use `LocalState` (app) / `AegisLocal` (browser).
 
 ## 5. UI Design Tokens & Lifecycle Contract
