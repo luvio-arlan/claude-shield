@@ -67,10 +67,10 @@ struct AegisIntegrity: Equatable {
 }
 
 /// Native C++ WebKit content-blocker rules (zero JS shims, zero runtime overhead).
-/// IMPORTANT: WebKit's WKContentRuleList DFA regex engine does NOT support `|` disjunctions.
-/// Emit one rule per pattern using `^[^:]+://` (matches http/https/ws/wss) with zero `|`.
+/// IMPORTANT: WebKit's WKContentRuleList DFA regex engine does NOT support `|` disjunctions
+/// OR `{n}` repetition quantifiers (`Arbitrary atom repetitions are not supported`).
 private enum AegisContentRules {
-    static let identifier = "com.local.claude.shield.aegis.rules.v4"
+    static let identifier = "com.local.claude.shield.aegis.rules.v5"
 
     private static let localPrefixes: [String] = [
         "^[^:]+://localhost[:/]",
@@ -83,8 +83,8 @@ private enum AegisContentRules {
         "^[^:]+://\\[::\\]",
         "^[^:]+://\\[::ffff:",
         "^[^:]+://\\[fe80:",
-        "^[^:]+://\\[fc[0-9a-f]{2}:",
-        "^[^:]+://\\[fd[0-9a-f]{2}:",
+        "^[^:]+://\\[fc[0-9a-f][0-9a-f]:",
+        "^[^:]+://\\[fd[0-9a-f][0-9a-f]:",
         "^[^:]+://10\\.[0-9]+\\.[0-9]+\\.[0-9]+",
         "^[^:]+://100\\.6[4-9]\\.[0-9]+\\.[0-9]+",
         "^[^:]+://100\\.[7-9][0-9]\\.[0-9]+\\.[0-9]+",

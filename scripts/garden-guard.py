@@ -568,8 +568,9 @@ def check_aegis_invariants(errors: list[str]) -> None:
         ("AEGIS_LOADS_WAIT_FOR_GUARD", "host?.guardReady == true" in tab,
          "AegisTab.load must hold the URL until AegisGuard has verified the exit (no network before verification)."),
         ("AEGIS_CONTENT_BLOCKER_HARDENING",
-         "WKContentRuleListStore" in engine and "127\\\\." in engine and "third-party" in engine and "^(https?|wss?)" not in engine,
-         "Compile native 0ms C++ WKContentRuleList blocking remote localhost/LAN port scans and third-party telemetry trackers (with zero `|` regex disjunctions)."),
+         "WKContentRuleListStore" in engine and "127\\\\." in engine and "third-party" in engine
+         and "^(https?|wss?)" not in engine and not re.search(r'"\^[^"]*\{[0-9,]+\}', engine),
+         "Compile native 0ms C++ WKContentRuleList blocking remote localhost/LAN port scans and third-party trackers (zero `|` disjunctions and zero `{n}` brace quantifiers)."),
         ("AEGIS_NO_INTERFERING_NSTOOLBAR", "window.toolbar =" not in win_ctrl and "safeAreaRegions = []" in win_ctrl,
          "Do not attach an empty NSToolbar on AegisWindowController (macOS 26+ clips the top tab strip); keep safeAreaRegions = []."),
         ("AEGIS_NO_GLOBAL_BG_WINDOW_DRAG", "isMovableByWindowBackground = true" not in win_ctrl,
