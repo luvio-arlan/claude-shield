@@ -136,6 +136,7 @@ struct ShieldPopoverView: View {
         VStack(spacing: 9) {
             networkTelemetryRow
             defenseMatrixGrid
+            ShieldWeeklyProtectionLine(store: ShieldEventsStore.shared, palette: palette)
             togglesPanel
             actionButtonsBar
                 .padding(.top, 1)

@@ -46,6 +46,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
 
+        ShieldEventsStore.shared.start()
+
         DistributedNotificationCenter.default().addObserver(
             self,
             selector: #selector(handleExternalLaunchRequest),

@@ -24,6 +24,7 @@ pub mod purity;
 pub mod purity_intel;
 pub mod purity_score;
 pub mod setup;
+pub mod shield_events;
 pub mod uninstall;
 pub mod worker;
 

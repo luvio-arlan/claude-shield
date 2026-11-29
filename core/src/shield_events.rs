@@ -1,0 +1,368 @@
+//! Protection timeline ("防护记录"): a local-only, privacy-preserving log of what Claude Shield did.
+//!
+//! - Hot path stays hot: `record()` only pushes into an in-process ring buffer; disk writes happen in
+//!   batches (`flush`) from the gate daemon's 5s worker or right after slow, user-driven actions.
+//! - Leak / telemetry blocks are never logged per request: the worker samples the gate's cumulative
+//!   `AtomicU64` counters once a minute and writes a single aggregated event with the delta.
+//! - PRIVACY: events carry only a category, a coarse detail token and a count. They never contain the
+//!   domains, addresses or request contents the user accessed, and never leave this Mac.
+//! - Multi-process safe: the daemon, the app (FFI) and the CLI serialise writes with an exclusive
+//!   file lock, and rotation keeps the newest `MAX_EVENTS` lines (tmp + rename).
+
+use crate::config::ShieldConfig;
+use chrono::{Datelike, Duration as ChronoDuration, Local, TimeZone};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const EVENTS_FILE: &str = "shield-events.jsonl";
+const LOCK_FILE: &str = "shield-events.lock";
+pub const MAX_EVENTS: usize = 2000;
+const RING_CAPACITY: usize = 512;
+const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
+const COUNTER_SAMPLE_EVERY_TICKS: u32 = 12; // 12 × 5s = 1 minute aggregation window
+const PURITY_CHANGE_MIN_DELTA: i32 = 10;
+
+pub mod kind {
+    pub const GATE_TRIP: &str = "gate_trip";
+    pub const GATE_RESTORE: &str = "gate_restore";
+    pub const LEAK_BLOCKED: &str = "leak_blocked";
+    pub const TELEMETRY_BLOCKED: &str = "telemetry_blocked";
+    pub const PURITY_CHANGE: &str = "purity_change";
+    pub const NODE_SWITCH: &str = "node_switch";
+    pub const PROFILE_SWITCH: &str = "profile_switch";
+    pub const PATROL_RESULT: &str = "patrol_result";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShieldEvent {
+    pub ts: i64,
+    pub kind: String,
+    #[serde(default)]
+    pub profile_id: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default = "one")]
+    pub count: u64,
+}
+
+fn one() -> u64 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ShieldEventsWeeklySummary {
+    pub week_start_ts: i64,
+    pub gate_trips: u64,
+    pub leaks_blocked: u64,
+    pub telemetry_blocked: u64,
+    pub purity_changes: u64,
+    /// Risk events Shield acted on this week (gate trips + blocked leak attempts).
+    pub protections: u64,
+    pub last_week_protections: u64,
+}
+
+pub fn now_ts() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn ring() -> &'static Mutex<VecDeque<ShieldEvent>> {
+    static RING: OnceLock<Mutex<VecDeque<ShieldEvent>>> = OnceLock::new();
+    RING.get_or_init(|| Mutex::new(VecDeque::with_capacity(RING_CAPACITY)))
+}
+
+/// Cheap, I/O-free enqueue (safe to call right after the gate's CAS switch).
+/// An empty `profile_id` is filled with the active identity at flush time.
+pub fn record(kind: &str, detail: &str, count: u64) {
+    push_event(ShieldEvent { ts: now_ts(), kind: kind.to_string(), profile_id: String::new(), detail: detail.to_string(), count });
+}
+
+fn push_event(ev: ShieldEvent) {
+    if let Ok(mut q) = ring().lock() {
+        push_bounded(&mut q, ev, RING_CAPACITY);
+    }
+}
+
+fn push_bounded(q: &mut VecDeque<ShieldEvent>, ev: ShieldEvent, cap: usize) {
+    if q.len() >= cap {
+        q.pop_front();
+    }
+    q.push_back(ev);
+}
+
+/// Map a gate trip reason onto the coarse public detail token. `None` = not a protective trip
+/// (manual pause, shutdown, uninstall, identity switch — the last one is logged as `profile_switch`).
+pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
+    match reason.unwrap_or("") {
+        "system_sleep" => Some("wake"),
+        "ip_drift" | "region_banned" => Some("drift"),
+        "upstream_down" | "tun_lost" => Some("offline"),
+        "profile_switch" | "shutdown" | "uninstall" | "manual_pause" => None,
+        _ => Some("unknown_exit"),
+    }
+}
+
+/// Called by `GateRuntime::set_mode` after the CAS switch (never on the per-connection path).
+pub fn record_gate_transition(was_open: bool, now_open: bool, reason: Option<&str>) {
+    // A restore is only meaningful after a protective trip we logged (not after a manual pause
+    // or an identity switch), otherwise the timeline would show "已恢复" with no cause.
+    static LOGGED_TRIP_PENDING: AtomicBool = AtomicBool::new(false);
+    match (was_open, now_open) {
+        (true, false) => {
+            let detail = trip_detail(reason);
+            LOGGED_TRIP_PENDING.store(detail.is_some(), Ordering::Relaxed);
+            if let Some(detail) = detail {
+                record(kind::GATE_TRIP, detail, 1);
+            }
+        }
+        (false, true) if LOGGED_TRIP_PENDING.swap(false, Ordering::Relaxed) => record(kind::GATE_RESTORE, "", 1),
+        _ => {}
+    }
+}
+
+/// Drain the ring buffer to disk (one locked batch write).
+pub fn flush(cfg: &ShieldConfig) {
+    let mut batch: Vec<ShieldEvent> = match ring().lock() {
+        Ok(mut q) => q.drain(..).collect(),
+        Err(_) => return,
+    };
+    if batch.is_empty() {
+        return;
+    }
+    if batch.iter().any(|e| e.profile_id.is_empty()) {
+        let active = crate::profiles::active_profile(cfg).id;
+        for ev in batch.iter_mut().filter(|e| e.profile_id.is_empty()) {
+            ev.profile_id.clone_from(&active);
+        }
+    }
+    append_batch(cfg, &batch, MAX_EVENTS);
+}
+
+/// Enqueue + flush immediately (for slow, user-driven paths: purity, patrol, profile switch).
+pub fn record_now(cfg: &ShieldConfig, kind: &str, detail: &str) {
+    record(kind, detail, 1);
+    flush(cfg);
+}
+
+fn append_batch(cfg: &ShieldConfig, batch: &[ShieldEvent], max_lines: usize) {
+    let _ = fs::create_dir_all(&cfg.config_dir);
+    let Ok(lock) = OpenOptions::new().create(true).truncate(false).write(true).open(cfg.config_dir.join(LOCK_FILE)) else {
+        return;
+    };
+    if lock.lock().is_err() {
+        return;
+    }
+    let dst = cfg.config_dir.join(EVENTS_FILE);
+    let new_lines: Vec<String> = batch.iter().filter_map(|e| serde_json::to_string(e).ok()).collect();
+    let existing = fs::read_to_string(&dst).unwrap_or_default();
+    let mut lines: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() + new_lines.len() <= max_lines {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&dst) {
+            let _ = f.write_all(new_lines.iter().map(|l| format!("{}\n", l)).collect::<String>().as_bytes());
+        }
+    } else {
+        lines.extend(new_lines.iter().map(String::as_str));
+        let keep = &lines[lines.len().saturating_sub(max_lines)..];
+        let tmp = cfg.config_dir.join(format!(".{}.{}.tmp", EVENTS_FILE, std::process::id()));
+        if fs::write(&tmp, format!("{}\n", keep.join("\n"))).is_ok() && fs::rename(&tmp, &dst).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+    let _ = lock.unlock();
+}
+
+pub fn load_events(cfg: &ShieldConfig, since_ts: i64) -> Vec<ShieldEvent> {
+    fs::read_to_string(cfg.config_dir.join(EVENTS_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<ShieldEvent>(l).ok())
+        .filter(|e| e.ts >= since_ts)
+        .collect()
+}
+
+/// Local Monday 00:00 of the week containing `ts`.
+pub fn week_start(ts: i64) -> i64 {
+    let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
+        return ts;
+    };
+    let monday = dt.date_naive() - ChronoDuration::days(dt.weekday().num_days_from_monday() as i64);
+    monday
+        .and_hms_opt(0, 0, 0)
+        .and_then(|n| Local.from_local_datetime(&n).earliest())
+        .map(|d| d.timestamp())
+        .unwrap_or(ts)
+}
+
+pub fn summarize(events: &[ShieldEvent], now: i64) -> ShieldEventsWeeklySummary {
+    let start = week_start(now);
+    let prev_start = week_start(start - 1);
+    let mut s = ShieldEventsWeeklySummary { week_start_ts: start, ..Default::default() };
+    for e in events {
+        let risky = matches!(e.kind.as_str(), kind::GATE_TRIP | kind::LEAK_BLOCKED);
+        if e.ts >= prev_start && e.ts < start && risky {
+            s.last_week_protections += e.count;
+        }
+        if e.ts < start {
+            continue;
+        }
+        match e.kind.as_str() {
+            kind::GATE_TRIP => s.gate_trips += e.count,
+            kind::LEAK_BLOCKED => s.leaks_blocked += e.count,
+            kind::TELEMETRY_BLOCKED => s.telemetry_blocked += e.count,
+            kind::PURITY_CHANGE => s.purity_changes += e.count,
+            _ => {}
+        }
+    }
+    s.protections = s.gate_trips + s.leaks_blocked;
+    s
+}
+
+pub fn weekly_summary(cfg: &ShieldConfig) -> ShieldEventsWeeklySummary {
+    let now = now_ts();
+    summarize(&load_events(cfg, week_start(week_start(now) - 1)), now)
+}
+
+/// Record a purity change only for COMPLETE reports (fraud engines answered) and only when the
+/// score moved by >= 10 points or the grade changed — never from fallback/offline reports.
+pub fn record_purity(cfg: &ShieldConfig, score: u8, grade: &str, engines_answered: bool) {
+    if !engines_answered {
+        return;
+    }
+    let state = cfg.config_dir.join("shield-events-purity.last");
+    let prev = fs::read_to_string(&state).ok().and_then(|s| {
+        let (sc, gr) = s.trim().split_once(':')?;
+        Some((sc.parse::<i32>().ok()?, gr.to_string()))
+    });
+    let _ = fs::write(&state, format!("{}:{}\n", score, grade));
+    if let Some(detail) = purity_change_detail(prev.as_ref().map(|(s, g)| (*s, g.as_str())), score, grade) {
+        record_now(cfg, kind::PURITY_CHANGE, &detail);
+    }
+}
+
+pub fn purity_change_detail(prev: Option<(i32, &str)>, score: u8, grade: &str) -> Option<String> {
+    let (ps, pg) = prev?;
+    ((score as i32 - ps).abs() >= PURITY_CHANGE_MIN_DELTA || pg != grade).then(|| format!("{}:{}", ps, score))
+}
+
+/// Gate-daemon worker: flush every 5s; once a minute turn counter deltas into aggregated events.
+pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRuntime>) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
+        let st = rt.status();
+        let (mut last_leak, mut last_tel, mut tick) = (st.blocked_fail_closed, st.blocked_telemetry, 0u32);
+        loop {
+            ticker.tick().await;
+            tick = tick.wrapping_add(1);
+            if tick % COUNTER_SAMPLE_EVERY_TICKS == 0 {
+                let st = rt.status();
+                let (leak, tel) = (st.blocked_fail_closed, st.blocked_telemetry);
+                if leak > last_leak {
+                    record(kind::LEAK_BLOCKED, "", leak - last_leak);
+                }
+                if tel > last_tel {
+                    record(kind::TELEMETRY_BLOCKED, "", tel - last_tel);
+                }
+                (last_leak, last_tel) = (leak, tel);
+            }
+            let c = cfg.clone();
+            let _ = tokio::task::spawn_blocking(move || flush(&c)).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn test_cfg(tag: &str) -> ShieldConfig {
+        let home = std::env::temp_dir().join(format!("cs-events-{}-{}-{}", tag, std::process::id(), now_ts()));
+        let _ = fs::remove_dir_all(&home);
+        ShieldConfig::from_home(PathBuf::from(&home))
+    }
+
+    fn ev(ts: i64, k: &str, count: u64) -> ShieldEvent {
+        ShieldEvent { ts, kind: k.to_string(), profile_id: "p".into(), detail: String::new(), count }
+    }
+
+    #[test]
+    fn ring_buffer_overflow_keeps_newest() {
+        let mut q = VecDeque::new();
+        for i in 0..(RING_CAPACITY + 10) {
+            push_bounded(&mut q, ev(i as i64, kind::GATE_RESTORE, 1), RING_CAPACITY);
+        }
+        assert_eq!(q.len(), RING_CAPACITY);
+        assert_eq!(q.front().map(|e| e.ts), Some(10));
+    }
+
+    #[test]
+    fn real_gate_trip_and_restore_reach_disk_via_flush() {
+        use crate::gate_policy::GateMode;
+        let cfg = test_cfg("e2e");
+        let rt = crate::proxy_gate::GateRuntime::new(cfg.gate_port, 7897, true);
+        rt.set_mode(GateMode::FrozenSleep, Some("system_sleep".to_string()));
+        rt.set_mode(GateMode::FrozenSleep, Some("system_sleep".to_string()));
+        rt.set_mode(GateMode::Open, None);
+        flush(&cfg);
+        let all = load_events(&cfg, 0);
+        assert!(all.iter().any(|e| e.kind == kind::GATE_TRIP && e.detail == "wake" && !e.profile_id.is_empty()));
+        assert!(all.iter().any(|e| e.kind == kind::GATE_RESTORE));
+        assert!(fs::read_to_string(cfg.config_dir.join(EVENTS_FILE)).map(|t| !t.contains("system_sleep")).unwrap_or(false));
+        let _ = fs::remove_dir_all(&cfg.home_dir);
+    }
+
+    #[test]
+    fn capped_rotation_keeps_newest_lines() {
+        let cfg = test_cfg("rotate");
+        let batch: Vec<_> = (0..25).map(|i| ev(i, kind::GATE_TRIP, 1)).collect();
+        append_batch(&cfg, &batch[..15], 20);
+        append_batch(&cfg, &batch[15..], 20);
+        let all = load_events(&cfg, 0);
+        assert_eq!(all.len(), 20);
+        assert_eq!(all.first().map(|e| e.ts), Some(5));
+        assert_eq!(all.last().map(|e| e.ts), Some(24));
+        let _ = fs::remove_dir_all(&cfg.home_dir);
+    }
+
+    #[test]
+    fn weekly_summary_aggregates_counts_by_week() {
+        let now = now_ts();
+        let start = week_start(now);
+        let events = vec![
+            ev(start + 10, kind::GATE_TRIP, 1),
+            ev(start + 20, kind::LEAK_BLOCKED, 7),
+            ev(start + 30, kind::TELEMETRY_BLOCKED, 40),
+            ev(start + 40, kind::PURITY_CHANGE, 1),
+            ev(start - 3600, kind::GATE_TRIP, 2),
+            ev(start - 3600, kind::TELEMETRY_BLOCKED, 99),
+        ];
+        let s = summarize(&events, now);
+        assert_eq!((s.gate_trips, s.leaks_blocked, s.telemetry_blocked, s.purity_changes), (1, 7, 40, 1));
+        assert_eq!(s.protections, 8);
+        assert_eq!(s.last_week_protections, 2);
+    }
+
+    #[test]
+    fn trip_mapping_and_purity_threshold() {
+        assert_eq!(trip_detail(Some("system_sleep")), Some("wake"));
+        assert_eq!(trip_detail(Some("region_banned")), Some("drift"));
+        assert_eq!(trip_detail(Some("tun_lost")), Some("offline"));
+        assert_eq!(trip_detail(Some("profile_switch")), None);
+        assert_eq!(trip_detail(Some("weird")), Some("unknown_exit"));
+        assert_eq!(purity_change_detail(None, 80, "A"), None);
+        assert_eq!(purity_change_detail(Some((85, "A")), 80, "A"), None);
+        assert_eq!(purity_change_detail(Some((85, "A")), 70, "B"), Some("85:70".to_string()));
+    }
+
+    #[test]
+    fn serialized_events_never_carry_host_or_url_fields() {
+        let json = serde_json::to_string(&ev(1, kind::LEAK_BLOCKED, 3)).expect("serialize");
+        for banned in ["host", "url", "path", "domain"] {
+            assert!(!json.contains(banned), "event JSON leaked `{}`: {}", banned, json);
+        }
+    }
+}

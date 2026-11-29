@@ -563,3 +563,23 @@ struct ProfileActionOutcomeModel: Codable, Sendable {
     let message: String
     let store: ProfileStoreModel
 }
+
+// MARK: - Protection timeline (防护记录) — mirrors core/src/shield_events.rs
+
+struct ShieldEventModel: Codable, Sendable, Equatable, Hashable {
+    let ts: Int64
+    let kind: String
+    let profile_id: String
+    let detail: String
+    let count: UInt64
+}
+
+struct ShieldEventsWeeklySummaryModel: Codable, Sendable, Equatable {
+    let week_start_ts: Int64
+    let gate_trips: UInt64
+    let leaks_blocked: UInt64
+    let telemetry_blocked: UInt64
+    let purity_changes: UInt64
+    let protections: UInt64
+    let last_week_protections: UInt64
+}

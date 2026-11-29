@@ -165,3 +165,26 @@
 - 踩坑：`--deep` 规则第一版只匹配 `--deep --sign`，漏掉了 `--force --deep --options runtime`，改为按行检查。
 - 踩坑：在 zsh 里直接 `source scripts/toolchain.sh` 时，`BASH_SOURCE` / `BASH_REMATCH` 都不生效，必须用 `bash -c`。
 - **未验证**：本机没有 Developer ID 证书（`security find-identity` 结果为 0）。真正的签名 → 公证 → staple 链路需要用户配好证书后跑一次 `SHIELD_SIGN_IDENTITY=… SHIELD_NOTARY_PROFILE=… bash scripts/build-release.sh 4.3.0`，然后在另一台 Mac 上双击确认不弹安全提示。
+
+### Phase 3 — 已完成（2026-11-29，界面待实机查看）
+
+- 核心 `core/src/shield_events.rs`（368 行）：
+  - `record()` 只写进程内环形缓冲（512 条），不碰磁盘。`flush()` 批量写入 `shield-events.jsonl`，上限 2000 行，超出后 tmp + rename 轮转。
+  - 守护进程、App（FFI）、CLI 巡检都会写这个文件，所以用 `File::lock` 文件锁串行化（Rust 1.89+）。
+  - 没有用 `append_jsonl_capped`：它每写一行都要重读整个文件，而且没有跨进程锁。
+- 闸门写入点：`GateRuntime::update_ctrl` 改为返回 CAS 之前的模式（不增加行数）。`set_mode` 在落盘之后调用一次 `record_gate_transition(prev_open, now_open, reason)`，断流先于落盘的顺序不变。守护进程里由 `spawn_gate_flusher` 每 5 秒写一次盘。
+- 拦截计数：**没有改成“定期清零”**。原来的 `blocked_fail_closed` / `blocked_telemetry` 是累计值，状态页还在用；flusher 每 60 秒取一次增量，写成一条 `leak_blocked` / `telemetry_blocked` 聚合事件。这样 `proxy_gate.rs` 的转发热路径一行都没改。
+- 断流原因映射（`trip_detail`）：`system_sleep`→`wake`，`ip_drift` / `region_banned`→`drift`，`upstream_down` / `tun_lost`→`offline`，其他→`unknown_exit`。`profile_switch` / `manual_pause` / `shutdown` / `uninstall` 不算断流（身份切换单独记成 `profile_switch`）；这类断流之后的“恢复”也不记，避免时间线上出现没有原因的“已恢复”。
+- 纯净度：只有完整报告（`combined_fraud_score` 有值）才参与比较，分数变化 ≥ 10 分或等级变化时记录 `purity_change`（detail 格式 `旧:新`）。离线或兜底报告不会写入记录，保持零虚标。
+- 巡检写 `patrol_result`（`passed` 或 `alerts:N`），身份切换写 `profile_switch`。`node_switch` 常量已预留给 Phase 5。
+- 事件结构比计划多了一个 `count` 字段（聚合事件需要）。
+- FFI：`claude_shield_events_json(since_ts)` 和 `claude_shield_events_weekly_summary_json()`，读之前先 `flush`。头文件、`Models.swift` DTO 和 DTO 一致性检查的对照表都已同步。
+- 界面：
+  - 控制台新增「防护记录」Tab（`DashboardEventsSection.swift`）：4 张统计卡 + 最近 30 天按天分组的时间线 + 空状态 + 隐私说明。
+  - 菜单栏雷达在防线矩阵下方显示“本周已自动保护 N 次”（11pt）。N = 断流次数 + 拦截的泄露尝试；遥测拦截数量太大，只在统计卡里单独显示。
+  - `ShieldEventsStore.swift`：周一首次唤醒（或启动）时，如果上周有风险事件，发一条本地通知，每周最多一次；上周是 0 次时不发。「防护设置」新增开关「每周一发送防护报告通知」（默认开启）。
+  - 用户看到的文案全部是平实中文，不出现 `gate_trip` 这类内部名称。
+- 单元测试 6 个：环形缓冲溢出、2000 行上限轮转、按周汇总计数、原因映射与纯净度阈值、序列化结果不含 host / url / path / domain，以及端到端测试（真实 `GateRuntime` 休眠断流 → 恢复 → flush → 读回，且文件里不含原始原因）。
+- 沉淀规则：`EVENTS_NO_URL_FIELDS`（字段名正则）、`EVENTS_OFF_HOT_PATH`（`proxy_gate.rs` 禁止 `append_jsonl` / `flush` / `record_now` / `OpenOptions`，且必须保留环形缓冲和 2000 行上限）。两条都用“故意改坏”验证过会报错。
+- 踩坑：溢出测试一开始直接操作全局环形缓冲，会和其他测试的 `flush` 互相 drain 导致结果不稳定。改为把溢出逻辑抽成纯函数 `push_bounded` 单独测试。
+- **未验证**：还没用 `./scripts/dev-reload.sh` 实机看新 Tab 和 Popover 小字；合盖唤醒产生断流 / 恢复事件的实机验证按计划留到 Phase 6。

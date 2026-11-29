@@ -336,6 +336,15 @@ extension ShieldDashboardView {
                     isOn: $state.enableDailyPatrol
                 )
 
+                Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
+
+                policyRow(
+                    icon: "clock.arrow.circlepath",
+                    title: "每周一发送防护报告通知",
+                    subtitle: "每周一首次唤醒时，告诉你上周 Shield 自动拦截了多少次风险",
+                    isOn: $events.weeklyDigestEnabled
+                )
+
                 Rectangle().fill(dividerColor).frame(height: 1)
 
                 HStack(spacing: 10) {

@@ -584,6 +584,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         factors,
     };
 
+    crate::shield_events::record_purity(cfg, report.purity_score, &report.grade, report.combined_fraud_score.is_some());
     cfg.write_cache_json("last_purity.json", &report);
     report
 }

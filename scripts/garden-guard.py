@@ -427,6 +427,8 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
         ("IdentityProfile", "IdentityProfileModel"),
         ("ProfileStoreSnapshot", "ProfileStoreModel"),
         ("ProfileActionOutcome", "ProfileActionOutcomeModel"),
+        ("ShieldEvent", "ShieldEventModel"),
+        ("ShieldEventsWeeklySummary", "ShieldEventsWeeklySummaryModel"),
     ]
     for rust_name, swift_name in dto_pairs:
         r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
@@ -844,6 +846,25 @@ def check_release_signing(errors: list[str]) -> None:
             errors.append(fail("NO_SIGNING_SECRETS", f"{rel} contains signing-secret pattern `{m.group(0)}`.", "Use `notarytool store-credentials` keychain profiles via SHIELD_NOTARY_PROFILE; never commit passwords or .p12 files."))
 
 
+def check_shield_events_privacy(errors: list[str]) -> None:
+    """防护记录 stores categories + counts only (never what the user visited) and never adds disk I/O
+    to the 0ms gate path: proxy_gate.rs only enqueues; batching happens in shield_events.rs."""
+    events = ROOT / "core" / "src" / "shield_events.rs"
+    gate = ROOT / "core" / "src" / "proxy_gate.rs"
+    if not events.exists():
+        errors.append(fail("EVENTS_NO_URL_FIELDS", "core/src/shield_events.rs is missing.", "Keep the protection timeline in core/src/shield_events.rs."))
+        return
+    ev = events.read_text(encoding="utf-8")
+    field_re = re.compile(r"^\s*(?:pub\s+)?([a-z_]*(?:url|host|path|domain)[a-z_]*)\s*:\s*(?:String|Option|Vec|&|u\d|i\d)", re.M)
+    for m in field_re.finditer(ev):
+        errors.append(fail("EVENTS_NO_URL_FIELDS", f"shield_events.rs declares field `{m.group(1)}`.", "Events carry only kind/detail/count — never URLs, hosts, paths or domains the user accessed."))
+    g = gate.read_text(encoding="utf-8")
+    if re.search(r"append_jsonl|shield_events::(flush|record_now)|OpenOptions", g):
+        errors.append(fail("EVENTS_OFF_HOT_PATH", "proxy_gate.rs performs event disk I/O.", "Only call `shield_events::record_gate_transition` (in-memory ring); the 5s flusher writes to disk."))
+    if "fn record(" not in ev or "RING_CAPACITY" not in ev or "MAX_EVENTS: usize = 2000" not in ev:
+        errors.append(fail("EVENTS_OFF_HOT_PATH", "shield_events.rs lost its ring buffer / 2000-line cap.", "Keep `record()` I/O-free (ring buffer) and the 2000-line rotation cap."))
+
+
 def main() -> int:
     errors: list[str] = []
     check_swift_guardrails(errors)
@@ -861,6 +882,7 @@ def main() -> int:
     check_gate_control_atomicity(errors)
     check_readme_boundary(errors)
     check_release_signing(errors)
+    check_shield_events_privacy(errors)
 
     if errors:
         print("❌ Garden Guardrails failed:\n", file=sys.stderr)
@@ -868,7 +890,7 @@ def main() -> int:
             print(err, file=sys.stderr)
         return 1
 
-    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, gate CAS atomicity, README capability boundary, opt-in fail-closed notarization, single toolchain, shell syntax, <=800L, clean markers).")
+    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, gate CAS atomicity, README capability boundary, opt-in fail-closed notarization, private off-hot-path events, single toolchain, shell syntax, <=800L, clean markers).")
     return 0
 
 

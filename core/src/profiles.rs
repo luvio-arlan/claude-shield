@@ -453,6 +453,7 @@ pub fn switch_active_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileAct
         };
     }
     crate::aegis::invalidate_verified_exit_lease(cfg);
+    crate::shield_events::record_now(cfg, crate::shield_events::kind::PROFILE_SWITCH, "");
 
     ProfileActionOutcome {
         ok: true,

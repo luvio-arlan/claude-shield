@@ -166,6 +166,8 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
 
     cfg.write_cache_json("last_patrol.json", &report);
     cfg.append_jsonl_capped("patrol-history.jsonl", &report, 200);
+    let patrol_detail = if passed { "passed".to_string() } else { format!("alerts:{}", alerts.len()) };
+    crate::shield_events::record_now(cfg, crate::shield_events::kind::PATROL_RESULT, &patrol_detail);
 
     if notify && (!alerts.is_empty() || !auto_healed.is_empty()) {
         let summary = if !alerts.is_empty() {

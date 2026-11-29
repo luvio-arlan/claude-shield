@@ -176,6 +176,14 @@ final class CoreWorkerClient: @unchecked Sendable {
         }
     }
 
+    func fetchEvents(since ts: Int64) -> [ShieldEventModel]? {
+        decodeFFI(claude_shield_events_json(ts), as: [ShieldEventModel].self)
+    }
+
+    func fetchWeeklyEventSummary() -> ShieldEventsWeeklySummaryModel? {
+        decodeFFI(claude_shield_events_weekly_summary_json(), as: ShieldEventsWeeklySummaryModel.self)
+    }
+
     func shutdown() {
         claude_shield_shutdown()
     }

@@ -6,6 +6,7 @@ struct ShieldDashboardView: View {
     @ObservedObject var nav: ShieldDashboardNavState
     @ObservedObject var state: SetupWizardState
     @ObservedObject var vm: ShieldViewModel
+    @ObservedObject var events = ShieldEventsStore.shared
     let onHideToMenuBar: () -> Void
     let onLaunchClaude: () -> Void
     let onUninstall: () -> Void
@@ -362,6 +363,8 @@ struct ShieldDashboardView: View {
                                 profilesSectionContent()
                             case .purity:
                                 puritySectionContent(wide: useThreeMatrixCols)
+                            case .events:
+                                DashboardEventsSection(store: events, palette: palette, wide: useThreeMatrixCols)
                             case .settings:
                                 settingsSectionContent(onApplied: onApplied, onHideToMenuBar: onHideToMenuBar, onLaunchClaude: onLaunchClaude, onUninstall: onUninstall)
                             }

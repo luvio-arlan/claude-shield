@@ -30,6 +30,8 @@ char *claude_shield_profiles_json(void);
 char *claude_shield_profile_upsert_json(const char *id, const char *name, const char *color, const char *expected_ip, uint16_t proxy_port, const char *target_tz);
 char *claude_shield_profile_switch_json(const char *id);
 char *claude_shield_profile_delete_json(const char *id);
+char *claude_shield_events_json(int64_t since_ts);
+char *claude_shield_events_weekly_summary_json(void);
 void claude_shield_shutdown(void);
 void claude_shield_free_string(char *ptr);
 

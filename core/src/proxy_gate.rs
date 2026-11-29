@@ -112,13 +112,13 @@ impl GateRuntime {
     /// Lock-free read-modify-write of the packed control word. Every mutation goes through a
     /// single CAS loop so a concurrent `reload` can never resurrect `Open` over a `trip`.
     #[inline]
-    fn update_ctrl(&self, f: impl Fn(GateMode, u16, bool) -> (GateMode, u16, bool)) {
+    fn update_ctrl(&self, f: impl Fn(GateMode, u16, bool) -> (GateMode, u16, bool)) -> GateMode {
         let mut cur = self.packed_ctrl.load(Ordering::Acquire);
         loop {
             let (m, up, tb) = unpack_ctrl(cur);
             let (nm, nup, ntb) = f(m, up, tb);
             match self.packed_ctrl.compare_exchange_weak(cur, pack_ctrl(nm, nup, ntb), Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return,
+                Ok(_) => return m,
                 Err(actual) => cur = actual,
             }
         }
@@ -129,7 +129,7 @@ impl GateRuntime {
     /// same instant, and only then (3) persist atomically (tmp + rename, 0600) so a crash
     /// mid-write can never leave an empty file that would re-open as `Open`.
     pub fn set_mode(&self, mode: GateMode, reason: Option<String>) {
-        self.update_ctrl(|_, up, tb| (mode, up, tb));
+        let prev = self.update_ctrl(|_, up, tb| (mode, up, tb));
         if !mode.is_open() {
             self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         }
@@ -145,11 +145,12 @@ impl GateRuntime {
             };
             persist_mode_atomic(path, line.as_bytes());
         }
+        crate::shield_events::record_gate_transition(prev.is_open(), mode.is_open(), stored_reason.as_deref());
     }
 
     pub fn reload_policy(&self, upstream_port: Option<u16>, telemetry_block: Option<bool>) {
         let gate_port = self.gate_port;
-        self.update_ctrl(|mode, cur_up, cur_tb| {
+        let _ = self.update_ctrl(|mode, cur_up, cur_tb| {
             let next_up = upstream_port.filter(|&p| p > 0 && p != gate_port).unwrap_or(cur_up);
             (mode, next_up, telemetry_block.unwrap_or(cur_tb))
         });
@@ -610,6 +611,7 @@ pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
     let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
 
     let rt = GateRuntime::new_for_config(cfg);
+    crate::shield_events::spawn_gate_flusher(cfg.clone(), Arc::clone(&rt));
     run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_path, rt).await;
     Ok(())
 }

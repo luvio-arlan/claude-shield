@@ -622,6 +622,22 @@ pub unsafe extern "C" fn claude_shield_profile_delete_json(id: *const c_char) ->
     into_raw_c_string(serde_json::to_string(&out).ok())
 }
 
+/// Protection timeline events with `ts >= since_ts` (local-only, category + count, no URLs/hosts).
+#[no_mangle]
+pub extern "C" fn claude_shield_events_json(since_ts: i64) -> *mut c_char {
+    let cfg = ShieldConfig::load_cached();
+    crate::shield_events::flush(&cfg);
+    into_raw_c_string(serde_json::to_string(&crate::shield_events::load_events(&cfg, since_ts)).ok())
+}
+
+/// This week's protection counters (+ last week's total for the Monday notification).
+#[no_mangle]
+pub extern "C" fn claude_shield_events_weekly_summary_json() -> *mut c_char {
+    let cfg = ShieldConfig::load_cached();
+    crate::shield_events::flush(&cfg);
+    into_raw_c_string(serde_json::to_string(&crate::shield_events::weekly_summary(&cfg)).ok())
+}
+
 #[no_mangle]
 pub extern "C" fn claude_shield_shutdown() {
     FfiEngine::global().shutdown();
