@@ -32,6 +32,9 @@ char *claude_shield_profile_switch_json(const char *id);
 char *claude_shield_profile_delete_json(const char *id);
 char *claude_shield_events_json(int64_t since_ts);
 char *claude_shield_events_weekly_summary_json(void);
+char *claude_shield_phone_check_start_json(void);
+char *claude_shield_phone_check_status_json(void);
+void claude_shield_phone_check_stop(void);
 void claude_shield_shutdown(void);
 void claude_shield_free_string(char *ptr);
 

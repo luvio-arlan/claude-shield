@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>Claude Shield · 手机体检</title>
+<style>
+  :root {
+    --bg: #F4F5F2; --card: #FFFFFF; --ink: #15171A; --label: #5B6169; --line: rgba(0,0,0,.07);
+    --good: #16A34A; --warn: #C2790A; --bad: #DC2626; --muted: #8A9099; --accent: #1F8A70;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0E1013; --card: #191C20; --ink: #F2F4F5; --label: #A3A9B1; --line: rgba(255,255,255,.08);
+      --good: #34D399; --warn: #FBBF24; --bad: #F87171; --muted: #7C838C; --accent: #38D59A; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, "PingFang SC", system-ui, sans-serif;
+    padding: max(20px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom)); }
+  header { display: flex; align-items: center; gap: 10px; margin: 4px 4px 16px; }
+  header svg { flex: none; }
+  h1 { font-size: 20px; margin: 0; }
+  .sub { color: var(--label); font-size: 13px; margin: 2px 0 0; }
+  .card { background: var(--card); border-radius: 18px; padding: 16px; margin-bottom: 12px; border: 1px solid var(--line); }
+  .hero { display: flex; gap: 14px; align-items: center; }
+  .dot { width: 44px; height: 44px; border-radius: 50%; flex: none; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 20px; }
+  .hero h2 { margin: 0; font-size: 17px; }
+  .hero p { margin: 2px 0 0; color: var(--label); font-size: 13px; }
+  .row { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; padding-top: 2px; }
+  .row .t { font-weight: 600; font-size: 15px; }
+  .row .d { color: var(--label); font-size: 13px; margin-top: 2px; word-break: break-all; }
+  .chip { flex: none; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 99px; margin-left: auto; white-space: nowrap; }
+  .pass { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
+  .warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+  .fail { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+  .unknown { color: var(--muted); background: color-mix(in srgb, var(--muted) 16%, transparent); }
+  .grow { flex: 1; min-width: 0; }
+  h3 { font-size: 13px; color: var(--label); margin: 18px 6px 8px; font-weight: 600; }
+  ol { margin: 0; padding-left: 20px; } ol li { margin: 6px 0; font-size: 14px; }
+  .spin { width: 22px; height: 22px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s 0.8s linear infinite; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+  .foot { color: var(--muted); font-size: 12px; text-align: center; margin-top: 18px; }
+</style>
+</head>
+<body>
+<header>
+  <svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3Z" opacity=".9"/></svg>
+  <div><h1>手机网络体检</h1><p class="sub">检查这台手机的出口是否与 Mac 一致、是否有泄露</p></div>
+</header>
+
+<div class="card hero" id="hero">
+  <div class="spin" id="spin"></div>
+  <div><h2 id="heroTitle">正在检测…</h2><p id="heroSub">大约需要 10 秒，请保持此页面打开</p></div>
+</div>
+
+<div class="card" id="items" hidden></div>
+
+<h3>推荐的手机设置</h3>
+<div class="card">
+  <ol>
+    <li>把系统首选语言设为英文（English）。</li>
+    <li>关闭“自动设置时区”，手动设为出口所在城市。</li>
+    <li>让 Claude App 走代理规则，与 Mac 使用同一地区的节点。</li>
+    <li>在代理软件里关闭 IPv6。</li>
+    <li>在代理软件里开启远程 DNS（DNS 走代理解析）。</li>
+  </ol>
+</div>
+
+<p class="foot">此页面由你的 Mac 在局域网内临时提供，5 分钟后自动失效。<br>检测结果只发回你的 Mac，不会上传到任何其他地方。</p>
+
+<script>
+"use strict";
+const LABEL = { pass: "通过", warn: "注意", fail: "风险", unknown: "无法检测" };
+const HERO = {
+  good: ["var(--good)", "✓"], warn: ["var(--warn)", "!"], danger: ["var(--bad)", "✕"], unknown: ["var(--muted)", "?"]
+};
+const IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
+
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+}
+
+async function echoIp(url) {
+  try {
+    const r = await withTimeout(fetch(url, { cache: "no-store", referrerPolicy: "no-referrer" }), 6000);
+    if (!r.ok) return null;
+    const j = await r.json();
+    return typeof j.ip === "string" && IP_RE.test(j.ip) ? j.ip : null;
+  } catch (e) { return null; }
+}
+
+function webrtcProbe() {
+  if (!window.RTCPeerConnection) return Promise.resolve({ status: "unsupported", ips: [] });
+  return new Promise((resolve) => {
+    const ips = new Set();
+    let done = false, pc;
+    const finish = (status) => {
+      if (done) return; done = true;
+      try { pc && pc.close(); } catch (e) {}
+      resolve({ status, ips: Array.from(ips) });
+    };
+    try {
+      pc = new RTCPeerConnection({ iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }] });
+      pc.onicecandidate = (e) => {
+        if (!e.candidate) { finish("complete"); return; }
+        const parts = (e.candidate.candidate || "").split(" ");
+        const typ = parts.indexOf("typ");
+        if (typ > 0 && parts[typ + 1] === "srflx" && IP_RE.test(parts[4] || "")) ips.add(parts[4]);
+      };
+      pc.createDataChannel("probe");
+      pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => finish("error"));
+    } catch (e) { finish("error"); }
+    setTimeout(() => finish("timeout"), 5000);
+  });
+}
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+function render(result) {
+  const [color, mark] = HERO[result.overall] || HERO.unknown;
+  document.getElementById("spin").replaceWith(Object.assign(el("div", "dot", mark), { style: "background:" + color }));
+  document.getElementById("heroTitle").textContent = result.summary;
+  document.getElementById("heroSub").textContent = result.phone_ip ? "手机出口 " + result.phone_ip : "没有拿到手机出口 IP";
+  const box = document.getElementById("items");
+  box.replaceChildren();
+  for (const it of result.items) {
+    const status = LABEL[it.status] ? it.status : "unknown";
+    const row = el("div", "row");
+    const grow = el("div", "grow");
+    grow.append(el("div", "t", it.title), el("div", "d", it.detail));
+    row.append(grow, el("span", "chip " + status, LABEL[status]));
+    box.append(row);
+  }
+  box.hidden = false;
+}
+
+async function run() {
+  const [ip, ip64, rtc] = await Promise.all([
+    echoIp("https://api.ipify.org?format=json"),
+    echoIp("https://api64.ipify.org?format=json"),
+    webrtcProbe()
+  ]);
+  let tz = null;
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) {}
+  const report = {
+    ip, ipv6: ip64, ipv6_status: ip64 ? "ok" : "failed",
+    webrtc_ips: rtc.ips, webrtc_status: rtc.status,
+    timezone: tz, languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean).slice(0, 5)
+  };
+  try {
+    const r = await withTimeout(fetch(location.pathname, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(report), cache: "no-store"
+    }), 25000);
+    if (!r.ok) throw new Error("http " + r.status);
+    render(await r.json());
+  } catch (e) {
+    // The Mac could not be reached or the link expired: show NOTHING as passed.
+    render({
+      overall: "unknown",
+      summary: "没能把结果发回 Mac，请在 Mac 上重新生成二维码后再扫",
+      phone_ip: ip,
+      items: [{ title: "检测结果", status: "unknown", detail: "链接可能已过期，或手机与 Mac 不在同一个 Wi‑Fi" }]
+    });
+  }
+}
+run();
+</script>
+</body>
+</html>

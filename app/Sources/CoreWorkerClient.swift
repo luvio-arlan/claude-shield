@@ -184,6 +184,18 @@ final class CoreWorkerClient: @unchecked Sendable {
         decodeFFI(claude_shield_events_weekly_summary_json(), as: ShieldEventsWeeklySummaryModel.self)
     }
 
+    func startPhoneCheck() -> PhoneCheckSessionModel? {
+        decodeFFI(claude_shield_phone_check_start_json(), as: PhoneCheckSessionModel.self)
+    }
+
+    func phoneCheckStatus() -> PhoneCheckSessionModel? {
+        decodeFFI(claude_shield_phone_check_status_json(), as: PhoneCheckSessionModel.self)
+    }
+
+    func stopPhoneCheck() {
+        claude_shield_phone_check_stop()
+    }
+
     func shutdown() {
         claude_shield_shutdown()
     }

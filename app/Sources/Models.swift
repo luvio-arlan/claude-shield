@@ -583,3 +583,33 @@ struct ShieldEventsWeeklySummaryModel: Codable, Sendable, Equatable {
     let protections: UInt64
     let last_week_protections: UInt64
 }
+
+// MARK: - 扫码给手机体检 — mirrors core/src/phone_check.rs + phone_check_verdict.rs
+
+struct PhoneCheckItemModel: Codable, Sendable, Equatable, Hashable {
+    let key: String
+    let title: String
+    let status: String
+    let detail: String
+}
+
+struct PhoneCheckResultModel: Codable, Sendable, Equatable {
+    let overall: String
+    let summary: String
+    let phone_ip: String?
+    let phone_country: String?
+    let mac_ip: String?
+    let mac_country: String?
+    let fraud_score: UInt64?
+    let items: [PhoneCheckItemModel]
+    let checked_at: Int64
+}
+
+struct PhoneCheckSessionModel: Codable, Sendable, Equatable {
+    let phase: String
+    let url: String?
+    let expires_at: Int64
+    let remaining_secs: UInt64
+    let error: String?
+    let result: PhoneCheckResultModel?
+}

@@ -18,6 +18,7 @@ struct ShieldDashboardView: View {
     @StateObject private var hideBarHover = LocalState(false)
     @StateObject private var launchHover = LocalState(false)
     @StateObject var showPfRules = LocalState(false)
+    @StateObject var phoneCheckOpen = LocalState(false)
     @StateObject var purityFilter = LocalState<String>("all")
     @StateObject var profileEditorOpen = LocalState(false)
     @StateObject var profileDetecting = LocalState(false)
@@ -386,6 +387,14 @@ struct ShieldDashboardView: View {
                 )
                 .padding(.bottom, 18)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
+
+            if phoneCheckOpen.value {
+                PhoneCheckSheet(palette: palette) {
+                    withAnimation(ShieldMotion.modalEase) { phoneCheckOpen.value = false }
+                }
+                .transition(.opacity)
+                .zIndex(20)
             }
         }
         .animation(ShieldMotion.modalEase, value: vm.toastMessage)

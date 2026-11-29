@@ -199,3 +199,29 @@
 - 后端：守护进程如果在断流状态下重启，flusher 启动时会根据当前闸门状态重新标记“有待恢复的暂停”，之后的恢复不会漏记。
 - 验证方式：用 `ImageRenderer` 小程序加模拟数据，渲染了浅色 / 深色、宽 / 窄、有记录 / 无记录、暂停中几种状态；然后 `dev-reload` 安装到本机。
 - 时间显示修复（用户反馈“按美国时间显示”）：原因是 shell 配置里为 Claude Code 注入了 `TZ=America/Los_Angeles`，`dev-reload.sh` 或终端用 `open -a` 启动 App 时把它继承了过去，于是 `DateFormatter`、`Calendar` 和 Rust 的 `chrono::Local` 都显示成洛杉矶时间（开机自启时则不会，所以表现不稳定）。修复：`main.swift` 启动时先 `unsetenv("TZ")` 再 `NSTimeZone.resetSystemTimeZone()`。Claude 桌面版（`guard.rs` 显式设置 `TZ`）和 Aegis（`AegisEngine` 从配置读取时区）不依赖这个继承，不受影响。规则 `UI_USER_LOCAL_CLOCK`。
+
+### Phase 4 — 已完成（2026-11-29）
+
+- 核心：
+  - `core/src/phone_check.rs`（368 行）：手写的 std `TcpListener`，只绑定本机局域网私有 IPv4（`ipconfig getifaddr en0…en8`，过滤 `is_private`，不会用到 TUN 地址），随机端口。
+  - 令牌是 `/dev/urandom` 生成的 128 位随机数，读不到随机源就拒绝启动，没有弱随机兜底；比较令牌时用常数时间比较。
+  - 只有 `GET /c/<token>`（页面）和 `POST /c/<token>`（提交结果）两个接口，其余一律 404。一律 `Connection: close`，并带严格的 CSP（`connect-src` 只允许自身和 ipify）。
+  - 收到一次结果后令牌立刻作废、服务关闭；5 分钟后自动过期；关闭弹窗立即停止（`generation` 计数，服务线程 100ms 内退出）。
+- 判断逻辑：`core/src/phone_check_verdict.rs`（315 行）是纯函数 `evaluate`，共 9 项：出口 IP、出口地区、与 Mac 出口一致（同 IP 最好；同国家可以接受；跨国判为高风险）、IP 纯净度、WebRTC、IPv6、时区、语言、DNS。DNS 固定为“无法检测”。手机没测到的项一律是 `unknown`；关键项无法检测时，总结论是“不完整”，不会是“安全”。
+- 纯净度：把 `purity.rs` 里内联的情报拉取抽成 `fetch_phase2_intel(client, ip)`，Mac 体检和手机体检共用同一份 15 分钟缓存和 429 熔断。手机 IP 通过 Mac 的代理查询（`score_ip`，15 秒超时）。
+- CORS 实测：只有 `api.ipify.org` / `api64.ipify.org` 返回 `access-control-allow-origin: *` 且能稳定使用。`ipinfo.io` 503、`ipapi.co` 429、`freeipapi` 307、`ip.sb` 403。所以手机端只负责取 IP，地区、风控分、时区都在 Mac 端查。`api64` 用来发现手机是否还有 IPv6 出口。
+- 页面：`core/assets/phone-check.html`（`include_str!`），纯原生 JS、无外部脚本，跟随浅色 / 深色，附带固定的手机设置清单。结果发不回 Mac 时，整页显示“无法检测”。
+- FFI：`claude_shield_phone_check_start_json` / `_status_json` / `_stop`，DTO 一致性检查新增 3 组对照。
+- 界面：「纯净度体检」页新增「给手机体检」按钮 → 控制台内模态层 `PhoneCheckSheet.swift`。
+  - 二维码用 `CIQRCodeGenerator` 生成，并**一次性栅格化为 CGImage**：延迟计算的 `NSCIImageRep` 在部分渲染路径下会是空白。
+  - 有倒计时、步骤说明、macOS 防火墙提示。结果列表在默认窗口下直接显示，窗口很矮时才滚动（`ViewThatFits` + 按 `GeometryReader` 计算高度上限）。
+- 验证：
+  - 9 个单元测试，其中一个在回环地址上跑真实服务：404 / 200 / 400 / 只能用一次。
+  - 端到端：FFI 在真实局域网 IP 上开启 → curl 扮演手机 → 真实情报打分。
+  - 内置浏览器用手机尺寸打开真实局域网链接，页面 JS 全流程跑通，WebRTC 超时如实显示“无法检测”。
+  - 弹窗 4 种状态用 `ImageRenderer` 在浅色 / 深色下渲染检查过。
+- 踩坑：
+  - Claude Code 沙盒里 CoreImage 无法栅格化（连软件渲染器都失败），沙盒外正常，跟代码无关。
+  - 沙盒内外的 `$TMPDIR` 不同，后台跑的程序要用绝对路径。
+- 沉淀规则：`PHONE_CHECK_TTL`（≤ 300 秒、令牌只能来自 `/dev/urandom` 且没有时间种子兜底、服务端不能发起对外连接、只有 GET / POST 两个接口）、`PHONE_CHECK_NO_FAKE_GREEN`（页面兜底分支必须是 `status: "unknown"`、不能引用外部脚本、DNS 必须固定为 unknown）。两条都用“故意改坏”验证过会报错。
+- 待办：`garden-guard.py` 已到 940 行。Phase 5 再加规则前，按计划拆成 `scripts/garden_guard/` 包。README 新功能文案按 Phase 1 的决定，留到 Phase 6 统一补。

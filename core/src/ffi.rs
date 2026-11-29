@@ -638,6 +638,25 @@ pub extern "C" fn claude_shield_events_weekly_summary_json() -> *mut c_char {
     into_raw_c_string(serde_json::to_string(&crate::shield_events::weekly_summary(&cfg)).ok())
 }
 
+/// Open the one-time LAN phone-check page (new 128-bit token, random port, 5-minute window).
+#[no_mangle]
+pub extern "C" fn claude_shield_phone_check_start_json() -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    into_raw_c_string(serde_json::to_string(&crate::phone_check::start(&cfg)).ok())
+}
+
+/// Poll the phone check: waiting (with remaining seconds) → checking → done (result) / expired.
+#[no_mangle]
+pub extern "C" fn claude_shield_phone_check_status_json() -> *mut c_char {
+    into_raw_c_string(serde_json::to_string(&crate::phone_check::snapshot()).ok())
+}
+
+/// Close the phone-check page immediately (sheet dismissed).
+#[no_mangle]
+pub extern "C" fn claude_shield_phone_check_stop() {
+    crate::phone_check::stop();
+}
+
 #[no_mangle]
 pub extern "C" fn claude_shield_shutdown() {
     FfiEngine::global().shutdown();

@@ -91,6 +91,30 @@ impl PurityReport {
     }
 }
 
+/// Phase-2 fraud/geo intel for ANY IP (15-min SWR cache + per-provider 429 breaker). Shared by the
+/// Mac purity audit and the phone check (`phone_check::score_ip`).
+pub(crate) async fn fetch_phase2_intel(pc: &Client, ip: &str) -> CachedPhase2Intel {
+    if let Some(cached) = get_cached_phase2_intel(ip) {
+        return cached;
+    }
+    let proxycheck_url = format!("https://proxycheck.io/v2/{}?vpn=1&asn=1&risk=1", ip);
+    let ipapi_url = format!("http://ip-api.com/json/{}?fields=status,country,countryCode,regionName,city,timezone,isp,org,as,asname,mobile,proxy,hosting,query", ip);
+    let ipinfo_url = format!("https://ipinfo.io/widget/demo/{}", ip);
+    let ipquery_url = format!("https://api.ipquery.io/{}", ip);
+    let (scamalytics, proxycheck, ipapi, ipinfo, ipquery) = tokio::join!(
+        fetch_scamalytics(pc, ip),
+        fetch_json_guarded(pc, &proxycheck_url, Some("proxycheck")),
+        fetch_json_guarded(pc, &ipapi_url, Some("ipapi")),
+        fetch_json_guarded(pc, &ipinfo_url, Some("ipinfo")),
+        fetch_json_guarded(pc, &ipquery_url, Some("ipquery"))
+    );
+    let fresh = CachedPhase2Intel { scamalytics, proxycheck, ipapi, ipinfo, ipquery, cached_at: std::time::Instant::now() };
+    if fresh.scamalytics.is_some() || fresh.proxycheck.is_some() || fresh.ipapi.is_some() || fresh.ipquery.is_some() {
+        put_cached_phase2_intel(ip, fresh.clone());
+    }
+    fresh
+}
+
 async fn fetch_json_guarded(client: &Client, url: &str, provider: Option<&'static str>) -> Option<Value> {
     if provider.map(is_provider_circuit_open).unwrap_or(false) {
         return None;
@@ -202,26 +226,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         return fallback_error_report(cfg, checked_at);
     }
 
-    let phase2 = if let Some(cached) = get_cached_phase2_intel(&exit_ip) {
-        cached
-    } else {
-        let proxycheck_url = format!("https://proxycheck.io/v2/{}?vpn=1&asn=1&risk=1", exit_ip);
-        let ipapi_url = format!("http://ip-api.com/json/{}?fields=status,country,countryCode,regionName,city,timezone,isp,org,as,asname,mobile,proxy,hosting,query", exit_ip);
-        let ipinfo_url = format!("https://ipinfo.io/widget/demo/{}", exit_ip);
-        let ipquery_url = format!("https://api.ipquery.io/{}", exit_ip);
-        let (scamalytics, proxycheck, ipapi, ipinfo, ipquery) = tokio::join!(
-            fetch_scamalytics(&pc, &exit_ip),
-            fetch_json_guarded(&pc, &proxycheck_url, Some("proxycheck")),
-            fetch_json_guarded(&pc, &ipapi_url, Some("ipapi")),
-            fetch_json_guarded(&pc, &ipinfo_url, Some("ipinfo")),
-            fetch_json_guarded(&pc, &ipquery_url, Some("ipquery"))
-        );
-        let fresh = CachedPhase2Intel { scamalytics, proxycheck, ipapi, ipinfo, ipquery, cached_at: std::time::Instant::now() };
-        if fresh.scamalytics.is_some() || fresh.proxycheck.is_some() || fresh.ipapi.is_some() || fresh.ipquery.is_some() {
-            put_cached_phase2_intel(&exit_ip, fresh.clone());
-        }
-        fresh
-    };
+    let phase2 = fetch_phase2_intel(&pc, &exit_ip).await;
 
     let (tun_res, edns_p_res, edns_t_res, ipv6_res) = tokio::join!(tun_fut, edns_proxy_fut, edns_tun_fut, ipv6_fut);
     if let Some(h) = ippure_fut.take() {

@@ -429,6 +429,9 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
         ("ProfileActionOutcome", "ProfileActionOutcomeModel"),
         ("ShieldEvent", "ShieldEventModel"),
         ("ShieldEventsWeeklySummary", "ShieldEventsWeeklySummaryModel"),
+        ("PhoneCheckSession", "PhoneCheckSessionModel"),
+        ("PhoneCheckResult", "PhoneCheckResultModel"),
+        ("PhoneCheckItem", "PhoneCheckItemModel"),
     ]
     for rust_name, swift_name in dto_pairs:
         r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
@@ -880,6 +883,28 @@ def check_user_local_clock(errors: list[str]) -> None:
         errors.append(fail("UI_USER_LOCAL_CLOCK", "app/Sources/main.swift no longer drops an inherited `TZ` before startup.", "Call `unsetenv(\"TZ\")` + `NSTimeZone.resetSystemTimeZone()` before `NSApplication.shared` so 防护记录 and all timestamps use the Mac's own time zone."))
 
 
+def check_phone_check_contract(errors: list[str]) -> None:
+    """扫码给手机体检: short-lived (<= 300s), CSPRNG one-time token, and never a fake green."""
+    pc = ROOT / "core" / "src" / "phone_check.rs"
+    page = ROOT / "core" / "assets" / "phone-check.html"
+    verdict = ROOT / "core" / "src" / "phone_check_verdict.rs"
+    if not pc.exists() or not page.exists() or not verdict.exists():
+        errors.append(fail("PHONE_CHECK_TTL", "phone_check.rs / phone_check_verdict.rs / core/assets/phone-check.html missing.", "Keep the phone check server, verdicts and page together."))
+        return
+    src = pc.read_text(encoding="utf-8")
+    ttl = re.search(r"PHONE_CHECK_TTL_SECS:\s*u64\s*=\s*(\d+)", src)
+    if not ttl or int(ttl.group(1)) > 300 or '"/dev/urandom"' not in src or "SplitMix" in src or "nanos" in src:
+        errors.append(fail("PHONE_CHECK_TTL", "Phone check must expire within 300s and mint tokens only from /dev/urandom (no time-seeded fallback).", "Keep `PHONE_CHECK_TTL_SECS <= 300` and `csprng_token()` reading /dev/urandom."))
+    if re.search(r"TcpStream::connect|copy_bidirectional|reqwest", src.split("#[cfg(test)]")[0]) or '"GET" =>' not in src or '"POST" =>' not in src:
+        errors.append(fail("PHONE_CHECK_TTL", "phone_check.rs must only serve GET/POST /c/<token> and never forward traffic.", "No outbound connections from the page server; everything except the two token endpoints is 404."))
+    html = page.read_text(encoding="utf-8")
+    v = verdict.read_text(encoding="utf-8")
+    if 'status: "unknown"' not in html or re.search(r"unknown[\"']?\s*[:=?]\s*[\"']pass", html) or "<script src" in html:
+        errors.append(fail("PHONE_CHECK_NO_FAKE_GREEN", "phone-check.html maps an undetectable branch to pass (or loads external scripts).", "Undetectable results must stay `status: \"unknown\"`; inline vanilla JS only."))
+    if '"dns", "DNS 泄露", STATUS_UNKNOWN' not in v:
+        errors.append(fail("PHONE_CHECK_NO_FAKE_GREEN", "Phone DNS leak must always be reported as unknown (a browser cannot observe its resolver).", "Keep the DNS item fixed to STATUS_UNKNOWN with the remote-DNS advice."))
+
+
 def main() -> int:
     errors: list[str] = []
     check_swift_guardrails(errors)
@@ -899,6 +924,7 @@ def main() -> int:
     check_release_signing(errors)
     check_shield_events_privacy(errors)
     check_user_local_clock(errors)
+    check_phone_check_contract(errors)
 
     if errors:
         print("❌ Garden Guardrails failed:\n", file=sys.stderr)
@@ -906,7 +932,7 @@ def main() -> int:
             print(err, file=sys.stderr)
         return 1
 
-    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, gate CAS atomicity, README capability boundary, opt-in fail-closed notarization, private off-hot-path events, single toolchain, shell syntax, <=800L, clean markers).")
+    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, gate CAS atomicity, README capability boundary, opt-in fail-closed notarization, private off-hot-path events, one-time phone check, single toolchain, shell syntax, <=800L, clean markers).")
     return 0
 
 

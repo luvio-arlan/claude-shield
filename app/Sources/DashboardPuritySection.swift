@@ -61,6 +61,11 @@ extension ShieldDashboardView {
 
                     Spacer(minLength: 10)
 
+                    ShieldSecondaryButton(title: "给手机体检", icon: "iphone.gen3", palette: palette) {
+                        withAnimation(ShieldMotion.modalEase) { phoneCheckOpen.value = true }
+                    }
+                    .help("在手机上扫码，检查手机出口是否与 Mac 一致、有没有泄露")
+
                     ShieldPrimaryButton(
                         title: vm.isAuditing ? "体检中…" : "重新体检",
                         icon: "sparkle.magnifyingglass",
