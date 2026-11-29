@@ -249,3 +249,36 @@
   - 92 个测试通过。
   - 电脑端结果弹窗在浅色 / 深色、低风险 / 高风险、最小窗口几种情况下渲染检查过。
   - 内置浏览器用手机尺寸跑真实局域网体检：98 分 S 级，出口比对完整显示，扣分可以对上。
+
+### Phase 5 — 已完成（2026-11-29，真实切换流程待有多节点的环境实测）
+
+- 策略：`core/src/node_switch.rs`（纯函数，可测试）。
+  - 触发条件：纯净度低于 B 级（只认完整报告）、延迟持续变差 5 分钟（C 级或 ≥ 1000ms）、出口持续 2 分钟无法核验。
+  - 同地区过滤 `same_region_candidates`：国家从节点名识别（国旗 emoji、中英文地名、整词 ISO 代码；名字里出现多个国家视为无法判断），识别不出时用已核验过的节点信誉记录。国家无法确定的节点**一律排除**。同时排除当前节点、订阅里的伪节点（剩余流量 / 到期等）、超时节点和已知纯净度差的节点。排序是已知优质节点优先，其次按延迟。
+  - 限频：每个身份空间 30 分钟最多 1 次、24 小时最多 3 次（`MIN_SWITCH_INTERVAL_SECS` / `MAX_SWITCHES_PER_DAY`）。**所有提醒**也统一限频为 30 分钟一次，包括“同地区没有可用节点”这一条（实测发现：专属 IP 用户的节点组只有一个节点，不限频会被反复提醒）。
+  - 分两步决策：`check` 阶段只判断是否触发、并列出同地区候选（最多 12 个），不测速；只有确实触发了，才通过 mihomo 给这些候选测延迟，然后 `decide`。这样避免每分钟产生真实的测速流量。
+- 执行：`core/src/node_switch_exec.rs`。
+  - `begin`：先限频，再登记这次尝试（失败也计入，防止反复切换），写入“进行中”标记，**用 `pause` 断开闸门**（雷达不会自动放行 `Paused` 状态，避免在旧 IP 下被抢先放行），并作废出口租约。
+  - `complete`：重新做三点探测，`verify_new_exit` 要求三点一致、地区受支持、且**与原来是同一个国家**。通过后才更新身份空间的绑定 IP、写入 `node_switch` 事件、放行。
+  - `restore`：切换失败（Swift 已切回原节点）或 App 中途崩溃时，按原绑定 IP 重新核验，通过就放行，否则改为 `trip`，交给雷达的常规流程。
+  - App 启动时如果发现“进行中”标记，会自动执行 `restore`。
+- 节点信誉：`core/src/node_reputation.rs`，每次完整的纯净度体检后，按节点名记录出口 IP、国家、分数，上限 200 条。
+- 重要发现（实测）：新版 Clash Verge Rev 以 root 服务模式运行 mihomo，TCP 控制端口被关闭（`external-controller: ''`），只通过命令行参数 `-ext-ctl-unix` 暴露一个当前用户的 Unix 套接字（`/var/run/clash-verge-service/users/<uid>/verge-mihomo.sock`，响应是 chunked）。URLSession 无法走 Unix 套接字，所以新增 `core/src/mihomo_ctl.rs`：
+  - 只连接当前用户所有的 Unix 套接字或回环 TCP；
+  - 只允许 GET 和 PUT，只允许 `/version` / `/proxies…` / `/connections`；
+  - 支持 chunked 解码，响应上限 4 MiB。
+  - Swift 端 `MihomoNodeSwitcher` 完全不自己发网络请求，统一通过 FFI 调用 `mihomoRequest`。
+  - **遗留问题**：现有的 `MihomoEventMonitor`（雷达里的 mihomo 实时监听）在这种配置下同样连不上，是之前就存在的问题，建议单独修复，改为复用 `mihomo_ctl`。
+- 实测（只读）：通过 Unix 套接字连上了用户本机的 mihomo v1.19.33。`DELETE /connections` 被白名单拒绝；从 8 条正在进行的 Claude 连接里准确识别出节点组。这个组只有 2 个成员、没有同地区候选，所以对专属 IP 用户只会提醒、不会切换，符合预期。**没有实际执行 PUT 切换**，避免改动用户的代理设置。
+- 界面：
+  - 「防护设置」新增「同地区自动切换节点」（默认关闭，只提醒），以及「Claude 使用的节点组」（自动识别，或从 Selector 组里手动选择）。
+  - 雷达页显示「最近一次自动换节点：今天 14:02 · 切到「…」」（数据来自本周汇总新增的 `last_node_switch_*` 字段）。
+- AGENTS.md：架构地图补上了 v4.3 的全部新文件，第 3 节新增原则 6（只管网络层并诚实说明边界）和原则 7（自动修复不能制造新的风控信号）。
+- 沉淀规则：
+  - `NODE_SWITCH_SAME_REGION`：决策必须经过同地区过滤；新出口必须通过同国家复核；Swift 只能切换到 Rust 方案给出的 `decision.target`。
+  - `NODE_SWITCH_RATE_LIMIT`：常量固定为 30 分钟 / 3 次，放在实际执行限频的 Rust 端，而不是 Swift。
+  - `NODE_SWITCH_FAIL_CLOSED`：`begin` 必须先限频、暂停闸门、作废租约；`complete` 只能在核验通过后放行。
+  - `MIHOMO_LOOPBACK_ONLY`：Swift 不能出现 URLSession；`mihomo_ctl.rs` 必须保留回环 / 本人套接字 / 白名单检查。
+  - `NODE_SWITCH_OPT_IN`：默认关闭。
+  - 以上规则都用“故意改坏”验证过会报错。第一版 `NODE_SWITCH_SAME_REGION` 把函数定义也当成了调用点，误报，已修正。
+- 测试：106 个全部通过，新增 node_switch 7 个、node_switch_exec 2 个、node_reputation 2 个、mihomo_ctl 5 个（其中一个是真实的 Unix 套接字通信）。

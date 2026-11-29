@@ -586,6 +586,8 @@ struct ShieldEventsWeeklySummaryModel: Codable, Sendable, Equatable {
     let purity_changes: UInt64
     let protections: UInt64
     let last_week_protections: UInt64
+    let last_node_switch_ts: Int64?
+    let last_node_switch_to: String?
 }
 
 // MARK: - 扫码给手机体检 — mirrors core/src/phone_check.rs + phone_check_verdict.rs
@@ -645,4 +647,37 @@ struct PhoneCheckSessionModel: Codable, Sendable, Equatable {
     let remaining_secs: UInt64
     let error: String?
     let result: PhoneCheckResultModel?
+}
+
+// MARK: - 同地区自动换节点 — mirrors core/src/node_switch.rs + node_switch_exec.rs
+
+struct NodeSwitchPlanModel: Codable, Sendable, Equatable {
+    let action: String
+    let trigger: String?
+    let target: String?
+    let target_delay_ms: UInt64?
+    let message: String
+    let probe_names: [String]
+}
+
+struct NodeSwitchOutcomeModel: Codable, Sendable, Equatable {
+    let ok: Bool
+    let message: String
+    let new_ip: String?
+    let country: String?
+}
+
+struct NodeSwitchInflightModel: Codable, Sendable, Equatable {
+    let group: String
+    let from: String
+    let to: String
+    let country: String
+    let started_at: Int64
+}
+
+struct MihomoResponseModel: Codable, Sendable, Equatable {
+    let ok: Bool
+    let status: UInt16
+    let body: String
+    let error: String?
 }

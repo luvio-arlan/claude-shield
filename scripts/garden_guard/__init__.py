@@ -5,7 +5,7 @@ Entry point stays scripts/garden-guard.py (single gate, run by scripts/check.sh)
 from __future__ import annotations
 
 from .swift_rules import check_swift_guardrails, check_aegis_invariants, check_product_simplicity, check_user_local_clock
-from .rust_rules import check_rust_guardrails, check_kernel_pf_and_commercial_ux, check_desktop_locale_pin, check_gate_control_atomicity, check_shield_events_privacy, check_phone_check_contract
+from .rust_rules import check_rust_guardrails, check_kernel_pf_and_commercial_ux, check_desktop_locale_pin, check_gate_control_atomicity, check_shield_events_privacy, check_phone_check_contract, check_node_switch_contract
 from .contracts import check_rust_swift_dto_parity, check_version_parity, check_toolchain_single_source, check_ffi_header_parity, check_shell_and_single_rule_entry, check_line_ratchet_and_markers, check_readme_boundary, check_release_signing, check_risk_scale_parity
 
 CHECKS = [
@@ -28,6 +28,7 @@ CHECKS = [
     check_user_local_clock,
     check_phone_check_contract,
     check_risk_scale_parity,
+    check_node_switch_contract,
 ]
 
 

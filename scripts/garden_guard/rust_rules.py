@@ -274,3 +274,40 @@ def check_phone_check_contract(errors: list[str]) -> None:
         errors.append(fail("PHONE_CHECK_NO_FAKE_GREEN", "phone-check.html maps an undetectable branch to pass (or loads external scripts).", "Undetectable results must stay `status: \"unknown\"`; inline vanilla JS only."))
     if '"dns", "DNS 泄露", STATUS_UNKNOWN' not in v:
         errors.append(fail("PHONE_CHECK_NO_FAKE_GREEN", "Phone DNS leak must always be reported as unknown (a browser cannot observe its resolver).", "Keep the DNS item fixed to STATUS_UNKNOWN with the remote-DNS advice."))
+
+
+def check_node_switch_contract(errors: list[str]) -> None:
+    """同地区自动换节点: same country only, fail-closed gate, rate limited, loopback only, opt-in."""
+    ns = ROOT / "core" / "src" / "node_switch.rs"
+    ex = ROOT / "core" / "src" / "node_switch_exec.rs"
+    sw = APP_SOURCES_DIR / "MihomoNodeSwitcher.swift"
+    if not (ns.exists() and ex.exists() and sw.exists()):
+        errors.append(fail("NODE_SWITCH_SAME_REGION", "node_switch.rs / node_switch_exec.rs / MihomoNodeSwitcher.swift missing.", "Keep policy in Rust, execution split as designed."))
+        return
+    policy = ns.read_text(encoding="utf-8")
+    exec_ = ex.read_text(encoding="utf-8")
+    swift = sw.read_text(encoding="utf-8")
+    decide = policy[policy.find("pub fn decide"):policy.find("pub fn plan")]
+    if "same_region_candidates(" not in decide or "region != country" not in policy:
+        errors.append(fail("NODE_SWITCH_SAME_REGION", "The switch decision no longer goes through the same-region filter.", "`decide` must rank only `same_region_candidates` (country must match; unknown country ⇒ excluded)."))
+    if "不跨国" not in exec_ or "expected_country" not in exec_:
+        errors.append(fail("NODE_SWITCH_SAME_REGION", "New exit is not re-verified to be in the same country.", "`verify_new_exit` must reject a different country before rebinding."))
+    calls = re.findall(r"await\s+performSwitch\(group:[^)]*?to:\s*([a-zA-Z_.]+)", swift)
+    if not calls or any(c != "target" for c in calls) or "decision.target" not in swift:
+        errors.append(fail("NODE_SWITCH_SAME_REGION", "MihomoNodeSwitcher switches to a node not chosen by the Rust plan.", "Only call performSwitch with `decision.target` from `planNodeSwitch`."))
+    if not re.search(r"MIN_SWITCH_INTERVAL_SECS:\s*i64\s*=\s*30\s*\*\s*60", policy) or not re.search(r"MAX_SWITCHES_PER_DAY:\s*usize\s*=\s*3\b", policy):
+        errors.append(fail("NODE_SWITCH_RATE_LIMIT", "Node switch rate limit constants changed (must be 30 min / 3 per day).", "Keep MIN_SWITCH_INTERVAL_SECS = 30 * 60 and MAX_SWITCHES_PER_DAY = 3 in core/src/node_switch.rs."))
+    begin = exec_[exec_.find("pub fn begin"):exec_.find("async fn probe_three")]
+    complete = exec_[exec_.find("pub fn complete"):exec_.find("pub fn restore")]
+    if 'send_gate_control(cfg, "pause"' not in begin or "invalidate_verified_exit_lease" not in begin or "rate_limit(" not in begin:
+        errors.append(fail("NODE_SWITCH_FAIL_CLOSED", "begin() must rate-limit, pause the gate and invalidate the exit lease before any switch.", "Keep the begin() order in node_switch_exec.rs."))
+    if complete.find("verify_new_exit") == -1 or complete.find('"open"') < complete.find("verify_new_exit"):
+        errors.append(fail("NODE_SWITCH_FAIL_CLOSED", "complete() reopens the gate before the new exit is verified.", "Open only after verify_new_exit succeeds."))
+    ctl_path = ROOT / "core" / "src" / "mihomo_ctl.rs"
+    ctl = ctl_path.read_text(encoding="utf-8") if ctl_path.exists() else ""
+    if re.search(r"URLSession|URLRequest", swift) or "mihomoRequest(" not in swift:
+        errors.append(fail("MIHOMO_LOOPBACK_ONLY", "MihomoNodeSwitcher opens its own network connections.", "Route every controller call through CoreWorkerClient.mihomoRequest (core/src/mihomo_ctl.rs)."))
+    if "is_loopback()" not in ctl or "owned_socket" not in ctl or "fn allowed(" not in ctl or 'send(c, "GET", "/version"' not in ctl or "if !allowed(method, path)" not in ctl:
+        errors.append(fail("MIHOMO_LOOPBACK_ONLY", "mihomo_ctl.rs lost its loopback / owned-socket / GET-PUT whitelist checks.", "Only dial user-owned Unix sockets or loopback TCP, and only whitelisted GET/PUT paths."))
+    if not re.search(r"autoKey\)\s*as\?\s*Bool\s*\?\?\s*false", swift):
+        errors.append(fail("NODE_SWITCH_OPT_IN", "Same-region auto switch must default to OFF (notify only).", "Default `sameRegionAutoSwitch` to false."))

@@ -35,6 +35,13 @@ char *claude_shield_events_weekly_summary_json(void);
 char *claude_shield_phone_check_start_json(void);
 char *claude_shield_phone_check_status_json(void);
 void claude_shield_phone_check_stop(void);
+char *claude_shield_mihomo_request_json(const char *method, const char *path, const char *body);
+char *claude_shield_node_switch_plan_json(const char *input_json);
+char *claude_shield_node_switch_begin_json(const char *group, const char *from, const char *to, const char *country);
+char *claude_shield_node_switch_complete_json(void);
+char *claude_shield_node_switch_restore_json(void);
+char *claude_shield_node_switch_inflight_json(void);
+bool claude_shield_node_reputation_record(const char *node, const char *exit_ip, const char *country, uint8_t score);
 void claude_shield_shutdown(void);
 void claude_shield_free_string(char *ptr);
 

@@ -223,6 +223,7 @@ final class ShieldViewModel: ObservableObject {
     }
 
     func startMonitoring(initialFullProbe: Bool = false) {
+        MihomoNodeSwitcher.shared.attach(vm: self)
         refresh(force: true, mode: initialFullProbe ? .full : .light)
         rescheduleTimer()
         runAutopilot()

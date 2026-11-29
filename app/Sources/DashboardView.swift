@@ -7,6 +7,7 @@ struct ShieldDashboardView: View {
     @ObservedObject var state: SetupWizardState
     @ObservedObject var vm: ShieldViewModel
     @ObservedObject var events = ShieldEventsStore.shared
+    @ObservedObject var nodeSwitcher = MihomoNodeSwitcher.shared
     let onHideToMenuBar: () -> Void
     let onLaunchClaude: () -> Void
     let onUninstall: () -> Void

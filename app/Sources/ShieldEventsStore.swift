@@ -83,6 +83,11 @@ final class ShieldEventsStore: ObservableObject {
         )
     }
 
+    /// Local macOS notification (shared by the weekly digest and node-switch alerts).
+    nonisolated static func notifySystem(title: String, body: String) {
+        postNotification(title: title, body: body)
+    }
+
     nonisolated private static func postNotification(title: String, body: String) {
         func esc(_ s: String) -> String {
             s.replacingOccurrences(of: "\\", with: "\\\\")

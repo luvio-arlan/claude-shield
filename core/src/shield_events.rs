@@ -64,6 +64,11 @@ pub struct ShieldEventsWeeklySummary {
     /// Risk events Shield acted on this week (gate trips + blocked leak attempts).
     pub protections: u64,
     pub last_week_protections: u64,
+    /// Most recent same-region node switch in the last two weeks (radar line).
+    #[serde(default)]
+    pub last_node_switch_ts: Option<i64>,
+    #[serde(default)]
+    pub last_node_switch_to: Option<String>,
 }
 
 pub fn now_ts() -> i64 {
@@ -101,7 +106,7 @@ pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
         "system_sleep" => Some("wake"),
         "ip_drift" | "region_banned" => Some("drift"),
         "upstream_down" | "tun_lost" => Some("offline"),
-        "profile_switch" | "shutdown" | "uninstall" | "manual_pause" => None,
+        "profile_switch" | "node_switch" | "shutdown" | "uninstall" | "manual_pause" => None,
         _ => Some("unknown_exit"),
     }
 }
@@ -202,6 +207,10 @@ pub fn summarize(events: &[ShieldEvent], now: i64) -> ShieldEventsWeeklySummary 
     let start = week_start(now);
     let prev_start = week_start(start - 1);
     let mut s = ShieldEventsWeeklySummary { week_start_ts: start, ..Default::default() };
+    if let Some(last) = events.iter().filter(|e| e.kind == kind::NODE_SWITCH).max_by_key(|e| e.ts) {
+        s.last_node_switch_ts = Some(last.ts);
+        s.last_node_switch_to = Some(last.detail.clone());
+    }
     for e in events {
         let risky = matches!(e.kind.as_str(), kind::GATE_TRIP | kind::LEAK_BLOCKED);
         if e.ts >= prev_start && e.ts < start && risky {

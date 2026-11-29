@@ -6,6 +6,7 @@
   - Runtime: `lib.rs`, `main.rs` (CLI), `ffi.rs` (C ABI, mirrored 1:1 in `app/Sources/ClaudeShieldCore.h`), `config.rs`, `worker.rs`, `profiles.rs` (CSPRNG multi-identity spaces).
   - Network truth & algorithms: `probe.rs`, `probe_pool.rs`, `latency.rs` (Hampel-MAD + CUSUM + RFC 3550 jitter + P95 + 24-pt sparkline), `purity.rs`, `purity_intel.rs` (streaming parallel pipeline + 15m SWR cache + 429 breaker + Symmetric Huber IRLS fusion), `purity_score.rs`, `dns_leak.rs` (hedged EDNS/ECS DNS-leak probe), `detect.rs`.
   - Fail-closed path: `proxy_gate.rs` (0ms local gate + TCP RST cut), `gate_policy.rs` (`GateMode` CAS control word + crash-atomic fail-closed persistence + host/telemetry policy), `gate_ipc.rs` (`Interactive` QoS LaunchAgent), `exit_lease.rs` (boot-bound 45s verified-exit lease → 0-spinner Aegis start; invalidated on drift/sleep/trip/profile switch), `pf_guard.rs` (root-owned `/Library/PrivilegedHelperTools/com.local.claude.shield.pf` + `pfctl -E/-X` refcount + boot LaunchDaemon + 1-click reset).
+  - Protection timeline & honest scoring: `shield_events.rs` (local-only 防护记录, ring buffer + 5s batched flush, categories/counts only), `risk_level.rs` (the ONE exposure-risk scale S/A/B/C/F shared by Mac purity and phone check), `phone_check.rs` + `phone_check_verdict.rs` (one-time LAN QR page, CSPRNG token, ≤300s TTL, explainable score), `node_switch.rs` + `node_switch_exec.rs` + `node_reputation.rs` (same-country node failover, fail closed, rate limited), `pf_sign_verify.rs` (Developer ID check of the root pf helper).
   - Defense audit: `guard.rs`, `proc_audit.rs`, `app_vault.rs`, `patrol.rs`, `setup.rs`, `uninstall.rs`, `desktop_locale.rs`.
   - **Aegis contract**: `aegis.rs`, `aegis_install.rs` (cached streaming FNV-1a bundle verify), `autopilot.rs`.
 - `app/Sources/` — Claude Shield: macOS 13+ SwiftUI + AppKit menu bar radar, 4-step Onboarding Wizard & Studio Console, single process (static `libclaude_shield_core.a`):
@@ -13,11 +14,12 @@
   - Design System (BoardUI-aligned native SwiftUI):
     - **Shared verbatim with Aegis (SwiftUI-only, macOS 13+)**: `ShieldPalette.swift` (`ShieldLocal`, `ShieldRadius`, `ShieldType`, `ShieldMotion`, `ShieldTonalPressStyle`, `ShieldBlurCondense`), `ShieldPrimitives.swift` (`ShieldTone`, `ShieldCard`, `ShieldChip`, `ShieldSwitch`, `ShieldSwitchRow`, `ShieldPrimaryButton`, `ShieldSecondaryButton`, `ShieldGhostButton`, `ShieldCloseButton`, `ShieldTextField`, `ShieldSegmentedControl`, `ShieldToastBanner`, `ShieldMeterBar`, `ShieldSkeleton`, `ShieldEmptyState`), `AegisEmblem.swift`.
     - **App-specific composites**: `DesignSystem.swift` (`ShieldLatencyAreaCard`, `ShieldBarListCard`, `ShieldPuritySkeleton`, `ShieldTimezonePicker`, `ShieldStepIndicator`, `ShieldAnnouncementBanner`, `ShieldFeatureTile`, `ShieldTaskProgressCard`), `DeploymentCompletionView.swift`, `ThemeAndComponents.swift`.
+  - v4.3 features: `ShieldEventsStore.swift` + `DashboardEventsSection.swift` (防护记录), `PhoneCheckSheet.swift` (扫码给手机体检), `RiskScaleViews.swift` (shared score ring + risk badge), `MihomoNodeSwitcher.swift` + `NodeSwitchViews.swift` (loopback-only mihomo executor).
   - Views: `PopoverView.swift`, `PopoverSections.swift`, `LaunchGuardView.swift` (wide 640pt mineral amber interception modal), `OnboardingWizardView.swift`, `PfRulesInspectorView.swift`, `PfRulesFormatter.swift`, `DashboardState.swift`, `DashboardView.swift`, `DashboardRadarSection.swift`, `DashboardBrowserSection.swift`, `DashboardProfilesSection.swift`, `DashboardPuritySection.swift`, `DashboardSettingsSection.swift`, `AppDelegate.swift`, `main.swift`.
 - `browser/Sources/` — **Aegis**: macOS 14+ native WebKit browser (`Aegis.app`, bundle id `com.local.claude.shield.aegis`), shipped inside `Claude Shield.app/Contents/Helpers/` and synced to `/Applications`:
   - `main.swift`, `AegisAppDelegate.swift`, `AegisMenu.swift`, `AegisCore.swift`, `AegisEngine.swift` (identity pins + v4 0ms C++ content blocker + standby pre-warm), `AegisGuard.swift` (fail-closed + 5s fast-path verified handshake), `AegisStore.swift` (100% local search engines, favorites, bookmarks, history), `AegisTab.swift`, `AegisTabDelegates.swift`, `AegisWindowModel.swift`, `AegisWindowController.swift` (per-profile session persistence), `AegisBrowserView.swift`, `AegisToolbarView.swift`, `AegisStartPage.swift`, `AegisSmokeTest.swift`.
 - `scripts/toolchain.sh` — **single source** of swiftc flags, frameworks, min OS, shared sources (`AEGIS_SHARED_SOURCES`), and Info.plist templates for both apps.
-- `scripts/check.sh` — **single** quality gate (local + CI). `scripts/garden-guard.py` — deterministic L2/L3 guardrails.
+- `scripts/check.sh` — **single** quality gate (local + CI). `scripts/garden-guard.py` — deterministic L2/L3 guardrails (single entry; rules live in the `scripts/garden_guard/` package).
 
 ## 2. Verification Gate (Mandatory Before Finishing)
 
@@ -45,6 +47,8 @@ Human-level principles to always preserve:
 3. **Plain, commercial Chinese UI copy.** Avoid cryptic abbreviations, bang prefixes, or internal jargon in user-facing text. Every setting and action should make sense to a non-engineer on sight.
 4. **Fail closed.** Unknown or unverified exit ⇒ no traffic; verified drift trips the 0ms gate with instant TCP RST for every client.
 5. **Lifecycle discipline.** `--radar-only` starts `.accessory`; opening Console switches to `.regular`; closing returns to `.accessory`. Popover tears down `hostingController = nil` on close for 0% idle CPU.
+6. **Only the network layer, and say so honestly.** Shield judges exits, leaks, time zone/language and isolation — never payment, phone numbers or behaviour. Scores and copy may reassure but never promise an account will not be banned (README「能力边界」, `RISK_SCALE_PARITY`).
+7. **Auto-repair must not create a new risk signal.** Node failover stays in the SAME country, is rate limited (1 / 30 min, 3 / day per identity), keeps the gate closed until the new exit passes the three-point check, and is opt-in (default notify-only).
 
 ## 4. Active Roadmap
 

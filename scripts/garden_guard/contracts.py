@@ -46,6 +46,10 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
         ("PhoneCheckResult", "PhoneCheckResultModel"),
         ("PhoneCheckItem", "PhoneCheckItemModel"),
         ("RiskLevel", "RiskLevelModel"),
+        ("NodeSwitchPlan", "NodeSwitchPlanModel"),
+        ("NodeSwitchOutcome", "NodeSwitchOutcomeModel"),
+        ("NodeSwitchInflight", "NodeSwitchInflightModel"),
+        ("MihomoResponse", "MihomoResponseModel"),
     ]
     for rust_name, swift_name in dto_pairs:
         r_fields = set(parse_rust_struct_fields(all_rust, rust_name))

@@ -1,0 +1,229 @@
+import Combine
+import Foundation
+
+// MARK: - 同地区自动换节点 (executor; all decisions live in core/src/node_switch*.rs)
+//
+// Principles (AGENTS.md): only switch within the SAME country (a cross-country hop is itself a
+// risk signal), keep the gate closed until the new exit passes the three-point check, at most
+// 1 switch / 30 min and 3 / day per identity, and default to notify-only. All controller traffic
+// goes through core/src/mihomo_ctl.rs (per-user Unix socket or loopback TCP, GET/PUT whitelist),
+// and this file never picks a node itself: the target always comes from the Rust plan, which
+// applies the same-region filter (`same_region_candidates`).
+
+@MainActor
+final class MihomoNodeSwitcher: ObservableObject {
+    static let shared = MihomoNodeSwitcher()
+
+    private static let autoKey = "sameRegionAutoSwitch"
+    private static let groupKey = "nodeSwitchPreferredGroup"
+    private static let evaluateEvery: TimeInterval = 60
+    private static let claudeHosts = ["anthropic.com", "claude.ai", "claude.com"]
+
+    @Published var autoSwitchEnabled: Bool {
+        didSet { UserDefaults.standard.set(autoSwitchEnabled, forKey: Self.autoKey) }
+    }
+    /// Manual override when no live Claude connection reveals the group (nil = automatic).
+    @Published var preferredGroup: String? {
+        didSet { UserDefaults.standard.set(preferredGroup, forKey: Self.groupKey) }
+    }
+    @Published private(set) var selectorGroups: [String] = []
+    @Published private(set) var detectedGroup: String?
+    @Published private(set) var isSwitching = false
+
+    private weak var vm: ShieldViewModel?
+    private var cancellables = Set<AnyCancellable>()
+    private var lastEvaluation = Date.distantPast
+    private var isEvaluating = false
+    private var currentNode: String?
+
+    private init() {
+        autoSwitchEnabled = UserDefaults.standard.object(forKey: Self.autoKey) as? Bool ?? false
+        preferredGroup = UserDefaults.standard.string(forKey: Self.groupKey)
+    }
+
+    func attach(vm: ShieldViewModel) {
+        guard self.vm == nil else { return }
+        self.vm = vm
+        vm.$snapshot
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.evaluateIfDue() }
+            .store(in: &cancellables)
+        vm.$purity
+            .compactMap { $0 }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] p in self?.rememberReputation(p) }
+            .store(in: &cancellables)
+        recoverInterruptedSwitch()
+    }
+
+    // MARK: Controller access (local only; transport + whitelist in core/src/mihomo_ctl.rs)
+
+    private func request(_ path: String, method: String = "GET", body: Data? = nil) async -> (Int, Data)? {
+        let bodyText = body.flatMap { String(data: $0, encoding: .utf8) }
+        let r = await Task.detached(priority: .utility) { CoreWorkerClient.shared.mihomoRequest(method: method, path: path, body: bodyText) }.value
+        guard let r, r.status > 0 else { return nil }
+        return (Int(r.status), Data(r.body.utf8))
+    }
+
+    private func json(_ path: String) async -> [String: Any]? {
+        guard let (code, data) = await request(path), (200..<300).contains(code) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private static func encode(_ name: String) -> String {
+        name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) ?? name
+    }
+
+    /// The Selector group currently carrying Claude traffic and its selected node.
+    private func discoverGroup() async -> (group: String, now: String, all: [String])? {
+        if let conns = await json("/connections")?["connections"] as? [[String: Any]] {
+            for c in conns {
+                let host = ((c["metadata"] as? [String: Any])?["host"] as? String ?? "").lowercased()
+                guard Self.claudeHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }),
+                      let chains = c["chains"] as? [String], chains.count >= 2 else { continue }
+                for i in 1..<chains.count {
+                    if let g = await selector(chains[i]), g.now == chains[i - 1] {
+                        return (chains[i], g.now, g.all)
+                    }
+                }
+            }
+        }
+        if let manual = preferredGroup, let g = await selector(manual) { return (manual, g.now, g.all) }
+        return nil
+    }
+
+    private func selector(_ name: String) async -> (now: String, all: [String])? {
+        guard let p = await json("/proxies/\(Self.encode(name))"), (p["type"] as? String) == "Selector",
+              let now = p["now"] as? String, let all = p["all"] as? [String] else { return nil }
+        return (now, all)
+    }
+
+    func refreshSelectorGroups() {
+        Task {
+            guard let proxies = await json("/proxies")?["proxies"] as? [String: [String: Any]] else { return }
+            selectorGroups = proxies.filter { ($0.value["type"] as? String) == "Selector" && $0.key != "GLOBAL" }.map(\.key).sorted()
+        }
+    }
+
+    private func delay(_ name: String) async -> UInt64? {
+        let q = "url=https%3A%2F%2Fapi.anthropic.com&timeout=3000"
+        guard let r = await json("/proxies/\(Self.encode(name))/delay?\(q)"), let d = r["delay"] as? Int, d > 0 else { return nil }
+        return UInt64(d)
+    }
+
+    // MARK: Evaluation
+
+    private func evaluateIfDue() {
+        guard !isEvaluating, !isSwitching, Date().timeIntervalSince(lastEvaluation) >= Self.evaluateEvery,
+              let vm else { return }
+        lastEvaluation = Date()
+        isEvaluating = true
+        let snap = vm.snapshot
+        let purity = vm.purity
+        Task {
+            defer { isEvaluating = false }
+            guard let g = await discoverGroup() else { return }
+            detectedGroup = g.group
+            currentNode = g.now
+            var input: [String: Any] = [
+                "group": g.group, "current": g.now,
+                "candidates": g.all.map { ["name": $0] },
+                "exit_country": snap.claude_edge.loc as Any,
+                "auto_enabled": autoSwitchEnabled,
+                "stage": "check",
+                "signals": [
+                    "purity_score": purity?.purity_score as Any,
+                    "purity_complete": purity?.combined_fraud_score != nil,
+                    "latency_grade": snap.api_latency.grade as Any,
+                    "warm_rtt_ms": snap.api_latency.warm_rtt_ms as Any,
+                    "exit_verified": snap.isSafe,
+                ],
+            ]
+            guard let check = plan(input), check.action == "probe" else { return }
+            var timed: [[String: Any]] = []
+            await withTaskGroup(of: (String, UInt64?).self) { group in
+                for name in check.probe_names { group.addTask { (name, await self.delay(name)) } }
+                for await (name, d) in group { timed.append(["name": name, "delay_ms": d as Any]) }
+            }
+            input["candidates"] = timed
+            input["stage"] = "decide"
+            guard let decision = plan(input) else { return }
+            switch decision.action {
+            case "switch":
+                if let target = decision.target, let country = snap.claude_edge.loc {
+                    await performSwitch(group: g.group, from: g.now, to: target, country: country, announce: decision.message)
+                }
+            case "notify":
+                vm.showToast(decision.message)
+                ShieldEventsStore.notifySystem(title: "Claude Shield 节点提醒", body: decision.message)
+            default:
+                break
+            }
+        }
+    }
+
+    private func plan(_ input: [String: Any]) -> NodeSwitchPlanModel? {
+        guard let data = try? JSONSerialization.data(withJSONObject: Self.nullify(input)), let s = String(data: data, encoding: .utf8) else { return nil }
+        return CoreWorkerClient.shared.planNodeSwitch(s)
+    }
+
+    /// JSONSerialization cannot encode Swift `nil` inside `Any`; map them to NSNull recursively.
+    private static func nullify(_ v: Any) -> Any {
+        if let d = v as? [String: Any] { return d.mapValues { nullify($0) } }
+        if let a = v as? [Any] { return a.map { nullify($0) } }
+        let m = Mirror(reflecting: v)
+        if m.displayStyle == .optional { return m.children.first.map { nullify($0.value) } ?? NSNull() }
+        return v
+    }
+
+    // MARK: Switch (fail closed)
+
+    /// Only ever called with a target chosen by the Rust same-region plan.
+    private func performSwitch(group: String, from: String, to: String, country: String, announce: String) async {
+        isSwitching = true
+        defer { isSwitching = false }
+        let begin = await Task.detached { CoreWorkerClient.shared.beginNodeSwitch(group: group, from: from, to: to, country: country) }.value
+        guard begin?.ok == true else { return }
+        vm?.showToast(announce)
+        let body = try? JSONSerialization.data(withJSONObject: ["name": to])
+        let put = await request("/proxies/\(Self.encode(group))", method: "PUT", body: body)
+        var result: NodeSwitchOutcomeModel?
+        if let put, (200..<300).contains(put.0) {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            result = await Task.detached { CoreWorkerClient.shared.completeNodeSwitch() }.value
+        }
+        if result?.ok != true {
+            _ = await request("/proxies/\(Self.encode(group))", method: "PUT", body: try? JSONSerialization.data(withJSONObject: ["name": from]))
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let restored = await Task.detached { CoreWorkerClient.shared.restoreNodeSwitch() }.value
+            let why = result?.message ?? "无法切换节点"
+            vm?.showToast("\(why)。\(restored?.message ?? "已保持断开，等待出口恢复")")
+        } else if let msg = result?.message {
+            currentNode = to
+            vm?.showToast(msg)
+            ShieldEventsStore.notifySystem(title: "Claude Shield 已自动换节点", body: msg)
+        }
+        vm?.refresh(force: true, mode: .full, resetPool: true)
+        ShieldEventsStore.shared.refreshSummary()
+    }
+
+    /// App crashed or quit mid-switch: the gate is still paused — verify and recover.
+    private func recoverInterruptedSwitch() {
+        Task.detached(priority: .utility) {
+            guard CoreWorkerClient.shared.nodeSwitchInflight() != nil else { return }
+            let r = CoreWorkerClient.shared.restoreNodeSwitch()
+            await MainActor.run {
+                if let msg = r?.message { MihomoNodeSwitcher.shared.vm?.showToast(msg) }
+                MihomoNodeSwitcher.shared.vm?.refresh(force: true, mode: .full, resetPool: true)
+            }
+        }
+    }
+
+    private func rememberReputation(_ p: PurityReport) {
+        guard p.combined_fraud_score != nil, let node = currentNode, p.country_code.count == 2 else { return }
+        let (ip, cc, score) = (p.exit_ip, p.country_code, p.purity_score)
+        Task.detached(priority: .utility) {
+            CoreWorkerClient.shared.recordNodeReputation(node: node, exitIP: ip, country: cc, score: score)
+        }
+    }
+}

@@ -196,6 +196,42 @@ final class CoreWorkerClient: @unchecked Sendable {
         claude_shield_phone_check_stop()
     }
 
+    func mihomoRequest(method: String, path: String, body: String?) -> MihomoResponseModel? {
+        method.withCString { m in path.withCString { p in
+            if let body { return body.withCString { b in decodeFFI(claude_shield_mihomo_request_json(m, p, b), as: MihomoResponseModel.self) } }
+            return decodeFFI(claude_shield_mihomo_request_json(m, p, nil), as: MihomoResponseModel.self)
+        } }
+    }
+
+    func planNodeSwitch(_ inputJSON: String) -> NodeSwitchPlanModel? {
+        inputJSON.withCString { decodeFFI(claude_shield_node_switch_plan_json($0), as: NodeSwitchPlanModel.self) }
+    }
+
+    func beginNodeSwitch(group: String, from: String, to: String, country: String) -> NodeSwitchOutcomeModel? {
+        group.withCString { g in from.withCString { f in to.withCString { t in country.withCString { c in
+            decodeFFI(claude_shield_node_switch_begin_json(g, f, t, c), as: NodeSwitchOutcomeModel.self)
+        } } } }
+    }
+
+    func completeNodeSwitch() -> NodeSwitchOutcomeModel? {
+        decodeFFI(claude_shield_node_switch_complete_json(), as: NodeSwitchOutcomeModel.self)
+    }
+
+    func restoreNodeSwitch() -> NodeSwitchOutcomeModel? {
+        decodeFFI(claude_shield_node_switch_restore_json(), as: NodeSwitchOutcomeModel.self)
+    }
+
+    func nodeSwitchInflight() -> NodeSwitchInflightModel? {
+        decodeFFI(claude_shield_node_switch_inflight_json(), as: NodeSwitchInflightModel.self)
+    }
+
+    @discardableResult
+    func recordNodeReputation(node: String, exitIP: String, country: String, score: Int) -> Bool {
+        node.withCString { n in exitIP.withCString { i in country.withCString { c in
+            claude_shield_node_reputation_record(n, i, c, UInt8(clamping: score))
+        } } }
+    }
+
     func shutdown() {
         claude_shield_shutdown()
     }

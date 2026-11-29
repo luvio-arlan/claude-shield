@@ -657,6 +657,74 @@ pub extern "C" fn claude_shield_phone_check_stop() {
     crate::phone_check::stop();
 }
 
+/// One whitelisted request (GET/PUT, /proxies & /connections only) to the user's own mihomo
+/// controller over its per-user Unix socket or loopback TCP. Never dials anything else.
+///
+/// # Safety
+/// All pointers must be null or valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_mihomo_request_json(method: *const c_char, path: *const c_char, body: *const c_char) -> *mut c_char {
+    let cfg = ShieldConfig::load_cached();
+    let out = crate::mihomo_ctl::request(&cfg, c_str_opt(method).unwrap_or("GET"), c_str_opt(path).unwrap_or("/"), c_str_opt(body));
+    into_raw_c_string(serde_json::to_string(&out).ok())
+}
+
+/// Same-region node failover: decide (none / notify / switch) from mihomo candidates + signals.
+///
+/// # Safety
+/// `input_json` must be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_node_switch_plan_json(input_json: *const c_char) -> *mut c_char {
+    let cfg = ShieldConfig::load_cached();
+    let Some(input) = c_str_opt(input_json).and_then(|s| serde_json::from_str::<crate::node_switch::PlanInput>(s).ok()) else {
+        return ptr::null_mut();
+    };
+    into_raw_c_string(serde_json::to_string(&crate::node_switch::plan(&cfg, &input)).ok())
+}
+
+/// Pause the gate and record the attempt before Swift selects the new node (fail closed).
+///
+/// # Safety
+/// All pointers must be null or valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_node_switch_begin_json(group: *const c_char, from: *const c_char, to: *const c_char, country: *const c_char) -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    let s = |p| c_str_opt(p).unwrap_or("");
+    into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::begin(&cfg, s(group), s(from), s(to), s(country))).ok())
+}
+
+/// Verify the new exit (three points, same country), rebind the identity and reopen.
+#[no_mangle]
+pub extern "C" fn claude_shield_node_switch_complete_json() -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::complete(&cfg)).ok())
+}
+
+/// After a failed switch or a crash mid-switch: verify the bound exit, reopen or hand to the radar.
+#[no_mangle]
+pub extern "C" fn claude_shield_node_switch_restore_json() -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::restore(&cfg)).ok())
+}
+
+/// In-flight switch marker (JSON object) or `null`.
+#[no_mangle]
+pub extern "C" fn claude_shield_node_switch_inflight_json() -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::load_inflight(&cfg)).ok())
+}
+
+/// Remember a node's purity after a COMPLETE audit (ranking input for same-region failover).
+///
+/// # Safety
+/// All pointers must be null or valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_node_reputation_record(node: *const c_char, exit_ip: *const c_char, country: *const c_char, score: u8) -> bool {
+    let cfg = ShieldConfig::load_cached();
+    let s = |p| c_str_opt(p).unwrap_or("").to_string();
+    crate::node_reputation::record(&cfg, crate::node_reputation::NodeReputation { node_name: s(node), exit_ip: s(exit_ip), country: s(country).to_ascii_uppercase(), score, ts: crate::shield_events::now_ts() })
+}
+
 #[no_mangle]
 pub extern "C" fn claude_shield_shutdown() {
     FfiEngine::global().shutdown();

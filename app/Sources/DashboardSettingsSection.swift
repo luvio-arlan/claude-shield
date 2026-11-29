@@ -345,6 +345,10 @@ extension ShieldDashboardView {
                     isOn: $events.weeklyDigestEnabled
                 )
 
+                Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
+
+                NodeSwitchSettingsRows(switcher: nodeSwitcher, palette: palette)
+
                 Rectangle().fill(dividerColor).frame(height: 1)
 
                 HStack(spacing: 10) {

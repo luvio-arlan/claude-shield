@@ -53,6 +53,8 @@ extension ShieldDashboardView {
                                 .foregroundColor(labelColor)
                         }
                     }
+
+                    ShieldLastNodeSwitchLine(store: events, palette: palette)
                 }
 
                 Spacer(minLength: 10)
