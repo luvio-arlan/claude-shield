@@ -345,7 +345,7 @@ mod tests {
 
         let body = r#"{"webrtc_status":"unsupported","languages":["en-US"]}"#;
         let ok = http(addr, &format!("POST {} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{}", path, body.len(), body));
-        assert!(ok.starts_with("HTTP/1.1 200") && ok.contains("\"overall\":\"unknown\""));
+        assert!(ok.starts_with("HTTP/1.1 200") && ok.contains("\"grade\":\"?\""));
         let done = snapshot();
         assert_eq!(done.phase, "done");
         assert!(done.url.is_none() && done.result.is_some());

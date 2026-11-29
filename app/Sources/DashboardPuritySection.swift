@@ -9,27 +9,7 @@ extension ShieldDashboardView {
             if let p = vm.purity {
                 let pc = purityColor(p.purity_score)
                 HStack(spacing: 18) {
-                    ZStack {
-                        Circle()
-                            .stroke(pc.opacity(0.15), lineWidth: 6.5)
-                            .frame(width: 80, height: 80)
-                        Circle()
-                            .trim(from: 0, to: CGFloat(max(0, min(100, p.purity_score))) / 100.0)
-                            .stroke(pc, style: StrokeStyle(lineWidth: 6.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .frame(width: 80, height: 80)
-                            .animation(.spring(response: 0.5, dampingFraction: 0.82), value: p.purity_score)
-                        VStack(spacing: 1) {
-                            Text("\(p.purity_score)")
-                                .font(ShieldType.title1)
-                                .foregroundColor(pc)
-                                .monospacedDigit()
-                                .contentTransition(.numericText())
-                            Text("\(p.grade) 级")
-                                .font(ShieldType.captionSemibold)
-                                .foregroundColor(labelColor)
-                        }
-                    }
+                    ShieldScoreRing(score: p.purity_score, level: p.riskLevel, size: 84, palette: palette)
 
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
@@ -48,9 +28,19 @@ extension ShieldDashboardView {
                             )
                         }
 
-                        Text(p.verdict)
-                            .font(ShieldType.body2Semibold)
-                            .foregroundColor(pc)
+                        HStack(spacing: 8) {
+                            ShieldRiskBadge(level: p.riskLevel, palette: palette)
+                            Text(p.verdict.components(separatedBy: " · ").last ?? p.verdict)
+                                .font(ShieldType.body2Semibold)
+                                .foregroundColor(pc)
+                        }
+
+                        if let headline = p.risk_headline, !headline.isEmpty {
+                            Text(headline)
+                                .font(ShieldType.captionRegular)
+                                .foregroundColor(labelColor)
+                                .lineLimit(2)
+                        }
 
                         Text("\(p.exit_ip)  ·  \(p.asn) · \(p.city)")
                             .font(ShieldType.monoCaption)

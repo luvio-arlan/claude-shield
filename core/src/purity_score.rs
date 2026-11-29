@@ -445,15 +445,9 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
     }
 
     let final_score = score.clamp(0, 100) as u8;
-    let (grade, verdict) = match final_score {
-        90..=100 => ("S", "极净原生 · 99% 安全环境"),
-        78..=89 => ("A", "优质合规 · 低风控风险"),
-        60..=77 => ("B", "中等风险 · 建议排查告警项"),
-        40..=59 => ("C", "高危环境 · 建议立即更换节点"),
-        _ => ("F", "封号红线 · 严禁启动 Claude"),
-    };
-
-    (final_score, grade.to_string(), verdict.to_string(), factors)
+    // One scale for Mac and phone (core/src/risk_level.rs): same grades, labels and copy.
+    let level = crate::risk_level::level_for(final_score);
+    (final_score, level.grade, level.short, factors)
 }
 
 #[cfg(test)]

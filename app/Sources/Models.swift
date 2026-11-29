@@ -265,7 +265,11 @@ struct PurityReport: Codable, Sendable {
     let purity_score: Int
     let grade: String
     let verdict: String
+    let risk_headline: String?
     let factors: [RiskFactorModel]
+
+    /// The shared exposure-risk level (same scale as the phone check).
+    var riskLevel: RiskLevelModel { RiskLevelModel.forScore(purity_score, headline: risk_headline) }
 }
 
 enum LeakTileTone: Equatable, Sendable {
@@ -588,14 +592,43 @@ struct ShieldEventsWeeklySummaryModel: Codable, Sendable, Equatable {
 
 struct PhoneCheckItemModel: Codable, Sendable, Equatable, Hashable {
     let key: String
+    let group: String
     let title: String
     let status: String
     let detail: String
+    let penalty: Int
+}
+
+/// Mirrors core/src/risk_level.rs — the ONE exposure-risk scale for Mac and phone.
+struct RiskLevelModel: Codable, Sendable, Equatable, Hashable {
+    let grade: String
+    let label: String
+    let tone: String
+    let short: String
+    let headline: String
+
+    /// Same thresholds as Rust (`GRADE_*_MIN`), enforced by garden-guard RISK_SCALE_PARITY.
+    static let gradeSMin = 90
+    static let gradeAMin = 78
+    static let gradeBMin = 60
+    static let gradeCMin = 40
+
+    /// Local fallback for older cached reports without a Rust-provided headline.
+    static func forScore(_ score: Int, headline: String?) -> RiskLevelModel {
+        let (g, l, t, tail): (String, String, String, String) = {
+            if score >= gradeSMin { return ("S", "极低风险", "good", "环境几乎无懈可击") }
+            if score >= gradeAMin { return ("A", "低风险", "good", "干净，可放心使用") }
+            if score >= gradeBMin { return ("B", "中等风险", "warn", "建议先处理提示项") }
+            if score >= gradeCMin { return ("C", "较高风险", "danger", "建议立即更换节点") }
+            return ("F", "高风险", "danger", "封号红线，请勿登录")
+        }()
+        return RiskLevelModel(grade: g, label: l, tone: t, short: "\(l) · \(tail)", headline: headline ?? "")
+    }
 }
 
 struct PhoneCheckResultModel: Codable, Sendable, Equatable {
-    let overall: String
-    let summary: String
+    let score: Int?
+    let level: RiskLevelModel
     let phone_ip: String?
     let phone_country: String?
     let mac_ip: String?

@@ -5,6 +5,7 @@
 use crate::config::ShieldConfig;
 use crate::purity_intel::fuse_fraud_scores;
 use crate::purity_score::{is_region_supported, timezones_match};
+use crate::risk_level::{level_for, unknown_level, RiskLevel};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -36,16 +37,21 @@ pub struct PhoneReport {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PhoneCheckItem {
     pub key: String,
+    /// `exit` (出口与身份) | `leak` (泄露检测) | `device` (手机设置)
+    pub group: String,
     pub title: String,
     pub status: String,
     pub detail: String,
+    /// Points this item took off the 100-point score (0 = none; shown to the user).
+    pub penalty: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PhoneCheckResult {
-    /// `good` | `warn` | `danger` | `unknown`
-    pub overall: String,
-    pub summary: String,
+    /// 0–100 体检分; `None` when the phone's exit could not even be measured.
+    pub score: Option<u8>,
+    /// Shared Mac/phone exposure-risk level (grade, label, tone, headline).
+    pub level: RiskLevel,
     pub phone_ip: Option<String>,
     pub phone_country: Option<String>,
     pub mac_ip: Option<String>,
@@ -72,7 +78,12 @@ pub struct IpIntel {
 }
 
 fn item(key: &str, title: &str, status: &str, detail: impl Into<String>) -> PhoneCheckItem {
-    PhoneCheckItem { key: key.to_string(), title: title.to_string(), status: status.to_string(), detail: detail.into() }
+    let group = match key {
+        "webrtc" | "ipv6" | "dns" => "leak",
+        "timezone" | "language" => "device",
+        _ => "exit",
+    };
+    PhoneCheckItem { key: key.to_string(), group: group.to_string(), title: title.to_string(), status: status.to_string(), detail: detail.into(), penalty: 0 }
 }
 
 fn valid_ip(s: &str) -> bool {
@@ -204,10 +215,11 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
     // A browser cannot see which resolver it uses — say so plainly instead of guessing.
     items.push(item("dns", "DNS 泄露", STATUS_UNKNOWN, "手机浏览器无法检测，请在代理软件里开启远程 DNS"));
 
-    let (overall, summary) = overall_of(&items);
+    let same_ip = phone_ip.is_some() && phone_ip == mac.ip;
+    let score = apply_score(&mut items, intel.fraud_score, same_ip);
     PhoneCheckResult {
-        overall: overall.to_string(),
-        summary: summary.to_string(),
+        score,
+        level: score.map(level_for).unwrap_or_else(unknown_level),
         phone_ip,
         phone_country: country,
         mac_ip: mac.ip.clone(),
@@ -218,18 +230,48 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
     }
 }
 
-fn overall_of(items: &[PhoneCheckItem]) -> (&'static str, &'static str) {
-    let has = |s: &str| items.iter().any(|i| i.status == s);
-    let core_unknown = items.iter().any(|i| matches!(i.key.as_str(), "exit_ip" | "same_exit" | "region") && i.status == STATUS_UNKNOWN);
-    if has(STATUS_FAIL) {
-        ("danger", "发现高风险问题，处理前不要在手机上登录 Claude")
-    } else if core_unknown {
-        ("unknown", "关键项目无法检测，结果不完整，请确认手机代理已开启后重试")
-    } else if has(STATUS_WARN) {
-        ("warn", "基本安全，有几项建议调整")
-    } else {
-        ("good", "手机网络环境与 Mac 一致，可以放心使用")
+/// 手机体检分 (0–100), deterministic and explainable:
+/// 1. Start at 100 and subtract each finding's weight (stored on the item so the UI shows it).
+/// 2. Red lines CAP the score no matter how clean the rest is: unsupported region ≤ 20,
+///    cross-country with the Mac ≤ 35, WebRTC exposing another public address ≤ 35,
+///    fraud risk ≥ 75 ≤ 45.
+/// 3. Zero-fake coverage: if the region, the Mac match or the IP intel could not be measured,
+///    the score is capped at 77 (never "低风险"); without the phone's exit IP there is no score.
+/// 4. DNS is never scored: a browser cannot observe its resolver (always shown as 无法检测).
+pub fn apply_score(items: &mut [PhoneCheckItem], fraud: Option<u64>, same_ip: bool) -> Option<u8> {
+    const COVERAGE_CAP: i32 = 77;
+    if items.iter().any(|i| i.key == "exit_ip" && i.status == STATUS_UNKNOWN) {
+        return None;
     }
+    let mut cap = 100;
+    for it in items.iter_mut() {
+        let (penalty, item_cap) = match (it.key.as_str(), it.status.as_str()) {
+            ("region", STATUS_FAIL) => (0, 20),
+            ("region", STATUS_UNKNOWN) => (0, COVERAGE_CAP),
+            ("same_exit", STATUS_FAIL) => (0, 35),
+            ("same_exit", STATUS_PASS) if !same_ip => (8, 100),
+            ("same_exit", STATUS_WARN) => (12, COVERAGE_CAP),
+            ("same_exit", STATUS_UNKNOWN) => (0, COVERAGE_CAP),
+            ("purity", STATUS_UNKNOWN) => (0, COVERAGE_CAP),
+            ("purity", _) => {
+                let f = fraud.unwrap_or(0).min(100) as i32;
+                ((f + 1) / 2, if f >= 75 { 45 } else { 100 })
+            }
+            ("webrtc", STATUS_FAIL) => (0, 35),
+            ("webrtc", STATUS_UNKNOWN) => (3, 100),
+            ("ipv6", STATUS_WARN) => (10, 100),
+            ("ipv6", STATUS_UNKNOWN) => (2, 100),
+            ("timezone", STATUS_WARN) => (10, 100),
+            ("timezone", STATUS_UNKNOWN) => (3, 100),
+            ("language", STATUS_WARN) => (5, 100),
+            ("language", STATUS_UNKNOWN) => (1, 100),
+            _ => (0, 100),
+        };
+        it.penalty = penalty;
+        cap = cap.min(item_cap);
+    }
+    let raw = 100 - items.iter().map(|i| i.penalty).sum::<i32>();
+    Some(raw.min(cap).clamp(0, 100) as u8)
 }
 
 #[cfg(test)]
@@ -263,7 +305,7 @@ mod tests {
     #[test]
     fn clean_phone_matching_mac_is_good_but_dns_stays_unknown() {
         let r = evaluate(&clean_report(), &mac(), &intel(Some(12), "US"), 1);
-        assert_eq!(r.overall, "good");
+        assert_eq!((r.score, r.level.grade.as_str()), (Some(94), "S"));
         assert_eq!(status_of(&r, "dns"), STATUS_UNKNOWN);
         assert_eq!(status_of(&r, "same_exit"), STATUS_PASS);
     }
@@ -271,7 +313,7 @@ mod tests {
     #[test]
     fn nothing_measured_never_turns_green() {
         let r = evaluate(&PhoneReport::default(), &mac(), &IpIntel::default(), 1);
-        assert_eq!(r.overall, "unknown");
+        assert_eq!((r.score, r.level.grade.as_str(), r.level.tone.as_str()), (None, "?", "unknown"));
         for key in ["exit_ip", "region", "same_exit", "purity", "webrtc", "ipv6", "language", "dns"] {
             assert_eq!(status_of(&r, key), STATUS_UNKNOWN, "{} must be unknown", key);
         }
@@ -285,7 +327,7 @@ mod tests {
         let r = evaluate(&rep, &mac(), &intel(Some(10), "JP"), 1);
         assert_eq!(status_of(&r, "same_exit"), STATUS_FAIL);
         assert_eq!(status_of(&r, "webrtc"), STATUS_FAIL);
-        assert_eq!(r.overall, "danger");
+        assert!(r.score.unwrap_or(100) <= 35 && r.level.grade == "F");
     }
 
     #[test]
@@ -300,7 +342,25 @@ mod tests {
         assert_eq!(status_of(&r, "language"), STATUS_WARN);
         assert_eq!(status_of(&r, "ipv6"), STATUS_WARN);
         assert_eq!(status_of(&r, "purity"), STATUS_WARN);
-        assert_eq!(r.overall, "warn");
+        // 100 - 8 (same country, other IP) - 23 (fraud 45) - 10 (IPv6) - 5 (zh) = 54 → C
+        assert_eq!((r.score, r.level.grade.as_str()), (Some(54), "C"));
+    }
+
+    #[test]
+    fn real_phone_with_local_timezone_and_chinese_ui_is_low_risk_a() {
+        let mut rep = clean_report();
+        rep.timezone = Some("Asia/Shanghai".into());
+        rep.languages = vec!["zh-Hans-CN".into(), "en-US".into()];
+        let r = evaluate(&rep, &mac(), &intel(Some(0), "US"), 1);
+        assert_eq!((r.score, r.level.grade.as_str(), r.level.label.as_str()), (Some(85), "A", "低风险"));
+        let pen: i32 = r.items.iter().map(|i| i.penalty).sum();
+        assert_eq!(pen, 15);
+    }
+
+    #[test]
+    fn missing_coverage_caps_below_low_risk() {
+        let r = evaluate(&clean_report(), &MacExit { ip: None, ..mac() }, &intel(None, "US"), 1);
+        assert!(r.score.unwrap_or(100) <= 77 && r.level.tone != "good");
     }
 
     #[test]
@@ -311,5 +371,6 @@ mod tests {
         let r = evaluate(&rep, &mac(), &intel(Some(5), "CN"), 1);
         assert_eq!(status_of(&r, "region"), STATUS_FAIL);
         assert_eq!(status_of(&r, "webrtc"), STATUS_UNKNOWN);
+        assert_eq!((r.score, r.level.grade.as_str()), (Some(20), "F"));
     }
 }

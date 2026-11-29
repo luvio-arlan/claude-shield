@@ -8,56 +8,75 @@
 <title>Claude Shield · 手机体检</title>
 <style>
   :root {
-    --bg: #F4F5F2; --card: #FFFFFF; --ink: #15171A; --label: #5B6169; --line: rgba(0,0,0,.07);
-    --good: #16A34A; --warn: #C2790A; --bad: #DC2626; --muted: #8A9099; --accent: #1F8A70;
+    --bg: #F4F5F2; --card: #FFFFFF; --tray: #F0F1EE; --ink: #15171A; --label: #5B6169; --sub: #8A9099; --line: rgba(0,0,0,.07);
+    --good: #16A34A; --warn: #C2790A; --danger: #DC2626; --unknown: #8A9099; --accent: #1F8A70;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #0E1013; --card: #191C20; --ink: #F2F4F5; --label: #A3A9B1; --line: rgba(255,255,255,.08);
-      --good: #34D399; --warn: #FBBF24; --bad: #F87171; --muted: #7C838C; --accent: #38D59A; }
+    :root { --bg: #0E1013; --card: #191C20; --tray: #22262B; --ink: #F2F4F5; --label: #A3A9B1; --sub: #7C838C; --line: rgba(255,255,255,.08);
+      --good: #34D399; --warn: #FBBF24; --danger: #F87171; --unknown: #7C838C; --accent: #38D59A; }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink);
+  body { margin: 0; background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%;
     font: 15px/1.5 -apple-system, "PingFang SC", system-ui, sans-serif;
-    padding: max(20px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom)); }
-  header { display: flex; align-items: center; gap: 10px; margin: 4px 4px 16px; }
-  header svg { flex: none; }
-  h1 { font-size: 20px; margin: 0; }
-  .sub { color: var(--label); font-size: 13px; margin: 2px 0 0; }
-  .card { background: var(--card); border-radius: 18px; padding: 16px; margin-bottom: 12px; border: 1px solid var(--line); }
-  .hero { display: flex; gap: 14px; align-items: center; }
-  .dot { width: 44px; height: 44px; border-radius: 50%; flex: none; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 20px; }
-  .hero h2 { margin: 0; font-size: 17px; }
-  .hero p { margin: 2px 0 0; color: var(--label); font-size: 13px; }
-  .row { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
-  .row:first-child { border-top: 0; padding-top: 2px; }
-  .row .t { font-weight: 600; font-size: 15px; }
-  .row .d { color: var(--label); font-size: 13px; margin-top: 2px; word-break: break-all; }
-  .chip { flex: none; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 99px; margin-left: auto; white-space: nowrap; }
-  .pass { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
-  .warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
-  .fail { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
-  .unknown { color: var(--muted); background: color-mix(in srgb, var(--muted) 16%, transparent); }
+    padding: max(18px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom)); }
+  header { display: flex; align-items: center; gap: 10px; margin: 2px 4px 14px; }
+  header .logo { width: 34px; height: 34px; border-radius: 10px; background: var(--card); display: grid; place-items: center; color: var(--accent); border: 1px solid var(--line); }
+  h1 { font-size: 19px; margin: 0; letter-spacing: .2px; }
+  .sub { color: var(--label); font-size: 13px; margin: 1px 0 0; }
+  .card { background: var(--card); border-radius: 20px; padding: 18px; margin-bottom: 12px; border: 1px solid var(--line); }
+  .hero { text-align: center; padding: 22px 18px 18px; }
+  .ring { position: relative; width: 132px; height: 132px; margin: 0 auto 12px; }
+  .ring svg { transform: rotate(-90deg); }
+  .ring .num { position: absolute; inset: 0; display: grid; place-content: center; }
+  .ring .num b { font-size: 42px; line-height: 1; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .ring .num span { font-size: 13px; color: var(--label); font-weight: 600; margin-top: 4px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; padding: 4px 12px; border-radius: 99px; }
+  .headline { font-size: 16px; font-weight: 600; margin: 12px 4px 0; line-height: 1.55; }
+  .compare { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 16px; padding: 12px; border-radius: 14px; background: var(--tray); font-size: 13px; }
+  .compare .side { display: flex; gap: 8px; align-items: baseline; max-width: 100%; }
+  .compare .side small { color: var(--sub); font-weight: 600; font-size: 11px; width: 30px; text-align: right; flex: none; }
+  .compare .side div { font-family: ui-monospace, "SF Mono", Menlo, monospace; word-break: break-all; }
+  .compare .link { font-size: 12px; font-weight: 700; padding: 2px 10px; border-radius: 99px; }
+  .lost { color: var(--sub); font-size: 12px; margin-top: 10px; }
+  h3 { font-size: 13px; color: var(--label); margin: 20px 6px 8px; font-weight: 700; }
+  h3 span { color: var(--sub); font-weight: 600; margin-left: 4px; }
+  .issue { display: flex; gap: 11px; align-items: flex-start; padding: 14px; border-radius: 16px; margin-bottom: 8px; border: 1px solid; }
+  .issue .pts { flex: none; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 99px; white-space: nowrap; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 11px 12px; display: flex; gap: 8px; min-width: 0; }
+  .tile .t { font-size: 13px; } .tile .d { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .ico { width: 18px; height: 18px; font-size: 11px; }
+  .tile .pts { flex: none; font-size: 11px; font-weight: 700; color: var(--sub); }
+  .note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; border: 1px dashed var(--line); margin-bottom: 8px; }
+  .allgood { display: flex; gap: 10px; align-items: center; font-weight: 600; padding: 4px 6px; }
+  .group { padding: 4px 16px; }
+  .row { display: flex; gap: 11px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .ico { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 800; margin-top: 1px; }
   .grow { flex: 1; min-width: 0; }
-  h3 { font-size: 13px; color: var(--label); margin: 18px 6px 8px; font-weight: 600; }
-  ol { margin: 0; padding-left: 20px; } ol li { margin: 6px 0; font-size: 14px; }
-  .spin { width: 22px; height: 22px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s 0.8s linear infinite; }
+  .t { font-weight: 600; font-size: 15px; }
+  .d { color: var(--label); font-size: 13px; margin-top: 2px; word-break: break-word; }
+  .tail { flex: none; font-size: 12px; font-weight: 700; margin-top: 3px; white-space: nowrap; }
+  ol { margin: 0; padding-left: 20px; } ol li { margin: 7px 0; font-size: 14px; }
+  .spin { width: 40px; height: 40px; margin: 8px auto 14px; border: 4px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s .8s linear infinite; }
   @keyframes s { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
-  .foot { color: var(--muted); font-size: 12px; text-align: center; margin-top: 18px; }
+  .foot { color: var(--sub); font-size: 12px; text-align: center; margin-top: 18px; line-height: 1.6; }
 </style>
 </head>
 <body>
 <header>
-  <svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3Z" opacity=".9"/></svg>
-  <div><h1>手机网络体检</h1><p class="sub">检查这台手机的出口是否与 Mac 一致、是否有泄露</p></div>
+  <div class="logo"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3Z"/></svg></div>
+  <div><h1>手机网络体检</h1><p class="sub">看看这台手机的网络，在 Claude 眼里是什么样</p></div>
 </header>
 
 <div class="card hero" id="hero">
-  <div class="spin" id="spin"></div>
-  <div><h2 id="heroTitle">正在检测…</h2><p id="heroSub">大约需要 10 秒，请保持此页面打开</p></div>
+  <div class="spin"></div>
+  <div class="headline" id="wait">正在检测，大约 10 秒…</div>
+  <p class="sub">请保持此页面打开</p>
 </div>
 
-<div class="card" id="items" hidden></div>
+<div id="groups"></div>
 
 <h3>推荐的手机设置</h3>
 <div class="card">
@@ -70,14 +89,12 @@
   </ol>
 </div>
 
-<p class="foot">此页面由你的 Mac 在局域网内临时提供，5 分钟后自动失效。<br>检测结果只发回你的 Mac，不会上传到任何其他地方。</p>
+<p class="foot">分数只评估网络与设备环境这一层，不代表账号本身的状态。<br>此页面由你的 Mac 在局域网内临时提供，5 分钟后自动失效；结果只发回你的 Mac。</p>
 
 <script>
 "use strict";
-const LABEL = { pass: "通过", warn: "注意", fail: "风险", unknown: "无法检测" };
-const HERO = {
-  good: ["var(--good)", "✓"], warn: ["var(--warn)", "!"], danger: ["var(--bad)", "✕"], unknown: ["var(--muted)", "?"]
-};
+const ICON = { pass: ["✓", "var(--good)"], warn: ["!", "var(--warn)"], fail: ["✕", "var(--danger)"], unknown: ["?", "var(--unknown)"] };
+const LEVEL_ICON = { good: "✓", warn: "!", danger: "✕", unknown: "?" };
 const IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
 
 function withTimeout(promise, ms) {
@@ -114,33 +131,89 @@ function webrtcProbe() {
       pc.createDataChannel("probe");
       pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => finish("error"));
     } catch (e) { finish("error"); }
-    setTimeout(() => finish("timeout"), 5000);
+    setTimeout(() => finish("timeout"), 6000);
   });
 }
 
-function el(tag, cls, text) {
+function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "style") n.style.cssText = v; else if (k === "cls") n.className = v; else n.setAttribute(k, v);
+  }
+  for (const k of kids) n.append(k);
   return n;
 }
 
-function render(result) {
-  const [color, mark] = HERO[result.overall] || HERO.unknown;
-  document.getElementById("spin").replaceWith(Object.assign(el("div", "dot", mark), { style: "background:" + color }));
-  document.getElementById("heroTitle").textContent = result.summary;
-  document.getElementById("heroSub").textContent = result.phone_ip ? "手机出口 " + result.phone_ip : "没有拿到手机出口 IP";
-  const box = document.getElementById("items");
-  box.replaceChildren();
-  for (const it of result.items) {
-    const status = LABEL[it.status] ? it.status : "unknown";
-    const row = el("div", "row");
-    const grow = el("div", "grow");
-    grow.append(el("div", "t", it.title), el("div", "d", it.detail));
-    row.append(grow, el("span", "chip " + status, LABEL[status]));
-    box.append(row);
+function ring(score, color) {
+  const r = 58, c = 2 * Math.PI * r, frac = Math.max(0, Math.min(100, score || 0)) / 100;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "132"); svg.setAttribute("height", "132"); svg.setAttribute("viewBox", "0 0 132 132");
+  for (const [stroke, dash, op] of [[color, c, ".15"], [color, c * frac, "1"]]) {
+    const circ = document.createElementNS(ns, "circle");
+    for (const [k, v] of [["cx", 66], ["cy", 66], ["r", r], ["fill", "none"], ["stroke", stroke], ["stroke-width", 10], ["stroke-linecap", "round"], ["opacity", op], ["stroke-dasharray", dash + " " + c]]) circ.setAttribute(k, v);
+    svg.append(circ);
   }
-  box.hidden = false;
+  return svg;
+}
+
+function render(result) {
+  const level = result.level || { grade: "?", label: "无法评分", tone: "unknown", headline: "" };
+  const color = "var(--" + (["good", "warn", "danger"].includes(level.tone) ? level.tone : "unknown") + ")";
+  const hero = document.getElementById("hero");
+  const num = el("div", { cls: "num" },
+    el("b", { style: "color:" + color }, result.score == null ? "—" : String(result.score)),
+    el("span", {}, level.grade === "?" ? "无法评分" : level.grade + " 级"));
+  const badge = el("span", { cls: "badge", style: "color:" + color + ";background:color-mix(in srgb," + color + " 15%,transparent)" },
+    (LEVEL_ICON[level.tone] || "?") + "  " + (level.grade === "?" ? level.label : level.grade + " · " + level.label));
+  const same = result.phone_ip && result.phone_ip === result.mac_ip;
+  const sameCountry = result.phone_country && result.phone_country === result.mac_country;
+  const linkText = same ? "= 同一出口" : sameCountry ? "⇄ 同一地区" : (result.phone_ip && result.mac_ip ? "≠ 不同国家" : "? 无法比对");
+  const linkColor = same || sameCountry ? "var(--good)" : (result.phone_ip && result.mac_ip ? "var(--danger)" : "var(--unknown)");
+  const side = (label, ip, cc) => el("div", { cls: "side" }, el("small", {}, label), el("div", {}, (ip || "未知") + (cc ? "  " + cc : "")));
+  const lost = (result.items || []).reduce((a, i) => a + (i.penalty || 0), 0);
+  hero.replaceChildren(
+    el("div", { cls: "ring" }, ring(result.score, color), num),
+    badge,
+    el("div", { cls: "headline" }, level.headline || "检测完成"),
+    el("div", { cls: "compare" }, side("手机", result.phone_ip, result.phone_country),
+      el("div", { cls: "link", style: "color:" + linkColor + ";background:color-mix(in srgb," + linkColor + " 14%,transparent)" }, linkText), side("Mac", result.mac_ip, result.mac_country)),
+    lost > 0 ? el("div", { cls: "lost" }, "共扣 " + lost + " 分，每一项扣分都标在下方") : ""
+  );
+  // Problem-first: what needs fixing, then compact passed tiles, then what a browser cannot measure.
+  const items = result.items || [];
+  const issues = items.filter((i) => i.status === "warn" || i.status === "fail")
+    .sort((a, b) => (b.status === "fail") - (a.status === "fail") || (b.penalty || 0) - (a.penalty || 0));
+  const passed = items.filter((i) => i.status === "pass");
+  const unknown = items.filter((i) => !["pass", "warn", "fail"].includes(i.status));
+  const box = document.getElementById("groups");
+  box.replaceChildren();
+  const title = (t, n) => el("h3", {}, t, el("span", {}, String(n)));
+  const ico = (st) => { const [m, c] = ICON[st] || ICON.unknown; return el("div", { cls: "ico", style: "background:" + c }, m); };
+  if (issues.length) {
+    box.append(title("需要处理", issues.length));
+    for (const it of issues) {
+      const c = ICON[it.status][1];
+      const pts = it.penalty > 0 ? "−" + it.penalty + " 分" : "红线";
+      box.append(el("div", { cls: "issue", style: "background:color-mix(in srgb," + c + " 8%,var(--card));border-color:color-mix(in srgb," + c + " 28%,transparent)" },
+        ico(it.status),
+        el("div", { cls: "grow" }, el("div", { cls: "t" }, it.title), el("div", { cls: "d" }, it.detail)),
+        el("div", { cls: "pts", style: "color:" + c + ";background:color-mix(in srgb," + c + " 15%,transparent)" }, pts)));
+    }
+  } else if (result.score != null) {
+    box.append(el("div", { cls: "card allgood" }, el("div", { cls: "ico", style: "background:var(--good)" }, "✓"), "没有需要处理的问题"));
+  }
+  if (passed.length) {
+    box.append(title("已通过", passed.length));
+    const grid = el("div", { cls: "tiles" });
+    for (const it of passed) grid.append(el("div", { cls: "tile" }, ico("pass"), el("div", { cls: "grow" }, el("div", { cls: "t" }, it.title), el("div", { cls: "d" }, it.detail)),
+      it.penalty > 0 ? el("div", { cls: "pts" }, "−" + it.penalty) : ""));
+    box.append(grid);
+  }
+  if (unknown.length) {
+    box.append(title("浏览器无法检测", unknown.length));
+    for (const it of unknown) box.append(el("div", { cls: "note" }, ico("unknown"), el("div", { cls: "grow" }, el("div", { cls: "t" }, it.title), el("div", { cls: "d" }, it.detail))));
+  }
 }
 
 async function run() {
@@ -163,12 +236,12 @@ async function run() {
     if (!r.ok) throw new Error("http " + r.status);
     render(await r.json());
   } catch (e) {
-    // The Mac could not be reached or the link expired: show NOTHING as passed.
+    // The Mac could not be reached or the link expired: NOTHING is shown as passed.
     render({
-      overall: "unknown",
-      summary: "没能把结果发回 Mac，请在 Mac 上重新生成二维码后再扫",
+      score: null,
+      level: { grade: "?", label: "无法评分", tone: "unknown", headline: "没能把结果发回 Mac，请在 Mac 上重新生成二维码后再扫。" },
       phone_ip: ip,
-      items: [{ title: "检测结果", status: "unknown", detail: "链接可能已过期，或手机与 Mac 不在同一个 Wi‑Fi" }]
+      items: [{ group: "exit", title: "检测结果", status: "unknown", penalty: 0, detail: "链接可能已过期，或手机与 Mac 不在同一个 Wi‑Fi" }]
     });
   }
 }

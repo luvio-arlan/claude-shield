@@ -89,7 +89,7 @@ struct PhoneCheckSheet: View {
             ZStack {
                 Color.black.opacity(0.28)
                     .ignoresSafeArea()
-                card(listMaxHeight: max(200, geo.size.height - 280))
+                card(listMaxHeight: max(220, geo.size.height - 190))
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -109,10 +109,14 @@ struct PhoneCheckSheet: View {
                 content(listMaxHeight: listMaxHeight)
             }
             .padding(24)
-            .frame(width: 680)
-            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(palette.cardSurface))
+            .frame(width: 760)
+            // Shadow on the card SHAPE only — on the container it haloes every child view.
+            .background(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(palette.cardSurface)
+                    .shadow(color: Color.black.opacity(0.18), radius: 30, y: 12)
+            )
             .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.9))
-            .shadow(color: Color.black.opacity(0.18), radius: 30, y: 12)
     }
 
     private var header: some View {
@@ -212,27 +216,25 @@ struct PhoneCheckSheet: View {
         .padding(.vertical, 8)
     }
 
-    /// Fits without scrolling at the Console's default size; scrolls only in a very short window.
+    /// Problem-first layout: one overview band, then only what needs fixing (prominent),
+    /// then everything that passed as compact tiles, then what a browser cannot measure.
     @ViewBuilder
     private func resultView(listMaxHeight: CGFloat) -> some View {
         if let r = model.session?.result {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    Image(systemName: Self.overallIcon(r.overall))
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundColor(palette.color(for: Self.overallTone(r.overall)))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(r.summary).font(ShieldType.bodyMedium).foregroundColor(palette.inkPrimary)
-                        Text(Self.exitLine(r)).font(ShieldType.monoCaption).foregroundColor(palette.labelColor).textSelection(.enabled)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 18) {
+                heroBand(r)
                 ViewThatFits(in: .vertical) {
-                    resultRows(r)
-                    ScrollView { resultRows(r) }
+                    findings(r)
+                    ScrollView { findings(r) }
                 }
-                .frame(maxHeight: listMaxHeight)
-                HStack {
-                    Text("手机设置建议已显示在手机页面上。").font(ShieldType.caption2Medium).foregroundColor(palette.subtleLabelColor)
+                .frame(maxHeight: listMaxHeight, alignment: .top)
+                HStack(spacing: 10) {
+                    Image(systemName: "iphone.gen3")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(palette.subtleLabelColor)
+                    Text("修改建议和推荐设置已同步显示在手机页面上")
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(palette.subtleLabelColor)
                     Spacer()
                     ShieldSecondaryButton(title: "再测一次", icon: "arrow.clockwise", height: 34, palette: palette) { model.start() }
                     ShieldPrimaryButton(title: "完成", height: 34, palette: palette, action: onClose)
@@ -241,37 +243,193 @@ struct PhoneCheckSheet: View {
         }
     }
 
-    private func resultRows(_ r: PhoneCheckResultModel) -> some View {
-                    VStack(spacing: 0) {
-                        ForEach(Array(r.items.enumerated()), id: \.element.key) { idx, it in
-                            if idx > 0 { Rectangle().fill(palette.dividerColor).frame(height: 1) }
-                            HStack(alignment: .top, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(it.title).font(ShieldType.body2Semibold).foregroundColor(palette.inkPrimary)
-                                    Text(it.detail).font(ShieldType.captionRegular).foregroundColor(palette.labelColor)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .textSelection(.enabled)
-                                }
-                                Spacer(minLength: 8)
-                                ShieldChip(text: Self.statusLabel(it.status), tone: Self.statusTone(it.status), palette: palette)
-                            }
-                            .padding(.vertical, 7)
-                        }
+    private func heroBand(_ r: PhoneCheckResultModel) -> some View {
+        let tint = palette.color(for: r.level.shieldTone)
+        return HStack(alignment: .center, spacing: 20) {
+            ShieldScoreRing(score: r.score, level: r.level, size: 104, palette: palette)
+            VStack(alignment: .leading, spacing: 10) {
+                ShieldRiskBadge(level: r.level, palette: palette)
+                Text(r.level.headline)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(palette.inkPrimary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                compareRow(r)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(tint.opacity(palette.isDark ? 0.10 : 0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(tint.opacity(0.18), lineWidth: 0.9))
+    }
+
+    private func compareRow(_ r: PhoneCheckResultModel) -> some View {
+        let same = r.phone_ip != nil && r.phone_ip == r.mac_ip
+        let sameCountry = r.phone_country != nil && r.phone_country == r.mac_country
+        let unknown = r.phone_ip == nil || r.mac_ip == nil
+        let tone: ShieldTone = same || sameCountry ? .good : (unknown ? .neutral : .danger)
+        let text = same ? "同一出口" : (sameCountry ? "同一地区" : (unknown ? "无法比对" : "不同国家"))
+        return HStack(spacing: 8) {
+            endpoint("手机", r.phone_ip, r.phone_country)
+            HStack(spacing: 4) {
+                Image(systemName: same ? "equal" : (sameCountry ? "arrow.left.arrow.right" : (unknown ? "questionmark" : "exclamationmark.triangle.fill")))
+                    .font(.system(size: 11, weight: .bold))
+                Text(text).font(ShieldType.caption2Semibold)
+            }
+            .foregroundColor(palette.color(for: tone))
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Capsule().fill(palette.color(for: tone).opacity(0.12)))
+            endpoint("Mac", r.mac_ip, r.mac_country)
+        }
+    }
+
+    private func endpoint(_ label: String, _ ip: String?, _ cc: String?) -> some View {
+        HStack(spacing: 5) {
+            Text(label).font(ShieldType.caption2Semibold).foregroundColor(palette.subtleLabelColor)
+            Text([ip ?? "未知", cc].compactMap { $0 }.joined(separator: " · "))
+                .font(ShieldType.monoCaption)
+                .foregroundColor(palette.inkPrimary)
+                .lineLimit(1)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func findings(_ r: PhoneCheckResultModel) -> some View {
+        let issues = r.items.filter { $0.status == "warn" || $0.status == "fail" }
+            .sorted { ($0.status == "fail" ? 1 : 0, $0.penalty) > ($1.status == "fail" ? 1 : 0, $1.penalty) }
+        let passed = r.items.filter { $0.status == "pass" }
+        let unknown = r.items.filter { $0.status != "pass" && $0.status != "warn" && $0.status != "fail" }
+        return VStack(alignment: .leading, spacing: 16) {
+            if issues.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.seal.fill").font(.system(size: 16, weight: .semibold)).foregroundColor(palette.safeGreen)
+                    Text("没有需要处理的问题").font(ShieldType.body2Semibold).foregroundColor(palette.inkPrimary)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionTitle("需要处理", count: issues.count)
+                    ForEach(issues, id: \.key) { issueCard($0) }
+                }
+            }
+            if !passed.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionTitle("已通过", count: passed.count)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                        ForEach(passed, id: \.key) { passTile($0) }
                     }
-                    .padding(.horizontal, 16)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.recessedTray.opacity(0.5)))
+                }
+            }
+            if !unknown.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionTitle("浏览器无法检测", count: unknown.count)
+                    ForEach(unknown, id: \.key) { unknownRow($0) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func sectionTitle(_ title: String, count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(ShieldType.captionSemibold).foregroundColor(palette.labelColor)
+            Text("\(count)").font(ShieldType.caption2Semibold).foregroundColor(palette.subtleLabelColor).monospacedDigit()
+        }
+        .padding(.leading, 2)
+    }
+
+    private func issueCard(_ it: PhoneCheckItemModel) -> some View {
+        let tone = Self.statusTone(it.status)
+        let c = palette.color(for: tone)
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: Self.statusIcon(it.status))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(c)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(it.title).font(ShieldType.body2Semibold).foregroundColor(palette.inkPrimary)
+                Text(it.detail)
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(palette.labelColor)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 10)
+            Text(Self.trailing(it))
+                .font(ShieldType.caption2Semibold)
+                .foregroundColor(c)
+                .monospacedDigit()
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .background(Capsule().fill(c.opacity(0.12)))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(c.opacity(palette.isDark ? 0.10 : 0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(c.opacity(0.22), lineWidth: 0.8))
+    }
+
+    private func passTile(_ it: PhoneCheckItemModel) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(palette.safeGreen)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(it.title).font(ShieldType.caption2Semibold).foregroundColor(palette.inkPrimary).lineLimit(1)
+                Text(it.detail).font(ShieldType.caption2Medium).foregroundColor(palette.subtleLabelColor).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if it.penalty > 0 {
+                Text("−\(it.penalty)")
+                    .font(ShieldType.caption2Semibold)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .monospacedDigit()
+                    .help("这一项通过了，但仍扣了 \(it.penalty) 分")
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.recessedTray.opacity(0.6)))
+        .help(it.detail)
+    }
+
+    private func unknownRow(_ it: PhoneCheckItemModel) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "questionmark.circle")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(palette.subtleLabelColor)
+            Text(it.title).font(ShieldType.caption2Semibold).foregroundColor(palette.inkPrimary)
+            Text(it.detail).font(ShieldType.caption2Medium).foregroundColor(palette.labelColor).lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardBorder, style: StrokeStyle(lineWidth: 0.9, dash: [3, 3])))
+    }
+
+    /// Right-hand note: the points it cost, a red-line marker, or plain status.
+    static func trailing(_ it: PhoneCheckItemModel) -> String {
+        if it.penalty > 0 { return "−\(it.penalty) 分" }
+        switch it.status {
+        case "pass": return "通过"
+        case "fail": return "红线"
+        case "unknown": return "无法检测"
+        default: return "注意"
+        }
+    }
+
+    static func statusIcon(_ s: String) -> String {
+        switch s {
+        case "pass": return "checkmark.circle.fill"
+        case "warn": return "exclamationmark.circle.fill"
+        case "fail": return "xmark.octagon.fill"
+        default: return "questionmark.circle"
+        }
     }
 
     static func mmss(_ s: Int) -> String { String(format: "%d:%02d", s / 60, s % 60) }
-
-    static func statusLabel(_ s: String) -> String {
-        switch s {
-        case "pass": return "通过"
-        case "warn": return "注意"
-        case "fail": return "风险"
-        default: return "无法检测"
-        }
-    }
 
     static func statusTone(_ s: String) -> ShieldTone {
         switch s {
@@ -280,29 +438,5 @@ struct PhoneCheckSheet: View {
         case "fail": return .danger
         default: return .neutral
         }
-    }
-
-    static func overallTone(_ s: String) -> ShieldTone {
-        switch s {
-        case "good": return .good
-        case "warn": return .warn
-        case "danger": return .danger
-        default: return .neutral
-        }
-    }
-
-    static func overallIcon(_ s: String) -> String {
-        switch s {
-        case "good": return "checkmark.shield.fill"
-        case "warn": return "exclamationmark.shield.fill"
-        case "danger": return "xmark.shield.fill"
-        default: return "questionmark.circle.fill"
-        }
-    }
-
-    static func exitLine(_ r: PhoneCheckResultModel) -> String {
-        let phone = [r.phone_ip, r.phone_country].compactMap { $0 }.joined(separator: " · ")
-        let mac = [r.mac_ip, r.mac_country].compactMap { $0 }.joined(separator: " · ")
-        return "手机 \(phone.isEmpty ? "未知" : phone)   Mac \(mac.isEmpty ? "未知" : mac)"
     }
 }

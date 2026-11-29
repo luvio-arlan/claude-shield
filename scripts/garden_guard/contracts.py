@@ -45,6 +45,7 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
         ("PhoneCheckSession", "PhoneCheckSessionModel"),
         ("PhoneCheckResult", "PhoneCheckResultModel"),
         ("PhoneCheckItem", "PhoneCheckItemModel"),
+        ("RiskLevel", "RiskLevelModel"),
     ]
     for rust_name, swift_name in dto_pairs:
         r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
@@ -251,7 +252,7 @@ def check_release_signing(errors: list[str]) -> None:
         errors.append(fail("PF_HELPER_SIGNATURE", "pf_guard.rs no longer verifies the installed root helper signature.", "Call `crate::pf_sign_verify::enforce_installed_helper(PF_HELPER_PATH)` after the permission check."))
 
     secret_re = re.compile(r"(--password\b|\.p12\b|AC_PASSWORD|-p 密码)")
-    exempt = {"docs/ROADMAP-v4.3.md", "scripts/garden-guard.py"}
+    exempt = {"docs/ROADMAP-v4.3.md", "scripts/garden-guard.py", "scripts/garden_guard/contracts.py"}
     tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=False).stdout.split()
     for rel in tracked:
         path = ROOT / rel
@@ -264,3 +265,33 @@ def check_release_signing(errors: list[str]) -> None:
         m = secret_re.search(text)
         if m:
             errors.append(fail("NO_SIGNING_SECRETS", f"{rel} contains signing-secret pattern `{m.group(0)}`.", "Use `notarytool store-credentials` keychain profiles via SHIELD_NOTARY_PROFILE; never commit passwords or .p12 files."))
+
+
+def check_risk_scale_parity(errors: list[str]) -> None:
+    """ONE exposure-risk scale for Mac + phone: same grade thresholds, same colors, honest copy."""
+    rl = ROOT / "core" / "src" / "risk_level.rs"
+    if not rl.exists():
+        errors.append(fail("RISK_SCALE_PARITY", "core/src/risk_level.rs is missing.", "Keep the shared risk scale in core/src/risk_level.rs."))
+        return
+    rust = rl.read_text(encoding="utf-8")
+    models = MODELS_SWIFT.read_text(encoding="utf-8")
+    for g in ("S", "A", "B", "C"):
+        r = re.search(rf"GRADE_{g}_MIN:\s*u8\s*=\s*(\d+)", rust)
+        s = re.search(rf"static let grade{g}Min\s*=\s*(\d+)", models)
+        if not r or not s or r.group(1) != s.group(1):
+            errors.append(fail("RISK_SCALE_PARITY", f"Grade {g} threshold differs between risk_level.rs and Models.swift.", "Keep RiskLevelModel.grade*Min identical to Rust GRADE_*_MIN."))
+    a_min = re.search(r"GRADE_A_MIN:\s*u8\s*=\s*(\d+)", rust)
+    safe = re.search(r"safePurityThreshold\s*=\s*(\d+)", models)
+    theme = (APP_SOURCES_DIR / "ThemeAndComponents.swift").read_text(encoding="utf-8")
+    b_min = re.search(r"GRADE_B_MIN:\s*u8\s*=\s*(\d+)", rust)
+    if not (a_min and safe and a_min.group(1) == safe.group(1)) or not (b_min and f"score >= {b_min.group(1)}" in theme):
+        errors.append(fail("RISK_SCALE_PARITY", "Purity colors no longer follow the shared A/B thresholds.", "Green from GRADE_A_MIN (safePurityThreshold), amber from GRADE_B_MIN, red below."))
+    score_rs = (ROOT / "core" / "src" / "purity_score.rs").read_text(encoding="utf-8")
+    verdict_rs = (ROOT / "core" / "src" / "phone_check_verdict.rs").read_text(encoding="utf-8")
+    if "risk_level::level_for" not in score_rs or "level_for" not in verdict_rs:
+        errors.append(fail("RISK_SCALE_PARITY", "Mac purity or phone check computes its own grade.", "Both must call crate::risk_level::level_for."))
+    copy = rust + (ROOT / "core" / "assets" / "phone-check.html").read_text(encoding="utf-8")
+    copy_only = "\n".join(l for l in copy.splitlines() if "assert" not in l)
+    for banned in ("不会封号", "绝不封号", "99% 安全", "100% 安全", "永不封"):
+        if banned in copy_only:
+            errors.append(fail("RISK_SCALE_PARITY", f"Risk copy promises `{banned}`.", "Judge the network layer only; never promise an account will not be banned (README 能力边界)."))

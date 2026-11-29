@@ -81,7 +81,10 @@ pub struct PurityReport {
     pub ipv6_exposed_ip: Option<String>,
     pub purity_score: u8,
     pub grade: String,   // S, A, B, C, F
-    pub verdict: String, // Human-readable Chinese summary
+    pub verdict: String, // Short shared risk label, e.g. "极低风险 · 环境几乎无懈可击"
+    /// One honest sentence from the shared risk scale (core/src/risk_level.rs).
+    #[serde(default)]
+    pub risk_headline: String,
     pub factors: Vec<RiskFactor>,
 }
 
@@ -584,6 +587,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         ipv6_leak,
         ipv6_exposed_ip,
         purity_score: final_score,
+        risk_headline: crate::risk_level::level_for(final_score).headline,
         grade,
         verdict,
         factors,
@@ -638,6 +642,7 @@ fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> PurityReport
         purity_score: 0,
         grade: "F".to_string(),
         verdict: "代理或网络不可达 · 已熔断".to_string(),
+        risk_headline: crate::risk_level::unknown_level().headline,
         factors: vec![RiskFactor {
             severity: "critical".to_string(),
             title: "无法连通本地代理".to_string(),
