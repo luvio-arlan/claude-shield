@@ -305,6 +305,10 @@ def check_node_switch_contract(errors: list[str]) -> None:
         errors.append(fail("NODE_SWITCH_FAIL_CLOSED", "complete() reopens the gate before the new exit is verified.", "Open only after verify_new_exit succeeds."))
     ctl_path = ROOT / "core" / "src" / "mihomo_ctl.rs"
     ctl = ctl_path.read_text(encoding="utf-8") if ctl_path.exists() else ""
+    kw = (APP_SOURCES_DIR / "KernelWatchers.swift").read_text(encoding="utf-8")
+    monitor = kw[kw.find("final class MihomoEventMonitor"):kw.find("final class SystemRouteWatcher")]
+    if re.search(r"URLSession|URLRequest", monitor) or "mihomoRequest(" not in monitor or "mihomoAvailable()" not in monitor:
+        errors.append(fail("MIHOMO_LOOPBACK_ONLY", "MihomoEventMonitor talks to mihomo on its own (misses Clash Verge service-mode Unix sockets).", "Poll /configs + /proxies via CoreWorkerClient.mihomoRequest and discover via mihomoAvailable()."))
     if re.search(r"URLSession|URLRequest", swift) or "mihomoRequest(" not in swift:
         errors.append(fail("MIHOMO_LOOPBACK_ONLY", "MihomoNodeSwitcher opens its own network connections.", "Route every controller call through CoreWorkerClient.mihomoRequest (core/src/mihomo_ctl.rs)."))
     if "is_loopback()" not in ctl or "owned_socket" not in ctl or "fn allowed(" not in ctl or 'send(c, "GET", "/version"' not in ctl or "if !allowed(method, path)" not in ctl:

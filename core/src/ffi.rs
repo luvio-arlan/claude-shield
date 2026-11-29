@@ -669,6 +669,12 @@ pub unsafe extern "C" fn claude_shield_mihomo_request_json(method: *const c_char
     into_raw_c_string(serde_json::to_string(&out).ok())
 }
 
+/// Whether the user's own mihomo controller answers (discovers + caches it).
+#[no_mangle]
+pub extern "C" fn claude_shield_mihomo_available() -> bool {
+    crate::mihomo_ctl::discover(&ShieldConfig::load_cached()).is_some()
+}
+
 /// Same-region node failover: decide (none / notify / switch) from mihomo candidates + signals.
 ///
 /// # Safety

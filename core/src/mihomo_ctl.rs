@@ -8,7 +8,7 @@
 //! MIHOMO_LOOPBACK_ONLY contract:
 //! - Unix sockets must be owned by the current user; TCP controllers must be 127.0.0.1 / ::1 /
 //!   localhost. Nothing else is ever dialled.
-//! - Only `GET` and `PUT`, only `/version`, `/proxies…` and `/connections` (read). No traffic is
+//! - Only `GET` and `PUT`, only `/version`, `/configs` + `/connections` (read) and `/proxies…`. No traffic is
 //!   forwarded; responses are capped at 4 MiB.
 
 use crate::config::ShieldConfig;
@@ -150,7 +150,7 @@ pub fn allowed(method: &str, path: &str) -> bool {
     let p = path.split('?').next().unwrap_or("");
     let safe = !path.contains(['\r', '\n', ' ']) && path.starts_with('/');
     safe && match method {
-        "GET" => p == "/version" || p == "/connections" || p == "/proxies" || p.starts_with("/proxies/"),
+        "GET" => p == "/version" || p == "/configs" || p == "/connections" || p == "/proxies" || p.starts_with("/proxies/"),
         "PUT" => p.starts_with("/proxies/") && p.matches('/').count() == 2,
         _ => false,
     }
@@ -287,6 +287,7 @@ mod tests {
     fn whitelist_blocks_everything_but_read_and_select() {
         assert!(allowed("GET", "/proxies/%F0%9F%87%BA%F0%9F%87%B8/delay?url=x&timeout=3000"));
         assert!(allowed("PUT", "/proxies/Proxy"));
+        assert!(allowed("GET", "/configs"));
         assert!(!allowed("PUT", "/configs"));
         assert!(!allowed("DELETE", "/connections"));
         assert!(!allowed("PATCH", "/configs"));

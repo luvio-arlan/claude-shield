@@ -131,15 +131,15 @@ final class VnodeWatcher: @unchecked Sendable {
 /// Dual-layer proxy state monitor for Clash Verge Rev & Mihomo:
 /// 1) Kernel kqueue VNODE watchers on Clash Verge Rev / Mihomo config & bbolt `cache.db`
 ///    (works even when `external-controller` is disabled, 0% idle CPU, <350ms reaction).
-/// 2) Optional loopback HTTP controller fingerprint check when `external-controller` is enabled.
+/// 2) Controller fingerprint polling through core/src/mihomo_ctl.rs, which also reaches modern
+///    Clash Verge Rev service mode (TCP controller disabled, per-user Unix socket only).
 final class MihomoEventMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.local.claude.shield.mihomo.monitor", qos: .background)
     private var watchers: [VnodeWatcher] = []
     private var controllerTimer: DispatchSourceTimer?
-    private var controllerSession: URLSession?
     private var isPollingController = false
     private var lastControllerFingerprint: String?
-    private var controllerEndpoint: (baseURL: String, secret: String?)?
+    private var controllerAvailable = false
     private var consecutiveControllerFailures: Int = 0
     private var onProxyStateChanged: (@Sendable (String) -> Void)?
     private var isActive = false
@@ -147,7 +147,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
     private var isLowPower = false
 
     var hasRealtimeWatch: Bool {
-        queue.sync { !watchers.isEmpty || controllerEndpoint != nil }
+        queue.sync { !watchers.isEmpty || controllerAvailable }
     }
 
     func start(onChange: @escaping @Sendable (String) -> Void) {
@@ -211,7 +211,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self, self.isActive, self.isLowPower != lowPower else { return }
             self.isLowPower = lowPower
-            if !self.isPaused && self.controllerEndpoint != nil {
+            if !self.isPaused && self.controllerAvailable {
                 self.startControllerLoopLocked()
             }
         }
@@ -225,7 +225,6 @@ final class MihomoEventMonitor: @unchecked Sendable {
 
     deinit {
         controllerTimer?.cancel()
-        controllerSession?.invalidateAndCancel()
         for w in watchers { w.stop() }
     }
 
@@ -235,113 +234,22 @@ final class MihomoEventMonitor: @unchecked Sendable {
         isPollingController = false
         controllerTimer?.cancel()
         controllerTimer = nil
-        controllerSession?.invalidateAndCancel()
-        controllerSession = nil
         for w in watchers { w.stop() }
         watchers.removeAll()
-        controllerEndpoint = nil
+        controllerAvailable = false
         lastControllerFingerprint = nil
         consecutiveControllerFailures = 0
     }
 
-    private func ensureControllerSessionLocked() -> URLSession {
-        if let existing = controllerSession {
-            return existing
-        }
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 0.8
-        config.timeoutIntervalForResource = 1.2
-        config.connectionProxyDictionary = [:] // Strictly direct loopback, never proxied
-        let session = URLSession(configuration: config)
-        controllerSession = session
-        return session
-    }
-
-    private static func stripYamlScalar(_ raw: Substring) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty { return "" }
-        if let quote = trimmed.first, (quote == "\"" || quote == "'"), trimmed.count >= 2 {
-            if let endIdx = trimmed.dropFirst().firstIndex(of: quote) {
-                return String(trimmed[trimmed.index(after: trimmed.startIndex)..<endIdx])
-            }
-        }
-        let withoutComment = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? Substring(trimmed)
-        return withoutComment.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "'\"")))
-    }
-
-    private static func validatedLoopbackBaseURL(_ rawHostPort: String) -> String? {
-        let trimmed = rawHostPort.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        var normalized = trimmed
-        if normalized.hasPrefix(":") {
-            normalized = "127.0.0.1\(normalized)"
-        } else if normalized.hasPrefix("0.0.0.0:") {
-            normalized = "127.0.0.1:\(normalized.dropFirst("0.0.0.0:".count))"
-        } else if normalized.hasPrefix("*:") {
-            normalized = "127.0.0.1:\(normalized.dropFirst("*:".count))"
-        } else if normalized.hasPrefix("[::]:") {
-            normalized = "127.0.0.1:\(normalized.dropFirst("[::]:".count))"
-        }
-        let candidate = (normalized.hasPrefix("http://") || normalized.hasPrefix("https://"))
-            ? normalized
-            : "http://\(normalized)"
-        guard let url = URL(string: candidate),
-              let host = url.host?.lowercased(),
-              host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]" else {
-            // Strictly reject non-loopback controllers to prevent SSRF / Bearer secret leakage.
-            return nil
-        }
-        return candidate.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    }
-
+    /// Discovery lives in Rust (Unix socket in service mode, else loopback TCP from the YAML).
     private func refreshControllerDiscoveryLocked() {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let yamlPaths = [
-            "\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml",
-            "\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/verge.yaml",
-            "\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml",
-            "\(home)/.config/mihomo/config.yaml",
-            "\(home)/.config/clash/config.yaml",
-        ]
-
-        var foundHostPort: String?
-        var foundSecret: String?
-        for path in yamlPaths {
-            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
-            var sawExplicitEmptyController = false
-            for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                guard let firstChar = rawLine.first, firstChar != " ", firstChar != "\t", firstChar != "#" else {
-                    continue
-                }
-                if rawLine.hasPrefix("external-controller:") {
-                    let val = Self.stripYamlScalar(rawLine.dropFirst("external-controller:".count))
-                    if val.isEmpty {
-                        sawExplicitEmptyController = true
-                    } else if foundHostPort == nil {
-                        foundHostPort = val
-                    }
-                } else if rawLine.hasPrefix("secret:") && foundSecret == nil {
-                    let val = Self.stripYamlScalar(rawLine.dropFirst("secret:".count))
-                    if !val.isEmpty {
-                        foundSecret = val
-                    }
-                }
-            }
-            if foundHostPort != nil || sawExplicitEmptyController { break }
-        }
-
-        guard let hostPort = foundHostPort,
-              let baseURL = Self.validatedLoopbackBaseURL(hostPort) else {
-            controllerEndpoint = nil
-            return
-        }
-        controllerEndpoint = (baseURL, foundSecret)
+        controllerAvailable = CoreWorkerClient.shared.mihomoAvailable()
     }
 
     private func startControllerLoopLocked(intervalSeconds: Int? = nil) {
         controllerTimer?.cancel()
         controllerTimer = nil
-        guard !isPaused, controllerEndpoint != nil else { return }
+        guard !isPaused, controllerAvailable else { return }
 
         let interval = intervalSeconds ?? (isLowPower ? 20 : 6)
         let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -353,53 +261,28 @@ final class MihomoEventMonitor: @unchecked Sendable {
         timer.resume()
     }
 
-    private func buildControllerRequest(url: URL, secret: String?) -> URLRequest {
-        var req = URLRequest(url: url)
-        if let secret = secret, !secret.isEmpty {
-            req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
-        }
-        return req
+    private static func getJSON(_ path: String) -> [String: Any]? {
+        guard let r = CoreWorkerClient.shared.mihomoRequest(method: "GET", path: path, body: nil), r.ok else { return nil }
+        return (try? JSONSerialization.jsonObject(with: Data(r.body.utf8))) as? [String: Any]
     }
 
     private func pollLoopbackControllerAsyncLocked() {
-        guard isActive, !isPaused, !isPollingController, let endpoint = controllerEndpoint else { return }
-        guard let configsURL = URL(string: "\(endpoint.baseURL)/configs") else { return }
-        let proxiesURL = URL(string: "\(endpoint.baseURL)/proxies")
-
+        guard isActive, !isPaused, !isPollingController, controllerAvailable else { return }
         isPollingController = true
-        let session = ensureControllerSessionLocked()
         let group = DispatchGroup()
 
         var configJSON: [String: Any]?
         var proxiesJSON: [String: Any]?
         let stateLock = NSLock()
-
-        group.enter()
-        session.dataTask(with: buildControllerRequest(url: configsURL, secret: endpoint.secret)) { data, resp, _ in
-            defer { group.leave() }
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let data,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return
-            }
-            stateLock.lock()
-            configJSON = obj
-            stateLock.unlock()
-        }.resume()
-
-        if let proxiesURL {
+        for (path, isConfig) in [("/configs", true), ("/proxies", false)] {
             group.enter()
-            session.dataTask(with: buildControllerRequest(url: proxiesURL, secret: endpoint.secret)) { data, resp, _ in
+            DispatchQueue.global(qos: .utility).async {
                 defer { group.leave() }
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                      let data,
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    return
-                }
+                let obj = Self.getJSON(path)
                 stateLock.lock()
-                proxiesJSON = obj
+                if isConfig { configJSON = obj } else { proxiesJSON = obj }
                 stateLock.unlock()
-            }.resume()
+            }
         }
 
         group.notify(queue: queue) { [weak self] in
@@ -409,6 +292,9 @@ final class MihomoEventMonitor: @unchecked Sendable {
 
             guard let json = configJSON else {
                 self.consecutiveControllerFailures += 1
+                if self.consecutiveControllerFailures >= 2 {
+                    self.refreshControllerDiscoveryLocked() // controller restarted or moved
+                }
                 if self.consecutiveControllerFailures == 2 {
                     // Back off to 20s instead of permanently cancelling so restarted Clash auto-recovers.
                     self.startControllerLoopLocked(intervalSeconds: 20)

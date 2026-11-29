@@ -282,3 +282,10 @@
   - `NODE_SWITCH_OPT_IN`：默认关闭。
   - 以上规则都用“故意改坏”验证过会报错。第一版 `NODE_SWITCH_SAME_REGION` 把函数定义也当成了调用点，误报，已修正。
 - 测试：106 个全部通过，新增 node_switch 7 个、node_switch_exec 2 个、node_reputation 2 个、mihomo_ctl 5 个（其中一个是真实的 Unix 套接字通信）。
+
+### 修复：雷达的 mihomo 实时监听在 Clash Verge 服务模式下失效（2026-11-29）
+
+- 原因：`MihomoEventMonitor` 自己解析 yaml、用 URLSession 访问 TCP 控制端口。新版 Clash Verge Rev 在 `clash-verge.yaml` 里写的是 `external-controller: ''`，旧代码读到空值就直接放弃，所以控制器轮询从来没有启动过（只剩配置文件变动监听，而服务模式下真正的运行配置在 root 目录里，用户目录的文件不一定会变）。
+- 修复：发现和轮询都改为复用 `core/src/mihomo_ctl.rs`（新增 FFI `claude_shield_mihomo_available`，白名单新增只读的 `GET /configs`）。指纹（模式 / TUN / 端口 / 各组当前节点）和失败退避逻辑保持不变；连续失败时会重新发现控制器，mihomo 重启或套接字换了位置也能自动恢复。`KernelWatchers.swift` 从 495 行减到 381 行。
+- 实测：用户本机上 `mihomoAvailable: true`，`GET /configs` 返回 200（规则模式、TUN 已开启），`hasRealtimeWatch: true`。
+- 沉淀规则：`MIHOMO_LOOPBACK_ONLY` 扩展到 `MihomoEventMonitor`，监听代码里不能出现 URLSession / URLRequest，必须通过 `mihomoRequest` / `mihomoAvailable` 访问。

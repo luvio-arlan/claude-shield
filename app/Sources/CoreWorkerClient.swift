@@ -196,6 +196,11 @@ final class CoreWorkerClient: @unchecked Sendable {
         claude_shield_phone_check_stop()
     }
 
+    /// Whether a local mihomo controller (Unix socket or loopback TCP) answers right now.
+    func mihomoAvailable() -> Bool {
+        claude_shield_mihomo_available()
+    }
+
     func mihomoRequest(method: String, path: String, body: String?) -> MihomoResponseModel? {
         method.withCString { m in path.withCString { p in
             if let body { return body.withCString { b in decodeFFI(claude_shield_mihomo_request_json(m, p, b), as: MihomoResponseModel.self) } }
