@@ -30,6 +30,9 @@ description: >-
 | **⑦ 桌面版 & CLI 全谱系审计与急停** | CLI 包装器强制校验闸门并注入 `NODE_OPTIONS="--dns-result-order=ipv4first"`；桌面版绑定代理/禁 QUIC/禁非代理 WebRTC/`en-US` 偏好域锁定；实时审计 Electron 主进程与全部 `Claude Helper*` 子进程，结合 `SCDynamicStore` / `NWPathMonitor` / Mihomo 路由监听异常 0 秒断流 | 未受保护进程裸跑、代理切节点瞬间泄露或 Electron 子进程绕过代理 |
 | **⑧ 原版隐藏与登录接管** | 将 `/Applications/Claude.app` 移入 `~/.local/apps/` 并注销 Spotlight/Launchpad/Dock；系统级 URL 路由（`SystemURLRouter`）+ `open` / `$BROWSER` 拦截，精准将 Claude/Anthropic 登录授权导向 Aegis，非 Claude 链接透明转发回日常浏览器 | 误点原版应用裸连、自动更新复活双图标或 OAuth 弹窗拉起宿主机浏览器 |
 | **⑨ 沙盒静音与定时巡检** | 开启 `~/.claude/settings.json` 官方 macOS Seatbelt 沙盒、禁用遥测与后台自动更新；开机自启状态栏雷达 + 每日 09:30 自动安全巡检 | 多余遥测外联、Agent 越权或节点长期劣化无人察觉 |
+| **⑩ 防护记录时间线（v4.3）** | 本机 `shield-events.jsonl`（上限 2000 条）记录自动断流 / 恢复、按分钟聚合的拦截计数、纯净度变化、巡检与身份切换；控制台「防护记录」时间线 + 菜单栏「本周已自动保护 N 次」+ 每周一本地报告；只记类别和次数 | 保护在后台默默工作、用户看不见也不放心 |
+| **⑪ 扫码给手机体检（v4.3）** | 局域网一次性页面（128 位令牌、≤ 5 分钟、提交一次即失效），检测手机出口、地区、与 Mac 同出口、纯净度、WebRTC / IPv6、时区与语言；与电脑端共用 S / A / B / C / F 风险等级 | 手机端 Claude App 出口与电脑跨国、时区语言暴露 |
+| **⑫ 同地区自动换节点（v4.3，可选）** | 纯净度低 / 延迟持续劣化 / 出口无法核验时只在同一国家内换节点；全程断流、三点核验后放行；30 分钟 1 次、每天 3 次；默认仅提醒；通过本机 Unix 套接字或回环地址访问 mihomo | 节点变差时手动切换不及时，或跨国切换反而触发风控 |
 
 ---
 
