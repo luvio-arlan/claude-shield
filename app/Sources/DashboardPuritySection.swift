@@ -5,172 +5,190 @@ import SwiftUI
 extension ShieldDashboardView {
     func puritySectionContent(wide: Bool) -> some View {
         let fourCols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 4 : 2)
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 16) {
             if let p = vm.purity {
                 let pc = purityColor(p.purity_score)
                 HStack(spacing: 18) {
                     ZStack {
                         Circle()
                             .stroke(pc.opacity(0.15), lineWidth: 6.5)
-                            .frame(width: 78, height: 78)
+                            .frame(width: 80, height: 80)
                         Circle()
                             .trim(from: 0, to: CGFloat(max(0, min(100, p.purity_score))) / 100.0)
                             .stroke(pc, style: StrokeStyle(lineWidth: 6.5, lineCap: .round))
                             .rotationEffect(.degrees(-90))
-                            .frame(width: 78, height: 78)
+                            .frame(width: 80, height: 80)
                             .animation(.spring(response: 0.5, dampingFraction: 0.82), value: p.purity_score)
                         VStack(spacing: 1) {
                             Text("\(p.purity_score)")
-                                .font(.system(size: 22, weight: .bold, design: .rounded))
+                                .font(ShieldType.title1)
                                 .foregroundColor(pc)
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
                             Text("\(p.grade) 级")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(ShieldType.captionSemibold)
                                 .foregroundColor(labelColor)
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 4.5) {
-                        HStack(spacing: 7) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
                             Text(p.ip_type)
-                                .font(.system(size: 15.5, weight: .bold))
+                                .font(ShieldType.title3)
                                 .foregroundColor(inkPrimary)
-                            Text(p.country_code)
-                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                .foregroundColor(p.region_supported ? safeGreen : dangerRed)
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill((p.region_supported ? safeGreen : dangerRed).opacity(0.12)))
-                            Text("欺诈分 \(p.combined_fraud_score.map(String.init) ?? "-")")
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                .foregroundColor(labelColor)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045)))
+                            ShieldChip(
+                                text: p.country_code,
+                                tone: p.region_supported ? .good : .danger,
+                                palette: palette
+                            )
+                            ShieldChip(
+                                text: "综合风险 \(p.combined_fraud_score.map(String.init) ?? "—")",
+                                tone: .neutral,
+                                palette: palette
+                            )
                         }
 
                         Text(p.verdict)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(ShieldType.body2Semibold)
                             .foregroundColor(pc)
 
-                        Text("\(p.exit_ip)  ·  \(p.asn) · \(p.isp)")
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            .foregroundColor(inkPrimary.opacity(0.80))
+                        Text("\(p.exit_ip)  ·  \(p.asn) · \(p.city)")
+                            .font(ShieldType.monoCaption)
+                            .foregroundColor(labelColor)
                             .lineLimit(1)
-
-                        Text("\(p.country) · \(p.city)  ·  检测时间 \(p.checked_at)")
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundColor(subtleLabelColor)
+                            .textSelection(.enabled)
                     }
 
                     Spacer(minLength: 10)
 
-                    Button(action: { vm.runFullCheckup() }) {
-                        HStack(spacing: 5.5) {
-                            if vm.isAuditing {
-                                ProgressView().controlSize(.mini).scaleEffect(0.76)
-                            } else {
-                                Image(systemName: "sparkle.magnifyingglass")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                            }
-                            Text(vm.isAuditing ? "体检中..." : "重新体检")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .foregroundColor(palette.primaryCTAForeground)
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.primaryCTAGradient))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.primaryCTABorder, lineWidth: 0.7))
-                        .shadow(color: palette.primaryCTAShadow, radius: 5, y: 2)
+                    ShieldPrimaryButton(
+                        title: vm.isAuditing ? "体检中…" : "重新体检",
+                        icon: "sparkle.magnifyingglass",
+                        isLoading: vm.isAuditing,
+                        palette: palette
+                    ) {
+                        vm.runFullCheckup()
                     }
-                    .buttonStyle(SnappyButtonStyle(scale: 0.97))
-                    .disabled(vm.isAuditing)
                 }
-                .padding(18)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardSurface))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(pc.opacity(0.22), lineWidth: 0.85))
-                .shadow(color: cardShadow, radius: 6, y: 2)
+                .padding(22)
+                .background(RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous).fill(cardSurface))
+                .overlay(RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.9))
+                .shadow(color: cardShadow, radius: 5, y: 1.5)
 
                 LazyVGrid(columns: fourCols, spacing: 12) {
-                    dashboardLeakCard(title: "Claude 边缘", value: p.claude_edge_match ? (p.claude_colo ?? "一致") : "异常", tone: p.claude_edge_match ? .safe : .danger)
+                    dashboardLeakCard(title: "Claude 连通", value: p.claude_edge_match ? (p.claude_colo ?? "一致") : "异常", tone: p.claude_edge_match ? .safe : .danger)
                     dashboardLeakCard(title: "DNS 通道", value: p.dnsStatus.dashboardLabel, tone: p.dnsStatus.tone)
-                    dashboardLeakCard(title: "IPv6 隔离", value: p.ipv6_leak ? "检测到泄露!" : "已封闭", tone: p.ipv6_leak ? .danger : .safe)
-                    dashboardLeakCard(title: "时区对齐", value: p.timezone_aligned ? "完全对齐" : "存在偏移!", tone: p.timezone_aligned ? .safe : .warn)
+                    dashboardLeakCard(title: "IPv6 隔离", value: p.ipv6_leak ? "检测到泄露" : "已封闭", tone: p.ipv6_leak ? .danger : .safe)
+                    dashboardLeakCard(title: "时区对齐", value: p.timezone_aligned ? "完全一致" : "存在偏移", tone: p.timezone_aligned ? .safe : .warn)
                 }
 
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        Text("风险与纯净度审计明细")
-                            .font(.system(size: 12.5, weight: .semibold))
+                // BoardUI BarListCard: Multi-source Fraud Engine Breakdown (Symmetric Huber Fusion)
+                ShieldBarListCard(
+                    title: "多源风控评分明细",
+                    subtitle: "分值越低越纯净（0–100 · 鲁棒加权融合）",
+                    entries: [
+                        .init(id: "scamalytics", name: "Scamalytics", weightLabel: "权重 34%", score: p.scamalytics_score),
+                        .init(id: "ippure", name: "IPPure", weightLabel: "权重 30%", score: p.ippure_fraud_score),
+                        .init(id: "proxycheck", name: "ProxyCheck", weightLabel: "权重 21%", score: p.proxycheck_risk),
+                        .init(id: "ipquery", name: "IPQuery", weightLabel: "权重 15%", score: p.ipquery_risk)
+                    ],
+                    palette: palette
+                )
+
+                // Filterable Audit Factors Ledger
+                let warnCount = p.factors.filter { $0.severity != "good" }.count
+                let passCount = p.factors.filter { $0.severity == "good" }.count
+                let filteredFactors = p.factors.filter { f in
+                    switch purityFilter.value {
+                    case "warn": return f.severity != "good"
+                    case "good": return f.severity == "good"
+                    default: return true
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Text("检测项明细")
+                            .font(ShieldType.body2Semibold)
                             .foregroundColor(labelColor)
                         Spacer()
-                        Text("共 \(p.factors.count) 项")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundColor(subtleLabelColor)
+                        ShieldSegmentedControl(
+                            items: [
+                                .init(id: "all", title: "全部", badge: "\(p.factors.count)"),
+                                .init(id: "warn", title: "需关注", badge: "\(warnCount)", badgeColor: warnCount > 0 ? warnAmber : subtleLabelColor),
+                                .init(id: "good", title: "已通过", badge: "\(passCount)", badgeColor: safeGreen)
+                            ],
+                            selection: purityFilter.value,
+                            fullWidth: false,
+                            height: 28,
+                            palette: palette
+                        ) { purityFilter.value = $0 }
                     }
 
-                    VStack(spacing: 0) {
-                        ForEach(Array(p.factors.enumerated()), id: \.element.id) { idx, f in
-                            HStack(alignment: .center, spacing: 11) {
-                                Image(systemName: f.severity == "good" ? "checkmark.circle.fill" : (f.severity == "warn" ? "exclamationmark.triangle.fill" : "xmark.octagon.fill"))
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundColor(f.severity == "good" ? safeGreen : (f.severity == "warn" ? warnAmber : dangerRed))
-                                    .frame(width: 18)
+                    if filteredFactors.isEmpty {
+                        ShieldCard(palette: palette, padding: 20, radius: 14) {
+                            ShieldEmptyState(
+                                icon: "checkmark.seal.fill",
+                                title: "当前筛选下没有异常项",
+                                detail: "所有已检测指标均符合安全预期。",
+                                palette: palette
+                            )
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(filteredFactors.enumerated()), id: \.element.id) { idx, f in
+                                HStack(alignment: .top, spacing: 11) {
+                                    Image(systemName: f.severity == "good" ? "checkmark.circle.fill" : (f.severity == "warn" ? "exclamationmark.triangle.fill" : "xmark.octagon.fill"))
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(f.severity == "good" ? safeGreen : (f.severity == "warn" ? warnAmber : dangerRed))
+                                        .frame(width: 18)
+                                        .padding(.top, 1.5)
 
-                                Text(f.title)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundColor(inkPrimary)
-                                    .frame(width: 168, alignment: .leading)
-                                    .lineLimit(1)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(f.title)
+                                            .font(ShieldType.body2Semibold)
+                                            .foregroundColor(inkPrimary)
+                                        Text(f.detail)
+                                            .font(ShieldType.captionRegular)
+                                            .foregroundColor(labelColor)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .lineSpacing(2)
+                                    }
 
-                                Text(f.detail)
-                                    .font(.system(size: 11.5, weight: .regular))
-                                    .foregroundColor(labelColor)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .help(f.detail)
+                                    Spacer(minLength: 10)
 
-                                Spacer(minLength: 8)
+                                    if f.penalty < 0 {
+                                        let penColor = f.severity == "good" ? labelColor : (f.severity == "warn" ? warnAmber : dangerRed)
+                                        Text("\(f.penalty)")
+                                            .font(ShieldType.monoCaption)
+                                            .foregroundColor(penColor)
+                                            .padding(.horizontal, 8.5)
+                                            .padding(.vertical, 3)
+                                            .background(Capsule().fill(penColor.opacity(0.12)))
+                                    } else {
+                                        Text("通过")
+                                            .font(ShieldType.captionSemibold)
+                                            .foregroundColor(safeGreen.opacity(0.92))
+                                            .padding(.horizontal, 8.5)
+                                            .padding(.vertical, 3)
+                                            .background(Capsule().fill(safeGreen.opacity(isDark ? 0.14 : 0.08)))
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 11.5)
 
-                                if f.penalty < 0 {
-                                    let penColor = f.severity == "good" ? labelColor : (f.severity == "warn" ? warnAmber : dangerRed)
-                                    Text("\(f.penalty)")
-                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                        .foregroundColor(penColor)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(penColor.opacity(0.12)))
-                                } else {
-                                    Text("通过")
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundColor(safeGreen.opacity(0.85))
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(safeGreen.opacity(isDark ? 0.14 : 0.08)))
+                                if idx < filteredFactors.count - 1 {
+                                    Divider().overlay(dividerColor).padding(.leading, 45)
                                 }
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10.5)
-
-                            if idx < p.factors.count - 1 {
-                                Divider().overlay(dividerColor).padding(.leading, 45)
-                            }
                         }
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.75))
+                        .shadow(color: cardShadow, radius: 5, y: 1.5)
                     }
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.75))
-                    .shadow(color: cardShadow, radius: 5, y: 1.5)
                 }
             } else {
-                VStack(spacing: 12) {
-                    ProgressView().controlSize(.regular)
-                    Text("正在执行多源 IP 纯净度与 DNS/IPv6 泄露体检...")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(labelColor)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 64)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardSurface))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.75))
+                ShieldPuritySkeleton(palette: palette)
             }
         }
     }
@@ -189,26 +207,26 @@ extension ShieldDashboardView {
             color = dangerRed
             iconName = "xmark.octagon.fill"
         }
-        return VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(ShieldType.captionMedium)
                     .foregroundColor(labelColor)
                 Spacer()
                 Image(systemName: iconName)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 12.5))
                     .foregroundColor(color)
             }
             Text(value)
-                .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                .font(ShieldType.monoBody)
                 .foregroundColor(color)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 15)
+        .padding(.vertical, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(color.opacity(isDark ? 0.24 : 0.18), lineWidth: 0.75))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.85))
         .shadow(color: cardShadow, radius: 4, y: 1.5)
     }
 }

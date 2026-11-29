@@ -4,6 +4,7 @@ use crate::desktop_locale::{ensure_desktop_locale_pin, DesktopLocaleBackup, DESK
 use crate::detect::find_real_claude_cli;
 use crate::gate_ipc::{install_gate_launch_agent, remove_gate_launch_agent};
 use crate::guard::{current_uid, hide_original_claude_app};
+use crate::profiles::sync_primary_on_setup;
 use crate::uninstall::remove_launch_agent;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -27,6 +28,8 @@ pub struct SetupOptions {
     pub app_bundle_path: String,
     /// Deploy `/Applications/Aegis.app` from the copy embedded in `app_bundle_path`.
     pub install_aegis: bool,
+    /// Optional friendly label for the primary identity space.
+    pub profile_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,18 +58,18 @@ pub(crate) const OAUTH_INTERCEPTOR_SCRIPT: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
 shopt -s nocasematch
 for arg in "$@"; do
-  if [[ "${arg}" == *"claude.ai"* || "${arg}" == *"anthropic.com"* || "${arg}" == *"claude.com"* ]]; then
+  if [[ "${arg}" =~ ^https?://([^/?#]*\.)?(claude\.ai|anthropic\.com|claude\.com)(:|/|\?|#|$) || "${arg}" == *"claude.ai"* || "${arg}" == *"anthropic.com"* ]]; then
     CORE="$HOME/.local/bin/claude-shield-core"
     if [[ -x "${CORE}" ]]; then
       if OUT="$("${CORE}" aegis open-oauth --url "${arg}" --json 2>/dev/null)" && [[ "${OUT}" == *'"action":"opened"'* ]]; then
-        printf '\n\033[1;32m🛡️ [Claude Shield] 已在 Aegis 纯净浏览器中打开授权页（链接已同步复制到剪贴板）\033[0m\n' >&2
+        printf '\n\033[1;32m🛡️ [Claude Shield] 已在 Aegis 独立浏览器中打开授权页\033[0m\n' >&2
         exit 0
       fi
     fi
     printf '%s' "${arg}" | /usr/bin/pbcopy 2>/dev/null || true
-    printf '\n\033[1;33m🔒 [Claude Shield] 已拦截系统默认浏览器\033[0m\n' >&2
-    printf '\033[0;36m授权链接已复制到剪贴板，请粘贴到 Aegis 完成授权：\033[0m\n%s\n\n' "${arg}" >&2
-    /usr/bin/osascript -e 'display notification "授权链接已复制到剪贴板，请粘贴到 Aegis 完成授权。" with title "Claude Shield · 已拦截登录弹窗"' >/dev/null 2>&1 || true
+    printf '\n\033[1;33m🔒 [Claude Shield] 已拦截默认浏览器\033[0m\n' >&2
+    printf '\033[0;36m授权链接已复制到剪贴板，请粘贴到 Aegis 完成登录：\033[0m\n%s\n\n' "${arg}" >&2
+    /usr/bin/osascript -e 'display notification "授权链接已复制到剪贴板，请粘贴到 Aegis 完成登录。" with title "Claude Shield · 已拦截登录链接"' >/dev/null 2>&1 || true
     exit 0
   fi
 done
@@ -145,12 +148,15 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     }
 }
 
-fn install_launch_agent(plist_path: &Path, content: &str) -> bool {
+fn install_launch_agent(cfg: &ShieldConfig, plist_path: &Path, content: &str) -> bool {
     if let Some(parent) = plist_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     if fs::write(plist_path, content).is_err() {
         return false;
+    }
+    if !crate::aegis_install::is_real_home(cfg) {
+        return true;
     }
     let gui = format!("gui/{}", current_uid());
     let p = plist_path.to_string_lossy().to_string();
@@ -250,6 +256,13 @@ pub fn run_setup(cfg: &ShieldConfig, opts: &SetupOptions) -> SetupReport {
         if opts.hide_original { "1\n" } else { "0\n" },
     );
     let _ = fs::write(config_dir.join("setup_complete"), "1\n");
+    sync_primary_on_setup(
+        cfg,
+        &clean_ip,
+        opts.proxy_port,
+        &clean_tz,
+        opts.profile_name.as_deref(),
+    );
     actions.push(format!(
         "已锁定白名单出口 IP {} · 上游代理 :{} · 0ms 闸门 {} · 时区 {}",
         clean_ip,
@@ -518,11 +531,11 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
 "#,
             exec = xml_escape(&app_exec)
         );
-        if install_launch_agent(&radar_plist, &plist_xml) {
+        if install_launch_agent(&updated_cfg, &radar_plist, &plist_xml) {
             actions.push("已开启开机自启状态栏雷达 (LaunchAgent)".to_string());
         }
     } else {
-        remove_launch_agent(&radar_plist);
+        remove_launch_agent(&updated_cfg, &radar_plist);
     }
 
     let patrol_plist = agents_dir.join("com.local.claude.shield.patrol.plist");
@@ -555,11 +568,11 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
             core = xml_escape(&core_path),
             log = xml_escape(&log_path)
         );
-        if install_launch_agent(&patrol_plist, &patrol_xml) {
+        if install_launch_agent(&updated_cfg, &patrol_plist, &patrol_xml) {
             actions.push("已开启每日 09:30 自动 IP 纯净度巡检".to_string());
         }
     } else {
-        remove_launch_agent(&patrol_plist);
+        remove_launch_agent(&updated_cfg, &patrol_plist);
     }
 
     SetupReport {
@@ -622,6 +635,7 @@ mod tests {
             oauth_browser_mode: "aegis".to_string(),
             app_bundle_path: "/Applications/Claude Shield.app".to_string(),
             install_aegis: false,
+            profile_name: None,
         };
         let report = run_setup(&cfg, &opts);
         assert!(!report.ok);
@@ -655,6 +669,7 @@ mod tests {
             oauth_browser_mode: "aegis".to_string(),
             app_bundle_path: "/Applications/Claude Shield.app".to_string(),
             install_aegis: false,
+            profile_name: None,
         };
         let report = run_setup(&cfg, &opts);
         assert!(report.ok);

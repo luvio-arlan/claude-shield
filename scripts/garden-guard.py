@@ -79,6 +79,20 @@ def check_swift_guardrails(errors: list[str]) -> None:
                 )
             )
 
+    for pop_name in ("PopoverView.swift", "PopoverSections.swift"):
+        pop_path = APP_SOURCES_DIR / pop_name
+        if pop_path.exists():
+            pop_fonts = re.findall(r"\.font\(\.system\(size:\s*([0-9]+(?:\.[0-9]+)?)", pop_path.read_text(encoding="utf-8"))
+            too_small_pop = [s for s in pop_fonts if float(s) < 11.0]
+            if too_small_pop:
+                errors.append(
+                    fail(
+                        "NO_MICRO_FONT_POPOVER",
+                        f"Found sub-11pt micro-fonts in app/Sources/{pop_name}: {sorted(set(too_small_pop))}.",
+                        "Keep Popover typography >= 11pt so status text, badges, and purity scores remain crisp on Retina displays.",
+                    )
+                )
+
     if "cacheDisplay(in:" in all_swift:
         errors.append(
             fail(
@@ -124,6 +138,14 @@ def check_swift_guardrails(errors: list[str]) -> None:
                         "Handle errors explicitly or return a safe fallback instead of crashing the resident menu bar app.",
                     )
                 )
+        if re.search(r"static\s+let\s+decoder\s*=\s*JSONDecoder\(\)", text):
+            errors.append(
+                fail(
+                    "NO_SHARED_JSON_DECODER",
+                    f"Found shared `static let decoder = JSONDecoder()` in {rel}.",
+                    "Instantiate `JSONDecoder()` per call since Foundation's JSONDecoder is not thread-safe across concurrent Swift tasks.",
+                )
+            )
 
     app_delegate_path = APP_SOURCES_DIR / "AppDelegate.swift"
     if app_delegate_path.exists():
@@ -391,6 +413,9 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
         ("AegisStatus", "AegisStatusModel"),
         ("AegisLaunchOutcome", "AegisLaunchOutcomeModel"),
         ("ProtectionReport", "ProtectionReportModel"),
+        ("IdentityProfile", "IdentityProfileModel"),
+        ("ProfileStoreSnapshot", "ProfileStoreModel"),
+        ("ProfileActionOutcome", "ProfileActionOutcomeModel"),
     ]
     for rust_name, swift_name in dto_pairs:
         r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
@@ -423,6 +448,8 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
         ("AegisRuntime", "AegisRuntimeModel", True),
         ("GateJson", "AegisExitCheckModel", False),
         ("ProxyGateStatus", "AegisGateStateModel", False),
+        ("IdentityProfile", "AegisProfileSummaryModel", False),
+        ("ProfileStoreSnapshot", "AegisProfileStoreModel", False),
     ):
         r_fields = set(parse_rust_struct_fields(all_rust, rust_name))
         s_fields = set(parse_swift_struct_fields(aegis_text, swift_name))
@@ -526,6 +553,9 @@ def check_aegis_invariants(errors: list[str]) -> None:
     engine = texts.get("AegisEngine.swift", "")
     tab = texts.get("AegisTab.swift", "")
     main = texts.get("main.swift", "")
+    toolbar = texts.get("AegisToolbarView.swift", "")
+    win_ctrl = texts.get("AegisWindowController.swift", "")
+    store = texts.get("AegisStore.swift", "")
     checks = [
         ("AEGIS_ENGINE_TIMEZONE_PIN", "timeZoneOverride" in engine and 'responds(to: NSSelectorFromString("setTimeZoneOverride:"))' in engine,
          "Pin the timezone at the ENGINE level via a guarded `_WKProcessPoolConfiguration.timeZoneOverride` (pages + iframes + Web Workers)."),
@@ -534,9 +564,27 @@ def check_aegis_invariants(errors: list[str]) -> None:
         ("AEGIS_WEBRTC_DISABLED", '"peerConnectionEnabled"' in engine,
          "Disable RTCPeerConnection at the engine level (`peerConnectionEnabled = false`, guarded by responds(to:))."),
         ("AEGIS_PERSISTENT_ISOLATED_STORE", "WKWebsiteDataStore(forIdentifier:" in engine,
-         "Use one persistent `WKWebsiteDataStore(forIdentifier:)` identity store, isolated from Safari/Chrome."),
+         "Use persistent per-identity `WKWebsiteDataStore(forIdentifier:)` containers, isolated from Safari/Chrome."),
         ("AEGIS_LOADS_WAIT_FOR_GUARD", "host?.guardReady == true" in tab,
          "AegisTab.load must hold the URL until AegisGuard has verified the exit (no network before verification)."),
+        ("AEGIS_CONTENT_BLOCKER_HARDENING",
+         "WKContentRuleListStore" in engine and "127\\\\." in engine and "third-party" in engine and "^(https?|wss?)" not in engine,
+         "Compile native 0ms C++ WKContentRuleList blocking remote localhost/LAN port scans and third-party telemetry trackers (with zero `|` regex disjunctions)."),
+        ("AEGIS_NO_INTERFERING_NSTOOLBAR", "window.toolbar =" not in win_ctrl and "safeAreaRegions = []" in win_ctrl,
+         "Do not attach an empty NSToolbar on AegisWindowController (macOS 26+ clips the top tab strip); keep safeAreaRegions = []."),
+        ("AEGIS_NO_GLOBAL_BG_WINDOW_DRAG", "isMovableByWindowBackground = true" not in win_ctrl,
+         "Keep `isMovableByWindowBackground = false` on AegisWindowController and scope window dragging to the tab strip so start-page SwiftUI buttons (e.g. Recheck) never lose clicks."),
+        ("AEGIS_ESSENTIAL_NAV_CONTROLS", '"house"' in toolbar and "goHomeSelected()" in toolbar and '"arrow.clockwise"' in toolbar,
+         "Keep Back, Forward, Reload and Home controls visible and functional in AegisToolbarView."),
+        ("AEGIS_LOCAL_ONLY_OMNIBOX", bool(store) and "URLSession" not in store,
+         "Keep AegisStore omnibox suggestions 100% local (never call URLSession on keystrokes)."),
+        ("AEGIS_PER_PROFILE_SESSION",
+         "AegisSession.load(profileID:" in texts.get("AegisAppDelegate.swift", "")
+         and "session.json" in texts.get("AegisWindowController.swift", ""),
+         "Namespace AegisSession storage per profile ID (`profiles/<id>/session.json`) so switching identity spaces never leaks open tabs."),
+        ("AEGIS_NO_CRYPTIC_BANG_UI",
+         all("bangPrefix" not in t and not re.search(r'"!(g|d|p|b)"', t) for t in texts.values()),
+         "Do not expose cryptic `!g`/`!d`/`!p`/`!b` bang symbols in Aegis UI; use clear plain-language search engine subtitles."),
     ]
     pin_idx = main.find("AegisIdentityPin.pinLanguage()")
     app_idx = main.find("NSApplication.shared")
@@ -549,8 +597,80 @@ def check_aegis_invariants(errors: list[str]) -> None:
         if re.search(r"Intl\.DateTimeFormat\s*=|Date\.prototype\.getTimezoneOffset\s*=|Object\.defineProperty\(\s*navigator", text):
             errors.append(fail("NO_JS_IDENTITY_SHIM", f"browser/Sources/{name} overrides Date/Intl/navigator in JavaScript.", "Identity must be pinned in the engine; JS shims are detectable and leak through workers."))
     toolchain = TOOLCHAIN_SH.read_text(encoding="utf-8") if TOOLCHAIN_SH.exists() else ""
-    if "CFBundleURLTypes" in toolchain or "CFBundleURLSchemes" in toolchain:
-        errors.append(fail("AEGIS_NO_URL_HANDLER", "An app Info.plist template declares URL types.", "Aegis must never claim http(s): links from other apps must not land in the isolated Claude identity."))
+    aegis_block_match = re.search(r"assemble_aegis_bundle\(\)\s*\{.*?\n\}", toolchain, re.S)
+    aegis_block = aegis_block_match.group(0) if aegis_block_match else toolchain
+    if "CFBundleURLTypes" in aegis_block or "CFBundleURLSchemes" in aegis_block:
+        errors.append(fail("AEGIS_NO_URL_HANDLER", "Aegis Info.plist template declares URL types.", "Aegis must never claim http(s): links from other apps must not land in the isolated Claude identity."))
+
+
+def check_kernel_pf_and_commercial_ux(errors: list[str]) -> None:
+    """Zero-fake kernel pf verification, legacy profile UUID preservation & BoardUI commercial UX invariants."""
+    pf_rs = (ROOT / "core" / "src" / "pf_guard.rs").read_text(encoding="utf-8")
+    guard_rs = (ROOT / "core" / "src" / "guard.rs").read_text(encoding="utf-8")
+    profiles_rs = (ROOT / "core" / "src" / "profiles.rs").read_text(encoding="utf-8")
+    palette_sw = (APP_SOURCES_DIR / "ShieldPalette.swift").read_text(encoding="utf-8")
+    emblem_sw = (APP_SOURCES_DIR / "AegisEmblem.swift").read_text(encoding="utf-8")
+    launch_sw = (APP_SOURCES_DIR / "LaunchGuardView.swift").read_text(encoding="utf-8")
+    dash_state = (APP_SOURCES_DIR / "DashboardState.swift").read_text(encoding="utf-8")
+    onboard_path = APP_SOURCES_DIR / "OnboardingWizardView.swift"
+
+    checks = [
+        ("PF_GUARD_ZERO_FAKE_STATUS",
+         "|| permission_denied" not in pf_rs and "kern.bootsessionuuid" in pf_rs and "meta.uid() != 0" in pf_rs and "is_pf_kernel_verified()" in guard_rs,
+         "Never fake pf_guard active status on permission errors; require root-owned receipt bound to live kern.bootsessionuuid + anchor hash."),
+        ("PF_GUARD_BOOT_AND_RESET",
+         "boot_reload_pf_guard" in pf_rs and "PF_DAEMON_PLIST" in pf_rs and "remove_pf_launch_daemon()" in pf_rs,
+         "Keep boot-persistent LaunchDaemon and full one-click reset/restore in core/src/pf_guard.rs."),
+        ("PROFILE_LEGACY_UUID_PRESERVED",
+         'DEFAULT_PRIMARY_STORE_UUID: &str = "6a3e615c-ae61-4c1d-9e3a-5a1d0000a361"' in profiles_rs,
+         "Preserve the legacy v4.0 primary Aegis store UUID so upgrading users keep existing logins/cookies."),
+        ("BOARDUI_TOKENS_AND_MOTION",
+         "enum ShieldMotion" in palette_sw and "enum ShieldType" in palette_sw and "struct ShieldTonalPressStyle" in palette_sw and "accessibilityReduceMotion" in palette_sw,
+         "Keep BoardUI-aligned SwiftUI motion, typography, tonal press style, and reduced-motion guards in app/Sources/ShieldPalette.swift."),
+        ("AEGIS_BRAND_SINGLE_SOURCE",
+         "enum AegisBrand" in emblem_sw and "slogan" in emblem_sw,
+         "Keep Aegis brand slogan & emblem geometry in app/Sources/AegisEmblem.swift as the single source of truth."),
+        ("LAUNCH_GUARD_WIDE_LAYOUT",
+         ".frame(width: 640)" in launch_sw and ".frame(width: 432)" not in launch_sw,
+         "Keep LaunchGuardView at wide 640pt commercial layout with warm mineral amber/coral styling (never revert to cramped 432pt)."),
+        ("COMMERCIAL_ONBOARDING_DEFAULT_PF",
+         onboard_path.exists() and "enableSystemPfGuard: Bool = true" in dash_state,
+         "Keep the 4-step OnboardingWizardView with System-Level Anti-Leak defaulting to ON (with transparent disclosure & 1-click restore)."),
+    ]
+    vm_sw = (APP_SOURCES_DIR / "ShieldViewModel.swift").read_text(encoding="utf-8")
+    vm_act_sw = (APP_SOURCES_DIR / "ShieldViewModelActions.swift").read_text(encoding="utf-8")
+    app_del_sw = (APP_SOURCES_DIR / "AppDelegate.swift").read_text(encoding="utf-8")
+    router_path = APP_SOURCES_DIR / "SystemURLRouter.swift"
+    gate_ipc_rs = (ROOT / "core" / "src" / "gate_ipc.rs").read_text(encoding="utf-8")
+    setup_rs = (ROOT / "core" / "src" / "setup.rs").read_text(encoding="utf-8")
+    vault_rs = (ROOT / "core" / "src" / "app_vault.rs").read_text(encoding="utf-8")
+
+    checks.extend([
+        ("PF_DAEMON_ROOT_OWNED_HELPER",
+         'PF_HELPER_PATH: &str = "/Library/PrivilegedHelperTools/com.local.claude.shield.pf"' in pf_rs
+         and "write_atomic_root_file(PF_HELPER_PATH" in pf_rs,
+         "Copy the pf boot helper binary into root-owned /Library/PrivilegedHelperTools/com.local.claude.shield.pf (0:0 0755) and point LaunchDaemon exclusively to it."),
+        ("GATE_INTERACTIVE_QOS",
+         "<string>Interactive</string>" in gate_ipc_rs and "<string>Background</string>" not in gate_ipc_rs,
+         "Run the 0ms proxy gate LaunchAgent with ProcessType=Interactive so Apple Silicon does not throttle traffic on E-cores."),
+        ("GATE_NO_DIRECT_PORT_BYPASS",
+         "let allowed_ports: Vec<u16> = if cfg.gate_enabled && gate_st.running {" in guard_rs and "vec![cfg.gate_port]" in guard_rs,
+         "When the 0ms proxy gate is active, require Claude processes to bind strictly to cfg.gate_port (no direct proxy_port bypass)."),
+        ("HERMETIC_IS_REAL_HOME_GUARD",
+         "is_real_home" in setup_rs and "is_real_home" in vault_rs and "is_real_home" in gate_ipc_rs,
+         "Guard all launchctl, /Applications, and Dock mutations behind aegis_install::is_real_home so unit tests remain 100% hermetic."),
+        ("AEGIS_LIVE_WORKSPACE_OBSERVER",
+         "didLaunchApplicationNotification" in vm_sw and "didTerminateApplicationNotification" in vm_sw
+         and "isAegisNotification" in vm_sw and "handleAegisRunningChange" in vm_sw,
+         "Observe NSWorkspace launch/terminate for Aegis (com.local.claude.shield.aegis) in ShieldViewModel.swift so live running dots/badges update immediately without waiting for tab switches."),
+        ("SYSTEM_OAUTH_ROUTER_CONSISTENCY",
+         router_path.exists() and "SystemURLRouter.handleIncomingURLs" in app_del_sw
+         and "SystemURLRouter.restorePreviousDefaultBrowser()" in vm_act_sw,
+         "Route macOS http(s) Claude/Anthropic login URLs through Claude Shield's SystemURLRouter (never Aegis directly) and restore the user's previous browser on uninstall."),
+    ])
+    for code, ok, fix in checks:
+        if not ok:
+            errors.append(fail(code, f"Invariant `{code}` is violated.", fix))
 
 
 def check_desktop_locale_pin(errors: list[str]) -> None:
@@ -617,35 +737,15 @@ def check_shell_and_single_rule_entry(errors: list[str]) -> None:
     for sh in sorted((ROOT / "scripts").glob("*.sh")):
         proc = subprocess.run(["bash", "-n", str(sh)], capture_output=True, text=True)
         if proc.returncode != 0:
-            errors.append(
-                fail(
-                    "SHELL_SYNTAX",
-                    f"Syntax error in {sh.relative_to(ROOT)}: {proc.stderr.strip()}",
-                    "Fix bash syntax errors before committing.",
-                )
-            )
-
-    for sh in sorted((ROOT / "scripts").glob("*.sh")):
+            errors.append(fail("SHELL_SYNTAX", f"Syntax error in {sh.relative_to(ROOT)}: {proc.stderr.strip()}", "Fix bash syntax errors before committing."))
         if re.search(r"\b(pkill|pgrep)\b", sh.read_text(encoding="utf-8")):
-            errors.append(
-                fail(
-                    "NO_PKILL_PGREP",
-                    f"{sh.relative_to(ROOT)} uses pkill/pgrep.",
-                    "pkill/pgrep silently fail on recent macOS (sysmond unavailable); use `quit_process` from scripts/toolchain.sh or `killall`.",
-                )
-            )
+            errors.append(fail("NO_PKILL_PGREP", f"{sh.relative_to(ROOT)} uses pkill/pgrep.", "Use `quit_process` from scripts/toolchain.sh or `killall`."))
 
     if not (ROOT / "AGENTS.md").exists():
         errors.append(fail("SINGLE_AI_RULE_ENTRY", "Missing AGENTS.md at repo root.", "Maintain AGENTS.md as the single AI rule entry."))
     for forbidden in (ROOT / "CLAUDE.md", ROOT / ".cursorrules", ROOT / ".cursor" / "rules"):
         if forbidden.exists():
-            errors.append(
-                fail(
-                    "SINGLE_AI_RULE_ENTRY",
-                    f"Found duplicate rule file/dir `{forbidden.relative_to(ROOT)}`.",
-                    "Keep AGENTS.md as the sole AI rule entry and remove duplicate rule files.",
-                )
-            )
+            errors.append(fail("SINGLE_AI_RULE_ENTRY", f"Found duplicate rule file/dir `{forbidden.relative_to(ROOT)}`.", "Keep AGENTS.md as the sole AI rule entry."))
 
 
 def check_line_ratchet_and_markers(errors: list[str]) -> None:
@@ -656,22 +756,10 @@ def check_line_ratchet_and_markers(errors: list[str]) -> None:
         lines = path.read_text(encoding="utf-8").splitlines()
         limit = LINE_RATCHET.get(rel, DEFAULT_MAX_LINES)
         if len(lines) > limit:
-            errors.append(
-                fail(
-                    "FILE_LINE_RATCHET",
-                    f"{rel} has {len(lines)} lines (ceiling: {limit}).",
-                    "Split cohesive modules into dedicated files instead of growing monolithic files.",
-                )
-            )
+            errors.append(fail("FILE_LINE_RATCHET", f"{rel} has {len(lines)} lines (ceiling: {limit}).", "Split cohesive modules instead of growing monolithic files."))
         for idx, line in enumerate(lines, start=1):
             if todo_re.search(line):
-                errors.append(
-                    fail(
-                        "NO_STALE_MARKER",
-                        f"Found stale marker at {rel}:{idx}: {line.strip()}",
-                        "Resolve the item or open a tracked issue instead of leaving stale markers in source.",
-                    )
-                )
+                errors.append(fail("NO_STALE_MARKER", f"Found stale marker at {rel}:{idx}: {line.strip()}", "Resolve the item instead of leaving stale markers in source."))
 
 
 def main() -> int:
@@ -682,6 +770,7 @@ def main() -> int:
     check_version_parity(errors)
     check_toolchain_single_source(errors)
     check_aegis_invariants(errors)
+    check_kernel_pf_and_commercial_ux(errors)
     check_desktop_locale_pin(errors)
     check_product_simplicity(errors)
     check_ffi_header_parity(errors)

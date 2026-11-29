@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Rust Core Data Models
 
-struct ChannelProbeModel: Codable, Sendable {
+struct ChannelProbeModel: Codable, Sendable, Equatable {
     let ip: String
     let latency_ms: Int?
     let colo: String?
@@ -13,14 +13,31 @@ struct ChannelProbeModel: Codable, Sendable {
     let reachable: Bool
 }
 
-struct ApiLatencyModel: Codable, Sendable {
+struct ApiLatencyModel: Codable, Sendable, Equatable {
     let warm_rtt_ms: Int?
     let cold_connect_ms: Int?
     let jitter_ms: Int?
     let status_code: Int?
+    let p95_rtt_ms: Int?
+    let sample_age_secs: Int?
+    let recent_rtts: [Int]?
+    let grade: String?
+
+    var sparklineSamples: [Int] { recent_rtts ?? [] }
+    var isStale: Bool { (sample_age_secs ?? 0) >= 90 }
+    var resolvedGrade: String {
+        if let g = grade, !g.isEmpty { return g }
+        guard let ms = warm_rtt_ms else { return "—" }
+        let p95 = p95_rtt_ms ?? ms
+        let jit = jitter_ms ?? 0
+        if ms <= 200 && p95 <= 280 && jit <= 20 { return "S" }
+        if ms <= 320 && p95 <= 480 && jit <= 45 { return "A" }
+        if ms <= 520 && p95 <= 800 { return "B" }
+        return "C"
+    }
 }
 
-struct LocalDefenseModel: Codable, Sendable {
+struct LocalDefenseModel: Codable, Sendable, Equatable {
     let oauth_locked: Bool
     let original_hidden: Bool
     let original_app_exposed: Bool
@@ -154,7 +171,16 @@ struct TelemetrySnapshot: Codable, Sendable {
         proxy: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
         tun: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
         claude_edge: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
-        api_latency: ApiLatencyModel(warm_rtt_ms: nil, cold_connect_ms: nil, jitter_ms: nil, status_code: nil),
+        api_latency: ApiLatencyModel(
+            warm_rtt_ms: nil,
+            cold_connect_ms: nil,
+            jitter_ms: nil,
+            status_code: nil,
+            p95_rtt_ms: nil,
+            sample_age_secs: nil,
+            recent_rtts: nil,
+            grade: nil
+        ),
         defenses: LocalDefenseModel(
             oauth_locked: false,
             original_hidden: false,
@@ -443,14 +469,26 @@ struct PfGuardStatusModel: Codable, Sendable {
     let anchor_name: String
     let anchor_file_exists: Bool
     let pf_conf_hooked: Bool
+    let launch_daemon_installed: Bool
+    let kernel_verified: Bool
     let active_rules_count: Int
     let active: Bool
+    let loaded_rules: String
+    let verified_at: String?
     let note: String
+
+    var hasAnySystemArtifact: Bool {
+        anchor_file_exists || pf_conf_hooked || launch_daemon_installed || active
+    }
 }
 
 // MARK: - Aegis (the single isolated browser) & Autopilot
 
 struct AegisIdentityModel: Codable, Sendable, Equatable {
+    let profile_id: String
+    let profile_name: String
+    let profile_color: String
+    let store_uuid: String
     let timezone: String
     let language: String
     let accept_language: String
@@ -491,4 +529,37 @@ struct ProtectionReportModel: Codable, Sendable {
     let aegis_path: String?
     let actions: [String]
     let warnings: [String]
+}
+
+// MARK: - Multi-Identity Spaces
+
+struct IdentityProfileModel: Codable, Sendable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let color: String
+    let expected_ip: String
+    let proxy_port: Int
+    let target_tz: String
+    let store_uuid: String
+    let cli_config_dir: String?
+    let is_primary: Bool
+
+    var cityName: String {
+        target_tz.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? target_tz
+    }
+}
+
+struct ProfileStoreModel: Codable, Sendable, Equatable {
+    let active_profile_id: String
+    let profiles: [IdentityProfileModel]
+
+    var activeProfile: IdentityProfileModel? {
+        profiles.first { $0.id == active_profile_id } ?? profiles.first
+    }
+}
+
+struct ProfileActionOutcomeModel: Codable, Sendable {
+    let ok: Bool
+    let message: String
+    let store: ProfileStoreModel
 }

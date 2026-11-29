@@ -17,12 +17,17 @@ final class ShieldViewModel: ObservableObject {
     @Published var gateStatus: ProxyGateStatusModel?
     @Published var pfStatus: PfGuardStatusModel?
     @Published var aegisStatus: AegisStatusModel?
+    @Published var profileStore: ProfileStoreModel?
     @Published var selectedTab: ShieldTab = .radar
     @Published var isRefreshing: Bool = false
     @Published var isAuditing: Bool = false
     @Published var isCheckingLaunch: Bool = false
     @Published var isOpeningAegis: Bool = false
     @Published var isTogglingPf: Bool = false
+    @Published var isMutatingProfile: Bool = false
+    @Published var dismissedPfReminder: Bool {
+        didSet { UserDefaults.standard.set(dismissedPfReminder, forKey: "dismissedPfReminder") }
+    }
     @Published var autoKillOnBreach: Bool {
         didSet { UserDefaults.standard.set(autoKillOnBreach, forKey: "autoKillOnBreach") }
     }
@@ -57,6 +62,8 @@ final class ShieldViewModel: ObservableObject {
     private var purityTimer: Timer?
     private var updateTimer: Timer?
     private var pathMonitor: NWPathMonitor?
+    private let routeWatcher = SystemRouteWatcher()
+    private var lastHadUtun: Bool = false
     private var workspaceObservers: [NSObjectProtocol] = []
     private var powerObserver: NSObjectProtocol?
     private var vnodeWatchers: [VnodeWatcher] = []
@@ -81,6 +88,7 @@ final class ShieldViewModel: ObservableObject {
     var isUIVisible: Bool { isPopoverVisible || isDashboardVisible }
 
     init() {
+        self.dismissedPfReminder = UserDefaults.standard.bool(forKey: "dismissedPfReminder")
         self.autoKillOnBreach = UserDefaults.standard.object(forKey: "autoKillOnBreach") as? Bool ?? true
         self.dismissedUpdateVersion = UserDefaults.standard.string(forKey: "dismissedUpdateVersion")
         let cachedSnap = RustCoreBridge.loadCachedTelemetry() ?? .initial
@@ -96,6 +104,7 @@ final class ShieldViewModel: ObservableObject {
         pathDebounceTask?.cancel()
         toastDismissTask?.cancel()
         pathMonitor?.cancel()
+        routeWatcher.stop()
         mihomoMonitor.stop()
         for w in vnodeWatchers { w.stop() }
         for observer in workspaceObservers {
@@ -200,6 +209,19 @@ final class ShieldViewModel: ObservableObject {
         return app.localizedName == "Claude"
     }
 
+    nonisolated private static func isAegisNotification(_ notification: Notification) -> Bool {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+            return false
+        }
+        if app.bundleIdentifier == SystemURLRouter.aegisBundleID { return true }
+        if app.bundleURL?.lastPathComponent == "Aegis.app" { return true }
+        return app.executableURL?.lastPathComponent == "Aegis"
+    }
+
+    static var isAegisProcessRunning: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: SystemURLRouter.aegisBundleID).isEmpty
+    }
+
     func startMonitoring(initialFullProbe: Bool = false) {
         refresh(force: true, mode: initialFullProbe ? .full : .light)
         rescheduleTimer()
@@ -245,9 +267,14 @@ final class ShieldViewModel: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            guard Self.isClaudeDesktopNotification(note) else { return }
-            Task { @MainActor in
-                self?.auditDefensesImmediately()
+            if Self.isClaudeDesktopNotification(note) {
+                Task { @MainActor in
+                    self?.auditDefensesImmediately()
+                }
+            } else if Self.isAegisNotification(note) {
+                Task { @MainActor in
+                    self?.handleAegisRunningChange(running: true)
+                }
             }
         }
 
@@ -256,9 +283,14 @@ final class ShieldViewModel: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            guard Self.isClaudeDesktopNotification(note) else { return }
-            Task { @MainActor in
-                self?.auditDefensesImmediately()
+            if Self.isClaudeDesktopNotification(note) {
+                Task { @MainActor in
+                    self?.auditDefensesImmediately()
+                }
+            } else if Self.isAegisNotification(note) {
+                Task { @MainActor in
+                    self?.handleAegisRunningChange(running: false)
+                }
             }
         }
 
@@ -312,6 +344,7 @@ final class ShieldViewModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.isScreenOff = true
+                self.mihomoMonitor.setLowPowerMode(true)
                 self.rescheduleTimer()
             }
         }
@@ -324,6 +357,7 @@ final class ShieldViewModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.isScreenOff = false
+                self.mihomoMonitor.setLowPowerMode(self.isLowPowerMode)
                 self.rescheduleTimer()
                 guard !self.isSystemAsleep else { return }
                 let isStale = self.lastRefreshAt.map { Date().timeIntervalSince($0) >= 3.0 } ?? true
@@ -345,16 +379,26 @@ final class ShieldViewModel: ObservableObject {
         pathMonitor?.cancel()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            let interfaces = path.availableInterfaces.map(\.name).sorted().joined(separator: ",")
-            let sig = "\(path.status)|\(interfaces)|\(path.isExpensive)|\(path.isConstrained)"
+            let ifaceNames = path.availableInterfaces.map(\.name).sorted()
+            let hasUtun = ifaceNames.contains { $0.hasPrefix("utun") }
+            let satisfied = path.status == .satisfied
+            let sig = "\(path.status)|\(ifaceNames.joined(separator: ","))|\(path.isExpensive)|\(path.isConstrained)"
             Task { @MainActor in
                 guard let self = self else { return }
+                let hadUtun = self.lastHadUtun
+                self.lastHadUtun = hasUtun
                 let changed = self.lastPathSignature != nil && self.lastPathSignature != sig
                 self.lastPathSignature = sig
                 if changed && !self.isSystemAsleep {
+                    // 0ms fail-closed cut when TUN drops or interface disconnects (eliminates 800ms leak window).
+                    if !satisfied || (hadUtun && !hasUtun) {
+                        Task.detached(priority: .userInitiated) {
+                            _ = RustCoreBridge.controlGateDaemon(action: "trip", reason: "tun_lost")
+                        }
+                    }
                     self.pathDebounceTask?.cancel()
                     self.pathDebounceTask = Task { @MainActor [weak self] in
-                        try? await Task.sleep(nanoseconds: 800_000_000)
+                        try? await Task.sleep(nanoseconds: 650_000_000)
                         guard !Task.isCancelled, let self = self, !self.isSystemAsleep else { return }
                         let mode: TelemetryProbeMode = self.isUIVisible ? .full : .light
                         self.refresh(force: true, mode: mode, resetPool: true)
@@ -364,6 +408,18 @@ final class ShieldViewModel: ObservableObject {
         }
         monitor.start(queue: DispatchQueue.global(qos: .background))
         self.pathMonitor = monitor
+
+        routeWatcher.start { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.isSystemAsleep else { return }
+                self.pathDebounceTask?.cancel()
+                self.pathDebounceTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    guard !Task.isCancelled, let self, !self.isSystemAsleep else { return }
+                    self.refresh(force: true, mode: self.isUIVisible ? .full : .light, resetPool: true)
+                }
+            }
+        }
 
         // Low Power Mode adaptive throttling
         if let existingPower = powerObserver {
@@ -377,6 +433,7 @@ final class ShieldViewModel: ObservableObject {
             Task { @MainActor in
                 guard let self = self else { return }
                 self.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+                self.mihomoMonitor.setLowPowerMode(self.isLowPowerMode || self.isScreenOff)
                 self.rescheduleTimer()
             }
         }
@@ -535,7 +592,9 @@ final class ShieldViewModel: ObservableObject {
     private func applyTelemetryResult(_ result: TelemetrySnapshot?) {
         guard let result = result else { return }
         self.snapshot = result
-        self.loginAutoStart = result.defenses.login_item_enabled
+        if self.loginAutoStart != result.defenses.login_item_enabled {
+            self.loginAutoStart = result.defenses.login_item_enabled
+        }
         self.onStatusChange?(result, self.purity)
         self.rescheduleTimer()
 
@@ -547,9 +606,7 @@ final class ShieldViewModel: ObservableObject {
             self.consecutiveUnreachableCount = 0
             let mode = result.defenses.gateModeValue
             if result.defenses.isGateRunning && (mode == "frozen_sleep" || mode == "tripped_drift") {
-                self.controlGateDaemon(action: "open", reason: nil, toast: "出口已验真恢复白名单，0ms 闸门已自动放行")
-            } else if self.isUIVisible {
-                self.refreshGateStatusOnly()
+                self.controlGateDaemon(action: "open", reason: nil, toast: "网络已恢复正常，断线保护已自动重新放行")
             }
             return
         }

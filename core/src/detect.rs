@@ -2,7 +2,7 @@ use crate::config::ShieldConfig;
 use crate::probe::{build_direct_v4_client, build_proxy_client, probe_trace_channel};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -24,9 +24,12 @@ pub struct DetectResult {
     pub already_configured: bool,
 }
 
-fn is_port_open(port: u16) -> bool {
+async fn is_port_open_async(port: u16) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-    TcpStream::connect_timeout(&addr, Duration::from_millis(160)).is_ok()
+    matches!(
+        tokio::time::timeout(Duration::from_millis(160), tokio::net::TcpStream::connect(addr)).await,
+        Ok(Ok(_))
+    )
 }
 
 pub fn find_real_claude_cli(home: &Path) -> Option<String> {
@@ -120,10 +123,21 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
         }
     }
 
+    // Probe all candidate local proxy ports concurrently on the async reactor (max 160ms total).
+    let mut handles = Vec::with_capacity(candidates.len());
+    for &p in &candidates {
+        handles.push(tokio::spawn(async move { (p, is_port_open_async(p).await) }));
+    }
+    let mut open_ports = Vec::new();
+    for h in handles {
+        if let Ok((p, true)) = h.await {
+            open_ports.push(p);
+        }
+    }
     let chosen_port = candidates
         .iter()
         .copied()
-        .find(|&p| is_port_open(p))
+        .find(|p| open_ports.contains(p))
         .unwrap_or_else(|| preferred_port.unwrap_or(cfg.proxy_port));
 
     let mut probe_cfg = cfg.clone();

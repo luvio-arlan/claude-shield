@@ -1,5 +1,199 @@
-//! Connection-level telemetry domain firewall & HTTP target parsing helpers
+//! Connection-level telemetry domain firewall, host validation & HTTP target parsing helpers
 //! for Claude Shield's 0ms local Fail-Closed Proxy Gate.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::unix::io::AsRawFd;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UnixStream};
+
+const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[repr(C)]
+struct LingerOpt {
+    l_onoff: i32,
+    l_linger: i32,
+}
+
+extern "C" {
+    fn setsockopt(socket: i32, level: i32, option_name: i32, option_value: *const core::ffi::c_void, option_len: u32) -> i32;
+    fn getpeereid(fd: i32, euid: *mut u32, egid: *mut u32) -> i32;
+    fn geteuid() -> u32;
+}
+
+/// Immediately tear down a TCP stream with TCP RST (`SO_LINGER(1, 0)`) so zero buffered
+/// bytes can drain after a 0ms fail-closed cut.
+pub fn abort_tcp_stream(stream: TcpStream) {
+    #[cfg(target_os = "macos")]
+    const SOL_SOCKET: i32 = 0xffff;
+    #[cfg(not(target_os = "macos"))]
+    const SOL_SOCKET: i32 = 1;
+    #[cfg(target_os = "macos")]
+    const SO_LINGER: i32 = 0x0080;
+    #[cfg(not(target_os = "macos"))]
+    const SO_LINGER: i32 = 13;
+
+    let linger = LingerOpt { l_onoff: 1, l_linger: 0 };
+    unsafe {
+        let _ = setsockopt(stream.as_raw_fd(), SOL_SOCKET, SO_LINGER, (&linger as *const LingerOpt).cast(), std::mem::size_of::<LingerOpt>() as u32);
+    }
+    drop(stream);
+}
+
+pub fn verify_ipc_peer_uid(stream: &UnixStream) -> bool {
+    let (mut euid, mut egid) = (u32::MAX, u32::MAX);
+    if unsafe { getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) } != 0 {
+        return false;
+    }
+    let self_uid = unsafe { geteuid() };
+    euid == self_uid || euid == 0
+}
+
+pub async fn dial_upstream_connect(upstream_port: u16, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>), String> {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
+    let mut upstream = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| "上游代理连接超时".to_string())?
+        .map_err(|e| format!("无法连接上游代理 127.0.0.1:{}: {}", upstream_port, e))?;
+    let _ = upstream.set_nodelay(true);
+
+    let auth = format_connect_authority(host, port);
+    let req = format!("CONNECT {} HTTP/1.1\r\nHost: {}\r\nProxy-Connection: Keep-Alive\r\n\r\n", auth, auth);
+    upstream.write_all(req.as_bytes()).await.map_err(|e| format!("向上游发送 CONNECT 失败: {}", e))?;
+
+    let mut resp_buf = Vec::with_capacity(256);
+    let mut chunk = [0u8; 512];
+    let header_end = loop {
+        if resp_buf.len() >= 4096 {
+            return Err("上游代理响应头超长".to_string());
+        }
+        let n = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, upstream.read(&mut chunk))
+            .await
+            .map_err(|_| "读取上游 CONNECT 响应超时".to_string())?
+            .map_err(|e| format!("读取上游 CONNECT 响应失败: {}", e))?;
+        if n == 0 {
+            return Err("上游代理提前关闭连接".to_string());
+        }
+        resp_buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = resp_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let first_line = String::from_utf8_lossy(&resp_buf[..header_end]).lines().next().unwrap_or("").to_string();
+    if first_line.split_whitespace().nth(1) != Some("200") {
+        return Err(format!("上游代理拒绝隧道: {}", first_line));
+    }
+    let trailing = if resp_buf.len() > header_end { resp_buf[header_end..].to_vec() } else { Vec::new() };
+    Ok((upstream, trailing))
+}
+
+pub async fn send_socks5_reply(client: &mut TcpStream, rep: u8) {
+    let _ = client.write_all(&[0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
+}
+
+async fn read_exact_buffered(client: &mut TcpStream, buf: &mut Vec<u8>, pos: &mut usize, need: usize, deadline: Instant) -> bool {
+    while buf.len() - *pos < need {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return false;
+        }
+        let mut tmp = [0u8; 256];
+        let n = match tokio::time::timeout(rem, client.read(&mut tmp)).await {
+            Ok(Ok(n)) if n > 0 => n,
+            _ => return false,
+        };
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    true
+}
+
+/// Complete SOCKS5 method negotiation + CONNECT target parsing within `deadline`.
+/// Returns `Some((host, port, trailing_client_bytes))` or sends the proper error reply and returns `None`.
+pub async fn parse_socks5_connect_request(
+    client: &mut TcpStream,
+    first_bytes: &[u8],
+    deadline: Instant,
+) -> Option<(String, u16, Vec<u8>)> {
+    let mut buf = first_bytes.to_vec();
+    let mut pos = 0usize;
+    if !read_exact_buffered(client, &mut buf, &mut pos, 2, deadline).await || buf[pos] != 0x05 {
+        return None;
+    }
+    let nmethods = buf[pos + 1] as usize;
+    pos += 2;
+    if !read_exact_buffered(client, &mut buf, &mut pos, nmethods, deadline).await {
+        return None;
+    }
+    let has_no_auth = buf[pos..pos + nmethods].contains(&0x00);
+    pos += nmethods;
+    if !has_no_auth {
+        let _ = client.write_all(&[0x05, 0xFF]).await;
+        return None;
+    }
+    client.write_all(&[0x05, 0x00]).await.ok()?;
+
+    if !read_exact_buffered(client, &mut buf, &mut pos, 4, deadline).await || buf[pos] != 0x05 {
+        return None;
+    }
+    let (cmd, atyp) = (buf[pos + 1], buf[pos + 3]);
+    pos += 4;
+    if cmd != 0x01 {
+        send_socks5_reply(client, 0x07).await;
+        return None;
+    }
+    let host = match atyp {
+        0x01 => {
+            if !read_exact_buffered(client, &mut buf, &mut pos, 4, deadline).await {
+                return None;
+            }
+            let ip = [buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]];
+            pos += 4;
+            Ipv4Addr::from(ip).to_string()
+        }
+        0x03 => {
+            if !read_exact_buffered(client, &mut buf, &mut pos, 1, deadline).await {
+                return None;
+            }
+            let len = buf[pos] as usize;
+            pos += 1;
+            if !read_exact_buffered(client, &mut buf, &mut pos, len, deadline).await {
+                return None;
+            }
+            let domain = String::from_utf8_lossy(&buf[pos..pos + len]).to_string();
+            pos += len;
+            domain
+        }
+        0x04 => {
+            if !read_exact_buffered(client, &mut buf, &mut pos, 16, deadline).await {
+                return None;
+            }
+            let mut ip = [0u8; 16];
+            ip.copy_from_slice(&buf[pos..pos + 16]);
+            pos += 16;
+            Ipv6Addr::from(ip).to_string()
+        }
+        _ => {
+            send_socks5_reply(client, 0x08).await;
+            return None;
+        }
+    };
+    if !read_exact_buffered(client, &mut buf, &mut pos, 2, deadline).await {
+        return None;
+    }
+    let port = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
+    pos += 2;
+    let trailing = if pos < buf.len() { buf[pos..].to_vec() } else { Vec::new() };
+    Some((host, port, trailing))
+}
+
+fn matches_domain(host: &str, domain: &str) -> bool {
+    if host == domain {
+        return true;
+    }
+    host.len() > domain.len()
+        && host.ends_with(domain)
+        && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+}
 
 /// Deterministic connection-level telemetry firewall.
 /// Strictly preserves core Anthropic, Claude, Cloudflare Turnstile, and OAuth hosts.
@@ -32,37 +226,93 @@ pub fn is_blocked_telemetry_host(raw_host: &str) -> bool {
     const EXACT_BLOCK: &[&str] = &[
         "statsig.anthropic.com",
         "telemetry.anthropic.com",
-        "statsigapi.net",
-        "events.statsigapi.net",
         "featureassets.org",
-        "sentry.io",
-        "api.segment.io",
         "cdn.segment.com",
-        "browser-intake-datadoghq.com",
         "events.launchdarkly.com",
         "api.amplitude.com",
         "api2.amplitude.com",
         "api.mixpanel.com",
         "update.electronjs.org",
+        "r.lr-ingest.io",
     ];
     if EXACT_BLOCK.contains(&host.as_str()) {
         return true;
     }
 
-    const SUFFIX_BLOCK: &[&str] = &[
-        ".statsig.com",
-        ".statsigapi.net",
-        ".sentry.io",
-        ".segment.io",
-        ".datadoghq.com",
-        ".crashlytics.com",
+    const DOMAIN_TREE_BLOCK: &[&str] = &[
+        "statsig.com",
+        "statsigapi.net",
+        "sentry.io",
+        "segment.io",
+        "datadoghq.com",
+        "crashlytics.com",
+        "hotjar.com",
+        "fullstory.com",
+        "logrocket.io",
+        "logrocket.com",
+        "posthog.com",
+        "bugsnag.com",
+        "nr-data.net",
+        "heapanalytics.com",
+        "clarity.ms",
     ];
-    SUFFIX_BLOCK.iter().any(|s| host.ends_with(s))
+    DOMAIN_TREE_BLOCK.iter().any(|d| matches_domain(&host, d))
+}
+
+/// Strictly validate a proxy target host (RFC 3986 reg-name / IPv4 / IPv6) to prevent
+/// CRLF header injection / request smuggling when forwarding SOCKS5 or HTTP targets upstream.
+pub fn is_valid_proxy_host(raw_host: &str) -> bool {
+    let h = raw_host.trim();
+    if h.is_empty() || h.len() > 253 {
+        return false;
+    }
+    let inner = h
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(h);
+    if inner.is_empty() {
+        return false;
+    }
+    if inner.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    inner.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_'
+    }) && !inner.starts_with('-')
+}
+
+/// Reject self-loop connections back into the local 0ms gate port (prevents FD exhaustion DoS).
+pub fn is_self_loop_target(raw_host: &str, port: u16, gate_port: u16) -> bool {
+    if port != gate_port {
+        return false;
+    }
+    let h = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if h == "localhost" {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return ip.is_loopback() || ip.is_unspecified();
+    }
+    false
+}
+
+/// Sanitize a single-line HTTP header value (strips CR/LF and control characters).
+pub fn sanitize_header_value(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(120)
+        .collect()
 }
 
 pub fn parse_host_port(authority: &str, default_port: u16) -> (String, u16) {
     let trimmed = authority.trim();
-    if let Some(rest) = trimmed.strip_prefix('[') {
+    let without_userinfo = trimmed.rsplit_once('@').map(|(_, h)| h).unwrap_or(trimmed);
+    if let Some(rest) = without_userinfo.strip_prefix('[') {
         if let Some((v6, after)) = rest.split_once(']') {
             let port = after
                 .strip_prefix(':')
@@ -71,12 +321,12 @@ pub fn parse_host_port(authority: &str, default_port: u16) -> (String, u16) {
             return (v6.to_string(), port);
         }
     }
-    if let Some((h, p_str)) = trimmed.rsplit_once(':') {
+    if let Some((h, p_str)) = without_userinfo.rsplit_once(':') {
         if let Ok(port) = p_str.parse::<u16>() {
             return (h.to_string(), port);
         }
     }
-    (trimmed.to_string(), default_port)
+    (without_userinfo.to_string(), default_port)
 }
 
 pub fn extract_http_target_host_port(method: &str, target: &str, headers: &str) -> (String, u16) {
@@ -84,7 +334,7 @@ pub fn extract_http_target_host_port(method: &str, target: &str, headers: &str) 
         return parse_host_port(target, 443);
     }
     if let Some((_, rest)) = target.split_once("://") {
-        let authority = rest.split('/').next().unwrap_or(rest);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
         let default_port = if target.to_ascii_lowercase().starts_with("https://") {
             443
         } else {
@@ -102,6 +352,38 @@ pub fn extract_http_target_host_port(method: &str, target: &str, headers: &str) 
     ("unknown".to_string(), 80)
 }
 
+/// Rewrite a plain HTTP proxy request's header block to force `Connection: close` and
+/// `Proxy-Connection: close` so subsequent keep-alive requests cannot bypass telemetry checks.
+pub fn rewrite_http_head_connection_close(head: &[u8], header_end: usize) -> Vec<u8> {
+    let end = header_end.min(head.len());
+    let head_str = String::from_utf8_lossy(&head[..end]);
+    let mut out = String::with_capacity(end + 48);
+    let mut lines = head_str.split("\r\n");
+    if let Some(req_line) = lines.next() {
+        out.push_str(req_line);
+        out.push_str("\r\n");
+    }
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, _)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            if kl == "connection" || kl == "proxy-connection" {
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str("Connection: close\r\nProxy-Connection: close\r\n\r\n");
+    let mut bytes = out.into_bytes();
+    if end < head.len() {
+        bytes.extend_from_slice(&head[end..]);
+    }
+    bytes
+}
+
 pub fn format_connect_authority(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{}]:{}", host, port)
@@ -115,11 +397,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn telemetry_firewall_blocks_trackers_and_allows_core_claude_domains() {
+    fn telemetry_firewall_blocks_trackers_and_apexes_while_allowing_core_domains() {
         assert!(is_blocked_telemetry_host("statsig.anthropic.com"));
         assert!(is_blocked_telemetry_host("o12345.ingest.sentry.io"));
         assert!(is_blocked_telemetry_host("api.segment.io"));
+        assert!(is_blocked_telemetry_host("segment.io"));
+        assert!(is_blocked_telemetry_host("posthog.com"));
+        assert!(is_blocked_telemetry_host("datadoghq.com"));
+        assert!(is_blocked_telemetry_host("statsig.com"));
         assert!(is_blocked_telemetry_host("update.electronjs.org"));
+        assert!(is_blocked_telemetry_host("rs.fullstory.com"));
+        assert!(is_blocked_telemetry_host("us.i.posthog.com"));
+        assert!(is_blocked_telemetry_host("bam.nr-data.net"));
 
         assert!(!is_blocked_telemetry_host("api.anthropic.com"));
         assert!(!is_blocked_telemetry_host("claude.ai"));
@@ -127,10 +416,11 @@ mod tests {
         assert!(!is_blocked_telemetry_host("accounts.google.com"));
         assert!(!is_blocked_telemetry_host("challenges.cloudflare.com"));
         assert!(!is_blocked_telemetry_host("127.0.0.1"));
+        assert!(!is_blocked_telemetry_host("notposthog.com"));
     }
 
     #[test]
-    fn http_target_parser_handles_connect_ipv6_and_plain_http() {
+    fn http_target_parser_handles_connect_ipv6_userinfo_and_query_boundaries() {
         assert_eq!(
             extract_http_target_host_port("CONNECT", "api.anthropic.com:443", ""),
             ("api.anthropic.com".to_string(), 443)
@@ -143,5 +433,36 @@ mod tests {
             extract_http_target_host_port("GET", "http://claude.ai/cdn-cgi/trace", ""),
             ("claude.ai".to_string(), 80)
         );
+        assert_eq!(
+            extract_http_target_host_port("GET", "http://user@statsig.anthropic.com?a=1", ""),
+            ("statsig.anthropic.com".to_string(), 80)
+        );
+        assert_eq!(
+            extract_http_target_host_port("GET", "http://posthog.com#frag", ""),
+            ("posthog.com".to_string(), 80)
+        );
+    }
+
+    #[test]
+    fn host_validation_rejects_crlf_smuggling_and_self_loop() {
+        assert!(is_valid_proxy_host("api.anthropic.com"));
+        assert!(is_valid_proxy_host("2606:4700::1"));
+        assert!(!is_valid_proxy_host("evil.com\r\nX-Injected: 1"));
+        assert!(!is_valid_proxy_host("evil.com /foo"));
+        assert!(!is_valid_proxy_host(""));
+        assert!(is_self_loop_target("127.0.0.1", 17897, 17897));
+        assert!(is_self_loop_target("localhost", 17897, 17897));
+        assert!(is_self_loop_target("::1", 17897, 17897));
+        assert!(!is_self_loop_target("127.0.0.1", 7897, 17897));
+        assert!(!is_self_loop_target("claude.ai", 17897, 17897));
+    }
+
+    #[test]
+    fn plain_http_rewrite_forces_connection_close() {
+        let raw = b"GET http://claude.ai/ HTTP/1.1\r\nHost: claude.ai\r\nProxy-Connection: keep-alive\r\nConnection: keep-alive\r\n\r\nBODY";
+        let rewritten = rewrite_http_head_connection_close(raw, raw.len() - 4);
+        let text = String::from_utf8_lossy(&rewritten);
+        assert!(text.contains("Connection: close\r\nProxy-Connection: close\r\n\r\nBODY"));
+        assert!(!text.to_ascii_lowercase().contains("keep-alive"));
     }
 }

@@ -14,7 +14,7 @@ use claude_shield_core::guard::{
 };
 use claude_shield_core::patrol::{self, run_daily_patrol};
 use claude_shield_core::pf_guard::{
-    disable_pf_guard, enable_pf_guard, generate_anchor_rules, pf_guard_status,
+    boot_reload_pf_guard, disable_pf_guard, enable_pf_guard, generate_anchor_rules, pf_guard_status,
 };
 use claude_shield_core::probe::{full_telemetry_probe, light_telemetry_probe, quick_gate_probe};
 use claude_shield_core::proxy_gate::run_gate_daemon;
@@ -47,7 +47,13 @@ async fn main() {
         }
         "pf-guard" => {
             let action = args.get(2).map(|s| s.as_str()).unwrap_or("status");
-            cmd_pf_guard(&cfg, action, json_mode);
+            let mut pf_cfg = cfg.clone();
+            if let Some(p) = arg_value(&args, "--port").and_then(|s| s.parse::<u16>().ok()) {
+                if p > 0 {
+                    pf_cfg.proxy_port = p;
+                }
+            }
+            cmd_pf_guard(&pf_cfg, action, json_mode);
         }
         "gate-daemon" => {
             if let Err(err) = run_gate_daemon(&cfg).await {
@@ -144,6 +150,7 @@ async fn main() {
             let app_bundle_path = arg_value(&args, "--app-path")
                 .unwrap_or_else(|| "/Applications/Claude Shield.app".to_string());
             let install_aegis = !args.iter().any(|a| a == "--no-aegis");
+            let profile_name = arg_value(&args, "--profile-name");
             let opts = SetupOptions {
                 expected_ip: ip,
                 proxy_port: port,
@@ -157,6 +164,7 @@ async fn main() {
                 oauth_browser_mode,
                 app_bundle_path,
                 install_aegis,
+                profile_name,
             };
             let report = run_setup(&cfg, &opts);
             if json_mode {
@@ -363,7 +371,24 @@ fn cmd_pf_guard(cfg: &ShieldConfig, action: &str, json_mode: bool) {
                 std::process::exit(1);
             }
         },
-        "disable" => match disable_pf_guard() {
+        "boot-reload" => match boot_reload_pf_guard(cfg) {
+            Ok(msg) => {
+                if json_mode {
+                    println!("{}", serde_json::json!({ "ok": true, "message": msg }));
+                } else {
+                    println!("✅ {}", msg);
+                }
+            }
+            Err(err) => {
+                if json_mode {
+                    println!("{}", serde_json::json!({ "ok": false, "error": err }));
+                } else {
+                    eprintln!("❌ {}", err);
+                }
+                std::process::exit(1);
+            }
+        },
+        "disable" | "reset" => match disable_pf_guard() {
             Ok(msg) => {
                 if json_mode {
                     println!("{}", serde_json::json!({ "ok": true, "message": msg }));

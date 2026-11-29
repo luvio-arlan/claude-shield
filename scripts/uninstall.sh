@@ -17,7 +17,10 @@ if [[ -n "${CORE_BIN}" ]]; then
 else
   echo "⚠️  未找到 claude-shield-core，正在执行兜底还原..."
   USER_UID="$(id -u)"
-  for plist in "$HOME/Library/LaunchAgents/com.local.claude.shield.radar.plist" "$HOME/Library/LaunchAgents/com.local.claude.shield.patrol.plist"; do
+  for plist in \
+    "$HOME/Library/LaunchAgents/com.local.claude.shield.radar.plist" \
+    "$HOME/Library/LaunchAgents/com.local.claude.shield.patrol.plist" \
+    "$HOME/Library/LaunchAgents/com.local.claude.shield.gate.plist"; do
     if [[ -f "${plist}" ]]; then
       launchctl bootout "gui/${USER_UID}" "${plist}" 2>/dev/null || true
       rm -f "${plist}"

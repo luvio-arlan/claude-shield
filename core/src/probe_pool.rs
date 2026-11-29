@@ -165,12 +165,18 @@ impl ProbePool {
             self.api_tracker.sync_identity(&api_identity);
 
             if skip_api {
-                match self.api_tracker.current_metrics() {
-                    Some((warm_rtt_ms, jitter_ms)) => ApiLatencyMetrics {
-                        warm_rtt_ms: Some(warm_rtt_ms),
+                self.api_tracker
+                    .expire_if_stale(phase1_done, crate::latency::API_STALE_EXPIRE_AGE);
+                match self.api_tracker.current_summary() {
+                    Some(summary) => ApiLatencyMetrics {
+                        warm_rtt_ms: Some(summary.warm_rtt_ms),
                         cold_connect_ms: self.last_api_warm.as_ref().map(|w| w.cold_connect_ms),
-                        jitter_ms: Some(jitter_ms),
+                        jitter_ms: Some(summary.jitter_ms),
                         status_code: self.last_api_warm.as_ref().and_then(|w| w.status_code),
+                        p95_rtt_ms: Some(summary.p95_rtt_ms),
+                        sample_age_secs: self.api_tracker.sample_age_secs(phase1_done),
+                        recent_rtts: self.api_tracker.recent_rtts(),
+                        grade: Some(summary.grade.to_string()),
                     },
                     None => ApiLatencyMetrics::empty(),
                 }

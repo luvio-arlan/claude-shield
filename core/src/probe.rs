@@ -34,14 +34,26 @@ impl ChannelProbe {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiLatencyMetrics {
-    /// Calibrated real-world 1-RTT HTTP/2 latency (warmed keep-alive median, zero handshake inflation)
+    /// Calibrated real-world 1-RTT HTTP/2 latency (Hampel-MAD + EWMA, zero handshake inflation)
     pub warm_rtt_ms: Option<u64>,
     /// Cold TCP + TLS 1.3 + HTTP/2 initial handshake time (for diagnostics)
     pub cold_connect_ms: Option<u64>,
-    /// Wire jitter between consecutive warmed HTTP/2 probes
+    /// RFC 3550 smoothed jitter between consecutive warmed HTTP/2 probes
     pub jitter_ms: Option<u64>,
     /// HTTP status observed on api.anthropic.com edge
     pub status_code: Option<u16>,
+    /// Honest raw 95th-percentile tail latency across the active sample window
+    #[serde(default)]
+    pub p95_rtt_ms: Option<u64>,
+    /// Seconds elapsed since the last live API sample (detects stale idle readings)
+    #[serde(default)]
+    pub sample_age_secs: Option<u64>,
+    /// Recent calibrated RTT history (up to 24 points) for the live sparkline card
+    #[serde(default)]
+    pub recent_rtts: Vec<u64>,
+    /// Overall latency quality grade: S / A / B / C
+    #[serde(default)]
+    pub grade: Option<String>,
 }
 
 impl ApiLatencyMetrics {
@@ -51,6 +63,10 @@ impl ApiLatencyMetrics {
             cold_connect_ms: None,
             jitter_ms: None,
             status_code: None,
+            p95_rtt_ms: None,
+            sample_age_secs: None,
+            recent_rtts: Vec::new(),
+            grade: None,
         }
     }
 }
@@ -71,9 +87,12 @@ const API_SAMPLE_PACING_MS: u64 = 25;
 const TRACE_SAMPLE_PACING_MS: u64 = 20;
 const HTTP2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(12);
 const HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(5);
-/// With HTTP/2 PING frames sent every 12s while idle, pooled Cloudflare/Anthropic sockets stay
-/// warm across 3-15s ticks; treat connections idle >= 45s (e.g. after sleep) as cold.
-const WARM_CONN_TTL: Duration = Duration::from_secs(45);
+/// Aligned with `pool_idle_timeout = 120s` + 12s HTTP/2 PING keep-alives: sockets stay warm up
+/// to 110s so opening the popover sends 1 optimistic warm HEAD instead of a 3-RTT cold bootstrap.
+const WARM_CONN_TTL: Duration = Duration::from_secs(110);
+/// Hard total deadline for live trace fallback probing so a dead proxy fails fast (<= 4.5s)
+/// instead of head-of-line blocking `FfiEngine` for 24s.
+const LIVE_TRACE_TOTAL_BUDGET: Duration = Duration::from_millis(4500);
 
 pub fn build_proxy_client(cfg: &ShieldConfig, timeout_secs: u64) -> Result<Client, reqwest::Error> {
     Client::builder()
@@ -333,9 +352,14 @@ pub(crate) async fn probe_trace_channel_live(
     channel_tag: &str,
     burst_samples: usize,
 ) -> ChannelProbe {
+    let deadline = Instant::now() + LIVE_TRACE_TOTAL_BUDGET;
     for trace_url in trace_url_candidates(primary_url) {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
         let t0 = Instant::now();
-        if let Ok(resp) = client.get(trace_url).send().await {
+        if let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(trace_url).send()).await {
             if resp.status().is_success() {
                 if let Ok(body) = resp.text().await {
                     let first_ms = t0.elapsed().as_millis().max(1) as u64;
@@ -365,10 +389,14 @@ pub(crate) async fn probe_trace_channel_live(
         }
     }
 
-    // Fallback plain IP providers: still warm-verify so a 2500ms cold handshake never leaks into UI
+    // Fallback plain IP providers (bounded by remaining total deadline)
     for fallback in ["https://api.ipify.org", "https://ifconfig.me/ip"] {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
         let t0 = Instant::now();
-        if let Ok(resp) = client.get(fallback).send().await {
+        if let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(fallback).send()).await {
             if resp.status().is_success() {
                 if let Ok(text) = resp.text().await {
                     let ip = text.trim().to_string();
@@ -501,18 +529,27 @@ pub(crate) async fn sample_anthropic_api_live(
         }
     }
 
-    let metrics = match tracker.current_metrics() {
-        Some((warm_rtt_ms, jitter_ms)) => ApiLatencyMetrics {
-            warm_rtt_ms: Some(warm_rtt_ms),
+    let now = Instant::now();
+    let metrics = match tracker.current_summary() {
+        Some(summary) => ApiLatencyMetrics {
+            warm_rtt_ms: Some(summary.warm_rtt_ms),
             cold_connect_ms: Some(warm.cold_connect_ms),
-            jitter_ms: Some(jitter_ms),
+            jitter_ms: Some(summary.jitter_ms),
             status_code: warm.status_code,
+            p95_rtt_ms: Some(summary.p95_rtt_ms),
+            sample_age_secs: tracker.sample_age_secs(now),
+            recent_rtts: tracker.recent_rtts(),
+            grade: Some(summary.grade.to_string()),
         },
         None => ApiLatencyMetrics {
             warm_rtt_ms: None,
             cold_connect_ms: Some(warm.cold_connect_ms),
             jitter_ms: None,
             status_code: warm.status_code,
+            p95_rtt_ms: None,
+            sample_age_secs: None,
+            recent_rtts: Vec::new(),
+            grade: None,
         },
     };
     (metrics, Some(warm))

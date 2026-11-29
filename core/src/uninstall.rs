@@ -1,9 +1,9 @@
-use crate::aegis_install::remove_aegis;
+use crate::aegis_install::{is_real_home, remove_aegis};
 use crate::config::ShieldConfig;
 use crate::desktop_locale::restore_desktop_locale;
 use crate::gate_ipc::remove_gate_launch_agent;
 use crate::guard::current_uid;
-use crate::pf_guard::PF_ANCHOR_PATH;
+use crate::pf_guard::{disable_pf_guard, PF_ANCHOR_PATH, PF_DAEMON_PLIST};
 use crate::setup::BackupMeta;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -17,17 +17,19 @@ pub struct UninstallReport {
     pub warnings: Vec<String>,
 }
 
-pub(crate) fn remove_launch_agent(plist_path: &Path) -> bool {
+pub(crate) fn remove_launch_agent(cfg: &ShieldConfig, plist_path: &Path) -> bool {
     if !plist_path.exists() {
         return false;
     }
-    let gui = format!("gui/{}", current_uid());
-    let p = plist_path.to_string_lossy().to_string();
-    let _ = Command::new("/bin/launchctl")
-        .args(["bootout", &gui, &p])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    if is_real_home(cfg) {
+        let gui = format!("gui/{}", current_uid());
+        let p = plist_path.to_string_lossy().to_string();
+        let _ = Command::new("/bin/launchctl")
+            .args(["bootout", &gui, &p])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     fs::remove_file(plist_path).is_ok()
 }
 
@@ -75,11 +77,11 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     let config_dir = &cfg.config_dir;
     let agents_dir = home.join("Library/LaunchAgents");
 
-    let r1 = remove_launch_agent(&agents_dir.join("com.local.claude.shield.radar.plist"));
-    let r2 = remove_launch_agent(&agents_dir.join("com.local.claude.shield.patrol.plist"));
+    let r1 = remove_launch_agent(cfg, &agents_dir.join("com.local.claude.shield.radar.plist"));
+    let r2 = remove_launch_agent(cfg, &agents_dir.join("com.local.claude.shield.patrol.plist"));
     let r3 = remove_gate_launch_agent(cfg);
     if r1 || r2 || r3 {
-        restored.push("已关闭并移除开机自启雷达、0ms 安全闸门与每日定时巡检任务".to_string());
+        restored.push("已关闭并移除开机自启雷达、断线自动保护与每日定时巡检任务".to_string());
     }
 
     let vault_dir = home.join(".local/apps");
@@ -87,25 +89,39 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     let apps_dst = PathBuf::from("/Applications/Claude.app");
     let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
-    let _ = Command::new("/usr/bin/chflags")
-        .args(["nohidden", vault_dir.to_str().unwrap_or("")])
-        .status();
-
-    if vault_app.exists() {
+    if is_real_home(cfg) {
         let _ = Command::new("/usr/bin/chflags")
-            .args(["nohidden", vault_app.to_str().unwrap_or("")])
+            .args(["nohidden", vault_dir.to_str().unwrap_or("")])
             .status();
 
-        if !apps_dst.exists() {
-            let moved = Command::new("/bin/mv")
-                .args([vault_app.to_str().unwrap_or(""), "/Applications/Claude.app"])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if moved {
-                let _ = Command::new("/usr/bin/chflags")
-                    .args(["nohidden", "/Applications/Claude.app"])
-                    .status();
+        if vault_app.exists() {
+            let _ = Command::new("/usr/bin/chflags")
+                .args(["nohidden", vault_app.to_str().unwrap_or("")])
+                .status();
+
+            if !apps_dst.exists() {
+                let moved = Command::new("/bin/mv")
+                    .args([vault_app.to_str().unwrap_or(""), "/Applications/Claude.app"])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if moved {
+                    let _ = Command::new("/usr/bin/chflags")
+                        .args(["nohidden", "/Applications/Claude.app"])
+                        .status();
+                    if Path::new(lsreg).exists() {
+                        let _ = Command::new(lsreg)
+                            .args(["-f", "/Applications/Claude.app"])
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
+                    restored.push("已将原版 Claude.app 完整还原至 /Applications 并恢复启动台/Spotlight 图标".to_string());
+                } else {
+                    warnings.push("未能将 ~/.local/apps/Claude.app 移回 /Applications（请检查目录权限）".to_string());
+                }
+            } else {
+                let _ = fs::remove_dir_all(&vault_app);
                 if Path::new(lsreg).exists() {
                     let _ = Command::new(lsreg)
                         .args(["-f", "/Applications/Claude.app"])
@@ -113,20 +129,8 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                         .stderr(Stdio::null())
                         .status();
                 }
-                restored.push("已将原版 Claude.app 完整还原至 /Applications 并恢复启动台/Spotlight 图标".to_string());
-            } else {
-                warnings.push("未能将 ~/.local/apps/Claude.app 移回 /Applications（请检查目录权限）".to_string());
+                restored.push("原版 Claude.app 已位于 /Applications，已清理隔离仓并刷新系统图标索引".to_string());
             }
-        } else {
-            let _ = fs::remove_dir_all(&vault_app);
-            if Path::new(lsreg).exists() {
-                let _ = Command::new(lsreg)
-                    .args(["-f", "/Applications/Claude.app"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
-            restored.push("原版 Claude.app 已位于 /Applications，已清理隔离仓并刷新系统图标索引".to_string());
         }
     }
     let _ = fs::remove_file(vault_dir.join(".metadata_never_index"));
@@ -139,35 +143,33 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
         .unwrap_or_default();
 
     if settings_path.exists() {
+        let orig_env = fs::read_to_string(config_dir.join("backup/settings.json.orig"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("env").and_then(|e| e.as_object()).cloned());
         if let Ok(raw) = fs::read_to_string(&settings_path) {
             if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) {
                 let mut touched = false;
                 if let Some(obj) = val.as_object_mut() {
                     if let Some(env_obj) = obj.get_mut("env").and_then(|e| e.as_object_mut()) {
                         for k in [
-                            "TZ",
-                            "LANG",
-                            "LC_ALL",
-                            "HTTP_PROXY",
-                            "HTTPS_PROXY",
-                            "ALL_PROXY",
-                            "http_proxy",
-                            "https_proxy",
-                            "all_proxy",
-                            "NO_PROXY",
-                            "no_proxy",
-                            "NODE_USE_ENV_PROXY",
+                            "TZ", "LANG", "LC_ALL",
+                            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                            "http_proxy", "https_proxy", "all_proxy",
+                            "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY",
                             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
                             "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
                             "CLAUDE_CODE_ENABLE_TELEMETRY",
-                            "DISABLE_TELEMETRY",
-                            "DISABLE_ERROR_REPORTING",
-                            "DISABLE_BUG_COMMAND",
-                            "DISABLE_AUTOUPDATER",
-                            "OTEL_SDK_DISABLED",
-                            "DO_NOT_TRACK",
+                            "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING",
+                            "DISABLE_BUG_COMMAND", "DISABLE_AUTOUPDATER",
+                            "OTEL_SDK_DISABLED", "DO_NOT_TRACK",
                         ] {
-                            if env_obj.remove(k).is_some() {
+                            if let Some(prev) = orig_env.as_ref().and_then(|m| m.get(k)) {
+                                if env_obj.get(k) != Some(prev) {
+                                    env_obj.insert(k.to_string(), prev.clone());
+                                    touched = true;
+                                }
+                            } else if env_obj.remove(k).is_some() {
                                 touched = true;
                             }
                         }
@@ -194,7 +196,7 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                     if let Ok(pretty) = serde_json::to_string_pretty(&val) {
                         let _ = fs::write(&settings_path, format!("{}\n", pretty));
                     }
-                    restored.push("已还原 ~/.claude/settings.json（清除时区/语言/去遥测/沙盒注入，保留您原有配置）".to_string());
+                    restored.push("已还原 ~/.claude/settings.json（恢复原有环境变量并清除注入项）".to_string());
                 }
             }
         }
@@ -248,22 +250,48 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     restored.extend(aegis_restored);
     warnings.extend(aegis_warnings);
 
+    // Restore previous system default browser (if Claude Shield registered as router) before wiping config_dir.
+    if is_real_home(cfg) {
+        if let Ok(prev_bid) = fs::read_to_string(config_dir.join("previous_default_browser")) {
+            let bid = prev_bid.trim();
+            if !bid.is_empty() && bid != "com.local.claude.shield" {
+                let swift_restore = format!(
+                    "import CoreServices; let s = \"{}\" as CFString; LSSetDefaultHandlerForURLScheme(\"http\" as CFString, s); LSSetDefaultHandlerForURLScheme(\"https\" as CFString, s)",
+                    bid.replace('"', "")
+                );
+                if Command::new("/usr/bin/swift")
+                    .args(["-e", &swift_restore])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+                {
+                    restored.push(format!("已还原系统默认浏览器 ({})", bid));
+                }
+            }
+        }
+    }
+
     if config_dir.exists() && fs::remove_dir_all(config_dir).is_ok() {
         restored.push("已清理 ~/.config/claude-guard 本地配置与缓存".to_string());
     }
 
-    if remove_app {
+    if remove_app && is_real_home(cfg) {
         let shield_app = Path::new("/Applications/Claude Shield.app");
         if shield_app.exists() && fs::remove_dir_all(shield_app).is_ok() {
             restored.push("已移除 /Applications/Claude Shield.app".to_string());
         }
     }
 
-    if Path::new(PF_ANCHOR_PATH).exists() {
-        warnings.push(
-            "检测到系统级内核 pf 锚点仍存在，如需关闭请执行: sudo claude-shield-core pf-guard disable"
-                .to_string(),
-        );
+    if is_real_home(cfg) && (Path::new(PF_ANCHOR_PATH).exists() || Path::new(PF_DAEMON_PLIST).exists()) {
+        match disable_pf_guard() {
+            Ok(msg) => restored.push(msg),
+            Err(_) => warnings.push(
+                "检测到系统级内核 pf 锚点仍存在，请在界面确认管理员授权或执行: sudo claude-shield-core pf-guard reset"
+                    .to_string(),
+            ),
+        }
     }
 
     if restored.is_empty() {

@@ -12,6 +12,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     private var sessionSaveTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
     private var radarEnsured = false
+    private var sessionRestored = false
 
     private var termSource: DispatchSourceSignal?
 
@@ -27,26 +28,51 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         AegisCore.markRunning(true)
-        let restored = AegisSession.load()
-        if restored.isEmpty {
-            openWindow(urls: [nil])
-        } else {
-            restored.forEach { openWindow(urls: $0) }
-        }
-        openInboxURLs()
+        // Open an empty start page immediately; hydrate per-profile session ONLY after runtime resolves profile_id
+        // so Account A's URLs never load under Account B's isolated container/IP.
+        openWindow(urls: [nil])
 
         guardian.$runtime
             .compactMap { $0 }
             .sink { [weak self] rt in
-                guard let self, rt.configured, !self.radarEnsured else { return }
-                self.radarEnsured = true
-                AegisShell.ensureShieldRadarRunning()
+                guard let self else { return }
+                if rt.configured && !self.radarEnsured {
+                    self.radarEnsured = true
+                    AegisShell.ensureShieldRadarRunning()
+                }
+                if !self.sessionRestored {
+                    self.sessionRestored = true
+                    self.restoreProfileSession(profileID: rt.identity.profile_id)
+                    self.openInboxURLs()
+                }
             }
             .store(in: &cancellables)
         guardian.start()
         startInboxWatcher()
         observeWorkspace()
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func restoreProfileSession(profileID: String) {
+        let restored = AegisSession.load(profileID: profileID)
+        guard !restored.isEmpty else { return }
+        if controllers.count == 1,
+           let first = controllers.first,
+           first.model.tabs.count == 1,
+           first.model.tabs[0].isStartPage,
+           first.model.tabs[0].sessionURL == nil,
+           let firstWindowURLs = restored.first {
+            for (idx, url) in firstWindowURLs.enumerated() {
+                if idx == 0 {
+                    first.model.tabs[0].load(url)
+                } else {
+                    first.model.openTab(url: url, select: false)
+                }
+            }
+            restored.dropFirst().forEach { openWindow(urls: $0) }
+        } else {
+            restored.forEach { openWindow(urls: $0) }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -63,6 +89,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         openInboxURLs()
+        guardian.refreshIfStale(maxAgeSeconds: 20)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -163,8 +190,8 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func saveSessionNow() {
-        guard !AegisSmokeTest.isActive else { return }
-        AegisSession.save(controllers.map { $0.model.sessionURLs })
+        guard !AegisSmokeTest.isActive, sessionRestored, let pid = guardian.identity?.profile_id else { return }
+        AegisSession.save(controllers.map { $0.model.sessionURLs }, profileID: pid)
     }
 
     // MARK: Menu actions (forwarded to the key window)
@@ -181,14 +208,19 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     @objc func closeWindow(_ sender: Any?) { NSApp.keyWindow?.performClose(sender) }
     @objc func reopenClosedTab(_ sender: Any?) { currentModel?.reopenClosedTab() }
     @objc func printPage(_ sender: Any?) { currentModel?.selected?.printPage(in: NSApp.keyWindow) }
-    @objc func reloadPage(_ sender: Any?) { currentModel?.selected?.reload() }
+    @objc func reloadPage(_ sender: Any?) { currentModel?.reloadOrRefreshSelected() }
     @objc func stopLoading(_ sender: Any?) { currentModel?.selected?.stop() }
     @objc func zoomInPage(_ sender: Any?) { currentModel?.selected?.setZoom(1.1) }
     @objc func zoomOutPage(_ sender: Any?) { currentModel?.selected?.setZoom(1 / 1.1) }
     @objc func actualSizePage(_ sender: Any?) { currentModel?.selected?.setZoom(nil) }
     @objc func goBack(_ sender: Any?) { currentModel?.selected?.goBack() }
     @objc func goForward(_ sender: Any?) { currentModel?.selected?.goForward() }
-    @objc func goHome(_ sender: Any?) { currentModel?.selected?.showStartPage() }
+    @objc func goHome(_ sender: Any?) { currentModel?.goHomeSelected() }
+    @objc func toggleBookmark(_ sender: Any?) { currentModel?.toggleBookmarkForSelected() }
+    @objc func clearHistory(_ sender: Any?) {
+        AegisStore.shared.clearHistory()
+        currentModel?.presentToast("已清空本地浏览历史")
+    }
     @objc func nextTab(_ sender: Any?) { currentModel?.selectAdjacentTab(1) }
     @objc func previousTab(_ sender: Any?) { currentModel?.selectAdjacentTab(-1) }
     @objc func selectTabByNumber(_ sender: NSMenuItem) {

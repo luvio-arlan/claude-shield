@@ -2,37 +2,43 @@ import Cocoa
 import Combine
 import WebKit
 
-// MARK: - Window model: tabs, selection, address bar, closed-tab stack, toasts
+// MARK: - Window model: tabs, selection, omnibox, closed-tab stack, toasts
 
 struct AegisToast: Equatable, Identifiable {
     let id = UUID()
     let text: String
     let fileURL: URL?
+    var isWarning: Bool = false
 }
 
 enum AegisAddress {
-    /// Typed text → URL: explicit http(s), bare host names / IPs / localhost, otherwise a search.
-    static func resolve(_ raw: String) -> URL? {
+    static func directURLIfHostLike(_ raw: String) -> URL? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let lower = text.lowercased()
         if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
             return URL(string: text)
         }
-        let hasSpace = text.contains(" ")
-        if !hasSpace {
-            if lower.hasPrefix("localhost") || lower.hasPrefix("127.0.0.1") {
-                return URL(string: "http://\(text)")
-            }
-            let hostPart = text.split(separator: "/", maxSplits: 1).first.map(String.init) ?? text
-            if hostPart.contains("."), !hostPart.hasPrefix("."), !hostPart.hasSuffix("."),
-               let url = URL(string: "https://\(text)"), url.host != nil {
-                return url
-            }
+        guard !text.contains(" ") else { return nil }
+        if lower.hasPrefix("localhost") || lower.hasPrefix("127.0.0.1") {
+            return URL(string: "http://\(text)")
         }
-        var comps = URLComponents(string: "https://www.google.com/search")
-        comps?.queryItems = [URLQueryItem(name: "q", value: text)]
-        return comps?.url
+        let hostPart = text.split(separator: "/", maxSplits: 1).first.map(String.init) ?? text
+        if hostPart.contains("."), !hostPart.hasPrefix("."), !hostPart.hasSuffix("."),
+           let url = URL(string: "https://\(text)"), url.host != nil {
+            return url
+        }
+        return nil
+    }
+
+    /// Typed text → URL: explicit http(s), bare host names / IPs / localhost, or active search engine.
+    static func resolve(_ raw: String, engine: AegisSearchEngine = .google) -> URL? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if let direct = directURLIfHostLike(text) {
+            return direct
+        }
+        return engine.searchURL(for: text)
     }
 }
 
@@ -71,7 +77,6 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
                 }
             }
             .store(in: &cancellables)
-        // Tabs were created before `host` was set; activate whatever is already allowed.
         tabs.forEach { $0.activatePendingIfReady() }
     }
 
@@ -136,13 +141,33 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         guardian.pageLoadFailed()
     }
 
-    func presentToast(_ text: String, fileURL: URL?) {
+    func presentToast(_ text: String, fileURL: URL? = nil, isWarning: Bool = false) {
         toastTask?.cancel()
-        toast = AegisToast(text: text, fileURL: fileURL)
+        toast = AegisToast(text: text, fileURL: fileURL, isWarning: isWarning)
         toastTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: 3_600_000_000)
             guard let self, !Task.isCancelled else { return }
             self.toast = nil
+        }
+    }
+
+    func presentToast(_ text: String, fileURL: URL?) {
+        presentToast(text, fileURL: fileURL, isWarning: false)
+    }
+
+    func recheckExit() {
+        guardian.verify(resetPool: true, silent: false) { [weak self] result in
+            guard let self else { return }
+            if let result {
+                if result.ok {
+                    let ms = result.elapsed_ms > 0 ? " · \(result.elapsed_ms)ms" : ""
+                    self.presentToast("出口检测通过 · \(result.proxy_ip)\(ms)")
+                } else {
+                    self.presentToast(result.error ?? "当前出口 IP 与绑定节点不一致", isWarning: true)
+                }
+            } else {
+                self.presentToast("暂时无法检测出口，请稍后再试", isWarning: true)
+            }
         }
     }
 
@@ -153,7 +178,6 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         syncAddress()
         if let tab = selected {
             window?.title = tab.title
-            if tab.isStartPage { focusAddressBar() }
         }
     }
 
@@ -179,13 +203,51 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     }
 
     func navigate(_ input: String) {
-        guard let url = AegisAddress.resolve(input) else { return }
+        guard let url = AegisAddress.resolve(input, engine: AegisStore.shared.searchEngine) else { return }
         if let tab = selected {
             tab.load(url)
         } else {
             openTab(url: url)
         }
         window?.makeFirstResponder(selected?.webView)
+    }
+
+    func applySuggestion(_ suggestion: AegisSuggestion) {
+        switch suggestion.kind {
+        case .openTab(let tabID):
+            selectTab(tabID)
+        default:
+            if let url = suggestion.targetURL {
+                if let tab = selected {
+                    tab.load(url)
+                } else {
+                    openTab(url: url)
+                }
+                window?.makeFirstResponder(selected?.webView)
+            }
+        }
+    }
+
+    func toggleBookmarkForSelected() {
+        guard let tab = selected, !tab.isStartPage, let url = tab.sessionURL else { return }
+        let added = AegisStore.shared.toggleBookmark(url: url, title: tab.title)
+        presentToast(added ? "已添加到本地书签" : "已从本地书签移除")
+    }
+
+    func reloadOrRefreshSelected() {
+        guard let tab = selected else { return }
+        if tab.isStartPage {
+            recheckExit()
+        } else if tab.isLoading {
+            tab.stop()
+        } else {
+            tab.reload()
+        }
+    }
+
+    func goHomeSelected() {
+        selected?.showStartPage()
+        syncAddress()
     }
 
     func focusAddressBar() {

@@ -19,18 +19,16 @@ enum RustCoreBridge {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/claude-guard")
     }
 
-    private static let decoder = JSONDecoder()
-
     static func loadCachedTelemetry() -> TelemetrySnapshot? {
         let url = cacheDir.appendingPathComponent("last_telemetry.json")
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? decoder.decode(TelemetrySnapshot.self, from: data)
+        return try? JSONDecoder().decode(TelemetrySnapshot.self, from: data)
     }
 
     static func loadCachedPurity() -> PurityReport? {
         let url = cacheDir.appendingPathComponent("last_purity.json")
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? decoder.decode(PurityReport.self, from: data)
+        return try? JSONDecoder().decode(PurityReport.self, from: data)
     }
 
     static func runCore(_ args: [String]) -> Data? {
@@ -58,7 +56,7 @@ enum RustCoreBridge {
         }
         let args = mode == .light ? ["telemetry", "--light"] : ["telemetry"]
         guard let data = runCore(args) else { return nil }
-        return try? decoder.decode(TelemetrySnapshot.self, from: data)
+        return try? JSONDecoder().decode(TelemetrySnapshot.self, from: data)
     }
 
     static func fetchLocalDefenses() -> LocalDefenseModel? {
@@ -66,7 +64,7 @@ enum RustCoreBridge {
             return defenses
         }
         guard let data = runCore(["defenses"]) else { return nil }
-        return try? decoder.decode(LocalDefenseModel.self, from: data)
+        return try? JSONDecoder().decode(LocalDefenseModel.self, from: data)
     }
 
     static func fetchPurity() -> PurityReport? {
@@ -74,7 +72,7 @@ enum RustCoreBridge {
             return report
         }
         guard let data = runCore(["purity", "--json"]) else { return nil }
-        return try? decoder.decode(PurityReport.self, from: data)
+        return try? JSONDecoder().decode(PurityReport.self, from: data)
     }
 
     static func runPatrol(notify: Bool, autoKill: Bool) -> PatrolReportModel? {
@@ -85,7 +83,7 @@ enum RustCoreBridge {
         if notify { args.append("--notify") }
         if !autoKill { args.append("--no-kill") }
         guard let data = runCore(args) else { return nil }
-        return try? decoder.decode(PatrolReportModel.self, from: data)
+        return try? JSONDecoder().decode(PatrolReportModel.self, from: data)
     }
 
     static func fetchGate(resetPool: Bool = false) -> GateResultModel? {
@@ -93,7 +91,7 @@ enum RustCoreBridge {
             return gate
         }
         guard let data = runCore(["gate", "--json"]) else { return nil }
-        return try? decoder.decode(GateResultModel.self, from: data)
+        return try? JSONDecoder().decode(GateResultModel.self, from: data)
     }
 
     static func launchDesktop(skipGate: Bool, verifiedIP: String?) -> LaunchDesktopOutcomeModel? {
@@ -145,7 +143,7 @@ enum RustCoreBridge {
             return items
         }
         guard let data = runCore(["hide-original", "--json"]),
-              let items = try? decoder.decode([String].self, from: data) else {
+              let items = try? JSONDecoder().decode([String].self, from: data) else {
             return []
         }
         return items
@@ -167,7 +165,7 @@ enum RustCoreBridge {
             args.append(contentsOf: ["--port", String(port)])
         }
         guard let data = runCore(args) else { return nil }
-        return try? decoder.decode(DetectResultModel.self, from: data)
+        return try? JSONDecoder().decode(DetectResultModel.self, from: data)
     }
 
     static func runSetup(
@@ -181,7 +179,8 @@ enum RustCoreBridge {
         gateKeepAlive: Bool = true,
         gateBlockTelemetry: Bool = true,
         oauthBrowserMode: String = "aegis",
-        appPath: String
+        appPath: String,
+        profileName: String? = nil
     ) -> SetupReportModel? {
         var args = [
             "setup", "--json",
@@ -191,6 +190,9 @@ enum RustCoreBridge {
             "--oauth-mode", oauthBrowserMode,
             "--app-path", appPath
         ]
+        if let pName = profileName?.trimmingCharacters(in: .whitespacesAndNewlines), !pName.isEmpty {
+            args.append(contentsOf: ["--profile-name", pName])
+        }
         if !hideOriginal { args.append("--no-hide") }
         if !autostart { args.append("--no-autostart") }
         if !patrol { args.append("--no-patrol") }
@@ -198,7 +200,7 @@ enum RustCoreBridge {
         if !gateKeepAlive { args.append("--no-gate-keepalive") }
         if !gateBlockTelemetry { args.append("--no-telemetry-block") }
         guard let data = runCore(args) else { return nil }
-        return try? decoder.decode(SetupReportModel.self, from: data)
+        return try? JSONDecoder().decode(SetupReportModel.self, from: data)
     }
 
     static func fetchGateDaemonStatus() -> ProxyGateStatusModel? {
@@ -239,14 +241,18 @@ enum RustCoreBridge {
         CoreWorkerClient.shared.fetchPfStatus()
     }
 
-    static func togglePfGuardPrivileged(enable: Bool) -> (ok: Bool, message: String) {
+    static func togglePfGuardPrivileged(enable: Bool, proxyPort: Int? = nil) -> (ok: Bool, message: String) {
         let bin = coreBinaryPath
         guard FileManager.default.isExecutableFile(atPath: bin) else {
             return (false, "未找到 claude-shield-core 可执行文件，请先完成防护部署")
         }
-        let sub = enable ? "enable" : "disable"
+        let sub = enable ? "enable" : "reset"
         let escapedBin = bin.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let shellCmd = "\\\"\(escapedBin)\\\" pf-guard \(sub)"
+        let portArg: String = {
+            guard enable, let p = proxyPort, p > 0 else { return "" }
+            return " --port \(p)"
+        }()
+        let shellCmd = "\\\"\(escapedBin)\\\" pf-guard \(sub)\(portArg)"
         let script = "do shell script \"\(shellCmd)\" with administrator privileges"
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -262,13 +268,13 @@ enum RustCoreBridge {
             proc.waitUntilExit()
             if proc.terminationStatus == 0 {
                 let text = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return (true, text.isEmpty ? (enable ? "已启用内核级 pf 防泄露盾" : "已关闭内核级 pf 防泄露盾") : text)
+                return (true, text.isEmpty ? (enable ? "系统级防泄露已实证生效" : "已彻底还原 macOS 系统防火墙") : text)
             }
             let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if errText.contains("User canceled") || errText.contains("-128") {
                 return (false, "已取消管理员授权")
             }
-            return (false, errText.isEmpty ? "内核 pf 锚点操作失败" : errText)
+            return (false, errText.isEmpty ? "系统防火墙操作失败" : errText)
         } catch {
             return (false, "无法唤起系统授权弹窗：\(error.localizedDescription)")
         }
@@ -282,6 +288,10 @@ enum RustCoreBridge {
         CoreWorkerClient.shared.openAegis(url: url)
     }
 
+    static func handleOAuthURL(_ url: String) -> AegisLaunchOutcomeModel? {
+        CoreWorkerClient.shared.handleOAuthURL(url)
+    }
+
     static func setOAuthTakeover(_ enabled: Bool) -> AegisStatusModel? {
         CoreWorkerClient.shared.setOAuthTakeover(enabled)
     }
@@ -292,9 +302,39 @@ enum RustCoreBridge {
         return CoreWorkerClient.shared.ensureProtection(appBundlePath: bundle)
     }
 
+    static func fetchProfiles() -> ProfileStoreModel? {
+        CoreWorkerClient.shared.fetchProfiles()
+    }
+
+    static func upsertProfile(
+        id: String?,
+        name: String,
+        color: String,
+        expectedIP: String,
+        proxyPort: Int,
+        targetTZ: String
+    ) -> ProfileActionOutcomeModel? {
+        CoreWorkerClient.shared.upsertProfile(
+            id: id,
+            name: name,
+            color: color,
+            expectedIP: expectedIP,
+            proxyPort: proxyPort,
+            targetTZ: targetTZ
+        )
+    }
+
+    static func switchProfile(id: String) -> ProfileActionOutcomeModel? {
+        CoreWorkerClient.shared.switchProfile(id: id)
+    }
+
+    static func deleteProfile(id: String) -> ProfileActionOutcomeModel? {
+        CoreWorkerClient.shared.deleteProfile(id: id)
+    }
+
     static func runUninstall() -> UninstallReportModel? {
         guard let data = runCore(["uninstall", "--json"]) else { return nil }
-        return try? decoder.decode(UninstallReportModel.self, from: data)
+        return try? JSONDecoder().decode(UninstallReportModel.self, from: data)
     }
 
     private static func xmlEscape(_ raw: String) -> String {

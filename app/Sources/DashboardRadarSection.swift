@@ -14,7 +14,8 @@ extension ShieldDashboardView {
             count: useThreeMatrixCols ? 3 : 2
         )
 
-        return VStack(alignment: .leading, spacing: 18) {
+        return VStack(alignment: .leading, spacing: 16) {
+            // Hero Status Banner
             HStack(spacing: 16) {
                 ShieldStatusBadge(
                     isSafe: vm.snapshot.isSafe,
@@ -23,38 +24,32 @@ extension ShieldDashboardView {
                     isActive: vm.isDashboardVisible
                 )
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8.5) {
-                        Text(vm.snapshot.isSafe ? "SHIELD ARMED" : "IP 异常预警")
-                            .font(.system(size: 18.5, weight: .bold, design: .rounded))
+                        Text(vm.snapshot.isSafe ? "防护正常运行" : "检测到出口异常")
+                            .font(ShieldType.title2)
                             .foregroundColor(inkPrimary)
 
-                        Text(vm.snapshot.isSafe ? "一切正常" : "已自动拦截")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(accentColor)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(accentColor.opacity(isDark ? 0.18 : 0.10)))
+                        ShieldChip(
+                            text: vm.snapshot.isSafe ? "一切正常" : "已自动拦截",
+                            tone: vm.snapshot.isSafe ? .good : (accentColor == dangerRed ? .danger : .warn),
+                            palette: palette
+                        )
+
+                        if let prof = vm.profileStore?.activeProfile {
+                            ShieldChip(text: prof.name, tone: .neutral, palette: palette)
+                        }
                     }
 
                     HStack(spacing: 8.5) {
                         Text(vm.snapshot.expected_ip)
-                            .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                            .foregroundColor(inkPrimary.opacity(0.86))
+                            .font(ShieldType.monoBody)
+                            .foregroundColor(inkPrimary.opacity(0.88))
+                            .textSelection(.enabled)
 
-                        if let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
-                            let jitter = vm.snapshot.api_latency.jitter_ms
-                            let jitterText = jitter.map { " ±\($0)" } ?? ""
-                            let apiColor = apiLatencyColor(apiMs, jitter: jitter)
-                            Text(verbatim: "API \(apiMs)ms\(jitterText)")
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                .foregroundColor(apiColor)
-                                .padding(.horizontal, 8.5)
-                                .padding(.vertical, 2.5)
-                                .background(Capsule().fill(apiColor.opacity(isDark ? 0.16 : 0.09)))
-                        } else if let colo = vm.snapshot.claude_edge.colo {
-                            Text("CF \(colo)")
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        if let colo = vm.snapshot.claude_edge.colo, !colo.isEmpty {
+                            Text("Cloudflare \(colo)\(vm.snapshot.claude_edge.loc.map { " · \($0)" } ?? "")")
+                                .font(ShieldType.monoCaption)
                                 .foregroundColor(labelColor)
                         }
                     }
@@ -64,39 +59,44 @@ extension ShieldDashboardView {
 
                 if let p = vm.purity {
                     let pc = purityColor(p.purity_score)
+                    let pTone: ShieldTone = p.purity_score >= LaunchGuardContext.safePurityThreshold ? .good : (p.purity_score >= 60 ? .warn : .danger)
                     Button(action: {
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        withAnimation(ShieldMotion.snappySpring) {
                             nav.selectedSection = .purity
                         }
                     }) {
                         VStack(alignment: .trailing, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text("\(p.purity_score)")
-                                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                                    .font(ShieldType.title1)
                                     .foregroundColor(pc)
+                                    .monospacedDigit()
+                                    .contentTransition(.numericText())
                                 Text(p.grade)
-                                    .font(.system(size: 11.5, weight: .heavy, design: .rounded))
-                                    .foregroundColor(.white)
+                                    .font(.system(size: 12, weight: .heavy, design: .rounded))
+                                    .foregroundColor(palette.solidFillForeground(for: pTone))
                                     .padding(.horizontal, 6.5)
                                     .padding(.vertical, 2)
                                     .background(RoundedRectangle(cornerRadius: 5.5, style: .continuous).fill(pc))
                             }
-                            Text("IP 纯净度 · 查看详情")
-                                .font(.system(size: 11, weight: .medium))
+                            Text("IP 纯净度")
+                                .font(ShieldType.captionMedium)
                                 .foregroundColor(labelColor)
                         }
                         .padding(.horizontal, 15)
                         .padding(.vertical, 10)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(pc.opacity(isDark ? 0.12 : 0.065)))
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .buttonStyle(SnappyButtonStyle(scale: 0.97))
+                    .buttonStyle(ShieldTonalPressStyle())
+                    .help("查看完整 IP 纯净度与防泄露体检报告")
                 } else {
                     VStack(alignment: .trailing, spacing: 3) {
                         Text("\(vm.snapshot.defenseScore)/8")
                             .font(.system(size: 22, weight: .bold, design: .rounded))
                             .foregroundColor(accentColor)
-                        Text("防线激活")
-                            .font(.system(size: 11, weight: .medium))
+                        Text("防线就绪")
+                            .font(ShieldType.captionMedium)
                             .foregroundColor(labelColor)
                     }
                 }
@@ -104,10 +104,10 @@ extension ShieldDashboardView {
             .padding(.horizontal, 22)
             .padding(.vertical, 20)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(cardSurface)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(
                                 LinearGradient(
                                     colors: [accentColor.opacity(isDark ? 0.11 : 0.055), Color.clear],
@@ -118,132 +118,168 @@ extension ShieldDashboardView {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(accentColor.opacity(isDark ? 0.24 : 0.18), lineWidth: 0.85)
             )
             .shadow(color: cardShadow, radius: 8, y: 2)
 
+            // Dual-Channel Exit Cards
             LazyVGrid(columns: twoEqualCols, spacing: 14) {
                 dashboardTunnelCard(
-                    title: "Claude 边缘通道 :\(vm.snapshot.proxy_port)",
+                    title: "代理出口 :\(String(vm.snapshot.proxy_port))",
                     ip: vm.snapshot.proxy.ip,
-                    subtitle: vm.snapshot.claude_edge.colo.map { "Cloudflare \($0) · \(vm.snapshot.claude_edge.loc ?? "")" } ?? "边缘节点探测中",
+                    subtitle: vm.snapshot.claude_edge.colo.map { "Cloudflare \($0) · \(vm.snapshot.claude_edge.loc ?? "")" } ?? "检测中…",
                     latency: vm.snapshot.proxy.latency_ms,
                     ok: vm.snapshot.proxyOK,
                     icon: "arrow.triangle.branch"
                 )
                 dashboardTunnelCard(
-                    title: "TUN 系统默认路由",
+                    title: "系统全局出口",
                     ip: vm.snapshot.tun.ip,
-                    subtitle: vm.snapshot.tun.colo.map { "Cloudflare \($0) · \(vm.snapshot.tun.loc ?? "")" } ?? "系统路由探测中",
+                    subtitle: vm.snapshot.tun.colo.map { "Cloudflare \($0) · \(vm.snapshot.tun.loc ?? "")" } ?? "检测中…",
                     latency: vm.snapshot.tun.latency_ms,
                     ok: vm.snapshot.tunOK,
                     icon: "shield.lefthalf.filled"
                 )
             }
 
+            // BoardUI Area Chart Card: Claude API Real-Time Latency & 24-Point Sparkline
+            ShieldLatencyAreaCard(metrics: vm.snapshot.api_latency, palette: palette)
+
+            // Clickable Local Defense Matrix
             VStack(alignment: .leading, spacing: 11) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("本地防线状态")
-                        .font(.system(size: 13, weight: .semibold))
+                    Text("安全防线一览")
+                        .font(ShieldType.body2Semibold)
                         .foregroundColor(labelColor)
                     Spacer()
-                    Text("\(vm.snapshot.defenseScore)/8 项已激活")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    Text("\(vm.snapshot.defenseScore)/8 项已启用")
+                        .font(ShieldType.monoCaption)
                         .foregroundColor(vm.snapshot.isSafe ? safeGreen : warnAmber)
                 }
 
                 let d = vm.snapshot.defenses
                 let tzOK = vm.purity?.timezone_aligned ?? true
                 LazyVGrid(columns: matrixCols, spacing: 14) {
-                    dashboardMetricTile(
+                    DashboardDefenseTile(
                         icon: "globe.americas.fill",
                         title: "时区与语言",
                         value: "\(vm.snapshot.region_short) · en-US",
-                        ok: tzOK
-                    )
-                    dashboardMetricTile(
+                        ok: tzOK,
+                        palette: palette
+                    ) {
+                        withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .purity }
+                    }
+
+                    DashboardDefenseTile(
                         icon: "person.badge.key.fill",
                         title: "Claude 登录",
                         value: d.oauth_locked
                             ? ((vm.aegisStatus?.oauth_takeover ?? true) ? "在 Aegis 中打开" : "仅复制链接")
                             : "未接管",
-                        ok: d.oauth_locked
-                    )
-                    dashboardMetricTile(
+                        ok: d.oauth_locked,
+                        palette: palette
+                    ) {
+                        withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .browser }
+                    }
+
+                    DashboardDefenseTile(
                         icon: "eye.slash.fill",
-                        title: "原版隐藏仓",
-                        value: d.original_hidden ? "已隐藏防误触" : (d.original_app_exposed ? "暴露在应用栏!" : "未安装原版"),
-                        ok: d.original_hidden || !d.original_app_exposed
-                    )
-                    dashboardMetricTile(
+                        title: "原版防误触",
+                        value: d.original_hidden ? "已安全隐藏" : (d.original_app_exposed ? "暴露在应用栏" : "未安装原版"),
+                        ok: d.original_hidden || !d.original_app_exposed,
+                        palette: palette
+                    ) {
+                        if d.original_app_exposed {
+                            vm.hideOriginalAppNow()
+                        } else {
+                            withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .settings }
+                        }
+                    }
+
+                    DashboardDefenseTile(
                         icon: "cube.transparent.fill",
-                        title: "沙盒与去遥测",
-                        value: (d.sandbox_enabled && d.telemetry_disabled) ? "Seatbelt + 静音" : "部分未启",
-                        ok: d.sandbox_enabled && d.telemetry_disabled
-                    )
-                    dashboardMetricTile(
+                        title: "系统沙盒与隐私",
+                        value: (d.sandbox_enabled && d.telemetry_disabled) ? "已开启" : "部分未启",
+                        ok: d.sandbox_enabled && d.telemetry_disabled,
+                        palette: palette
+                    ) {
+                        withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .settings }
+                    }
+
+                    DashboardDefenseTile(
                         icon: "desktopcomputer",
-                        title: "桌面版进程",
-                        value: d.desktop_pid.map { vm.snapshot.desktopUnprotected ? "未绑定 · #\($0)" : "硬代理 · #\($0)" } ?? "待机未启动",
+                        title: "Claude 桌面版",
+                        value: d.desktop_pid.map { vm.snapshot.desktopUnprotected ? "未绑定 · #\($0)" : "保护中 · #\($0)" } ?? "未运行",
                         ok: !vm.snapshot.desktopUnprotected,
-                        dim: !vm.snapshot.desktopRunning
-                    )
-                    dashboardMetricTile(
+                        dim: !vm.snapshot.desktopRunning,
+                        palette: palette
+                    ) {
+                        onLaunchClaude()
+                    }
+
+                    DashboardDefenseTile(
                         icon: "terminal.fill",
                         title: "Claude Code",
                         value: vm.snapshot.hasUnprotectedCLI
-                            ? "未保护进程!"
+                            ? "发现未保护进程"
                             : (vm.snapshot.hasActiveCLI
-                                ? "守护中 · \(d.activeCLIPIDs.count) 进程"
-                                : (d.cli_ready ? "Rust 门禁就绪" : "待初始化")),
-                        ok: d.cli_ready && !vm.snapshot.hasUnprotectedCLI
-                    )
+                                ? "守护中 · \(d.activeCLIPIDs.count) 个进程"
+                                : (d.cli_ready ? "本地门禁就绪" : "待配置")),
+                        ok: d.cli_ready && !vm.snapshot.hasUnprotectedCLI,
+                        palette: palette
+                    ) {
+                        withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .settings }
+                    }
                 }
             }
 
+            // Two Core Protection Toggles
             LazyVGrid(columns: twoEqualCols, spacing: 14) {
                 dashboardToggleCard(
                     icon: "bolt.shield.fill",
-                    title: "IP 漂移 & 唤醒急停",
-                    subtitle: "断网、切节点或唤醒瞬间自动熔断",
+                    title: "异常与唤醒自动保护",
+                    subtitle: "断网或出口变化瞬间自动断流",
                     isOn: vm.autoKillOnBreach
                 ) {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.80)) {
+                    withAnimation(ShieldMotion.snappySpring) {
                         vm.autoKillOnBreach.toggle()
                     }
                 }
 
                 dashboardToggleCard(
                     icon: "sunrise.fill",
-                    title: "开机自启 & 每日体检",
-                    subtitle: vm.snapshot.defenses.daily_patrol_enabled ? "登录静默守护 · 每日自动复检防线" : "登录静默启动状态栏保护雷达",
+                    title: "开机自启与每日体检",
+                    subtitle: vm.snapshot.defenses.daily_patrol_enabled ? "登录静默守护 · 每日自动检测" : "登录自动启动状态栏雷达",
                     isOn: vm.loginAutoStart
                 ) {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.80)) {
+                    withAnimation(ShieldMotion.snappySpring) {
                         vm.setLoginAutoStart(!vm.loginAutoStart)
                     }
                 }
             }
 
+            // Quick Actions Bar
             HStack(spacing: 14) {
-                dashboardActionTile(
+                ShieldSecondaryButton(
+                    title: vm.isOpeningAegis ? "正在打开 Aegis…" : "用 Aegis 打开 Claude",
                     icon: "shield.lefthalf.filled",
-                    title: vm.isOpeningAegis ? "正在打开 Aegis…" : "用 Aegis 纯净浏览器打开 Claude",
                     isLoading: vm.isOpeningAegis,
-                    tint: titaniumAccent,
-                    isDestructive: false
+                    fullWidth: true,
+                    height: 44,
+                    palette: palette
                 ) {
                     vm.openAegis(url: "https://claude.ai/")
                 }
 
                 if vm.snapshot.anyClaudeRunning {
-                    dashboardActionTile(
-                        icon: "stop.circle.fill",
+                    ShieldSecondaryButton(
                         title: vm.snapshot.hasActiveCLI ? "急停全部 Claude 进程" : "急停 Claude 桌面版",
-                        isLoading: false,
-                        tint: dangerRed,
-                        isDestructive: true
+                        icon: "stop.circle.fill",
+                        tone: .danger,
+                        fullWidth: true,
+                        height: 44,
+                        palette: palette
                     ) {
                         vm.emergencyKillClaude(includeCLI: true)
                     }
@@ -252,59 +288,23 @@ extension ShieldDashboardView {
         }
     }
 
-    private func dashboardActionTile(
-        icon: String,
-        title: String,
-        isLoading: Bool,
-        tint: Color,
-        isDestructive: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                if isLoading {
-                    ProgressView().controlSize(.mini).scaleEffect(0.8)
-                } else {
-                    Image(systemName: icon)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(isDestructive ? dangerRed : labelColor)
-                }
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(isDestructive ? dangerRed : tint.opacity(0.88))
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 44)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isDestructive ? dangerRed.opacity(isDark ? 0.14 : 0.08) : cardSurface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(isDestructive ? dangerRed.opacity(0.28) : cardBorder, lineWidth: 0.75)
-            )
-            .shadow(color: cardShadow, radius: 5, y: 1.5)
-        }
-        .buttonStyle(SnappyButtonStyle(scale: 0.98))
-    }
-
     private func dashboardTunnelCard(title: String, ip: String, subtitle: String, latency: Int?, ok: Bool, icon: String) -> some View {
         let dotColor = ok ? safeGreen : dangerRed
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6.5) {
                 Circle().fill(dotColor).frame(width: 7.5, height: 7.5)
                 Text(title)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(ShieldType.body2Medium)
                     .foregroundColor(labelColor)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let ms = latency {
                     let lc = latencyColor(ms)
-                    Text(verbatim: "\(ms)ms")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    Text(verbatim: "\(ms) ms")
+                        .font(ShieldType.monoCaption)
                         .foregroundColor(lc)
-                        .padding(.horizontal, 7.5)
+                        .monospacedDigit()
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 2.5)
                         .background(Capsule().fill(lc.opacity(isDark ? 0.16 : 0.09)))
                 }
@@ -321,7 +321,7 @@ extension ShieldDashboardView {
             }
 
             Text(subtitle)
-                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .font(ShieldType.monoCaption)
                 .foregroundColor(subtleLabelColor)
                 .lineLimit(1)
         }
@@ -330,37 +330,6 @@ extension ShieldDashboardView {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.85))
-        .shadow(color: cardShadow, radius: 8, y: 2.5)
-    }
-
-    private func dashboardMetricTile(icon: String, title: String, value: String, ok: Bool, dim: Bool = false) -> some View {
-        let tint: Color = dim ? subtleLabelColor : (ok ? safeGreen : warnAmber)
-        return HStack(spacing: 11) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(tint.opacity(isDark ? 0.15 : 0.09))
-                    .frame(width: 36, height: 36)
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(tint)
-            }
-            VStack(alignment: .leading, spacing: 2.5) {
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(labelColor)
-                    .lineLimit(1)
-                Text(value)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(dim ? labelColor : inkPrimary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.8))
         .shadow(color: cardShadow, radius: 6, y: 2)
     }
 
@@ -378,40 +347,75 @@ extension ShieldDashboardView {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(ShieldType.bodyMedium)
                     .foregroundColor(inkPrimary)
                     .lineLimit(1)
                 Text(subtitle)
-                    .font(.system(size: 11.5, weight: .regular))
+                    .font(ShieldType.captionRegular)
                     .foregroundColor(labelColor)
                     .lineLimit(1)
             }
 
             Spacer(minLength: 8)
 
-            Button(action: action) {
-                ZStack(alignment: isOn ? .trailing : .leading) {
-                    Capsule()
-                        .fill(isOn ? activeTint.opacity(0.90) : (isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.14)))
-                        .frame(width: 38, height: 21)
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 17, height: 17)
-                        .shadow(color: Color.black.opacity(0.16), radius: 1.5, y: 0.5)
-                        .padding(2)
-                }
-                .contentShape(Capsule())
-            }
-            .buttonStyle(SnappyButtonStyle(scale: 0.94, pressedOpacity: 0.95))
+            ShieldSwitch(isOn: isOn, palette: palette, action: action)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 15)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(isOn ? activeTint.opacity(isDark ? 0.22 : 0.16) : cardBorder, lineWidth: 0.75)
-        )
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.85))
         .shadow(color: cardShadow, radius: 4, y: 1.5)
+    }
+}
+
+private struct DashboardDefenseTile: View {
+    let icon: String
+    let title: String
+    let value: String
+    let ok: Bool
+    var dim: Bool = false
+    let palette: ShieldPalette
+    let action: () -> Void
+
+    @StateObject private var hover = LocalState(false)
+
+    var body: some View {
+        let tint: Color = dim ? palette.subtleLabelColor : (ok ? palette.safeGreen : palette.warnAmber)
+        Button(action: action) {
+            HStack(spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(tint.opacity(palette.isDark ? 0.15 : 0.09))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(tint)
+                }
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(title)
+                        .font(ShieldType.captionMedium)
+                        .foregroundColor(palette.labelColor)
+                        .lineLimit(1)
+                    Text(value)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(dim ? palette.labelColor : palette.inkPrimary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hover.value ? palette.cardSurfaceHover : palette.cardSurface))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(hover.value ? AnyShapeStyle(palette.borderHover) : AnyShapeStyle(palette.cardSpecularBorder), lineWidth: 0.8)
+            )
+            .shadow(color: palette.cardShadow, radius: 5, y: 1.5)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
+        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
     }
 }

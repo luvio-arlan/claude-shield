@@ -95,6 +95,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        SystemURLRouter.handleIncomingURLs(urls) { [weak self] in
+            self?.viewModel.refreshAegisStatus()
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if !RustCoreBridge.isGateKeepAliveEnabled() {
             _ = RustCoreBridge.controlGateDaemon(action: "shutdown", reason: "app_exit")
@@ -121,21 +127,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func applyStatusButtonFromSnapshot(_ snap: TelemetrySnapshot, purity: PurityReport?) {
         if snap.expected_ip == "检测中..." {
-            updateStatusButton(state: .loading, text: "Shield", baseKey: "loading", latencyMs: nil)
+            updateStatusButton(state: .loading, text: "Shield", baseKey: "loading", latencyMs: nil, tooltip: "Claude Shield 正在检测网络出口…")
             return
         }
         if snap.isSafe {
-            let bestMs = snap.api_latency.warm_rtt_ms ?? snap.proxy.latency_ms
-            let msText = bestMs.map { " \($0)ms" } ?? ""
+            let freshAPI = snap.api_latency.isStale ? nil : snap.api_latency.warm_rtt_ms
+            let bestMs = freshAPI ?? snap.proxy.latency_ms
+            let msText: String = {
+                guard let ms = bestMs else { return "" }
+                return freshAPI != nil ? " \(ms)ms" : " ~\(ms)ms"
+            }()
             let gradeText = purity.map { " · \($0.grade)" } ?? ""
             let baseKey = "\(snap.region_short)\(gradeText)"
-            updateStatusButton(state: .armed, text: "\(snap.region_short)\(msText)\(gradeText)", baseKey: baseKey, latencyMs: bestMs)
+            var tipParts = ["Claude Shield · 守护正常", "出口 \(snap.expected_ip)（\(snap.region_full)）"]
+            if let api = snap.api_latency.warm_rtt_ms {
+                let p95 = snap.api_latency.p95_rtt_ms.map { " · P95 \($0)ms" } ?? ""
+                let jit = snap.api_latency.jitter_ms.map { " · 抖动 ±\($0)ms" } ?? ""
+                tipParts.append("Claude API 热响应 \(api)ms\(p95)\(jit)")
+            }
+            if let p = purity {
+                tipParts.append("IP 纯净度 \(p.purity_score) 分（\(p.grade) 级）")
+            }
+            updateStatusButton(
+                state: .armed,
+                text: "\(snap.region_short)\(msText)\(gradeText)",
+                baseKey: baseKey,
+                latencyMs: bestMs,
+                tooltip: tipParts.joined(separator: "\n")
+            )
         } else if snap.regionBanned {
-            updateStatusButton(state: .alert, text: "地区封禁!", baseKey: "alert-region", latencyMs: nil)
+            updateStatusButton(state: .alert, text: "地区受限", baseKey: "alert-region", latencyMs: nil, tooltip: "当前出口地区不支持 Claude，已自动保护")
         } else if snap.desktopUnprotected || snap.hasUnprotectedCLI {
-            updateStatusButton(state: .alert, text: "进程未受保护!", baseKey: "alert-proc", latencyMs: nil)
+            updateStatusButton(state: .alert, text: "进程异常", baseKey: "alert-proc", latencyMs: nil, tooltip: "检测到未受保护的 Claude 进程，点击查看详情")
         } else {
-            updateStatusButton(state: .alert, text: "IP 异常!", baseKey: "alert-ip", latencyMs: nil)
+            updateStatusButton(state: .alert, text: "出口异常", baseKey: "alert-ip", latencyMs: nil, tooltip: "当前出口与已绑定节点不一致，已自动拦截")
         }
     }
 
@@ -207,7 +232,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         dashboardController.show(viewModel: viewModel, section: dashboardController.currentSection, isFirstRun: false)
     }
 
-    private func updateStatusButton(state: MenuBarShieldState, text: String, baseKey: String, latencyMs: Int?) {
+    private func updateStatusButton(state: MenuBarShieldState, text: String, baseKey: String, latencyMs: Int?, tooltip: String? = nil) {
+        if let tooltip, statusItem.button?.toolTip != tooltip {
+            statusItem.button?.toolTip = tooltip
+        }
         if lastStatusState == state && lastStatusText == text {
             return
         }

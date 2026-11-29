@@ -113,17 +113,87 @@ pub fn mark_aegis_running(cfg: &ShieldConfig, running: bool) -> bool {
     }
 }
 
-fn bundle_fingerprint(bundle: &Path) -> Option<(String, u64, Vec<u8>)> {
+fn file_fnv1a_streaming(path: &Path) -> Option<u64> {
+    use std::io::Read;
+    let mut f = fs::File::open(path).ok()?;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    Some(hash)
+}
+
+fn cached_exe_hash(exe_path: &Path, len: u64, mtime_nanos: u128) -> Option<u64> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type ExeHashMap = HashMap<PathBuf, (u64, u128, u64)>;
+    static CACHE: OnceLock<Mutex<ExeHashMap>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(g) = cache.lock() {
+        if let Some(&(clen, cmtime, chash)) = g.get(exe_path) {
+            if clen == len && cmtime == mtime_nanos {
+                return Some(chash);
+            }
+        }
+    }
+    let hash = file_fnv1a_streaming(exe_path)?;
+    if let Ok(mut g) = cache.lock() {
+        if g.len() > 16 {
+            g.clear();
+        }
+        g.insert(exe_path.to_path_buf(), (len, mtime_nanos, hash));
+    }
+    Some(hash)
+}
+
+fn bundle_fingerprint(bundle: &Path) -> Option<(String, u64, u64)> {
     let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
     let version = plist_string_value(&plist, "CFBundleVersion").unwrap_or_default();
-    let exe = fs::read(bundle.join(AEGIS_EXEC_REL)).ok()?;
-    Some((version, exe.len() as u64, exe))
+    let exe_path = bundle.join(AEGIS_EXEC_REL);
+    let meta = fs::metadata(&exe_path).ok()?;
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let hash = cached_exe_hash(&exe_path, meta.len(), mtime_nanos)?;
+    Some((version, meta.len(), hash))
 }
 
 fn bundles_identical(a: &Path, b: &Path) -> bool {
     match (bundle_fingerprint(a), bundle_fingerprint(b)) {
         (Some(x), Some(y)) => x == y,
         _ => false,
+    }
+}
+
+/// Gracefully terminate running Aegis (waiting up to 1.5s, falling back to SIGKILL) so
+/// WebKit XPC helpers flush and exit before uninstall or profile switch.
+pub fn stop_running_aegis(cfg: &ShieldConfig) {
+    if let Some(pid) = running_aegis_pid(cfg) {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGTERM: i32 = 15;
+        const SIGKILL: i32 = 9;
+        let _ = unsafe { kill(pid, SIGTERM) };
+        for _ in 0..30 {
+            if unsafe { kill(pid, 0) } != 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = unsafe { kill(pid, SIGKILL) };
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
@@ -237,14 +307,7 @@ fn remove_path(path: &Path) -> bool {
 pub fn remove_aegis(cfg: &ShieldConfig) -> (Vec<String>, Vec<String>) {
     let mut restored = Vec::new();
     let mut warnings = Vec::new();
-    if let Some(pid) = running_aegis_pid(cfg) {
-        extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
-        const SIGTERM: i32 = 15;
-        let _ = unsafe { kill(pid, SIGTERM) };
-        std::thread::sleep(std::time::Duration::from_millis(300));
-    }
+    stop_running_aegis(cfg);
     let mut removed_app = false;
     for app in installed_app_candidates(cfg) {
         if app.exists() {

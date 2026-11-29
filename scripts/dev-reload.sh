@@ -24,6 +24,8 @@ if [[ -d "${HOME}/.local/bin" ]]; then
   chmod +x "${HOME}/.local/bin/.claude-shield-core.tmp.$$"
   mv -f "${HOME}/.local/bin/.claude-shield-core.tmp.$$" "${HOME}/.local/bin/claude-shield-core"
 fi
+# Restart the running 0ms gate daemon (if loaded) so it immediately runs the fresh binary.
+launchctl kickstart -k "gui/$(id -u)/com.local.claude.shield.gate" >/dev/null 2>&1 || true
 "${APP}/Contents/MacOS/claude-shield-core" aegis install --from "${APP}" || true
 
 open -a "${APP}" --args --radar-only

@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import SystemConfiguration
 
 // MARK: - Kernel kqueue VNODE Watchers & Mihomo / Clash Verge Rev Event Monitor
 // All background event handling runs strictly on `.background` QoS (Apple Silicon E-Cores)
@@ -74,15 +75,8 @@ final class VnodeWatcher: @unchecked Sendable {
             self.lock.unlock()
             guard !stopped else { return }
             if flags.contains(.delete) || flags.contains(.rename) {
-                // Re-arm after atomic tmp -> rename replacement
-                self.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                    guard let self else { return }
-                    self.lock.lock()
-                    defer { self.lock.unlock() }
-                    if !self.isStopped {
-                        _ = self.attachLocked()
-                    }
-                }
+                // Re-arm with exponential backoff after atomic tmp -> rename replacement
+                self.reattachWithBackoff(delays: [0.15, 0.50, 1.50, 3.0])
             }
         }
         src.setCancelHandler {
@@ -91,6 +85,21 @@ final class VnodeWatcher: @unchecked Sendable {
         source = src
         src.resume()
         return true
+    }
+
+    private func reattachWithBackoff(delays: [TimeInterval]) {
+        guard let next = delays.first else { return }
+        let rest = Array(delays.dropFirst())
+        queue.asyncAfter(deadline: .now() + next) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stopped = self.isStopped
+            let ok = !stopped && self.attachLocked()
+            self.lock.unlock()
+            if !stopped && !ok {
+                self.reattachWithBackoff(delays: rest)
+            }
+        }
     }
 
     private func detachLocked() {
@@ -135,6 +144,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
     private var onProxyStateChanged: (@Sendable (String) -> Void)?
     private var isActive = false
     private var isPaused = false
+    private var isLowPower = false
 
     var hasRealtimeWatch: Bool {
         queue.sync { !watchers.isEmpty || controllerEndpoint != nil }
@@ -197,6 +207,16 @@ final class MihomoEventMonitor: @unchecked Sendable {
         }
     }
 
+    func setLowPowerMode(_ lowPower: Bool) {
+        queue.async { [weak self] in
+            guard let self, self.isActive, self.isLowPower != lowPower else { return }
+            self.isLowPower = lowPower
+            if !self.isPaused && self.controllerEndpoint != nil {
+                self.startControllerLoopLocked()
+            }
+        }
+    }
+
     func stop() {
         queue.sync {
             stopLocked()
@@ -249,10 +269,36 @@ final class MihomoEventMonitor: @unchecked Sendable {
         return withoutComment.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "'\"")))
     }
 
+    private static func validatedLoopbackBaseURL(_ rawHostPort: String) -> String? {
+        let trimmed = rawHostPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var normalized = trimmed
+        if normalized.hasPrefix(":") {
+            normalized = "127.0.0.1\(normalized)"
+        } else if normalized.hasPrefix("0.0.0.0:") {
+            normalized = "127.0.0.1:\(normalized.dropFirst("0.0.0.0:".count))"
+        } else if normalized.hasPrefix("*:") {
+            normalized = "127.0.0.1:\(normalized.dropFirst("*:".count))"
+        } else if normalized.hasPrefix("[::]:") {
+            normalized = "127.0.0.1:\(normalized.dropFirst("[::]:".count))"
+        }
+        let candidate = (normalized.hasPrefix("http://") || normalized.hasPrefix("https://"))
+            ? normalized
+            : "http://\(normalized)"
+        guard let url = URL(string: candidate),
+              let host = url.host?.lowercased(),
+              host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]" else {
+            // Strictly reject non-loopback controllers to prevent SSRF / Bearer secret leakage.
+            return nil
+        }
+        return candidate.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
     private func refreshControllerDiscoveryLocked() {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let yamlPaths = [
             "\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml",
+            "\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/verge.yaml",
             "\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml",
             "\(home)/.config/mihomo/config.yaml",
             "\(home)/.config/clash/config.yaml",
@@ -264,7 +310,6 @@ final class MihomoEventMonitor: @unchecked Sendable {
             guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
             var sawExplicitEmptyController = false
             for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                // Only match top-level YAML keys (zero leading indentation) so nested proxy `secret:` keys never collide
                 guard let firstChar = rawLine.first, firstChar != " ", firstChar != "\t", firstChar != "#" else {
                     continue
                 }
@@ -285,24 +330,22 @@ final class MihomoEventMonitor: @unchecked Sendable {
             if foundHostPort != nil || sawExplicitEmptyController { break }
         }
 
-        guard let hostPort = foundHostPort else {
+        guard let hostPort = foundHostPort,
+              let baseURL = Self.validatedLoopbackBaseURL(hostPort) else {
             controllerEndpoint = nil
             return
         }
-        let normalized = hostPort.hasPrefix(":") ? "127.0.0.1\(hostPort)" : hostPort
-        let baseURL = normalized.hasPrefix("http://") || normalized.hasPrefix("https://")
-            ? normalized
-            : "http://\(normalized)"
         controllerEndpoint = (baseURL, foundSecret)
     }
 
-    private func startControllerLoopLocked() {
+    private func startControllerLoopLocked(intervalSeconds: Int? = nil) {
         controllerTimer?.cancel()
         controllerTimer = nil
         guard !isPaused, controllerEndpoint != nil else { return }
 
+        let interval = intervalSeconds ?? (isLowPower ? 20 : 6)
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 2.5, repeating: .seconds(4), leeway: .seconds(1))
+        timer.schedule(deadline: .now() + .seconds(min(3, interval)), repeating: .seconds(interval), leeway: .seconds(1))
         timer.setEventHandler { [weak self] in
             self?.pollLoopbackControllerAsyncLocked()
         }
@@ -366,14 +409,18 @@ final class MihomoEventMonitor: @unchecked Sendable {
 
             guard let json = configJSON else {
                 self.consecutiveControllerFailures += 1
-                if self.consecutiveControllerFailures >= 2 {
-                    self.controllerTimer?.cancel()
-                    self.controllerTimer = nil
+                if self.consecutiveControllerFailures == 2 {
+                    // Back off to 20s instead of permanently cancelling so restarted Clash auto-recovers.
+                    self.startControllerLoopLocked(intervalSeconds: 20)
                 }
                 return
             }
 
+            let wasBackedOff = self.consecutiveControllerFailures >= 2
             self.consecutiveControllerFailures = 0
+            if wasBackedOff {
+                self.startControllerLoopLocked()
+            }
             let mode = (json["mode"] as? String) ?? ""
             let tunDict = json["tun"] as? [String: Any]
             let tunEnabled = (tunDict?["enable"] as? Bool) ?? false
@@ -398,4 +445,51 @@ final class MihomoEventMonitor: @unchecked Sendable {
             }
         }
     }
+}
+
+/// macOS `SCDynamicStore` kernel route/DNS/proxy observer: fires with ~0ms latency whenever the
+/// default IPv4 route (`utun` drop), global DNS, or system proxy dictionary changes.
+final class SystemRouteWatcher: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.local.claude.shield.scstore", qos: .utility)
+    private var store: SCDynamicStore?
+    private var onRouteChange: (@Sendable ([String]) -> Void)?
+
+    func start(onChange: @escaping @Sendable ([String]) -> Void) {
+        stop()
+        self.onRouteChange = onChange
+        var ctx = SCDynamicStoreContext(
+            version: 0,
+            info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: nil,
+            release: nil,
+            copyDescription: nil
+        )
+        let callback: SCDynamicStoreCallBack = { _, changedKeys, info in
+            guard let info else { return }
+            let watcher = Unmanaged<SystemRouteWatcher>.fromOpaque(info).takeUnretainedValue()
+            let keys = (changedKeys as? [String]) ?? []
+            watcher.onRouteChange?(keys)
+        }
+        guard let sc = SCDynamicStoreCreate(nil, "com.local.claude.shield.route" as CFString, callback, &ctx) else {
+            return
+        }
+        let keys: [CFString] = [
+            "State:/Network/Global/IPv4" as CFString,
+            "State:/Network/Global/DNS" as CFString,
+            "State:/Network/Global/Proxies" as CFString,
+        ]
+        SCDynamicStoreSetNotificationKeys(sc, keys as CFArray, nil)
+        SCDynamicStoreSetDispatchQueue(sc, queue)
+        store = sc
+    }
+
+    func stop() {
+        if let sc = store {
+            SCDynamicStoreSetDispatchQueue(sc, nil)
+            store = nil
+        }
+        onRouteChange = nil
+    }
+
+    deinit { stop() }
 }

@@ -10,7 +10,6 @@ enum TelemetryProbeMode: String, Sendable {
 
 final class CoreWorkerClient: @unchecked Sendable {
     static let shared = CoreWorkerClient()
-    private static let decoder = JSONDecoder()
 
     private init() {}
 
@@ -20,7 +19,7 @@ final class CoreWorkerClient: @unchecked Sendable {
         let len = strlen(ptr)
         guard len > 0 else { return nil }
         let data = Data(bytesNoCopy: ptr, count: len, deallocator: .none)
-        return try? Self.decoder.decode(type, from: data)
+        return try? JSONDecoder().decode(type, from: data)
     }
 
     func fetchTelemetry(mode: TelemetryProbeMode, resetPool: Bool = false, skipApi: Bool = false) -> TelemetrySnapshot? {
@@ -111,6 +110,12 @@ final class CoreWorkerClient: @unchecked Sendable {
         return decodeFFI(claude_shield_aegis_open_json(nil), as: AegisLaunchOutcomeModel.self)
     }
 
+    func handleOAuthURL(_ url: String) -> AegisLaunchOutcomeModel? {
+        url.withCString { ptr in
+            decodeFFI(claude_shield_aegis_handle_oauth_json(ptr), as: AegisLaunchOutcomeModel.self)
+        }
+    }
+
     func setOAuthTakeover(_ enabled: Bool) -> AegisStatusModel? {
         decodeFFI(claude_shield_aegis_set_oauth_json(enabled), as: AegisStatusModel.self)
     }
@@ -122,6 +127,53 @@ final class CoreWorkerClient: @unchecked Sendable {
             }
         }
         return decodeFFI(claude_shield_ensure_protection_json(nil), as: ProtectionReportModel.self)
+    }
+
+    func fetchProfiles() -> ProfileStoreModel? {
+        decodeFFI(claude_shield_profiles_json(), as: ProfileStoreModel.self)
+    }
+
+    func upsertProfile(
+        id: String?,
+        name: String,
+        color: String,
+        expectedIP: String,
+        proxyPort: Int,
+        targetTZ: String
+    ) -> ProfileActionOutcomeModel? {
+        name.withCString { namePtr in
+            color.withCString { colorPtr in
+                expectedIP.withCString { ipPtr in
+                    targetTZ.withCString { tzPtr in
+                        let port = UInt16(clamping: proxyPort)
+                        if let id, !id.isEmpty {
+                            return id.withCString { idPtr in
+                                decodeFFI(
+                                    claude_shield_profile_upsert_json(idPtr, namePtr, colorPtr, ipPtr, port, tzPtr),
+                                    as: ProfileActionOutcomeModel.self
+                                )
+                            }
+                        }
+                        return decodeFFI(
+                            claude_shield_profile_upsert_json(nil, namePtr, colorPtr, ipPtr, port, tzPtr),
+                            as: ProfileActionOutcomeModel.self
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    func switchProfile(id: String) -> ProfileActionOutcomeModel? {
+        id.withCString { ptr in
+            decodeFFI(claude_shield_profile_switch_json(ptr), as: ProfileActionOutcomeModel.self)
+        }
+    }
+
+    func deleteProfile(id: String) -> ProfileActionOutcomeModel? {
+        id.withCString { ptr in
+            decodeFFI(claude_shield_profile_delete_json(ptr), as: ProfileActionOutcomeModel.self)
+        }
     }
 
     func shutdown() {

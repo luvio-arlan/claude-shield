@@ -13,12 +13,21 @@ struct ShieldDashboardView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Namespace private var navNamespace
-    @StateObject var detectHover = LocalState(false)
-    @StateObject var uninstallHover = LocalState(false)
-    @StateObject var saveHover = LocalState(false)
     @StateObject var updateHover = LocalState(false)
     @StateObject private var hideBarHover = LocalState(false)
     @StateObject private var launchHover = LocalState(false)
+    @StateObject var showPfRules = LocalState(false)
+    @StateObject var purityFilter = LocalState<String>("all")
+    @StateObject var profileEditorOpen = LocalState(false)
+    @StateObject var profileDetecting = LocalState(false)
+    @StateObject var confirmingDeleteProfileID = LocalState<String?>(nil)
+    @StateObject var editingProfileID = LocalState<String?>(nil)
+    @StateObject var draftProfileName = LocalState("")
+    @StateObject var draftProfileColor = LocalState("jade")
+    @StateObject var draftProfileIP = LocalState("")
+    @StateObject var draftProfilePort = LocalState("7897")
+    @StateObject var draftProfileTZ = LocalState("America/Los_Angeles")
+    @StateObject var profileEditorError = LocalState<String?>(nil)
 
     var isDark: Bool { colorScheme == .dark }
     var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
@@ -30,7 +39,11 @@ struct ShieldDashboardView: View {
     var dangerRed: Color { palette.dangerRed }
     var warnAmber: Color { palette.warnAmber }
     var accentColor: Color {
-        vm.snapshot.isSafe ? safeGreen : dangerRed
+        if vm.snapshot.isSafe { return safeGreen }
+        if vm.snapshot.regionBanned || vm.snapshot.isConfirmedIPDrift || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI {
+            return dangerRed
+        }
+        return warnAmber
     }
     var cardSurface: Color { palette.cardSurface }
     var cardBorder: Color { palette.cardBorder }
@@ -53,16 +66,34 @@ struct ShieldDashboardView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebarColumn
-                .frame(width: 232)
+        Group {
+            if state.showOnboarding {
+                OnboardingWizardView(
+                    state: state,
+                    vm: vm,
+                    onFinishToConsole: {
+                        withAnimation(ShieldMotion.modalEase) {
+                            state.showOnboarding = false
+                            state.isFirstRun = false
+                            nav.selectedSection = .radar
+                        }
+                        onApplied()
+                    },
+                    onLaunchClaude: onLaunchClaude
+                )
+            } else {
+                HStack(spacing: 0) {
+                    sidebarColumn
+                        .frame(width: 236)
 
-            Rectangle()
-                .fill(dividerColor)
-                .frame(width: 1)
+                    Rectangle()
+                        .fill(dividerColor)
+                        .frame(width: 1)
 
-            mainCanvasColumn
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    mainCanvasColumn
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
         }
         .background(canvasBg.ignoresSafeArea())
         .frame(minWidth: 820, maxWidth: .infinity, minHeight: 580, maxHeight: .infinity)
@@ -73,15 +104,13 @@ struct ShieldDashboardView: View {
             if nav.selectedSection == .purity && vm.purity == nil {
                 vm.refreshPurity(silent: true)
             }
-            if nav.selectedSection == .browser || vm.aegisStatus == nil {
-                vm.refreshProtectionStatus()
-            }
+            vm.refreshProtectionStatus()
         }
         .onChange(of: nav.selectedSection) { newSection in
             if newSection == .purity && vm.purity == nil {
                 vm.refreshPurity(silent: true)
             }
-            if newSection == .browser || newSection == .radar || newSection == .settings {
+            if newSection == .browser || newSection == .radar || newSection == .settings || newSection == .profiles {
                 vm.refreshProtectionStatus()
             }
             if newSection == .settings && (state.isFirstRun || state.expectedIP.isEmpty) {
@@ -108,21 +137,13 @@ struct ShieldDashboardView: View {
                     .scaleEffect(0.92)
                     .frame(width: 42, height: 42)
 
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("Claude Shield")
                             .font(.system(size: 15.5, weight: .bold, design: .rounded))
                             .foregroundColor(inkPrimary)
-                        HStack(spacing: 5.5) {
-                            Text(AppReleaseConfig.shortDisplayVersion)
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundColor(titaniumAccent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(titaniumAccent.opacity(isDark ? 0.18 : 0.10)))
-                            Text("Console")
-                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                .foregroundColor(subtleLabelColor)
-                        }
+                        Text(AppReleaseConfig.shortDisplayVersion)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundColor(subtleLabelColor)
                     }
                     Spacer(minLength: 0)
                 }
@@ -130,10 +151,59 @@ struct ShieldDashboardView: View {
                 .padding(.top, 34)
                 .padding(.horizontal, 16)
 
-                // Navigation Items — starts on H2 baseline (y: 94) matching right content top
-                VStack(spacing: 6) {
+                // Quick Profile Switcher (surfaces only when user has >= 2 identity spaces)
+                if let store = vm.profileStore, store.profiles.count > 1, let active = store.activeProfile {
+                    Menu {
+                        ForEach(store.profiles) { prof in
+                            Button {
+                                if prof.id != active.id { vm.switchProfile(id: prof.id) }
+                            } label: {
+                                Text(prof.id == active.id ? "✓ \(prof.name)（当前）" : "\(prof.name) · \(prof.expected_ip)")
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(palette.profileColor(active.color))
+                                .frame(width: 7.5, height: 7.5)
+                            Text(active.name)
+                                .font(ShieldType.captionSemibold)
+                                .foregroundColor(inkPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(subtleLabelColor)
+                        }
+                        .padding(.horizontal, 11)
+                        .frame(height: 32)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(cardSurface))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.75))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .padding(.horizontal, 14)
+                }
+
+                // Navigation Items — starts on H2 baseline matching right content top
+                VStack(spacing: 5) {
                     ForEach(ShieldDashboardSection.allCases) { section in
-                        sidebarNavButton(section)
+                        DashboardSidebarNavButton(
+                            section: section,
+                            active: nav.selectedSection == section,
+                            purityScore: section == .purity ? vm.purity?.purity_score : nil,
+                            purityColor: vm.purity.map { purityColor($0.purity_score) },
+                            aegisRunning: section == .browser && (vm.aegisStatus?.running == true),
+                            profileCount: section == .profiles ? (vm.profileStore?.profiles.count ?? 0) : 0,
+                            settingsBadgeColor: section == .settings
+                                ? (vm.availableUpdate != nil ? titaniumAccent : ((vm.pfStatus != nil && !(vm.pfStatus?.active ?? true)) ? warnAmber : nil))
+                                : nil,
+                            palette: palette,
+                            namespace: navNamespace
+                        ) {
+                            withAnimation(ShieldMotion.snappySpring) {
+                                nav.selectedSection = section
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -153,12 +223,11 @@ struct ShieldDashboardView: View {
                                 minOpacity: 0.42,
                                 maxOpacity: 1.0
                             ) {
-                                Circle()
-                                    .fill(accentColor)
+                                Circle().fill(accentColor)
                             }
                             .frame(width: 7, height: 7)
 
-                            Text(vm.snapshot.isSafe ? "静谧守护中" : "防线需关注")
+                            Text(vm.snapshot.isSafe ? "静默守护中" : "需要关注")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(accentColor)
 
@@ -198,7 +267,7 @@ struct ShieldDashboardView: View {
                             }
                             Text(
                                 vm.isCheckingLaunch
-                                    ? "安全校验中..."
+                                    ? "正在检测出口…"
                                     : (vm.snapshot.desktopRunning ? "切回 Claude 桌面版" : "安全启动 Claude")
                             )
                             .font(.system(size: 13, weight: .semibold))
@@ -230,7 +299,7 @@ struct ShieldDashboardView: View {
                             y: 1.5
                         )
                     }
-                    .buttonStyle(SnappyButtonStyle(scale: 0.98))
+                    .buttonStyle(ShieldTonalPressStyle())
                     .animation(.easeOut(duration: 0.14), value: launchHover.value)
                     .onHover { launchHover.value = $0 }
                     .disabled(vm.isCheckingLaunch)
@@ -239,75 +308,6 @@ struct ShieldDashboardView: View {
                 .padding(.bottom, 18)
             }
         }
-    }
-
-    private func sidebarNavButton(_ section: ShieldDashboardSection) -> some View {
-        let active = nav.selectedSection == section
-        return Button(action: {
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                nav.selectedSection = section
-            }
-        }) {
-            HStack(spacing: 10.5) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(active ? titaniumAccent : Color.clear)
-                    .frame(width: 3, height: 22)
-
-                Image(systemName: section.icon)
-                    .font(.system(size: 15, weight: active ? .semibold : .medium))
-                    .foregroundColor(active ? titaniumAccent : labelColor)
-                    .frame(width: 22, alignment: .center)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(section.title)
-                        .font(.system(size: 13.5, weight: active ? .semibold : .medium))
-                        .foregroundColor(active ? inkPrimary : inkPrimary.opacity(0.76))
-                    Text(section.caption)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundColor(subtleLabelColor)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                if section == .purity, let p = vm.purity {
-                    let pc = purityColor(p.purity_score)
-                    Text("\(p.purity_score)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(pc)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(pc.opacity(isDark ? 0.18 : 0.10)))
-                } else if section == .browser, let aegis = vm.aegisStatus, aegis.running {
-                    Circle()
-                        .fill(safeGreen)
-                        .frame(width: 7, height: 7)
-                } else if section == .settings, vm.availableUpdate != nil {
-                    Circle()
-                        .fill(titaniumAccent)
-                        .frame(width: 7, height: 7)
-                }
-            }
-            .padding(.leading, 7)
-            .padding(.trailing, 11)
-            .padding(.vertical, 10.5)
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .background(
-                ZStack {
-                    if active {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(cardSurface)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(palette.cardSpecularBorder, lineWidth: 0.75)
-                            )
-                            .shadow(color: cardShadow, radius: 6, y: 2)
-                            .matchedGeometryEffect(id: "dashboardNavPill", in: navNamespace)
-                    }
-                }
-            )
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Main Canvas
@@ -337,11 +337,29 @@ struct ShieldDashboardView: View {
                                 settingsUpdateCard
                             }
 
+                            if let pf = vm.pfStatus, !pf.active, !vm.dismissedPfReminder, !state.isFirstRun, nav.selectedSection != .settings {
+                                ShieldAnnouncementBanner(
+                                    icon: "network.badge.shield.half.filled",
+                                    title: pf.hasAnySystemArtifact ? "系统级防泄露本次开机未生效" : "建议开启系统级防泄露",
+                                    detail: pf.hasAnySystemArtifact
+                                        ? "规则配置存在但内核未验证，点击一键重新激活"
+                                        : "在 macOS 防火墙层阻断 IPv6 / QUIC / WebRTC 旁路",
+                                    tone: .warn,
+                                    actionTitle: pf.hasAnySystemArtifact ? "重新激活" : "一键开启",
+                                    isBusy: vm.isTogglingPf,
+                                    palette: palette,
+                                    onAction: { vm.togglePfGuard(enable: true) },
+                                    onDismiss: { vm.dismissedPfReminder = true }
+                                )
+                            }
+
                             switch nav.selectedSection {
                             case .radar:
                                 radarSectionContent(useThreeMatrixCols: useThreeMatrixCols)
                             case .browser:
                                 browserSectionContent(wide: useThreeMatrixCols)
+                            case .profiles:
+                                profilesSectionContent()
                             case .purity:
                                 puritySectionContent(wide: useThreeMatrixCols)
                             case .settings:
@@ -358,17 +376,16 @@ struct ShieldDashboardView: View {
             }
 
             if let toast = vm.toastMessage {
-                Text(toast)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 7.5)
-                    .background(Capsule().fill(Color.black.opacity(0.84)))
-                    .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
-                    .padding(.bottom, 16)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                ShieldToastBanner(
+                    message: toast,
+                    tone: toast.contains("失败") || toast.contains("异常") || toast.contains("取消") ? .warn : .good,
+                    palette: palette
+                )
+                .padding(.bottom, 18)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
+        .animation(ShieldMotion.modalEase, value: vm.toastMessage)
     }
 
     private var topBarHeader: some View {
@@ -379,12 +396,11 @@ struct ShieldDashboardView: View {
                     .foregroundColor(inkPrimary)
 
                 if !vm.snapshot.isSafe {
-                    Text("异常警戒")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(dangerRed)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(dangerRed.opacity(isDark ? 0.18 : 0.10)))
+                    ShieldChip(
+                        text: vm.snapshot.regionBanned ? "地区受限" : "出口异常",
+                        tone: accentColor == dangerRed ? .danger : .warn,
+                        palette: palette
+                    )
                 }
 
                 if nav.selectedSection == .settings && !state.isFirstRun {
@@ -395,54 +411,43 @@ struct ShieldDashboardView: View {
             Spacer(minLength: 12)
 
             HStack(spacing: 8) {
-                Button(action: { vm.refresh(force: true, mode: .full, userInitiated: true) }) {
-                    HStack(spacing: 5.5) {
-                        if vm.isRefreshing {
-                            ProgressView().controlSize(.mini).scaleEffect(0.76)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        Text(vm.isRefreshing ? "测速中" : "重新测速")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundColor(inkPrimary.opacity(0.82))
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(Capsule().fill(cardSurface))
-                    .overlay(Capsule().strokeBorder(cardBorder, lineWidth: 0.75))
+                ShieldSecondaryButton(
+                    title: vm.isRefreshing ? "测速中" : "重新测速",
+                    icon: "arrow.clockwise",
+                    isLoading: vm.isRefreshing,
+                    height: 32,
+                    palette: palette
+                ) {
+                    vm.refresh(force: true, mode: .full, userInitiated: true)
                 }
-                .buttonStyle(SnappyButtonStyle(scale: 0.96))
-                .help("重新探测双通道出口 IP 与 Anthropic API 延迟")
+                .help("重新检测代理出口、全局出口与 Claude API 响应延迟")
 
                 Button(action: onHideToMenuBar) {
                     HStack(spacing: 5.5) {
                         Image(systemName: "menubar.arrow.up.rectangle")
                             .font(.system(size: 11.5, weight: .medium))
                         Text("收至状态栏")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(ShieldType.captionSemibold)
                     }
-                    .foregroundColor(hideBarHover.value ? titaniumAccent : inkPrimary.opacity(0.82))
+                    .foregroundColor(hideBarHover.value ? titaniumAccent : inkPrimary.opacity(0.84))
                     .padding(.horizontal, 12.5)
                     .frame(height: 32)
                     .background(
-                        Capsule().fill(
-                            hideBarHover.value
-                                ? titaniumAccent.opacity(isDark ? 0.16 : 0.09)
-                                : cardSurface
+                        RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(
+                            hideBarHover.value ? titaniumAccent.opacity(isDark ? 0.16 : 0.09) : cardSurface
                         )
                     )
                     .overlay(
-                        Capsule().strokeBorder(
+                        RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).strokeBorder(
                             hideBarHover.value ? titaniumAccent.opacity(0.32) : cardBorder,
-                            lineWidth: 0.75
+                            lineWidth: 0.8
                         )
                     )
                 }
-                .buttonStyle(SnappyButtonStyle(scale: 0.96))
-                .animation(.easeOut(duration: 0.12), value: hideBarHover.value)
+                .buttonStyle(ShieldTonalPressStyle())
+                .animation(ShieldMotion.hoverEase, value: hideBarHover.value)
                 .onHover { hideBarHover.value = $0 }
-                .help("隐藏控制台至顶部状态栏继续守护（⌘W）")
+                .help("隐藏控制台至顶部状态栏继续后台守护（⌘W）")
             }
         }
         .frame(height: 44)
@@ -459,31 +464,108 @@ struct ShieldDashboardView: View {
                 vm.checkForUpdates(manual: true)
             }
         }) {
-            HStack(spacing: 4) {
+            HStack(spacing: 4.5) {
                 if vm.updatePhase.isBusy {
                     ProgressView().controlSize(.mini).scaleEffect(0.72)
                 } else if case .upToDate = vm.updatePhase {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                 } else if vm.availableUpdate != nil {
                     Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                 } else {
                     Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                 }
                 Text(updatePillLabel)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(ShieldType.caption2Semibold)
             }
             .foregroundColor(updatePillForeground)
-            .padding(.horizontal, 8.5)
-            .padding(.vertical, 3)
+            .padding(.horizontal, 9)
+            .frame(height: 24)
             .background(Capsule().fill(updatePillBackground))
         }
-        .buttonStyle(SnappyButtonStyle(scale: 0.96))
-        .animation(.easeOut(duration: 0.12), value: updateHover.value)
+        .buttonStyle(ShieldTonalPressStyle())
+        .animation(ShieldMotion.hoverEase, value: updateHover.value)
         .onHover { updateHover.value = $0 }
         .disabled(vm.updatePhase.isBusy)
-        .help("从 GitHub Releases 检查并安装最新版本")
+        .help("检查并安装最新正式版")
+    }
+}
+
+private struct DashboardSidebarNavButton: View {
+    let section: ShieldDashboardSection
+    let active: Bool
+    let purityScore: Int?
+    let purityColor: Color?
+    let aegisRunning: Bool
+    let profileCount: Int
+    let settingsBadgeColor: Color?
+    let palette: ShieldPalette
+    let namespace: Namespace.ID
+    let action: () -> Void
+
+    @StateObject private var hover = LocalState(false)
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(active ? palette.safeGreen : Color.clear)
+                    .frame(width: 3, height: 18)
+
+                Image(systemName: section.icon)
+                    .font(.system(size: 14.5, weight: active ? .semibold : .medium))
+                    .foregroundColor(active ? palette.inkPrimary : palette.labelColor)
+                    .frame(width: 20, alignment: .center)
+
+                Text(section.title)
+                    .font(.system(size: 13.5, weight: active ? .semibold : .medium))
+                    .foregroundColor(active ? palette.inkPrimary : palette.inkPrimary.opacity(hover.value ? 0.94 : 0.78))
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let score = purityScore, let pc = purityColor {
+                    Text("\(score)")
+                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(pc)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(pc.opacity(palette.isDark ? 0.18 : 0.10)))
+                } else if aegisRunning {
+                    Circle().fill(palette.safeGreen).frame(width: 7, height: 7)
+                } else if profileCount > 1 {
+                    Text("\(profileCount)")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(palette.labelColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(palette.recessedTray))
+                } else if let badgeColor = settingsBadgeColor {
+                    Circle().fill(badgeColor).frame(width: 7, height: 7)
+                }
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 12)
+            .padding(.vertical, 10)
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(
+                ZStack {
+                    if active {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(palette.cardSurface)
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
+                            .shadow(color: palette.cardShadow, radius: 4, y: 1)
+                            .matchedGeometryEffect(id: "dashboardNavPill", in: namespace)
+                    } else if hover.value {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(palette.isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035))
+                    }
+                }
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
     }
 }

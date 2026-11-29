@@ -24,22 +24,7 @@ enum ShieldMetricsStyle {
     }
 }
 
-final class LocalState<Value>: ObservableObject {
-    @Published var value: Value
-    init(_ initial: Value) { self.value = initial }
-}
-
-struct SnappyButtonStyle: ButtonStyle {
-    var scale: CGFloat = 0.97
-    var pressedOpacity: Double = 0.88
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1.0)
-            .opacity(configuration.isPressed ? pressedOpacity : 1.0)
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
-    }
-}
+typealias LocalState = ShieldLocal
 
 enum MenuBarShieldState: Hashable {
     case loading
@@ -360,6 +345,7 @@ struct PulsingOpacityView<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @StateObject private var isPulsing = LocalState(false)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private func stopPulse() {
         guard isPulsing.value else { return }
@@ -372,15 +358,15 @@ struct PulsingOpacityView<Content: View>: View {
 
     var body: some View {
         content()
-            .opacity(isPulsing.value ? maxOpacity : minOpacity)
+            .opacity(reduceMotion ? maxOpacity : (isPulsing.value ? maxOpacity : minOpacity))
             .animation(
-                isActive && isPulsing.value
+                !reduceMotion && isActive && isPulsing.value
                     ? .easeInOut(duration: duration).repeatForever(autoreverses: true)
                     : nil,
                 value: isPulsing.value
             )
             .task(id: isActive) {
-                guard isActive else {
+                guard isActive, !reduceMotion else {
                     stopPulse()
                     return
                 }
@@ -457,213 +443,22 @@ struct ShieldStatusBadge: View {
     }
 }
 
-struct HoverableActionButton: View {
-    let icon: String
-    let title: String
-    var tint: Color = .primary
-    var isLoading: Bool = false
-    var isDestructive: Bool = false
-    let isDark: Bool
-    let cardSurface: Color
-    let cardBorder: Color
-    let cardShadow: Color
-    let dangerRed: Color
-    let helpText: String
-    let action: () -> Void
-
-    @StateObject private var hoverState = LocalState(false)
-
-    private var fillColor: Color {
-        let hovered = hoverState.value
-        if isDestructive {
-            return dangerRed.opacity(hovered ? (isDark ? 0.24 : 0.14) : (isDark ? 0.16 : 0.09))
-        }
-        if hovered {
-            return isDark ? Color.white.opacity(0.12) : Color.white.opacity(0.95)
-        }
-        return cardSurface
-    }
-
-    private var borderColor: Color {
-        let hovered = hoverState.value
-        if isDestructive {
-            return dangerRed.opacity(hovered ? 0.45 : (isDark ? 0.35 : 0.25))
-        }
-        if hovered {
-            return isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.14)
-        }
-        return cardBorder
-    }
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if isLoading {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.82)
-                        .frame(width: 11, height: 11)
-                } else {
-                    Image(systemName: icon)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(tint)
-                }
-                Text(title)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(isDestructive ? dangerRed : .primary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8.5)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(fillColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: 0.8)
-            )
-            .shadow(color: cardShadow, radius: 4, y: 1.5)
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(SnappyButtonStyle())
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) {
-                hoverState.value = hovering
-            }
-        }
-        .disabled(isLoading)
-        .help(helpText)
-    }
-}
-
+/// Locks tab deck height strictly to the primary (Radar) tab so scrollable secondary tabs
+/// never stretch the primary view with dead whitespace and tab switches never jump in height.
 struct MatchedHeightTabStack: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? 400
-        let childProposal = ProposedViewSize(width: width, height: nil)
-        let maxHeight = subviews.map { $0.sizeThatFits(childProposal).height }.max() ?? 0
-        return CGSize(width: width, height: maxHeight)
+        guard let primary = subviews.first else {
+            return CGSize(width: width, height: 0)
+        }
+        let primaryHeight = primary.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        return CGSize(width: width, height: primaryHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let exactProposal = ProposedViewSize(width: bounds.width, height: bounds.height)
         for subview in subviews {
             subview.place(at: bounds.origin, anchor: .topLeading, proposal: exactProposal)
-        }
-    }
-}
-
-struct SegmentedTabItemButton: View {
-    let tab: ShieldTab
-    let active: Bool
-    let purityScore: Int?
-    let scoreColor: Color
-    let isDark: Bool
-    let namespace: Namespace.ID
-    let action: () -> Void
-
-    @StateObject private var hoverState = LocalState(false)
-
-    var body: some View {
-        let palette = ShieldPalette(isDark: isDark)
-        let hovered = hoverState.value && !active
-        let textColor: Color = active ? palette.inkPrimary : palette.labelColor.opacity(hovered ? 1.0 : 0.88)
-        let hoverFill: Color = isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.035)
-
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: tab == .radar ? "shield.checkered" : "sparkle.magnifyingglass")
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
-                    .foregroundColor(active ? palette.titaniumAccent : textColor)
-                Text(tab.rawValue)
-                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                if tab == .purity, let score = purityScore {
-                    Text("\(score)分")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(scoreColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(scoreColor.opacity(isDark ? 0.18 : 0.12)))
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6.5)
-            .foregroundColor(textColor)
-            .background(
-                ZStack {
-                    if active {
-                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                            .fill(palette.activeSegmentFill)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                    .strokeBorder(palette.cardSpecularBorder, lineWidth: 0.7)
-                            )
-                            .shadow(color: palette.cardShadow, radius: 4, y: 1.5)
-                            .matchedGeometryEffect(id: "activeTabPill", in: namespace)
-                    } else if hovered {
-                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                            .fill(hoverFill)
-                    }
-                }
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-        }
-        .buttonStyle(SnappyButtonStyle(scale: 0.985, pressedOpacity: 0.94))
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) {
-                hoverState.value = hovering
-            }
-        }
-    }
-}
-
-struct PrimaryLaunchButton: View {
-    let desktopRunning: Bool
-    let isSafe: Bool
-    var isLoading: Bool = false
-    let isDark: Bool
-    let action: () -> Void
-
-    @StateObject private var hoverState = LocalState(false)
-
-    var body: some View {
-        let palette = ShieldPalette(isDark: isDark)
-        let hovered = hoverState.value
-        Button(action: action) {
-            HStack(spacing: 6.5) {
-                if isLoading {
-                    ProgressView()
-                        .controlSize(.small)
-                        .scaleEffect(0.72)
-                        .frame(width: 13, height: 13)
-                } else {
-                    Image(systemName: desktopRunning ? "macwindow.on.rectangle" : "play.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                }
-                Text(isLoading ? "正在核验出口 IP 与纯净度..." : (desktopRunning ? "聚焦 Claude 桌面版" : "安全启动 Claude 桌面版"))
-                    .font(.system(size: 12.5, weight: .semibold))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9.5)
-            .foregroundColor(isSafe ? palette.primaryCTAForeground : Color.white.opacity(0.92))
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(isSafe ? AnyShapeStyle(palette.primaryCTAGradient) : AnyShapeStyle(Color.gray.opacity(0.62)))
-                    .brightness(hovered ? (isDark ? -0.04 : 0.06) : 0)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(palette.primaryCTABorder, lineWidth: 0.75)
-            )
-            .shadow(color: isSafe ? palette.primaryCTAShadow : .clear, radius: hovered ? 8 : 5, y: 2.5)
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        }
-        .buttonStyle(SnappyButtonStyle(scale: 0.98, pressedOpacity: 0.92))
-        .disabled(isLoading)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) {
-                hoverState.value = hovering
-            }
         }
     }
 }
@@ -683,38 +478,5 @@ struct VisualEffectView: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
         nsView.material = material
         nsView.blendingMode = blendingMode
-    }
-}
-
-struct StyledSettingsInput: View {
-    let placeholder: String
-    @Binding var text: String
-    let isDark: Bool
-    var isMonospaced: Bool = true
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        let palette = ShieldPalette(isDark: isDark)
-        let accent = palette.titaniumAccent
-        TextField(placeholder, text: $text)
-            .textFieldStyle(.plain)
-            .focused($isFocused)
-            .font(.system(size: 13.5, weight: .medium, design: isMonospaced ? .monospaced : .default))
-            .foregroundColor(palette.inkPrimary)
-            .padding(.horizontal, 12)
-            .frame(height: 38)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isDark ? Color.black.opacity(0.28) : Color.white)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(
-                        isFocused ? accent.opacity(0.85) : palette.cardBorder,
-                        lineWidth: isFocused ? 1.5 : 0.9
-                    )
-            )
-            .shadow(color: isFocused ? accent.opacity(0.14) : .clear, radius: 4, y: 0)
-            .animation(.easeOut(duration: 0.14), value: isFocused)
     }
 }

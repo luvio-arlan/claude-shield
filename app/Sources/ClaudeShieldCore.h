@@ -20,11 +20,16 @@ char *claude_shield_gate_daemon_control_json(const char *action, const char *rea
 char *claude_shield_pf_status_json(void);
 char *claude_shield_aegis_status_json(void);
 char *claude_shield_aegis_open_json(const char *url);
+char *claude_shield_aegis_handle_oauth_json(const char *url);
 char *claude_shield_aegis_set_oauth_json(bool enabled);
 char *claude_shield_aegis_runtime_json(void);
 char *claude_shield_aegis_drain_inbox_json(void);
 bool claude_shield_aegis_mark_running(bool running);
 char *claude_shield_ensure_protection_json(const char *app_bundle);
+char *claude_shield_profiles_json(void);
+char *claude_shield_profile_upsert_json(const char *id, const char *name, const char *color, const char *expected_ip, uint16_t proxy_port, const char *target_tz);
+char *claude_shield_profile_switch_json(const char *id);
+char *claude_shield_profile_delete_json(const char *id);
 void claude_shield_shutdown(void);
 void claude_shield_free_string(char *ptr);
 

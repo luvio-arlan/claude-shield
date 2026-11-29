@@ -1,12 +1,11 @@
 import Cocoa
 import SwiftUI
 
-// MARK: - SwiftUI Menu Bar Popover Shell
+// MARK: - SwiftUI Menu Bar Popover Shell (BoardUI-Aligned · >= 11pt Floor)
 
 struct ShieldPopoverView: View {
     @ObservedObject var vm: ShieldViewModel
     @Environment(\.colorScheme) var colorScheme
-    @Namespace private var tabNamespace
 
     var isDark: Bool { colorScheme == .dark }
     var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
@@ -18,7 +17,11 @@ struct ShieldPopoverView: View {
     var inkPrimary: Color { palette.inkPrimary }
 
     var accentColor: Color {
-        vm.snapshot.isSafe ? safeGreen : dangerRed
+        if vm.snapshot.isSafe { return safeGreen }
+        if vm.snapshot.regionBanned || vm.snapshot.isConfirmedIPDrift || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI {
+            return dangerRed
+        }
+        return warnAmber
     }
 
     var cardSurface: Color { palette.popoverCardSurface }
@@ -40,7 +43,7 @@ struct ShieldPopoverView: View {
 
     private func selectTab(_ tab: ShieldTab) {
         guard vm.selectedTab != tab else { return }
-        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+        withAnimation(ShieldMotion.snappySpring) {
             vm.selectedTab = tab
         }
         if tab == .purity && vm.purity == nil {
@@ -50,39 +53,49 @@ struct ShieldPopoverView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            VStack(spacing: 10) {
+            VStack(spacing: 0) {
                 headerCard
                     .padding(.horizontal, 14)
 
                 if vm.shouldShowPopoverUpdateBanner, let info = vm.availableUpdate {
                     updateBannerCard(info)
                         .padding(.horizontal, 14)
+                        .padding(.top, 9)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 segmentedTabBar
                     .padding(.horizontal, 14)
+                    .padding(.top, 10)
 
                 tabContentDeck
+                    .padding(.top, 10)
+
+                Rectangle()
+                    .fill(palette.dividerColor)
+                    .frame(height: 1)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
 
                 footerBar
                     .padding(.horizontal, 14)
+                    .padding(.top, 8)
             }
-            .padding(.vertical, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 11)
 
             if let toast = vm.toastMessage {
-                Text(toast)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.black.opacity(0.86)))
-                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-                    .padding(.bottom, 10)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                ShieldToastBanner(
+                    message: toast,
+                    tone: toast.contains("失败") || toast.contains("异常") ? .warn : .good,
+                    palette: palette
+                )
+                .padding(.bottom, 12)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
-        .frame(width: 400)
+        .animation(ShieldMotion.modalEase, value: vm.toastMessage)
+        .frame(width: 420)
         .fixedSize(horizontal: false, vertical: true)
         .background(
             ZStack(alignment: .top) {
@@ -101,7 +114,7 @@ struct ShieldPopoverView: View {
         MatchedHeightTabStack {
             radarTabContent
                 .padding(.horizontal, 14)
-                .padding(.vertical, 2)
+                .padding(.vertical, 6)
                 .opacity(isRadar ? 1 : 0)
                 .offset(x: isRadar ? 0 : -16)
                 .allowsHitTesting(isRadar)
@@ -109,23 +122,23 @@ struct ShieldPopoverView: View {
 
             purityPanel
                 .padding(.horizontal, 14)
-                .padding(.vertical, 2)
+                .padding(.vertical, 6)
                 .opacity(isRadar ? 0 : 1)
                 .offset(x: isRadar ? 16 : 0)
                 .allowsHitTesting(!isRadar)
                 .accessibilityHidden(isRadar)
         }
         .clipped()
-        .padding(.vertical, -2)
+        .padding(.vertical, -6)
     }
 
     private var radarTabContent: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 9) {
             networkTelemetryRow
             defenseMatrixGrid
             togglesPanel
-            Spacer(minLength: 0)
             actionButtonsBar
+                .padding(.top, 1)
         }
     }
 
@@ -138,35 +151,42 @@ struct ShieldPopoverView: View {
                 isActive: vm.isPopoverVisible
             )
 
-            VStack(alignment: .leading, spacing: 3.5) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(vm.snapshot.isSafe ? "SHIELD ARMED" : "IP 异常预警")
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                    Text(vm.snapshot.isSafe ? "防护正常运行" : "检测到出口异常")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(inkPrimary)
 
-                    Text(vm.snapshot.isSafe ? "一切正常" : "已自动拦截")
-                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(vm.snapshot.isSafe ? "正常" : "已拦截")
+                        .font(ShieldType.caption2Semibold)
                         .foregroundColor(accentColor)
-                        .padding(.horizontal, 6.5)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(accentColor.opacity(isDark ? 0.18 : 0.10)))
                         .overlay(Capsule().strokeBorder(accentColor.opacity(isDark ? 0.30 : 0.20), lineWidth: 0.6))
+
+                    if let store = vm.profileStore, store.profiles.count > 1, let prof = store.activeProfile {
+                        Text(prof.name)
+                            .font(ShieldType.caption2Medium)
+                            .foregroundColor(labelColor)
+                            .lineLimit(1)
+                    }
                 }
 
                 HStack(spacing: 5) {
                     Text(vm.snapshot.expected_ip)
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(inkPrimary.opacity(0.82))
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundColor(inkPrimary.opacity(0.84))
                     if let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
                         let jitter = vm.snapshot.api_latency.jitter_ms
                         let jitterText = jitter.map { " ±\($0)" } ?? ""
                         Text(verbatim: "· API \(apiMs)ms\(jitterText)")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundColor(apiLatencyColor(apiMs, jitter: jitter))
                             .lineLimit(1)
                     } else if let colo = vm.snapshot.claude_edge.colo {
                         Text("· CF \(colo)")
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(ShieldType.caption2Medium)
                             .foregroundColor(labelColor)
                     }
                 }
@@ -176,42 +196,41 @@ struct ShieldPopoverView: View {
 
             if let p = vm.purity {
                 let pc = purityColor(p.purity_score)
+                let pTone: ShieldTone = p.purity_score >= LaunchGuardContext.safePurityThreshold ? .good : (p.purity_score >= 60 ? .warn : .danger)
                 Button(action: {
                     selectTab(vm.selectedTab == .radar ? .purity : .radar)
                 }) {
                     VStack(alignment: .trailing, spacing: 2) {
-                        HStack(spacing: 3.5) {
+                        HStack(spacing: 4) {
                             Text("\(p.purity_score)")
-                                .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                .font(.system(size: 16, weight: .bold, design: .rounded))
                                 .foregroundColor(pc)
+                                .monospacedDigit()
                             Text(p.grade)
-                                .font(.system(size: 9.5, weight: .heavy, design: .rounded))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 4.5)
+                                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                .foregroundColor(palette.solidFillForeground(for: pTone))
+                                .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(RoundedRectangle(cornerRadius: 4.5, style: .continuous).fill(pc))
                         }
                         Text("IP 纯净度")
-                            .font(.system(size: 9.5, weight: .medium))
+                            .font(ShieldType.caption2Medium)
                             .foregroundColor(labelColor)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(pc.opacity(isDark ? 0.13 : 0.08))
-                    )
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(pc.opacity(isDark ? 0.13 : 0.08)))
                     .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
-                .buttonStyle(SnappyButtonStyle(scale: 0.95))
-                .help("点击切换 IP 纯净度深度体检面板")
+                .buttonStyle(ShieldTonalPressStyle())
+                .help("切换到 IP 纯净度深度体检面板")
             } else {
                 VStack(alignment: .trailing, spacing: 1) {
                     Text("\(vm.snapshot.defenseScore)/8")
                         .font(.system(size: 16, weight: .bold, design: .rounded))
                         .foregroundColor(accentColor)
-                    Text("防线激活")
-                        .font(.system(size: 9.5, weight: .medium))
+                    Text("防线就绪")
+                        .font(ShieldType.caption2Medium)
                         .foregroundColor(labelColor)
                 }
             }
@@ -255,12 +274,12 @@ struct ShieldPopoverView: View {
                 VStack(alignment: .leading, spacing: 1.5) {
                     HStack(spacing: 5) {
                         Text("发现新版本 \(info.tagName)")
-                            .font(.system(size: 11.5, weight: .bold))
+                            .font(ShieldType.captionSemibold)
                             .foregroundColor(inkPrimary)
-                        Text("GitHub")
-                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        Text("更新")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundColor(accent)
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, 5.5)
                             .padding(.vertical, 1)
                             .background(Capsule().fill(accent.opacity(isDark ? 0.18 : 0.10)))
                     }
@@ -274,7 +293,7 @@ struct ShieldPopoverView: View {
                             Text(info.notesSummary)
                         }
                     }
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(ShieldType.caption2Medium)
                     .foregroundColor(labelColor)
                     .lineLimit(1)
                 }
@@ -282,45 +301,26 @@ struct ShieldPopoverView: View {
                 Spacer(minLength: 4)
 
                 if vm.updatePhase.isBusy {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.85)
+                    ProgressView().controlSize(.mini).scaleEffect(0.85)
                 } else {
                     Button(action: { vm.performUpdate(info) }) {
                         Text(info.zipDownloadURL != nil ? "立即更新" : "前往下载")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(ShieldType.caption2Semibold)
                             .foregroundColor(palette.primaryCTAForeground)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4.5)
                             .background(Capsule().fill(palette.primaryCTAGradient))
                     }
-                    .buttonStyle(SnappyButtonStyle(scale: 0.95))
+                    .buttonStyle(ShieldTonalPressStyle())
 
-                    Button(action: { vm.dismissUpdateBanner(info.version) }) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(labelColor)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
+                    ShieldCloseButton(size: 22, helpText: "暂不提示此版本", palette: palette) {
+                        vm.dismissUpdateBanner(info.version)
                     }
-                    .buttonStyle(SnappyButtonStyle(scale: 0.92))
-                    .help("暂不提示此版本")
                 }
             }
 
             if case .downloading(_, let progress) = vm.updatePhase {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(accent.opacity(isDark ? 0.20 : 0.14))
-                            .frame(height: 4)
-                        Capsule()
-                            .fill(accent)
-                            .frame(width: max(8, geo.size.width * CGFloat(progress)), height: 4)
-                            .animation(.easeOut(duration: 0.18), value: progress)
-                    }
-                }
-                .frame(height: 4)
+                ShieldMeterBar(value: progress, tint: accent, palette: palette, height: 4)
             }
         }
         .padding(.horizontal, 11)
@@ -328,10 +328,7 @@ struct ShieldPopoverView: View {
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(cardSurface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(accent.opacity(isDark ? 0.08 : 0.045))
-                )
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accent.opacity(isDark ? 0.08 : 0.045)))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -340,32 +337,44 @@ struct ShieldPopoverView: View {
     }
 
     private var segmentedTabBar: some View {
-        HStack(spacing: 4) {
-            ForEach(ShieldTab.allCases, id: \.self) { tab in
-                SegmentedTabItemButton(
-                    tab: tab,
-                    active: vm.selectedTab == tab,
-                    purityScore: vm.purity?.purity_score,
-                    scoreColor: purityColor(vm.purity?.purity_score ?? 100),
-                    isDark: isDark,
-                    namespace: tabNamespace
-                ) {
-                    selectTab(tab)
-                }
-            }
+        ShieldSegmentedControl(
+            items: ShieldTab.allCases.map { tab in
+                ShieldSegmentItem(
+                    id: tab,
+                    title: tab.rawValue,
+                    icon: tab == .radar ? "shield.checkered" : "sparkle.magnifyingglass",
+                    badge: tab == .purity ? vm.purity.map { "\($0.purity_score)分" } : nil,
+                    badgeColor: vm.purity.map { purityColor($0.purity_score) }
+                )
+            },
+            selection: vm.selectedTab,
+            fullWidth: true,
+            height: 30,
+            palette: palette
+        ) { tab in
+            selectTab(tab)
         }
-        .padding(3.5)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(palette.recessedTray))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.65))
     }
 
     private var footerBar: some View {
         HStack(spacing: 8) {
-            Text("\(AppReleaseConfig.shortDisplayVersion) · 更新 \(vm.snapshot.checked_at)")
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
+            Text(AppReleaseConfig.shortDisplayVersion)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundColor(palette.subtleLabelColor)
                 .lineLimit(1)
+
+            if vm.pfStatus?.active == true {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("防火墙生效")
+                        .font(ShieldType.caption2Medium)
+                }
+                .foregroundColor(safeGreen)
+            }
+
             Spacer(minLength: 4)
+
             Button(action: {
                 let target: ShieldDashboardSection = vm.selectedTab == .purity ? .purity : .radar
                 vm.openDashboard(section: target, isFirstRun: false)
@@ -373,7 +382,7 @@ struct ShieldPopoverView: View {
                 HStack(spacing: 4.5) {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "macwindow")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                         if vm.availableUpdate != nil {
                             Circle()
                                 .fill(safeGreen)
@@ -382,21 +391,16 @@ struct ShieldPopoverView: View {
                         }
                     }
                     Text("控制台")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(ShieldType.caption2Semibold)
                 }
                 .foregroundColor(titaniumAccent)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(
-                    Capsule().fill(palette.jadePillFill)
-                )
-                .overlay(
-                    Capsule().strokeBorder(palette.jadePillBorder, lineWidth: 0.7)
-                )
+                .frame(height: 26)
+                .background(Capsule().fill(palette.jadePillFill))
+                .overlay(Capsule().strokeBorder(palette.jadePillBorder, lineWidth: 0.7))
             }
-            .buttonStyle(SnappyButtonStyle(scale: 0.95))
-            .help("打开独立控制台窗口（含实时雷达、纯净度体检与防护设置）")
+            .buttonStyle(ShieldTonalPressStyle())
+            .help("打开控制台（查看延迟曲线、纯净度报告与全部设置）")
         }
-        .padding(.top, 2)
     }
 }

@@ -1,8 +1,9 @@
 use crate::config::ShieldConfig;
 use crate::desktop_locale::ensure_desktop_locale_pin;
 use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status};
-use crate::pf_guard::PF_ANCHOR_PATH;
+use crate::pf_guard::is_pf_kernel_verified;
 use crate::proc_audit::{inspect_claude_processes, inspect_claude_processes_ports};
+use crate::profiles::active_profile;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -374,6 +375,12 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
         .env("DO_NOT_TRACK", "1")
         .env("PATH", new_path)
         .env("BROWSER", guard_bin.join("open"));
+
+    let prof = active_profile(cfg);
+    if let Some(ref cli_dir) = prof.cli_config_dir {
+        let _ = fs::create_dir_all(cli_dir);
+        cmd.env("CLAUDE_CONFIG_DIR", cli_dir);
+    }
 }
 
 pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
@@ -387,10 +394,18 @@ pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
     let settings_path = cfg.home_dir.join(".claude/settings.json");
     let (sandbox_enabled, telemetry_disabled) = read_settings_flags_cached(&settings_path);
 
-    let allowed_ports = [cfg.client_proxy_port(), cfg.proxy_port];
-    let procs = inspect_claude_processes_ports(&allowed_ports);
     let gate_st = query_gate_status(cfg);
-    let pf_guard_configured = Path::new(PF_ANCHOR_PATH).exists();
+    // When the 0ms gate is enabled & running, processes bypassing it directly to upstream proxy_port
+    // MUST NOT be marked protected (otherwise they survive fail-closed drift/sleep cuts).
+    let allowed_ports: Vec<u16> = if cfg.gate_enabled && gate_st.running {
+        vec![cfg.gate_port]
+    } else if cfg.client_proxy_port() != cfg.proxy_port {
+        vec![cfg.client_proxy_port(), cfg.proxy_port]
+    } else {
+        vec![cfg.proxy_port]
+    };
+    let procs = inspect_claude_processes_ports(&allowed_ports);
+    let pf_guard_configured = is_pf_kernel_verified();
 
     let cli_ready = is_executable(&cfg.home_dir.join(".local/bin/claude"));
     let login_item_enabled = cfg
@@ -453,25 +468,22 @@ pub fn kill_pids(pids: &[String]) -> usize {
 }
 
 pub fn kill_claude_desktop() -> usize {
-    let procs = inspect_claude_processes(0);
-    let mut killed = kill_pids(&procs.desktop_pids);
-    // Ensure any Electron helper/renderer child spawned between scans doesn't linger
-    let _ = Command::new("/usr/bin/pkill").args(["-9", "-x", "Claude"]).status();
-    if killed == 0 && !procs.desktop_pids.is_empty() {
-        killed = procs.desktop_pids.len();
+    let mut pids = crate::proc_audit::find_all_claude_desktop_bundle_pids();
+    if pids.is_empty() {
+        pids = inspect_claude_processes(0).desktop_pids;
+    }
+    let mut killed = kill_pids(&pids);
+    // Fallback sweep for any transient Electron process spawned mid-kill
+    let _ = Command::new("/usr/bin/pkill").args(["-9", "-f", "/Claude.app/Contents/"]).status();
+    if killed == 0 && !pids.is_empty() {
+        killed = pids.len();
     }
     killed
 }
 
 pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcome {
-    let procs = inspect_claude_processes(cfg.proxy_port);
-    let mut killed_desktop = kill_pids(&procs.desktop_pids);
-    if !procs.desktop_pids.is_empty() || killed_desktop == 0 {
-        let _ = Command::new("/usr/bin/pkill").args(["-9", "-x", "Claude"]).status();
-        if killed_desktop == 0 && !procs.desktop_pids.is_empty() {
-            killed_desktop = procs.desktop_pids.len();
-        }
-    }
+    let procs = inspect_claude_processes(cfg.client_proxy_port());
+    let killed_desktop = kill_claude_desktop();
     let killed_cli = if include_cli {
         kill_pids(&procs.active_cli_pids)
     } else {

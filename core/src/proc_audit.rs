@@ -36,15 +36,34 @@ pub(crate) fn is_claude_desktop_exec(exec_path: &str) -> bool {
 }
 
 fn is_dangerous_no_proxy_value(val: &str) -> bool {
-    val.split(',').any(|raw| {
-        let token = raw.trim().to_ascii_lowercase();
+    val.split([',', ';', ' ', '\t']).any(|raw| {
+        let mut token = raw.trim().to_ascii_lowercase();
+        if token.is_empty() {
+            return false;
+        }
+        // Strip optional :port on non-IPv6 tokens and trailing DNS root dot
+        if !token.starts_with('[') && token.matches(':').count() == 1 {
+            if let Some((h, p)) = token.rsplit_once(':') {
+                if p.chars().all(|c| c.is_ascii_digit()) {
+                    token = h.to_string();
+                }
+            }
+        }
+        let token = token.trim_end_matches('.');
+        if let Some((_, prefix_str)) = token.split_once('/') {
+            if let Ok(prefix) = prefix_str.parse::<u8>() {
+                if prefix < 8 {
+                    return true;
+                }
+            }
+        }
         matches!(
-            token.as_str(),
+            token,
             "*" | "all"
+                | "com"
                 | ".com"
+                | "ai"
                 | ".ai"
-                | "0.0.0.0/0"
-                | "::/0"
                 | "anthropic.com"
                 | ".anthropic.com"
                 | "api.anthropic.com"
@@ -107,7 +126,10 @@ pub(crate) fn audit_proxy_env_entries_ports(
             .strip_prefix("HTTP_PROXY=")
             .or_else(|| entry.strip_prefix("http_proxy="))
         {
-            if !val.trim().is_empty() {
+            if val.trim().is_empty() {
+                // Empty proxy var (especially lowercase `http_proxy=`) overrides uppercase in curl/Go/undici -> bypass!
+                saw_mismatched_proxy = true;
+            } else {
                 saw_any_proxy = true;
                 if is_expected_local_proxy_url_ports(val, allowed_ports) {
                     has_http = true;
@@ -119,7 +141,9 @@ pub(crate) fn audit_proxy_env_entries_ports(
             .strip_prefix("HTTPS_PROXY=")
             .or_else(|| entry.strip_prefix("https_proxy="))
         {
-            if !val.trim().is_empty() {
+            if val.trim().is_empty() {
+                saw_mismatched_proxy = true;
+            } else {
                 saw_any_proxy = true;
                 if is_expected_local_proxy_url_ports(val, allowed_ports) {
                     has_https = true;
@@ -131,7 +155,9 @@ pub(crate) fn audit_proxy_env_entries_ports(
             .strip_prefix("ALL_PROXY=")
             .or_else(|| entry.strip_prefix("all_proxy="))
         {
-            if !val.trim().is_empty() {
+            if val.trim().is_empty() {
+                saw_mismatched_proxy = true;
+            } else {
                 saw_any_proxy = true;
                 if !is_expected_local_proxy_url_ports(val, allowed_ports) {
                     saw_mismatched_proxy = true;
@@ -225,14 +251,27 @@ pub(crate) fn parse_procargs2(buf: &[u8]) -> Option<(Vec<String>, Vec<String>)> 
     let mut envp = Vec::new();
     while pos < buf.len() {
         if buf[pos] == 0 {
-            break;
+            // If `setproctitle` inserted NUL padding before real envp, skip padding until first KEY=VAL
+            if envp.is_empty() {
+                while pos < buf.len() && buf[pos] == 0 {
+                    pos += 1;
+                }
+                if pos >= buf.len() {
+                    break;
+                }
+            } else {
+                break;
+            }
         }
         let start = pos;
         while pos < buf.len() && buf[pos] != 0 {
             pos += 1;
         }
         if pos > start {
-            envp.push(String::from_utf8_lossy(&buf[start..pos]).into_owned());
+            let s = String::from_utf8_lossy(&buf[start..pos]).into_owned();
+            if s.contains('=') {
+                envp.push(s);
+            }
         }
         if pos < buf.len() {
             pos += 1;
@@ -408,8 +447,11 @@ mod macos {
                     if let Some(len) = read_raw_procargs2(pid, raw_args_buf) {
                         if let Some((args, envp)) = parse_procargs2(&raw_args_buf[..len]) {
                             let no_proxy_safe = !has_dangerous_no_proxy_env(&envp);
+                            let env_proxy_ok = envp.is_empty()
+                                || audit_proxy_env_entries_ports(&envp, allowed_ports).is_ok();
                             (
-                                args.iter().any(|a| expected_flags.iter().any(|f| f == a)),
+                                args.iter().any(|a| expected_flags.iter().any(|f| f == a))
+                                    && env_proxy_ok,
                                 args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>")
                                     && no_proxy_safe,
                                 args.iter().any(|a| a == "--disable-quic"),
@@ -487,10 +529,35 @@ mod macos {
 
         out
     }
+
+    /// Return all running PIDs belonging to `/Claude.app/Contents/` (main process + all Electron Helpers).
+    pub fn find_all_claude_desktop_bundle_pids() -> Vec<String> {
+        let self_pid = std::process::id() as i32;
+        let mut path_buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
+        let mut out = Vec::new();
+        for pid in list_all_pids() {
+            if pid <= 0 || pid == self_pid {
+                continue;
+            }
+            if let Some(exec_path) = read_pid_path(pid, &mut path_buf) {
+                if exec_path.contains("/Claude.app/Contents/") {
+                    out.push(pid.to_string());
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{inspect_claude_processes, inspect_claude_processes_ports};
+pub use macos::{
+    find_all_claude_desktop_bundle_pids, inspect_claude_processes, inspect_claude_processes_ports,
+};
+
+#[cfg(not(target_os = "macos"))]
+pub fn find_all_claude_desktop_bundle_pids() -> Vec<String> {
+    Vec::new()
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn inspect_claude_processes_ports(_allowed_ports: &[u16]) -> ClaudeProcessInspection {

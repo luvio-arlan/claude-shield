@@ -8,6 +8,10 @@ import Darwin
 // every field below exists on the Rust side.
 
 struct AegisIdentityModel: Codable, Sendable, Equatable {
+    let profile_id: String
+    let profile_name: String
+    let profile_color: String
+    let store_uuid: String
     let timezone: String
     let language: String
     let accept_language: String
@@ -15,13 +19,16 @@ struct AegisIdentityModel: Codable, Sendable, Equatable {
     let webrtc: String
 }
 
-/// Subset of Rust `AegisRuntime`.
+/// Exact match with Rust `AegisRuntime`.
 struct AegisRuntimeModel: Codable, Sendable {
     let ok: Bool
     let configured: Bool
     let proxy_port: Int
     let expected_ip: String
     let identity: AegisIdentityModel
+    let fast_verified: Bool
+    let fast_loc: String?
+    let fast_colo: String?
     let message: String
 }
 
@@ -48,16 +55,30 @@ struct AegisGateStateModel: Codable, Sendable {
     var isAutoCut: Bool { running && (mode == "frozen_sleep" || mode == "tripped_drift") }
 }
 
-enum AegisCore {
-    private static let decoder = JSONDecoder()
+/// Subset of Rust `IdentityProfile` / `ProfileStoreSnapshot`.
+struct AegisProfileSummaryModel: Codable, Sendable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let color: String
+    let expected_ip: String
+    let target_tz: String
+    let store_uuid: String
+    let is_primary: Bool
+}
 
+struct AegisProfileStoreModel: Codable, Sendable, Equatable {
+    let active_profile_id: String
+    let profiles: [AegisProfileSummaryModel]
+}
+
+enum AegisCore {
     private static func decode<T: Decodable>(_ raw: UnsafeMutablePointer<CChar>?, as type: T.Type) -> T? {
         guard let ptr = raw else { return nil }
         defer { claude_shield_free_string(ptr) }
         let len = strlen(ptr)
         guard len > 0 else { return nil }
         let data = Data(bytesNoCopy: ptr, count: len, deallocator: .none)
-        return try? decoder.decode(type, from: data)
+        return try? JSONDecoder().decode(type, from: data)
     }
 
     /// Blocking (may start the gate daemon): call off the main thread.
@@ -89,6 +110,18 @@ enum AegisCore {
     static func drainInbox() -> [URL] {
         let raw = decode(claude_shield_aegis_drain_inbox_json(), as: [String].self) ?? []
         return raw.compactMap { URL(string: $0) }
+    }
+
+    static func profiles() -> AegisProfileStoreModel? {
+        decode(claude_shield_profiles_json(), as: AegisProfileStoreModel.self)
+    }
+
+    static func switchProfile(id: String) -> Bool {
+        struct SwitchAck: Decodable { let ok: Bool }
+        let res = id.withCString { ptr in
+            decode(claude_shield_profile_switch_json(ptr), as: SwitchAck.self)
+        }
+        return res?.ok ?? false
     }
 
     static func markRunning(_ running: Bool) {

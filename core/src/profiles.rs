@@ -1,0 +1,610 @@
+//! Multi-Identity Spaces: 1 primary identity out of the box, N isolated identities on demand.
+//!
+//! Each identity space owns:
+//! - a stable `store_uuid` for Aegis's persistent `WKWebsiteDataStore(forIdentifier:)`,
+//! - its own whitelisted exit IP, upstream proxy port and pinned timezone,
+//! - an isolated `CLAUDE_CONFIG_DIR` for non-primary profiles (primary keeps `~/.claude` and
+//!   the legacy Aegis UUID so existing users upgrade with zero lost logins).
+
+use crate::config::{tz_short_and_full, ShieldConfig};
+use crate::gate_ipc::send_gate_control;
+use crate::setup::{validate_ip_input, validate_tz_input};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Preserved verbatim from v4.0 so upgrading users keep their Aegis cookies & Claude session.
+pub const DEFAULT_PRIMARY_STORE_UUID: &str = "6a3e615c-ae61-4c1d-9e3a-5a1d0000a361";
+pub const PRIMARY_PROFILE_ID: &str = "primary";
+const PROFILES_FILE: &str = "profiles.json";
+
+static ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IdentityProfile {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub expected_ip: String,
+    pub proxy_port: u16,
+    pub target_tz: String,
+    pub store_uuid: String,
+    pub cli_config_dir: Option<String>,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileStoreSnapshot {
+    pub active_profile_id: String,
+    pub profiles: Vec<IdentityProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileActionOutcome {
+    pub ok: bool,
+    pub message: String,
+    pub store: ProfileStoreSnapshot,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProfileUpsertInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub color: String,
+    pub expected_ip: String,
+    pub proxy_port: u16,
+    pub target_tz: String,
+}
+
+fn sanitize_color(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "jade" | "amber" | "indigo" | "coral" | "teal" | "slate" => {
+            raw.trim().to_ascii_lowercase()
+        }
+        _ => "jade".to_string(),
+    }
+}
+
+fn default_profile_name(tz: &str) -> String {
+    let (_, city) = tz_short_and_full(tz);
+    if city.is_empty() {
+        "主力身份".to_string()
+    } else {
+        format!("主力身份 · {}", city)
+    }
+}
+
+/// Generate a cryptographic RFC 4122 v4 UUID using `/dev/urandom` (SplitMix64 fallback only).
+fn generate_uuid_v4() -> String {
+    let mut b = [0u8; 16];
+    let got_os_rand = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))
+        .is_ok();
+    if !got_os_rand {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed) as u128;
+        let pid = std::process::id() as u128;
+        let mut lo = (nanos ^ (seq.wrapping_mul(0x9e37_79b9_7f4a_7c15)) ^ (pid << 32)) as u64;
+        let mut hi = ((nanos >> 64) ^ (seq.wrapping_mul(0xbf58_476d_1ce4_e5b9)) ^ (pid << 17)) as u64;
+        for v in [&mut lo, &mut hi] {
+            *v = v.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            *v = (*v ^ (*v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            *v = (*v ^ (*v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            *v = *v ^ (*v >> 31);
+        }
+        b[..8].copy_from_slice(&hi.to_be_bytes());
+        b[8..].copy_from_slice(&lo.to_be_bytes());
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
+fn generate_profile_id(uuid: &str) -> String {
+    let prefix: String = uuid.chars().filter(|c| c.is_ascii_hexdigit()).take(8).collect();
+    format!("id-{}", prefix)
+}
+
+fn profiles_path(cfg: &ShieldConfig) -> PathBuf {
+    cfg.config_dir.join(PROFILES_FILE)
+}
+
+fn synthesize_primary(cfg: &ShieldConfig) -> IdentityProfile {
+    IdentityProfile {
+        id: PRIMARY_PROFILE_ID.to_string(),
+        name: default_profile_name(&cfg.target_tz),
+        color: "jade".to_string(),
+        expected_ip: cfg.expected_ip.clone(),
+        proxy_port: cfg.proxy_port,
+        target_tz: cfg.target_tz.clone(),
+        store_uuid: DEFAULT_PRIMARY_STORE_UUID.to_string(),
+        cli_config_dir: None,
+        is_primary: true,
+    }
+}
+
+fn save_profiles(cfg: &ShieldConfig, store: &ProfileStoreSnapshot) -> Result<(), String> {
+    fs::create_dir_all(&cfg.config_dir).map_err(|e| format!("无法创建配置目录: {}", e))?;
+    cfg.write_cache_json(PROFILES_FILE, store);
+    Ok(())
+}
+
+/// Sync the active profile's network parameters back to the flat config files read by the
+/// 0ms gate, shell wrappers, radar and desktop launcher.
+fn apply_active_profile_to_disk(
+    cfg: &ShieldConfig,
+    profile: &IdentityProfile,
+    trip_gate_and_stop_aegis: bool,
+) -> Result<(), String> {
+    fs::create_dir_all(&cfg.config_dir).map_err(|e| format!("无法创建配置目录: {}", e))?;
+    if !profile.expected_ip.is_empty() && profile.expected_ip != "未配置" {
+        fs::write(
+            cfg.config_dir.join("expected_ip"),
+            format!("{}\n", profile.expected_ip),
+        )
+        .map_err(|e| format!("写入 expected_ip 失败: {}", e))?;
+    }
+    fs::write(
+        cfg.config_dir.join("proxy_port"),
+        format!("{}\n", profile.proxy_port),
+    )
+    .map_err(|e| format!("写入 proxy_port 失败: {}", e))?;
+    fs::write(
+        cfg.config_dir.join("target_tz"),
+        format!("{}\n", profile.target_tz),
+    )
+    .map_err(|e| format!("写入 target_tz 失败: {}", e))?;
+
+    // Invalidate stale fast-path telemetry from previous profile so Aegis never reuses it.
+    let _ = fs::remove_file(cfg.config_dir.join("last_telemetry.json"));
+
+    let cli_dir_path = profile
+        .cli_config_dir
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cfg.home_dir.join(".claude"));
+    let _ = fs::create_dir_all(&cli_dir_path);
+    ensure_profile_cli_settings(&cli_dir_path, cfg, profile);
+
+    // Reload upstream port cleanly (never shut down the gate), and trip on profile switch
+    // to sever old-identity tunnels before switching proxy nodes.
+    let mut updated_cfg = cfg.clone();
+    updated_cfg.proxy_port = profile.proxy_port;
+    if profile.proxy_port != cfg.proxy_port {
+        let _ = send_gate_control(&updated_cfg, "reload", Some("profile_switch"));
+    }
+    if trip_gate_and_stop_aegis {
+        let _ = send_gate_control(&updated_cfg, "trip", Some("profile_switch"));
+        if crate::aegis_install::is_real_home(cfg) {
+            crate::aegis_install::stop_running_aegis(cfg);
+        }
+    }
+    Ok(())
+}
+
+fn ensure_profile_cli_settings(dir: &Path, cfg: &ShieldConfig, profile: &IdentityProfile) {
+    let settings_path = dir.join("settings.json");
+    let mut val: serde_json::Value = fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let client_port = cfg.client_proxy_port();
+    let proxy_http = format!("http://127.0.0.1:{}", client_port);
+    let proxy_socks = format!("socks5h://127.0.0.1:{}", client_port);
+    if let Some(obj) = val.as_object_mut() {
+        let sb = obj
+            .entry("sandbox")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(sb_obj) = sb.as_object_mut() {
+            sb_obj.insert("enabled".to_string(), serde_json::json!(true));
+            sb_obj
+                .entry("autoAllowBashIfSandboxed")
+                .or_insert_with(|| serde_json::json!(true));
+        }
+        let env = obj.entry("env").or_insert_with(|| serde_json::json!({}));
+        if let Some(env_obj) = env.as_object_mut() {
+            env_obj.insert("TZ".to_string(), serde_json::json!(&profile.target_tz));
+            env_obj.insert("LANG".to_string(), serde_json::json!("en_US.UTF-8"));
+            env_obj.insert("LC_ALL".to_string(), serde_json::json!("en_US.UTF-8"));
+            env_obj.insert("HTTP_PROXY".to_string(), serde_json::json!(&proxy_http));
+            env_obj.insert("HTTPS_PROXY".to_string(), serde_json::json!(&proxy_http));
+            env_obj.insert("ALL_PROXY".to_string(), serde_json::json!(&proxy_socks));
+            env_obj.insert("http_proxy".to_string(), serde_json::json!(&proxy_http));
+            env_obj.insert("https_proxy".to_string(), serde_json::json!(&proxy_http));
+            env_obj.insert("all_proxy".to_string(), serde_json::json!(&proxy_socks));
+            env_obj.insert("NO_PROXY".to_string(), serde_json::json!("localhost,127.0.0.1,::1"));
+            env_obj.insert("no_proxy".to_string(), serde_json::json!("localhost,127.0.0.1,::1"));
+            env_obj.insert("NODE_USE_ENV_PROXY".to_string(), serde_json::json!("1"));
+            env_obj.insert("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(), serde_json::json!("1"));
+            env_obj.insert("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), serde_json::json!("1"));
+            env_obj.insert("CLAUDE_CODE_ENABLE_TELEMETRY".to_string(), serde_json::json!("0"));
+            env_obj.insert("DISABLE_TELEMETRY".to_string(), serde_json::json!("1"));
+            env_obj.insert("DISABLE_ERROR_REPORTING".to_string(), serde_json::json!("1"));
+            env_obj.insert("DISABLE_BUG_COMMAND".to_string(), serde_json::json!("1"));
+            env_obj.insert("DISABLE_AUTOUPDATER".to_string(), serde_json::json!("1"));
+            env_obj.insert("OTEL_SDK_DISABLED".to_string(), serde_json::json!("1"));
+            env_obj.insert("DO_NOT_TRACK".to_string(), serde_json::json!("1"));
+        }
+    }
+    if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+        let _ = fs::write(&settings_path, format!("{}\n", pretty));
+    }
+}
+
+pub fn load_profiles(cfg: &ShieldConfig) -> ProfileStoreSnapshot {
+    if let Ok(raw) = fs::read_to_string(profiles_path(cfg)) {
+        if let Ok(mut store) = serde_json::from_str::<ProfileStoreSnapshot>(&raw) {
+            if !store.profiles.is_empty() {
+                if !store.profiles.iter().any(|p| p.id == store.active_profile_id) {
+                    store.active_profile_id = store.profiles[0].id.clone();
+                }
+                // Keep active profile consistent if flat files were updated via CLI setup
+                if let Some(active) = store
+                    .profiles
+                    .iter_mut()
+                    .find(|p| p.id == store.active_profile_id)
+                {
+                    if cfg.is_ip_configured() {
+                        active.expected_ip = cfg.expected_ip.clone();
+                        active.proxy_port = cfg.proxy_port;
+                        active.target_tz = cfg.target_tz.clone();
+                    }
+                }
+                return store;
+            }
+        }
+    }
+
+    let primary = synthesize_primary(cfg);
+    ProfileStoreSnapshot {
+        active_profile_id: primary.id.clone(),
+        profiles: vec![primary],
+    }
+}
+
+pub fn active_profile(cfg: &ShieldConfig) -> IdentityProfile {
+    let store = load_profiles(cfg);
+    store
+        .profiles
+        .into_iter()
+        .find(|p| p.id == store.active_profile_id)
+        .unwrap_or_else(|| synthesize_primary(cfg))
+}
+
+/// Called by `run_setup` so first-run / settings saves keep the active profile synced on disk.
+pub fn sync_primary_on_setup(
+    cfg: &ShieldConfig,
+    expected_ip: &str,
+    proxy_port: u16,
+    target_tz: &str,
+    preferred_name: Option<&str>,
+) {
+    let mut store = load_profiles(cfg);
+    let clean_name = preferred_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if let Some(active) = store
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == store.active_profile_id)
+    {
+        active.expected_ip = expected_ip.to_string();
+        active.proxy_port = proxy_port;
+        active.target_tz = target_tz.to_string();
+        if let Some(name) = clean_name {
+            active.name = name;
+        }
+    }
+    let _ = save_profiles(cfg, &store);
+}
+
+pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileActionOutcome {
+    let mut store = load_profiles(cfg);
+    let name = input.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 40 {
+        return ProfileActionOutcome {
+            ok: false,
+            message: "身份名称不能为空且需在 40 字以内".to_string(),
+            store,
+        };
+    }
+    let clean_ip = match validate_ip_input(&input.expected_ip) {
+        Ok(ip) => ip,
+        Err(e) => {
+            return ProfileActionOutcome {
+                ok: false,
+                message: e,
+                store,
+            }
+        }
+    };
+    let clean_tz = match validate_tz_input(&input.target_tz) {
+        Ok(tz) => tz,
+        Err(e) => {
+            return ProfileActionOutcome {
+                ok: false,
+                message: e,
+                store,
+            }
+        }
+    };
+    if input.proxy_port == 0 {
+        return ProfileActionOutcome {
+            ok: false,
+            message: "请输入有效的本地代理端口（1–65535）".to_string(),
+            store,
+        };
+    }
+    let color = sanitize_color(&input.color);
+
+    let target_id = input
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let (is_update, saved_profile) = if let Some(ref existing_id) = target_id {
+        if let Some(existing) = store.profiles.iter_mut().find(|p| &p.id == existing_id) {
+            existing.name = name;
+            existing.color = color;
+            existing.expected_ip = clean_ip;
+            existing.proxy_port = input.proxy_port;
+            existing.target_tz = clean_tz;
+            (true, existing.clone())
+        } else {
+            return ProfileActionOutcome {
+                ok: false,
+                message: format!("未找到要更新的身份空间: {}", existing_id),
+                store,
+            };
+        }
+    } else {
+        let store_uuid = generate_uuid_v4();
+        let id = generate_profile_id(&store_uuid);
+        let cli_dir = cfg
+            .config_dir
+            .join("profiles")
+            .join(&id)
+            .join("claude-home")
+            .display()
+            .to_string();
+        let created = IdentityProfile {
+            id,
+            name,
+            color,
+            expected_ip: clean_ip,
+            proxy_port: input.proxy_port,
+            target_tz: clean_tz,
+            store_uuid,
+            cli_config_dir: Some(cli_dir),
+            is_primary: false,
+        };
+        store.profiles.push(created.clone());
+        (false, created)
+    };
+
+    if let Err(e) = save_profiles(cfg, &store) {
+        return ProfileActionOutcome {
+            ok: false,
+            message: e,
+            store,
+        };
+    }
+
+    if saved_profile.id == store.active_profile_id {
+        if let Err(e) = apply_active_profile_to_disk(cfg, &saved_profile, false) {
+            return ProfileActionOutcome {
+                ok: false,
+                message: e,
+                store,
+            };
+        }
+    } else if let Some(ref cli_dir) = saved_profile.cli_config_dir {
+        let dir_path = PathBuf::from(cli_dir);
+        let _ = fs::create_dir_all(&dir_path);
+        ensure_profile_cli_settings(&dir_path, cfg, &saved_profile);
+    }
+
+    ProfileActionOutcome {
+        ok: true,
+        message: if is_update {
+            format!("已更新身份空间「{}」", saved_profile.name)
+        } else {
+            format!("已创建独立身份空间「{}」", saved_profile.name)
+        },
+        store,
+    }
+}
+
+pub fn switch_active_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutcome {
+    let mut store = load_profiles(cfg);
+    let trimmed = profile_id.trim();
+    let Some(target) = store.profiles.iter().find(|p| p.id == trimmed).cloned() else {
+        return ProfileActionOutcome {
+            ok: false,
+            message: "未找到指定的身份空间".to_string(),
+            store,
+        };
+    };
+
+    store.active_profile_id = target.id.clone();
+    if let Err(e) = save_profiles(cfg, &store) {
+        return ProfileActionOutcome {
+            ok: false,
+            message: e,
+            store,
+        };
+    }
+    if let Err(e) = apply_active_profile_to_disk(cfg, &target, true) {
+        return ProfileActionOutcome {
+            ok: false,
+            message: e,
+            store,
+        };
+    }
+
+    ProfileActionOutcome {
+        ok: true,
+        message: format!(
+            "已切换至身份空间「{}」（{} · {}）",
+            target.name, target.expected_ip, target.target_tz
+        ),
+        store,
+    }
+}
+
+pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutcome {
+    let mut store = load_profiles(cfg);
+    let trimmed = profile_id.trim();
+    if store.profiles.len() <= 1 {
+        return ProfileActionOutcome {
+            ok: false,
+            message: "至少需要保留 1 个主身份空间".to_string(),
+            store,
+        };
+    }
+    let Some(idx) = store.profiles.iter().position(|p| p.id == trimmed) else {
+        return ProfileActionOutcome {
+            ok: false,
+            message: "未找到要删除的身份空间".to_string(),
+            store,
+        };
+    };
+    if store.profiles[idx].is_primary {
+        return ProfileActionOutcome {
+            ok: false,
+            message: "主身份空间不可删除，你可以直接编辑它的 IP 与时区".to_string(),
+            store,
+        };
+    }
+
+    let removed = store.profiles.remove(idx);
+    if let Some(ref cli_dir) = removed.cli_config_dir {
+        let dir_path = PathBuf::from(cli_dir);
+        let safe_root = cfg.config_dir.join("profiles");
+        if dir_path.starts_with(&safe_root) {
+            if let Some(parent) = dir_path.parent() {
+                let _ = fs::remove_dir_all(parent);
+            }
+        }
+    }
+    let aegis_prof_dir = cfg
+        .home_dir
+        .join("Library/Application Support/Aegis/profiles")
+        .join(&removed.id);
+    if aegis_prof_dir.exists() {
+        let _ = fs::remove_dir_all(&aegis_prof_dir);
+    }
+
+    let switched = if store.active_profile_id == removed.id {
+        store.active_profile_id = store.profiles[0].id.clone();
+        true
+    } else {
+        false
+    };
+
+    if let Err(e) = save_profiles(cfg, &store) {
+        return ProfileActionOutcome {
+            ok: false,
+            message: e,
+            store,
+        };
+    }
+    if switched {
+        let _ = apply_active_profile_to_disk(cfg, &store.profiles[0], true);
+    }
+
+    ProfileActionOutcome {
+        ok: true,
+        message: format!("已移除身份空间「{}」", removed.name),
+        store,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_home(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("cs-profiles-{}-{}-{}", tag, std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn upgrades_existing_single_config_preserving_legacy_aegis_uuid() {
+        let home = temp_home("legacy");
+        let cfg_dir = home.join(".config/claude-guard");
+        fs::create_dir_all(&cfg_dir).expect("mkdir");
+        fs::write(cfg_dir.join("expected_ip"), "45.77.12.34\n").expect("ip");
+        fs::write(cfg_dir.join("target_tz"), "Asia/Tokyo\n").expect("tz");
+
+        let cfg = ShieldConfig::from_home(home.clone());
+        let store = load_profiles(&cfg);
+        assert_eq!(store.profiles.len(), 1);
+        assert_eq!(store.active_profile_id, PRIMARY_PROFILE_ID);
+        assert_eq!(store.profiles[0].store_uuid, DEFAULT_PRIMARY_STORE_UUID);
+        assert_eq!(store.profiles[0].expected_ip, "45.77.12.34");
+        assert!(store.profiles[0].cli_config_dir.is_none());
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn create_switch_and_delete_isolated_profiles_roundtrip() {
+        let home = temp_home("crud");
+        let cfg = ShieldConfig::from_home(home.clone());
+        sync_primary_on_setup(&cfg, "45.77.12.34", 7897, "America/Los_Angeles", Some("主力 · 洛杉矶"));
+
+        let created = upsert_profile(
+            &cfg,
+            ProfileUpsertInput {
+                id: None,
+                name: "工作备用 · 东京".to_string(),
+                color: "indigo".to_string(),
+                expected_ip: "104.28.1.9".to_string(),
+                proxy_port: 7898,
+                target_tz: "Asia/Tokyo".to_string(),
+            },
+        );
+        assert!(created.ok);
+        assert_eq!(created.store.profiles.len(), 2);
+        let second = created.store.profiles[1].clone();
+        assert_ne!(second.store_uuid, DEFAULT_PRIMARY_STORE_UUID);
+        assert!(second.cli_config_dir.is_some());
+
+        let switched = switch_active_profile(&cfg, &second.id);
+        assert!(switched.ok);
+        assert_eq!(switched.store.active_profile_id, second.id);
+        let reloaded = ShieldConfig::from_home(home.clone());
+        assert_eq!(reloaded.expected_ip, "104.28.1.9");
+        assert_eq!(reloaded.proxy_port, 7898);
+        assert_eq!(reloaded.target_tz, "Asia/Tokyo");
+
+        let del_primary = delete_profile(&reloaded, PRIMARY_PROFILE_ID);
+        assert!(!del_primary.ok);
+
+        let deleted = delete_profile(&reloaded, &second.id);
+        assert!(deleted.ok);
+        assert_eq!(deleted.store.profiles.len(), 1);
+        assert_eq!(deleted.store.active_profile_id, PRIMARY_PROFILE_ID);
+
+        let _ = fs::remove_dir_all(&home);
+    }
+}

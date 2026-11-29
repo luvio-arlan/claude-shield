@@ -14,7 +14,7 @@ AEGIS_MIN_MACOS="14.0"
 SHIELD_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework Network -framework QuartzCore -framework Security -framework SystemConfiguration)
 AEGIS_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework WebKit -framework Network)
 # SwiftUI-only files compiled verbatim into BOTH apps.
-AEGIS_SHARED_SOURCES=("app/Sources/ShieldPalette.swift" "app/Sources/AegisEmblem.swift")
+AEGIS_SHARED_SOURCES=("app/Sources/ShieldPalette.swift" "app/Sources/ShieldPrimitives.swift" "app/Sources/AegisEmblem.swift")
 AEGIS_BUNDLE_ID="com.local.claude.shield.aegis"
 
 # shield_swiftc -typecheck | shield_swiftc -O -o <out>   (links the Rust staticlib when -o is given)
@@ -70,6 +70,18 @@ write_shield_info_plist() {
   <key>LSMinimumSystemVersion</key><string>${SHIELD_MIN_MACOS}</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>Claude Shield System Login Router</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>http</string>
+        <string>https</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF

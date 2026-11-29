@@ -238,7 +238,7 @@ extension ShieldViewModel {
 
         guard !isCheckingLaunch else { return }
         isCheckingLaunch = true
-        showToast("正在核验出口 IP 与纯净度...")
+        showToast("正在检测出口与纯净度…")
 
         Task { @MainActor in
             let ctx = await evaluateLaunchGuardContext()
@@ -267,7 +267,7 @@ extension ShieldViewModel {
         }
 
         let skipGate = force || gateAlreadyPassed
-        showToast(force ? "已强制安全启动 Claude 桌面版" : "验真通过，正在启动 Claude 桌面版...")
+        showToast(force ? "已忽略告警并安全启动 Claude 桌面版" : "检测通过，正在启动 Claude 桌面版…")
 
         Task.detached(priority: .userInitiated) {
             let outcome = RustCoreBridge.launchDesktop(skipGate: skipGate, verifiedIP: recordIP)
@@ -419,7 +419,16 @@ extension ShieldViewModel {
 
         guard confirm.runModal() == .alertFirstButtonReturn else { return }
 
+        let needsPfCleanup = pfStatus?.hasAnySystemArtifact ?? false
         Task.detached(priority: .userInitiated) {
+            var pfRestoredNote: String? = nil
+            if needsPfCleanup {
+                let pfRes = RustCoreBridge.togglePfGuardPrivileged(enable: false)
+                if pfRes.ok {
+                    pfRestoredNote = pfRes.message
+                }
+            }
+            SystemURLRouter.restorePreviousDefaultBrowser()
             let report = RustCoreBridge.runUninstall()
             var trashedApp = false
             let bundleURL = Bundle.main.bundleURL
@@ -433,8 +442,10 @@ extension ShieldViewModel {
             }
 
             let didTrashApp = trashedApp
+            let pfNote = pfRestoredNote
             await MainActor.run {
                 var items = report?.restored ?? ["已清理 Claude Shield 本地防护配置"]
+                if let pfNote { items.append(pfNote) }
                 if didTrashApp {
                     items.append("已将 Claude Shield.app 移至废纸篓")
                 }
@@ -468,7 +479,7 @@ extension ShieldViewModel {
             let aegis = RustCoreBridge.fetchAegisStatus()
             await MainActor.run {
                 if let gate { self.gateStatus = gate }
-                if let aegis { self.aegisStatus = aegis }
+                if let aegis { self.applyAegisStatus(aegis) }
                 if let report, report.configured, report.gate_running, !report.actions.isEmpty, self.isUIVisible {
                     self.showToast(report.actions.joined(separator: " · "))
                 }
@@ -492,10 +503,12 @@ extension ShieldViewModel {
             let gate = RustCoreBridge.fetchGateDaemonStatus()
             let pf = RustCoreBridge.fetchPfStatus()
             let aegis = RustCoreBridge.fetchAegisStatus()
+            let profiles = RustCoreBridge.fetchProfiles()
             await MainActor.run {
                 if let gate = gate { self.gateStatus = gate }
                 if let pf = pf { self.pfStatus = pf }
-                if let aegis = aegis { self.aegisStatus = aegis }
+                if let aegis = aegis { self.applyAegisStatus(aegis) }
+                if let profiles = profiles { self.profileStore = profiles }
             }
         }
     }
@@ -516,17 +529,21 @@ extension ShieldViewModel {
         }
     }
 
-    /// Advanced (Settings): system-level pf anti-leak anchor, requires an admin password.
+    /// System-level pf anti-leak anchor: real kernel enable / one-click reset & restore.
     func togglePfGuard(enable: Bool) {
         guard !isTogglingPf else { return }
         isTogglingPf = true
+        let port = snapshot.proxy_port
         Task.detached(priority: .userInitiated) {
-            let result = RustCoreBridge.togglePfGuardPrivileged(enable: enable)
+            let result = RustCoreBridge.togglePfGuardPrivileged(enable: enable, proxyPort: port)
             let freshPf = RustCoreBridge.fetchPfStatus()
             await MainActor.run {
                 self.isTogglingPf = false
                 if let freshPf = freshPf {
                     self.pfStatus = freshPf
+                }
+                if enable && result.ok {
+                    self.dismissedPfReminder = false
                 }
                 self.showToast(result.message)
                 self.auditDefensesImmediately()
@@ -534,7 +551,123 @@ extension ShieldViewModel {
         }
     }
 
+    // MARK: - Multi-Identity Spaces
+
+    func upsertProfile(
+        id: String?,
+        name: String,
+        color: String,
+        expectedIP: String,
+        proxyPort: Int,
+        targetTZ: String,
+        completion: ((Bool, String) -> Void)? = nil
+    ) {
+        guard !isMutatingProfile else { return }
+        isMutatingProfile = true
+        Task.detached(priority: .userInitiated) {
+            let res = RustCoreBridge.upsertProfile(
+                id: id,
+                name: name,
+                color: color,
+                expectedIP: expectedIP,
+                proxyPort: proxyPort,
+                targetTZ: targetTZ
+            )
+            let freshAegis = RustCoreBridge.fetchAegisStatus()
+            await MainActor.run {
+                self.isMutatingProfile = false
+                if let res {
+                    self.profileStore = res.store
+                    self.showToast(res.message)
+                    if res.ok {
+                        if let freshAegis { self.applyAegisStatus(freshAegis) }
+                        self.refresh(force: true, mode: .full, resetPool: true)
+                    }
+                    completion?(res.ok, res.message)
+                } else {
+                    self.showToast("保存身份空间失败")
+                    completion?(false, "保存身份空间失败")
+                }
+            }
+        }
+    }
+
+    func switchProfile(id: String) {
+        guard !isMutatingProfile else { return }
+        isMutatingProfile = true
+        Task.detached(priority: .userInitiated) {
+            let res = RustCoreBridge.switchProfile(id: id)
+            let freshAegis = RustCoreBridge.fetchAegisStatus()
+            let freshGate = RustCoreBridge.fetchGateDaemonStatus()
+            await MainActor.run {
+                self.isMutatingProfile = false
+                if let res {
+                    self.profileStore = res.store
+                    self.showToast(res.message)
+                    if res.ok {
+                        if let freshAegis { self.applyAegisStatus(freshAegis) }
+                        if let freshGate { self.gateStatus = freshGate }
+                        self.refresh(force: true, mode: .full, resetPool: true)
+                        self.refreshPurity(silent: true)
+                    }
+                }
+            }
+        }
+    }
+
+    func deleteProfile(id: String) {
+        guard !isMutatingProfile else { return }
+        isMutatingProfile = true
+        Task.detached(priority: .userInitiated) {
+            let res = RustCoreBridge.deleteProfile(id: id)
+            let freshAegis = RustCoreBridge.fetchAegisStatus()
+            await MainActor.run {
+                self.isMutatingProfile = false
+                if let res {
+                    self.profileStore = res.store
+                    self.showToast(res.message)
+                    if res.ok {
+                        if let freshAegis { self.applyAegisStatus(freshAegis) }
+                        self.refresh(force: true, mode: .full, resetPool: true)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - Aegis
+
+    func applyAegisStatus(_ fresh: AegisStatusModel, forceRunning: Bool? = nil) {
+        let effectiveRunning = forceRunning ?? (fresh.running || Self.isAegisProcessRunning)
+        if effectiveRunning == fresh.running {
+            aegisStatus = fresh
+        } else {
+            aegisStatus = AegisStatusModel(
+                brand: fresh.brand, installed: fresh.installed, app_path: fresh.app_path,
+                running: effectiveRunning, supported: fresh.supported, configured: fresh.configured,
+                oauth_takeover: fresh.oauth_takeover, gate_ready: fresh.gate_ready, gate_port: fresh.gate_port,
+                identity: fresh.identity
+            )
+        }
+    }
+
+    func handleAegisRunningChange(running: Bool) {
+        if let current = aegisStatus {
+            applyAegisStatus(current, forceRunning: running)
+        }
+        refreshAegisStatus(forceRunning: running)
+    }
+
+    func refreshAegisStatus(forceRunning: Bool? = nil) {
+        Task.detached(priority: .userInitiated) {
+            let fresh = RustCoreBridge.fetchAegisStatus()
+            await MainActor.run {
+                if let fresh {
+                    self.applyAegisStatus(fresh, forceRunning: forceRunning)
+                }
+            }
+        }
+    }
 
     func openAegis(url: String? = nil) {
         guard !isOpeningAegis else { return }
@@ -546,12 +679,21 @@ extension ShieldViewModel {
             let gate = RustCoreBridge.fetchGateDaemonStatus()
             await MainActor.run {
                 self.isOpeningAegis = false
-                if let fresh { self.aegisStatus = fresh }
+                if let fresh {
+                    self.applyAegisStatus(fresh, forceRunning: (out?.ok == true) ? true : nil)
+                }
                 if let gate { self.gateStatus = gate }
                 if let out, !out.ok {
                     self.showToast(out.message)
                 } else if out == nil {
                     self.showToast("无法启动 Aegis，请稍后重试")
+                }
+            }
+            if out?.ok == true {
+                try? await Task.sleep(nanoseconds: 650_000_000)
+                let settled = RustCoreBridge.fetchAegisStatus()
+                await MainActor.run {
+                    if let settled { self.applyAegisStatus(settled) }
                 }
             }
         }
@@ -566,11 +708,14 @@ extension ShieldViewModel {
                 identity: current.identity
             )
         }
+        if enabled {
+            SystemURLRouter.registerAsDefaultRouterIfNeeded()
+        }
         Task.detached(priority: .userInitiated) {
             let updated = RustCoreBridge.setOAuthTakeover(enabled)
             await MainActor.run {
-                if let updated { self.aegisStatus = updated }
-                self.showToast(enabled ? "Claude 登录将自动在 Aegis 中打开" : "Claude 登录链接将只复制到剪贴板")
+                if let updated { self.applyAegisStatus(updated) }
+                self.showToast(enabled ? "Claude 登录与授权将自动在 Aegis 中打开" : "Claude 登录链接将只复制到剪贴板")
             }
         }
     }

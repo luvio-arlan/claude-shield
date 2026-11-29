@@ -1,4 +1,8 @@
 use reqwest::Client;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -10,6 +14,58 @@ pub(crate) struct ScamalyticsInfo {
     pub is_tor: bool,
     pub is_server: bool,
     pub is_proxy: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedPhase2Intel {
+    pub scamalytics: Option<ScamalyticsInfo>,
+    pub proxycheck: Option<Value>,
+    pub ipapi: Option<Value>,
+    pub ipinfo: Option<Value>,
+    pub ipquery: Option<Value>,
+    pub cached_at: Instant,
+}
+
+const INTEL_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const CIRCUIT_OPEN_TTL: Duration = Duration::from_secs(10 * 60);
+
+fn intel_cache() -> &'static Mutex<HashMap<String, CachedPhase2Intel>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedPhase2Intel>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn provider_circuit_breakers() -> &'static Mutex<HashMap<&'static str, Instant>> {
+    static CB: OnceLock<Mutex<HashMap<&'static str, Instant>>> = OnceLock::new();
+    CB.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn is_provider_circuit_open(provider: &'static str) -> bool {
+    provider_circuit_breakers()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(provider).map(|t| t.elapsed() < CIRCUIT_OPEN_TTL))
+        .unwrap_or(false)
+}
+
+pub(crate) fn trip_provider_circuit(provider: &'static str) {
+    if let Ok(mut g) = provider_circuit_breakers().lock() {
+        g.insert(provider, Instant::now());
+    }
+}
+
+pub(crate) fn get_cached_phase2_intel(exit_ip: &str) -> Option<CachedPhase2Intel> {
+    let g = intel_cache().lock().ok()?;
+    let entry = g.get(exit_ip)?;
+    (entry.cached_at.elapsed() < INTEL_CACHE_TTL).then(|| entry.clone())
+}
+
+pub(crate) fn put_cached_phase2_intel(exit_ip: &str, entry: CachedPhase2Intel) {
+    if let Ok(mut g) = intel_cache().lock() {
+        if g.len() >= 16 {
+            g.retain(|_, v| v.cached_at.elapsed() < INTEL_CACHE_TTL);
+        }
+        g.insert(exit_ip.to_string(), entry);
+    }
 }
 
 fn extract_json_u64_field(blob: &str, key: &str) -> Option<u64> {
@@ -112,6 +168,9 @@ pub(crate) fn parse_scamalytics_html(html: &str) -> Option<ScamalyticsInfo> {
 }
 
 pub(crate) async fn fetch_scamalytics(client: &Client, ip: &str) -> Option<ScamalyticsInfo> {
+    if is_provider_circuit_open("scamalytics") {
+        return None;
+    }
     let url = format!("https://scamalytics.com/ip/{}", ip);
     let resp = client
         .get(&url)
@@ -120,11 +179,20 @@ pub(crate) async fn fetch_scamalytics(client: &Client, ip: &str) -> Option<Scama
         .send()
         .await
         .ok()?;
+    let status = resp.status().as_u16();
+    if status == 429 || status == 403 {
+        trip_provider_circuit("scamalytics");
+        return None;
+    }
     if !resp.status().is_success() {
         return None;
     }
     let html = resp.text().await.ok()?;
-    parse_scamalytics_html(&html)
+    let parsed = parse_scamalytics_html(&html);
+    if parsed.is_none() && (html.contains("Just a moment") || html.contains("cf-challenge")) {
+        trip_provider_circuit("scamalytics");
+    }
+    parsed
 }
 
 #[derive(Debug, Clone, Default)]
@@ -283,14 +351,10 @@ fn weighted_median(items: &[(f64, f64)]) -> f64 {
     sorted.last().map(|(v, _)| *v).unwrap_or(0.0)
 }
 
-/// Outlier-resistant multi-source fraud risk fusion (Huber IRLS consensus + fail-safe critical floor):
-/// - Combines up to 4 independent engines: Scamalytics (0.35), ProxyCheck (0.30),
-///   IPQuery (0.20), and IPPure (0.15).
-/// - When >= 3 engines report and no hard abuse corroboration exists (not blacklisted, not proxy/VPN/Tor),
-///   an isolated heuristic outlier (> median + 15, < 75 authoritative) is smoothly Huber-damped
-///   (`delta = 15`) so clean Tier-1 ISP/static residential lines are never falsely penalized.
-/// - Fail-safe critical overrides guarantee genuine threats (external blacklists or any authoritative
-///   engine >= 75) can NEVER be masked by cleaner sources.
+/// Symmetric 3-iteration Huber IRLS multi-source fraud risk fusion + fail-safe critical floor:
+/// - Tie-free weights: Scamalytics (0.34), ProxyCheck (0.30), IPQuery (0.21), IPPure (0.15).
+/// - Uses symmetric |residual| IRLS (`delta_high = 15`, `delta_low = 20`) over 3 iterations
+///   so both isolated false-positive spikes AND stale false-negative zeros are damped.
 pub(crate) fn fuse_fraud_scores(
     scamalytics: Option<u64>,
     proxycheck: Option<u64>,
@@ -301,49 +365,51 @@ pub(crate) fn fuse_fraud_scores(
 ) -> Option<u64> {
     let mut entries: Vec<(f64, f64, bool)> = Vec::with_capacity(4);
     if let Some(s) = scamalytics {
-        entries.push((s.min(100) as f64, 0.35, true));
+        entries.push((s.min(100) as f64, 0.34, true));
     }
     if let Some(s) = proxycheck {
         entries.push((s.min(100) as f64, 0.30, true));
     }
     if let Some(s) = ipquery {
-        entries.push((s.min(100) as f64, 0.20, true));
+        entries.push((s.min(100) as f64, 0.21, true));
     }
     if let Some(s) = ippure {
         entries.push((s.min(100) as f64, 0.15, false));
     }
-
     if entries.is_empty() {
         return if is_blacklisted { Some(70) } else { None };
     }
 
     let pairs: Vec<(f64, f64)> = entries.iter().map(|(s, w, _)| (*s, *w)).collect();
-    let median = weighted_median(&pairs);
+    let mut estimate = weighted_median(&pairs);
     let allow_damping = entries.len() >= 3 && !is_blacklisted && !hard_proxy_or_tor;
-    const HUBER_DELTA: f64 = 15.0;
+    const DELTA_HIGH: f64 = 15.0;
+    const DELTA_LOW: f64 = 20.0;
 
-    let mut weighted_sum = 0.0;
-    let mut weight_total = 0.0;
-    for &(score, base_w, is_auth) in &entries {
-        let residual = score - median;
-        let eff_w = if allow_damping
-            && residual > HUBER_DELTA
-            && !(is_auth && score >= 75.0)
-        {
-            base_w * (HUBER_DELTA / residual)
-        } else {
-            base_w
-        };
-        weighted_sum += score * eff_w;
-        weight_total += eff_w;
+    let iters = if allow_damping { 3 } else { 1 };
+    for _ in 0..iters {
+        let mut weighted_sum = 0.0;
+        let mut weight_total = 0.0;
+        for &(score, base_w, is_auth) in &entries {
+            let diff = score - estimate;
+            let eff_w = if !allow_damping {
+                base_w
+            } else if diff > DELTA_HIGH && !(is_auth && score >= 75.0) {
+                base_w * (DELTA_HIGH / diff)
+            } else if diff < -DELTA_LOW {
+                base_w * (DELTA_LOW / diff.abs())
+            } else {
+                base_w
+            };
+            weighted_sum += score * eff_w;
+            weight_total += eff_w;
+        }
+        if weight_total > 0.0 {
+            estimate = weighted_sum / weight_total;
+        }
     }
 
-    let mut fused = if weight_total > 0.0 {
-        weighted_sum / weight_total
-    } else {
-        median
-    };
-
+    let mut fused = estimate;
     if is_blacklisted {
         fused = fused.max(70.0);
     }
@@ -356,7 +422,6 @@ pub(crate) fn fuse_fraud_scores(
     if max_auth >= 75 {
         fused = fused.max((max_auth as f64) * 0.75);
     }
-
     Some(fused.round().clamp(0.0, 100.0) as u64)
 }
 
@@ -368,7 +433,7 @@ mod tests {
     fn parse_scamalytics_html_extracts_score_blacklist_and_table_flags() {
         let html = r#"
         <pre class="json">
-          "ip":"192.220.27.106",
+          "ip":"198.51.100.42",
           "score":"8",
           "risk":"low",
           "is_blacklisted_external": false

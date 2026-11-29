@@ -4,7 +4,9 @@ use crate::probe::{
     parse_cf_trace, probe_trace_channel,
 };
 use crate::purity_intel::{
-    classify_ip_profile, fetch_scamalytics, fuse_fraud_scores, IpClassificationInput,
+    classify_ip_profile, fetch_scamalytics, fuse_fraud_scores, get_cached_phase2_intel,
+    is_provider_circuit_open, put_cached_phase2_intel, trip_provider_circuit, CachedPhase2Intel,
+    IpClassificationInput,
 };
 use crate::purity_score::{
     evaluate_purity_score, is_dns_leaked, is_dns_verified, is_region_supported, timezones_match,
@@ -92,16 +94,30 @@ impl PurityReport {
     }
 }
 
-async fn fetch_json(client: &Client, url: &str) -> Option<Value> {
+async fn fetch_json_guarded(client: &Client, url: &str, provider: Option<&'static str>) -> Option<Value> {
+    if provider.map(is_provider_circuit_open).unwrap_or(false) {
+        return None;
+    }
     let mut req = client.get(url);
     if url.contains("ipinfo.io") {
         req = req.header("Referer", "https://ipinfo.io/");
     }
     let resp = req.send().await.ok()?;
+    let status = resp.status().as_u16();
+    if status == 429 || status == 403 {
+        if let Some(p) = provider {
+            trip_provider_circuit(p);
+        }
+        return None;
+    }
     if !resp.status().is_success() {
         return None;
     }
     resp.json::<Value>().await.ok()
+}
+
+async fn fetch_json(client: &Client, url: &str) -> Option<Value> {
+    fetch_json_guarded(client, url, None).await
 }
 
 fn splitmix64(mut x: u64) -> u64 {
@@ -171,29 +187,21 @@ async fn probe_edns(client: &Client, stagger_ms: u64) -> (DnsProbeInfo, bool) {
     if stagger_ms > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(stagger_ms)).await;
     }
+    let attempt_timeout = std::time::Duration::from_millis(2500);
     for attempt in 0..2 {
         if attempt > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
         }
         let url = fresh_edns_url();
-        if let Some(res) = fetch_json(client, &url).await.and_then(|v| parse_edns_response(&v)) {
+        if let Ok(Some(res)) = tokio::time::timeout(attempt_timeout, async {
+            fetch_json(client, &url).await.and_then(|v| parse_edns_response(&v))
+        })
+        .await
+        {
             return res;
         }
     }
-    if let Some(res) = fetch_json(client, "http://edns.ip-api.com/json")
-        .await
-        .and_then(|v| parse_edns_response(&v))
-    {
-        return res;
-    }
-    (
-        DnsProbeInfo {
-            ip: None,
-            geo: None,
-            leaked: false,
-        },
-        false,
-    )
+    (DnsProbeInfo { ip: None, geo: None, leaked: false }, false)
 }
 
 async fn probe_ipv6_cf(client: &Client) -> Option<String> {
@@ -253,55 +261,65 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         Err(_) => return fallback_error_report(cfg, checked_at),
     };
 
-    let (
-        claude_trace,
-        tun_trace,
-        ippure_val,
-        (dns_proxy, ecs_proxy_leak),
-        (dns_tun, ecs_tun_leak),
-        (ipv6_leak, ipv6_exposed_ip),
-    ) = tokio::join!(
-        probe_trace_channel(&pc, "https://claude.ai/cdn-cgi/trace", false),
-        probe_trace_channel(&dc, "https://1.1.1.1/cdn-cgi/trace", false),
-        fetch_json(&pc, "https://my.ippure.com/v1/info"),
-        probe_edns(&pc, 0),
-        probe_edns(&dc, 180),
-        probe_ipv6_leak()
-    );
+    // Streaming parallel pipeline: launch TUN/IPPure/EDNS/IPv6 immediately, then kick off
+    // Phase 2 intel as soon as `claude_trace` resolves (~250ms) with 15-min IP SWR cache.
+    let (pc_bg, pc_edns, dc_bg1, dc_bg2) = (pc.clone(), pc.clone(), dc.clone(), dc.clone());
+    let tun_fut = tokio::spawn(async move { probe_trace_channel(&dc_bg1, "https://1.1.1.1/cdn-cgi/trace", false).await });
+    let mut ippure_fut = Some(tokio::spawn(async move { fetch_json_guarded(&pc_bg, "https://my.ippure.com/v1/info", Some("ippure")).await }));
+    let edns_proxy_fut = tokio::spawn(async move { probe_edns(&pc_edns, 0).await });
+    let edns_tun_fut = tokio::spawn(async move { probe_edns(&dc_bg2, 120).await });
+    let ipv6_fut = tokio::spawn(probe_ipv6_leak());
 
+    let claude_trace = probe_trace_channel(&pc, "https://claude.ai/cdn-cgi/trace", false).await;
+    let mut ippure_val = if claude_trace.reachable {
+        None
+    } else if let Some(h) = ippure_fut.take() {
+        h.await.ok().flatten()
+    } else {
+        None
+    };
     let exit_ip = if claude_trace.reachable {
         claude_trace.ip.clone()
-    } else if let Some(ip) = ippure_val
-        .as_ref()
-        .and_then(|v| v.get("ip"))
-        .and_then(|x| x.as_str())
-        .map(str::trim)
-        .filter(|ip| is_valid_ip_str(ip))
-    {
+    } else if let Some(ip) = ippure_val.as_ref().and_then(|v| v.get("ip")).and_then(|x| x.as_str()).map(str::trim).filter(|ip| is_valid_ip_str(ip)) {
         ip.to_string()
     } else {
         "无法连通".to_string()
     };
-
     if exit_ip == "无法连通" {
         return fallback_error_report(cfg, checked_at);
     }
 
-    let proxycheck_url = format!("https://proxycheck.io/v2/{}?vpn=1&asn=1&risk=1", exit_ip);
-    let ipapi_url = format!(
-        "http://ip-api.com/json/{}?fields=status,country,countryCode,regionName,city,timezone,isp,org,as,asname,mobile,proxy,hosting,query",
-        exit_ip
-    );
-    let ipinfo_url = format!("https://ipinfo.io/widget/demo/{}", exit_ip);
-    let ipquery_url = format!("https://api.ipquery.io/{}", exit_ip);
+    let phase2 = if let Some(cached) = get_cached_phase2_intel(&exit_ip) {
+        cached
+    } else {
+        let proxycheck_url = format!("https://proxycheck.io/v2/{}?vpn=1&asn=1&risk=1", exit_ip);
+        let ipapi_url = format!("http://ip-api.com/json/{}?fields=status,country,countryCode,regionName,city,timezone,isp,org,as,asname,mobile,proxy,hosting,query", exit_ip);
+        let ipinfo_url = format!("https://ipinfo.io/widget/demo/{}", exit_ip);
+        let ipquery_url = format!("https://api.ipquery.io/{}", exit_ip);
+        let (scamalytics, proxycheck, ipapi, ipinfo, ipquery) = tokio::join!(
+            fetch_scamalytics(&pc, &exit_ip),
+            fetch_json_guarded(&pc, &proxycheck_url, Some("proxycheck")),
+            fetch_json_guarded(&pc, &ipapi_url, Some("ipapi")),
+            fetch_json_guarded(&pc, &ipinfo_url, Some("ipinfo")),
+            fetch_json_guarded(&pc, &ipquery_url, Some("ipquery"))
+        );
+        let fresh = CachedPhase2Intel { scamalytics, proxycheck, ipapi, ipinfo, ipquery, cached_at: std::time::Instant::now() };
+        if fresh.scamalytics.is_some() || fresh.proxycheck.is_some() || fresh.ipapi.is_some() || fresh.ipquery.is_some() {
+            put_cached_phase2_intel(&exit_ip, fresh.clone());
+        }
+        fresh
+    };
 
-    let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipquery_val) = tokio::join!(
-        fetch_scamalytics(&pc, &exit_ip),
-        fetch_json(&pc, &proxycheck_url),
-        fetch_json(&pc, &ipapi_url),
-        fetch_json(&pc, &ipinfo_url),
-        fetch_json(&pc, &ipquery_url)
-    );
+    let (tun_res, edns_p_res, edns_t_res, ipv6_res) = tokio::join!(tun_fut, edns_proxy_fut, edns_tun_fut, ipv6_fut);
+    if let Some(h) = ippure_fut.take() {
+        ippure_val = h.await.ok().flatten();
+    }
+    let tun_trace = tun_res.unwrap_or_else(|_| crate::probe::ChannelProbe::unreachable());
+    let (dns_proxy, ecs_proxy_leak) = edns_p_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
+    let (dns_tun, ecs_tun_leak) = edns_t_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
+    let (ipv6_leak, ipv6_exposed_ip) = ipv6_res.unwrap_or((false, None));
+    let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipquery_val) =
+        (phase2.scamalytics, phase2.proxycheck, phase2.ipapi, phase2.ipinfo, phase2.ipquery);
 
     let ipapi_val = raw_ipapi_val
         .filter(|v| v.get("status").and_then(|s| s.as_str()) == Some("success"));
@@ -553,6 +571,21 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let dns_leak = dns_proxy.leaked || dns_tun.leaked || dns_ecs_leak;
     let timezone_aligned = timezones_match(ip_timezone.as_deref(), &cfg.target_tz);
 
+    let geo_pairs: Vec<(&str, String)> = [
+        ("Cloudflare", claude_trace.loc.as_deref()),
+        ("IP-API", ipapi_val.as_ref().and_then(|v| v.get("countryCode")).and_then(|x| x.as_str())),
+        ("IPPure", ippure_val.as_ref().and_then(|v| v.get("countryCode")).and_then(|x| x.as_str())),
+        ("ProxyCheck", pc_entry.and_then(|v| v.get("isocode")).and_then(|x| x.as_str())),
+    ]
+    .into_iter()
+    .filter_map(|(n, c)| c.filter(|s| !s.is_empty()).map(|s| (n, s.to_uppercase())))
+    .collect();
+    let unique_geos: std::collections::BTreeSet<&str> = geo_pairs.iter().map(|(_, c)| c.as_str()).collect();
+    let geo_mismatch_detail = (unique_geos.len() >= 2).then(|| {
+        let summary = geo_pairs.iter().map(|(n, c)| format!("{}: {}", n, c)).collect::<Vec<_>>().join(" / ");
+        format!("多源地区标注存在分歧（{}），可能为跨区广播段", summary)
+    });
+
     let signals = PuritySignals {
         exit_ip: &exit_ip,
         expected_ip: &cfg.expected_ip,
@@ -588,6 +621,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         target_timezone: &cfg.target_tz,
         timezone_aligned,
         claude_warp: claude_trace.warp.as_deref(),
+        geo_mismatch_detail: geo_mismatch_detail.as_deref(),
     };
     let (final_score, grade, verdict, factors) = evaluate_purity_score(&signals);
 

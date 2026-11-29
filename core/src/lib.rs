@@ -15,6 +15,7 @@ pub mod pf_guard;
 pub mod probe;
 pub mod probe_pool;
 pub mod proc_audit;
+pub mod profiles;
 pub mod proxy_gate;
 pub mod purity;
 pub mod purity_intel;

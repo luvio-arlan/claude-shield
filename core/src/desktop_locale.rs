@@ -281,14 +281,33 @@ pub(crate) fn restore_with(store: &mut dyn PrefStore, backup: &DesktopLocaleBack
     }
 }
 
+fn desktop_locale_verified_cache() -> &'static std::sync::Mutex<Option<std::time::Instant>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 /// Pin Claude Desktop to `en-US` / `en_US` (setup, autopilot and right before every launch).
 /// Hermetic: configs rooted outside the real `$HOME` never touch real defaults.
 pub fn ensure_desktop_locale_pin(cfg: &ShieldConfig) -> Result<bool, String> {
     if !is_real_home(cfg) {
         return Ok(false);
     }
+    if let Ok(g) = desktop_locale_verified_cache().lock() {
+        if let Some(ts) = *g {
+            if ts.elapsed() < std::time::Duration::from_secs(60) {
+                return Ok(false);
+            }
+        }
+    }
     let mut store = DefaultsDomain { domain: CLAUDE_DESKTOP_BUNDLE_ID };
-    pin_desktop_locale(&mut store, &backup_meta_path(cfg))
+    let res = pin_desktop_locale(&mut store, &backup_meta_path(cfg));
+    if res.is_ok() {
+        if let Ok(mut g) = desktop_locale_verified_cache().lock() {
+            *g = Some(std::time::Instant::now());
+        }
+    }
+    res
 }
 
 /// Uninstall: restore Claude Desktop's own locale keys from the backup record (if Shield set them).
@@ -298,6 +317,9 @@ pub fn restore_desktop_locale(cfg: &ShieldConfig, backup: Option<&DesktopLocaleB
     };
     if !is_real_home(cfg) {
         return Ok(false);
+    }
+    if let Ok(mut g) = desktop_locale_verified_cache().lock() {
+        *g = None;
     }
     let mut store = DefaultsDomain { domain: CLAUDE_DESKTOP_BUNDLE_ID };
     restore_with(&mut store, backup).map(|_| true)

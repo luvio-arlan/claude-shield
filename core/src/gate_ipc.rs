@@ -73,26 +73,40 @@ pub struct GateControlResponse {
     pub status: ProxyGateStatus,
 }
 
-fn ipc_roundtrip(socket_path: &Path, req: &GateControlRequest) -> Result<GateControlResponse, String> {
+fn ipc_roundtrip_once(socket_path: &Path, req: &GateControlRequest) -> Result<GateControlResponse, String> {
     let mut stream = UnixStream::connect(socket_path)
-        .map_err(|e| format!("无法连接本地安全闸门 IPC ({}): {}", socket_path.display(), e))?;
-    let timeout = Some(Duration::from_millis(220));
+        .map_err(|e| format!("无法连接本地断线保护 IPC ({}): {}", socket_path.display(), e))?;
+    let timeout = Some(Duration::from_millis(800));
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
 
-    let line = serde_json::to_string(req).map_err(|e| format!("序列化闸门指令失败: {}", e))?;
+    let line = serde_json::to_string(req).map_err(|e| format!("序列化指令失败: {}", e))?;
     stream
         .write_all(format!("{}\n", line).as_bytes())
-        .map_err(|e| format!("发送闸门指令失败: {}", e))?;
+        .map_err(|e| format!("发送指令失败: {}", e))?;
     let _ = stream.flush();
 
     let mut reader = BufReader::new(stream);
     let mut resp_line = String::new();
     reader
         .read_line(&mut resp_line)
-        .map_err(|e| format!("读取闸门响应失败: {}", e))?;
+        .map_err(|e| format!("读取响应失败: {}", e))?;
     serde_json::from_str::<GateControlResponse>(resp_line.trim())
-        .map_err(|e| format!("解析闸门响应失败: {}", e))
+        .map_err(|e| format!("解析响应失败: {}", e))
+}
+
+fn ipc_roundtrip(socket_path: &Path, req: &GateControlRequest) -> Result<GateControlResponse, String> {
+    match ipc_roundtrip_once(socket_path, req) {
+        Ok(resp) => Ok(resp),
+        Err(first_err) => {
+            if socket_path.exists() {
+                std::thread::sleep(Duration::from_millis(25));
+                ipc_roundtrip_once(socket_path, req).map_err(|_| first_err)
+            } else {
+                Err(first_err)
+            }
+        }
+    }
 }
 
 pub fn query_gate_status(cfg: &ShieldConfig) -> ProxyGateStatus {
@@ -195,7 +209,7 @@ pub fn install_gate_launch_agent(cfg: &ShieldConfig, keep_alive: bool) -> bool {
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key>{keep_alive}
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>{log}</string>
   <key>StandardErrorPath</key><string>{log}</string>
 </dict>
@@ -208,6 +222,9 @@ pub fn install_gate_launch_agent(cfg: &ShieldConfig, keep_alive: bool) -> bool {
     );
     if fs::write(&plist_path, plist_xml).is_err() {
         return false;
+    }
+    if !crate::aegis_install::is_real_home(cfg) {
+        return true;
     }
     let gui = format!("gui/{}", current_uid());
     let p = plist_path.to_string_lossy().to_string();
@@ -230,13 +247,15 @@ pub fn remove_gate_launch_agent(cfg: &ShieldConfig) -> bool {
     let plist_path = gate_plist_path(&cfg.home_dir);
     let mut removed = false;
     if plist_path.exists() {
-        let gui = format!("gui/{}", current_uid());
-        let p = plist_path.to_string_lossy().to_string();
-        let _ = Command::new("/bin/launchctl")
-            .args(["bootout", &gui, &p])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        if crate::aegis_install::is_real_home(cfg) {
+            let gui = format!("gui/{}", current_uid());
+            let p = plist_path.to_string_lossy().to_string();
+            let _ = Command::new("/bin/launchctl")
+                .args(["bootout", &gui, &p])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
         removed = fs::remove_file(&plist_path).is_ok();
     }
     let _ = fs::remove_file(cfg.gate_socket_path());

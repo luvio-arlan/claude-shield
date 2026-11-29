@@ -24,14 +24,40 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
             return
         }
         if !Self.inlineSchemes.contains(scheme) {
-            // Never silently hand off; only explicit user clicks on known schemes leave Aegis.
-            if Self.externalSchemes.contains(scheme), navigationAction.navigationType == .linkActivated {
+            if scheme == "claude" {
+                let sourceHost = (webView.url?.host ?? "").lowercased()
+                let isTrustedClaudeSource = sourceHost == "claude.ai"
+                    || sourceHost.hasSuffix(".claude.ai")
+                    || sourceHost == "claude.com"
+                    || sourceHost.hasSuffix(".claude.com")
+                    || sourceHost == "anthropic.com"
+                    || sourceHost.hasSuffix(".anthropic.com")
+                if navigationAction.navigationType == .linkActivated || isTrustedClaudeSource {
+                    Self.deliverClaudeDeepLink(target)
+                }
+            } else if Self.externalSchemes.contains(scheme), navigationAction.navigationType == .linkActivated {
+                // Never silently hand off other schemes; only explicit user clicks leave Aegis.
                 NSWorkspace.shared.open(target)
             }
             decisionHandler(.cancel, preferences)
             return
         }
+        if (scheme == "http" || scheme == "https"), (host?.guardReady != true || !AegisEngine.shared.isConfigured) {
+            if navigationAction.targetFrame?.isMainFrame == true {
+                pendingURL = target
+            }
+            decisionHandler(.cancel, preferences)
+            return
+        }
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+        if let host = target.host?.lowercased(), Self.isPrivateOrLoopbackHost(host) {
+            let topHost = webView.url?.host?.lowercased() ?? ""
+            let isExplicitOmniboxLoad = isMainFrame && topHost.isEmpty && navigationAction.navigationType == .other
+            if !isExplicitOmniboxLoad && !Self.isPrivateOrLoopbackHost(topHost) {
+                decisionHandler(.cancel, preferences)
+                return
+            }
+        }
         if isMainFrame,
            navigationAction.navigationType == .linkActivated,
            navigationAction.modifierFlags.contains(.command) {
@@ -40,6 +66,64 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
             return
         }
         decisionHandler(.allow, preferences)
+    }
+
+    /// Hand `claude://` OAuth callbacks directly to the protected Claude Desktop bundle
+    /// (vaulted `~/.local/apps/Claude.app` first) so login completes even while the original app
+    /// is unregistered from LaunchServices / Spotlight.
+    private static func deliverClaudeDeepLink(_ url: URL) {
+        let vaultApp = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/apps/Claude.app")
+        let fallbackApp = URL(fileURLWithPath: "/Applications/Claude.app")
+        let targetApp: URL? = FileManager.default.fileExists(atPath: vaultApp.path)
+            ? vaultApp
+            : (FileManager.default.fileExists(atPath: fallbackApp.path) ? fallbackApp : nil)
+        if let appURL = targetApp {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private static func isPrivateOrLoopbackHost(_ host: String) -> Bool {
+        let clean = host
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        if clean.isEmpty { return false }
+        if clean == "localhost" || clean == "::1" || clean == "::" || clean == "0.0.0.0" || clean.hasSuffix(".local") {
+            return true
+        }
+        // Parse IPv4 including non-dotted decimal (2130706433), hex (0x7f000001), and short (127.1) via inet_aton.
+        var addr4 = in_addr()
+        if inet_aton(clean, &addr4) != 0 {
+            let ip = UInt32(bigEndian: addr4.s_addr)
+            let o1 = (ip >> 24) & 0xff
+            let o2 = (ip >> 16) & 0xff
+            if o1 == 127 || o1 == 10 || o1 == 0 { return true }
+            if o1 == 192 && o2 == 168 { return true }
+            if o1 == 169 && o2 == 254 { return true }
+            if o1 == 172 && (16...31).contains(o2) { return true }
+            if o1 == 100 && (64...127).contains(o2) { return true } // CGNAT / Tailscale
+            return false
+        }
+        // Parse IPv6 including ::1, ::, fe80::/10, fc00::/7 (ULA), and ::ffff: mapped IPv4.
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, clean, &addr6) == 1 {
+            let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
+            if bytes.allSatisfy({ $0 == 0 }) { return true } // ::
+            if bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true } // ::1
+            if (bytes[0] & 0xfe) == 0xfc { return true } // fc00::/7 ULA
+            if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { return true } // fe80::/10 link-local
+            if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xff && bytes[11] == 0xff {
+                let mapped = "\(bytes[12]).\(bytes[13]).\(bytes[14]).\(bytes[15])"
+                return isPrivateOrLoopbackHost(mapped)
+            }
+            return false
+        }
+        return false
     }
 
     func webView(
@@ -60,6 +144,9 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         failure = nil
+        if let u = webView.url, !isStartPage {
+            AegisStore.shared.recordVisit(url: u, title: webView.title ?? title)
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -93,6 +180,7 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard host?.guardReady == true, AegisEngine.shared.isConfigured else { return }
         webView.reload()
     }
 
@@ -104,7 +192,8 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        host?.adoptPopup(configuration: configuration, opener: self)
+        guard host?.guardReady == true, AegisEngine.shared.isConfigured else { return nil }
+        return host?.adoptPopup(configuration: configuration, opener: self)
     }
 
     func webViewDidClose(_ webView: WKWebView) {
@@ -196,8 +285,13 @@ final class AegisDownloads: NSObject, WKDownloadDelegate {
         let fm = FileManager.default
         let dir = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
-        let safe = suggested.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
-        let name = safe.isEmpty ? "download" : safe
+        let leaf = URL(fileURLWithPath: suggested).lastPathComponent
+        let cleaned = leaf
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.controlCharacters))
+            .drop(while: { $0 == "." })
+        let name = cleaned.isEmpty ? "download" : String(cleaned)
         var candidate = dir.appendingPathComponent(name)
         let base = candidate.deletingPathExtension().lastPathComponent
         let ext = candidate.pathExtension

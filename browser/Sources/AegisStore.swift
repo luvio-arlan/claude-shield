@@ -1,0 +1,356 @@
+import Foundation
+
+// MARK: - Local-Only Store: Search Engine · Customizable Favorites · Bookmarks · History
+// Strictly local to this Mac & profile: zero keystroke leakage to external search APIs.
+
+enum AegisSearchEngine: String, CaseIterable, Identifiable, Codable {
+    case google
+    case duckduckgo
+    case perplexity
+    case bing
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .google: return "Google"
+        case .duckduckgo: return "DuckDuckGo"
+        case .perplexity: return "Perplexity"
+        case .bing: return "Bing"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .google: return "Google"
+        case .duckduckgo: return "DDG"
+        case .perplexity: return "Perplexity"
+        case .bing: return "Bing"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .google: return "通用网页搜索"
+        case .duckduckgo: return "无痕隐私搜索"
+        case .perplexity: return "AI 深度检索"
+        case .bing: return "微软必应搜索"
+        }
+    }
+
+    func searchURL(for query: String) -> URL? {
+        let base: String
+        let param: String
+        switch self {
+        case .google:
+            base = "https://www.google.com/search"
+            param = "q"
+        case .duckduckgo:
+            base = "https://duckduckgo.com/"
+            param = "q"
+        case .perplexity:
+            base = "https://www.perplexity.ai/search"
+            param = "q"
+        case .bing:
+            base = "https://www.bing.com/search"
+            param = "q"
+        }
+        var comps = URLComponents(string: base)
+        comps?.queryItems = [URLQueryItem(name: param, value: query)]
+        return comps?.url
+    }
+}
+
+struct AegisFavorite: Codable, Equatable, Identifiable {
+    let id: String
+    var title: String
+    var url: String
+    var symbol: String
+    var isBuiltin: Bool
+}
+
+struct AegisHistoryEntry: Codable, Equatable, Identifiable {
+    var id: String { url }
+    let url: String
+    var title: String
+    var visitCount: Int
+    var lastVisited: Date
+}
+
+struct AegisBookmark: Codable, Equatable, Identifiable {
+    var id: String { url }
+    let url: String
+    var title: String
+    let addedAt: Date
+}
+
+struct AegisSuggestion: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case openTab(UUID)
+        case bookmark
+        case favorite
+        case history
+        case directURL
+        case search(AegisSearchEngine)
+    }
+
+    let id: String
+    let title: String
+    let subtitle: String
+    let icon: String
+    let targetURL: URL?
+    let kind: Kind
+}
+
+@MainActor
+final class AegisStore: ObservableObject {
+    static let shared = AegisStore()
+
+    @Published var searchEngine: AegisSearchEngine = .google
+    @Published var favorites: [AegisFavorite] = AegisStore.defaultFavorites
+    @Published var bookmarks: [AegisBookmark] = []
+    private(set) var history: [AegisHistoryEntry] = []
+
+    private var profileID: String = "primary"
+    private var saveTask: Task<Void, Never>?
+
+    private struct Snapshot: Codable {
+        var searchEngine: AegisSearchEngine
+        var favorites: [AegisFavorite]
+        var bookmarks: [AegisBookmark]
+        var history: [AegisHistoryEntry]
+    }
+
+    static let defaultFavorites: [AegisFavorite] = [
+        AegisFavorite(id: "claude", title: "Claude", url: "https://claude.ai/", symbol: "sparkle", isBuiltin: true),
+        AegisFavorite(id: "console", title: "Console", url: "https://console.anthropic.com/", symbol: "terminal", isBuiltin: true),
+        AegisFavorite(id: "docs", title: "文档", url: "https://docs.claude.com/", symbol: "book", isBuiltin: true),
+        AegisFavorite(id: "status", title: "服务状态", url: "https://status.claude.com/", symbol: "waveform.path.ecg", isBuiltin: true),
+        AegisFavorite(id: "google", title: "Google", url: "https://www.google.com/", symbol: "magnifyingglass", isBuiltin: true)
+    ]
+
+    private init() {
+        load(profileID: "primary")
+    }
+
+    private func fileURL(for pid: String) -> URL {
+        let safe = pid.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+        let folder = safe.isEmpty ? "primary" : safe
+        return AegisSession.directory
+            .appendingPathComponent("profiles", isDirectory: true)
+            .appendingPathComponent(folder, isDirectory: true)
+            .appendingPathComponent("store.json")
+    }
+
+    func load(profileID pid: String) {
+        profileID = pid
+        let url = fileURL(for: pid)
+        Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: url),
+                  let snap = try? JSONDecoder().decode(Snapshot.self, from: data) else {
+                return
+            }
+            await MainActor.run {
+                guard self.profileID == pid else { return }
+                self.searchEngine = snap.searchEngine
+                self.favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
+                self.bookmarks = snap.bookmarks
+                self.history = snap.history
+            }
+        }
+    }
+
+    func setSearchEngine(_ engine: AegisSearchEngine) {
+        searchEngine = engine
+        scheduleSave()
+    }
+
+    func recordVisit(url: URL, title: String) {
+        let abs = url.absoluteString
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = cleanTitle.isEmpty ? (url.host ?? abs) : cleanTitle
+        if let idx = history.firstIndex(where: { $0.url == abs }) {
+            history[idx].title = label
+            history[idx].visitCount += 1
+            history[idx].lastVisited = Date()
+            let item = history.remove(at: idx)
+            history.insert(item, at: 0)
+        } else {
+            history.insert(AegisHistoryEntry(url: abs, title: label, visitCount: 1, lastVisited: Date()), at: 0)
+            if history.count > 300 {
+                history.removeLast(history.count - 300)
+            }
+        }
+        scheduleSave()
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        scheduleSave()
+    }
+
+    func isBookmarked(_ url: URL?) -> Bool {
+        guard let abs = url?.absoluteString else { return false }
+        return bookmarks.contains { $0.url == abs }
+    }
+
+    @discardableResult
+    func toggleBookmark(url: URL, title: String) -> Bool {
+        let abs = url.absoluteString
+        if let idx = bookmarks.firstIndex(where: { $0.url == abs }) {
+            bookmarks.remove(at: idx)
+            scheduleSave()
+            return false
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        bookmarks.insert(
+            AegisBookmark(url: abs, title: cleanTitle.isEmpty ? (url.host ?? abs) : cleanTitle, addedAt: Date()),
+            at: 0
+        )
+        scheduleSave()
+        return true
+    }
+
+    func addFavorite(title: String, rawURL: String) -> Bool {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty,
+              let resolved = AegisAddress.resolve(rawURL, engine: searchEngine),
+              let scheme = resolved.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return false
+        }
+        let fav = AegisFavorite(
+            id: UUID().uuidString,
+            title: cleanTitle,
+            url: resolved.absoluteString,
+            symbol: "globe",
+            isBuiltin: false
+        )
+        favorites.append(fav)
+        scheduleSave()
+        return true
+    }
+
+    func removeFavorite(id: String) {
+        favorites.removeAll { $0.id == id }
+        if favorites.isEmpty {
+            favorites = Self.defaultFavorites
+        }
+        scheduleSave()
+    }
+
+    /// Instant local-only autocomplete: open tabs → bookmarks → favorites → history → direct/search.
+    func suggestions(for raw: String, openTabs: [AegisTab]) -> [AegisSuggestion] {
+        let q = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        let lower = q.lowercased()
+        var out: [AegisSuggestion] = []
+        var seenURLs = Set<String>()
+
+        // 1. Direct URL or Search primary action
+        if let direct = AegisAddress.directURLIfHostLike(q) {
+            out.append(AegisSuggestion(
+                id: "direct:\(direct.absoluteString)",
+                title: direct.host ?? q,
+                subtitle: "直达网址 · \(direct.absoluteString)",
+                icon: "arrow.up.forward.circle.fill",
+                targetURL: direct,
+                kind: .directURL
+            ))
+            seenURLs.insert(direct.absoluteString)
+        } else {
+            out.append(AegisSuggestion(
+                id: "search:\(searchEngine.rawValue):\(q)",
+                title: q,
+                subtitle: "用 \(searchEngine.title) 搜索",
+                icon: "magnifyingglass",
+                targetURL: searchEngine.searchURL(for: q),
+                kind: .search(searchEngine)
+            ))
+        }
+
+        // 2. Open tabs match
+        for tab in openTabs {
+            guard !tab.isStartPage, let url = tab.sessionURL else { continue }
+            if tab.title.lowercased().contains(lower) || url.absoluteString.lowercased().contains(lower) {
+                out.append(AegisSuggestion(
+                    id: "tab:\(tab.id.uuidString)",
+                    title: tab.title,
+                    subtitle: "切换到已开标签 · \(url.host ?? url.absoluteString)",
+                    icon: "macwindow",
+                    targetURL: url,
+                    kind: .openTab(tab.id)
+                ))
+                seenURLs.insert(url.absoluteString)
+                if out.count >= 3 { break }
+            }
+        }
+
+        // 3. Bookmarks match
+        for bm in bookmarks where bm.title.lowercased().contains(lower) || bm.url.lowercased().contains(lower) {
+            guard !seenURLs.contains(bm.url), let u = URL(string: bm.url) else { continue }
+            out.append(AegisSuggestion(
+                id: "bm:\(bm.url)",
+                title: bm.title,
+                subtitle: "本地书签 · \(u.host ?? bm.url)",
+                icon: "star.fill",
+                targetURL: u,
+                kind: .bookmark
+            ))
+            seenURLs.insert(bm.url)
+            if out.count >= 6 { break }
+        }
+
+        // 4. Favorites match
+        for fav in favorites where fav.title.lowercased().contains(lower) || fav.url.lowercased().contains(lower) {
+            guard !seenURLs.contains(fav.url), let u = URL(string: fav.url) else { continue }
+            out.append(AegisSuggestion(
+                id: "fav:\(fav.id)",
+                title: fav.title,
+                subtitle: "快捷方式 · \(u.host ?? fav.url)",
+                icon: fav.symbol,
+                targetURL: u,
+                kind: .favorite
+            ))
+            seenURLs.insert(fav.url)
+            if out.count >= 7 { break }
+        }
+
+        // 5. Local history match
+        for h in history where h.title.lowercased().contains(lower) || h.url.lowercased().contains(lower) {
+            guard !seenURLs.contains(h.url), let u = URL(string: h.url) else { continue }
+            out.append(AegisSuggestion(
+                id: "hist:\(h.url)",
+                title: h.title,
+                subtitle: u.host ?? h.url,
+                icon: "clock",
+                targetURL: u,
+                kind: .history
+            ))
+            seenURLs.insert(h.url)
+            if out.count >= 8 { break }
+        }
+
+        return out
+    }
+
+    private func scheduleSave() {
+        saveTask?.cancel()
+        let snap = Snapshot(
+            searchEngine: searchEngine,
+            favorites: favorites,
+            bookmarks: bookmarks,
+            history: history
+        )
+        let dst = fileURL(for: profileID)
+        saveTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            if let data = try? JSONEncoder().encode(snap) {
+                try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: dst, options: .atomic)
+            }
+        }
+    }
+}

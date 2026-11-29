@@ -1,4 +1,6 @@
-use crate::aegis::{aegis_runtime, aegis_status, drain_inbox, open_in_aegis, set_oauth_takeover};
+use crate::aegis::{
+    aegis_runtime, aegis_status, drain_inbox, handle_oauth_url, open_in_aegis, set_oauth_takeover,
+};
 use crate::aegis_install::mark_aegis_running;
 use crate::autopilot::ensure_protection;
 use crate::config::ShieldConfig;
@@ -11,6 +13,9 @@ use crate::guard::{
 use crate::patrol::run_daily_patrol;
 use crate::pf_guard::pf_guard_status;
 use crate::probe::ProbePool;
+use crate::profiles::{
+    delete_profile, load_profiles, switch_active_profile, upsert_profile, ProfileUpsertInput,
+};
 use crate::purity::run_purity_audit;
 use crate::worker::{should_flush_telemetry_cache, telemetry_cache_signature};
 use crate::{build_telemetry_payload, evaluate_gate_with_probes};
@@ -98,12 +103,18 @@ impl FfiEngine {
                                 reply,
                             } => {
                                 let cfg = ShieldConfig::load_cached();
+                                let cfg_for_def = cfg.clone();
+                                let def_task = tokio::task::spawn_blocking(move || {
+                                    audit_local_defenses(&cfg_for_def)
+                                });
                                 let net = if light {
                                     pool.probe_light_opts(&cfg, reset_pool, skip_api).await
                                 } else {
                                     pool.probe_full(&cfg, reset_pool).await
                                 };
-                                let defenses = audit_local_defenses(&cfg);
+                                let defenses = def_task
+                                    .await
+                                    .unwrap_or_else(|_| audit_local_defenses(&cfg));
                                 let payload = build_telemetry_payload(&cfg, net, defenses);
                                 let sig = telemetry_cache_signature(&payload);
                                 let now = Instant::now();
@@ -501,6 +512,17 @@ pub unsafe extern "C" fn claude_shield_aegis_open_json(url: *const c_char) -> *m
     into_raw_c_string(serde_json::to_string(&out).ok())
 }
 
+/// Handle an intercepted Claude/Anthropic login or OAuth URL (shared by Desktop URL router & CLI).
+///
+/// # Safety
+/// `url` must either be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_aegis_handle_oauth_json(url: *const c_char) -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    let out = handle_oauth_url(&cfg, c_str_opt(url).unwrap_or(""));
+    into_raw_c_string(serde_json::to_string(&out).ok())
+}
+
 /// Persist the single "Claude login opens in Aegis" switch and return the fresh status.
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_set_oauth_json(enabled: bool) -> *mut c_char {
@@ -541,6 +563,60 @@ pub unsafe extern "C" fn claude_shield_ensure_protection_json(app_bundle: *const
     let bundle = c_str_opt(app_bundle).map(std::path::Path::new);
     let report = ensure_protection(&cfg, bundle);
     into_raw_c_string(serde_json::to_string(&report).ok())
+}
+
+#[no_mangle]
+pub extern "C" fn claude_shield_profiles_json() -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    into_raw_c_string(serde_json::to_string(&load_profiles(&cfg)).ok())
+}
+
+/// Create or update an isolated identity profile.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_profile_upsert_json(
+    id: *const c_char,
+    name: *const c_char,
+    color: *const c_char,
+    expected_ip: *const c_char,
+    proxy_port: u16,
+    target_tz: *const c_char,
+) -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    let input = ProfileUpsertInput {
+        id: c_str_opt(id).map(String::from),
+        name: c_str_opt(name).unwrap_or("").to_string(),
+        color: c_str_opt(color).unwrap_or("jade").to_string(),
+        expected_ip: c_str_opt(expected_ip).unwrap_or("").to_string(),
+        proxy_port,
+        target_tz: c_str_opt(target_tz).unwrap_or("").to_string(),
+    };
+    let out = upsert_profile(&cfg, input);
+    into_raw_c_string(serde_json::to_string(&out).ok())
+}
+
+/// Switch the active identity space across Claude Shield, CLI, Desktop and Aegis.
+///
+/// # Safety
+/// `id` must either be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_profile_switch_json(id: *const c_char) -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    let out = switch_active_profile(&cfg, c_str_opt(id).unwrap_or(""));
+    into_raw_c_string(serde_json::to_string(&out).ok())
+}
+
+/// Delete a non-primary identity space and its isolated CLI home.
+///
+/// # Safety
+/// `id` must either be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_profile_delete_json(id: *const c_char) -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    let out = delete_profile(&cfg, c_str_opt(id).unwrap_or(""));
+    into_raw_c_string(serde_json::to_string(&out).ok())
 }
 
 #[no_mangle]

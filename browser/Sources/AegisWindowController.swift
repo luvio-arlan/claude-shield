@@ -18,17 +18,19 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
         )
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        // An empty compact toolbar centres the traffic lights inside the 40pt tab strip.
-        window.toolbar = NSToolbar(identifier: "AegisChrome")
-        window.toolbarStyle = .unifiedCompact
+        // Do NOT attach an empty NSToolbar (on macOS 26+ it renders an opaque toolbar layer
+        // above SwiftUI content and clips the tab strip). Keep fullSizeContentView + safeAreaRegions=[].
         window.tabbingMode = .disallowed
-        window.isMovableByWindowBackground = true
+        // Keep window dragging scoped to the tab strip (AegisWindowDragArea) so SwiftUI buttons
+        // inside ScrollView/start page never get swallowed as background window drags.
+        window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 640, height: 420)
+        window.minSize = NSSize(width: 720, height: 480)
         window.collectionBehavior = [.fullScreenPrimary, .managed]
         window.title = "Aegis"
         let host = NSHostingController(rootView: AegisBrowserView(model: model, guardian: guardian))
         host.sizingOptions = []
+        host.safeAreaRegions = []
         window.contentViewController = host
         super.init(window: window)
         window.delegate = self
@@ -63,7 +65,7 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        if model.selected?.isStartPage == true { model.focusAddressBar() }
+        // Keep focus natural so clicking buttons on the start page works on the very first click.
     }
 }
 
@@ -79,21 +81,42 @@ enum AegisSession {
             .appendingPathComponent("Library/Application Support/Aegis", isDirectory: true)
     }
 
-    private static var fileURL: URL { directory.appendingPathComponent("session.json") }
+    private static var legacyFileURL: URL { directory.appendingPathComponent("session.json") }
 
-    static func load() -> [[URL]] {
-        guard let data = try? Data(contentsOf: fileURL),
+    static func fileURL(for profileID: String) -> URL {
+        let safe = profileID.isEmpty ? "primary" : profileID
+        return directory
+            .appendingPathComponent("profiles", isDirectory: true)
+            .appendingPathComponent(safe, isDirectory: true)
+            .appendingPathComponent("session.json")
+    }
+
+    static func load(profileID: String) -> [[URL]] {
+        let url = fileURL(for: profileID)
+        let sourceURL: URL
+        if FileManager.default.fileExists(atPath: url.path) {
+            sourceURL = url
+        } else if profileID == "primary", FileManager.default.fileExists(atPath: legacyFileURL.path) {
+            sourceURL = legacyFileURL
+        } else {
+            return []
+        }
+        guard let data = try? Data(contentsOf: sourceURL),
               let snap = try? JSONDecoder().decode(Snapshot.self, from: data) else { return [] }
         return snap.windows
             .map { $0.compactMap { URL(string: $0) }.filter { ["http", "https"].contains($0.scheme?.lowercased() ?? "") } }
             .filter { !$0.isEmpty }
     }
 
-    static func save(_ windows: [[String]]) {
+    static func save(_ windows: [[String]], profileID: String) {
         let snap = Snapshot(windows: windows.filter { !$0.isEmpty })
-        guard let data = try? JSONEncoder().encode(snap) else { return }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: fileURL, options: .atomic)
+        let target = fileURL(for: profileID)
+        let parent = target.deletingLastPathComponent()
+        Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(snap) else { return }
+            try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            try? data.write(to: target, options: .atomic)
+        }
     }
 }
 

@@ -63,24 +63,24 @@ pub fn is_region_supported(country_code: &str) -> bool {
     !upper.is_empty() && upper != "??" && !BLOCKED_CLAUDE_REGIONS.contains(&upper.as_str())
 }
 
+/// Both Proxy AND TUN DNS channels must complete verification before claiming zero DNS leaks.
 pub(crate) fn is_dns_verified(dns_proxy: &DnsProbeInfo, dns_tun: &DnsProbeInfo) -> bool {
-    dns_proxy.geo.is_some()
-        || dns_tun.geo.is_some()
-        || dns_proxy.ip.is_some()
-        || dns_tun.ip.is_some()
+    let proxy_ok = dns_proxy.geo.is_some() || dns_proxy.ip.is_some();
+    let tun_ok = dns_tun.geo.is_some() || dns_tun.ip.is_some();
+    proxy_ok && tun_ok
 }
 
 pub(crate) fn normalize_timezone(tz: &str) -> &str {
     match tz.trim() {
-        "US/Pacific" | "PST8PDT" => "America/Los_Angeles",
-        "US/Eastern" | "EST5EDT" => "America/New_York",
-        "US/Central" | "CST6CDT" => "America/Chicago",
-        "US/Mountain" | "MST7MDT" => "America/Denver",
+        "US/Pacific" | "PST8PDT" | "America/Vancouver" => "America/Los_Angeles",
+        "US/Eastern" | "EST5EDT" | "US/East-Indiana" | "US/Michigan"
+        | "America/Detroit" | "America/Indiana/Indianapolis" | "America/Toronto"
+        | "America/Montreal" | "America/Kentucky/Louisville" => "America/New_York",
+        "US/Central" | "CST6CDT" | "America/Winnipeg" | "America/Indiana/Knox" => "America/Chicago",
+        "US/Mountain" | "MST7MDT" | "America/Edmonton" | "America/Boise" => "America/Denver",
         "US/Arizona" => "America/Phoenix",
         "US/Alaska" => "America/Anchorage",
         "US/Hawaii" => "Pacific/Honolulu",
-        "US/East-Indiana" => "America/Indiana/Indianapolis",
-        "US/Michigan" => "America/Detroit",
         "Asia/Calcutta" => "Asia/Kolkata",
         "Asia/Saigon" => "Asia/Ho_Chi_Minh",
         "Asia/Chongqing" | "Asia/Harbin" | "Asia/Urumqi" | "PRC" => "Asia/Shanghai",
@@ -90,8 +90,7 @@ pub(crate) fn normalize_timezone(tz: &str) -> &str {
         "ROK" => "Asia/Seoul",
         "ROC" => "Asia/Taipei",
         "GB" | "GB-Eire" | "Europe/Belfast" => "Europe/London",
-        "Australia/ACT" | "Australia/NSW" | "Australia/Canberra" => "Australia/Sydney",
-        "America/Montreal" => "America/Toronto",
+        "Australia/ACT" | "Australia/NSW" | "Australia/Canberra" | "Australia/Melbourne" => "Australia/Sydney",
         "Europe/Kiev" => "Europe/Kyiv",
         "Etc/UTC" | "Etc/GMT" | "GMT" | "UCT" | "Universal" => "UTC",
         other => other,
@@ -139,6 +138,7 @@ pub(crate) struct PuritySignals<'a> {
     pub target_timezone: &'a str,
     pub timezone_aligned: bool,
     pub claude_warp: Option<&'a str>,
+    pub geo_mismatch_detail: Option<&'a str>,
 }
 
 fn format_fraud_sources(s: &PuritySignals<'_>) -> String {
@@ -332,18 +332,48 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
         });
     }
 
+    if let Some(geo_note) = s.geo_mismatch_detail {
+        score -= 6;
+        factors.push(RiskFactor {
+            severity: "warn".to_string(),
+            title: "多源归属地存在分歧".to_string(),
+            detail: geo_note.to_string(),
+            penalty: -6,
+        });
+    }
+
+    let fraud_sources_count = [
+        s.scamalytics_score,
+        s.proxycheck_risk,
+        s.ipquery_risk,
+        s.ippure_fraud_score,
+    ]
+    .into_iter()
+    .flatten()
+    .count();
+
     if let Some(fraud) = s.combined_fraud_score {
-        let (pen, sev, title) = if fraud <= 15 {
-            (0, "good", format!("多源欺诈风险极低: {}/100", fraud))
+        let mut pen = if fraud <= 15 {
+            0
         } else if fraud <= 35 {
-            let p = (((fraud - 15) as f64) * 0.35).ceil() as i32;
-            (p, "warn", format!("多源欺诈风险偏低: {}/100", fraud))
+            (((fraud - 15) as f64) * 0.35).ceil() as i32
         } else if fraud <= 60 {
-            let p = 7 + (((fraud - 35) as f64) * 0.55).round() as i32;
-            (p, "warn", format!("多源欺诈风险偏高: {}/100", fraud))
+            7 + (((fraud - 35) as f64) * 0.55).round() as i32
         } else {
-            let p = (21 + (((fraud - 60) as f64) * 0.35).round() as i32).min(35);
-            (p, "critical", format!("多源欺诈高危预警: {}/100", fraud))
+            (21 + (((fraud - 60) as f64) * 0.35).round() as i32).min(35)
+        };
+        // Avoid double-penalizing external blacklist (already deducted -25 above).
+        if s.is_blacklisted {
+            pen = pen.min(12);
+        }
+        let (sev, title) = if fraud <= 15 {
+            ("good", format!("多源欺诈风险极低: {}/100", fraud))
+        } else if fraud <= 35 {
+            ("warn", format!("多源欺诈风险偏低: {}/100", fraud))
+        } else if fraud <= 60 {
+            ("warn", format!("多源欺诈风险偏高: {}/100", fraud))
+        } else {
+            ("critical", format!("多源欺诈高危预警: {}/100", fraud))
         };
         if pen > 0 {
             score -= pen;
@@ -353,6 +383,24 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
             title,
             detail: format_fraud_sources(s),
             penalty: -pen,
+        });
+    }
+
+    if fraud_sources_count == 0 && !s.is_blacklisted {
+        score = (score - 12).min(77);
+        factors.push(RiskFactor {
+            severity: "warn".to_string(),
+            title: "风险情报源暂不可达".to_string(),
+            detail: "四家第三方风控数据库均未返回结果，已限制评级上限以防误判".to_string(),
+            penalty: -12,
+        });
+    } else if fraud_sources_count == 1 && !s.is_blacklisted {
+        score = (score - 5).min(85);
+        factors.push(RiskFactor {
+            severity: "warn".to_string(),
+            title: "风险情报源覆盖偏低".to_string(),
+            detail: format!("仅 1 家风控源返回结果（{}），暂无法评为 S 级", format_fraud_sources(s)),
+            penalty: -5,
         });
     }
 
@@ -414,10 +462,10 @@ mod tests {
 
     fn base_signals<'a>(dns: &'a DnsProbeInfo) -> PuritySignals<'a> {
         PuritySignals {
-            exit_ip: "192.220.27.106",
-            expected_ip: "192.220.27.106",
-            claude_edge_ip: "192.220.27.106",
-            tun_ip: "192.220.27.106",
+            exit_ip: "198.51.100.42",
+            expected_ip: "198.51.100.42",
+            claude_edge_ip: "198.51.100.42",
+            tun_ip: "198.51.100.42",
             country_code: "US",
             country: "United States",
             city: "Los Angeles",
@@ -448,6 +496,7 @@ mod tests {
             target_timezone: "America/Los_Angeles",
             timezone_aligned: true,
             claude_warp: Some("off"),
+            geo_mismatch_detail: None,
         }
     }
 
@@ -457,6 +506,8 @@ mod tests {
         assert!(timezones_match(Some("PST8PDT"), "America/Los_Angeles"));
         assert!(timezones_match(Some("Japan"), "Asia/Tokyo"));
         assert!(timezones_match(Some("Etc/UTC"), "UTC"));
+        assert!(timezones_match(Some("America/Detroit"), "America/New_York"));
+        assert!(timezones_match(Some("America/Toronto"), "America/New_York"));
         assert!(!timezones_match(Some("Asia/Shanghai"), "America/Los_Angeles"));
         assert!(!timezones_match(None, "America/Los_Angeles"));
         assert!(is_dns_leaked("China Telecom Jiangsu"));
@@ -518,5 +569,21 @@ mod tests {
         unverified.dns_tun = &unknown_dns;
         let (_, _, _, factors) = evaluate_purity_score(&unverified);
         assert!(factors.iter().any(|f| f.severity == "warn" && f.title.contains("未完成")));
+
+        // Partial DNS (only proxy verified, TUN missing) must NOT claim zero leaks
+        let mut partial_dns = base_signals(&dns);
+        partial_dns.dns_tun = &unknown_dns;
+        let (_, _, _, pfactors) = evaluate_purity_score(&partial_dns);
+        assert!(pfactors.iter().any(|f| f.severity == "warn" && f.title.contains("未完成")));
+
+        // All fraud sources failing must NEVER score 100/S
+        let mut no_intel = base_signals(&dns);
+        no_intel.scamalytics_score = None;
+        no_intel.proxycheck_risk = None;
+        no_intel.ipquery_risk = None;
+        no_intel.ippure_fraud_score = None;
+        no_intel.combined_fraud_score = None;
+        let (ni_score, ni_grade, _, _) = evaluate_purity_score(&no_intel);
+        assert!(ni_score <= 77 && ni_grade != "S" && ni_grade != "A");
     }
 }

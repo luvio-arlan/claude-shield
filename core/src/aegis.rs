@@ -10,6 +10,8 @@
 use crate::aegis_install::{find_aegis_app, is_aegis_running};
 use crate::config::ShieldConfig;
 use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status};
+use crate::profiles::active_profile;
+use crate::purity_score::is_region_supported;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -24,12 +26,18 @@ pub const AEGIS_ACCEPT_LANGUAGE: &str = "en-US,en;q=0.9";
 /// `WKWebsiteDataStore.proxyConfigurations` (the fail-closed path) requires macOS 14.
 pub const AEGIS_MIN_MACOS_MAJOR: u32 = 14;
 const INBOX_TTL: Duration = Duration::from_secs(15 * 60);
+const FAST_VERIFY_TTL: Duration = Duration::from_secs(5);
 const MAX_URL_LEN: usize = 8192;
 
-/// The one identity Aegis presents. Every field is enforced at the engine level by the
-/// WebKit shell (process-pool timezone override, pinned AppleLanguages, WebRTC disabled).
+/// The active identity Aegis presents. Every field is enforced at the engine level by the
+/// WebKit shell (process-pool timezone override, pinned AppleLanguages, WebRTC disabled,
+/// isolated `WKWebsiteDataStore(forIdentifier: store_uuid)`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AegisIdentity {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub profile_color: String,
+    pub store_uuid: String,
     pub timezone: String,
     pub language: String,
     pub accept_language: String,
@@ -69,6 +77,9 @@ pub struct AegisRuntime {
     pub proxy_port: u16,
     pub expected_ip: String,
     pub identity: AegisIdentity,
+    pub fast_verified: bool,
+    pub fast_loc: Option<String>,
+    pub fast_colo: Option<String>,
     pub message: String,
 }
 
@@ -108,13 +119,91 @@ pub fn plist_string_value(plist: &str, key: &str) -> Option<String> {
 }
 
 pub fn aegis_identity(cfg: &ShieldConfig) -> AegisIdentity {
+    let profile = active_profile(cfg);
     AegisIdentity {
+        profile_id: profile.id,
+        profile_name: profile.name,
+        profile_color: profile.color,
+        store_uuid: profile.store_uuid,
         timezone: cfg.target_tz.clone(),
         language: AEGIS_LANGUAGE.to_string(),
         accept_language: AEGIS_ACCEPT_LANGUAGE.to_string(),
         platform: format!("macOS {}", host_macos_version()),
         webrtc: "disabled".to_string(),
     }
+}
+
+/// Fail-closed fast-path check: only returns `(true, loc, colo)` when the radar wrote a fresh
+/// (<= 15s) telemetry snapshot whose Proxy + TUN + Claude-edge IPs all match `cfg.expected_ip`
+/// in supported regions AND the live 0ms gate is currently open.
+fn check_fresh_verified_telemetry(cfg: &ShieldConfig) -> (bool, Option<String>, Option<String>) {
+    if !cfg.is_ip_configured() {
+        return (false, None, None);
+    }
+    let gate = query_gate_status(cfg);
+    if cfg.gate_enabled && (!gate.running || gate.mode != "open") {
+        return (false, None, None);
+    }
+    let path = cfg.config_dir.join("last_telemetry.json");
+    let Ok(meta) = fs::metadata(&path) else {
+        return (false, None, None);
+    };
+    let fresh = meta
+        .modified()
+        .ok()
+        .and_then(|m| SystemTime::now().duration_since(m).ok())
+        .map(|age| age <= FAST_VERIFY_TTL)
+        .unwrap_or(false);
+    if !fresh {
+        return (false, None, None);
+    }
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return (false, None, None);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (false, None, None);
+    };
+    let expected = val.pointer("/expected_ip").and_then(|v| v.as_str()).unwrap_or("");
+    if expected != cfg.expected_ip {
+        return (false, None, None);
+    }
+    let check_chan = |ptr: &str| -> bool {
+        let reachable = val
+            .pointer(&format!("{}/reachable", ptr))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let ip = val
+            .pointer(&format!("{}/ip", ptr))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        reachable && ip == cfg.expected_ip
+    };
+    if !check_chan("/proxy") || !check_chan("/tun") || !check_chan("/claude_edge") {
+        return (false, None, None);
+    }
+    let edge_loc = val
+        .pointer("/claude_edge/loc")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let tun_loc = val
+        .pointer("/tun/loc")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    if let Some(ref loc) = edge_loc {
+        if !is_region_supported(loc) {
+            return (false, None, None);
+        }
+    }
+    if let Some(ref loc) = tun_loc {
+        if !is_region_supported(loc) {
+            return (false, None, None);
+        }
+    }
+    let colo = val
+        .pointer("/claude_edge/colo")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    (true, edge_loc, colo)
 }
 
 /// Fail-closed network path for Aegis: the 0ms gate must be listening before any page loads.
@@ -156,20 +245,29 @@ pub fn aegis_runtime(cfg: &ShieldConfig) -> AegisRuntime {
     let identity = aegis_identity(cfg);
     let configured = cfg.is_ip_configured();
     match ensure_aegis_network(cfg) {
-        Ok(port) => AegisRuntime {
-            ok: true,
-            configured,
-            proxy_port: port,
-            expected_ip: cfg.expected_ip.clone(),
-            identity,
-            message: "保护通道已就绪".to_string(),
-        },
+        Ok(port) => {
+            let (fast_verified, fast_loc, fast_colo) = check_fresh_verified_telemetry(cfg);
+            AegisRuntime {
+                ok: true,
+                configured,
+                proxy_port: port,
+                expected_ip: cfg.expected_ip.clone(),
+                identity,
+                fast_verified,
+                fast_loc,
+                fast_colo,
+                message: "保护通道已就绪".to_string(),
+            }
+        }
         Err(message) => AegisRuntime {
             ok: false,
             configured,
             proxy_port: cfg.client_proxy_port(),
             expected_ip: if configured { cfg.expected_ip.clone() } else { String::new() },
             identity,
+            fast_verified: false,
+            fast_loc: None,
+            fast_colo: None,
             message,
         },
     }
@@ -189,6 +287,106 @@ pub fn validate_launch_url(raw: &str) -> Result<String, String> {
         return Err("链接包含非法字符，已拒绝打开".to_string());
     }
     Ok(url.to_string())
+}
+
+fn extract_url_host(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| {
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("https://") {
+                Some(&trimmed[8..])
+            } else if lower.starts_with("http://") {
+                Some(&trimmed[7..])
+            } else {
+                None
+            }
+        })?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host_port = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = if let Some(inner) = host_port.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn is_claude_host(host: &str) -> bool {
+    matches!(host, "claude.ai" | "anthropic.com" | "claude.com")
+        || host.ends_with(".claude.ai")
+        || host.ends_with(".anthropic.com")
+        || host.ends_with(".claude.com")
+}
+
+fn is_known_oauth_idp_host(host: &str) -> bool {
+    matches!(
+        host,
+        "accounts.google.com"
+            | "appleid.apple.com"
+            | "login.microsoftonline.com"
+            | "login.live.com"
+            | "auth0.com"
+            | "sso.anthropic.com"
+    ) || host.ends_with(".auth0.com")
+        || host.ends_with(".okta.com")
+}
+
+fn percent_decode_basic(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Strict host-based Claude/Anthropic URL matcher:
+/// Matches direct `claude.ai` / `anthropic.com` / `claude.com` hosts, or known OAuth IdPs
+/// ONLY when an OAuth redirect parameter points to a Claude/Anthropic host.
+pub fn is_claude_oauth_url(raw: &str) -> bool {
+    let Some(host) = extract_url_host(raw) else {
+        return false;
+    };
+    if is_claude_host(&host) {
+        return true;
+    }
+    if !is_known_oauth_idp_host(&host) {
+        return false;
+    }
+    let Some((_, query_and_frag)) = raw.split_once('?') else {
+        return false;
+    };
+    let query = query_and_frag.split('#').next().unwrap_or(query_and_frag);
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        if matches!(
+            key.as_str(),
+            "redirect_uri" | "continue" | "return_to" | "next" | "state_url" | "callback"
+        ) {
+            let decoded = percent_decode_basic(v);
+            if extract_url_host(&decoded).map(|h| is_claude_host(&h)).unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn inbox_dir(cfg: &ShieldConfig) -> PathBuf {
@@ -290,6 +488,19 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
             return blocked(&shown, e);
         }
     }
+    if crate::aegis_install::is_real_home(cfg) {
+        // Pre-pin Aegis's per-app Cocoa locale before very first launch so WebKit never caches host locale.
+        let _ = Command::new("/usr/bin/defaults")
+            .args(["write", crate::aegis_install::AEGIS_BUNDLE_ID, "AppleLanguages", "-array", "en-US"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = Command::new("/usr/bin/defaults")
+            .args(["write", crate::aegis_install::AEGIS_BUNDLE_ID, "AppleLocale", "-string", "en_US"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let launched = Command::new("/usr/bin/open")
         .arg("-a")
         .arg(&app)
@@ -324,22 +535,30 @@ pub fn copy_to_clipboard(text: &str) {
     }
 }
 
-/// OAuth handoff used by the `open` interceptor: link always mirrored to the clipboard;
-/// opened in Aegis when takeover is on (the default).
+/// OAuth handoff shared by the CLI `open` interceptor and the macOS URL router (Claude Desktop):
+/// Opens directly in Aegis without polluting Universal Clipboard with OAuth tokens; only copies
+/// to clipboard when takeover is disabled or Aegis launch fails.
 pub fn handle_oauth_url(cfg: &ShieldConfig, raw: &str) -> AegisLaunchOutcome {
     let url = match validate_launch_url(raw) {
         Ok(u) => u,
         Err(e) => return blocked(raw.trim(), e),
     };
-    copy_to_clipboard(&url);
     if cfg.oauth_takeover() {
         let out = open_in_aegis(cfg, Some(&url));
         if out.ok {
             return AegisLaunchOutcome {
-                message: "已在 Aegis 中打开授权页（链接也已复制到剪贴板）".to_string(),
+                message: "已在 Aegis 独立浏览器中打开授权页".to_string(),
                 ..out
             };
         }
+    }
+    copy_to_clipboard(&url);
+    if crate::aegis_install::is_real_home(cfg) {
+        crate::guard::send_macos_notification(
+            "Claude Shield · 已拦截登录链接",
+            "授权链接已复制到剪贴板，请粘贴到 Aegis 完成登录。",
+            None,
+        );
     }
     AegisLaunchOutcome {
         ok: true,
@@ -381,6 +600,11 @@ mod tests {
         assert!(validate_launch_url("https://claude.ai/\nInjected").is_err());
         assert!(validate_launch_url("https://claude.ai/a b").is_err());
         assert!(validate_launch_url("").is_err());
+        assert!(is_claude_oauth_url("https://claude.ai/oauth/authorize?client_id=1"));
+        assert!(is_claude_oauth_url(
+            "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fauth%2Fgoogle"
+        ));
+        assert!(!is_claude_oauth_url("https://github.com/anthropic"));
     }
 
     #[test]
@@ -444,5 +668,16 @@ mod tests {
         assert_eq!(plist_string_value(plist, "Missing"), None);
         let mismatched = "<key>A</key><true/><key>B</key><string>v</string>";
         assert_eq!(plist_string_value(mismatched, "A"), None);
+    }
+
+    #[test]
+    fn oauth_url_matcher_strictly_checks_host_and_idp_redirect() {
+        assert!(is_claude_oauth_url("https://claude.ai/login"));
+        assert!(is_claude_oauth_url("https://console.anthropic.com/oauth/authorize"));
+        assert!(is_claude_oauth_url("https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fauth%2Fcallback"));
+        assert!(!is_claude_oauth_url("https://evil.com/?r=claude.ai"));
+        assert!(!is_claude_oauth_url("https://notclaude.ai/login"));
+        assert!(!is_claude_oauth_url("https://github.com/search?q=anthropic.com"));
+        assert!(!is_claude_oauth_url("https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fexample.com"));
     }
 }

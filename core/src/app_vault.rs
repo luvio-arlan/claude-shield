@@ -1,3 +1,4 @@
+use crate::aegis_install::is_real_home;
 use crate::config::ShieldConfig;
 use std::fs;
 use std::path::Path;
@@ -12,13 +13,16 @@ fn run_capture(bin: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// Complete original Claude.app hiding & quarantine:
+/// Complete original Claude.app hiding & quarantine (hermetic: no-ops outside real `$HOME`):
 /// 1) Moves /Applications/Claude.app -> ~/.local/apps/Claude.app (preserving Apple code signature)
-/// 2) Marks ~/.local/apps and ~/.local/apps/Claude.app as macOS hidden (chflags hidden) + .metadata_never_index
-/// 3) Unregisters both /Applications/Claude.app and ~/.local/apps/Claude.app from LaunchServices (Spotlight/Launchpad)
-/// 4) Removes any stale Claude.app icon from Dock persistent-apps without disturbing other Dock icons
+/// 2) Marks ~/.local/apps and ~/.local/apps/Claude.app as macOS hidden + .metadata_never_index
+/// 3) Unregisters both paths from LaunchServices (Spotlight/Launchpad)
+/// 4) Atomically cleans stale Claude.app icon from Dock via `defaults import` (cfprefsd-safe)
 pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
     let mut actions = Vec::new();
+    if !is_real_home(cfg) {
+        return actions;
+    }
     let apps_src = Path::new("/Applications/Claude.app");
     let vault_dir = cfg.home_dir.join(".local/apps");
     let vault_app = vault_dir.join("Claude.app");
@@ -89,27 +93,36 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
 
     if dock_may_contain_claude {
         let dock_clean_script = r#"
-import plistlib, os, subprocess, sys
-p = os.path.expanduser("~/Library/Preferences/com.apple.dock.plist")
+import plistlib, os, subprocess, sys, tempfile
+p = sys.argv[1]
 if not os.path.exists(p): sys.exit(0)
 with open(p, "rb") as f: data = plistlib.load(f)
 apps = data.get("persistent-apps", [])
 new_apps = []
 removed = False
 for item in apps:
-    url = item.get("tile-data", {}).get("file-data", {}).get("_CFURLString", "")
-    label = item.get("tile-data", {}).get("file-label", "")
-    if label == "Claude" or url.endswith("/Claude.app/") or url.endswith("/Claude.app"):
+    td = item.get("tile-data", {})
+    url = td.get("file-data", {}).get("_CFURLString", "")
+    bid = td.get("bundle-identifier", "")
+    if bid == "com.anthropic.claudefordesktop" or url.endswith("/Claude.app/") or url.endswith("/Claude.app"):
         removed = True
         continue
     new_apps.append(item)
 if removed:
     data["persistent-apps"] = new_apps
-    with open(p, "wb") as f: plistlib.dump(data, f)
+    fd, tmp = tempfile.mkstemp(prefix="cs-dock-", suffix=".plist")
+    try:
+        with os.fdopen(fd, "wb") as f: plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
+        subprocess.run(["/usr/bin/defaults", "import", "com.apple.dock", tmp], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
     subprocess.run(["/usr/bin/killall", "Dock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print("REMOVED_DOCK")
 "#;
-        let dock_out = run_capture("/usr/bin/python3", &["-c", dock_clean_script]);
+        let dock_out = run_capture(
+            "/usr/bin/python3",
+            &["-c", dock_clean_script, dock_plist.to_str().unwrap_or("")],
+        );
         if dock_out.contains("REMOVED_DOCK") {
             actions.push("已从程序坞 (Dock) 移除原版 Claude 图标".to_string());
         }

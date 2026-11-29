@@ -95,7 +95,10 @@ enum AegisMenu {
         let m = NSMenu()
         m.addItem(item("后退", #selector(AegisAppDelegate.goBack(_:)), "[", target: t))
         m.addItem(item("前进", #selector(AegisAppDelegate.goForward(_:)), "]", target: t))
-        m.addItem(item("起始页", #selector(AegisAppDelegate.goHome(_:)), "h", [.command, .shift], target: t))
+        m.addItem(item("返回主页", #selector(AegisAppDelegate.goHome(_:)), "h", [.command, .shift], target: t))
+        m.addItem(.separator())
+        m.addItem(item("添加 / 移除书签", #selector(AegisAppDelegate.toggleBookmark(_:)), "d", target: t))
+        m.addItem(item("清空本地浏览历史", #selector(AegisAppDelegate.clearHistory(_:)), target: t))
         return m
     }
 

@@ -36,7 +36,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     @Published private(set) var isStartPage: Bool
 
     @Published private(set) var webView: WKWebView?
-    private(set) var pendingURL: URL?
+    var pendingURL: URL?
     private var observations: [NSKeyValueObservation] = []
     weak var host: AegisTabHost?
 
@@ -99,7 +99,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
 
     private func ensureWebView() -> WKWebView {
         if let webView { return webView }
-        let view = WKWebView(frame: .zero, configuration: AegisEngine.shared.makeConfiguration())
+        let view = AegisEngine.shared.takeWebView()
         attach(view)
         return view
     }
@@ -153,6 +153,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     }
 
     func reload() {
+        guard host?.guardReady == true, AegisEngine.shared.isConfigured else { return }
         failure = nil
         if let pendingURL {
             load(pendingURL)
@@ -164,8 +165,16 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     }
 
     func stop() { webView?.stopLoading() }
-    func goBack() { failure = nil; webView?.goBack() }
-    func goForward() { failure = nil; webView?.goForward() }
+    func goBack() {
+        guard host?.guardReady == true, AegisEngine.shared.isConfigured else { return }
+        failure = nil
+        webView?.goBack()
+    }
+    func goForward() {
+        guard host?.guardReady == true, AegisEngine.shared.isConfigured else { return }
+        failure = nil
+        webView?.goForward()
+    }
 
     func showStartPage() {
         webView?.stopLoading()
@@ -177,6 +186,8 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         notifyHost()
     }
 
+    @Published var zoomPercent: Int = 100
+
     func setZoom(_ factor: CGFloat?) {
         guard let webView else { return }
         if let factor {
@@ -184,6 +195,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         } else {
             webView.pageZoom = 1.0
         }
+        zoomPercent = Int(round(webView.pageZoom * 100))
     }
 
     func find(_ text: String, backwards: Bool = false) {
