@@ -312,7 +312,8 @@ enum RustCoreBridge {
         color: String,
         expectedIP: String,
         proxyPort: Int,
-        targetTZ: String
+        targetTZ: String,
+        binding: (group: String, node: String)? = nil
     ) -> ProfileActionOutcomeModel? {
         CoreWorkerClient.shared.upsertProfile(
             id: id,
@@ -320,7 +321,8 @@ enum RustCoreBridge {
             color: color,
             expectedIP: expectedIP,
             proxyPort: proxyPort,
-            targetTZ: targetTZ
+            targetTZ: targetTZ,
+            binding: binding
         )
     }
 

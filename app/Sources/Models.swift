@@ -547,6 +547,8 @@ struct IdentityProfileModel: Codable, Sendable, Identifiable, Equatable {
     let store_uuid: String
     let cli_config_dir: String?
     let is_primary: Bool
+    let mihomo_group: String?
+    let mihomo_node: String?
 
     var cityName: String {
         target_tz.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? target_tz

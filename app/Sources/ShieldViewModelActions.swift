@@ -560,6 +560,7 @@ extension ShieldViewModel {
         expectedIP: String,
         proxyPort: Int,
         targetTZ: String,
+        binding: (group: String, node: String)? = nil,
         completion: ((Bool, String) -> Void)? = nil
     ) {
         guard !isMutatingProfile else { return }
@@ -571,7 +572,8 @@ extension ShieldViewModel {
                 color: color,
                 expectedIP: expectedIP,
                 proxyPort: proxyPort,
-                targetTZ: targetTZ
+                targetTZ: targetTZ,
+                binding: binding
             )
             let freshAegis = RustCoreBridge.fetchAegisStatus()
             await MainActor.run {
@@ -607,6 +609,9 @@ extension ShieldViewModel {
                     if res.ok {
                         if let freshAegis { self.applyAegisStatus(freshAegis) }
                         if let freshGate { self.gateStatus = freshGate }
+                        if let target = res.store.profiles.first(where: { $0.id == id }) {
+                            MihomoNodeSwitcher.shared.selectBoundNode(of: target)
+                        }
                         self.refresh(force: true, mode: .full, resetPool: true)
                         self.refreshPurity(silent: true)
                     }

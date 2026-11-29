@@ -27,7 +27,7 @@ char *claude_shield_aegis_drain_inbox_json(void);
 bool claude_shield_aegis_mark_running(bool running);
 char *claude_shield_ensure_protection_json(const char *app_bundle);
 char *claude_shield_profiles_json(void);
-char *claude_shield_profile_upsert_json(const char *id, const char *name, const char *color, const char *expected_ip, uint16_t proxy_port, const char *target_tz);
+char *claude_shield_profile_upsert_json(const char *id, const char *name, const char *color, const char *expected_ip, uint16_t proxy_port, const char *target_tz, const char *mihomo_group, const char *mihomo_node);
 char *claude_shield_profile_switch_json(const char *id);
 char *claude_shield_profile_delete_json(const char *id);
 char *claude_shield_events_json(int64_t since_ts);

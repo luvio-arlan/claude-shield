@@ -192,15 +192,15 @@ extension ShieldDashboardView {
         }
     }
 
-    private var networkConfigCard: some View {
+    var networkConfigCard: some View {
         ShieldCard(palette: palette, padding: 24, radius: 18) {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("出口节点与时区")
+                        Text(state.isFirstRun ? "出口节点与时区" : "出口与身份空间")
                             .font(ShieldType.title3)
                             .foregroundColor(inkPrimary)
-                        Text("修改后点击底部「保存并应用」生效")
+                        Text(state.isFirstRun ? "修改后点击底部「保存并应用」生效" : "下面的出口、端口和时区属于当前身份，修改后点击底部「保存并应用」生效")
                             .font(ShieldType.captionRegular)
                             .foregroundColor(subtleLabelColor)
                     }
@@ -215,6 +215,10 @@ extension ShieldDashboardView {
                     ) {
                         state.runAutoDetect()
                     }
+                }
+
+                if !state.isFirstRun {
+                    identityStrip
                 }
 
                 if let info = state.detectedInfo, !info.exit_ip.isEmpty {
@@ -238,7 +242,7 @@ extension ShieldDashboardView {
 
                 HStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 7) {
-                        Text("已绑定出口 IP")
+                        Text(state.isFirstRun ? "已绑定出口 IP" : "「\(activeIdentity?.name ?? "当前身份")」的出口 IP")
                             .font(ShieldType.captionSemibold)
                             .foregroundColor(labelColor)
                         ShieldTextField(placeholder: "例如 45.77.12.34", text: $state.expectedIP, palette: palette)
@@ -266,6 +270,10 @@ extension ShieldDashboardView {
 
                     ShieldTextField(placeholder: "America/Los_Angeles", text: $state.targetTZ, palette: palette)
                     ShieldTimezonePicker(selectedTZ: $state.targetTZ, palette: palette)
+                }
+
+                if !state.isFirstRun {
+                    nodeBindingRow
                 }
             }
         }
@@ -527,6 +535,11 @@ extension ShieldDashboardView {
                 isLoading: state.isApplying,
                 palette: palette
             ) {
+                let ip = state.expectedIP.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let clash = vm.profileStore?.profiles.first(where: { $0.id != vm.profileStore?.active_profile_id && $0.expected_ip == ip }) {
+                    state.errorMessage = "身份「\(clash.name)」已经在用出口 \(ip)。两个身份共用同一个出口，账号之间会产生关联，请换一个出口 IP，或直接切换到「\(clash.name)」。"
+                    return
+                }
                 state.applySetup(onSuccess: onApplied)
             }
         }

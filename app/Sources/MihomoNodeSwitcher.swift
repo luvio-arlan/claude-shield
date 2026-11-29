@@ -27,6 +27,8 @@ final class MihomoNodeSwitcher: ObservableObject {
         didSet { UserDefaults.standard.set(preferredGroup, forKey: Self.groupKey) }
     }
     @Published private(set) var selectorGroups: [String] = []
+    /// Members of every Selector group (for the identity node-binding menu).
+    @Published private(set) var groupNodes: [String: [String]] = [:]
     @Published private(set) var detectedGroup: String?
     @Published private(set) var isSwitching = false
 
@@ -101,7 +103,10 @@ final class MihomoNodeSwitcher: ObservableObject {
     func refreshSelectorGroups() {
         Task {
             guard let proxies = await json("/proxies")?["proxies"] as? [String: [String: Any]] else { return }
-            selectorGroups = proxies.filter { ($0.value["type"] as? String) == "Selector" && $0.key != "GLOBAL" }.map(\.key).sorted()
+            let selectors = proxies.filter { ($0.value["type"] as? String) == "Selector" && $0.key != "GLOBAL" }
+            selectorGroups = selectors.map(\.key).sorted()
+            groupNodes = selectors.mapValues { ($0["all"] as? [String]) ?? [] }
+            if detectedGroup == nil, let g = await discoverGroup() { detectedGroup = g.group }
         }
     }
 
@@ -205,6 +210,29 @@ final class MihomoNodeSwitcher: ObservableObject {
         }
         vm?.refresh(force: true, mode: .full, resetPool: true)
         ShieldEventsStore.shared.refreshSummary()
+    }
+
+    /// Identity switch: select the node bound to that identity (the gate is already tripped by the
+    /// Rust switch and reopens only after the new exit verifies, exactly like a manual switch).
+    func selectBoundNode(of profile: IdentityProfileModel) {
+        guard let node = profile.mihomo_node, !node.isEmpty else { return }
+        Task {
+            let group: String?
+            if let g = profile.mihomo_group, !g.isEmpty { group = g } else { group = await discoverGroup()?.group }
+            guard let group else {
+                vm?.showToast("没有找到代理软件的节点组，请手动切到节点「\(node)」")
+                return
+            }
+            let body = try? JSONSerialization.data(withJSONObject: ["name": node])
+            let r = await request("/proxies/\(Self.encode(group))", method: "PUT", body: body)
+            if let r, (200..<300).contains(r.0) {
+                currentNode = node
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                vm?.refresh(force: true, mode: .full, resetPool: true)
+            } else {
+                vm?.showToast("没能在代理软件里选中节点「\(node)」，请手动切换；出口核验通过后会自动恢复访问")
+            }
+        }
     }
 
     /// App crashed or quit mid-switch: the gate is still paused — verify and recover.

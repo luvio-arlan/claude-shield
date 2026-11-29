@@ -1,356 +1,287 @@
 import SwiftUI
 
-// MARK: - Studio Console Section: 身份空间 (Multi-Identity Spaces)
-// Default 1 primary identity out of the box; add/switch isolated spaces on demand.
+// MARK: - 身份空间 inside 「防护设置 → 出口与身份空间」 (no separate page any more)
+// One place edits an identity's exit: the fields below always belong to the ACTIVE identity.
+// Progressive: a single-identity user only sees one chip and a quiet 「+ 新增身份」.
 
 extension ShieldDashboardView {
     private var profileColorTokens: [(String, String)] {
-        [
-            ("jade", "翡翠"),
-            ("indigo", "靛蓝"),
-            ("amber", "琥珀"),
-            ("teal", "青绿"),
-            ("coral", "珊瑚"),
-            ("slate", "钛灰")
-        ]
+        [("jade", "翡翠"), ("indigo", "靛蓝"), ("amber", "琥珀"), ("teal", "青绿"), ("coral", "珊瑚"), ("slate", "钛灰")]
     }
 
-    func profilesSectionContent() -> some View {
-        let store = vm.profileStore
-        let profiles = store?.profiles ?? []
-        let activeID = store?.active_profile_id ?? "primary"
+    var activeIdentity: IdentityProfileModel? { vm.profileStore?.activeProfile }
 
-        return VStack(alignment: .leading, spacing: 18) {
-            ShieldCard(palette: palette, padding: 22, radius: 18) {
-                HStack(alignment: .center, spacing: 16) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .fill(safeGreen.opacity(isDark ? 0.18 : 0.11))
-                            .frame(width: 48, height: 48)
-                        Image(systemName: "person.2.crop.square.stack.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(safeGreen)
+    /// Chips for every identity + add button + inline switch / delete confirmations.
+    var identityStrip: some View {
+        let profiles = vm.profileStore?.profiles ?? []
+        let activeID = vm.profileStore?.active_profile_id
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("当前身份")
+                    .font(ShieldType.captionSemibold)
+                    .foregroundColor(labelColor)
+                ForEach(profiles) { prof in
+                    identityChip(prof, active: prof.id == activeID)
+                }
+                Button(action: beginNewIdentity) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus").font(.system(size: 11, weight: .bold))
+                        Text("新增身份").font(ShieldType.captionSemibold)
                     }
+                    .foregroundColor(titaniumAccent)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Capsule().strokeBorder(titaniumAccent.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                }
+                .buttonStyle(ShieldTonalPressStyle())
+                .help("为另一个 Claude 账号新增独立身份：独立出口 IP、时区、浏览器数据与终端配置")
+                Spacer(minLength: 0)
+            }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("多账号身份空间")
-                            .font(ShieldType.title3)
-                            .foregroundColor(inkPrimary)
-                        Text("每个空间拥有独立的 Aegis 浏览器数据与终端配置，互不串号")
-                            .font(ShieldType.body2Regular)
-                            .foregroundColor(labelColor)
-                    }
+            if let pendingID = pendingSwitchProfileID.value, let target = profiles.first(where: { $0.id == pendingID }) {
+                confirmBar(
+                    icon: "arrow.left.arrow.right",
+                    text: target.mihomo_node != nil
+                        ? "切换到「\(target.name)」？会先暂停 Claude 访问，自动把代理切到节点「\(target.mihomo_node ?? "")」，出口核验通过后恢复。"
+                        : "切换到「\(target.name)」？会先暂停 Claude 访问。切换后请在代理软件里选中出口为 \(target.expected_ip) 的节点，核验通过后自动恢复。",
+                    confirmTitle: "切换",
+                    tone: .info
+                ) {
+                    pendingSwitchProfileID.value = nil
+                    vm.switchProfile(id: target.id)
+                }
+            }
 
-                    Spacer(minLength: 12)
-
-                    ShieldPrimaryButton(
-                        title: profileEditorOpen.value ? "收起编辑" : "新增身份空间",
-                        icon: profileEditorOpen.value ? "chevron.up" : "plus",
-                        palette: palette
-                    ) {
-                        if profileEditorOpen.value {
-                            profileEditorOpen.value = false
-                        } else {
-                            beginNewProfileEdit()
-                        }
-                    }
+            if let deletingID = confirmingDeleteProfileID.value, let target = profiles.first(where: { $0.id == deletingID }) {
+                confirmBar(
+                    icon: "trash",
+                    text: "删除「\(target.name)」？它的浏览器登录状态和终端配置会一起清除，无法恢复。",
+                    confirmTitle: "删除",
+                    tone: .danger
+                ) {
+                    confirmingDeleteProfileID.value = nil
+                    vm.deleteProfile(id: target.id)
                 }
             }
 
             if profileEditorOpen.value {
-                profileEditorCard
+                newIdentityEditor
                     .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
-            }
-
-            if profiles.isEmpty {
-                ShieldCard(palette: palette, padding: 12, radius: 16) {
-                    ShieldEmptyState(
-                        icon: "person.2.crop.square.stack",
-                        title: "尚未创建身份空间",
-                        detail: "创建一个身份空间来绑定专属出口节点、时区和独立浏览器容器。",
-                        actionTitle: "新增身份空间",
-                        palette: palette,
-                        onAction: { beginNewProfileEdit() }
-                    )
-                }
-            } else {
-                VStack(spacing: 12) {
-                    ForEach(profiles) { prof in
-                        profileRowCard(prof, isActive: prof.id == activeID)
-                    }
-                }
             }
         }
         .animation(ShieldMotion.modalEase, value: profileEditorOpen.value)
+        .animation(ShieldMotion.modalEase, value: pendingSwitchProfileID.value)
+        .animation(ShieldMotion.modalEase, value: confirmingDeleteProfileID.value)
     }
 
-    private func beginNewProfileEdit() {
+    private func identityChip(_ prof: IdentityProfileModel, active: Bool) -> some View {
+        let accent = palette.profileColor(prof.color)
+        return Button(action: {
+            guard !active, !vm.isMutatingProfile else { return }
+            confirmingDeleteProfileID.value = nil
+            pendingSwitchProfileID.value = prof.id
+        }) {
+            HStack(spacing: 6) {
+                Circle().fill(accent).frame(width: 8, height: 8)
+                Text(prof.name).font(ShieldType.captionSemibold).lineLimit(1)
+                if active && vm.isMutatingProfile { ProgressView().controlSize(.mini) }
+            }
+            .foregroundColor(active ? inkPrimary : labelColor)
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .background(Capsule().fill(active ? accent.opacity(isDark ? 0.22 : 0.13) : palette.recessedTray))
+            .overlay(Capsule().strokeBorder(active ? accent.opacity(0.45) : Color.clear, lineWidth: 1))
+        }
+        .buttonStyle(ShieldTonalPressStyle())
+        .help(active ? "正在使用：\(prof.expected_ip) · \(prof.target_tz)" : "切换到这个身份（\(prof.expected_ip)）")
+        .contextMenu {
+            if !prof.is_primary {
+                Button("删除这个身份…") {
+                    pendingSwitchProfileID.value = nil
+                    confirmingDeleteProfileID.value = prof.id
+                }
+            }
+        }
+    }
+
+    private func confirmBar(icon: String, text: String, confirmTitle: String, tone: ShieldTone, onConfirm: @escaping () -> Void) -> some View {
+        let c = palette.color(for: tone)
+        return HStack(alignment: .center, spacing: 10) {
+            Image(systemName: icon).font(.system(size: 13, weight: .semibold)).foregroundColor(c)
+            Text(text)
+                .font(ShieldType.captionMedium)
+                .foregroundColor(inkPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            ShieldGhostButton(title: "取消", palette: palette) {
+                pendingSwitchProfileID.value = nil
+                confirmingDeleteProfileID.value = nil
+            }
+            ShieldSecondaryButton(title: confirmTitle, tone: tone == .danger ? .danger : .neutral, height: 30, palette: palette, action: onConfirm)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(c.opacity(isDark ? 0.12 : 0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(c.opacity(0.25), lineWidth: 0.8))
+    }
+
+    /// 「切换到这个身份时自动选中的节点」 for the active identity (applies immediately).
+    var nodeBindingRow: some View {
+        let switcher = nodeSwitcher
+        let active = activeIdentity
+        let group = active?.mihomo_group ?? switcher.detectedGroup ?? switcher.preferredGroup
+        let nodes = group.flatMap { switcher.groupNodes[$0] } ?? []
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("绑定代理节点（可选）")
+                    .font(ShieldType.captionSemibold)
+                    .foregroundColor(labelColor)
+                Text("切换到这个身份时，自动在代理软件里选中它，不用再手动切节点")
+                    .font(ShieldType.caption2Medium)
+                    .foregroundColor(subtleLabelColor)
+            }
+            Spacer(minLength: 10)
+            Menu {
+                Button("不绑定") { bindActive(group: "", node: "") }
+                if !nodes.isEmpty { Divider() }
+                ForEach(nodes, id: \.self) { n in
+                    Button(n) { if let group { bindActive(group: group, node: n) } }
+                }
+            } label: {
+                Text(active?.mihomo_node ?? (nodes.isEmpty ? "未连接代理软件" : "不绑定"))
+                    .font(ShieldType.captionSemibold)
+                    .foregroundColor(inkPrimary)
+                    .lineLimit(1)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(active == nil || (nodes.isEmpty && active?.mihomo_node == nil))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(palette.recessedTray))
+        .onAppear { switcher.refreshSelectorGroups() }
+    }
+
+    private func bindActive(group: String, node: String) {
+        guard let p = activeIdentity else { return }
+        vm.upsertProfile(id: p.id, name: p.name, color: p.color, expectedIP: p.expected_ip, proxyPort: p.proxy_port, targetTZ: p.target_tz, binding: (group, node))
+    }
+
+    private func beginNewIdentity() {
+        pendingSwitchProfileID.value = nil
+        confirmingDeleteProfileID.value = nil
         editingProfileID.value = nil
         draftProfileName.value = ""
         draftProfileColor.value = "indigo"
-        draftProfileIP.value = vm.snapshot.expected_ip == "未配置" ? "" : vm.snapshot.expected_ip
+        // Never prefill the current exit: two identities on one exit IP link their accounts.
+        draftProfileIP.value = ""
         draftProfilePort.value = String(vm.snapshot.proxy_port)
         draftProfileTZ.value = vm.snapshot.target_tz
         profileEditorError.value = nil
         profileEditorOpen.value = true
     }
 
-    private func beginEditProfile(_ prof: IdentityProfileModel) {
-        editingProfileID.value = prof.id
-        draftProfileName.value = prof.name
-        draftProfileColor.value = prof.color
-        draftProfileIP.value = prof.expected_ip == "未配置" ? "" : prof.expected_ip
-        draftProfilePort.value = String(prof.proxy_port)
-        draftProfileTZ.value = prof.target_tz
-        profileEditorError.value = nil
-        profileEditorOpen.value = true
-    }
-
-    private func profileRowCard(_ prof: IdentityProfileModel, isActive: Bool) -> some View {
-        let accent = palette.profileColor(prof.color)
-        let confirmingDelete = confirmingDeleteProfileID.value == prof.id
-        let metaCols = [
-            GridItem(.flexible(), spacing: 10),
-            GridItem(.flexible(), spacing: 10)
-        ]
-        return ShieldCard(
-            palette: palette,
-            padding: 18,
-            radius: 16,
-            tintBorder: isActive ? accent.opacity(isDark ? 0.42 : 0.30) : nil
-        ) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(accent.opacity(isDark ? 0.20 : 0.12))
-                            .frame(width: 40, height: 40)
-                        Circle().fill(accent).frame(width: 12, height: 12)
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(prof.name)
-                            .font(ShieldType.headline)
-                            .foregroundColor(inkPrimary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.9)
-
-                        HStack(spacing: 8) {
-                            if isActive {
-                                ShieldStatusLine(tone: .good, text: "当前使用中", palette: palette)
-                            }
-                            if prof.is_primary {
-                                ShieldChip(text: "主身份", tone: .neutral, palette: palette)
-                            }
-                        }
-                    }
-
-                    Spacer(minLength: 8)
-
-                    HStack(spacing: 8) {
-                        if confirmingDelete {
-                            ShieldGhostButton(title: "取消", palette: palette) {
-                                confirmingDeleteProfileID.value = nil
-                            }
-                            ShieldSecondaryButton(title: "确认删除", icon: "trash.fill", tone: .danger, palette: palette) {
-                                confirmingDeleteProfileID.value = nil
-                                vm.deleteProfile(id: prof.id)
-                            }
-                        } else {
-                            if !isActive {
-                                ShieldPrimaryButton(
-                                    title: "切换使用",
-                                    icon: "arrow.left.arrow.right",
-                                    isLoading: vm.isMutatingProfile,
-                                    palette: palette
-                                ) {
-                                    vm.switchProfile(id: prof.id)
-                                }
-                            } else {
-                                ShieldSecondaryButton(title: "打开 Aegis", icon: "arrow.up.forward.app", palette: palette) {
-                                    vm.openAegis(url: "https://claude.ai/")
-                                }
-                            }
-
-                            ShieldSecondaryButton(title: "编辑", icon: "pencil", palette: palette) {
-                                beginEditProfile(prof)
-                            }
-
-                            if !prof.is_primary {
-                                ShieldGhostButton(title: "删除", icon: "trash", tone: .danger, palette: palette) {
-                                    confirmingDeleteProfileID.value = prof.id
-                                }
-                            }
-                        }
-                    }
-                    .layoutPriority(1)
-                }
-
-                LazyVGrid(columns: metaCols, alignment: .leading, spacing: 10) {
-                    profileMetaChip("network", "绑定出口 IP", prof.expected_ip)
-                    profileMetaChip("clock", "锁定位置时区", prof.target_tz)
-                    profileMetaChip("arrow.triangle.branch", "本地代理端口", ":\(String(prof.proxy_port))")
-                    profileMetaChip("lock.square.stack", "数据隔离编号", String(prof.store_uuid.prefix(8)))
-                }
-            }
-        }
-    }
-
-    private func profileMetaChip(_ icon: String, _ title: String, _ value: String) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(palette.cardSurface.opacity(isDark ? 0.55 : 0.78))
-                    .frame(width: 26, height: 26)
-                Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(subtleLabelColor)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(ShieldType.caption2Medium)
-                    .foregroundColor(subtleLabelColor)
-                Text(value)
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundColor(inkPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.recessedTray))
-    }
-
-    private var profileEditorCard: some View {
-        let isEditing = editingProfileID.value != nil
-        return ShieldCard(palette: palette, padding: 22, radius: 18, tintBorder: titaniumAccent.opacity(0.35)) {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text(isEditing ? "编辑身份空间" : "创建新身份空间")
-                        .font(ShieldType.title3)
+    private var newIdentityEditor: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("新增身份")
+                        .font(ShieldType.bodyMedium)
                         .foregroundColor(inkPrimary)
-                    Spacer()
-                    ShieldSecondaryButton(
-                        title: profileDetecting.value ? "识别中…" : "识别当前节点",
-                        icon: "wand.and.stars",
-                        isLoading: profileDetecting.value,
-                        palette: palette
-                    ) {
-                        profileDetecting.value = true
-                        let portHint = Int(draftProfilePort.value)
-                        Task.detached(priority: .userInitiated) {
-                            let res = RustCoreBridge.detectEnvironment(port: portHint)
-                            await MainActor.run {
-                                profileDetecting.value = false
-                                guard let res else { return }
-                                if !res.exit_ip.isEmpty { draftProfileIP.value = res.exit_ip }
-                                draftProfilePort.value = String(res.proxy_port)
-                                if !res.detected_tz.isEmpty { draftProfileTZ.value = res.detected_tz }
-                                if draftProfileName.value.trimmingCharacters(in: .whitespaces).isEmpty && !res.city.isEmpty {
-                                    draftProfileName.value = "备用身份 · \(res.city)"
-                                }
-                            }
-                        }
-                    }
+                    Text("给另一个 Claude 账号用：需要一个与现有身份不同的出口 IP（另一个节点），否则两个账号会被关联")
+                        .font(ShieldType.captionRegular)
+                        .foregroundColor(labelColor)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                Spacer(minLength: 10)
+                ShieldCloseButton(helpText: "取消新增", palette: palette) { profileEditorOpen.value = false }
+            }
 
-                HStack(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("空间名称")
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(labelColor)
-                        ShieldTextField(placeholder: "例如：工作账号 · 东京", text: $draftProfileName.value, isMonospaced: false, palette: palette)
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("标识色")
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(labelColor)
-                        HStack(spacing: 8) {
-                            ForEach(profileColorTokens, id: \.0) { token, label in
-                                let c = palette.profileColor(token)
-                                let selected = draftProfileColor.value == token
-                                Button(action: { draftProfileColor.value = token }) {
-                                    ZStack {
-                                        Circle().fill(c).frame(width: 24, height: 24)
-                                        if selected {
-                                            Circle().strokeBorder(Color.white, lineWidth: 2).frame(width: 18, height: 18)
-                                        }
-                                    }
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("名称").font(ShieldType.captionSemibold).foregroundColor(labelColor)
+                    ShieldTextField(placeholder: "例如：工作账号 · 东京", text: $draftProfileName.value, isMonospaced: false, palette: palette)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("标识色").font(ShieldType.captionSemibold).foregroundColor(labelColor)
+                    HStack(spacing: 7) {
+                        ForEach(profileColorTokens, id: \.0) { token, label in
+                            let c = palette.profileColor(token)
+                            let selected = draftProfileColor.value == token
+                            Button(action: { draftProfileColor.value = token }) {
+                                Circle().fill(c).frame(width: 20, height: 20)
+                                    .overlay(Circle().strokeBorder(Color.white, lineWidth: selected ? 2 : 0).padding(3))
                                     .padding(2)
                                     .overlay(Circle().strokeBorder(selected ? c : Color.clear, lineWidth: 1.5))
-                                }
-                                .buttonStyle(.plain)
-                                .help(label)
                             }
-                        }
-                        .frame(height: 38)
-                    }
-                }
-
-                HStack(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("绑定出口 IP")
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(labelColor)
-                        ShieldTextField(placeholder: "例如 104.28.1.9", text: $draftProfileIP.value, palette: palette)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("本地代理端口")
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(labelColor)
-                        ShieldTextField(placeholder: "7897", text: $draftProfilePort.value, palette: palette)
-                            .frame(width: 140)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("绑定时区")
-                        .font(ShieldType.captionSemibold)
-                        .foregroundColor(labelColor)
-                    ShieldTextField(placeholder: "America/Los_Angeles", text: $draftProfileTZ.value, palette: palette)
-                    ShieldTimezonePicker(selectedTZ: $draftProfileTZ.value, palette: palette)
-                }
-
-                if let err = profileEditorError.value {
-                    ShieldAnnouncementBanner(icon: "exclamationmark.triangle.fill", title: "保存失败", detail: err, tone: .warn, palette: palette)
-                }
-
-                HStack {
-                    Spacer()
-                    ShieldSecondaryButton(title: "取消", palette: palette) {
-                        profileEditorOpen.value = false
-                    }
-                    ShieldPrimaryButton(
-                        title: isEditing ? "保存修改" : "创建身份空间",
-                        icon: "checkmark",
-                        isLoading: vm.isMutatingProfile,
-                        palette: palette
-                    ) {
-                        guard let port = Int(draftProfilePort.value.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0, port <= 65535 else {
-                            profileEditorError.value = "请输入有效的本地代理端口（1–65535）"
-                            return
-                        }
-                        vm.upsertProfile(
-                            id: editingProfileID.value,
-                            name: draftProfileName.value,
-                            color: draftProfileColor.value,
-                            expectedIP: draftProfileIP.value,
-                            proxyPort: port,
-                            targetTZ: draftProfileTZ.value
-                        ) { ok, msg in
-                            if ok {
-                                profileEditorOpen.value = false
-                                profileEditorError.value = nil
-                            } else {
-                                profileEditorError.value = msg
-                            }
+                            .buttonStyle(.plain)
+                            .help(label)
                         }
                     }
+                    .frame(height: 38)
                 }
+            }
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("这个身份的出口 IP").font(ShieldType.captionSemibold).foregroundColor(labelColor)
+                    ShieldTextField(placeholder: "另一个节点的出口，例如 104.28.1.9", text: $draftProfileIP.value, palette: palette)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("本地代理端口").font(ShieldType.captionSemibold).foregroundColor(labelColor)
+                    ShieldTextField(placeholder: "7897", text: $draftProfilePort.value, palette: palette).frame(width: 120)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("时区（与出口所在城市一致）").font(ShieldType.captionSemibold).foregroundColor(labelColor)
+                ShieldTimezonePicker(selectedTZ: $draftProfileTZ.value, palette: palette)
+            }
+
+            if let err = profileEditorError.value {
+                ShieldAnnouncementBanner(icon: "exclamationmark.triangle.fill", title: "还不能创建", detail: err, tone: .warn, palette: palette)
+            }
+
+            HStack {
+                Text("创建后不会自动切换，点上方的身份即可切换")
+                    .font(ShieldType.caption2Medium)
+                    .foregroundColor(subtleLabelColor)
+                Spacer()
+                ShieldPrimaryButton(title: "创建身份", icon: "checkmark", isLoading: vm.isMutatingProfile, height: 34, palette: palette) {
+                    saveNewIdentity()
+                }
+            }
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.recessedTray.opacity(0.6)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(titaniumAccent.opacity(0.25), lineWidth: 0.9))
+    }
+
+    private func saveNewIdentity() {
+        let ip = draftProfileIP.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if draftProfileName.value.trimmingCharacters(in: .whitespaces).isEmpty {
+            profileEditorError.value = "给这个身份起个名字，方便区分（例如「工作账号 · 东京」）"
+            return
+        }
+        guard SetupWizardState.isValidIPAddress(ip) else {
+            profileEditorError.value = "请填写这个身份要用的出口 IP（在代理软件里切到该节点后，用「自动检测节点」即可看到）"
+            return
+        }
+        if let clash = vm.profileStore?.profiles.first(where: { $0.expected_ip == ip }) {
+            profileEditorError.value = "「\(clash.name)」已经在用出口 \(ip)。两个身份共用同一个出口，账号之间就会产生关联，请换另一个节点的出口 IP"
+            return
+        }
+        guard let port = Int(draftProfilePort.value.trimmingCharacters(in: .whitespacesAndNewlines)), (1...65535).contains(port) else {
+            profileEditorError.value = "请输入有效的本地代理端口（1–65535）"
+            return
+        }
+        vm.upsertProfile(id: nil, name: draftProfileName.value, color: draftProfileColor.value, expectedIP: ip, proxyPort: port, targetTZ: draftProfileTZ.value) { ok, msg in
+            if ok {
+                profileEditorOpen.value = false
+                profileEditorError.value = nil
+            } else {
+                profileEditorError.value = msg
             }
         }
     }

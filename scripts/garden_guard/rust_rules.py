@@ -245,8 +245,8 @@ def check_shield_events_privacy(errors: list[str]) -> None:
         errors.append(fail("EVENTS_OFF_HOT_PATH", "proxy_gate.rs performs event disk I/O.", "Only call `shield_events::record_gate_transition` (in-memory ring); the 5s flusher writes to disk."))
     dash = (APP_SOURCES_DIR / "DashboardView.swift").read_text(encoding="utf-8")
     speed = dash.find('"重新测速"')
-    if speed == -1 or "nav.selectedSection != .events" not in dash[max(0, speed - 400):speed]:
-        errors.append(fail("EVENTS_TAB_NO_SPEEDTEST", "The Console header shows 重新测速 on the 防护记录 tab.", "Wrap the speed-test button in `if nav.selectedSection != .events` — the timeline refreshes itself."))
+    if speed == -1 or "nav.selectedSection == .radar" not in dash[max(0, speed - 400):speed]:
+        errors.append(fail("EVENTS_TAB_NO_SPEEDTEST", "The Console header shows 重新测速 outside the radar page.", "Wrap the speed-test button in `if nav.selectedSection == .radar` — every other page has its own action (重新体检, live timeline…)."))
     sec = (APP_SOURCES_DIR / "DashboardEventsSection.swift").read_text(encoding="utf-8")
     if re.search(r"static\s+let\s+\w+\s*=\s*Timer\.publish", sec) or ".task {" not in sec:
         errors.append(fail("EVENTS_LIVE_REFRESH_CANCELLABLE", "防护记录 live refresh must be a cancellable `.task` loop.", "A static `Timer.publish(...).autoconnect()` never stops and breaks 0% idle CPU; use `.task { while !Task.isCancelled { ... } }`."))

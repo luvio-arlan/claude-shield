@@ -22,6 +22,7 @@ struct ShieldDashboardView: View {
     @StateObject var phoneCheckOpen = LocalState(false)
     @StateObject var purityFilter = LocalState<String>("all")
     @StateObject var profileEditorOpen = LocalState(false)
+    @StateObject var pendingSwitchProfileID = LocalState<String?>(nil)
     @StateObject var profileDetecting = LocalState(false)
     @StateObject var confirmingDeleteProfileID = LocalState<String?>(nil)
     @StateObject var editingProfileID = LocalState<String?>(nil)
@@ -113,7 +114,7 @@ struct ShieldDashboardView: View {
             if newSection == .purity && vm.purity == nil {
                 vm.refreshPurity(silent: true)
             }
-            if newSection == .browser || newSection == .radar || newSection == .settings || newSection == .profiles {
+            if newSection == .browser || newSection == .radar || newSection == .settings {
                 vm.refreshProtectionStatus()
             }
             if newSection == .settings && (state.isFirstRun || state.expectedIP.isEmpty) {
@@ -196,7 +197,7 @@ struct ShieldDashboardView: View {
                             purityScore: section == .purity ? vm.purity?.purity_score : nil,
                             purityColor: vm.purity.map { purityColor($0.purity_score) },
                             aegisRunning: section == .browser && (vm.aegisStatus?.running == true),
-                            profileCount: section == .profiles ? (vm.profileStore?.profiles.count ?? 0) : 0,
+                            profileCount: 0,
                             settingsBadgeColor: section == .settings
                                 ? (vm.availableUpdate != nil ? titaniumAccent : ((vm.pfStatus != nil && !(vm.pfStatus?.active ?? true)) ? warnAmber : nil))
                                 : nil,
@@ -361,8 +362,6 @@ struct ShieldDashboardView: View {
                                 radarSectionContent(useThreeMatrixCols: useThreeMatrixCols)
                             case .browser:
                                 browserSectionContent(wide: useThreeMatrixCols)
-                            case .profiles:
-                                profilesSectionContent()
                             case .purity:
                                 puritySectionContent(wide: useThreeMatrixCols)
                             case .events:
@@ -424,8 +423,8 @@ struct ShieldDashboardView: View {
             Spacer(minLength: 12)
 
             HStack(spacing: 8) {
-                // Speed test only where it means something; 防护记录 refreshes itself live.
-                if nav.selectedSection != .events {
+                // Speed test only on the radar (the page that shows latency); other pages have their own actions.
+                if nav.selectedSection == .radar {
                     ShieldSecondaryButton(
                         title: vm.isRefreshing ? "测速中" : "重新测速",
                         icon: "arrow.clockwise",

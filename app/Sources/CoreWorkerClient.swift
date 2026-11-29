@@ -133,31 +133,35 @@ final class CoreWorkerClient: @unchecked Sendable {
         decodeFFI(claude_shield_profiles_json(), as: ProfileStoreModel.self)
     }
 
+    /// `binding`: nil keeps the identity's node binding, ("", "") clears it, (group, node) binds.
     func upsertProfile(
         id: String?,
         name: String,
         color: String,
         expectedIP: String,
         proxyPort: Int,
-        targetTZ: String
+        targetTZ: String,
+        binding: (group: String, node: String)? = nil
     ) -> ProfileActionOutcomeModel? {
-        name.withCString { namePtr in
-            color.withCString { colorPtr in
-                expectedIP.withCString { ipPtr in
-                    targetTZ.withCString { tzPtr in
-                        let port = UInt16(clamping: proxyPort)
-                        if let id, !id.isEmpty {
-                            return id.withCString { idPtr in
-                                decodeFFI(
-                                    claude_shield_profile_upsert_json(idPtr, namePtr, colorPtr, ipPtr, port, tzPtr),
-                                    as: ProfileActionOutcomeModel.self
-                                )
+        let port = UInt16(clamping: proxyPort)
+        func withOpt<R>(_ v: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
+            guard let v else { return body(nil) }
+            return v.withCString { body($0) }
+        }
+        return withOpt(id.flatMap { $0.isEmpty ? nil : $0 }) { idPtr in
+            name.withCString { namePtr in
+                color.withCString { colorPtr in
+                    expectedIP.withCString { ipPtr in
+                        targetTZ.withCString { tzPtr in
+                            withOpt(binding?.group) { gPtr in
+                                withOpt(binding?.node) { nPtr in
+                                    decodeFFI(
+                                        claude_shield_profile_upsert_json(idPtr, namePtr, colorPtr, ipPtr, port, tzPtr, gPtr, nPtr),
+                                        as: ProfileActionOutcomeModel.self
+                                    )
+                                }
                             }
                         }
-                        return decodeFFI(
-                            claude_shield_profile_upsert_json(nil, namePtr, colorPtr, ipPtr, port, tzPtr),
-                            as: ProfileActionOutcomeModel.self
-                        )
                     }
                 }
             }

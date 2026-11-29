@@ -325,3 +325,18 @@ def check_user_local_clock(errors: list[str]) -> None:
     unset = main_swift.find('unsetenv("TZ")')
     if unset == -1 or "resetSystemTimeZone" not in main_swift or unset > main_swift.find("NSApplication.shared"):
         errors.append(fail("UI_USER_LOCAL_CLOCK", "app/Sources/main.swift no longer drops an inherited `TZ` before startup.", "Call `unsetenv(\"TZ\")` + `NSTimeZone.resetSystemTimeZone()` before `NSApplication.shared` so 防护记录 and all timestamps use the Mac's own time zone."))
+
+
+def check_identity_spaces(errors: list[str]) -> None:
+    """身份空间: one exit per identity (shared exit = linked accounts), edited in ONE place."""
+    profiles_rs = (ROOT / "core" / "src" / "profiles.rs").read_text(encoding="utf-8")
+    section = (APP_SOURCES_DIR / "DashboardProfilesSection.swift").read_text(encoding="utf-8")
+    state = (APP_SOURCES_DIR / "DashboardState.swift").read_text(encoding="utf-8")
+    upsert = profiles_rs[profiles_rs.find("pub fn upsert_profile"):profiles_rs.find("pub fn switch_active_profile")]
+    if "p.expected_ip == clean_ip" not in upsert or "关联" not in upsert:
+        errors.append(fail("PROFILE_UNIQUE_EXIT", "upsert_profile no longer refuses an exit IP already used by another identity.", "Two identities on one exit link their accounts — keep the duplicate-exit guard in core/src/profiles.rs."))
+    begin = section[section.find("func beginNewIdentity"):section.find("private var newIdentityEditor")]
+    if 'draftProfileIP.value = ""' not in begin:
+        errors.append(fail("PROFILE_UNIQUE_EXIT", "New identity editor prefills the current exit IP.", "Start with an empty IP; a new identity needs a different node's exit."))
+    if re.search(r"^\s*case profiles\b", state, re.M):
+        errors.append(fail("PROFILE_SINGLE_EDITOR", "A separate 身份空间 Console page is back.", "Identities live in 防护设置 → 出口与身份空间 so an exit is edited in exactly one place."))

@@ -7,63 +7,44 @@ extension ShieldDashboardView {
         let fourCols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 4 : 2)
         return VStack(alignment: .leading, spacing: 16) {
             if let p = vm.purity {
-                let pc = purityColor(p.purity_score)
-                HStack(spacing: 18) {
-                    ShieldScoreRing(score: p.purity_score, level: p.riskLevel, size: 84, palette: palette)
+                HStack(alignment: .center, spacing: 22) {
+                    ShieldScoreRing(score: p.purity_score, level: p.riskLevel, size: 96, palette: palette)
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Text(p.ip_type)
-                                .font(ShieldType.title3)
-                                .foregroundColor(inkPrimary)
-                            ShieldChip(
-                                text: p.country_code,
-                                tone: p.region_supported ? .good : .danger,
-                                palette: palette
-                            )
-                            ShieldChip(
-                                text: "综合风险 \(p.combined_fraud_score.map(String.init) ?? "—")",
-                                tone: .neutral,
-                                palette: palette
-                            )
-                        }
-
-                        HStack(spacing: 8) {
-                            ShieldRiskBadge(level: p.riskLevel, palette: palette)
-                            Text(p.verdict.components(separatedBy: " · ").last ?? p.verdict)
-                                .font(ShieldType.body2Semibold)
-                                .foregroundColor(pc)
-                        }
-
-                        if let headline = p.risk_headline, !headline.isEmpty {
-                            Text(headline)
-                                .font(ShieldType.captionRegular)
-                                .foregroundColor(labelColor)
-                                .lineLimit(2)
-                        }
-
-                        Text("\(p.exit_ip)  ·  \(p.asn) · \(p.city)")
+                    VStack(alignment: .leading, spacing: 9) {
+                        ShieldRiskBadge(level: p.riskLevel, palette: palette)
+                        Text(p.risk_headline.flatMap { $0.isEmpty ? nil : $0 } ?? p.verdict)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(inkPrimary)
+                            .lineSpacing(2)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        purityIdentityTags(p)
+                        Text([p.exit_ip, p.asn, p.isp].filter { !$0.isEmpty && $0 != "-" }.joined(separator: "  ·  "))
                             .font(ShieldType.monoCaption)
-                            .foregroundColor(labelColor)
+                            .foregroundColor(subtleLabelColor)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                             .textSelection(.enabled)
                     }
 
-                    Spacer(minLength: 10)
+                    Spacer(minLength: 12)
 
-                    ShieldSecondaryButton(title: "给手机体检", icon: "iphone.gen3", palette: palette) {
-                        withAnimation(ShieldMotion.modalEase) { phoneCheckOpen.value = true }
+                    VStack(spacing: 8) {
+                        ShieldPrimaryButton(
+                            title: vm.isAuditing ? "体检中…" : "重新体检",
+                            icon: "sparkle.magnifyingglass",
+                            isLoading: vm.isAuditing,
+                            fullWidth: true,
+                            palette: palette
+                        ) {
+                            vm.runFullCheckup()
+                        }
+                        ShieldSecondaryButton(title: "给手机体检", icon: "iphone.gen3", fullWidth: true, palette: palette) {
+                            withAnimation(ShieldMotion.modalEase) { phoneCheckOpen.value = true }
+                        }
+                        .help("在手机上扫码，检查手机出口是否与 Mac 一致、有没有泄露")
                     }
-                    .help("在手机上扫码，检查手机出口是否与 Mac 一致、有没有泄露")
-
-                    ShieldPrimaryButton(
-                        title: vm.isAuditing ? "体检中…" : "重新体检",
-                        icon: "sparkle.magnifyingglass",
-                        isLoading: vm.isAuditing,
-                        palette: palette
-                    ) {
-                        vm.runFullCheckup()
-                    }
+                    .frame(width: 150)
                 }
                 .padding(22)
                 .background(RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous).fill(cardSurface))
@@ -79,8 +60,8 @@ extension ShieldDashboardView {
 
                 // BoardUI BarListCard: Multi-source Fraud Engine Breakdown (Symmetric Huber Fusion)
                 ShieldBarListCard(
-                    title: "多源风控评分明细",
-                    subtitle: "分值越低越纯净（0–100 · 鲁棒加权融合）",
+                    title: "风控评分明细",
+                    subtitle: p.combined_fraud_score.map { "综合风控评分 \($0) / 100，越低越干净 · 4 家风控数据源加权" } ?? "风控数据源暂未返回，综合评分无法计算",
                     entries: [
                         .init(id: "scamalytics", name: "Scamalytics", weightLabel: "权重 34%", score: p.scamalytics_score),
                         .init(id: "ippure", name: "IPPure", weightLabel: "权重 30%", score: p.ippure_fraud_score),
@@ -223,5 +204,29 @@ extension ShieldDashboardView {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.85))
         .shadow(color: cardShadow, radius: 4, y: 1.5)
+    }
+
+    /// "家庭宽带 / 机房 IP · 原生静态 ISP · 🇺🇸 美国 · Los Angeles" — what kind of exit this is, at a glance.
+    func purityIdentityTags(_ p: PurityReport) -> some View {
+        HStack(spacing: 6) {
+            if p.is_residential {
+                ShieldChip(text: "家庭宽带", icon: "house.fill", tone: .good, bold: true, palette: palette)
+                    .help("住宅网络出口：和普通家庭用户一样，最不容易被风控")
+            } else if p.is_hosting {
+                ShieldChip(text: "机房 IP", icon: "server.rack", tone: .warn, palette: palette)
+                    .help("数据中心出口：更容易被识别为代理，建议优先使用家庭宽带或原生 ISP 节点")
+            }
+            if !p.ip_type.isEmpty && p.ip_type != "离线" {
+                ShieldChip(text: p.ip_type, tone: .neutral, palette: palette)
+            }
+            ShieldChip(text: Self.flagAndPlace(p), tone: p.region_supported ? .neutral : .danger, palette: palette)
+        }
+    }
+
+    static func flagAndPlace(_ p: PurityReport) -> String {
+        let cc = p.country_code.uppercased()
+        let flag = cc.count == 2 ? String(cc.unicodeScalars.compactMap { UnicodeScalar(127397 + $0.value) }.map(Character.init)) : ""
+        let city = (p.city.isEmpty || p.city == "Unknown") ? "" : " · \(p.city)"
+        return "\(flag) \(cc)\(city)".trimmingCharacters(in: .whitespaces)
     }
 }

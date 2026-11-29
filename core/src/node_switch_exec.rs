@@ -117,7 +117,7 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         Err(why) => return outcome(false, why, None, None),
     };
     let p = active_profile(cfg);
-    let saved = upsert_profile(cfg, ProfileUpsertInput { id: Some(p.id.clone()), name: p.name, color: p.color, expected_ip: new_ip.clone(), proxy_port: p.proxy_port, target_tz: p.target_tz });
+    let saved = upsert_profile(cfg, ProfileUpsertInput { id: Some(p.id.clone()), name: p.name, color: p.color, expected_ip: new_ip.clone(), proxy_port: p.proxy_port, target_tz: p.target_tz, mihomo_group: Some(marker.group.clone()), mihomo_node: Some(marker.to.clone()) });
     if !saved.ok {
         return outcome(false, format!("无法更新身份空间的出口：{}", saved.message), None, None);
     }

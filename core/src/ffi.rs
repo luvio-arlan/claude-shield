@@ -586,6 +586,8 @@ pub unsafe extern "C" fn claude_shield_profile_upsert_json(
     expected_ip: *const c_char,
     proxy_port: u16,
     target_tz: *const c_char,
+    mihomo_group: *const c_char,
+    mihomo_node: *const c_char,
 ) -> *mut c_char {
     let cfg = ShieldConfig::load();
     let input = ProfileUpsertInput {
@@ -595,6 +597,8 @@ pub unsafe extern "C" fn claude_shield_profile_upsert_json(
         expected_ip: c_str_opt(expected_ip).unwrap_or("").to_string(),
         proxy_port,
         target_tz: c_str_opt(target_tz).unwrap_or("").to_string(),
+        mihomo_group: c_str_opt(mihomo_group).map(String::from),
+        mihomo_node: c_str_opt(mihomo_node).map(String::from),
     };
     let out = upsert_profile(&cfg, input);
     into_raw_c_string(serde_json::to_string(&out).ok())

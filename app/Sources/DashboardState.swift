@@ -73,7 +73,7 @@ final class SetupWizardState: ObservableObject {
         }
     }
 
-    private static func isValidIPAddress(_ ip: String) -> Bool {
+    static func isValidIPAddress(_ ip: String) -> Bool {
         IPv4Address(ip) != nil || IPv6Address(ip) != nil
     }
 
@@ -254,7 +254,6 @@ final class SetupWizardState: ObservableObject {
 enum ShieldDashboardSection: String, CaseIterable, Identifiable {
     case radar
     case browser
-    case profiles
     case purity
     case events
     case settings
@@ -265,7 +264,6 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
         switch self {
         case .radar: return "实时雷达"
         case .browser: return "Aegis 浏览器"
-        case .profiles: return "身份空间"
         case .purity: return "纯净度体检"
         case .events: return "防护记录"
         case .settings: return "防护设置"
@@ -276,7 +274,6 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
         switch self {
         case .radar: return "shield.lefthalf.filled"
         case .browser: return "globe"
-        case .profiles: return "person.2.crop.square.stack.fill"
         case .purity: return "sparkle.magnifyingglass"
         case .events: return "clock.arrow.circlepath"
         case .settings: return "slider.horizontal.3"
@@ -287,7 +284,6 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
         switch self {
         case .radar: return "出口态势与延迟监测"
         case .browser: return "固定身份 · 独立访问"
-        case .profiles: return "多账号独立隔离"
         case .purity: return "IP 纯净度与防泄露"
         case .events: return "自动保护时间线"
         case .settings: return "节点绑定与系统防泄露"

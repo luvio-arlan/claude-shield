@@ -33,6 +33,12 @@ pub struct IdentityProfile {
     pub store_uuid: String,
     pub cli_config_dir: Option<String>,
     pub is_primary: bool,
+    /// Optional mihomo Selector group + node this identity exits through. When set, switching to
+    /// this identity also selects that node (loopback/Unix-socket controller only).
+    #[serde(default)]
+    pub mihomo_group: Option<String>,
+    #[serde(default)]
+    pub mihomo_node: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +62,9 @@ pub struct ProfileUpsertInput {
     pub expected_ip: String,
     pub proxy_port: u16,
     pub target_tz: String,
+    /// `None` = keep the current binding; `Some("")` = clear; `Some(name)` = bind.
+    pub mihomo_group: Option<String>,
+    pub mihomo_node: Option<String>,
 }
 
 fn sanitize_color(raw: &str) -> String {
@@ -128,6 +137,8 @@ fn synthesize_primary(cfg: &ShieldConfig) -> IdentityProfile {
         store_uuid: DEFAULT_PRIMARY_STORE_UUID.to_string(),
         cli_config_dir: None,
         is_primary: true,
+        mihomo_group: None,
+        mihomo_node: None,
     }
 }
 
@@ -353,6 +364,17 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
         .filter(|s| !s.is_empty())
         .map(String::from);
 
+    // Two identities on ONE exit IP link their accounts — the very thing spaces exist to prevent.
+    if let Some(other) = store.profiles.iter().find(|p| p.expected_ip == clean_ip && Some(&p.id) != target_id.as_ref()) {
+        return ProfileActionOutcome {
+            ok: false,
+            message: format!("「{}」已经在用出口 {}。两个身份共用同一个出口，账号之间就会产生关联，请为这个身份换一个节点的出口 IP", other.name, clean_ip),
+            store,
+        };
+    }
+    let clean_binding = |v: &Option<String>| v.as_ref().map(|s| s.trim().chars().take(128).collect::<String>());
+    let (new_group, new_node) = (clean_binding(&input.mihomo_group), clean_binding(&input.mihomo_node));
+
     let (is_update, saved_profile) = if let Some(ref existing_id) = target_id {
         if let Some(existing) = store.profiles.iter_mut().find(|p| &p.id == existing_id) {
             existing.name = name;
@@ -360,6 +382,12 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
             existing.expected_ip = clean_ip;
             existing.proxy_port = input.proxy_port;
             existing.target_tz = clean_tz;
+            if let Some(g) = new_group {
+                existing.mihomo_group = Some(g).filter(|s| !s.is_empty());
+            }
+            if let Some(n) = new_node {
+                existing.mihomo_node = Some(n).filter(|s| !s.is_empty());
+            }
             (true, existing.clone())
         } else {
             return ProfileActionOutcome {
@@ -388,6 +416,8 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
             store_uuid,
             cli_config_dir: Some(cli_dir),
             is_primary: false,
+            mihomo_group: new_group.filter(|s| !s.is_empty()),
+            mihomo_node: new_node.filter(|s| !s.is_empty()),
         };
         store.profiles.push(created.clone());
         (false, created)
@@ -457,10 +487,10 @@ pub fn switch_active_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileAct
 
     ProfileActionOutcome {
         ok: true,
-        message: format!(
-            "已切换至身份空间「{}」（{} · {}）",
-            target.name, target.expected_ip, target.target_tz
-        ),
+        message: match target.mihomo_node.as_deref() {
+            Some(node) => format!("已切换到「{}」，正在把代理切到节点「{}」，出口 {} 核验通过后自动恢复访问", target.name, node, target.expected_ip),
+            None => format!("已切换到「{}」。请在代理软件里切到出口为 {} 的节点，核验通过后会自动恢复访问", target.name, target.expected_ip),
+        },
         store,
     }
 }
@@ -583,16 +613,29 @@ mod tests {
                 expected_ip: "104.28.1.9".to_string(),
                 proxy_port: 7898,
                 target_tz: "Asia/Tokyo".to_string(),
+                mihomo_group: Some("Proxy".to_string()),
+                mihomo_node: Some("🇯🇵 日本 01".to_string()),
             },
         );
         assert!(created.ok);
+        assert_eq!(created.store.profiles[1].mihomo_node.as_deref(), Some("🇯🇵 日本 01"));
+
+        // A second identity on the primary's exit IP would link the accounts: refused.
+        let dup = upsert_profile(&cfg, ProfileUpsertInput { id: None, name: "重复".into(), color: "jade".into(), expected_ip: "45.77.12.34".into(), proxy_port: 7897, target_tz: "America/Los_Angeles".into(), mihomo_group: None, mihomo_node: None });
+        assert!(!dup.ok && dup.message.contains("关联"));
+        assert_eq!(dup.store.profiles.len(), 2);
         assert_eq!(created.store.profiles.len(), 2);
         let second = created.store.profiles[1].clone();
         assert_ne!(second.store_uuid, DEFAULT_PRIMARY_STORE_UUID);
         assert!(second.cli_config_dir.is_some());
 
+        // Editing without touching the binding keeps it; "" clears it.
+        let keep = upsert_profile(&cfg, ProfileUpsertInput { id: Some(second.id.clone()), name: second.name.clone(), color: second.color.clone(), expected_ip: second.expected_ip.clone(), proxy_port: 7898, target_tz: "Asia/Tokyo".into(), mihomo_group: None, mihomo_node: None });
+        assert_eq!(keep.store.profiles[1].mihomo_node.as_deref(), Some("🇯🇵 日本 01"));
+
         let switched = switch_active_profile(&cfg, &second.id);
         assert!(switched.ok);
+        assert!(switched.message.contains("日本 01"));
         assert_eq!(switched.store.active_profile_id, second.id);
         let reloaded = ShieldConfig::from_home(home.clone());
         assert_eq!(reloaded.expected_ip, "104.28.1.9");
