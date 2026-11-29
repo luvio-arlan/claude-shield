@@ -807,6 +807,43 @@ def check_readme_boundary(errors: list[str]) -> None:
             errors.append(fail("README_BOUNDARY", f"README.md / SKILL.md capability boundary no longer mentions `{must}`.", "Keep the user-owned risk factors (payment card, phone number, usage policy) listed in both files."))
 
 
+def check_release_signing(errors: list[str]) -> None:
+    """Developer ID + notarization stay opt-in and fail closed; signing secrets never enter the repo."""
+    build = BUILD_SH.read_text(encoding="utf-8")
+    if "set -euo pipefail" not in build:
+        errors.append(fail("RELEASE_NOTARIZE_FAIL_CLOSED", "scripts/build-release.sh lost `set -euo pipefail`.", "Keep strict mode so any notarization step failure aborts the release."))
+    submit = build.find("notarytool submit")
+    if submit == -1 or build.find("stapler validate", submit) == -1:
+        errors.append(fail("RELEASE_NOTARIZE_FAIL_CLOSED", "scripts/build-release.sh must run `stapler validate` after `notarytool submit`.", "Use `notarize_and_staple` (submit --wait → staple → validate)."))
+    if build.find("shasum") < build.rfind("stapler"):
+        errors.append(fail("RELEASE_NOTARIZE_FAIL_CLOSED", "SHA256SUMS is computed before notarization/stapling finished.", "Compute SHA256SUMS last, after every artifact is stapled."))
+    tool = TOOLCHAIN_SH.read_text(encoding="utf-8")
+    sign_body = tool[tool.find("sign_shield_bundle() {"):tool.find("signing_team_id() {")]
+    dev_branch = sign_body[sign_body.find("return 0"):]
+    if "SHIELD_SIGN_IDENTITY" not in sign_body or "--deep --sign -" not in sign_body:
+        errors.append(fail("RELEASE_SIGN_OPT_IN", "toolchain.sh signing must default to ad-hoc and only use Developer ID when SHIELD_SIGN_IDENTITY is set.", "Keep `sign_shield_bundle` with the ad-hoc fallback."))
+    if "--options runtime" not in dev_branch or "--timestamp" not in dev_branch or any("--deep" in ln and "--verify" not in ln for ln in dev_branch.splitlines()):
+        errors.append(fail("RELEASE_SIGN_INSIDE_OUT", "Developer ID signing must be inside-out with hardened runtime + timestamp and no `--deep`.", "Sign Aegis.app → claude-shield-core → main app individually with `--options runtime --timestamp`."))
+    pf = (ROOT / "core" / "src" / "pf_guard.rs").read_text(encoding="utf-8")
+    if "pf_sign_verify::enforce_installed_helper" not in pf:
+        errors.append(fail("PF_HELPER_SIGNATURE", "pf_guard.rs no longer verifies the installed root helper signature.", "Call `crate::pf_sign_verify::enforce_installed_helper(PF_HELPER_PATH)` after the permission check."))
+
+    secret_re = re.compile(r"(--password\b|\.p12\b|AC_PASSWORD|-p 密码)")
+    exempt = {"docs/ROADMAP-v4.3.md", "scripts/garden-guard.py"}
+    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=False).stdout.split()
+    for rel in tracked:
+        path = ROOT / rel
+        if rel in exempt or not path.is_file() or path.suffix in {".png", ".icns", ".jpg", ".mp4", ".lock"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        m = secret_re.search(text)
+        if m:
+            errors.append(fail("NO_SIGNING_SECRETS", f"{rel} contains signing-secret pattern `{m.group(0)}`.", "Use `notarytool store-credentials` keychain profiles via SHIELD_NOTARY_PROFILE; never commit passwords or .p12 files."))
+
+
 def main() -> int:
     errors: list[str] = []
     check_swift_guardrails(errors)
@@ -823,6 +860,7 @@ def main() -> int:
     check_line_ratchet_and_markers(errors)
     check_gate_control_atomicity(errors)
     check_readme_boundary(errors)
+    check_release_signing(errors)
 
     if errors:
         print("❌ Garden Guardrails failed:\n", file=sys.stderr)
@@ -830,7 +868,7 @@ def main() -> int:
             print(err, file=sys.stderr)
         return 1
 
-    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, gate CAS atomicity, README capability boundary, single toolchain, shell syntax, <=800L, clean markers).")
+    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, gate CAS atomicity, README capability boundary, opt-in fail-closed notarization, single toolchain, shell syntax, <=800L, clean markers).")
     return 0
 
 

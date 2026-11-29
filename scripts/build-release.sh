@@ -19,13 +19,48 @@ ZIP_OUT="${DIST_DIR}/Claude-Shield-v${VERSION}-macOS-${ARCH}.zip"
 rm -rf "${DIST_DIR}"
 mkdir -p "${DIST_DIR}" "${DMG_STAGING}"
 
-echo "🦀 [1/3] Building native Rust core engine v${VERSION} (release, LTO + strip)..."
-(cd "${REPO_ROOT}/core" && MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --release --quiet)
+# Optional Developer ID + notarization (secrets live ONLY in the keychain / environment):
+#   SHIELD_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"
+#   SHIELD_NOTARY_PROFILE=<profile created by `xcrun notarytool store-credentials`>
+# Neither set → ad-hoc build exactly as before. Notarization requires a Developer ID identity.
+NOTARY_PROFILE="${SHIELD_NOTARY_PROFILE:-}"
+if [[ -n "${NOTARY_PROFILE}" && -z "${SHIELD_SIGN_IDENTITY:-}" ]]; then
+  echo "❌ SHIELD_NOTARY_PROFILE is set but SHIELD_SIGN_IDENTITY is not (ad-hoc builds cannot be notarized)." >&2
+  exit 1
+fi
+TEAM_ID="$(signing_team_id)"
+if [[ -n "${SHIELD_SIGN_IDENTITY:-}" && -z "${TEAM_ID}" ]]; then
+  echo "❌ SHIELD_SIGN_IDENTITY must look like 'Developer ID Application: Name (TEAMID)'." >&2
+  exit 1
+fi
 
-echo "🦅 [2/3] Assembling Claude Shield.app (SwiftUI + static Rust FFI) + embedded Aegis.app (WebKit), signed..."
+echo "🦀 [1/4] Building native Rust core engine v${VERSION} (release, LTO + strip)..."
+(cd "${REPO_ROOT}/core" && SHIELD_EXPECTED_TEAM_ID="${TEAM_ID}" MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --release --quiet)
+
+echo "🦅 [2/4] Assembling Claude Shield.app (SwiftUI + static Rust FFI) + embedded Aegis.app (WebKit), signed (${SHIELD_SIGN_IDENTITY:-ad-hoc})..."
 assemble_shield_bundle "${APP_DIR}" "${VERSION}"
 
-echo "📦 [3/3] Creating DMG & ZIP release artifacts..."
+# notarize_and_staple <artifact> <stapled bundle/dmg> — fail closed (set -e): submit --wait,
+# staple, then `stapler validate`; a rejected or unvalidated ticket aborts the whole release.
+notarize_and_staple() {
+  local submit="$1" target="$2"
+  xcrun notarytool submit "${submit}" --keychain-profile "${NOTARY_PROFILE}" --wait
+  xcrun stapler staple "${target}"
+  xcrun stapler validate "${target}"
+}
+
+if [[ -n "${NOTARY_PROFILE}" ]]; then
+  echo "🔏 [3/4] Notarizing Claude Shield.app (fail closed: nothing half-notarized ships)..."
+  APP_SUBMIT_ZIP="${DIST_DIR}/notary-submit.zip"
+  (cd "${DIST_DIR}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${APP_SUBMIT_ZIP}")
+  notarize_and_staple "${APP_SUBMIT_ZIP}" "${APP_DIR}"
+  rm -f "${APP_SUBMIT_ZIP}"
+  spctl -a -vv --type execute "${APP_DIR}"
+else
+  echo "ℹ️  [3/4] Notarization skipped (SHIELD_NOTARY_PROFILE not set)."
+fi
+
+echo "📦 [4/4] Creating DMG & ZIP release artifacts (from the stapled app when notarized)..."
 cp -R "${APP_DIR}" "${DMG_STAGING}/${APP_NAME}"
 ln -s /Applications "${DMG_STAGING}/Applications"
 
@@ -35,6 +70,14 @@ hdiutil create \
   -ov -format UDZO \
   -imagekey zlib-level=9 \
   "${DMG_OUT}" >/dev/null
+
+if [[ -n "${SHIELD_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --timestamp --sign "${SHIELD_SIGN_IDENTITY}" "${DMG_OUT}"
+fi
+if [[ -n "${NOTARY_PROFILE}" ]]; then
+  notarize_and_staple "${DMG_OUT}" "${DMG_OUT}"
+  spctl -a -vv --type open --context context:primary-signature "${DMG_OUT}"
+fi
 
 (cd "${DIST_DIR}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${ZIP_OUT}")
 (cd "${DIST_DIR}" && shasum -a 256 "$(basename "${DMG_OUT}")" "$(basename "${ZIP_OUT}")" > SHA256SUMS.txt)

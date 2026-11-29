@@ -139,7 +139,35 @@ assemble_shield_bundle() {
     cp "${TOOLCHAIN_ROOT}/assets/claude-spark-template.png" "${app_dir}/Contents/Resources/claude-spark-template.png"
   fi
   write_shield_info_plist "${app_dir}" "${version}" "app.icns"
-  codesign --force --deep --sign - "${app_dir}" >/dev/null
+  sign_shield_bundle "${app_dir}"
+}
+
+# sign_shield_bundle <Claude Shield.app>
+# No SHIELD_SIGN_IDENTITY  → ad-hoc `--sign -` (local dev + CI, unchanged behaviour).
+# SHIELD_SIGN_IDENTITY set → Developer ID, inside-out (never --deep): embedded Aegis.app, then the
+# Rust CLI (also the root pf helper source), then the main app — hardened runtime + secure timestamp.
+sign_shield_bundle() {
+  local app_dir="$1" identity="${SHIELD_SIGN_IDENTITY:-}"
+  if [[ -z "${identity}" ]]; then
+    codesign --force --deep --sign - "${app_dir}" >/dev/null
+    return 0
+  fi
+  local opts=(--force --options runtime --timestamp --sign "${identity}")
+  codesign "${opts[@]}" --entitlements "${TOOLCHAIN_ROOT}/browser/Aegis.entitlements" \
+    "${app_dir}/Contents/Helpers/Aegis.app"
+  codesign "${opts[@]}" --identifier com.local.claude.shield.core \
+    "${app_dir}/Contents/MacOS/claude-shield-core"
+  codesign "${opts[@]}" --entitlements "${TOOLCHAIN_ROOT}/app/Shield.entitlements" "${app_dir}"
+  codesign --verify --strict --deep --verbose=2 "${app_dir}"
+}
+
+# signing_team_id — TEAMID parsed from `Developer ID Application: Name (TEAMID)`; empty for ad-hoc.
+# Baked into the Rust core at compile time (SHIELD_EXPECTED_TEAM_ID) so the pf helper install can
+# refuse a binary that was re-signed or stripped down to ad-hoc.
+signing_team_id() {
+  local identity="${SHIELD_SIGN_IDENTITY:-}"
+  [[ "${identity}" =~ \(([A-Z0-9]{10})\)$ ]] && printf '%s' "${BASH_REMATCH[1]}"
+  return 0
 }
 
 # swap_app_bundle <staged.app> <destination.app> — atomic-as-possible replace (never writes over a

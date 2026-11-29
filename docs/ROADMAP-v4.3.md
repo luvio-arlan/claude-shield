@@ -153,3 +153,15 @@
 - `promo/index.html` 是 60 秒动画宣传片，页面内没有版本号或功能列表，无需改动。
 - 踩坑：`check.sh` 中 `proxy_gate` 的两个回环端口测试在 Claude Code 沙盒内会因禁止绑定本地端口而失败（`Operation not permitted`），在沙盒外运行全部通过；不是代码问题。
 - 踩坑：macOS 自带的 BSD `sed` 不支持 `\b`，批量替换版本号改用 `perl -pi`。
+
+### Phase 2 — 已完成（2026-11-29，Developer ID 路径待用户证书实测）
+
+- `toolchain.sh`：新增 `sign_shield_bundle`。未设置 `SHIELD_SIGN_IDENTITY` 时仍是 ad-hoc `--deep --sign -`；设置后由内而外签名（`Aegis.app` → `claude-shield-core` → 主 App），带 `--options runtime --timestamp`，不用 `--deep`，最后 `codesign --verify --strict --deep`。新增 `signing_team_id`，从身份字符串里解析 `(TEAMID)`。
+- Entitlements：`app/Shield.entitlements` 刻意留空（osascript 只用自身的 StandardAdditions 发通知、弹管理员授权框，不向其他 App 发 Apple Events）；`browser/Aegis.entitlements` 只给 `device.audio-input` / `device.camera`。开启 hardened runtime 后没有这两项，网页麦克风和摄像头会直接失效。**不给 `allow-jit`**：WKWebView 的 JIT 跑在 Apple 签名的 WebContent 进程里。
+- `build-release.sh`：设置了 `SHIELD_NOTARY_PROFILE` 但没有签名身份时直接报错退出。公证顺序是：App 打 zip → 提交并等待 → staple → validate → `spctl`；**再**用 staple 过的 App 生成 DMG → 签名 DMG → 公证 → staple → validate → `spctl`；最后才算 SHA256SUMS。一开始写成“只公证 DMG 再给 App staple”，这样 DMG 里装的 App 副本永远不会被 staple，已改正。
+- `pf_sign_verify.rs`：发布构建在编译期写入 `SHIELD_EXPECTED_TEAM_ID`（`option_env!`）。写入期望 TeamID 的构建里，安装后的 root helper 必须通过 `codesign --verify --strict`、带 `Developer ID Application` 证书、且 TeamID 一致，否则删除文件、安装失败（fail closed），被重签或剥成 ad-hoc 的二进制也会被拒绝。ad-hoc 构建只打印一条警告。`pf_guard.rs` 从 792 行降到 791 行。
+- README / SKILL.md：公证版直接双击打开；删除“右键 → 打开”的说明；保留一行“源码自建或未公证的包为 ad-hoc 签名，用 `xattr -cr` 放行”。新增可选的签名 + 公证构建命令示例。
+- 沉淀规则：`RELEASE_NOTARIZE_FAIL_CLOSED`（`set -euo pipefail`、`notarytool submit` 之后必须有 `stapler validate`、SHA256SUMS 必须最后算）、`RELEASE_SIGN_OPT_IN`、`RELEASE_SIGN_INSIDE_OUT`（Developer ID 分支除 `--verify` 外不能出现 `--deep`）、`PF_HELPER_SIGNATURE`、`NO_SIGNING_SECRETS`（扫描 git 跟踪文件；本文件和 guard 自身豁免）。每条规则都用“故意改坏”的方式验证过会报错。
+- 踩坑：`--deep` 规则第一版只匹配 `--deep --sign`，漏掉了 `--force --deep --options runtime`，改为按行检查。
+- 踩坑：在 zsh 里直接 `source scripts/toolchain.sh` 时，`BASH_SOURCE` / `BASH_REMATCH` 都不生效，必须用 `bash -c`。
+- **未验证**：本机没有 Developer ID 证书（`security find-identity` 结果为 0）。真正的签名 → 公证 → staple 链路需要用户配好证书后跑一次 `SHIELD_SIGN_IDENTITY=… SHIELD_NOTARY_PROFILE=… bash scripts/build-release.sh 4.3.0`，然后在另一台 Mac 上双击确认不弹安全提示。

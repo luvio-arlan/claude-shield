@@ -14,6 +14,7 @@ pub mod guard;
 pub mod latency;
 pub mod patrol;
 pub mod pf_guard;
+pub mod pf_sign_verify;
 pub mod probe;
 pub mod probe_pool;
 pub mod proc_audit;

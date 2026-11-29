@@ -42,7 +42,7 @@ description: >-
 2. 确认开启系统级防泄露（`pf` 防火墙，透明披露涉及系统路径）、原版隐藏与开机自启。
 3. 一键部署完成后即可直接打开 **Aegis 浏览器** 或安全启动 **Claude 桌面版**。
 
-> 开源本地签名首次打开如遇提示，执行 `xattr -cr "/Applications/Claude Shield.app"` 即可放行。
+> 正式发布包经 Developer ID 签名与 Apple 公证，可直接双击打开；源码自行构建为 ad-hoc 签名，首次打开如被拦截，执行 `xattr -cr "/Applications/Claude Shield.app"` 即可。
 
 ### 方式 B：源码部署或命令行初始化
 

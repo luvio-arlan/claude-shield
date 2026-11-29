@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Aegis (hardened runtime, Developer ID builds only). Minimal: WebKit JIT runs inside Apple-signed
+     WebContent XPC processes, so NO cs.allow-jit. Microphone / camera stay behind the per-site
+     WebKit permission prompt and the NS*UsageDescription strings in Info.plist. -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.audio-input</key><true/>
+  <key>com.apple.security.device.camera</key><true/>
+</dict>
+</plist>

@@ -409,13 +409,12 @@ fn install_root_helper_binary() -> Result<String, String> {
         .map_err(|e| format!("无法读取助手程序 {}: {}", source.display(), e))?;
     write_atomic_root_file(PF_HELPER_PATH, &bytes, 0o755)?;
 
-    let meta = fs::metadata(PF_HELPER_PATH)
-        .map_err(|e| format!("无法校验助手程序权限: {}", e))?;
+    let meta = fs::metadata(PF_HELPER_PATH).map_err(|e| format!("无法校验助手程序权限: {}", e))?;
     if meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
         let _ = fs::remove_file(PF_HELPER_PATH);
         return Err("系统防火墙助手权限校验失败（必须仅 root 可写）".to_string());
     }
-    Ok(PF_HELPER_PATH.to_string())
+    crate::pf_sign_verify::enforce_installed_helper(PF_HELPER_PATH).map(|_| PF_HELPER_PATH.to_string())
 }
 
 fn install_pf_launch_daemon(proxy_port: u16) -> Result<(), String> {

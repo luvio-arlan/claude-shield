@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Claude Shield (hardened runtime, Developer ID builds only). Intentionally EMPTY: the Rust core is
+     statically linked (no library validation exemption), osascript is only used for its own
+     StandardAdditions (notifications / administrator prompt), so no Apple Events entitlement. -->
+<plist version="1.0">
+<dict>
+</dict>
+</plist>
