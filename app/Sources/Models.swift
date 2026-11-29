@@ -570,6 +570,38 @@ struct ProfileActionOutcomeModel: Codable, Sendable {
     let store: ProfileStoreModel
 }
 
+// MARK: - 身份空间 entry + exit measurement — mirrors core/src/space_switch.rs + space_exit.rs
+
+struct SpaceSwitchOutcomeModel: Codable, Sendable {
+    let ok: Bool
+    let stage: String
+    let message: String
+    let from_name: String
+    let to_name: String
+    let expected_ip: String?
+    let observed_ip: String?
+    let store: ProfileStoreModel
+}
+
+struct SpaceSwitchInflightModel: Codable, Sendable, Equatable {
+    let from_id: String
+    let to_id: String
+    let prev_group: String?
+    let prev_node: String?
+    let started_at: Int64
+}
+
+struct SpaceExitMeasurementModel: Codable, Sendable, Equatable {
+    let ok: Bool
+    let message: String
+    let exit_ip: String
+    let country_code: String
+    let city: String
+    let detected_tz: String
+    let isp: String
+    let proxy_port: Int
+}
+
 // MARK: - Protection timeline (防护记录) — mirrors core/src/shield_events.rs
 
 struct ShieldEventModel: Codable, Sendable, Equatable, Hashable {

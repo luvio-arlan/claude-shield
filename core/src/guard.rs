@@ -572,6 +572,11 @@ pub fn spawn_hardened_claude_desktop(
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--lang=en-US",
     ]);
+    // Every non-primary 身份空间 gets its own Desktop data folder = its own Claude login.
+    if let Some(dir) = crate::profiles::desktop_user_data_dir(cfg, &active_profile(cfg)) {
+        let _ = fs::create_dir_all(&dir);
+        cmd.arg(format!("--user-data-dir={}", dir.display()));
+    }
     apply_hardened_env(&mut cmd, cfg);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())

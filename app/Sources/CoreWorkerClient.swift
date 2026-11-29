@@ -180,6 +180,27 @@ final class CoreWorkerClient: @unchecked Sendable {
         }
     }
 
+    /// 身份空间 actions (blocking — call off the main thread). See `core/src/space_exit.rs::dispatch`.
+    private func space(_ action: String, _ args: [String?]) -> UnsafeMutablePointer<CChar>? {
+        func with(_ i: Int, _ body: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+            guard i < args.count, let v = args[i] else { return body(nil) }
+            return v.withCString { body($0) }
+        }
+        return action.withCString { act in
+            with(0) { a in with(1) { b in with(2) { c in with(3) { d in claude_shield_space_json(act, a, b, c, d) } } } }
+        }
+    }
+
+    func beginSpaceSwitch(id: String) -> SpaceSwitchOutcomeModel? { decodeFFI(space("begin", [id]), as: SpaceSwitchOutcomeModel.self) }
+    func verifySpaceSwitch() -> SpaceSwitchOutcomeModel? { decodeFFI(space("verify", []), as: SpaceSwitchOutcomeModel.self) }
+    func rollbackSpaceSwitch() -> SpaceSwitchOutcomeModel? { decodeFFI(space("rollback", []), as: SpaceSwitchOutcomeModel.self) }
+    func spaceSwitchInflight() -> SpaceSwitchInflightModel? { decodeFFI(space("inflight", []), as: SpaceSwitchInflightModel.self) }
+    func spaceVerifiedTimes() -> [String: Int64]? { decodeFFI(space("verified", []), as: [String: Int64].self) }
+
+    func measureSpaceExit(port: Int, group: String?, node: String?, editingID: String?) -> SpaceExitMeasurementModel? {
+        decodeFFI(space("measure", [String(port), group, node, editingID]), as: SpaceExitMeasurementModel.self)
+    }
+
     func fetchEvents(since ts: Int64) -> [ShieldEventModel]? {
         decodeFFI(claude_shield_events_json(ts), as: [ShieldEventModel].self)
     }

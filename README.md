@@ -111,9 +111,10 @@
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
 - **`Claude-Shield-v4.3.0-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
 
-> 正式发布包使用 Developer ID 签名并经过 Apple 公证，拖入「应用程序」后直接双击即可打开。
->
-> 从源码自行构建（或任何未公证的包）为 ad-hoc 本地签名，首次打开如被 macOS 拦截，执行一次 `xattr -cr "/Applications/Claude Shield.app"` 即可。
+> **首次打开提示**：开源版本采用本地签名（暂未进行 Apple 公证），首次打开如遇 macOS 安全提示，执行一次即可永久放行：
+> ```bash
+> xattr -cr "/Applications/Claude Shield.app"
+> ```
 
 ### 2. 四步引导向导一键部署
 

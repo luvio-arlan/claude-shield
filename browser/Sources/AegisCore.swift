@@ -116,14 +116,6 @@ enum AegisCore {
         decode(claude_shield_profiles_json(), as: AegisProfileStoreModel.self)
     }
 
-    static func switchProfile(id: String) -> Bool {
-        struct SwitchAck: Decodable { let ok: Bool }
-        let res = id.withCString { ptr in
-            decode(claude_shield_profile_switch_json(ptr), as: SwitchAck.self)
-        }
-        return res?.ok ?? false
-    }
-
     static func markRunning(_ running: Bool) {
         _ = claude_shield_aegis_mark_running(running)
     }

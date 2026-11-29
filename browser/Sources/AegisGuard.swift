@@ -87,24 +87,16 @@ final class AegisGuard: ObservableObject {
         }
     }
 
-    /// Switch the active identity space and cleanly relaunch Aegis so WebKit initializes the new
-    /// isolated `WKWebsiteDataStore(forIdentifier:)` & process-pool timezone cleanly.
+    /// Switch the active identity space through Claude Shield's one fail-closed transition
+    /// (pause → close this space's apps → select node → verify → reopen, or return automatically),
+    /// which reopens Aegis in the new space once its exit verifies.
     func switchProfileAndRelaunch(id: String) {
-        guard id != identity?.profile_id else { return }
-        Task.detached(priority: .userInitiated) {
-            let ok = AegisCore.switchProfile(id: id)
-            await MainActor.run {
-                guard ok else { return }
-                let appURL = Bundle.main.bundleURL
-                if appURL.pathExtension == "app" {
-                    let proc = Process()
-                    proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-                    proc.arguments = ["-c", "sleep 0.35; /usr/bin/open -a \"$1\"", "--", appURL.path]
-                    try? proc.run()
-                }
-                NSApp.terminate(nil)
-            }
-        }
+        guard id != identity?.profile_id,
+              id.range(of: "^(primary|id-[0-9a-f]{4,32})$", options: .regularExpression) != nil else { return }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        proc.arguments = ["-n", "-b", "com.local.claude.shield", "--args", "--enter-space", id, "--then", "aegis"]
+        try? proc.run()
     }
 
     private func apply(runtime rt: AegisRuntimeModel?) {

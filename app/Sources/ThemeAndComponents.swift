@@ -480,3 +480,25 @@ struct VisualEffectView: NSViewRepresentable {
         nsView.blendingMode = blendingMode
     }
 }
+
+
+// MARK: - Console scroll container (+ offscreen snapshot mode for README screenshots)
+
+@MainActor
+enum ShieldSnapshot {
+    /// Only set by the offscreen README renderer: `ImageRenderer` cannot draw NSScrollView-backed
+    /// content, so the Console lays its page out flat instead. Never touched by the running app.
+    static var isRendering = false
+}
+
+struct ShieldConsoleScroll<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if ShieldSnapshot.isRendering {
+            content().frame(maxHeight: .infinity, alignment: .top)
+        } else {
+            ScrollView(.vertical, showsIndicators: false) { content() }
+        }
+    }
+}

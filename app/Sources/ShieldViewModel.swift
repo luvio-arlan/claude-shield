@@ -25,6 +25,9 @@ final class ShieldViewModel: ObservableObject {
     @Published var isOpeningAegis: Bool = false
     @Published var isTogglingPf: Bool = false
     @Published var isMutatingProfile: Bool = false
+    /// True while a 身份空间 is being entered or its exit measured: the gate is paused on purpose,
+    /// so breach handling and toasts stay quiet (SpaceTransition shows the one progress view).
+    var spaceTransitionActive = false
     @Published var dismissedPfReminder: Bool {
         didSet { UserDefaults.standard.set(dismissedPfReminder, forKey: "dismissedPfReminder") }
     }
@@ -224,6 +227,8 @@ final class ShieldViewModel: ObservableObject {
 
     func startMonitoring(initialFullProbe: Bool = false) {
         MihomoNodeSwitcher.shared.attach(vm: self)
+        SpaceTransition.shared.attach(vm: self)
+        SpaceLaunchers.shared.attach(vm: self)
         refresh(force: true, mode: initialFullProbe ? .full : .light)
         rescheduleTimer()
         runAutopilot()
@@ -611,6 +616,8 @@ final class ShieldViewModel: ObservableObject {
             }
             return
         }
+        // Entering a space / measuring its exit: the mismatch is expected and the gate is paused.
+        if spaceTransitionActive { return }
 
         if self.autoKillOnBreach {
             var killedAllSessions = false
@@ -752,6 +759,7 @@ final class ShieldViewModel: ObservableObject {
     }
 
     func showToast(_ msg: String) {
+        guard !spaceTransitionActive else { return }
         toastDismissTask?.cancel()
         withAnimation(.easeInOut(duration: 0.2)) {
             toastMessage = msg

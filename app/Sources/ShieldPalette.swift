@@ -243,6 +243,8 @@ struct ShieldPalette {
         case "amber": return warnAmber
         case "indigo":
             return isDark ? Color(red: 0.49, green: 0.60, blue: 0.98) : Color(red: 0.31, green: 0.39, blue: 0.82)
+        case "violet":
+            return isDark ? Color(red: 0.70, green: 0.56, blue: 0.98) : Color(red: 0.49, green: 0.33, blue: 0.82)
         case "coral":
             return isDark ? Color(red: 0.95, green: 0.54, blue: 0.44) : Color(red: 0.82, green: 0.36, blue: 0.26)
         case "teal":

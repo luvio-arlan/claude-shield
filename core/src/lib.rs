@@ -32,6 +32,8 @@ pub mod purity_score;
 pub mod risk_level;
 pub mod setup;
 pub mod shield_events;
+pub mod space_exit;
+pub mod space_switch;
 pub mod uninstall;
 pub mod worker;
 

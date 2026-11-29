@@ -32,6 +32,9 @@ struct ShieldDashboardView: View {
     @StateObject var draftProfilePort = LocalState("7897")
     @StateObject var draftProfileTZ = LocalState("America/Los_Angeles")
     @StateObject var profileEditorError = LocalState<String?>(nil)
+    @StateObject var draftProfileNode = LocalState<String?>(nil)
+    @StateObject var profileMeasure = LocalState<SpaceExitMeasurementModel?>(nil)
+    @ObservedObject var spaceTransition = SpaceTransition.shared
 
     var isDark: Bool { colorScheme == .dark }
     var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
@@ -335,7 +338,7 @@ struct ShieldDashboardView: View {
                     let contentWidth = max(480, geo.size.width - 48)
                     let useThreeMatrixCols = contentWidth >= 560
 
-                    ScrollView(.vertical, showsIndicators: false) {
+                    ShieldConsoleScroll {
                         VStack(alignment: .leading, spacing: 14) {
                             if shouldShowSettingsUpdateCard && nav.selectedSection != .settings {
                                 settingsUpdateCard

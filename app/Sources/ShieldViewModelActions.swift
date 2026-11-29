@@ -565,6 +565,14 @@ extension ShieldViewModel {
     ) {
         guard !isMutatingProfile else { return }
         isMutatingProfile = true
+        // Only a changed exit / port / time zone needs a fresh probe; a name, color or node-binding
+        // edit must not flash the radar through "检测中 / 异常".
+        let before = profileStore?.profiles.first { $0.id == id }
+        let networkChanged = before.map { $0.expected_ip != expectedIP || $0.proxy_port != proxyPort || $0.target_tz != targetTZ } ?? true
+        let quietMessage: String? = {
+            guard !networkChanged, let binding else { return nil }
+            return binding.node.isEmpty ? "已取消节点绑定" : "已绑定节点「\(binding.node)」，切换到这个身份时会自动选中它"
+        }()
         Task.detached(priority: .userInitiated) {
             let res = RustCoreBridge.upsertProfile(
                 id: id,
@@ -580,10 +588,10 @@ extension ShieldViewModel {
                 self.isMutatingProfile = false
                 if let res {
                     self.profileStore = res.store
-                    self.showToast(res.message)
+                    self.showToast(res.ok ? (quietMessage ?? res.message) : res.message)
                     if res.ok {
                         if let freshAegis { self.applyAegisStatus(freshAegis) }
-                        self.refresh(force: true, mode: .full, resetPool: true)
+                        if networkChanged { self.refresh(force: true, mode: .full, resetPool: true) }
                     }
                     completion?(res.ok, res.message)
                 } else {
@@ -594,30 +602,9 @@ extension ShieldViewModel {
         }
     }
 
-    func switchProfile(id: String) {
-        guard !isMutatingProfile else { return }
-        isMutatingProfile = true
-        Task.detached(priority: .userInitiated) {
-            let res = RustCoreBridge.switchProfile(id: id)
-            let freshAegis = RustCoreBridge.fetchAegisStatus()
-            let freshGate = RustCoreBridge.fetchGateDaemonStatus()
-            await MainActor.run {
-                self.isMutatingProfile = false
-                if let res {
-                    self.profileStore = res.store
-                    self.showToast(res.message)
-                    if res.ok {
-                        if let freshAegis { self.applyAegisStatus(freshAegis) }
-                        if let freshGate { self.gateStatus = freshGate }
-                        if let target = res.store.profiles.first(where: { $0.id == id }) {
-                            MihomoNodeSwitcher.shared.selectBoundNode(of: target)
-                        }
-                        self.refresh(force: true, mode: .full, resetPool: true)
-                        self.refreshPurity(silent: true)
-                    }
-                }
-            }
-        }
+    /// Every identity switch goes through the one fail-closed transaction with automatic return.
+    func switchProfile(id: String, then: SpaceTransition.Then = .none) {
+        SpaceTransition.shared.enter(id: id, then: then)
     }
 
     func deleteProfile(id: String) {

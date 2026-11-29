@@ -600,8 +600,23 @@ pub unsafe extern "C" fn claude_shield_profile_upsert_json(
         mihomo_group: c_str_opt(mihomo_group).map(String::from),
         mihomo_node: c_str_opt(mihomo_node).map(String::from),
     };
+    if let Err(message) = crate::space_exit::guard_upsert(&cfg, input.id.as_deref(), &input.expected_ip) {
+        let out = crate::profiles::ProfileActionOutcome { ok: false, message, store: load_profiles(&cfg) };
+        return into_raw_c_string(serde_json::to_string(&out).ok());
+    }
     let out = upsert_profile(&cfg, input);
     into_raw_c_string(serde_json::to_string(&out).ok())
+}
+
+/// 身份空间 actions: `begin`(id) · `verify` · `rollback` · `inflight` · `verified` ·
+/// `measure`(port, group, node, editing id). Blocking; call off the main thread.
+///
+/// # Safety
+/// Every pointer must either be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_space_json(action: *const c_char, a: *const c_char, b: *const c_char, c: *const c_char, d: *const c_char) -> *mut c_char {
+    let cfg = ShieldConfig::load();
+    into_raw_c_string(crate::space_exit::dispatch(&cfg, c_str_opt(action).unwrap_or(""), [c_str_opt(a), c_str_opt(b), c_str_opt(c), c_str_opt(d)]))
 }
 
 /// Switch the active identity space across Claude Shield, CLI, Desktop and Aegis.

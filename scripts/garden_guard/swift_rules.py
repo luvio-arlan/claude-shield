@@ -338,5 +338,32 @@ def check_identity_spaces(errors: list[str]) -> None:
     begin = section[section.find("func beginNewIdentity"):section.find("private var newIdentityEditor")]
     if 'draftProfileIP.value = ""' not in begin:
         errors.append(fail("PROFILE_UNIQUE_EXIT", "New identity editor prefills the current exit IP.", "Start with an empty IP; a new identity needs a different node's exit."))
+    actions = (APP_SOURCES_DIR / "ShieldViewModelActions.swift").read_text(encoding="utf-8")
+    up = actions[actions.find("func upsertProfile("):actions.find("func switchProfile(")]
+    if "if networkChanged { self.refresh(" not in up or "&& network_changed" not in profiles_rs:
+        errors.append(fail("PROFILE_QUIET_EDIT", "A name/color/node-binding edit re-probes the exit (radar flashes 异常).", "Only re-apply + refresh when expected_ip / proxy_port / target_tz actually change (Swift `networkChanged`, Rust `network_changed`)."))
     if re.search(r"^\s*case profiles\b", state, re.M):
         errors.append(fail("PROFILE_SINGLE_EDITOR", "A separate 身份空间 Console page is back.", "Identities live in 防护设置 → 出口与身份空间 so an exit is edited in exactly one place."))
+
+
+def check_space_transition(errors: list[str]) -> None:
+    """身份空间 entry: ONE fail-closed transaction with auto-return, measured exits, own Desktop login."""
+    actions = (APP_SOURCES_DIR / "ShieldViewModelActions.swift").read_text(encoding="utf-8")
+    switch = actions[actions.find("func switchProfile("):actions.find("func deleteProfile(")]
+    if "SpaceTransition.shared.enter(" not in switch or "RustCoreBridge.switchProfile" in switch:
+        errors.append(fail("SPACE_SINGLE_TRANSITION", "ShieldViewModel.switchProfile no longer goes through SpaceTransition.", "Every identity switch must run core/src/space_switch.rs (pause → node → verify → reopen, or auto-return)."))
+    for p in browser_swift_files():
+        if "claude_shield_profile_switch_json" in p.read_text(encoding="utf-8"):
+            errors.append(fail("SPACE_SINGLE_TRANSITION", f"browser/Sources/{p.name} switches identities directly.", "Aegis asks Claude Shield (`--enter-space <id> --then aegis`) so the switch verifies and can return automatically."))
+    vm = (APP_SOURCES_DIR / "ShieldViewModel.swift").read_text(encoding="utf-8")
+    apply = vm[vm.find("func applyTelemetryResult("):]
+    quiet, breach = apply.find("if spaceTransitionActive { return }"), apply.find("if self.autoKillOnBreach {")
+    if quiet == -1 or breach == -1 or quiet > breach or "guard !spaceTransitionActive else { return }" not in vm:
+        errors.append(fail("SPACE_QUIET_TRANSITION", "Breach handling / toasts can fire while a space is being entered.", "Return before `autoKillOnBreach` and drop toasts while `spaceTransitionActive` (the gate is paused on purpose)."))
+    ffi = (ROOT / "core" / "src" / "ffi.rs").read_text(encoding="utf-8")
+    upsert = ffi[ffi.find("fn claude_shield_profile_upsert_json"):ffi.find("fn claude_shield_space_json")]
+    if "space_exit::guard_upsert" not in upsert:
+        errors.append(fail("SPACE_MEASURED_EXIT", "The profile upsert FFI accepts an exit IP Shield never measured.", "Call `crate::space_exit::guard_upsert` first: a typed-in IP that does not exist must never become a space."))
+    guard_rs = (ROOT / "core" / "src" / "guard.rs").read_text(encoding="utf-8")
+    if "desktop_user_data_dir" not in guard_rs or "--user-data-dir=" not in guard_rs:
+        errors.append(fail("SPACE_OWN_DESKTOP_LOGIN", "Claude Desktop is launched without the space's own data folder.", "Pass `--user-data-dir` from `profiles::desktop_user_data_dir` so each space has its own Desktop login (primary keeps the default)."))

@@ -69,7 +69,7 @@ pub struct ProfileUpsertInput {
 
 fn sanitize_color(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "jade" | "amber" | "indigo" | "coral" | "teal" | "slate" => {
+        "jade" | "amber" | "indigo" | "violet" | "coral" | "teal" | "slate" => {
             raw.trim().to_ascii_lowercase()
         }
         _ => "jade".to_string(),
@@ -375,6 +375,10 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
     let clean_binding = |v: &Option<String>| v.as_ref().map(|s| s.trim().chars().take(128).collect::<String>());
     let (new_group, new_node) = (clean_binding(&input.mihomo_group), clean_binding(&input.mihomo_node));
 
+    // Exit, port and time zone of the profile BEFORE this edit: if none of them change (only the
+    // name, color or node binding did), the live network config is left alone — no rewrite, no
+    // cache wipe, no re-probe, so the radar never flashes "异常" for a cosmetic edit.
+    let before_net = target_id.as_ref().and_then(|id| store.profiles.iter().find(|p| &p.id == id)).map(|p| (p.expected_ip.clone(), p.proxy_port, p.target_tz.clone()));
     let (is_update, saved_profile) = if let Some(ref existing_id) = target_id {
         if let Some(existing) = store.profiles.iter_mut().find(|p| &p.id == existing_id) {
             existing.name = name;
@@ -431,7 +435,8 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
         };
     }
 
-    if saved_profile.id == store.active_profile_id {
+    let network_changed = before_net != Some((saved_profile.expected_ip.clone(), saved_profile.proxy_port, saved_profile.target_tz.clone()));
+    if saved_profile.id == store.active_profile_id && network_changed {
         if let Err(e) = apply_active_profile_to_disk(cfg, &saved_profile, false) {
             return ProfileActionOutcome {
                 ok: false,
@@ -439,6 +444,8 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
                 store,
             };
         }
+    } else if saved_profile.id == store.active_profile_id {
+        // Cosmetic / binding-only edit of the active identity: nothing on disk to re-apply.
     } else if let Some(ref cli_dir) = saved_profile.cli_config_dir {
         let dir_path = PathBuf::from(cli_dir);
         let _ = fs::create_dir_all(&dir_path);
@@ -457,6 +464,22 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
 }
 
 pub fn switch_active_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutcome {
+    switch_active_inner(cfg, profile_id, true)
+}
+
+/// Space-entry transaction (`space_switch.rs`): the gate is already PAUSED and the old space's
+/// apps are closed by the caller, so only rewrite the active identity on disk.
+pub(crate) fn switch_active_profile_paused(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutcome {
+    switch_active_inner(cfg, profile_id, false)
+}
+
+/// Claude Desktop (Electron) data folder of a space: `None` for the primary identity, which keeps
+/// Desktop's own default folder so existing logins survive untouched.
+pub fn desktop_user_data_dir(cfg: &ShieldConfig, profile: &IdentityProfile) -> Option<PathBuf> {
+    (!profile.is_primary).then(|| cfg.config_dir.join("profiles").join(&profile.id).join("desktop-data"))
+}
+
+fn switch_active_inner(cfg: &ShieldConfig, profile_id: &str, trip: bool) -> ProfileActionOutcome {
     let mut store = load_profiles(cfg);
     let trimmed = profile_id.trim();
     let Some(target) = store.profiles.iter().find(|p| p.id == trimmed).cloned() else {
@@ -475,7 +498,7 @@ pub fn switch_active_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileAct
             store,
         };
     }
-    if let Err(e) = apply_active_profile_to_disk(cfg, &target, true) {
+    if let Err(e) = apply_active_profile_to_disk(cfg, &target, trip) {
         return ProfileActionOutcome {
             ok: false,
             message: e,
@@ -518,6 +541,10 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
             message: "主身份空间不可删除，你可以直接编辑它的 IP 与时区".to_string(),
             store,
         };
+    }
+    // The space you're in still has Claude Desktop / Aegis running on its data: leave it first.
+    if store.profiles[idx].id == store.active_profile_id || crate::space_switch::load_inflight(cfg).is_some() {
+        return ProfileActionOutcome { ok: false, message: "你正在使用这个空间（或正在切换中），请先进入其他空间再删除它".to_string(), store };
     }
 
     let removed = store.profiles.remove(idx);
@@ -629,6 +656,13 @@ mod tests {
         assert_ne!(second.store_uuid, DEFAULT_PRIMARY_STORE_UUID);
         assert!(second.cli_config_dir.is_some());
 
+        // Binding-only edit of the ACTIVE identity must leave the live network files alone.
+        fs::write(cfg.config_dir.join("last_telemetry.json"), "{}").expect("seed cache");
+        let primary = load_profiles(&cfg).profiles.into_iter().find(|p| p.is_primary).expect("primary");
+        let bound = upsert_profile(&cfg, ProfileUpsertInput { id: Some(primary.id.clone()), name: primary.name.clone(), color: primary.color.clone(), expected_ip: primary.expected_ip.clone(), proxy_port: primary.proxy_port, target_tz: primary.target_tz.clone(), mihomo_group: Some("Proxy".into()), mihomo_node: Some("🇺🇸 美国 01".into()) });
+        assert!(bound.ok);
+        assert!(cfg.config_dir.join("last_telemetry.json").exists(), "binding-only edit wiped the telemetry cache");
+
         // Editing without touching the binding keeps it; "" clears it.
         let keep = upsert_profile(&cfg, ProfileUpsertInput { id: Some(second.id.clone()), name: second.name.clone(), color: second.color.clone(), expected_ip: second.expected_ip.clone(), proxy_port: 7898, target_tz: "Asia/Tokyo".into(), mihomo_group: None, mihomo_node: None });
         assert_eq!(keep.store.profiles[1].mihomo_node.as_deref(), Some("🇯🇵 日本 01"));
@@ -645,6 +679,9 @@ mod tests {
         let del_primary = delete_profile(&reloaded, PRIMARY_PROFILE_ID);
         assert!(!del_primary.ok);
 
+        let in_use = delete_profile(&reloaded, &second.id);
+        assert!(!in_use.ok, "deleting the space you're in must be refused");
+        assert!(switch_active_profile(&reloaded, PRIMARY_PROFILE_ID).ok);
         let deleted = delete_profile(&reloaded, &second.id);
         assert!(deleted.ok);
         assert_eq!(deleted.store.profiles.len(), 1);

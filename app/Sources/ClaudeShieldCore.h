@@ -30,6 +30,7 @@ char *claude_shield_profiles_json(void);
 char *claude_shield_profile_upsert_json(const char *id, const char *name, const char *color, const char *expected_ip, uint16_t proxy_port, const char *target_tz, const char *mihomo_group, const char *mihomo_node);
 char *claude_shield_profile_switch_json(const char *id);
 char *claude_shield_profile_delete_json(const char *id);
+char *claude_shield_space_json(const char *action, const char *a, const char *b, const char *c, const char *d);
 char *claude_shield_events_json(int64_t since_ts);
 char *claude_shield_events_weekly_summary_json(void);
 char *claude_shield_phone_check_start_json(void);

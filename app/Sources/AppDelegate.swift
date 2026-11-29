@@ -6,6 +6,16 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static let reopenNotification = Notification.Name("com.local.claude.shield.launchDesktop")
+    /// A space launcher (or Aegis) asked to enter a 身份空间: userInfo `id` + `then`.
+    private static let enterSpaceNotification = Notification.Name("com.local.claude.shield.enterSpace")
+
+    /// `--enter-space <id> [--then desktop|aegis]` from a generated space launcher.
+    private static var enterSpaceRequest: (id: String, then: SpaceTransition.Then)? {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--enter-space"), i + 1 < args.count else { return nil }
+        let thenArg = args.firstIndex(of: "--then").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+        return (args[i + 1], SpaceTransition.Then(rawValue: thenArg ?? "") ?? .none)
+    }
     private static let statusTitleAttrs: [NSAttributedString.Key: Any] = [
         .font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium),
         .baselineOffset: 0.2
@@ -27,7 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var lastStatusLatencyMs: Int?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let radarOnly = CommandLine.arguments.contains("--radar-only")
+        let spaceRequest = Self.enterSpaceRequest
+        let radarOnly = CommandLine.arguments.contains("--radar-only") || spaceRequest != nil
 
         if let icnsURL = Bundle.main.url(forResource: "app", withExtension: "icns"),
            let icon = NSImage(contentsOf: icnsURL) {
@@ -38,7 +49,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
                 .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
             if !others.isEmpty {
-                if !radarOnly {
+                if let req = spaceRequest {
+                    DistributedNotificationCenter.default().postNotificationName(
+                        Self.enterSpaceNotification, object: nil,
+                        userInfo: ["id": req.id, "then": req.then.rawValue], deliverImmediately: true
+                    )
+                } else if !radarOnly {
                     DistributedNotificationCenter.default().post(name: Self.reopenNotification, object: nil)
                 }
                 NSApp.terminate(nil)
@@ -52,6 +68,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self,
             selector: #selector(handleExternalLaunchRequest),
             name: Self.reopenNotification,
+            object: nil
+        )
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(handleEnterSpaceRequest(_:)),
+            name: Self.enterSpaceNotification,
             object: nil
         )
 
@@ -89,6 +111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let willShowConsole = RustCoreBridge.needsInitialSetup || !radarOnly
         viewModel.startMonitoring(initialFullProbe: willShowConsole)
         hasCompletedInitialLaunch = true
+        if let req = spaceRequest, !RustCoreBridge.needsInitialSetup {
+            SpaceTransition.shared.enter(id: req.id, then: req.then)
+        }
 
         if RustCoreBridge.needsInitialSetup {
             dashboardController.show(viewModel: viewModel, section: .settings, isFirstRun: true)
@@ -228,6 +253,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             dashboardController.show(viewModel: viewModel, section: dashboardController.currentSection, isFirstRun: false)
         }
         return true
+    }
+
+    @objc private func handleEnterSpaceRequest(_ note: Notification) {
+        guard let id = note.userInfo?["id"] as? String else { return }
+        let then = SpaceTransition.Then(rawValue: note.userInfo?["then"] as? String ?? "") ?? .none
+        SpaceTransition.shared.enter(id: id, then: then)
     }
 
     @objc private func handleExternalLaunchRequest() {

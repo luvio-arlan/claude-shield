@@ -99,7 +99,11 @@ struct ShieldPopoverView: View {
         .fixedSize(horizontal: false, vertical: true)
         .background(
             ZStack(alignment: .top) {
-                VisualEffectView(material: .popover, blendingMode: .behindWindow)
+                if ShieldSnapshot.isRendering {
+                    palette.canvasBg // offscreen README renderer cannot draw NSVisualEffectView
+                } else {
+                    VisualEffectView(material: .popover, blendingMode: .behindWindow)
+                }
                 palette.popoverGlassWash
                 palette.topAtmosphereGlow(isSafe: vm.snapshot.isSafe)
                     .frame(height: 150)
@@ -157,6 +161,8 @@ struct ShieldPopoverView: View {
                     Text(vm.snapshot.isSafe ? "防护正常运行" : "检测到出口异常")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(inkPrimary)
+                        .lineLimit(1)
+                        .fixedSize() // the title never wraps; the identity name truncates instead
 
                     Text(vm.snapshot.isSafe ? "正常" : "已拦截")
                         .font(ShieldType.caption2Semibold)
@@ -171,6 +177,8 @@ struct ShieldPopoverView: View {
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(labelColor)
                             .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(-1)
                     }
                 }
 
