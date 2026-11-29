@@ -872,6 +872,14 @@ def check_shield_events_privacy(errors: list[str]) -> None:
         errors.append(fail("EVENTS_OFF_HOT_PATH", "shield_events.rs lost its ring buffer / 2000-line cap.", "Keep `record()` I/O-free (ring buffer) and the 2000-line rotation cap."))
 
 
+def check_user_local_clock(errors: list[str]) -> None:
+    """Shield's own UI shows the user's macOS clock, never a `TZ` inherited from a shell profile."""
+    main_swift = (APP_SOURCES_DIR / "main.swift").read_text(encoding="utf-8")
+    unset = main_swift.find('unsetenv("TZ")')
+    if unset == -1 or "resetSystemTimeZone" not in main_swift or unset > main_swift.find("NSApplication.shared"):
+        errors.append(fail("UI_USER_LOCAL_CLOCK", "app/Sources/main.swift no longer drops an inherited `TZ` before startup.", "Call `unsetenv(\"TZ\")` + `NSTimeZone.resetSystemTimeZone()` before `NSApplication.shared` so 防护记录 and all timestamps use the Mac's own time zone."))
+
+
 def main() -> int:
     errors: list[str] = []
     check_swift_guardrails(errors)
@@ -890,6 +898,7 @@ def main() -> int:
     check_readme_boundary(errors)
     check_release_signing(errors)
     check_shield_events_privacy(errors)
+    check_user_local_clock(errors)
 
     if errors:
         print("❌ Garden Guardrails failed:\n", file=sys.stderr)

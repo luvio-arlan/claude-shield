@@ -198,3 +198,4 @@
 - 4 张统计卡各加一行说明（例如“暂停期间被挡下的连接尝试”）；首次加载显示骨架屏，不再闪一下空状态。
 - 后端：守护进程如果在断流状态下重启，flusher 启动时会根据当前闸门状态重新标记“有待恢复的暂停”，之后的恢复不会漏记。
 - 验证方式：用 `ImageRenderer` 小程序加模拟数据，渲染了浅色 / 深色、宽 / 窄、有记录 / 无记录、暂停中几种状态；然后 `dev-reload` 安装到本机。
+- 时间显示修复（用户反馈“按美国时间显示”）：原因是 shell 配置里为 Claude Code 注入了 `TZ=America/Los_Angeles`，`dev-reload.sh` 或终端用 `open -a` 启动 App 时把它继承了过去，于是 `DateFormatter`、`Calendar` 和 Rust 的 `chrono::Local` 都显示成洛杉矶时间（开机自启时则不会，所以表现不稳定）。修复：`main.swift` 启动时先 `unsetenv("TZ")` 再 `NSTimeZone.resetSystemTimeZone()`。Claude 桌面版（`guard.rs` 显式设置 `TZ`）和 Aegis（`AegisEngine` 从配置读取时区）不依赖这个继承，不受影响。规则 `UI_USER_LOCAL_CLOCK`。
