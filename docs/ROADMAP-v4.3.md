@@ -139,3 +139,17 @@
 
 - **Windows 版**：需要单独开会话做可行性评估。第一步只做两件事：① `cargo check --target x86_64-pc-windows-msvc`，统计哪些模块只能在 macOS 上用（pf、launchctl、vnode 等），给它们加 `cfg` 隔离；② 写 `docs/WINDOWS-PORT.md`，确定 pf → WFP、LaunchAgent → Windows 服务、SwiftUI → WinUI 3 / Tauri 的替代方案。UI 层需要重写，工作量远大于 v4.3 整体。
 - **原生 iOS App**：不做（无法控制其他 App，国区 App Store 不允许 VPN 类 App 上架）。手机端由 Phase 4 的网页体检覆盖。
+
+---
+
+## 执行记录
+
+### Phase 1 — 已完成（2026-11-29）
+
+- 版本统一升到 `4.3.0`：`core/Cargo.toml` + `Cargo.lock`、`Updater.swift` 兜底版本、README 下载文件名与 `build-release.sh 4.3.0` 示例、SKILL.md `v4.3`。
+- README 在「为什么需要 Claude Shield？」之后插入定稿的「能力边界」一节；SKILL.md 同步加一段能力边界说明。
+- 新增 `check_readme_boundary`（`README_BOUNDARY`）：README 必须有 `## 能力边界` 和 `只做一件事`；README 与 SKILL.md 都必须列出 `付款卡` / `手机号` / `使用政策` 这几项用户自担因素。
+- **刻意推迟**：第 3 步（「核心技术亮点」「界面预览」写入 Phase 3–5 新功能）和第 4 步中 SKILL.md 的新功能表格行，挪到对应 Phase 落地之后再写——提前写进去就是在宣传还不存在的功能，违反「零虚标」原则。
+- `promo/index.html` 是 60 秒动画宣传片，页面内没有版本号或功能列表，无需改动。
+- 踩坑：`check.sh` 中 `proxy_gate` 的两个回环端口测试在 Claude Code 沙盒内会因禁止绑定本地端口而失败（`Operation not permitted`），在沙盒外运行全部通过；不是代码问题。
+- 踩坑：macOS 自带的 BSD `sed` 不支持 `\b`，批量替换版本号改用 `perl -pi`。

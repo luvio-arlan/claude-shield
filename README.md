@@ -62,6 +62,23 @@
 
 ---
 
+## 能力边界：我们只做一件事，并把它做到极致
+
+> [!IMPORTANT]
+> **Claude Shield 专注于「网络与运行环境」这一层。** 它确保你的每一个请求都从干净、稳定、前后一致的出口发出，绝不因系统细节暴露真实环境；但网络之外的账号风控因素，不在任何网络工具的能力范围内。
+
+| ✅ Claude Shield 全权负责 | ⚠️ 需要你自己把关 |
+|---|---|
+| 出口 IP 纯净度与稳定性 | 付款卡的发卡地区与账单地址 |
+| 休眠唤醒、断网、节点漂移瞬间的裸连 | 注册与验证用的手机号 |
+| DNS / IPv6 / QUIC / WebRTC 旁路泄露 | 账号使用行为（频繁切换、共享、批量注册） |
+| 时区、语言与出口地区一致 | 多个账号之间的支付与身份关联 |
+| 多账号之间的 Cookie 与配置隔离 | 违反 Anthropic 使用政策的内容 |
+
+**一句话：Shield 让「网络环境」不再成为短板，其余交给良好的使用习惯。**
+
+---
+
 ## 核心技术亮点
 
 - **0ms 断线保护（无锁 CAS 闸门）**：闸门状态打包在单个原子字中，所有切换走 compare-and-swap，任何并发重载都无法把「已断开」覆盖回「放行」；断网指令先广播 TCP `RST` 再落盘，状态文件原子写入（tmp + rename），即使崩溃或文件损坏也只会保持断开。`Interactive` QoS LaunchAgent + 64KB 转发缓冲，杜绝直连原代理端口绕过。
@@ -78,7 +95,7 @@
 ### 1. 下载安装
 
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v4.2.1-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
+- **`Claude-Shield-v4.3.0-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
 
 > **首次打开提示**：开源版本采用本地签名（未购买 Apple 付费公证证书），首次打开如遇 macOS 安全提示，执行一次即可永久放行：
 > ```bash
@@ -162,7 +179,7 @@ cd claude-shield
 ./scripts/dev-reload.sh
 
 # 打包独立的 macOS .app / .dmg / .zip 与 SHA256SUMS.txt（输出至 dist/）
-bash scripts/build-release.sh 4.2.1
+bash scripts/build-release.sh 4.3.0
 ```
 
 > 支持作为 AI Agent Skill 集成使用：将根目录 [SKILL.md](./SKILL.md) 同步至 `~/.gemini/config/skills/claude-shield/SKILL.md` 或 `~/.claude/skills/claude-shield/SKILL.md` 即可。

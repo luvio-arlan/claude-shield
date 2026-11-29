@@ -795,6 +795,18 @@ def check_gate_control_atomicity(errors: list[str]) -> None:
         errors.append(fail("GATE_STATE_FAIL_CLOSED", "Unknown persisted gate state does not fail closed.", "Map unrecognised `gate_mode.state` tokens to `TrippedDrift(\"state_corrupt\")`."))
 
 
+def check_readme_boundary(errors: list[str]) -> None:
+    """Marketing copy must not promise effects beyond the network/runtime layer: README and SKILL.md
+    have to keep the honest capability-boundary section (payment, phone, behaviour are the user's)."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    if "## 能力边界" not in readme or "只做一件事" not in readme:
+        errors.append(fail("README_BOUNDARY", "README.md lost the `## 能力边界` section / `只做一件事` statement.", "Restore the capability-boundary section from docs/ROADMAP-v4.3.md Phase 1; never promise effects outside the network layer."))
+    for must in ("付款卡", "手机号", "使用政策"):
+        if must not in readme or must not in skill:
+            errors.append(fail("README_BOUNDARY", f"README.md / SKILL.md capability boundary no longer mentions `{must}`.", "Keep the user-owned risk factors (payment card, phone number, usage policy) listed in both files."))
+
+
 def main() -> int:
     errors: list[str] = []
     check_swift_guardrails(errors)
@@ -810,6 +822,7 @@ def main() -> int:
     check_shell_and_single_rule_entry(errors)
     check_line_ratchet_and_markers(errors)
     check_gate_control_atomicity(errors)
+    check_readme_boundary(errors)
 
     if errors:
         print("❌ Garden Guardrails failed:\n", file=sys.stderr)
@@ -817,7 +830,7 @@ def main() -> int:
             print(err, file=sys.stderr)
         return 1
 
-    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, gate CAS atomicity, single toolchain, shell syntax, <=800L, clean markers).")
+    print("✅ Garden Guardrails passed (Swift/Rust invariants, Aegis engine pins, product simplicity, DTO + FFI parity, version parity, gate CAS atomicity, README capability boundary, single toolchain, shell syntax, <=800L, clean markers).")
     return 0
 
 

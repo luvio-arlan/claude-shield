@@ -1,21 +1,23 @@
 ---
 name: claude-shield
 description: >-
-  macOS 原生轻量级 Claude Shield v4.2 防封安全套件（单进程内嵌 Rust FFI 核心 + BoardUI 原生 SwiftUI 控制台与状态栏雷达 + 0ms 断线保护 + 内核级 pf 防泄露 + Aegis 专属 WebKit 浏览器 + 多账号身份空间，零虚拟机损耗）全套配置指南与自动化部署工作流。
+  macOS 原生轻量级 Claude Shield v4.3 防封安全套件（单进程内嵌 Rust FFI 核心 + BoardUI 原生 SwiftUI 控制台与状态栏雷达 + 0ms 断线保护 + 内核级 pf 防泄露 + Aegis 专属 WebKit 浏览器 + 多账号身份空间，零虚拟机损耗）全套配置指南与自动化部署工作流。
   覆盖 Aegis 专属浏览器（WebKit 引擎层锁定时区/语言/WebRTC、独立容器与每身份会话、C++ 0ms 防端口扫描、Claude 登录接管）、内核级 pf 防火墙（root 独立 helper、重启自动保持、阻断 IPv6/QUIC/WebRTC/直连 DNS）、
   4 源鲁棒融合 IP 纯净度体检、Hampel-MAD API 延迟校准、Claude Code CLI 与 Claude Desktop 硬代理绑定、原版图标隐藏防误触、开机自启雷达、每日巡检与一键无损卸载。
   当用户需要配置 Claude Code / Claude 桌面版 / Claude 网页端防封号、隔离多账号环境、检测 IP 纯净度或防止误裸连真实 IP 时激活。
 ---
 
-# Claude Shield v4.2 — macOS 原生防封安全套件
+# Claude Shield v4.3 — macOS 原生防封安全套件
 
 一套 **零虚拟机内存损耗、Rust 静态链接内核、100% 原生速度** 的 macOS Claude 防封隔离架构，统一守护 **网页端（Aegis 专属浏览器）+ 终端（Claude Code CLI）+ 桌面端（Claude Desktop）** 三端闭环，支持 **多账号身份空间**、**内核级 `pf` 防泄露**、**4 源加权融合纯净度体检** 与 **一键无损卸载还原**。
 
 > **核心设计原则**：关闭 `Claude Shield` 状态栏界面 **不会** 撤除底层防护——0ms 断线保护、系统 `pf` 防火墙、桌面版代理参数、CLI 安全门禁、原版隐藏隔离、Seatbelt 沙盒与每日定时巡检均独立生效。
 
+> **能力边界**：Claude Shield 只负责「网络与运行环境」这一层（出口纯净与稳定、断网/唤醒/漂移不裸连、DNS/IPv6/QUIC/WebRTC 不旁路、时区语言与出口一致、多账号隔离）。付款卡与账单地址、注册手机号、账号使用行为、账号间支付关联以及违反 Anthropic 使用政策的内容，不在任何网络工具的能力范围内，需要用户自行把关。
+
 ---
 
-## 核心防护体系（v4.2）
+## 核心防护体系（v4.3）
 
 | 防线 | 机制与实现 | 防范风险 |
 | :--- | :--- | :--- |
@@ -35,7 +37,7 @@ description: >-
 
 ### 方式 A：下载安装包（推荐）
 
-从 GitHub Releases 下载 `Claude-Shield-v4.2.1-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **4 步引导向导**：
+从 GitHub Releases 下载 `Claude-Shield-v4.3.0-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **4 步引导向导**：
 1. 自动探测本机代理端口（支持 Clash Verge Rev `7897`、ClashX `7890`、Surge `6152` 等）与当前出口 IP / 时区。
 2. 确认开启系统级防泄露（`pf` 防火墙，透明披露涉及系统路径）、原版隐藏与开机自启。
 3. 一键部署完成后即可直接打开 **Aegis 浏览器** 或安全启动 **Claude 桌面版**。
