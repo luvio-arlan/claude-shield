@@ -1,0 +1,141 @@
+# Claude Shield v4.3 执行计划（交给新会话执行）
+
+> 新会话只需读：`AGENTS.md` + 本文件。按 Phase 顺序做，**每个 Phase 结束跑 `./scripts/check.sh` 全绿后单独提交一次**（`feat(v4.3.0): ...`）。
+> 目标版本：`4.3.0`（`core/Cargo.toml`、`Updater.swift` 兜底版本、README 下载文件名、SKILL.md `v4.3` 必须同步，`check_version_parity` 会强制检查）。
+
+## 已核实的代码现状（省去重新探索）
+
+| 事实 | 位置 |
+|---|---|
+| 签名只有 ad-hoc：`codesign --force --deep --sign -` | `scripts/toolchain.sh:142`（`assemble_shield_bundle`） |
+| 发布脚本产出 dmg/zip + SHA256SUMS，无公证 | `scripts/build-release.sh` |
+| CI 只跑 `./scripts/check.sh`（macos-latest） | `.github/workflows/ci.yml` |
+| 已有带上限的 JSONL 追加工具 `append_jsonl_capped(name, &value, max)` | `core/src/config.rs:229`（巡检记录已在用：`patrol.rs:168` → `patrol-history.jsonl`） |
+| mihomo 控制器发现：只认回环地址，从 Clash Verge 等 yaml 读取 `external-controller` + `secret` | `app/Sources/KernelWatchers.swift`（`MihomoEventMonitor`，约 247–300 行） |
+| 控制台 Tab：`radar / browser / profiles / purity / settings` | `app/Sources/DashboardState.swift:255` |
+| 行数上限：Swift/Rust 单文件 800 行（`LINE_RATCHET` 可单独放宽，但不要放宽） | `scripts/garden-guard.py:30` |
+| 已接近上限、**不能再往里加代码**的文件：`pf_guard.rs` 792、`proxy_gate.rs` 778、`ShieldViewModel.swift` 768、`proc_audit.rs` 765、`ShieldViewModelActions.swift` 722 | 新功能一律新建文件 |
+| `garden-guard.py` 已 825 行 | 新增检查超过 ~950 行时，拆成 `scripts/garden_guard/` 包，`garden-guard.py` 只做入口（保持“单一门禁”） |
+
+---
+
+## Phase 1 — README 刷新 + 能力边界说明（先做，最便宜）
+
+1. 版本号统一升到 `4.3.0`（见顶部）。
+2. README 「为什么需要 Claude Shield？」之后插入下面这一节（文案已定稿，可微调排版，不要改含义）：
+
+```markdown
+## 能力边界：我们只做一件事，并把它做到极致
+
+> [!IMPORTANT]
+> **Claude Shield 专注于「网络与运行环境」这一层。** 它确保你的每一个请求都从干净、稳定、前后一致的出口发出，绝不因系统细节暴露真实环境；但网络之外的账号风控因素，不在任何网络工具的能力范围内。
+
+| ✅ Claude Shield 全权负责 | ⚠️ 需要你自己把关 |
+|---|---|
+| 出口 IP 纯净度与稳定性 | 付款卡的发卡地区与账单地址 |
+| 休眠唤醒、断网、节点漂移瞬间的裸连 | 注册与验证用的手机号 |
+| DNS / IPv6 / QUIC / WebRTC 旁路泄露 | 账号使用行为（频繁切换、共享、批量注册） |
+| 时区、语言与出口地区一致 | 多个账号之间的支付与身份关联 |
+| 多账号之间的 Cookie 与配置隔离 | 违反 Anthropic 使用政策的内容 |
+
+**一句话：Shield 让「网络环境」不再成为短板，其余交给良好的使用习惯。**
+```
+
+3. 把所有新功能（Phase 3–5）写进「核心技术亮点」和「界面预览」说明文字；截图在 Phase 5 完成后用 `./scripts/dev-reload.sh` 实机重拍（`assets/screenshot-*.png`）。
+4. 同步刷新 `SKILL.md`（v4.3 表格新增：防护记录、手机体检、同地区自动换节点）和 `promo/index.html` 中的版本号与功能列表。
+5. **沉淀规则**（`garden-guard.py` 新增 `check_readme_boundary`）：README 必须包含 `## 能力边界` 标题和 `只做一件事` 字样；规则说明：营销文案不得承诺网络层以外的效果。
+
+---
+
+## Phase 2 — Developer ID 签名 + 公证（可选开启，不改变无证书时的现有行为）
+
+> 需要用户自备 Apple Developer 账号（每年 99 美元）。**不要把任何证书、密码或 Apple ID 写进仓库**，只通过环境变量和钥匙串配置文件读取。
+
+1. `scripts/toolchain.sh`：`assemble_shield_bundle` 读 `SHIELD_SIGN_IDENTITY`（例如 `Developer ID Application: XXX (TEAMID)`）。
+   - 未设置 → 保持现在的 ad-hoc `--sign -`（本地开发和 CI 不受影响）。
+   - 已设置 → 由内而外签名，不用 `--deep`：先签 `Contents/Helpers/Aegis.app`，再签内嵌二进制 / helper，最后签主 App；参数 `--options runtime --timestamp`，并传入各自的 entitlements 文件（新建 `app/Shield.entitlements`、`browser/Aegis.entitlements`，最小权限；WebKit 需要 `com.apple.security.cs.allow-jit` 时只给 Aegis）。
+2. `scripts/build-release.sh`：设置了 `SHIELD_NOTARY_PROFILE`（`xcrun notarytool store-credentials` 创建的钥匙串配置名）时，执行 `notarytool submit --wait` → `stapler staple`（dmg 和 .app 都要）→ `spctl -a -vv` 和 `stapler validate`，任何一步失败就退出（fail closed，绝不发布半公证的包）。之后再算 SHA256SUMS。
+3. root pf helper（`/Library/PrivilegedHelperTools/com.local.claude.shield.pf`）也要用同一身份签名；`pf_guard.rs` 安装前用 `codesign -v` 校验签名（只在 Developer ID 构建下强制，ad-hoc 构建只记录一条警告）。新逻辑写到新文件 `core/src/pf_sign_verify.rs`，`pf_guard.rs` 不能再变长。
+4. README「下载安装」：公证版直接双击打开，删除“右键打开 / 系统设置放行”的说明（如果有）；保留一行“从源码自行构建为 ad-hoc 签名”的提示。
+5. **沉淀规则**：garden-guard 新增 `RELEASE_NOTARIZE_FAIL_CLOSED`（build-release.sh 中 `notarytool` 之后必须有 `stapler validate`，且脚本带 `set -euo pipefail`）；新增 `NO_SIGNING_SECRETS`（仓库内禁止出现 `-p 密码`、`--password`、`.p12`、`AC_PASSWORD` 字样）。
+
+---
+
+## Phase 3 — 防护记录时间线（让用户“看见”保护在工作）
+
+**核心**：新建 `core/src/shield_events.rs`（不超过 400 行）。
+- 记录到 `shield-events.jsonl`，复用 `append_jsonl_capped`，上限 2000 行。
+- 事件结构 `ShieldEvent { ts, kind, profile_id, detail }`，`kind` 取值：
+  `gate_trip`（detail：`wake | drift | offline | unknown_exit`）、`gate_restore`、`leak_blocked`（按分钟聚合计数，**不逐条写请求**）、`telemetry_blocked`（聚合计数）、`purity_change`（分数前后值）、`node_switch`（Phase 5）、`profile_switch`、`patrol_result`。
+- 写入点：`gate_policy.rs` 闸门状态 CAS 切换成功之后（只调用一行 `shield_events::record(...)`，不能拖慢 0ms 路径：先放进内存环形缓冲，由 worker 线程每 5 秒批量写盘）；`proxy_gate.rs` 拦截计数用 `AtomicU64`，由 worker 定期清零并写入一条聚合事件；`patrol.rs` 巡检结果。
+- **隐私**：只记录类别和计数，**绝不记录**用户访问的域名、URL、请求内容；只保存在本地，不上传。
+- FFI：`shield_events_json(since_ts) -> *mut c_char` 和 `shield_events_weekly_summary_json()`，同步镜像到 `ClaudeShieldCore.h`；Swift DTO 加到 `Models.swift`（DTO 一致性检查会自动比对）。
+- 单元测试：环形缓冲溢出、聚合计数、上限轮转、隐私字段（序列化结果中不含 `host` / `url`）。
+
+**界面**：
+- 控制台新增 Tab `case events`，标题「防护记录」，图标 `clock.arrow.circlepath`；新建 `DashboardEventsSection.swift`：顶部 4 张统计卡（本周自动断流 / 拦截泄露 / 拦截遥测 / 纯净度变化），下方按天分组的时间线，复用 `ShieldCard`、`ShieldChip`、`ShieldEmptyState`。
+- Popover 雷达加一行小字：“本周已自动保护 N 次”（字号 ≥ 11pt）。
+- 每周一首次唤醒时发一条本地通知“上周 Shield 为你拦截了 N 次风险”，可在「防护设置」里关闭。
+- 文案：平实的中文，例如“电脑唤醒时自动暂停访问 · 已恢复”，不要出现 `gate_trip` 这类内部名称。
+
+**沉淀规则**：`EVENTS_NO_URL_FIELDS`（`shield_events.rs` 里不能出现 `url`、`host`、`path` 字段名）、`EVENTS_OFF_HOT_PATH`（`proxy_gate.rs` 中禁止调用 `append_jsonl`）。
+
+---
+
+## Phase 4 — 扫码给手机体检（不做原生 App）
+
+**流程**：控制台「纯净度体检」页 →「给手机体检」按钮 → 弹窗显示二维码 → 手机（与 Mac 在同一局域网）扫码 → 手机浏览器打开体检页，自动检测 → 结果同时显示在手机和 Mac 上。
+
+**核心**：新建 `core/src/phone_check.rs`。
+- 只在弹窗打开时启动一个极简 HTTP 服务（std `TcpListener`，参照 `proxy_gate.rs` 的手写解析方式，不引入新依赖），绑定局域网地址、随机端口。
+- 路径中带 128 位 CSPRNG 一次性令牌（`/c/<token>`），**5 分钟自动关闭**，提交一次结果后令牌失效，关闭弹窗立即停止；除此之外的路径一律返回 404；只提供 `GET` 页面和 `POST` 结果两个接口，绝不转发流量。
+- 页面写在 `core/assets/phone-check.html`，用 `include_str!` 打包；纯原生 JS，无第三方脚本。
+- 手机页面检测项：
+  1. 出口 IP：调用一个支持 CORS 的 IP 回显服务（实现前先用 `curl -sI` 确认返回 `Access-Control-Allow-Origin`）；取不到就显示“无法检测”，**不准显示绿色**。
+  2. WebRTC 泄露：`RTCPeerConnection` + STUN 收集 srflx 候选地址，与出口 IP 对比。
+  3. 时区与语言：`Intl.DateTimeFormat().resolvedOptions().timeZone`、`navigator.languages`，与出口地区对比。
+  4. 是否与 Mac 同出口：对比当前 Mac 身份空间的出口 IP 和地区（同 IP 最好；同地区可以接受；不同国家 → 高风险）。
+  5. DNS 泄露：浏览器内无法可靠检测，**明确显示“手机浏览器无法检测，请在代理软件里开启远程 DNS”**，不能伪造结果。
+- 结果 POST 回 Mac 后，用 `purity_intel` 对手机出口 IP 打分（先确认它是否支持指定 IP；如果只能查本机出口，就新增 `score_ip(ip)` 入口，复用缓存和 429 熔断）。
+- 手机端还要给一份**固定的设置清单**（静态文案）：系统语言、关闭“自动设置时区”并手动设置为出口城市、Claude App 走代理规则、代理软件关闭 IPv6、开启远程 DNS。
+
+**界面**：新建 `PhoneCheckSheet.swift`，二维码用 CoreImage `CIQRCodeGenerator` 生成（不引入新依赖），显示倒计时和“等待手机扫码…” → 结果卡片。
+
+**沉淀规则**：`PHONE_CHECK_TTL`（`phone_check.rs` 必须包含 TTL 常量 ≤ 300 秒，且令牌由 CSPRNG 生成）、`PHONE_CHECK_NO_FAKE_GREEN`（页面 JS 中“无法检测”分支不能映射到通过状态，用固定的 `status: "unknown"` 字面量检查）。
+
+---
+
+## Phase 5 — 同地区自动换节点（从“发现问题”到“自动修复”）
+
+**原则（必须写进代码注释和 AGENTS.md）**：
+- **只在同一国家 / 地区内切换**。同一账号的出口在不同国家之间跳动，本身就是风控信号，比节点稍差更危险。
+- 切换期间闸门保持断开，新出口三点核验通过后才放行（fail closed）；出口租约（`exit_lease.rs`）立即作废。
+- 频率限制：每个身份空间 30 分钟内最多 1 次，每天最多 3 次；超出后只提醒，不再切换。
+- 默认「仅提醒」，用户在「防护设置」里开启「同地区自动切换」后才会自动切换（因为这会改动用户代理软件的选择）。
+
+**实现**：新建 `app/Sources/MihomoNodeSwitcher.swift`（复用 `MihomoEventMonitor` 已发现的回环控制器地址和 secret，**只连回环地址**）。
+- 找到 Claude 流量所在的策略组：调用 `GET /connections`，找出目标是 anthropic / claude 的连接，取它的 `chains`；找不到时让用户在设置里手动选。
+- 候选节点：`GET /proxies/<group>`，按名称或已缓存的出口地区筛出同地区节点 → `GET /proxies/<name>/delay` 测延迟 → 按“历史纯净度缓存（按节点名记录）+ 延迟”排序。
+- 触发条件（Rust 侧判断，通过现有 worker 事件通知 Swift）：纯净度低于阈值、CUSUM 判定延迟持续劣化、出口无法核验。
+- 切换：`PUT /proxies/<group>` → 等待 mihomo 事件 → 重新核验 → 写入 `node_switch` 事件（Phase 3）。
+- 节点纯净度缓存：新建 `core/src/node_reputation.rs`，记录 `{node_name, exit_ip, country, score, ts}`，上限 200 条。
+
+**界面**：「防护设置」新增开关行（`ShieldSwitchRow`）「同地区自动切换节点」，说明文字：“节点变差时自动换到同一地区的更好节点，不会跨国切换”；雷达页显示最近一次切换。
+
+**沉淀规则**：`NODE_SWITCH_SAME_REGION`（`MihomoNodeSwitcher.swift` 的切换函数里必须调用同地区过滤函数）、`NODE_SWITCH_RATE_LIMIT`（必须存在 30 分钟 / 每天 3 次两个常量）、`MIHOMO_LOOPBACK_ONLY`（新文件同样拒绝非回环地址）。
+
+---
+
+## Phase 6 — 收尾与沉淀
+
+1. `AGENTS.md` 第 1 节「架构地图」补上新文件：`shield_events.rs`、`phone_check.rs`、`node_reputation.rs`、`pf_sign_verify.rs`、`DashboardEventsSection.swift`、`PhoneCheckSheet.swift`、`MihomoNodeSwitcher.swift`；第 3 节「人类原则」新增第 6 条：**只管网络环境，并诚实说明边界**；第 7 条：**自动修复不能制造新的风控信号（同地区、限频、切换期间断流）**。
+2. 实机验证：`./scripts/dev-reload.sh` → 用 Aegis 冒烟测试（AGENTS.md 第 2 节的两条命令）→ 合盖唤醒一次，确认「防护记录」里出现断流和恢复两条事件 → 用手机扫码完成一次体检。
+3. 重拍 README 截图，加上「防护记录」和「手机体检」两张图。
+4. 本文件末尾追加「执行记录」：每个 Phase 的完成情况、踩过的坑。凡是能写成确定性检查的，都写进 `garden-guard.py`，不要只留文字说明。
+
+---
+
+## 不在 v4.3 范围内（单独立项）
+
+- **Windows 版**：需要单独开会话做可行性评估。第一步只做两件事：① `cargo check --target x86_64-pc-windows-msvc`，统计哪些模块只能在 macOS 上用（pf、launchctl、vnode 等），给它们加 `cfg` 隔离；② 写 `docs/WINDOWS-PORT.md`，确定 pf → WFP、LaunchAgent → Windows 服务、SwiftUI → WinUI 3 / Tauri 的替代方案。UI 层需要重写，工作量远大于 v4.3 整体。
+- **原生 iOS App**：不做（无法控制其他 App，国区 App Store 不允许 VPN 类 App 上架）。手机端由 Phase 4 的网页体检覆盖。

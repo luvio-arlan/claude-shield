@@ -46,7 +46,11 @@ Human-level principles to always preserve:
 4. **Fail closed.** Unknown or unverified exit ⇒ no traffic; verified drift trips the 0ms gate with instant TCP RST for every client.
 5. **Lifecycle discipline.** `--radar-only` starts `.accessory`; opening Console switches to `.regular`; closing returns to `.accessory`. Popover tears down `hostingController = nil` on close for 0% idle CPU.
 
-## 4. Local Install & Live Reload
+## 4. Active Roadmap
+
+`docs/ROADMAP-v4.3.md` is the current execution plan (README boundary note, notarization, protection timeline, phone QR check, same-region node failover). Execute phases in order; append lessons to its "执行记录" and encode repeatable rules in `scripts/garden-guard.py`.
+
+## 5. Local Install & Live Reload
 
 ```bash
 ./scripts/dev-reload.sh
