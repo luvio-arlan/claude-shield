@@ -1,0 +1,33 @@
+# claudeshield.cn 官网部署（生产服务器）
+
+> 给 AI Agent 与人类共用。**不要把任何密码、私钥写进本文件或仓库。**
+
+## 事实表
+
+| 项 | 值 |
+| --- | --- |
+| 服务器 | 阿里云 ECS `120.26.147.100`，Ubuntu 22.04，与其他项目（echoxai.net 等）**共用** |
+| 登录 | 仅 SSH 密钥（密码登录已关闭）。本机别名 `talent-ecs`（`~/.ssh/config`，root，`IdentityFile ~/.ssh/id_ed25519_people_ai`） |
+| 站点根目录 | `/var/www/claudeshield/`（纯静态，对应仓库 `site/`，不含 `CNAME`） |
+| nginx 配置 | `/etc/nginx/sites-enabled/claudeshield.cn`（80 → 301 到 `https://claudeshield.cn`；`www` → 301 主域名；443 ssl http2 + HSTS + gzip；`/assets/` 缓存 30 天） |
+| 证书 | Let's Encrypt ECC，acme.sh（`/root/.acme.sh/claudeshield.cn_ecc/`），已安装到 `/etc/nginx/ssl/claudeshield.cn.{crt,key}`，自动续期并 reload nginx；HTTP-01 验证目录 `/var/www/html` |
+| DNS | `claudeshield.cn` 与 `www` 的 A 记录 → `120.26.147.100` |
+| 首次部署 | 2026-11-30 |
+| 备案 | **未备案（ICP）**。阿里云可能对国内网络拦截未备案域名；备案通过后无需改配置 |
+
+## 日常更新
+
+```bash
+./scripts/deploy-site.sh --dry-run   # 先预览
+./scripts/deploy-site.sh             # 同步并检查 HTTP 状态
+```
+
+`site/` 变更同时也会由 `.github/workflows/pages.yml` 发布到 GitHub Pages（备用通道，可按需关闭）。
+
+## 规则（Agent 必读）
+
+1. 服务器与其他项目共用 nginx：**只增改 `claudeshield.cn` 相关文件**，不得改动其他 `sites-enabled/*`、`conf.d/*`。改 nginx 前先 `nginx -t`，再 `nginx -s reload`。
+2. 不要重复申请证书（Let's Encrypt 有频率限制）；续期交给 acme.sh。
+3. 不要用密码登录、不要翻找其他项目的密钥；只用 `talent-ecs` 别名。别名失效就请用户处理。
+4. 验证以「国内直连」为准：本机代理下 200 不代表国内用户能打开（备案拦截）。
+5. 发版时保持 `site/` 里的下载链接、版本、SHA-256 与 release 一致（见 AGENTS.md）。
