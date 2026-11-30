@@ -36,6 +36,7 @@ pub mod kind {
     pub const PURITY_CHANGE: &str = "purity_change";
     pub const NODE_SWITCH: &str = "node_switch";
     pub const PROFILE_SWITCH: &str = "profile_switch";
+    pub const SPACE_PURIFY: &str = "space_purify";
     pub const PATROL_RESULT: &str = "patrol_result";
 }
 
@@ -107,7 +108,7 @@ pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
         "system_sleep" => Some("wake"),
         "ip_drift" | "region_banned" => Some("drift"),
         "upstream_down" | "tun_lost" => Some("offline"),
-        "profile_switch" | "node_switch" | "space_switch" | "space_probe" | "shutdown" | "uninstall" | "manual_pause" => None,
+        "profile_switch" | "node_switch" | "space_switch" | "space_probe" | "space_purify" | "shutdown" | "uninstall" | "manual_pause" => None,
         _ => Some("unknown_exit"),
     }
 }

@@ -196,7 +196,7 @@ $$('.cell').forEach((c) => c.addEventListener('pointermove', (e) => { const r = 
 // terminal
 (() => {
   const pre = $('#term');
-  const L = [['claude-shield detect', '探测代理与出口'], ['claude-shield purity', '纯净度体检'], ['claude-shield patrol', '安全巡检'], ['claude-shield profile list', '身份空间'], ['claude-shield uninstall', '一键还原']];
+  const L = [['claude-shield detect', '探测代理与出口'], ['claude-shield purify', '空间净尘体检'], ['claude-shield purity', '纯净度体检'], ['claude-shield patrol', '安全巡检'], ['claude-shield profile list', '身份空间'], ['claude-shield uninstall', '一键还原']];
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   const line = ([c, m]) => `<span class="p">$</span> ${esc(c)}  <span class="c"># ${esc(m)}</span>\n`;
   if (RM) { pre.innerHTML = L.map(line).join(''); return; }

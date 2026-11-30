@@ -196,6 +196,42 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        "purify" => {
+            let pid = arg_value(&args, "--profile").unwrap_or_default();
+            let apply = args.iter().any(|a| a == "--apply");
+            let preserve_cli = !args.iter().any(|a| a == "--no-preserve-cli");
+            let preserve_bm = !args.iter().any(|a| a == "--no-preserve-bookmarks");
+            if apply {
+                let opts = claude_shield_core::space_purify::PurifyOptions {
+                    profile_id: pid,
+                    preserve_cli_assets: preserve_cli,
+                    preserve_aegis_bookmarks: preserve_bm,
+                };
+                let report = claude_shield_core::space_purify_exec::execute_space_purify(&cfg, &opts);
+                if json_mode {
+                    println!("{}", serde_json::to_string(&report).unwrap_or_default());
+                } else {
+                    println!("✨ {}", report.summary);
+                    for s in &report.steps {
+                        println!("  {} {} — {}", if s.ok { "✅" } else { "⚠️" }, s.title, s.detail);
+                    }
+                    if !report.ok {
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                let pid_opt = (!pid.is_empty()).then_some(pid.as_str());
+                let report = claude_shield_core::space_purify_scan::scan_space_traces(&cfg, pid_opt);
+                if json_mode {
+                    println!("{}", serde_json::to_string(&report).unwrap_or_default());
+                } else {
+                    println!("🔎 「{}」痕迹指数 {}/100 ({}) — {}", report.profile_name, report.risk_score, report.risk_grade, report.headline);
+                    for c in &report.categories {
+                        println!("  • {}：{} 项 ({} B) — {}", c.title, c.items.len(), c.bytes, c.summary);
+                    }
+                }
+            }
+        }
         "uninstall" => {
             let remove_app = args.iter().any(|a| a == "--remove-app");
             let report = run_uninstall(&cfg, remove_app);
@@ -213,7 +249,7 @@ async fn main() {
         }
         _ => {
             println!("Claude Shield Core v{} (Native Rust Engine)", env!("CARGO_PKG_VERSION"));
-            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|patrol|hide-original|detect|setup|uninstall|exec-cli|launch-desktop> [--json]");
+            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|purify|patrol|hide-original|detect|setup|uninstall|exec-cli|launch-desktop> [--json]");
         }
     }
 }

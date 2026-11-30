@@ -12,7 +12,11 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
     if not MODELS_SWIFT.exists():
         errors.append(fail("SWIFT_MODELS_MISSING", "Missing app/Sources/Models.swift.", "Define all Swift DTO models in app/Sources/Models.swift."))
         return
-    swift_models = MODELS_SWIFT.read_text(encoding="utf-8")
+    swift_models = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (MODELS_SWIFT, APP_SOURCES_DIR / "SpacePurifyModels.swift")
+        if p.exists()
+    )
     all_rust = "\n".join(p.read_text(encoding="utf-8") for p in rust_files())
 
     dto_pairs = [
@@ -53,6 +57,13 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
         ("NodeSwitchOutcome", "NodeSwitchOutcomeModel"),
         ("NodeSwitchInflight", "NodeSwitchInflightModel"),
         ("MihomoResponse", "MihomoResponseModel"),
+        ("PurifyItem", "PurifyItemModel"),
+        ("PurifyCategoryReport", "PurifyCategoryModel"),
+        ("EnvSecretWarning", "EnvSecretWarningModel"),
+        ("PurifyScanReport", "PurifyScanReportModel"),
+        ("PurifyStepResult", "PurifyStepResultModel"),
+        ("PurifyResidual", "PurifyResidualModel"),
+        ("PurifyExecutionReport", "PurifyExecutionReportModel"),
     ]
     for rust_name, swift_name in dto_pairs:
         r_fields = set(parse_rust_struct_fields(all_rust, rust_name))

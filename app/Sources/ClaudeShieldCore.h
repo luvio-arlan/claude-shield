@@ -44,6 +44,7 @@ char *claude_shield_node_switch_complete_json(void);
 char *claude_shield_node_switch_restore_json(void);
 char *claude_shield_node_switch_inflight_json(void);
 bool claude_shield_node_reputation_record(const char *node, const char *exit_ip, const char *country, uint8_t score);
+char *claude_shield_purify_json(const char *action, const char *a, const char *b, const char *c);
 void claude_shield_shutdown(void);
 void claude_shield_free_string(char *ptr);
 

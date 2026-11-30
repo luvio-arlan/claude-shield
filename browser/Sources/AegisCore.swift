@@ -120,6 +120,17 @@ enum AegisCore {
         _ = claude_shield_aegis_mark_running(running)
     }
 
+    static func webkitPurgeQueue(ackUUID: String?) -> [String] {
+        "webkit_queue".withCString { act in
+            if let ack = ackUUID, !ack.isEmpty {
+                return ack.withCString {
+                    decode(claude_shield_purify_json(act, $0, nil, nil), as: [String].self) ?? []
+                }
+            }
+            return decode(claude_shield_purify_json(act, nil, nil, nil), as: [String].self) ?? []
+        }
+    }
+
     static var inboxDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/claude-guard/aegis/inbox", isDirectory: true)

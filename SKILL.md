@@ -1,13 +1,13 @@
 ---
 name: claude-shield
 description: >-
-  macOS 原生轻量级 Claude Shield v4.4 防封安全套件（单进程内嵌 Rust FFI 核心 + BoardUI 原生 SwiftUI 控制台与状态栏雷达 + 0ms 断线保护 + 内核级 pf 防泄露 + Aegis 专属 WebKit 浏览器 + 多账号身份空间 + 防护记录看板，零虚拟机损耗）全套配置指南与自动化部署工作流。
+  macOS 原生轻量级 Claude Shield v4.5 防封安全套件（单进程内嵌 Rust FFI 核心 + BoardUI 原生 SwiftUI 控制台与状态栏雷达 + 0ms 断线保护 + 内核级 pf 防泄露 + Aegis 专属 WebKit 浏览器 + 空间净尘 + 多账号身份空间 + 防护记录看板，零虚拟机损耗）全套配置指南与自动化部署工作流。
   覆盖 Aegis 专属浏览器（WebKit 引擎层锁定时区/语言/WebRTC、独立容器与每身份会话、C++ 0ms 防端口扫描、Claude 登录接管）、内核级 pf 防火墙（root 独立 helper、重启自动保持、阻断 IPv6/QUIC/WebRTC/直连 DNS）、
   4 源鲁棒融合 IP 纯净度体检、Hampel-MAD API 延迟校准、Claude Code CLI 与 Claude Desktop 硬代理绑定、原版图标隐藏防误触、开机自启雷达、每日巡检与一键无损卸载。
   当用户需要配置 Claude Code / Claude 桌面版 / Claude 网页端防封号、隔离多账号环境、检测 IP 纯净度或防止误裸连真实 IP 时激活。
 ---
 
-# Claude Shield v4.4 — macOS 原生防封安全套件
+# Claude Shield v4.5 — macOS 原生防封安全套件
 
 一套 **零虚拟机内存损耗、Rust 静态链接内核、100% 原生速度** 的 macOS Claude 防封隔离架构，统一守护 **网页端（Aegis 专属浏览器）+ 终端（Claude Code CLI）+ 桌面端（Claude Desktop）** 三端闭环，支持 **多账号身份空间**、**内核级 `pf` 防泄露**、**4 源加权融合纯净度体检** 与 **一键无损卸载还原**。
 
@@ -17,7 +17,7 @@ description: >-
 
 ---
 
-## 核心防护体系（v4.4）
+## 核心防护体系（v4.5）
 
 | 防线 | 机制与实现 | 防范风险 |
 | :--- | :--- | :--- |
@@ -33,6 +33,7 @@ description: >-
 | **⑩ 防护记录看板与守护者通行证（v4.4）** | 本机 `shield-events.jsonl`（上限 2000 条）记录自动断流 / 恢复、按分钟聚合的拦截计数、纯净度变化、巡检与身份切换；控制台呈现 3D 像素小 C 通行证、6 阶晋升卡册、脉冲柱图与里程碑；菜单栏显示「本周已自动保护 N 次」+ 每周一本地报告；只记类别和次数 | 保护在后台默默工作、用户看不见也不放心 |
 | **⑪ 扫码给手机体检（v4.3）** | 局域网一次性页面（128 位令牌、≤ 5 分钟、提交一次即失效），检测手机出口、地区、与 Mac 同出口、纯净度、WebRTC / IPv6、时区与语言；与电脑端共用 S / A / B / C / F 风险等级 | 手机端 Claude App 出口与电脑跨国、时区语言暴露 |
 | **⑫ 同地区自动换节点（v4.3，可选）** | 纯净度低 / 延迟持续劣化 / 出口无法核验时只在同一国家内换节点；全程断流、三点核验后放行；30 分钟 1 次、每天 3 次；默认仅提醒；通过本机 Unix 套接字或回环地址访问 mihomo | 节点变差时手动切换不及时，或跨国切换反而触发风控 |
+| **⑬ 空间净尘与换号护航（v4.5）** | 5 步首次引导前置体检与「身份空间 → 净尘换新」双入口；加权痕迹评分 + 符号链接安全路径监狱 + 6 工序崩溃安全事务；无损保留 `CLAUDE.md`/`skills/`/`commands/`/`agents/`，Aegis 先轮换全新 `store_uuid` 再静默销毁旧 WebKit 容器，二次独立复检零造假并引导换新出口与核对外部 4 项边界 | 旧号被封后残留 Cookie / `~/.claude.json` / 钥匙串凭据与旧容器导致新账号关联连坐 |
 
 ---
 
@@ -40,10 +41,11 @@ description: >-
 
 ### 方式 A：下载安装包（推荐）
 
-从 GitHub Releases 下载 `Claude-Shield-v4.4.2-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **4 步引导向导**：
-1. 自动探测本机代理端口（支持 Clash Verge Rev `7897`、ClashX `7890`、Surge `6152` 等）与当前出口 IP / 时区。
-2. 确认开启系统级防泄露（`pf` 防火墙，透明披露涉及系统路径）、原版隐藏与开机自启。
-3. 一键部署完成后即可直接打开 **Aegis 浏览器** 或安全启动 **Claude 桌面版**。
+从 GitHub Releases 下载 `Claude-Shield-v4.5.0-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **5 步引导向导**：
+1. 自动体检本机历史 Claude 痕迹：若旧号曾被封禁或准备启新号，可一键先净化本机空间（无损保留个人工程资产）；正常主力号可直接跳过。
+2. 自动探测本机代理端口（支持 Clash Verge Rev `7897`、ClashX `7890`、Surge `6152` 等）与当前出口 IP / 时区。
+3. 确认开启系统级防泄露（`pf` 防火墙，透明披露涉及系统路径）、原版隐藏与开机自启。
+4. 一键部署完成后即可直接打开 **Aegis 浏览器** 或安全启动 **Claude 桌面版**。
 
 > 开源版本采用本地签名（暂未进行 Apple 公证），首次打开如遇提示，执行 `xattr -cr "/Applications/Claude Shield.app"` 即可放行。
 
@@ -89,6 +91,9 @@ sudo ~/.local/bin/claude-shield-core pf-guard enable --port 7897
 
 # 4 源风控融合 + 双通道 DNS/IPv6 纯净度深度体检
 ~/.local/bin/claude-shield-core purity --json
+
+# 检查本机空间旧号痕迹指数（加 --apply 执行净尘与二次复检）
+~/.local/bin/claude-shield-core purify --json
 
 # 检查内核级 pf 防泄露实证状态
 ~/.local/bin/claude-shield-core pf-guard status --json

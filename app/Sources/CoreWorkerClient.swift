@@ -254,6 +254,31 @@ final class CoreWorkerClient: @unchecked Sendable {
         } } }
     }
 
+    private func purify(_ action: String, _ args: [String?]) -> UnsafeMutablePointer<CChar>? {
+        func with(_ i: Int, _ body: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+            guard i < args.count, let v = args[i], !v.isEmpty else { return body(nil) }
+            return v.withCString { body($0) }
+        }
+        return action.withCString { act in
+            with(0) { a in with(1) { b in with(2) { c in claude_shield_purify_json(act, a, b, c) } } }
+        }
+    }
+
+    func scanSpacePurify(profileID: String?) -> PurifyScanReportModel? {
+        decodeFFI(purify("scan", [profileID]), as: PurifyScanReportModel.self)
+    }
+
+    func executeSpacePurify(
+        profileID: String?,
+        preserveCLIAssets: Bool,
+        preserveAegisBookmarks: Bool
+    ) -> PurifyExecutionReportModel? {
+        decodeFFI(
+            purify("exec", [profileID, preserveCLIAssets ? "1" : "0", preserveAegisBookmarks ? "1" : "0"]),
+            as: PurifyExecutionReportModel.self
+        )
+    }
+
     func shutdown() {
         claude_shield_shutdown()
     }

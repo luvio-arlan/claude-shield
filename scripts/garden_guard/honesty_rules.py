@@ -66,3 +66,47 @@ def check_review_honesty_and_robustness(errors: list[str]) -> None:
     save = store[store.find("private func scheduleSave"):]
     if "loadedProfileID == profileID" not in save[:400]:
         errors.append(fail("AEGIS_STORE_LOAD_BEFORE_SAVE", "AegisStore can save before the profile's store.json finished loading.", "Hold saves until `finishLoad` merged the file (`loadedProfileID == profileID`)."))
+
+
+def check_space_purify_contract(errors: list[str]) -> None:
+    """L2 deterministic guardrails for Space Purify (hermetic, symlink-safe, zero-fake, honest boundary)."""
+    src = ROOT / "core" / "src"
+    core_p = _read(src / "space_purify.rs").split("#[cfg(test)]", 1)[0]
+    scan_p = _read(src / "space_purify_scan.rs").split("#[cfg(test)]", 1)[0]
+    exec_p = _read(src / "space_purify_exec.rs").split("#[cfg(test)]", 1)[0]
+    vis_sw = _read(APP_SOURCES_DIR / "SpacePurifyVisuals.swift")
+    sheet_sw = _read(APP_SOURCES_DIR / "SpacePurifySheet.swift")
+
+    # 1. Hermeticity: Keychain / process quiescence / headless Aegis purge MUST check is_real_home(cfg).
+    if "is_real_home(cfg)" not in scan_p or "is_real_home(cfg)" not in exec_p:
+        errors.append(fail("PURIFY_HERMETIC_REAL_HOME", "space_purify_scan.rs or space_purify_exec.rs lacks `is_real_home(cfg)` guards.", "Gate Keychain, process kill, and Aegis --purge-store behind `aegis_install::is_real_home(cfg)` so tests stay hermetic."))
+
+    # 2. Symlink-safe path jail: business logic must ONLY delete via SafePurifyTarget (never raw remove_dir_all/remove_file).
+    if "symlink_metadata(" not in core_p or "Component::ParentDir" not in core_p:
+        errors.append(fail("PURIFY_SYMLINK_SAFE_CONTAINMENT", "SafePurifyTarget lost symlink_metadata or ParentDir containment check.", "Validate symlink_metadata() and reject Component::ParentDir in core/src/space_purify.rs."))
+    for name, body in (("space_purify_scan.rs", scan_p), ("space_purify_exec.rs", exec_p)):
+        if re.search(r"fs::remove_(dir_all|file|dir)\(", body):
+            errors.append(fail("PURIFY_SYMLINK_SAFE_CONTAINMENT", f"{name} calls raw `fs::remove_*` bypassing SafePurifyTarget.", "Route every deletion through `SafePurifyTarget::resolve(allowed_roots, path)?.remove_safely()` to prevent symlink escape."))
+
+    # 3. Zero-fake verification: verified_clean must be derived from post_scan + residuals.is_empty().
+    if "post_scan.tier1_items == 0 && post_scan.tier2_items == 0 && residuals.is_empty()" not in exec_p:
+        errors.append(fail("PURIFY_ZERO_FAKE_VERIFICATION", "space_purify_exec.rs does not derive `verified_clean` from post-wipe forensic scan + empty residuals.", "Compute `verified_clean = post_scan.tier1_items == 0 && post_scan.tier2_items == 0 && residuals.is_empty()`."))
+
+    # 4. Privacy: EnvSecretWarning must NEVER store or serialize secret values.
+    env_struct = re.search(r"struct\s+EnvSecretWarning\s*\{(.*?)\n\}", core_p, re.S)
+    if not env_struct or re.search(r"\b(value|secret|token|raw_line)\s*:", env_struct.group(1)):
+        errors.append(fail("PURIFY_NO_SECRET_VALUE_LEAK", "EnvSecretWarning missing or captures secret values.", "Keep EnvSecretWarning restricted to file_label, var_name, and line_number only."))
+
+    # 5. Honesty: never promise ban immunity; keep external 4-item boundary reminders visible.
+    ui_all = vis_sw + "\n" + sheet_sw
+    for forbidden in ("永不封号", "100% 防封", "保证不封", "彻底绕过风控"):
+        if forbidden in ui_all:
+            errors.append(fail("PURIFY_HONEST_BOUNDARY", f"Space Purify UI contains over-promising claim `{forbidden}`.", "Keep copy honest: Shield cleans local traces and rotates containers, while IP/payment/phone/email remain user-owned."))
+    for must in ("付款卡", "手机号", "邮箱", "出口 IP"):
+        if must not in vis_sw:
+            errors.append(fail("PURIFY_HONEST_BOUNDARY", f"SpacePurifyVisuals.swift is missing external boundary reminder `{must}`.", "Keep all 4 external risk factors (出口 IP, 付款卡, 手机号, 邮箱) visible in PurifyHonestChecklist."))
+
+    # 6. WebKit2 RunLoop initialization before headless `WKWebsiteDataStore.remove(forIdentifier:)`.
+    purge_sw = _read(BROWSER_SOURCES_DIR / "AegisPurge.swift")
+    if "WKWebsiteDataStore.default()" not in purge_sw:
+        errors.append(fail("AEGIS_PURGE_WEBKIT_INIT", "browser/Sources/AegisPurge.swift calls WKWebsiteDataStore.remove(forIdentifier:) without initializing WKWebsiteDataStore.default() first.", "Touch `_ = WKWebsiteDataStore.default()` on @MainActor before `remove(forIdentifier:)` so WebKit2 initializes WTF::RunLoop::main() and never SIGSEGVs in headless mode."))

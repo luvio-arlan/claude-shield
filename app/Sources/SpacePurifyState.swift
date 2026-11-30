@@ -1,0 +1,323 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Unified Space Purify State Machine (Shared by Onboarding & Console Sheet)
+
+enum SpacePurifyStage: Int, Equatable {
+    case scan = 0
+    case purifying = 1
+    case rotateExit = 2
+    case complete = 3
+}
+
+struct PurifyBlueprintStep: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let subtitle: String
+}
+
+@MainActor
+final class SpacePurifyState: ObservableObject {
+    static let blueprintSteps: [PurifyBlueprintStep] = [
+        PurifyBlueprintStep(id: "gate", title: "拉下断流闸门", subtitle: "暂时隔离 Claude 通道，防止后台静默上报"),
+        PurifyBlueprintStep(id: "processes", title: "请出旧会话进程", subtitle: "让桌面版、终端与 Aegis 安稳退场"),
+        PurifyBlueprintStep(id: "desktop", title: "清净桌面端缓存", subtitle: "抹去旧登录态与追踪存储，并重钉英文环境"),
+        PurifyBlueprintStep(id: "cli", title: "剥离终端身份指纹", subtitle: "清除旧凭据与设备标识，守护你的 Skills 与指令"),
+        PurifyBlueprintStep(id: "aegis", title: "换发全新 Aegis 容器", subtitle: "签发全新独立容器编号，旧容器列队销毁"),
+        PurifyBlueprintStep(id: "verify", title: "二次复检取证", subtitle: "重新核验目录、容器与钥匙串，确认零残留")
+    ]
+
+    @Published var stage: SpacePurifyStage = .scan
+    @Published var targetProfile: IdentityProfileModel?
+    @Published var scanReport: PurifyScanReportModel?
+    @Published var executionReport: PurifyExecutionReportModel?
+    @Published var isScanning: Bool = false
+    @Published var isExecuting: Bool = false
+    @Published var revealedStepCount: Int = 0
+    @Published var preserveCLIAssets: Bool = true
+    @Published var preserveAegisBookmarks: Bool = true
+    @Published var errorMessage: String?
+
+    // Stage 3: Exit rotation state (Console sheet)
+    @Published var selectedGroup: String?
+    @Published var selectedNode: String?
+    @Published var measuredExit: SpaceExitMeasurementModel?
+    @Published var isMeasuringExit: Bool = false
+    @Published var exitApplied: Bool = false
+    @Published var exitFeedback: String?
+
+    // Stage 4: Honest 4-item external checklist
+    @Published var checkedNewIP: Bool = false
+    @Published var checkedNewPayment: Bool = false
+    @Published var checkedNewPhoneEmail: Bool = false
+
+    /// Tracks whether purification completed cleanly in Onboarding (to show reassurance banner in next step).
+    @Published var purifiedInOnboarding: Bool = false
+
+    private var choreographyTask: Task<Void, Never>?
+
+    var hasPreviousIPToAvoid: Bool {
+        guard let prev = previousIP else { return false }
+        return !prev.isEmpty && prev != "未配置" && prev != "检测中..."
+    }
+
+    var previousIP: String? {
+        executionReport?.previous_expected_ip ?? scanReport?.last_purified_from_ip ?? scanReport?.expected_ip
+    }
+
+    var isMeasuredExitFresh: Bool {
+        guard let m = measuredExit, m.ok, !m.exit_ip.isEmpty else { return false }
+        if let prev = previousIP, !prev.isEmpty, prev != "未配置" {
+            return m.exit_ip != prev
+        }
+        return true
+    }
+
+    var isMeasuredExitSameAsOld: Bool {
+        guard let m = measuredExit, m.ok, let prev = previousIP, !prev.isEmpty, prev != "未配置" else {
+            return false
+        }
+        return m.exit_ip == prev
+    }
+
+    func resetForProfile(_ profile: IdentityProfileModel?) {
+        choreographyTask?.cancel()
+        targetProfile = profile
+        stage = .scan
+        scanReport = nil
+        executionReport = nil
+        isScanning = false
+        isExecuting = false
+        revealedStepCount = 0
+        preserveCLIAssets = true
+        preserveAegisBookmarks = true
+        errorMessage = nil
+        selectedGroup = profile?.mihomo_group
+        selectedNode = profile?.mihomo_node
+        measuredExit = nil
+        isMeasuringExit = false
+        exitApplied = false
+        exitFeedback = nil
+        checkedNewIP = false
+        checkedNewPayment = false
+        checkedNewPhoneEmail = false
+    }
+
+    func runScan(profileID: String? = nil) {
+        guard !isScanning && !isExecuting else { return }
+        let pid = profileID ?? targetProfile?.id
+        isScanning = true
+        errorMessage = nil
+        Task.detached(priority: .userInitiated) {
+            let report = CoreWorkerClient.shared.scanSpacePurify(profileID: pid)
+            await MainActor.run {
+                self.isScanning = false
+                if let report {
+                    self.scanReport = report
+                } else {
+                    self.errorMessage = "无法扫描本机空间痕迹，请重试。"
+                }
+            }
+        }
+    }
+
+    func executePurify(vm: ShieldViewModel, reduceMotion: Bool, autoAdvanceToNextStage: Bool = false) {
+        guard !isExecuting else { return }
+        let pid = targetProfile?.id ?? scanReport?.profile_id
+        let keepCLI = preserveCLIAssets
+        let keepBookmarks = preserveAegisBookmarks
+
+        choreographyTask?.cancel()
+        isExecuting = true
+        errorMessage = nil
+        executionReport = nil
+        revealedStepCount = 0
+        stage = .purifying
+        vm.spaceTransitionActive = true
+
+        choreographyTask = Task { @MainActor in
+            let report: PurifyExecutionReportModel? = await Task.detached(priority: .userInitiated) {
+                CoreWorkerClient.shared.executeSpacePurify(
+                    profileID: pid,
+                    preserveCLIAssets: keepCLI,
+                    preserveAegisBookmarks: keepBookmarks
+                )
+            }.value
+
+            vm.spaceTransitionActive = false
+            guard !Task.isCancelled else {
+                self.isExecuting = false
+                return
+            }
+
+            guard let report else {
+                self.isExecuting = false
+                self.errorMessage = "净尘执行未能返回结果，请检查本地核心状态后重试。"
+                self.stage = .scan
+                return
+            }
+
+            self.executionReport = report
+            let total = max(report.steps.count, Self.blueprintSteps.count)
+            if reduceMotion {
+                self.revealedStepCount = total
+            } else {
+                for step in 1...total {
+                    guard !Task.isCancelled else { return }
+                    withAnimation(ShieldMotion.decelEase) {
+                        self.revealedStepCount = step
+                    }
+                    try? await Task.sleep(nanoseconds: 230_000_000)
+                }
+            }
+
+            self.isExecuting = false
+            if report.verified_clean {
+                self.purifiedInOnboarding = true
+            }
+            // Refresh profiles (new store_uuid), live radar, and events timeline
+            if let freshStore = CoreWorkerClient.shared.fetchProfiles() {
+                vm.profileStore = freshStore
+                if let updated = freshStore.profiles.first(where: { $0.id == report.profile_id }) {
+                    self.targetProfile = updated
+                }
+            }
+            ShieldEventsStore.shared.refreshTimeline()
+            vm.refresh(force: true, mode: .full, resetPool: true)
+
+            if autoAdvanceToNextStage && report.verified_clean {
+                try? await Task.sleep(nanoseconds: reduceMotion ? 150_000_000 : 520_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(ShieldMotion.modalEase) {
+                    self.stage = .rotateExit
+                }
+            }
+        }
+    }
+
+    func measureCandidateExit(port: Int, group: String?, node: String?) {
+        guard !isMeasuringExit else { return }
+        let safePort = (1...65535).contains(port) ? port : 7897
+        isMeasuringExit = true
+        exitFeedback = nil
+        let editingID = targetProfile?.id ?? executionReport?.profile_id
+
+        SpaceTransition.shared.measure(port: safePort, group: group, node: node, editingID: editingID) { [weak self] m in
+            guard let self else { return }
+            self.isMeasuringExit = false
+            self.measuredExit = m
+            guard let m else {
+                self.exitFeedback = "暂时无法探测出口，请检查代理软件是否正在运行。"
+                return
+            }
+            if !m.ok {
+                self.exitFeedback = m.message.isEmpty ? "该节点未能通过出口校验，请换另一个支持地区的节点。" : m.message
+            } else if self.isMeasuredExitSameAsOld {
+                self.exitFeedback = "当前测出的出口仍是旧号使用过的 \(m.exit_ip)，建议在代理里换一个全新节点再测一次。"
+            } else {
+                self.exitFeedback = nil
+                self.checkedNewIP = true
+            }
+        }
+    }
+
+    func applyRotatedExit(vm: ShieldViewModel) {
+        guard let m = measuredExit, m.ok, !m.exit_ip.isEmpty else { return }
+        let prof = targetProfile ?? vm.profileStore?.activeProfile
+        guard let prof else { return }
+        let tz = m.detected_tz.isEmpty ? prof.target_tz : m.detected_tz
+        let binding: (group: String, node: String)? = {
+            if let g = selectedGroup, let n = selectedNode, !g.isEmpty, !n.isEmpty {
+                return (g, n)
+            }
+            return nil
+        }()
+        let id = prof.id
+        let name = prof.name
+        let color = prof.color
+        let port = m.proxy_port > 0 ? m.proxy_port : prof.proxy_port
+        let newIP = m.exit_ip
+
+        Task.detached(priority: .userInitiated) {
+            let outcome = CoreWorkerClient.shared.upsertProfile(
+                id: id,
+                name: name,
+                color: color,
+                expectedIP: newIP,
+                proxyPort: port,
+                targetTZ: tz,
+                binding: binding
+            )
+            // If this is the active space and the user selected a new mihomo node, switch mihomo
+            // to that node (space_exit::measure restores the old node after probing) before reopening.
+            let isActive = outcome?.store.active_profile_id == id
+            if outcome?.ok == true && isActive {
+                if let (group, node) = binding {
+                    let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+                    let encoded = group.addingPercentEncoding(withAllowedCharacters: allowed) ?? group
+                    if let bodyData = try? JSONSerialization.data(withJSONObject: ["name": node]),
+                       let bodyStr = String(data: bodyData, encoding: .utf8) {
+                        _ = CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/\(encoded)", body: bodyStr)
+                        try? await Task.sleep(nanoseconds: 600_000_000)
+                    }
+                }
+                _ = CoreWorkerClient.shared.controlGateDaemon(action: "open", reason: nil)
+            }
+            await MainActor.run {
+                if let outcome, outcome.ok {
+                    vm.profileStore = outcome.store
+                    if let updated = outcome.store.profiles.first(where: { $0.id == id }) {
+                        self.targetProfile = updated
+                    }
+                    self.exitApplied = true
+                    self.checkedNewIP = true
+                    self.exitFeedback = nil
+                    vm.refresh(force: true, mode: .full, resetPool: true)
+                    vm.refreshPurity(silent: true)
+                    withAnimation(ShieldMotion.modalEase) {
+                        self.stage = .complete
+                    }
+                } else {
+                    self.exitFeedback = outcome?.message ?? "保存新出口失败，请重试。"
+                }
+            }
+        }
+    }
+
+    /// If Space Purify paused the 0ms gate (`reason == "space_purify"`) and the user finishes or
+    /// closes the workflow without rotating exit inside Stage 3, lift ONLY the purify pause so the
+    /// gate is never left permanently wedged (live exit verification still fails closed on drift).
+    func releasePurifyPauseIfNeeded(vm: ShieldViewModel, completion: (@MainActor () -> Void)? = nil) {
+        guard executionReport != nil && !exitApplied else {
+            completion?()
+            return
+        }
+        Task.detached(priority: .userInitiated) {
+            let st = CoreWorkerClient.shared.fetchGateDaemonStatus()
+            if st?.running == true && st?.mode == "paused" && st?.reason == "space_purify" {
+                _ = CoreWorkerClient.shared.controlGateDaemon(action: "open", reason: nil)
+            }
+            await MainActor.run {
+                vm.refresh(force: true, mode: .full, resetPool: true)
+                completion?()
+            }
+        }
+    }
+
+    func cancelTasks() {
+        choreographyTask?.cancel()
+    }
+
+    static func formatBytes(_ bytes: UInt64) -> String {
+        if bytes == 0 { return "0 KB" }
+        let kb = Double(bytes) / 1024.0
+        if kb < 1024.0 {
+            return String(format: "%.0f KB", max(1.0, kb))
+        }
+        let mb = kb / 1024.0
+        if mb < 1024.0 {
+            return String(format: "%.1f MB", mb)
+        }
+        return String(format: "%.2f GB", mb / 1024.0)
+    }
+}

@@ -20,6 +20,8 @@ def check_swift_guardrails(errors: list[str]) -> None:
         "ClawdGuardianCard.swift",
         "GuardianPromotionSheet.swift",
         "SpaceEditorSheet.swift",
+        "SpacePurifySheet.swift",
+        "SpacePurifyVisuals.swift",
         "PhoneCheckSheet.swift",
         "LaunchGuardView.swift",
         "OnboardingWizardView.swift",

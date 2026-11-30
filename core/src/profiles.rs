@@ -562,6 +562,7 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
 
     // Only after the list no longer references it: a failed save must never leave a listed space
     // whose login data is already gone.
+    crate::space_purify::enqueue_pending_webkit_purge(cfg, &removed.store_uuid);
     if is_safe_profile_id(&removed.id) {
         if let Some(ref cli_dir) = removed.cli_config_dir {
             let dir_path = PathBuf::from(cli_dir);
@@ -591,6 +592,26 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
         message: format!("已移除身份空间「{}」", removed.name),
         store,
     }
+}
+
+/// Rotate an identity space's Aegis `store_uuid` to a fresh CSPRNG RFC-4122 v4 UUID so Aegis
+/// immediately opens a physically virgin `WKWebsiteDataStore` container (Space Purify).
+pub fn rotate_profile_store_uuid(cfg: &ShieldConfig, profile_id: &str) -> Result<String, String> {
+    let mut store = load_profiles(cfg);
+    let trimmed = profile_id.trim();
+    let target = store
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == trimmed)
+        .ok_or_else(|| "未找到指定的身份空间".to_string())?;
+    let old = target.store_uuid.clone();
+    let mut fresh = generate_uuid_v4();
+    if fresh.eq_ignore_ascii_case(&old) {
+        fresh = generate_uuid_v4();
+    }
+    target.store_uuid = fresh.clone();
+    save_profiles(cfg, &store)?;
+    Ok(fresh)
 }
 
 #[cfg(test)]

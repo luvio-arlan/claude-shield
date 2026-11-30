@@ -254,6 +254,8 @@ extension ShieldEventModel {
             return "出口纯净度发生变化"
         case "node_switch": return "已自动切换到同地区的更好节点"
         case "profile_switch": return "已切换身份空间"
+        case "space_purify":
+            return detail == "clean" ? "已完成空间净尘（复检零残留）" : "已执行空间净尘（部分项需手动处理）"
         case "patrol_result":
             if detail == "passed" { return "自动巡检通过" }
             if detail == "offline" { return "自动巡检时连不上网络，这次没有检测" }
@@ -272,6 +274,7 @@ extension ShieldEventModel {
         case "purity_change": return "sparkle.magnifyingglass"
         case "node_switch": return "arrow.triangle.swap"
         case "profile_switch": return "person.2.crop.square.stack.fill"
+        case "space_purify": return "sparkles"
         default: return "checklist"
         }
     }
@@ -281,6 +284,7 @@ extension ShieldEventModel {
         case "gate_trip", "leak_blocked": return isSleepRelated ? .info : .warn
         case "gate_restore": return .good
         case "telemetry_blocked", "node_switch", "profile_switch": return .info
+        case "space_purify": return detail == "clean" ? .good : .warn
         case "purity_change":
             let parts = detail.split(separator: ":").compactMap { Int($0) }
             return parts.count == 2 && parts[1] < parts[0] ? .warn : .good

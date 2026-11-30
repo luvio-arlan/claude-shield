@@ -17,6 +17,11 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     private var termSource: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let purgeUUID = AegisPurge.requestedHeadlessUUID {
+            AegisPurge.runHeadlessPurge(uuid: purgeUUID)
+            return
+        }
+
         NSApp.mainMenu = AegisMenu.build(target: self)
         installGracefulTermination()
 
@@ -47,6 +52,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
                     self.sessionRestored = true
                     self.restoreProfileSession(profileID: rt.identity.profile_id)
                     self.openInboxURLs()
+                    AegisPurge.drainPendingQueue(excluding: rt.identity.store_uuid)
                 }
             }
             .store(in: &cancellables)

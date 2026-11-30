@@ -216,7 +216,7 @@ final class SetupWizardState: ObservableObject {
                 vm.ensureConfigWatchers()
                 vm.refresh(force: true, mode: .full, resetPool: true)
                 vm.refreshPurity(silent: true)
-                self.onboardingStep = 3
+                self.onboardingStep = 4
             }
         }
     }

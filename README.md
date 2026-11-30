@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>下载即用的 macOS 原生 Claude 防封安全套件</strong><br/>
-  Rust 原生内核 · Aegis 专属浏览器 · 多账号身份空间 · 内核级 pf 防泄露 · BoardUI 控制台与菜单栏雷达
+  Rust 原生内核 · Aegis 专属浏览器 · 空间净尘 · 多账号身份空间 · 内核级 pf 防泄露 · BoardUI 控制台与菜单栏雷达
 </p>
 
 <p align="center">
@@ -68,7 +68,7 @@
 - **隐蔽的 DNS / IPv6 / QUIC / WebRTC 泄露**：Node.js 默认优先 IPv6、Electron 默认启用 QUIC/UDP，即使开了代理仍可能发生旁路泄露。
 - **多账号串号与节点劣化**：多个账号共享浏览器 Cookie 与配置目录，或节点风控分悄悄升高而毫无察觉。
 
-**Claude Shield** 用 **单进程内嵌 Rust FFI 内核 + 原生 SwiftUI 菜单栏雷达 & Studio 控制台 + 0ms 断线保护 + 内核级 `pf` 防火墙 + Aegis 专属浏览器** 彻底解决这些问题：无需虚拟机（零 2–4GB 内存损耗），下载拖入应用程序即可通过 **4 步引导向导** 30 秒完成部署；不需要时支持 **一键卸载并 100% 无损还原**。
+**Claude Shield** 用 **单进程内嵌 Rust FFI 内核 + 原生 SwiftUI 菜单栏雷达 & Studio 控制台 + 0ms 断线保护 + 内核级 `pf` 防火墙 + Aegis 专属浏览器 + 空间净尘** 彻底解决这些问题：无需虚拟机（零 2–4GB 内存损耗），下载拖入应用程序即可通过 **5 步引导向导** 30 秒完成净尘与部署；不需要时支持 **一键卸载并 100% 无损还原**。
 
 ---
 
@@ -91,6 +91,7 @@
 
 ## 核心技术亮点
 
+- **空间净尘与换号护航（v4.5）**：首次配置前与「身份空间」工作台均内置一键净尘——按跨账号关联实害权重（强身份锚点 / 追踪缓存 / Shell 环境变量只读审计）体检本机，通过 6 工序崩溃安全事务清净桌面端缓存、剥离终端 `~/.claude.json` 与钥匙串凭据、无损保鲜你的 `CLAUDE.md` / `skills/` / `commands/` / `agents/` 工程资产并重钉英文环境与 Seatbelt 沙盒；Aegis 立即签发全新 CSPRNG `store_uuid` 物理空容器并静默销毁旧 `WKWebsiteDataStore`；二次独立复检 0 残留后引导切换全新出口 IP，附 4 项诚实外部风控自查清单。
 - **出口异常秒退 Claude（v4.4.2）**：一旦确认出口 IP 变化或落入受限地区，先由 0ms 闸门断网，再立即关闭所有 Claude 桌面版与终端（CLI）进程并发送系统通知，不再只弹提示、把一个已断网的会话留在屏幕上；出口恢复后重新打开即可。由「异常与唤醒自动保护」开关控制（默认开启），关闭后只断网、不关进程。关闭的是进程，未保存的输入会丢失。
 - **0ms 断线保护（无锁 CAS 闸门）**：闸门状态打包在单个原子字中，所有切换走 compare-and-swap，任何并发重载都无法把「已断开」覆盖回「放行」；断网指令先广播 TCP `RST` 再落盘，状态文件绑定本次开机 UUID 并原子写入（`0600` tmp + rename），即使崩溃或文件损坏也只会保持断开。`Interactive` QoS LaunchAgent + 64KB 转发缓冲，杜绝直连原代理端口绕过。
 - **Aegis 秒开与引擎级加固**：雷达每次三点核验通过即写入与本次开机绑定、45 秒有效的出口租约，Aegis 启动首帧即就绪并后台静默复核；WebKit 引擎层锁定时区与 `en-US` 语言、禁用 WebRTC、`allowFailover = false`、C++ `rules.v6` 0ms 拦截本地端口扫描与遥测，严控 OAuth 回调并按空间彻底隔离历史/书签/会话。
@@ -110,19 +111,19 @@
 ### 1. 下载安装
 
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v4.4.2-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
+- **`Claude-Shield-v4.5.0-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
 
 > **首次打开提示**：开源版本采用本地签名（暂未进行 Apple 公证），首次打开如遇 macOS 安全提示，执行一次即可永久放行：
 > ```bash
 > xattr -cr "/Applications/Claude Shield.app"
 > ```
 
-### 2. 四步引导向导一键部署
+### 2. 五步引导向导一键部署
 
-首次启动 `Claude Shield.app` 自动进入 **4 步引导向导**（之后随时可在「防护设置 → 重新运行向导」重放）：
+首次启动 `Claude Shield.app` 自动进入 **5 步引导向导**（之后随时可在「防护设置 → 重新运行向导」重放）：
 
-1. **自动扫描本地代理端口**（并发探测 Clash Verge Rev `7897`、ClashX `7890`、Surge `6152` 等常见端口）。
-2. **自动识别出口节点与时区**（同步核对代理与 TUN 一致性，自动匹配目标地区时区如 `America/Los_Angeles`、`Asia/Tokyo`）。
+1. **前置空间净尘（按需可选）**：欢迎页静默体检本机历史 Claude 痕迹——若旧号曾被封禁或准备启用新号，可先一键清净本机关联痕迹并换发全新 Aegis 容器（无损保留你的 `CLAUDE.md` 与 `skills/`）；若当前账号正常则一键跳过。
+2. **自动扫描本地代理端口与出口身份**（并发探测 Clash Verge Rev `7897`、ClashX `7890`、Surge `6152` 等常见端口，同步核对代理与 TUN 一致性，自动匹配目标地区时区如 `America/Los_Angeles`、`Asia/Tokyo`）。
 3. **透明确认系统级防泄露与本地防护**：明确列示涉及的系统路径，点击「一键开启防护」自动完成：
    - ✅ 绑定专属出口 IP、代理端口与进程/桌面版英文时区环境（`TZ` / `en-US`）
    - ✅ 自动将原版 `/Applications/Claude.app` 移入安全隐藏目录并注销启动台/Spotlight/Dock（防误触裸连）
@@ -172,6 +173,7 @@ claude-shield patrol                 # 执行全链路安全巡检与本地防�
 claude-shield detect                 # 并发探测本地代理端口、出口 IP 与归属时区
 claude-shield pf-guard status        # 查看内核级 pf 防泄露实时校验状态与规则
 claude-shield profile list           # 查看或管理多账号身份空间
+claude-shield purify                 # 体检本机旧号痕迹指数（加 --apply 执行净尘与复检）
 claude-shield aegis open --url https://claude.ai/   # 在 Aegis 浏览器中打开
 claude-shield uninstall --remove-app # 一键卸载并完整还原系统环境
 ```
@@ -193,13 +195,13 @@ cd claude-shield
 ./scripts/dev-reload.sh
 
 # 打包独立的 macOS .app / .dmg / .zip 与 SHA256SUMS.txt（输出至 dist/）
-bash scripts/build-release.sh 4.4.2
+bash scripts/build-release.sh 4.5.0
 
 # 可选：Developer ID 签名 + Apple 公证（凭据只存在钥匙串，绝不写进仓库）
 xcrun notarytool store-credentials claude-shield-notary   # 仅首次，交互式输入
 SHIELD_SIGN_IDENTITY="Developer ID Application: 你的名字 (TEAMID)" \
 SHIELD_NOTARY_PROFILE=claude-shield-notary \
-bash scripts/build-release.sh 4.4.2
+bash scripts/build-release.sh 4.5.0
 ```
 
 > 支持作为 AI Agent Skill 集成使用：将根目录 [SKILL.md](./SKILL.md) 同步至 `~/.gemini/config/skills/claude-shield/SKILL.md` 或 `~/.claude/skills/claude-shield/SKILL.md` 即可。

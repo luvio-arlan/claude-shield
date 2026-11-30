@@ -4,7 +4,7 @@
 
 - 官网：https://claudeshield.cn/
 - 源码：https://github.com/luvio-arlan/claude-shield
-- 最新版本：Claude Shield 1.0（安装包构建号 v4.4.2）· https://github.com/luvio-arlan/claude-shield/releases/latest
+- 最新版本：Claude Shield 1.0（安装包构建号 v4.5.0）· https://github.com/luvio-arlan/claude-shield/releases/latest
 - 系统要求：macOS 13+ · Apple Silicon（内置 Aegis 浏览器需 macOS 14+）
 - Agent Skill：https://github.com/luvio-arlan/claude-shield/blob/main/SKILL.md
 
@@ -14,7 +14,7 @@
 - 三点出口核验：代理出口、系统全局出口与 claude.ai 实测出口必须一致才放行。
 - 内核级 pf 防泄露：root 独立 helper，IPv6 / QUIC / WebRTC 阻断规则位于 utun 放行之前；开机 LaunchDaemon 自动恢复，可一键还原。
 - Aegis 专属浏览器：原生 WebKit，每个身份独立数据容器；引擎层锁定时区与 en-US 语言，关闭 WebRTC，allowFailover = false（绝不回落直连），C++ 内容规则拦截本地端口扫描与追踪。
-- 多账号身份空间：每个空间独立出口、Claude 桌面版数据目录、Aegis 容器与 CLAUDE_CONFIG_DIR；切换为原子事务，失败自动回滚；禁止跨空间共用出口。
+- 多账号身份空间与空间净尘：每个空间独立出口、Claude 桌面版数据目录、Aegis 容器与 CLAUDE_CONFIG_DIR；切换为原子事务，失败自动回滚；禁止跨空间共用出口。内置「空间净尘」引擎（5 步首次引导前置体检 + 控制台一键净尘换新），加权评分扫描桌面端/终端/钥匙串/Aegis 痕迹，符号链接安全路径监狱清理并无损保留 `CLAUDE.md`/`skills/`/`commands/`/`agents/`，Aegis 换发全新 UUID 容器并静默销毁旧 WebKit 数据，二次复检零残留后引导切换全新出口 IP。
 - 多源 IP 纯净度体检：4 家风控源（Scamalytics、IPPure、ProxyCheck、IPQuery）对称 Huber IRLS 加权融合 + 双通道 EDNS DNS 泄露 + IPv6 泄露 + 时区一致性；测不出的项目不算通过，低覆盖率封顶扣分。
 - 统一风险等级：电脑与手机共用 S / A / B / C / F（极低风险 → 高风险），扣分逐项可见。
 - 扫码给手机体检：一次性二维码，128 位随机令牌，5 分钟失效，仅局域网开放。
@@ -29,15 +29,16 @@
 
 ## 安装
 
-1. 下载 Claude-Shield-v4.4.2-macOS-arm64.dmg，拖入「应用程序」。
+1. 下载 Claude-Shield-v4.5.0-macOS-arm64.dmg，拖入「应用程序」。
 2. 首次打开如遇安全提示：xattr -cr "/Applications/Claude Shield.app"
-3. 4 步引导向导一键开启防护。卸载：claude-shield uninstall --remove-app（完整还原）。
+3. 5 步引导向导一键净尘并开启防护。卸载：claude-shield uninstall --remove-app（完整还原）。
 
 ## 命令行
 
 - claude-shield detect — 探测本地代理端口、出口 IP 与归属时区
 - claude-shield purity — 纯净度深度体检
 - claude-shield patrol — 全链路安全巡检与本地防线自愈
+- claude-shield purify — 体检并净化本机旧账号关联痕迹（加 --apply 执行净尘与二次复检）
 - claude-shield pf-guard status — pf 防泄露状态与规则
 - claude-shield profile list — 身份空间
 - claude-shield aegis open --url https://claude.ai/ — 在 Aegis 中打开

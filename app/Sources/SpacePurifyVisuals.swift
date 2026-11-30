@@ -1,0 +1,548 @@
+import SwiftUI
+
+// MARK: - Shared Visual Primitives for Space Purify ("空间净尘")
+// Song-porcelain celadon/jade craft × BoardUI precision. Reused verbatim by Onboarding & SpacePurifySheet.
+
+struct PurifyClarityGauge: View {
+    let score: UInt8
+    let grade: String
+    let palette: ShieldPalette
+
+    private var toneColor: Color {
+        switch grade {
+        case "clean": return palette.safeGreen
+        case "light": return palette.titaniumAccent
+        case "elevated": return palette.warnAmber
+        default: return palette.dangerRed
+        }
+    }
+
+    private var gradeTitle: String {
+        switch grade {
+        case "clean": return "澄明无尘"
+        case "light": return "轻度痕迹"
+        case "elevated": return "建议净尘"
+        default: return "强关联风险"
+        }
+    }
+
+    /// Clarity percentage shown as arc fill (100% = completely clean, 0% = maximum trace risk).
+    private var clarityRatio: CGFloat {
+        CGFloat(max(0, min(100, 100 - Int(score)))) / 100.0
+    }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(palette.dividerColor, lineWidth: 6.5)
+            Circle()
+                .trim(from: 0, to: max(0.06, clarityRatio))
+                .stroke(
+                    AngularGradient(
+                        colors: [toneColor.opacity(0.65), toneColor],
+                        center: .center
+                    ),
+                    style: StrokeStyle(lineWidth: 6.5, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .animation(ShieldMotion.decelEase, value: clarityRatio)
+
+            VStack(spacing: 1) {
+                Text("\(100 - Int(score))")
+                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                    .foregroundColor(palette.inkPrimary)
+                Text(gradeTitle)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(toneColor)
+            }
+        }
+        .frame(width: 82, height: 82)
+    }
+}
+
+struct PurifyCategoryGrid: View {
+    let categories: [PurifyCategoryModel]
+    let palette: ShieldPalette
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
+    ]
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 12) {
+            ForEach(categories) { cat in
+                PurifyCategoryTile(category: cat, palette: palette)
+            }
+        }
+    }
+}
+
+private struct PurifyCategoryTile: View {
+    let category: PurifyCategoryModel
+    let palette: ShieldPalette
+
+    private var iconName: String {
+        switch category.id {
+        case "aegis": return "globe"
+        case "desktop": return "macwindow"
+        case "cli": return "terminal.fill"
+        default: return "key.fill"
+        }
+    }
+
+    private var itemCount: Int {
+        Int(category.tier1_count + category.tier2_count)
+    }
+
+    private var toneColor: Color {
+        if category.tier1_count > 0 { return palette.warnAmber }
+        if category.tier2_count > 0 { return palette.titaniumAccent }
+        return palette.safeGreen
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 9) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(toneColor.opacity(palette.isDark ? 0.16 : 0.10))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: iconName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(toneColor)
+                }
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(category.title)
+                        .font(ShieldType.body2Semibold)
+                        .foregroundColor(palette.inkPrimary)
+                        .lineLimit(1)
+                    Text(itemCount == 0 ? "洁净无痕" : "检出 \(itemCount) 项\(category.bytes > 0 ? " · \(SpacePurifyState.formatBytes(category.bytes))" : "")")
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(itemCount == 0 ? palette.safeGreen : toneColor)
+                }
+                Spacer(minLength: 0)
+            }
+
+            Text(category.summary)
+                .font(ShieldType.captionRegular)
+                .foregroundColor(palette.labelColor)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray))
+        .overlay(
+            RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous)
+                .strokeBorder(itemCount > 0 ? toneColor.opacity(palette.isDark ? 0.28 : 0.22) : palette.cardBorder, lineWidth: 0.8)
+        )
+    }
+}
+
+struct PurifyPreserveOptionsBar: View {
+    let preservableAssets: [String]
+    let bookmarkCount: UInt32
+    @Binding var preserveCLIAssets: Bool
+    @Binding var preserveAegisBookmarks: Bool
+    let palette: ShieldPalette
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: "shield.lefthalf.filled.badge.checkmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(preserveCLIAssets ? palette.safeGreen : palette.subtleLabelColor)
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 7) {
+                        Text("无损保留我的终端工程资产")
+                            .font(ShieldType.body2Semibold)
+                            .foregroundColor(palette.inkPrimary)
+                        ShieldChip(text: "不含账号指纹", tone: .good, palette: palette)
+                    }
+                    Text(
+                        preservableAssets.isEmpty
+                            ? "若存在 CLAUDE.md、skills/、commands/ 或 agents/，将自动无损保全"
+                            : "已识别：\(preservableAssets.joined(separator: "、"))，净尘后字节级完整还原"
+                    )
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(palette.labelColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                ShieldSwitch(isOn: preserveCLIAssets, palette: palette) {
+                    preserveCLIAssets.toggle()
+                }
+            }
+            .padding(.horizontal, 15)
+            .padding(.vertical, 12)
+
+            Rectangle().fill(palette.dividerColor).frame(height: 1).padding(.leading, 44)
+
+            HStack(spacing: 12) {
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(preserveAegisBookmarks ? palette.titaniumAccent : palette.subtleLabelColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("保留 Aegis 书签与搜索引擎")
+                        .font(ShieldType.body2Semibold)
+                        .foregroundColor(palette.inkPrimary)
+                    Text(
+                        bookmarkCount > 0
+                            ? "彻底销毁旧 Cookie、登录态与浏览历史，保留 \(bookmarkCount) 条本地书签"
+                            : "彻底销毁旧 Cookie、登录态与浏览历史，仅保留搜索引擎偏好"
+                    )
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(palette.labelColor)
+                }
+                Spacer(minLength: 8)
+                ShieldSwitch(isOn: preserveAegisBookmarks, palette: palette) {
+                    preserveAegisBookmarks.toggle()
+                }
+            }
+            .padding(.horizontal, 15)
+            .padding(.vertical, 12)
+        }
+        .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray))
+        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.8))
+    }
+}
+
+struct PurifyEnvWarningsCard: View {
+    let warnings: [EnvSecretWarningModel]
+    let palette: ShieldPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(palette.warnAmber)
+                Text("检出 \(warnings.count) 处终端配置文件环境变量（只读提醒）")
+                    .font(ShieldType.captionSemibold)
+                    .foregroundColor(palette.inkPrimary)
+            }
+            Text("为避免误改你的个人终端配置，Claude Shield 不自动编辑以下文件；启用新号前请手动移除或注释对应行：")
+                .font(ShieldType.captionRegular)
+                .foregroundColor(palette.labelColor)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(warnings) { w in
+                    HStack(spacing: 8) {
+                        Text(w.var_name)
+                            .font(ShieldType.monoCaption)
+                            .foregroundColor(palette.warnAmber)
+                        Spacer()
+                        Text("\(w.file_label) · 第 \(w.line_number) 行")
+                            .font(ShieldType.monoCaption)
+                            .foregroundColor(palette.subtleLabelColor)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.cardSurface))
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.amberBannerBg))
+        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.85))
+    }
+}
+
+/// Emotional centerpiece: celadon-porcelain light sweep + pixel 小 C mascot + 6 live choreographed steps.
+/// Strictly zero `repeatForever`; uses visibility- and reduce-motion-gated `TimelineView`.
+struct PurifyChoreographyCard: View {
+    @ObservedObject var purify: SpacePurifyState
+    let palette: ShieldPalette
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var isVisible = LocalState(false)
+
+    private var isDone: Bool { !purify.isExecuting && purify.executionReport != nil }
+    private var verifiedClean: Bool { purify.executionReport?.verified_clean == true }
+
+    private var mascotLevel: Int {
+        if isDone && verifiedClean { return 3 } // 含笑眼 + 簪花
+        if isDone { return 2 }
+        return 4 // 专注清亮星瞳
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous)
+                .fill(palette.cardSurface)
+
+            // Celadon / jade porcelain shimmer sweep while executing (0% CPU when paused/hidden)
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !purify.isExecuting || !isVisible.value || reduceMotion)) { ctx in
+                let t = ctx.date.timeIntervalSinceReferenceDate
+                let wave = (sin(t * 2.2) + 1.0) * 0.5
+                RadialGradient(
+                    colors: [
+                        (verifiedClean || purify.isExecuting ? palette.safeGreen : palette.warnAmber)
+                            .opacity(palette.isDark ? (0.16 + 0.08 * wave) : (0.10 + 0.05 * wave)),
+                        Color(red: 0.48, green: 0.78, blue: 0.76).opacity(palette.isDark ? 0.07 : 0.05),
+                        Color.clear
+                    ],
+                    center: UnitPoint(x: 0.25 + 0.5 * wave, y: 0.0),
+                    startRadius: 12,
+                    endRadius: 240
+                )
+            }
+            .frame(height: 170)
+            .allowsHitTesting(false)
+
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 16) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(palette.recessedTray)
+                            .frame(width: 76, height: 64)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(
+                                (verifiedClean ? palette.safeGreen : palette.cardBorder).opacity(verifiedClean ? 0.45 : 1),
+                                lineWidth: 0.9
+                            )
+                            .frame(width: 76, height: 64)
+                        ClawdPixelMascot(level: mascotLevel, pixelSize: 3.1, showShadow: true)
+                            .frame(width: 60, height: 42)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(headerTitle)
+                                .font(ShieldType.title3)
+                                .foregroundColor(palette.inkPrimary)
+                            if isDone {
+                                ShieldChip(
+                                    text: verifiedClean ? "复检 0 残留" : "存在未清项",
+                                    icon: verifiedClean ? "checkmark.seal.fill" : "exclamationmark.triangle.fill",
+                                    tone: verifiedClean ? .good : .warn,
+                                    palette: palette
+                                )
+                            }
+                        }
+                        Text(headerSubtitle)
+                            .font(ShieldType.body2Regular)
+                            .foregroundColor(palette.labelColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                // 6-stage deterministic choreography track
+                VStack(spacing: 8) {
+                    ForEach(Array(SpacePurifyState.blueprintSteps.enumerated()), id: \.element.id) { idx, bp in
+                        let stepResult = idx < (purify.executionReport?.steps.count ?? 0)
+                            ? purify.executionReport?.steps[idx]
+                            : nil
+                        let revealed = idx < purify.revealedStepCount
+                        let isActive = purify.isExecuting && idx == purify.revealedStepCount
+                        stepRow(blueprint: bp, result: stepResult, revealed: revealed, isActive: isActive)
+                    }
+                }
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray))
+                .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
+
+                if let rep = purify.executionReport, !rep.residuals.isEmpty {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("以下项目受系统权限或进程占用影响未能自动清除：")
+                            .font(ShieldType.captionSemibold)
+                            .foregroundColor(palette.warnAmber)
+                        ForEach(rep.residuals) { res in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("• \(res.label)：\(res.reason)")
+                                    .font(ShieldType.captionMedium)
+                                    .foregroundColor(palette.inkPrimary)
+                                Text("  建议：\(res.hint)")
+                                    .font(ShieldType.captionRegular)
+                                    .foregroundColor(palette.labelColor)
+                            }
+                        }
+                    }
+                    .padding(13)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.amberBannerBg))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.85))
+                }
+            }
+            .padding(20)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous)
+                .strokeBorder(
+                    isDone && verifiedClean ? palette.safeGreen.opacity(palette.isDark ? 0.35 : 0.28) : palette.cardBorder,
+                    lineWidth: 0.95
+                )
+        )
+        .onAppear { isVisible.value = true }
+        .onDisappear { isVisible.value = false }
+    }
+
+    private var headerTitle: String {
+        if purify.isExecuting { return "小 C 正在为你拂去旧号痕迹…" }
+        if verifiedClean { return "本机空间已澄明如初" }
+        return "净尘已执行，请核对未清项"
+    }
+
+    private var headerSubtitle: String {
+        if purify.isExecuting {
+            return "按安全顺序断流、退场、清缓存并换发全新 Aegis 容器，全程零误删代码与工程资产"
+        }
+        if let rep = purify.executionReport {
+            if rep.verified_clean {
+                let freed = rep.freed_bytes > 0 ? "释放 \(SpacePurifyState.formatBytes(rep.freed_bytes)) · " : ""
+                return "\(freed)全新容器 \(rep.shortNewStoreID) 已就绪，现在可以安心进入下一步"
+            }
+            return rep.summary
+        }
+        return ""
+    }
+
+    private func stepRow(
+        blueprint: PurifyBlueprintStep,
+        result: PurifyStepResultModel?,
+        revealed: Bool,
+        isActive: Bool
+    ) -> some View {
+        HStack(alignment: .center, spacing: 11) {
+            Group {
+                if revealed, let r = result {
+                    Image(systemName: r.ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(r.ok ? palette.safeGreen : palette.warnAmber)
+                } else if isActive {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 14, height: 14)
+                } else {
+                    Circle()
+                        .strokeBorder(palette.dividerColor, lineWidth: 1.5)
+                        .frame(width: 13, height: 13)
+                }
+            }
+            .frame(width: 16)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(blueprint.title)
+                    .font(ShieldType.body2Semibold)
+                    .foregroundColor(revealed || isActive ? palette.inkPrimary : palette.subtleLabelColor)
+                Text(revealed ? (result?.detail ?? blueprint.subtitle) : blueprint.subtitle)
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(revealed ? palette.labelColor : palette.subtleLabelColor)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 8)
+
+            if revealed, let r = result, r.freed_bytes > 0 {
+                Text(SpacePurifyState.formatBytes(r.freed_bytes))
+                    .font(ShieldType.monoCaption)
+                    .foregroundColor(palette.safeGreen)
+            }
+        }
+        .padding(.vertical, 3)
+        .opacity(revealed || isActive ? 1.0 : 0.62)
+        .animation(ShieldMotion.decelEase, value: revealed)
+    }
+}
+
+/// Honest 4-item external risk checklist before registering / logging into a new Claude account.
+struct PurifyHonestChecklist: View {
+    let localVerifiedClean: Bool
+    let newExitIP: String?
+    @Binding var checkedNewIP: Bool
+    @Binding var checkedPayment: Bool
+    @Binding var checkedPhoneEmail: Bool
+    let palette: ShieldPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: "checklist")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(palette.titaniumAccent)
+                Text("启用新账号前，最后确认这 4 件事")
+                    .font(ShieldType.body2Semibold)
+                    .foregroundColor(palette.inkPrimary)
+                Spacer()
+                Text("诚实边界提醒")
+                    .font(ShieldType.caption2Medium)
+                    .foregroundColor(palette.subtleLabelColor)
+            }
+
+            Text("Claude Shield 已帮你清净本机环境与浏览器容器；但服务端对出口、付款卡、手机号与邮箱的关联需要你把关：")
+                .font(ShieldType.captionRegular)
+                .foregroundColor(palette.labelColor)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 6) {
+                staticCheckRow(
+                    checked: localVerifiedClean,
+                    title: "本机痕迹已净零，Aegis 已启用全新独立容器",
+                    detail: localVerifiedClean ? "Shield 已完成复检取证" : "请先处理上方提示的未清项"
+                )
+                interactiveCheckRow(
+                    isOn: $checkedNewIP,
+                    title: "使用从未关联过封号的全新干净出口 IP",
+                    detail: newExitIP.map { "已绑定新出口 \($0)" } ?? "避免继续在旧号被封时的节点上注册"
+                )
+                interactiveCheckRow(
+                    isOn: $checkedPayment,
+                    title: "准备全新的付款卡或未关联封号的 Apple ID",
+                    detail: "Stripe 卡指纹与历史封号/退款 Apple ID 会直接跨号连坐"
+                )
+                interactiveCheckRow(
+                    isOn: $checkedPhoneEmail,
+                    title: "准备未注册过的纯净手机号与全新邮箱",
+                    detail: "避免复用旧号、廉价虚拟接码、+1 别名或旧 Google 账号登录"
+                )
+            }
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray))
+        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.8))
+    }
+
+    private func staticCheckRow(checked: Bool, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: checked ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(checked ? palette.safeGreen : palette.warnAmber)
+                .padding(.top, 1.5)
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title).font(ShieldType.captionSemibold).foregroundColor(palette.inkPrimary)
+                Text(detail).font(ShieldType.captionRegular).foregroundColor(palette.labelColor)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.cardSurface))
+    }
+
+    private func interactiveCheckRow(isOn: Binding<Bool>, title: String, detail: String) -> some View {
+        Button {
+            withAnimation(ShieldMotion.hoverEase) { isOn.wrappedValue.toggle() }
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: isOn.wrappedValue ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(isOn.wrappedValue ? palette.safeGreen : palette.subtleLabelColor)
+                    .padding(.top, 1.5)
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(title).font(ShieldType.captionSemibold).foregroundColor(palette.inkPrimary)
+                    Text(detail).font(ShieldType.captionRegular).foregroundColor(palette.labelColor)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.cardSurface))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(ShieldTonalPressStyle())
+    }
+}

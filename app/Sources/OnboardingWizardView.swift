@@ -1,7 +1,7 @@
 import SwiftUI
 
-// MARK: - Commercial 4-Step First-Run Onboarding Wizard (BoardUI Architectural Aesthetic)
-// Step 0: Welcome · Step 1: Network & Identity · Step 2: Defenses & System Anti-Leak · Step 3: Ready Launchpad
+// MARK: - Commercial 5-Step First-Run Onboarding Wizard (BoardUI Architectural Aesthetic)
+// Step 0: Welcome · Step 1: Space Purify · Step 2: Network & Identity · Step 3: Defenses · Step 4: Ready
 
 struct OnboardingWizardView: View {
     @ObservedObject var state: SetupWizardState
@@ -10,12 +10,14 @@ struct OnboardingWizardView: View {
     let onLaunchClaude: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var showKernelPaths = LocalState(false)
     @StateObject private var appeared = LocalState(false)
+    @StateObject private var purify = SpacePurifyState()
 
     private var isDark: Bool { colorScheme == .dark }
     private var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
-    private let stepLabels = ["欢迎", "出口与身份", "防护策略", "准备就绪"]
+    private let stepLabels = ["欢迎", "空间净尘", "出口与身份", "防护策略", "准备就绪"]
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -44,7 +46,7 @@ struct OnboardingWizardView: View {
                     steps: stepLabels,
                     currentIndex: state.onboardingStep,
                     palette: palette,
-                    onSelectStep: state.isApplying ? nil : { idx in
+                    onSelectStep: (state.isApplying || purify.isExecuting) ? nil : { idx in
                         if idx < state.onboardingStep { state.onboardingStep = idx }
                     }
                 )
@@ -53,8 +55,9 @@ struct OnboardingWizardView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         switch state.onboardingStep {
                         case 0: welcomeStep
-                        case 1: networkStep
-                        case 2: protectionStep
+                        case 1: purifyStep
+                        case 2: networkStep
+                        case 3: protectionStep
                         default: readyStep
                         }
                     }
@@ -66,7 +69,13 @@ struct OnboardingWizardView: View {
             .padding(.bottom, 28)
         }
         .animation(ShieldMotion.modalEase, value: state.onboardingStep)
-        .onAppear { appeared.value = true }
+        .onAppear {
+            appeared.value = true
+            if purify.scanReport == nil {
+                purify.runScan(profileID: nil)
+            }
+        }
+        .onDisappear { purify.cancelTasks() }
     }
 
     // MARK: Step 0 — Editorial Centered Welcome
@@ -116,11 +125,19 @@ struct OnboardingWizardView: View {
                 .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
 
                 HStack {
-                    ShieldStatusLine(tone: .good, text: "所有本地配置均透明可查，卸载时一键无损还原", palette: palette)
+                    if let scan = purify.scanReport, scan.hasManagedTraces {
+                        ShieldStatusLine(
+                            tone: .warn,
+                            text: "检出本机存在 \(scan.total_items) 项历史 Claude 痕迹，下一步可一键净尘",
+                            palette: palette
+                        )
+                    } else {
+                        ShieldStatusLine(tone: .good, text: "所有本地配置均透明可查，卸载时一键无损还原", palette: palette)
+                    }
                     Spacer()
                     ShieldPrimaryButton(title: "开始配置", icon: "arrow.right", palette: palette) {
                         state.onboardingStep = 1
-                        state.runAutoDetect()
+                        if purify.scanReport == nil { purify.runScan(profileID: nil) }
                     }
                 }
             }
@@ -148,11 +165,148 @@ struct OnboardingWizardView: View {
         .padding(.horizontal, 12)
     }
 
-    // MARK: Step 1 — Network Detection & Primary Identity
+    // MARK: Step 1 — Pre-Setup Space Purification ("先净本机，再护航")
+
+    private var purifyStep: some View {
+        ShieldCard(palette: palette, padding: 28, radius: ShieldRadius.sheet) {
+            VStack(alignment: .leading, spacing: 18) {
+                if purify.stage == .purifying {
+                    PurifyChoreographyCard(purify: purify, palette: palette)
+
+                    if let rep = purify.executionReport, !rep.env_warnings.isEmpty {
+                        PurifyEnvWarningsCard(warnings: rep.env_warnings, palette: palette)
+                    }
+
+                    Rectangle().fill(palette.dividerColor).frame(height: 1)
+
+                    HStack {
+                        if purify.isExecuting {
+                            Text("正在安全净化本机空间，请稍候…")
+                                .font(ShieldType.captionMedium)
+                                .foregroundColor(palette.subtleLabelColor)
+                            Spacer()
+                        } else {
+                            ShieldSecondaryButton(title: "重新复检", icon: "arrow.clockwise", palette: palette) {
+                                purify.stage = .scan
+                                purify.runScan(profileID: nil)
+                            }
+                            Spacer()
+                            ShieldPrimaryButton(title: "继续绑定全新出口 IP", icon: "arrow.right", palette: palette) {
+                                state.onboardingStep = 2
+                                state.runAutoDetect()
+                            }
+                        }
+                    }
+                } else if purify.isScanning && purify.scanReport == nil {
+                    HStack(spacing: 12) {
+                        ProgressView().controlSize(.small)
+                        Text("正在静默体检本机历史 Claude 痕迹…")
+                            .font(ShieldType.body2Medium)
+                            .foregroundColor(palette.labelColor)
+                    }
+                    .padding(20)
+                } else if let scan = purify.scanReport, !scan.hasManagedTraces && scan.env_warnings.isEmpty {
+                    VStack(spacing: 16) {
+                        ClawdPixelMascot(level: 3, pixelSize: 3.4, showShadow: true)
+                            .frame(width: 68, height: 46)
+                        VStack(spacing: 5) {
+                            Text("本机空间澄明无尘")
+                                .font(ShieldType.title2)
+                                .foregroundColor(palette.inkPrimary)
+                            Text("未检测到旧 Claude 登录态、缓存或钥匙串残留，可以直接为你绑定稳定出口并开启防线")
+                                .font(ShieldType.body2Regular)
+                                .foregroundColor(palette.labelColor)
+                                .multilineTextAlignment(.center)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 18)
+                    .padding(.horizontal, 16)
+                    .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray))
+
+                    Rectangle().fill(palette.dividerColor).frame(height: 1)
+
+                    HStack {
+                        ShieldSecondaryButton(title: "上一步", palette: palette) { state.onboardingStep = 0 }
+                        Spacer()
+                        ShieldSecondaryButton(title: "重新体检", icon: "arrow.clockwise", palette: palette) {
+                            purify.runScan(profileID: nil)
+                        }
+                        ShieldPrimaryButton(title: "下一步：绑定出口与身份", icon: "arrow.right", palette: palette) {
+                            state.onboardingStep = 2
+                            state.runAutoDetect()
+                        }
+                    }
+                } else if let scan = purify.scanReport {
+                    HStack(alignment: .center, spacing: 16) {
+                        PurifyClarityGauge(score: scan.risk_score, grade: scan.risk_grade, palette: palette)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 8) {
+                                Text("先帮这台 Mac 拂去旧号痕迹")
+                                    .font(ShieldType.title2)
+                                    .foregroundColor(palette.inkPrimary)
+                                ShieldChip(text: "按需可选", tone: .neutral, palette: palette)
+                            }
+                            Text("如果你之前的账号曾被封禁或准备启用新账号，建议先净化本机空间再配置出口；若当前账号正常，可直接跳过。")
+                                .font(ShieldType.body2Regular)
+                                .foregroundColor(palette.labelColor)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    PurifyCategoryGrid(categories: scan.categories, palette: palette)
+
+                    PurifyPreserveOptionsBar(
+                        preservableAssets: scan.preservable_assets,
+                        bookmarkCount: scan.aegis_bookmark_count,
+                        preserveCLIAssets: $purify.preserveCLIAssets,
+                        preserveAegisBookmarks: $purify.preserveAegisBookmarks,
+                        palette: palette
+                    )
+
+                    if !scan.env_warnings.isEmpty {
+                        PurifyEnvWarningsCard(warnings: scan.env_warnings, palette: palette)
+                    }
+
+                    Rectangle().fill(palette.dividerColor).frame(height: 1)
+
+                    HStack(spacing: 10) {
+                        ShieldGhostButton(title: "上一步", palette: palette) { state.onboardingStep = 0 }
+                        Spacer()
+                        ShieldSecondaryButton(title: "当前账号正常，跳过清理", palette: palette) {
+                            state.onboardingStep = 2
+                            state.runAutoDetect()
+                        }
+                        ShieldPrimaryButton(title: "先净化本机空间", icon: "sparkles", palette: palette) {
+                            purify.executePurify(vm: vm, reduceMotion: reduceMotion, autoAdvanceToNextStage: false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Step 2 — Network Detection & Primary Identity
 
     private var networkStep: some View {
         ShieldCard(palette: palette, padding: 28, radius: ShieldRadius.sheet) {
             VStack(alignment: .leading, spacing: 20) {
+                if purify.purifiedInOnboarding {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(palette.safeGreen)
+                        Text("本机空间已净零（新容器 \(purify.executionReport?.shortNewStoreID ?? "")）— 请确认代理已切换到未关联旧号的全新干净节点")
+                            .font(ShieldType.captionMedium)
+                            .foregroundColor(palette.inkPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(palette.jadePillFill))
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.jadePillBorder, lineWidth: 0.8))
+                }
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("绑定出口节点与固定身份")
@@ -243,12 +397,12 @@ struct OnboardingWizardView: View {
 
                 HStack {
                     ShieldSecondaryButton(title: "上一步", palette: palette) {
-                        state.onboardingStep = 0
+                        state.onboardingStep = 1
                     }
                     Spacer()
                     ShieldPrimaryButton(title: "下一步", icon: "arrow.right", palette: palette) {
                         if state.validateNetworkStep() {
-                            state.onboardingStep = 2
+                            state.onboardingStep = 3
                         }
                     }
                 }
@@ -384,7 +538,7 @@ struct OnboardingWizardView: View {
 
                 HStack {
                     ShieldSecondaryButton(title: "上一步", isEnabled: !state.isApplying, palette: palette) {
-                        state.onboardingStep = 1
+                        state.onboardingStep = 2
                     }
                     Spacer()
                     ShieldPrimaryButton(
@@ -432,28 +586,43 @@ struct OnboardingWizardView: View {
         let port = Int(state.proxyPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 7897
         let hasDesktop = RustCoreBridge.claudeDesktopAppURL() != nil
 
-        return DeploymentCompletionView(
-            title: "全套防线已准备就绪",
-            subtitle: "你的 Claude 专属安全环境已锁定，随时开始安心使用",
-            expectedIP: state.expectedIP.trimmingCharacters(in: .whitespacesAndNewlines),
-            proxyPort: port,
-            targetTZ: state.targetTZ.trimmingCharacters(in: .whitespacesAndNewlines),
-            actions: state.setupReport?.actions ?? [],
-            pfActive: pfActive,
-            pfRuleCount: ruleCount,
-            pfMessage: state.pfActivationMessage,
-            desktopInstalled: hasDesktop,
-            palette: palette,
-            onOpenAegis: {
-                vm.openAegis(url: "https://claude.ai/")
-                onFinishToConsole()
-            },
-            onLaunchClaude: {
-                onFinishToConsole()
-                onLaunchClaude()
-            },
-            onPrimaryFinish: onFinishToConsole,
-            primaryFinishTitle: "进入控制台"
-        )
+        return VStack(alignment: .leading, spacing: 18) {
+            DeploymentCompletionView(
+                title: "全套防线已准备就绪",
+                subtitle: purify.purifiedInOnboarding
+                    ? "本机空间已澄明且全套防护已锁定，启用新号前请核对下方外部风控清单"
+                    : "你的 Claude 专属安全环境已锁定，随时开始安心使用",
+                expectedIP: state.expectedIP.trimmingCharacters(in: .whitespacesAndNewlines),
+                proxyPort: port,
+                targetTZ: state.targetTZ.trimmingCharacters(in: .whitespacesAndNewlines),
+                actions: state.setupReport?.actions ?? [],
+                pfActive: pfActive,
+                pfRuleCount: ruleCount,
+                pfMessage: state.pfActivationMessage,
+                desktopInstalled: hasDesktop,
+                palette: palette,
+                onOpenAegis: {
+                    vm.openAegis(url: "https://claude.ai/")
+                    onFinishToConsole()
+                },
+                onLaunchClaude: {
+                    onFinishToConsole()
+                    onLaunchClaude()
+                },
+                onPrimaryFinish: onFinishToConsole,
+                primaryFinishTitle: "进入控制台"
+            )
+
+            if purify.purifiedInOnboarding {
+                PurifyHonestChecklist(
+                    localVerifiedClean: purify.executionReport?.verified_clean == true,
+                    newExitIP: state.expectedIP.trimmingCharacters(in: .whitespacesAndNewlines),
+                    checkedNewIP: $purify.checkedNewIP,
+                    checkedPayment: $purify.checkedNewPayment,
+                    checkedPhoneEmail: $purify.checkedNewPhoneEmail,
+                    palette: palette
+                )
+            }
+        }
     }
 }

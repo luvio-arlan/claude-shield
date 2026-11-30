@@ -149,6 +149,16 @@ extension ShieldDashboardView {
                     Spacer(minLength: 8)
 
                     ShieldSecondaryButton(
+                        title: "净尘换新",
+                        icon: "sparkles",
+                        height: 34,
+                        palette: palette
+                    ) {
+                        openSpacePurify(prof)
+                    }
+                    .help("清空当前空间的旧账号本地痕迹与浏览器容器，为启用新号做准备")
+
+                    ShieldSecondaryButton(
                         title: "编辑",
                         icon: "slider.horizontal.3",
                         height: 34,
@@ -322,8 +332,12 @@ extension ShieldDashboardView {
                     vm.switchProfile(id: prof.id, then: .aegis)
                 }
             }
+            if !active { Divider() }
+            Button("净尘换新（清痕迹换容器）…") {
+                openSpacePurify(prof)
+            }
             if !prof.is_primary {
-                if !active { Divider() }
+                Divider()
                 Button(SpaceLaunchers.isInDock(prof) ? "已在程序坞中" : "添加到程序坞") {
                     let ok = SpaceLaunchers.addToDock(prof)
                     vm.showToast(ok ? "已将「\(SpaceLaunchers.displayName(prof))」添加到程序坞" : "图标正在生成，请稍后再试")
@@ -394,6 +408,13 @@ extension ShieldDashboardView {
         confirmingDeleteProfileID.value = nil
         withAnimation(ShieldMotion.modalEase) {
             spaceEditorMode.value = mode
+        }
+    }
+
+    private func openSpacePurify(_ profile: IdentityProfileModel) {
+        confirmingDeleteProfileID.value = nil
+        withAnimation(ShieldMotion.modalEase) {
+            purifyingProfile.value = profile
         }
     }
 }

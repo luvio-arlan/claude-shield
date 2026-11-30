@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from .swift_rules import check_swift_guardrails, check_aegis_invariants, check_product_simplicity, check_user_local_clock, check_identity_spaces, check_space_transition, check_process_and_gate_reopen, check_aegis_download_quarantine_and_lost_switch_reply
 from .rust_rules import check_rust_guardrails, check_kernel_pf_and_commercial_ux, check_desktop_locale_pin, check_gate_control_atomicity, check_shield_events_privacy, check_phone_check_contract, check_node_switch_contract, check_sleep_is_not_an_incident, check_switch_pause_recovery_and_live_kill, check_patrol_offline_is_not_a_finding
-from .honesty_rules import check_review_honesty_and_robustness
+from .honesty_rules import check_review_honesty_and_robustness, check_space_purify_contract
 from .contracts import check_rust_swift_dto_parity, check_version_parity, check_toolchain_single_source, check_ffi_header_parity, check_shell_and_single_rule_entry, check_line_ratchet_and_markers, check_readme_boundary, check_release_signing, check_risk_scale_parity, check_core_deployment_target
 
 CHECKS = [
@@ -39,6 +39,7 @@ CHECKS = [
     check_process_and_gate_reopen,
     check_aegis_download_quarantine_and_lost_switch_reply,
     check_review_honesty_and_robustness,
+    check_space_purify_contract,
 ]
 
 

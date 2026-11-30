@@ -727,6 +727,17 @@ pub unsafe extern "C" fn claude_shield_node_reputation_record(node: *const c_cha
     })
 }
 
+/// Space Purify FFI dispatcher: `scan` · `exec` · `webkit_queue`. Blocking; call off main thread.
+/// # Safety
+/// Every pointer must be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_purify_json(action: *const c_char, a: *const c_char, b: *const c_char, c: *const c_char) -> *mut c_char {
+    ffi_catch_ptr(|| {
+        let cfg = ShieldConfig::load();
+        into_raw_c_string(crate::space_purify_exec::dispatch_ffi(&cfg, unsafe { c_str_opt(action) }.unwrap_or(""), [unsafe { c_str_opt(a) }, unsafe { c_str_opt(b) }, unsafe { c_str_opt(c) }]))
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn claude_shield_shutdown() {
     ffi_catch_unit(|| FfiEngine::global().shutdown());

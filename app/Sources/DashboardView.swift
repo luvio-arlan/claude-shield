@@ -24,6 +24,7 @@ struct ShieldDashboardView: View {
     @StateObject var promotionRoadLevel = LocalState<Int?>(nil)
     @StateObject var purityFilter = LocalState<String>("all")
     @StateObject var spaceEditorMode = LocalState<SpaceEditorMode?>(nil)
+    @StateObject var purifyingProfile = LocalState<IdentityProfileModel?>(nil)
     @StateObject var confirmingDeleteProfileID = LocalState<String?>(nil)
     @ObservedObject var spaceTransition = SpaceTransition.shared
     @ObservedObject var spaceLaunchers = SpaceLaunchers.shared
@@ -127,6 +128,19 @@ struct ShieldDashboardView: View {
                         }
                         .transition(.opacity)
                         .zIndex(22)
+                    }
+
+                    if let purifyTarget = purifyingProfile.value {
+                        SpacePurifySheet(
+                            profile: purifyTarget,
+                            vm: vm,
+                            nodeSwitcher: nodeSwitcher,
+                            palette: palette
+                        ) {
+                            withAnimation(ShieldMotion.modalEase) { purifyingProfile.value = nil }
+                        }
+                        .transition(.opacity)
+                        .zIndex(23)
                     }
                 }
             }

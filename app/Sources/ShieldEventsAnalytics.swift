@@ -53,6 +53,7 @@ enum EventsCategoryFilter: String, CaseIterable, Identifiable {
             return event.kind == "purity_change"
                 || event.kind == "node_switch"
                 || event.kind == "profile_switch"
+                || event.kind == "space_purify"
                 || event.kind == "patrol_result"
         }
     }
@@ -605,7 +606,7 @@ struct GuardianBoardSnapshot: Equatable {
         case "gate_trip": slot.trips += event.count
         case "leak_blocked": slot.leaks += event.count
         case "telemetry_blocked": slot.tel += event.count
-        case "purity_change", "node_switch", "profile_switch", "patrol_result":
+        case "purity_change", "node_switch", "profile_switch", "space_purify", "patrol_result":
             slot.env += event.count
         default: break
         }
