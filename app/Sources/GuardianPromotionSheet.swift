@@ -1,63 +1,10 @@
 import SwiftUI
 
-// MARK: - 6-Level Collectible Card Edition Catalog & 晋升之路 Modal Gallery
-
-struct GuardianRankEdition: Identifiable, Equatable {
-    let level: Int
-    let title: String
-    let editionName: String
-    let gearDescription: String
-    let minPower: Int
-
-    var id: Int { level }
-
-    static let all: [GuardianRankEdition] = [
-        GuardianRankEdition(
-            level: 1,
-            title: "静默哨兵",
-            editionName: "晨雾瓷白",
-            gearDescription: "原版像素小 C · 晨雾初阳和纸卡面",
-            minPower: 0
-        ),
-        GuardianRankEdition(
-            level: 2,
-            title: "巡夜守卫",
-            editionName: "岚山夜露",
-            gearDescription: "招手小 C · 钛青护目镜 · 远山弯月夜色",
-            minPower: 40
-        ),
-        GuardianRankEdition(
-            level: 3,
-            title: "铁壁卫士",
-            editionName: "翡翠林岚",
-            gearDescription: "微笑小 C · 手持翡翠像素盾 · 翡色丝绸流光",
-            minPower: 120
-        ),
-        GuardianRankEdition(
-            level: 4,
-            title: "暗夜执盾",
-            editionName: "暗夜流金",
-            gearDescription: "墨镜小 C · 鎏金像素盾 · 黑曜金缮流纹",
-            minPower: 300
-        ),
-        GuardianRankEdition(
-            level: 5,
-            title: "苍穹壁垒",
-            editionName: "暮霞赤铜",
-            gearDescription: "皇冠墨镜小 C · 欢呼双臂 · 赤铜落霞天际",
-            minPower: 750
-        ),
-        GuardianRankEdition(
-            level: 6,
-            title: "永恒神盾",
-            editionName: "极光星穹",
-            gearDescription: "星瞳皇冠小 C · 辉光翡翠盾 · 星穹极光典藏",
-            minPower: 1800
-        )
-    ]
-}
-
-// MARK: - 晋升之路 · Collectible Card Gallery Modal
+// MARK: - 守护者卡册 (Apple-white, minimal copy, fixed layout)
+//
+// One quiet white sheet: the card on the left, a fixed-height detail panel on the right, nine thumbnails
+// below. Every text line is single-line in a fixed frame, so switching cards never moves anything.
+// 已得之卡可随时佩戴（仅装扮）；守护等级、战力与晋升进度不随卡面改变。
 
 struct GuardianPromotionSheet: View {
     let snapshot: GuardianBoardSnapshot
@@ -67,7 +14,12 @@ struct GuardianPromotionSheet: View {
     let palette: ShieldPalette
     let onClose: () -> Void
 
+    @ObservedObject private var wardrobe = GuardianCardWardrobe.shared
     @StateObject private var selectedLevel: LocalState<Int>
+    private let tier: GuardianTier
+
+    private static let cardWidth: CGFloat = 340
+    private static var detailHeight: CGFloat { round(cardWidth * 0.625) }
 
     init(
         snapshot: GuardianBoardSnapshot,
@@ -78,6 +30,7 @@ struct GuardianPromotionSheet: View {
         onClose: @escaping () -> Void
     ) {
         self.snapshot = snapshot
+        self.tier = snapshot.tier
         self.serialText = serialText
         self.holderLabel = holderLabel
         self.initialLevel = initialLevel
@@ -87,234 +40,267 @@ struct GuardianPromotionSheet: View {
     }
 
     private var selectedEdition: GuardianRankEdition {
-        GuardianRankEdition.all.first(where: { $0.level == selectedLevel.value }) ?? snapshot.tier.edition
+        GuardianRankEdition.all.first(where: { $0.level == selectedLevel.value }) ?? tier.edition
     }
 
     var body: some View {
         GeometryReader { geo in
-            let modalW = min(740, max(520, geo.size.width - 48))
-            let wideModal = modalW >= 660
+            let modalW = min(800, max(540, geo.size.width - 48))
+            let wide = modalW >= 720
             ZStack {
                 Button(action: onClose) {
-                    Color.black.opacity(palette.isDark ? 0.48 : 0.34)
-                        .ignoresSafeArea()
+                    Color.black.opacity(palette.isDark ? 0.46 : 0.28).ignoresSafeArea()
                 }
                 .buttonStyle(.plain)
 
                 if ShieldSnapshot.isRendering {
-                    modalCard(wide: wideModal)
-                        .frame(width: modalW)
+                    sheet(wide: wide).frame(width: modalW)
                 } else {
                     ScrollView(.vertical, showsIndicators: false) {
-                        modalCard(wide: wideModal)
+                        sheet(wide: wide)
                     }
                     .frame(width: modalW)
-                    .frame(maxHeight: max(360, geo.size.height - 48))
+                    .frame(maxHeight: max(360, geo.size.height - 40))
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
     }
 
-    private func modalCard(wide: Bool) -> some View {
+    private func sheet(wide: Bool) -> some View {
         let edition = selectedEdition
-        let isUnlocked = snapshot.tier.power >= edition.minPower
-        let isCurrent = snapshot.tier.level == edition.level
-        let deficit = max(0, edition.minPower - snapshot.tier.power)
-        let surfaceAccent = GuardianCardFinish.surfaceAccent(forLevel: edition.level, palette: palette)
+        return VStack(alignment: .leading, spacing: 22) {
+            header
 
-        return VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(palette.recessedTray)
-                        .frame(width: 40, height: 40)
-                    ClawdPixelMascot(level: snapshot.tier.level, pixelSize: 1.65, showShadow: false)
+            if wide {
+                HStack(alignment: .top, spacing: 28) {
+                    preview(edition: edition)
+                    detail(edition: edition)
                 }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("晋升之路 · 守护者卡册")
-                        .font(ShieldType.title3)
-                        .foregroundColor(palette.inkPrimary)
-                    Text("当前 LV.\(snapshot.tier.level) \(snapshot.tier.title) · 守护战力 \(snapshot.tier.power)")
-                        .font(ShieldType.captionRegular)
-                        .foregroundColor(palette.labelColor)
-                        .monospacedDigit()
-                }
-
-                Spacer(minLength: 10)
-
-                ShieldCloseButton(size: 28, palette: palette, action: onClose)
-                    .keyboardShortcut(.cancelAction)
-            }
-
-            Group {
-                if wide {
-                    HStack(alignment: .center, spacing: 24) {
-                        previewCardBlock(edition: edition, isUnlocked: isUnlocked, width: 320)
-                        detailsBlock(edition: edition, isCurrent: isCurrent, isUnlocked: isUnlocked, deficit: deficit, surfaceAccent: surfaceAccent)
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 18) {
-                        previewCardBlock(edition: edition, isUnlocked: isUnlocked, width: 300)
-                            .frame(maxWidth: .infinity)
-                        detailsBlock(edition: edition, isCurrent: isCurrent, isUnlocked: isUnlocked, deficit: deficit, surfaceAccent: surfaceAccent)
-                    }
+            } else {
+                VStack(alignment: .leading, spacing: 20) {
+                    preview(edition: edition).frame(maxWidth: .infinity)
+                    detail(edition: edition)
                 }
             }
 
             Rectangle().fill(palette.dividerColor).frame(height: 1)
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("全阶卡面一览")
-                        .font(ShieldType.captionSemibold)
-                        .foregroundColor(palette.labelColor)
-                    Spacer()
-                    Text("点击任意等级切换预览")
-                        .font(ShieldType.caption2Medium)
-                        .foregroundColor(palette.subtleLabelColor)
-                }
-
-                HStack(spacing: 10) {
-                    ForEach(GuardianRankEdition.all) { item in
-                        PromotionEditionThumb(
-                            edition: item,
-                            unlocked: snapshot.tier.power >= item.minPower,
-                            isCurrent: snapshot.tier.level == item.level,
-                            isSelected: selectedLevel.value == item.level,
-                            palette: palette
-                        ) {
-                            withAnimation(ShieldMotion.snappySpring) {
-                                selectedLevel.value = item.level
-                            }
-                        }
-                    }
-                }
-            }
+            gallery(wide: wide)
         }
-        .padding(24)
+        .padding(28)
         .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
                 .fill(palette.cardSurface)
-                .shadow(color: Color.black.opacity(0.24), radius: 32, y: 14)
+                .shadow(color: Color.black.opacity(palette.isDark ? 0.40 : 0.16), radius: 40, y: 18)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(palette.cardBorder, lineWidth: 0.9)
+            RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
+                .strokeBorder(palette.cardBorder, lineWidth: 0.8)
         )
     }
 
-    private func previewCardBlock(edition: GuardianRankEdition, isUnlocked: Bool, width: CGFloat) -> some View {
-        VStack(spacing: 10) {
-            GuardianIdCardView(
-                edition: edition,
-                serialText: serialText,
-                holderLabel: holderLabel,
-                isLocked: !isUnlocked,
-                cardWidth: width
-            )
-
-            Text("移动鼠标倾斜卡面，预览卡面光效与像素小 C")
-                .font(ShieldType.caption2Medium)
-                .foregroundColor(palette.subtleLabelColor)
-        }
-    }
-
-    private func detailsBlock(
-        edition: GuardianRankEdition,
-        isCurrent: Bool,
-        isUnlocked: Bool,
-        deficit: Int,
-        surfaceAccent: Color
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Text("LV.\(edition.level) \(edition.title)")
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("守护者卡册")
                     .font(ShieldType.title2)
                     .foregroundColor(palette.inkPrimary)
-                if isCurrent {
-                    ShieldChip(text: "当前持有", tone: .good, palette: palette)
-                } else if isUnlocked {
-                    ShieldChip(text: "已解锁", tone: .neutral, palette: palette)
+                Text("LV.\(tier.level) \(tier.title) · 战力 \(tier.power)")
+                    .font(ShieldType.captionMedium)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .monospacedDigit()
+            }
+            Spacer(minLength: 10)
+            ShieldCloseButton(size: 28, palette: palette, action: onClose)
+                .keyboardShortcut(.cancelAction)
+        }
+    }
+
+    // MARK: Card
+
+    private func preview(edition: GuardianRankEdition) -> some View {
+        GuardianIdCardView(
+            edition: edition,
+            serialText: serialText,
+            holderLabel: holderLabel,
+            isLocked: tier.power < edition.minPower,
+            cardWidth: Self.cardWidth
+        )
+        .help("移动鼠标看光效「\(edition.lightName)」")
+    }
+
+    // MARK: Detail (fixed height, single-line rows)
+
+    private func detail(edition: GuardianRankEdition) -> some View {
+        let unlocked = tier.power >= edition.minPower
+        let wearing = unlocked && wardrobe.isWearing(edition.level, tier: tier)
+        let accent = GuardianCardFinish.surfaceAccent(forLevel: edition.level, palette: palette)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(edition.realm.name)
+                .font(ShieldType.captionSemibold)
+                .foregroundColor(accent)
+                .frame(height: 16)
+
+            HStack(alignment: .center, spacing: 10) {
+                Text(edition.title)
+                    .font(.custom("Songti SC", size: 30).weight(.heavy))
+                    .foregroundColor(palette.inkPrimary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Text("LV.\(edition.level)")
+                    .font(ShieldType.monoCaption)
+                    .foregroundColor(palette.subtleLabelColor)
+                Spacer(minLength: 0)
+                statusChip(unlocked: unlocked, wearing: wearing, isCurrentLevel: tier.level == edition.level)
+            }
+            .frame(height: 46)
+
+            Text("「\(edition.inscription)」")
+                .font(.custom("Songti SC", size: 15).weight(.semibold))
+                .foregroundColor(palette.labelColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(height: 22, alignment: .leading)
+
+            Spacer(minLength: 10)
+
+            VStack(spacing: 0) {
+                factRow("卡面", edition.editionName)
+                Rectangle().fill(palette.dividerColor).frame(height: 1).padding(.leading, 14)
+                factRow("光效", edition.lightName)
+            }
+            .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray))
+
+            Spacer(minLength: 10)
+
+            Group {
+                if unlocked {
+                    wearRow(edition: edition, wearing: wearing)
                 } else {
-                    ShieldChip(text: "未解锁", icon: "lock.fill", tone: .neutral, palette: palette)
+                    progressRow(edition: edition, accent: accent)
                 }
             }
-
-            VStack(alignment: .leading, spacing: 6) {
-                infoLine(label: "限定卡面", value: edition.editionName)
-                infoLine(label: "小 C 装扮", value: edition.gearDescription)
-                infoLine(
-                    label: "解锁条件",
-                    value: edition.minPower == 0 ? "部署完成即刻拥有" : "近 30 天守护战力达到 \(edition.minPower)"
-                )
-            }
-
-            if !isUnlocked {
-                let frac = min(1.0, Double(snapshot.tier.power) / Double(max(1, edition.minPower)))
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text("晋升进度")
-                            .font(ShieldType.caption2Medium)
-                            .foregroundColor(palette.subtleLabelColor)
-                        Spacer()
-                        Text("还差 \(deficit) 战力")
-                            .font(ShieldType.caption2Semibold)
-                            .foregroundColor(surfaceAccent)
-                            .monospacedDigit()
-                    }
-                    ShieldMeterBar(value: max(0.05, frac), tint: surfaceAccent, palette: palette, height: 6)
-                }
-                .padding(11)
-                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(palette.recessedTray))
-            } else {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
-                    rulePill(title: "自动断流", pts: "+15")
-                    rulePill(title: "拦截泄露", pts: "+1")
-                    rulePill(title: "拦截遥测", pts: "+1")
-                    rulePill(title: "同区换节点", pts: "+20")
-                    rulePill(title: "自动巡检", pts: "+10")
-                    rulePill(title: "活跃守夜日", pts: "+12")
-                }
-            }
+            .frame(height: 38)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: Self.detailHeight, alignment: .top)
     }
 
-    private func infoLine(label: String, value: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(label)
-                .font(ShieldType.captionMedium)
-                .foregroundColor(palette.subtleLabelColor)
-                .frame(width: 56, alignment: .leading)
-            Text(value)
-                .font(ShieldType.body2Medium)
-                .foregroundColor(palette.inkPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func rulePill(title: String, pts: String) -> some View {
+    private func factRow(_ label: String, _ value: String) -> some View {
         HStack {
-            Text(title)
-                .font(ShieldType.caption2Medium)
-                .foregroundColor(palette.labelColor)
-            Spacer(minLength: 4)
-            Text(pts)
-                .font(ShieldType.monoCaption)
-                .foregroundColor(palette.safeGreen)
+            Text(label)
+                .font(ShieldType.body2Medium)
+                .foregroundColor(palette.subtleLabelColor)
+            Spacer()
+            Text(value)
+                .font(ShieldType.body2Semibold)
+                .foregroundColor(palette.inkPrimary)
+                .lineLimit(1)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.recessedTray))
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+    }
+
+    @ViewBuilder
+    private func statusChip(unlocked: Bool, wearing: Bool, isCurrentLevel: Bool) -> some View {
+        if wearing {
+            ShieldChip(text: "佩戴中", icon: "checkmark", tone: .good, palette: palette)
+        } else if !unlocked {
+            ShieldChip(text: "未解锁", icon: "lock.fill", tone: .neutral, palette: palette)
+        } else if isCurrentLevel {
+            ShieldChip(text: "当前等级", tone: .neutral, palette: palette)
+        } else {
+            ShieldChip(text: "已解锁", tone: .neutral, palette: palette)
+        }
+    }
+
+    private static let powerRules = "战力（近 30 天）：自动断流 +15 · 同区换节点 +20 · 守护一天 +12 · 自动巡检 +10 · 每次拦截 +1"
+
+    private func wearRow(edition: GuardianRankEdition, wearing: Bool) -> some View {
+        HStack(spacing: 10) {
+            if wearing {
+                Text("正在佩戴")
+                    .font(ShieldType.bodyMedium)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .padding(.horizontal, 18)
+                    .frame(height: 38)
+                    .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(palette.recessedTray))
+            } else {
+                ShieldPrimaryButton(title: "佩戴此卡面", icon: "sparkles", palette: palette) {
+                    withAnimation(ShieldMotion.snappySpring) { wardrobe.equip(edition.level, tier: tier) }
+                }
+            }
+            if !wardrobe.followsLevel {
+                ShieldGhostButton(title: "跟随等级", palette: palette) {
+                    withAnimation(ShieldMotion.snappySpring) { wardrobe.equip(nil, tier: tier) }
+                }
+                .help("以后晋升时自动换上最新卡面")
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "info.circle")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(palette.subtleLabelColor)
+                .help("只换卡面，等级与战力不变。\n" + Self.powerRules)
+        }
+    }
+
+    private func progressRow(edition: GuardianRankEdition, accent: Color) -> some View {
+        let frac = min(1.0, Double(tier.power) / Double(max(1, edition.minPower)))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("战力 \(edition.minPower) 解锁")
+                    .font(ShieldType.captionMedium)
+                    .foregroundColor(palette.subtleLabelColor)
+                Spacer()
+                Text("还差 \(max(0, edition.minPower - tier.power))")
+                    .font(ShieldType.captionSemibold)
+                    .foregroundColor(accent)
+                    .monospacedDigit()
+            }
+            ShieldMeterBar(value: max(0.04, frac), tint: accent, palette: palette, height: 5)
+        }
+        .help(Self.powerRules)
+    }
+
+    // MARK: Gallery
+
+    private func gallery(wide: Bool) -> some View {
+        let owned = GuardianRankEdition.all.filter { tier.power >= $0.minPower }.count
+        let columns = wide ? 9 : 5
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("全部卡面")
+                    .font(ShieldType.body2Semibold)
+                    .foregroundColor(palette.inkPrimary)
+                Text("\(owned) / \(GuardianRankEdition.all.count)")
+                    .font(ShieldType.captionMedium)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .monospacedDigit()
+                Spacer()
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 10) {
+                ForEach(GuardianRankEdition.all) { item in
+                    let unlocked = tier.power >= item.minPower
+                    PromotionEditionThumb(
+                        edition: item,
+                        unlocked: unlocked,
+                        isWearing: unlocked && wardrobe.isWearing(item.level, tier: tier),
+                        isSelected: selectedLevel.value == item.level,
+                        palette: palette
+                    ) {
+                        withAnimation(ShieldMotion.snappySpring) { selectedLevel.value = item.level }
+                    }
+                }
+            }
+        }
     }
 }
 
 private struct PromotionEditionThumb: View {
     let edition: GuardianRankEdition
     let unlocked: Bool
-    let isCurrent: Bool
+    let isWearing: Bool
     let isSelected: Bool
     let palette: ShieldPalette
     let action: () -> Void
@@ -323,59 +309,49 @@ private struct PromotionEditionThumb: View {
 
     var body: some View {
         let finish = GuardianCardFinish.forLevel(edition.level)
-        let labelColor: Color = finish.isLightFace ? Color(red: 0.14, green: 0.15, blue: 0.17) : .white
-
         return Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(spacing: 7) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(LinearGradient(colors: finish.bgGradient, startPoint: .topLeading, endPoint: .bottomTrailing))
                     GuardianCardArtworkLayer(level: edition.level)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .allowsHitTesting(false)
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(finish.rimAccent.opacity(isSelected ? 0.85 : 0.35), lineWidth: isSelected ? 1.2 : 0.7)
-
-                    VStack(spacing: 2) {
-                        HStack {
-                            Text("LV.\(edition.level)")
-                                .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                                .foregroundColor(finish.isLightFace ? labelColor : finish.foilPrimary)
-                            Spacer()
-                            if isCurrent {
-                                Circle().fill(palette.safeGreen).frame(width: 6, height: 6)
-                            } else if !unlocked {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundColor(labelColor.opacity(0.45))
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        ClawdPixelMascot(level: edition.level, pixelSize: 1.55, showShadow: false)
-                            .opacity(unlocked ? 1.0 : 0.72)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    ClawdPixelMascot(level: edition.level, pixelSize: 1.5, showShadow: false)
+                        .offset(y: 4)
+                    if !unlocked {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.28))
                     }
-                    .padding(7)
                 }
-                .frame(height: 58)
+                .aspectRatio(1.6, contentMode: .fit)
+                .overlay(alignment: .topTrailing) {
+                    if isWearing {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white, palette.safeGreen)
+                            .padding(4)
+                    }
+                    else if !unlocked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.9))
+                            .padding(5)
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(isSelected ? palette.inkPrimary.opacity(0.85) : palette.cardBorder, lineWidth: isSelected ? 1.6 : 0.6)
+                )
+                .scaleEffect(hover.value && !isSelected ? 1.03 : 1.0)
 
                 Text(edition.title)
                     .font(ShieldType.caption2Semibold)
-                    .foregroundColor(isSelected ? palette.inkPrimary : palette.labelColor)
+                    .foregroundColor(isSelected ? palette.inkPrimary : (unlocked ? palette.labelColor : palette.subtleLabelColor))
                     .lineLimit(1)
             }
-            .padding(6)
-            .frame(maxWidth: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isSelected ? palette.recessedTray : (hover.value ? palette.recessedTray.opacity(0.55) : Color.clear))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(isSelected ? palette.borderHover : Color.clear, lineWidth: 0.9)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
+        .help(unlocked ? edition.title : "\(edition.title) · 战力 \(edition.minPower) 解锁")
     }
 }

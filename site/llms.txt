@@ -1,0 +1,43 @@
+# Claude Shield
+
+> Claude Shield 是免费开源（MIT）的 macOS 原生 Claude 网络安全套件。它只负责「网络与运行环境」这一层：让 Claude 桌面版、Claude Code CLI 与网页端的每一个请求都从干净、稳定、前后一致的出口发出，并在出口漂移、休眠唤醒或断网的瞬间自动断流。它不能也不承诺账号永远不被风控。Claude Shield 是独立开源项目，与 Anthropic 无官方关联。
+
+- 官网：https://claudeshield.cn/
+- 源码：https://github.com/luvio-arlan/claude-shield
+- 最新版本：Claude Shield 1.0（安装包构建号 v4.4.1）· https://github.com/luvio-arlan/claude-shield/releases/latest
+- 系统要求：macOS 13+ · Apple Silicon（内置 Aegis 浏览器需 macOS 14+）
+- Agent Skill：https://github.com/luvio-arlan/claude-shield/blob/main/SKILL.md
+
+## 核心能力
+
+- 0ms 断线保护：本地 Rust 闸门，状态在单个原子字中以 CAS 切换；出口漂移时立即关闭并向所有连接发送 TCP RST；状态绑定本次开机并原子写入，崩溃或损坏只会保持断开（fail-closed）。
+- 三点出口核验：代理出口、系统全局出口与 claude.ai 实测出口必须一致才放行。
+- 内核级 pf 防泄露：root 独立 helper，IPv6 / QUIC / WebRTC 阻断规则位于 utun 放行之前；开机 LaunchDaemon 自动恢复，可一键还原。
+- Aegis 专属浏览器：原生 WebKit，每个身份独立数据容器；引擎层锁定时区与 en-US 语言，关闭 WebRTC，allowFailover = false（绝不回落直连），C++ 内容规则拦截本地端口扫描与追踪。
+- 多账号身份空间：每个空间独立出口、Claude 桌面版数据目录、Aegis 容器与 CLAUDE_CONFIG_DIR；切换为原子事务，失败自动回滚；禁止跨空间共用出口。
+- 多源 IP 纯净度体检：4 家风控源（Scamalytics、IPPure、ProxyCheck、IPQuery）对称 Huber IRLS 加权融合 + 双通道 EDNS DNS 泄露 + IPv6 泄露 + 时区一致性；测不出的项目不算通过，低覆盖率封顶扣分。
+- 统一风险等级：电脑与手机共用 S / A / B / C / F（极低风险 → 高风险），扣分逐项可见。
+- 扫码给手机体检：一次性二维码，128 位随机令牌，5 分钟失效，仅局域网开放。
+- 防护记录：本机时间线，只记录事件类别与次数，不记录网址或内容。
+- 同地区自动换节点（可选，默认只提醒）：只在同一国家内切换，全程断流，新出口核验通过才放行；每个身份 30 分钟最多 1 次、每天最多 3 次。
+- 守护者通行证：防护战力解锁「三境九品」宋韵卡面（定窑月白、米家烟雨、孤山疏影、汝窑天青、建窑曜变、溪山行旅、赤壁夜游、千里青绿、瑞鹤祥云），每张带唯一编号；6 项守护功业。
+- Claude Code CLI 门禁：启动前校验闸门、IPv4 优先，并加固 ~/.claude/settings.json（Seatbelt 沙盒、关闭遥测与后台更新）。
+
+## 能力边界（需要用户自己把关）
+
+付款卡发卡地区与账单地址、注册手机号、账号使用行为、多个账号之间的支付与身份关联、违反 Anthropic 使用政策的内容。
+
+## 安装
+
+1. 下载 Claude-Shield-v4.4.1-macOS-arm64.dmg，拖入「应用程序」。
+2. 首次打开如遇安全提示：xattr -cr "/Applications/Claude Shield.app"
+3. 4 步引导向导一键开启防护。卸载：claude-shield uninstall --remove-app（完整还原）。
+
+## 命令行
+
+- claude-shield detect — 探测本地代理端口、出口 IP 与归属时区
+- claude-shield purity — 纯净度深度体检
+- claude-shield patrol — 全链路安全巡检与本地防线自愈
+- claude-shield pf-guard status — pf 防泄露状态与规则
+- claude-shield profile list — 身份空间
+- claude-shield aegis open --url https://claude.ai/ — 在 Aegis 中打开

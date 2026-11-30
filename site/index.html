@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Claude Shield — 安稳守护，减少封号风险</title>
+<meta name="description" content="Claude Shield 1.0：macOS 原生的 Claude 网络安全层。0ms 断线保护、内核级防泄露、Aegis 专属浏览器、多账号身份空间与守护者通行证。免费开源。" />
+<link rel="canonical" href="https://claudeshield.cn/" />
+<meta name="theme-color" content="#050607" media="(prefers-color-scheme: dark)" />
+<meta name="theme-color" content="#F6F6F3" media="(prefers-color-scheme: light)" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="Claude Shield" />
+<meta property="og:title" content="Claude Shield 1.0 — 安稳守护，减少封号风险" />
+<meta property="og:description" content="macOS 原生的 Claude 网络安全层。出口一变，0ms 断流。免费开源。" />
+<meta property="og:url" content="https://claudeshield.cn/" />
+<meta property="og:image" content="https://claudeshield.cn/assets/og-image.jpg" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" type="image/png" href="assets/favicon.png" />
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+<link rel="alternate" type="text/plain" title="LLM-readable summary" href="llms.txt" />
+<script>
+  (() => { const s = localStorage.getItem('cs-theme'); document.documentElement.dataset.theme = s || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); })();
+</script>
+<link rel="stylesheet" href="styles.css?v=1.0.9" />
+<script type="application/ld+json">
+{ "@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Claude Shield", "softwareVersion": "1.0",
+  "operatingSystem": "macOS 13+", "applicationCategory": "SecurityApplication", "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
+  "license": "https://opensource.org/licenses/MIT", "downloadUrl": "https://github.com/luvio-arlan/claude-shield/releases/latest",
+  "codeRepository": "https://github.com/luvio-arlan/claude-shield", "url": "https://claudeshield.cn/", "image": "https://claudeshield.cn/assets/icon.png" }
+</script>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+
+<header class="nav" id="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top" aria-label="Claude Shield 首页"><img src="assets/icon.png" alt="" width="28" height="28" /><span>Claude Shield</span></a>
+    <nav class="links" aria-label="主导航">
+      <a href="#features">能力</a><a href="#pass">通行证</a><a href="#arch">安全</a><a href="#film">影片</a><a href="#download">下载</a>
+    </nav>
+    <div class="nav-cta">
+      <button class="icon-btn" id="themeBtn" aria-label="切换浅色 / 深色主题">
+        <svg class="sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <svg class="moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      </button>
+      <a class="icon-btn" href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener" aria-label="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.530 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.230.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.020.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <a class="btn sm primary" href="#download">下载</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <!-- HERO -->
+  <section class="hero" id="top">
+    <canvas class="field" id="field" aria-hidden="true"></canvas>
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <a class="announce reveal" href="#pass"><span class="dot"></span>Claude Shield 1.0 正式发布<span class="arr">→</span></a>
+        <h1 class="reveal">安稳守护，<br /><span class="grad">减少封号风险。</span></h1>
+        <p class="lede reveal">macOS 原生的 Claude 网络安全层。<br />出口一变，0ms 断流。</p>
+        <div class="cta reveal">
+          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.4.1/Claude-Shield-v4.4.1-macOS-arm64.dmg">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.820-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
+            下载 macOS 版
+          </a>
+          <button class="btn ghost lg" data-film><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>观看发布影片</button>
+        </div>
+        <p class="meta reveal">免费开源 · macOS 13+ · Apple Silicon</p>
+      </div>
+      <div class="hero-visual reveal" id="heroVisual">
+        <div class="hv-tilt" id="hvTilt">
+          <img class="hv-main" src="assets/win-radar.jpg" alt="Claude Shield 控制台 · 实时雷达" width="1800" height="1369" />
+          <img class="hv-pop" src="assets/win-menubar.jpg" alt="菜单栏雷达" width="900" height="1370" />
+          <div class="chip hv-c1"><i></i>三点核验 · 出口一致</div>
+          <div class="chip hv-c2"><b>100</b><span>S 级<br />极低风险</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- STATS -->
+  <section class="stats wrap" aria-label="关键指标">
+    <div class="stat reveal"><b>0<em>ms</em></b><span>断流</span></div>
+    <div class="stat reveal"><b>&lt;20<em>MB</em></b><span>内存</span></div>
+    <div class="stat reveal"><b data-count="4">4</b><span>风控源融合</span></div>
+    <div class="stat reveal"><b data-count="9">9</b><span>品通行证</span></div>
+  </section>
+
+  <!-- PROBLEM -->
+  <section class="sec" id="why">
+    <div class="wrap why-grid">
+      <div class="why-h">
+        <p class="kicker">WHY SHIELD</p>
+        <h2 class="title reveal">风险，往往<br />藏在细节里。</h2>
+        <p class="sub reveal">多数封号，并不是因为忘了开代理。</p>
+      </div>
+      <ol class="why-list">
+        <li class="reveal"><span>01</span><div><b>合盖唤醒</b><em>网卡先于代理恢复，真实 IP 一闪而过</em></div></li>
+        <li class="reveal"><span>02</span><div><b>时区语言对不上</b><em>出口在美国，系统却是中文与上海时区</em></div></li>
+        <li class="reveal"><span>03</span><div><b>误开原版 Claude</b><em>桌面版自动更新后点错图标，直接绕过代理</em></div></li>
+        <li class="reveal"><span>04</span><div><b>DNS · IPv6 旁路</b><em>代理开着，请求仍可能从旁边悄悄溜走</em></div></li>
+        <li class="reveal"><span>05</span><div><b>多账号互相关联</b><em>共用 Cookie 与配置目录，账号被串在一起</em></div></li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- FEATURES -->
+  <section class="sec" id="features">
+    <div class="wrap">
+      <h2 class="title reveal">一层防线，<br />守住每一个入口。</h2>
+      <div class="bento">
+        <article class="cell c-gate reveal">
+          <div class="cell-t"><h3>0ms 断线保护</h3><p>出口漂移，本地立即断流。</p></div>
+          <canvas class="gate-viz" id="gateViz" aria-label="断流演示"></canvas>
+          <div class="gate-status" id="gateStatus"><i></i><span>已核验 · 放行</span></div>
+        </article>
+        <article class="cell c-pf reveal">
+          <div class="cell-t"><h3>内核级防泄露</h3><p>IPv6 · QUIC · WebRTC 拦在门外。</p></div>
+          <ol class="layers"><li><b>L4</b>Claude 应用</li><li><b>L3</b>0ms 闸门</li><li class="hot"><b>L2</b>pf 防火墙</li><li><b>L1</b>已核验出口</li></ol>
+        </article>
+        <article class="cell c-aegis reveal">
+          <div class="cell-t"><h3>Aegis 浏览器</h3><p>每个身份，一个独立容器。</p></div>
+          <img class="aegis-ic" src="assets/aegis-icon.png" alt="" width="110" height="110" loading="lazy" />
+        </article>
+        <article class="cell c-space reveal">
+          <div class="cell-t"><h3>身份空间</h3><p>独立出口，原子切换。</p></div>
+          <div class="spaces"><span class="on">主力</span><span>工作</span><span>研究</span></div>
+        </article>
+        <article class="cell c-purity reveal">
+          <div class="cell-t"><h3>纯净度体检</h3><p>四源融合，一把 S–F 标尺。</p></div>
+          <div class="grades"><span class="g s">S</span><span class="g a">A</span><span class="g b">B</span><span class="g c">C</span><span class="g f">F</span></div>
+        </article>
+        <article class="cell c-mini reveal"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.4"/><path d="M10.5 18.5h3"/></svg><h3>手机体检</h3><p>扫码一次，手机也查清。</p></article>
+        <article class="cell c-mini reveal"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg><h3>防护记录</h3><p>每次保护，只存本机。</p></article>
+        <article class="cell c-mini reveal"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h13l-3-3M20 17H7l3 3"/></svg><h3>同区换节点</h3><p>变差时同国切换。</p></article>
+      </div>
+    </div>
+  </section>
+
+  <!-- PRODUCT -->
+  <section class="sec showcase" id="product">
+    <div class="wrap">
+      <h2 class="title center reveal">每一条防线，一眼看清。</h2>
+      <div class="tabs reveal" role="tablist" aria-label="界面预览">
+        <button role="tab" aria-selected="true" data-shot="win-radar">实时雷达</button>
+        <button role="tab" aria-selected="false" data-shot="win-purity">纯净度</button>
+        <button role="tab" aria-selected="false" data-shot="win-events">防护记录</button>
+        <button role="tab" aria-selected="false" data-shot="win-phone">手机体检</button>
+        <button role="tab" aria-selected="false" data-shot="win-menubar">菜单栏</button>
+      </div>
+      <figure class="shot reveal"><div class="shot-frame" data-sl="scale"><div id="winEvents" class="win-events" hidden aria-label="防护记录">
+          <div class="we-hero">
+            <div class="we-top">
+              <canvas id="weCard" width="584" height="366" aria-label="守护者通行证 LV.4"></canvas>
+              <div class="we-sum">
+                <div class="we-row"><span class="we-st"><i></i>静默守护中</span><span class="we-seg"><b>本周</b><u>近 30 天</u></span></div>
+                <div class="we-big"><strong>5</strong><span>次风险本周已挡下</span></div>
+                <p>2 次网络波动全部瞬间切流，平均 20 分钟复原，暂停期挡下 3 次后台重连。</p>
+                <div class="we-stats"><div><b>2</b><small>自动断流</small></div><div><b>3</b><small>拦截泄露</small></div><div><b>20 分钟</b><small>平均复原</small></div><div><b>42</b><small>拦截遥测</small></div></div>
+              </div>
+            </div>
+            <div class="we-road">
+              <div class="we-road-h"><b>晋升之路</b><span>战力 230 · 距 LV.5 曜变观星 还差 120</span><em>查看全部卡面 ›</em></div>
+              <ol id="weRoad"></ol>
+            </div>
+          </div>
+          <div class="we-list">
+            <section><h6>今天</h6>
+              <div><i class="g">✓</i><span>自动巡检通过</span><time>21:30</time></div>
+              <div><i class="g">◉</i><span>拦截了 42 次遥测上报</span><time>20:55</time></div>
+              <div><i class="a">☾</i><span>电脑唤醒时自动暂停访问</span><em>✓ 已恢复 · 暂停 20 秒</em><time>20:15</time></div>
+            </section>
+            <section><h6>昨天</h6>
+              <div><i class="g">⇄</i><span>已自动切换到同地区的更好节点</span><time>22:17</time></div>
+              <div><i class="a">✋</i><span>暂停期间拦截了 3 次连接尝试</span><time>21:37</time></div>
+              <div><i class="a">⚡</i><span>出口 IP 变化，已自动断开 Claude 流量</span><em>✓ 已恢复 · 暂停 40 分钟</em><time>21:35</time></div>
+            </section>
+          </div>
+          <p class="we-foot">防护记录只保存在这台 Mac 上，只记录事件类别和次数，不记录你访问的网址或内容。</p>
+        </div>
+        <img id="shotImg" src="assets/win-radar.jpg" alt="实时雷达" width="1800" height="1369" loading="lazy" /></div></figure>
+    </div>
+  </section>
+
+  <!-- GUARDIAN PASS -->
+  <section class="sec pass" id="pass">
+    <div class="wrap">
+      <p class="kicker center">GUARDIAN PASS</p>
+      <h2 class="title center song reveal">三境九品，一卡一号。</h2>
+      <div class="pass-grid">
+        <div class="card-stage reveal" id="cardStage">
+          <div class="card3d" id="card3d"><canvas id="heroCard" width="1176" height="736" aria-label="守护者通行证"></canvas></div>
+        </div>
+        <div class="card-info reveal">
+          <div class="lv" id="ciLv">LV.9 · 上境</div>
+          <h3 class="song" id="ciTitle">海晏河清</h3>
+          <p class="ed" id="ciEd">瑞鹤祥云 · 瑞鹤流金</p>
+          <blockquote class="song" id="ciQuote">仙禽告瑞忽来仪</blockquote>
+        </div>
+      </div>
+      <div class="realms reveal" id="realms"></div>
+      <div class="pass-facts reveal">
+        <div><b class="mono">NO.0001</b><span>唯一编号</span></div>
+        <div><b>6</b><span>守护功业</span></div>
+        <div><b>100%</b><span>只存本机</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECURITY -->
+  <section class="sec" id="arch">
+    <div class="wrap">
+      <h2 class="title reveal">未核验的出口，<br />永不放行。</h2>
+      <div class="principles">
+        <div class="pr reveal"><b>无锁闸门</b><span>并发也不会误放行</span></div>
+        <div class="pr reveal"><b>先断流</b><span>再落盘，崩溃保持断开</span></div>
+        <div class="pr reveal"><b>三点核验</b><span>出口一致才加载</span></div>
+        <div class="pr reveal"><b>修复不添险</b><span>同国、限频、默认关闭</span></div>
+        <div class="pr reveal"><b>零虚假绿灯</b><span>测不出，就不算通过</span></div>
+        <div class="pr reveal"><b>完整还原</b><span>一键卸载，不留痕迹</span></div>
+      </div>
+      <div class="boundary reveal">
+        <h3>能力边界</h3>
+        <div class="b-cols">
+          <div><h5 class="ok">我们负责</h5><p>出口纯净 · 断网不裸连 · 不旁路泄露 · 时区语言一致 · 账号隔离</p></div>
+          <div><h5 class="warn">需要你把关</h5><p>付款卡 · 手机号 · 使用行为 · 账号关联 · 使用政策</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- AI NATIVE -->
+  <section class="sec" id="ai">
+    <div class="wrap ai">
+      <div>
+        <h2 class="title reveal">为 AI 工作流而生。</h2>
+        <ul class="ai-list">
+          <li class="reveal"><b>Claude Code 门禁</b><span>启动前先过闸门</span></li>
+          <li class="reveal"><b>Agent Skill</b><span>让 Agent 帮你部署</span></li>
+          <li class="reveal"><b><a href="llms.txt">llms.txt</a></b><span>AI 读得懂的说明书</span></li>
+        </ul>
+      </div>
+      <div class="term reveal" aria-label="终端命令">
+        <div class="term-bar"><i></i><i></i><i></i></div>
+        <pre id="term"></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- FILM -->
+  <section class="sec film" id="film">
+    <div class="wrap">
+      <h2 class="title center reveal">Claude Shield 1.0</h2>
+      <button class="poster reveal" data-film aria-label="播放发布影片">
+        <img src="assets/film-poster.jpg" alt="" loading="lazy" width="1600" height="900" data-sl="zoom" />
+        <span class="play"><svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg></span>
+        <span class="poster-cap">发布影片 · 1:10</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- DOWNLOAD -->
+  <section class="sec dl" id="download">
+    <div class="wrap">
+      <h2 class="title center reveal">30 秒，开箱即用。</h2>
+      <div class="dl-card reveal">
+        <img class="dl-ic" src="assets/icon.png" alt="" width="88" height="88" />
+        <h3>Claude Shield 1.0</h3>
+        <p class="muted">macOS 13+ · Apple Silicon · 13 MB</p>
+        <div class="dl-btns">
+          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.4.1/Claude-Shield-v4.4.1-macOS-arm64.dmg">下载 .dmg</a>
+          <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.4.1/Claude-Shield-v4.4.1-macOS-arm64.zip">.zip</a>
+        </div>
+        <ol class="steps">
+          <li><b>1</b>拖入「应用程序」</li>
+          <li><b>2</b>首次打开放行一次</li>
+          <li><b>3</b>向导一键开启</li>
+        </ol>
+        <div class="cmd"><code>xattr -cr "/Applications/Claude Shield.app"</code><button class="copy" data-copy='xattr -cr "/Applications/Claude Shield.app"'>复制</button></div>
+        <details class="sha">
+          <summary>SHA-256 校验</summary>
+          <div class="sha-row"><span>.dmg</span><code>ea80da3a8a9a748be95149883e800f28d0a6a0b5f3ed070b7402dd17de6f4655</code><button class="copy" data-copy="ea80da3a8a9a748be95149883e800f28d0a6a0b5f3ed070b7402dd17de6f4655">复制</button></div>
+          <div class="sha-row"><span>.zip</span><code>c055178e192033ae1eda293f04737e782d947668919d0c45bd068a9e4304dbe3</code><button class="copy" data-copy="c055178e192033ae1eda293f04737e782d947668919d0c45bd068a9e4304dbe3">复制</button></div>
+        </details>
+        <div class="dl-links">
+          <a href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener">GitHub ↗</a>
+          <a href="https://github.com/luvio-arlan/claude-shield/releases" target="_blank" rel="noopener">历史版本 ↗</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section class="sec faq" id="faq">
+    <div class="wrap narrow">
+      <h2 class="title center reveal">常见问题</h2>
+      <details class="reveal"><summary>Claude Shield 收费吗？</summary><p>完全免费。代码以 MIT 协议在 GitHub 开源，你可以自行审查和编译。</p></details>
+      <details class="reveal"><summary>它具体帮我做什么？</summary><p>守住网络与运行环境：出口纯净稳定，唤醒和断网时不裸连，DNS、IPv6、WebRTC 不旁路泄露，时区语言与出口一致，多个账号彼此隔离。</p></details>
+      <details class="reveal"><summary>用了就一定不会封号吗？</summary><p>不能这样保证。Shield 降低的是网络环境带来的风险；付款卡、手机号、使用习惯和账号之间的关联同样重要，需要你自己把关。</p></details>
+      <details class="reveal"><summary>支持哪些 Claude？</summary><p>Claude 桌面版、Claude Code 命令行，以及通过 Aegis 浏览器访问的网页端。</p></details>
+      <details class="reveal"><summary>需要什么环境？</summary><p>Apple Silicon 芯片的 Mac，macOS 13 及以上（Aegis 浏览器需 macOS 14+），并且已经有一个可用的代理工具，例如 Clash Verge Rev。</p></details>
+      <details class="reveal"><summary>会上传我的数据吗？</summary><p>不会上传你的使用记录。防护记录只保存在本机，也不记录网址；做纯净度体检时，会向第三方风控数据源查询你的出口 IP。</p></details>
+      <details class="reveal"><summary>首次打开提示“无法验证开发者”？</summary><p>开源版本暂未经过 Apple 公证。在终端运行一次下载区里的 xattr 命令，之后即可正常打开。</p></details>
+      <details class="reveal"><summary>不想用了，怎么卸载？</summary><p>在「防护设置 → 引导与维护」点击「卸载并还原」，原版 Claude、系统设置与防火墙规则都会恢复到安装前的样子。</p></details>
+      <details class="reveal"><summary>和 Anthropic 有关系吗？</summary><p>没有。Claude Shield 是独立的开源项目，与 Anthropic 没有官方关联。</p></details>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <a class="brand" href="#top"><img src="assets/icon.png" alt="" width="24" height="24" /><span>Claude Shield</span></a>
+    <nav class="foot-links"><a href="#features">能力</a><a href="#pass">通行证</a><a href="#download">下载</a><a href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/luvio-arlan/claude-shield/issues" target="_blank" rel="noopener">反馈</a><a href="llms.txt">llms.txt</a></nav>
+  </div>
+  <div class="wrap foot-bot"><span>© 2026 claudeshield.cn · MIT</span><span>独立开源项目，与 Anthropic 无官方关联</span></div>
+</footer>
+
+<div class="modal" id="filmModal" role="dialog" aria-modal="true" aria-label="发布影片" hidden>
+  <div class="modal-in">
+    <button class="modal-x" id="filmClose" aria-label="关闭">✕</button>
+    <div class="modal-frame" id="filmFrame"></div>
+  </div>
+</div>
+
+<script src="film/js/guardian.js?v=1.0.3"></script>
+<script src="app.js?v=1.0.4"></script>
+</body>
+</html>

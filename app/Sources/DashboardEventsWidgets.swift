@@ -240,7 +240,7 @@ struct GuardianAchievementWallCard: View {
         return ShieldCard(palette: palette, padding: 18, radius: 18) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("守护里程碑")
+                    Text("守护功业")
                         .font(ShieldType.headline)
                         .foregroundColor(palette.inkPrimary)
                     Spacer()

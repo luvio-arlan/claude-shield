@@ -1,0 +1,44 @@
+name: Deploy site (claudeshield.cn)
+
+# Rsyncs site/ to the production ECS. The key in DEPLOY_SSH_KEY is a dedicated deploy key,
+# locked on the server to `rrsync /var/www/claudeshield` (rsync only, that directory only).
+# Secrets: DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS (pinned host key), DEPLOY_HOST. See docs/DEPLOY-SITE.md.
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/deploy-site.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Rsync site/
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          rsync -az --delete --exclude CNAME \
+            -e "ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+            site/ "root@${DEPLOY_HOST}:/"
+      - name: Smoke check
+        run: |
+          code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' --resolve "claudeshield.cn:443:${{ secrets.DEPLOY_HOST }}" https://claudeshield.cn/)
+          echo "https://claudeshield.cn/ -> HTTP $code"
+          test "$code" = "200"
