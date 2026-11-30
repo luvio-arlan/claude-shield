@@ -27,7 +27,7 @@ description: >-
 | **④ 多账号身份空间** | 开箱默认 1 个主力身份（平滑继承既有 Cookie），按需创建多个独立身份空间，各自隔离出口 IP、时区、Aegis 容器与 `CLAUDE_CONFIG_DIR` | 多账号共用浏览器存储、代理节点或 CLI 配置触发关联风控 |
 | **⑤ 4 源鲁棒融合 IP 纯净度体检** | 流式并行拉取 Claude Edge + Scamalytics (34%) + IPPure (30%) + ProxyCheck (21%) + IPQuery (15%) + 双通道 EDNS DNS 泄露 + IPv6 泄露 + 时区一致性；采用**对称 Huber IRLS** 抗离群加权与覆盖率封顶评分（0–100 / S–F） | 节点风控分飙升、单源失真误判、隐藏 DNS/IPv6 泄露或跨库地理漂移 |
 | **⑥ Hampel-MAD 真实 API 延迟校准** | HTTP/2 Keep-Alive 热连接池直测 `api.anthropic.com`，16 样本滑窗 + Hampel-MAD 抗毛刺 + 2-sample CUSUM 跃迁快切 + RFC 3550 抖动 + 真实 P95 + 24 点趋势曲线 | 冷建连测速虚高、偶发毛刺干扰或节点慢请求尾部延迟不可见 |
-| **⑦ 桌面版 & CLI 全谱系审计与急停** | CLI 包装器强制校验闸门并注入 `NODE_OPTIONS="--dns-result-order=ipv4first"`；桌面版绑定代理/禁 QUIC/禁非代理 WebRTC/`en-US` 偏好域锁定；实时审计 Electron 主进程与全部 `Claude Helper*` 子进程，结合 `SCDynamicStore` / `NWPathMonitor` / Mihomo 路由监听异常 0 秒断流 | 未受保护进程裸跑、代理切节点瞬间泄露或 Electron 子进程绕过代理 |
+| **⑦ 桌面版 & CLI 全谱系审计与急停** | CLI 包装器强制校验闸门并注入 `NODE_OPTIONS="--dns-result-order=ipv4first"`；桌面版绑定代理/禁 QUIC/禁非代理 WebRTC/`en-US` 偏好域锁定；实时审计 Electron 主进程与全部 `Claude Helper*` 子进程，结合 `SCDynamicStore` / `NWPathMonitor` / Mihomo 路由监听异常 0 秒断流，并在确认出口异常时立即关闭全部 Claude 进程 | 未受保护进程裸跑、代理切节点瞬间泄露或 Electron 子进程绕过代理 |
 | **⑧ 原版隐藏与登录接管** | 将 `/Applications/Claude.app` 移入 `~/.local/apps/` 并注销 Spotlight/Launchpad/Dock；系统级 URL 路由（`SystemURLRouter`）+ `open` / `$BROWSER` 拦截，精准将 Claude/Anthropic 登录授权导向 Aegis，非 Claude 链接透明转发回日常浏览器 | 误点原版应用裸连、自动更新复活双图标或 OAuth 弹窗拉起宿主机浏览器 |
 | **⑨ 沙盒静音与定时巡检** | 开启 `~/.claude/settings.json` 官方 macOS Seatbelt 沙盒、禁用遥测与后台自动更新；开机自启状态栏雷达 + 每日 09:30 自动安全巡检 | 多余遥测外联、Agent 越权或节点长期劣化无人察觉 |
 | **⑩ 防护记录看板与守护者通行证（v4.4）** | 本机 `shield-events.jsonl`（上限 2000 条）记录自动断流 / 恢复、按分钟聚合的拦截计数、纯净度变化、巡检与身份切换；控制台呈现 3D 像素小 C 通行证、6 阶晋升卡册、脉冲柱图与里程碑；菜单栏显示「本周已自动保护 N 次」+ 每周一本地报告；只记类别和次数 | 保护在后台默默工作、用户看不见也不放心 |
@@ -40,7 +40,7 @@ description: >-
 
 ### 方式 A：下载安装包（推荐）
 
-从 GitHub Releases 下载 `Claude-Shield-v4.4.1-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **4 步引导向导**：
+从 GitHub Releases 下载 `Claude-Shield-v4.4.2-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **4 步引导向导**：
 1. 自动探测本机代理端口（支持 Clash Verge Rev `7897`、ClashX `7890`、Surge `6152` 等）与当前出口 IP / 时区。
 2. 确认开启系统级防泄露（`pf` 防火墙，透明披露涉及系统路径）、原版隐藏与开机自启。
 3. 一键部署完成后即可直接打开 **Aegis 浏览器** 或安全启动 **Claude 桌面版**。

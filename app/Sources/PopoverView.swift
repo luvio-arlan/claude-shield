@@ -193,6 +193,8 @@ struct ShieldPopoverView: View {
                     Text(headerBadge)
                         .font(ShieldType.caption2Semibold)
                         .foregroundColor(accentColor)
+                        .lineLimit(1)
+                        .fixedSize() // the badge never wraps vertically
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(accentColor.opacity(isDark ? 0.18 : 0.10)))
@@ -212,6 +214,9 @@ struct ShieldPopoverView: View {
                     Text(vm.snapshot.expected_ip)
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundColor(inkPrimary.opacity(0.84))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .layoutPriority(1) // the IP keeps its full width; the secondary info yields
                     if let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
                         let jitter = vm.snapshot.api_latency.jitter_ms
                         let jitterText = jitter.map { " ±\($0)" } ?? ""
@@ -219,6 +224,7 @@ struct ShieldPopoverView: View {
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundColor(apiLatencyColor(apiMs, jitter: jitter))
                             .lineLimit(1)
+                            .layoutPriority(-1)
                             .contentTransition(.numericText())
                             .animation(.easeOut(duration: 0.22), value: apiMs)
                             .help("Claude API 日常延迟（已滤除偶发卡顿）± 网络抖动")
@@ -226,6 +232,8 @@ struct ShieldPopoverView: View {
                         Text("· 机房 \(colo)")
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(labelColor)
+                            .lineLimit(1)
+                            .layoutPriority(-1)
                     }
                 }
             }

@@ -657,16 +657,16 @@ final class ShieldViewModel: ObservableObject {
                     self.controlGateDaemon(
                         action: "trip",
                         reason: result.regionBanned ? "region_banned" : "ip_drift",
-                        toast: "\(reason)，已瞬间断开 Claude 流量（对话已保留，切回原节点后自动恢复）"
+                        toast: nil
                     )
-                    if result.desktopUnprotected {
-                        self.emergencyKillClaude(includeCLI: false, reason: "\(reason)，且桌面版未绑定安全闸门，已自动急停！")
-                    }
-                    if result.hasUnprotectedCLI {
-                        self.killUnprotectedCLI(
-                            pids: result.defenses.unprotected_cli_pids,
-                            details: result.defenses.unprotectedCLIDetails
+                    // Confirmed exit breach: the 0ms gate has already cut traffic; also quit every
+                    // Claude process right now instead of leaving a dead session on screen.
+                    if result.anyClaudeRunning {
+                        self.emergencyKillClaude(
+                            includeCLI: true,
+                            reason: "\(reason)，已瞬间断网并关闭所有 Claude 桌面版与终端进程。出口恢复后重新打开即可。"
                         )
+                        killedAllSessions = true
                     }
                 } else if result.anyClaudeRunning {
                     self.emergencyKillClaude(

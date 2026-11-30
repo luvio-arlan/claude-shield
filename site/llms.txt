@@ -4,13 +4,13 @@
 
 - 官网：https://claudeshield.cn/
 - 源码：https://github.com/luvio-arlan/claude-shield
-- 最新版本：Claude Shield 1.0（安装包构建号 v4.4.1）· https://github.com/luvio-arlan/claude-shield/releases/latest
+- 最新版本：Claude Shield 1.0（安装包构建号 v4.4.2）· https://github.com/luvio-arlan/claude-shield/releases/latest
 - 系统要求：macOS 13+ · Apple Silicon（内置 Aegis 浏览器需 macOS 14+）
 - Agent Skill：https://github.com/luvio-arlan/claude-shield/blob/main/SKILL.md
 
 ## 核心能力
 
-- 0ms 断线保护：本地 Rust 闸门，状态在单个原子字中以 CAS 切换；出口漂移时立即关闭并向所有连接发送 TCP RST；状态绑定本次开机并原子写入，崩溃或损坏只会保持断开（fail-closed）。
+- 0ms 断线保护：本地 Rust 闸门，状态在单个原子字中以 CAS 切换；出口漂移时立即关闭并向所有连接发送 TCP RST；状态绑定本次开机并原子写入，崩溃或损坏只会保持断开（fail-closed）。 确认出口异常时同时立即关闭所有 Claude 桌面版与 CLI 进程（可在「异常与唤醒自动保护」中关闭）。
 - 三点出口核验：代理出口、系统全局出口与 claude.ai 实测出口必须一致才放行。
 - 内核级 pf 防泄露：root 独立 helper，IPv6 / QUIC / WebRTC 阻断规则位于 utun 放行之前；开机 LaunchDaemon 自动恢复，可一键还原。
 - Aegis 专属浏览器：原生 WebKit，每个身份独立数据容器；引擎层锁定时区与 en-US 语言，关闭 WebRTC，allowFailover = false（绝不回落直连），C++ 内容规则拦截本地端口扫描与追踪。
@@ -29,7 +29,7 @@
 
 ## 安装
 
-1. 下载 Claude-Shield-v4.4.1-macOS-arm64.dmg，拖入「应用程序」。
+1. 下载 Claude-Shield-v4.4.2-macOS-arm64.dmg，拖入「应用程序」。
 2. 首次打开如遇安全提示：xattr -cr "/Applications/Claude Shield.app"
 3. 4 步引导向导一键开启防护。卸载：claude-shield uninstall --remove-app（完整还原）。
 

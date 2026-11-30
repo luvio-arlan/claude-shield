@@ -91,6 +91,7 @@
 
 ## 核心技术亮点
 
+- **出口异常秒退 Claude（v4.4.2）**：一旦确认出口 IP 变化或落入受限地区，先由 0ms 闸门断网，再立即关闭所有 Claude 桌面版与终端（CLI）进程并发送系统通知，不再只弹提示、把一个已断网的会话留在屏幕上；出口恢复后重新打开即可。由「异常与唤醒自动保护」开关控制（默认开启），关闭后只断网、不关进程。关闭的是进程，未保存的输入会丢失。
 - **0ms 断线保护（无锁 CAS 闸门）**：闸门状态打包在单个原子字中，所有切换走 compare-and-swap，任何并发重载都无法把「已断开」覆盖回「放行」；断网指令先广播 TCP `RST` 再落盘，状态文件绑定本次开机 UUID 并原子写入（`0600` tmp + rename），即使崩溃或文件损坏也只会保持断开。`Interactive` QoS LaunchAgent + 64KB 转发缓冲，杜绝直连原代理端口绕过。
 - **Aegis 秒开与引擎级加固**：雷达每次三点核验通过即写入与本次开机绑定、45 秒有效的出口租约，Aegis 启动首帧即就绪并后台静默复核；WebKit 引擎层锁定时区与 `en-US` 语言、禁用 WebRTC、`allowFailover = false`、C++ `rules.v6` 0ms 拦截本地端口扫描与遥测，严控 OAuth 回调并按空间彻底隔离历史/书签/会话。
 - **内核级 `pf` 防泄露**：root 独立 helper（`/Library/PrivilegedHelperTools/com.local.claude.shield.pf`）+ `pfctl -E/-X` 引用计数锚点 + 开机 LaunchDaemon（保留既有锚点、安装前暂存验签）；IPv6 / QUIC / WebRTC 阻断规则位于 `utun` 放行之前，完整堵死旁路泄露，规则可在控制台实时查看、一键还原。
@@ -109,7 +110,7 @@
 ### 1. 下载安装
 
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v4.4.1-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
+- **`Claude-Shield-v4.4.2-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
 
 > **首次打开提示**：开源版本采用本地签名（暂未进行 Apple 公证），首次打开如遇 macOS 安全提示，执行一次即可永久放行：
 > ```bash
@@ -192,13 +193,13 @@ cd claude-shield
 ./scripts/dev-reload.sh
 
 # 打包独立的 macOS .app / .dmg / .zip 与 SHA256SUMS.txt（输出至 dist/）
-bash scripts/build-release.sh 4.4.1
+bash scripts/build-release.sh 4.4.2
 
 # 可选：Developer ID 签名 + Apple 公证（凭据只存在钥匙串，绝不写进仓库）
 xcrun notarytool store-credentials claude-shield-notary   # 仅首次，交互式输入
 SHIELD_SIGN_IDENTITY="Developer ID Application: 你的名字 (TEAMID)" \
 SHIELD_NOTARY_PROFILE=claude-shield-notary \
-bash scripts/build-release.sh 4.4.1
+bash scripts/build-release.sh 4.4.2
 ```
 
 > 支持作为 AI Agent Skill 集成使用：将根目录 [SKILL.md](./SKILL.md) 同步至 `~/.gemini/config/skills/claude-shield/SKILL.md` 或 `~/.claude/skills/claude-shield/SKILL.md` 即可。

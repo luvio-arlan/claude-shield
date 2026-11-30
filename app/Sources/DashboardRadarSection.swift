@@ -250,7 +250,7 @@ extension ShieldDashboardView {
                 dashboardToggleCard(
                     icon: "bolt.shield.fill",
                     title: "异常与唤醒自动保护",
-                    subtitle: "断网或出口变化瞬间自动断流",
+                    subtitle: "出口异常时瞬间断网，并立即关闭 Claude",
                     isOn: vm.autoKillOnBreach
                 ) {
                     withAnimation(ShieldMotion.snappySpring) {
