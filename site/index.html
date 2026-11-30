@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Claude Shield — 为 Claude 打造的 macOS 原生网络安全层</title>
+<meta name="description" content="Claude Shield 是免费开源的 macOS 原生 Claude 网络安全套件：0ms 断线保护、内核级 pf 防泄露、Aegis 专属浏览器、多账号身份空间、多源 IP 纯净度体检与守护者通行证。下载即用，一键无损卸载。" />
+<meta name="keywords" content="Claude Shield, Claude 防封, Claude Code, Claude 桌面版, IP 纯净度, DNS 泄露, macOS, Aegis 浏览器" />
+<link rel="canonical" href="https://claudeshield.cn/" />
+<meta name="theme-color" content="#050607" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="Claude Shield" />
+<meta property="og:title" content="Claude Shield 4.4 — 让网络环境，不再成为短板" />
+<meta property="og:description" content="0ms 断线保护 · 内核级 pf 防泄露 · Aegis 专属浏览器 · 多账号身份空间 · 守护者通行证。免费开源，macOS 原生。" />
+<meta property="og:url" content="https://claudeshield.cn/" />
+<meta property="og:image" content="https://claudeshield.cn/assets/showcase-hero.jpg" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" type="image/png" href="assets/favicon.png" />
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+<link rel="alternate" type="text/plain" title="LLM-readable summary" href="llms.txt" />
+<link rel="stylesheet" href="styles.css?v=4.4.1" />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Claude Shield",
+  "softwareVersion": "4.4.1",
+  "operatingSystem": "macOS 13+",
+  "applicationCategory": "SecurityApplication",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
+  "license": "https://opensource.org/licenses/MIT",
+  "downloadUrl": "https://github.com/luvio-arlan/claude-shield/releases/latest",
+  "codeRepository": "https://github.com/luvio-arlan/claude-shield",
+  "url": "https://claudeshield.cn/",
+  "image": "https://claudeshield.cn/assets/icon.png"
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+
+<header class="nav" id="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top" aria-label="Claude Shield 首页">
+      <img src="assets/icon.png" alt="" width="30" height="30" />
+      <span>Claude Shield</span>
+    </a>
+    <nav class="links" aria-label="主导航">
+      <a href="#features">能力</a>
+      <a href="#pass">守护者通行证</a>
+      <a href="#arch">安全架构</a>
+      <a href="#ai">AI 工作流</a>
+      <a href="#film">发布影片</a>
+      <a href="#faq">常见问题</a>
+    </nav>
+    <div class="nav-cta">
+      <a class="gh" href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener" aria-label="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        <span>GitHub</span>
+      </a>
+      <a class="btn sm" href="#download">下载</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <!-- ═════════ HERO ═════════ -->
+  <section class="hero" id="top">
+    <canvas class="field" id="field" aria-hidden="true"></canvas>
+    <div class="wrap hero-in">
+      <a class="announce reveal" href="#pass"><span class="dot"></span>v4.4.1 已发布 · 守护者通行证与防护记录上线 <span class="arr">→</span></a>
+      <p class="eyebrow reveal">macOS 原生 · Claude 专属网络安全层</p>
+      <h1 class="reveal">让网络环境，<br /><span class="grad">不再成为短板。</span></h1>
+      <p class="lede reveal">出口漂移、休眠唤醒、DNS 与 IPv6 旁路的那一瞬间，Claude Shield 已经在本地断流。Rust 内核、内核级 pf 防火墙与 Aegis 专属浏览器，守住 Claude 桌面版、Claude Code 与网页端的每一次连接。</p>
+      <div class="cta reveal">
+        <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.4.1/Claude-Shield-v4.4.1-macOS-arm64.dmg">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
+          下载 macOS 版
+          <small>v4.4.1 · Apple Silicon · 13 MB</small>
+        </a>
+        <button class="btn ghost lg" data-film>
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+          观看 90 秒发布影片
+        </button>
+      </div>
+      <ul class="meta reveal">
+        <li>免费开源 · MIT</li><li>macOS 13+</li><li>常驻内存 &lt; 20MB</li><li>一键无损卸载</li>
+      </ul>
+    </div>
+    <div class="stage wrap" id="stage">
+      <div class="stage-3d" id="stage3d">
+        <div class="win main layer" data-depth="0.4">
+          <img src="assets/screenshot-console-radar.jpg" alt="Claude Shield 控制台 · 实时雷达" width="1800" height="1396" />
+        </div>
+        <div class="win pop layer" data-depth="1.2">
+          <img src="assets/screenshot-menubar-radar.jpg" alt="菜单栏雷达" width="960" height="1398" />
+        </div>
+        <div class="float f1 layer" data-depth="1.8"><i class="ok"></i>出口三点核验 · 一致</div>
+        <div class="float f2 layer" data-depth="2.2"><b>100</b><span>S 级 · 极低风险</span></div>
+        <div class="float f3 layer" data-depth="1.6"><i class="bad"></i>唤醒瞬间 · 已自动断流 0ms</div>
+      </div>
+      <div class="stage-glow"></div>
+    </div>
+  </section>
+
+  <!-- ═════════ STATS ═════════ -->
+  <section class="stats wrap" aria-label="关键指标">
+    <div class="stat reveal"><b data-count="0" data-suffix=" ms">0 ms</b><span>出口漂移到断流</span></div>
+    <div class="stat reveal"><b>&lt; 20<em>MB</em></b><span>常驻内存</span></div>
+    <div class="stat reveal"><b data-count="4" data-suffix=" 源">4 源</b><span>风控数据加权融合</span></div>
+    <div class="stat reveal"><b data-count="8" data-suffix=" 项">8 项</b><span>本地防线实时矩阵</span></div>
+    <div class="stat reveal"><b data-count="9" data-suffix=" 品">9 品</b><span>守护者通行证</span></div>
+  </section>
+
+  <!-- ═════════ PROBLEM ═════════ -->
+  <section class="sec" id="why">
+    <div class="wrap">
+      <header class="sec-h reveal">
+        <p class="kicker">THE PROBLEM</p>
+        <h2>封号，往往不是忘了开代理，<br /><span class="red">而是死于系统细节。</span></h2>
+      </header>
+      <div class="problems">
+        <article class="prob reveal"><span class="n">01</span><h3>休眠唤醒瞬间裸连</h3><p>合盖唤醒时，物理网卡先于 TUN 恢复，后台的 Claude 进程瞬间以真实 IP 重连。</p></article>
+        <article class="prob reveal"><span class="n">02</span><h3>时区与语言前后不一</h3><p>出口在洛杉矶，进程时区却是 Asia/Shanghai，系统语言是中文。</p></article>
+        <article class="prob reveal"><span class="n">03</span><h3>手滑点开原版图标</h3><p>桌面版自动更新后重新生成原版 Claude.app，误触即绕过代理参数裸跑。</p></article>
+        <article class="prob reveal"><span class="n">04</span><h3>DNS · IPv6 · QUIC · WebRTC 旁路</h3><p>Node.js 默认优先 IPv6、Electron 默认启用 QUIC，开着代理也可能旁路泄露。</p></article>
+        <article class="prob reveal"><span class="n">05</span><h3>多账号串号与节点劣化</h3><p>多个账号共享 Cookie 与配置目录，或节点风控分悄悄升高而毫无察觉。</p></article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═════════ FEATURES (bento) ═════════ -->
+  <section class="sec" id="features">
+    <div class="wrap">
+      <header class="sec-h reveal">
+        <p class="kicker">CAPABILITIES</p>
+        <h2>一层网络防线，覆盖每一个入口。</h2>
+        <p class="sub">桌面版、Claude Code、网页端三端闭环。全部自动生效，关闭菜单栏界面，底层防护依然在线。</p>
+      </header>
+      <div class="bento">
+        <article class="cell c-gate reveal">
+          <div class="cell-t"><span class="tag">FAIL-CLOSED</span><h3>0ms 断线保护</h3><p>闸门状态打包在单个原子字中，出口一旦漂移，本地立即关闭并向所有连接广播 TCP RST。状态绑定本次开机，崩溃只会保持断开。</p></div>
+          <canvas class="gate-viz" id="gateViz" aria-label="闸门断流演示"></canvas>
+          <div class="gate-status" id="gateStatus"><i></i><span>出口 203.0.113.42 · 三点核验通过</span></div>
+        </article>
+        <article class="cell c-pf reveal">
+          <div class="cell-t"><span class="tag">KERNEL PF</span><h3>内核级 pf 防泄露</h3><p>root 独立 helper，IPv6 / QUIC / WebRTC 阻断规则位于 utun 放行之前；开机自动恢复，一键还原。</p></div>
+          <ol class="layers">
+            <li><b>L4</b>Claude 桌面版 · Claude Code · Aegis</li>
+            <li><b>L3</b>0ms 本地闸门 · 三点核验</li>
+            <li class="hot"><b>L2</b>pf 防火墙 · 阻断 IPv6 / QUIC / WebRTC</li>
+            <li><b>L1</b>utun → 已核验出口</li>
+          </ol>
+        </article>
+        <article class="cell c-aegis reveal">
+          <div class="cell-t"><span class="tag">AEGIS</span><h3>Aegis 专属浏览器</h3><p>原生 WebKit，每个身份一个独立容器；引擎层锁定时区与语言，彻底关闭 WebRTC，绝不回落直连。</p></div>
+          <img class="aegis-ic" src="assets/aegis-icon.png" alt="Aegis 浏览器图标" width="120" height="120" loading="lazy" />
+        </article>
+        <article class="cell c-space reveal">
+          <div class="cell-t"><span class="tag">IDENTITY SPACES</span><h3>多账号身份空间</h3><p>每个空间独立出口、独立 Claude 数据目录、独立 Aegis 容器与 CLI 配置。切换走原子事务，失败自动回滚。</p></div>
+          <div class="spaces">
+            <div class="sp on"><b>主力身份</b><span>Los Angeles · 203.0.113.42</span></div>
+            <div class="sp"><b>工作身份</b><span>Tokyo · 198.51.100.23</span></div>
+            <div class="sp"><b>研究身份</b><span>Seattle · 203.0.113.88</span></div>
+          </div>
+        </article>
+        <article class="cell c-purity reveal">
+          <div class="cell-t"><span class="tag">PURITY</span><h3>多源纯净度 · 一把风险标尺</h3><p>4 家风控源对称 Huber 加权融合，双通道 EDNS 零泄露验证。电脑与手机共用 S–F 等级，测不出来的项目绝不算通过。</p></div>
+          <div class="grades"><span class="g s">S</span><span class="g a">A</span><span class="g b">B</span><span class="g c">C</span><span class="g f">F</span></div>
+        </article>
+        <article class="cell c-phone reveal">
+          <div class="cell-t"><span class="tag">PHONE CHECK</span><h3>扫码给手机体检</h3><p>一次性二维码：128 位随机令牌、5 分钟失效、仅局域网开放。出口、地区、WebRTC、IPv6、时区语言一扫即知。</p></div>
+        </article>
+        <article class="cell c-log reveal">
+          <div class="cell-t"><span class="tag">PROTECTION LOG</span><h3>防护记录</h3><p>每一次自动断流与恢复都留下本机记录。只记录类别与次数，绝不记录你访问的网址。</p></div>
+          <ul class="tl">
+            <li><i class="w"></i>电脑唤醒时自动暂停访问<em>已恢复 · 20 秒</em></li>
+            <li><i class="g"></i>拦截了 42 次遥测上报</li>
+            <li><i class="g"></i>已自动切换到同地区的更好节点</li>
+          </ul>
+        </article>
+        <article class="cell c-node reveal">
+          <div class="cell-t"><span class="tag">FAILOVER</span><h3>同地区自动换节点</h3><p>只在同一个国家内寻找更好的节点，全程断流，新出口三点核验通过才放行。每个身份 30 分钟最多 1 次、每天最多 3 次，默认只提醒。</p></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═════════ SHOWCASE ═════════ -->
+  <section class="sec showcase" id="product">
+    <div class="wrap">
+      <header class="sec-h reveal center">
+        <p class="kicker">PRODUCT</p>
+        <h2>原生 Studio 控制台，每一条防线一眼看清。</h2>
+      </header>
+      <div class="tabs reveal" role="tablist" aria-label="界面预览">
+        <button role="tab" aria-selected="true" data-shot="screenshot-console-radar" data-cap="双通道出口监控 · Claude API 真实延迟曲线 · 8 项防线矩阵">实时雷达</button>
+        <button role="tab" aria-selected="false" data-shot="screenshot-console-purity" data-cap="4 源风控加权融合 · 双通道 EDNS DNS / IPv6 零泄露检测 · 深色主题">纯净度体检</button>
+        <button role="tab" aria-selected="false" data-shot="screenshot-console-events" data-cap="每次自动断流与恢复、拦截计数、纯净度变化 · 只存本机，不记录网址">防护记录</button>
+        <button role="tab" aria-selected="false" data-shot="screenshot-phone-check" data-cap="与 Mac 共用 S–F 风险等级 · 问题优先、扣分可见">手机体检</button>
+        <button role="tab" aria-selected="false" data-shot="screenshot-menubar-radar" data-cap="&lt;5ms 缓存瞬开 · 一键安全启动 / Aegis / 测速">菜单栏雷达</button>
+      </div>
+      <figure class="shot reveal">
+        <div class="shot-frame"><img id="shotImg" src="assets/screenshot-console-radar.jpg" alt="Claude Shield 界面预览" width="1800" height="1396" loading="lazy" /></div>
+        <figcaption id="shotCap">双通道出口监控 · Claude API 真实延迟曲线 · 8 项防线矩阵</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ═════════ GUARDIAN PASS ═════════ -->
+  <section class="sec pass" id="pass">
+    <div class="wrap">
+      <header class="sec-h reveal center">
+        <p class="kicker gold">GUARDIAN PASS · 守护者通行证</p>
+        <h2 class="song">三境九品，宋韵卡册。</h2>
+        <p class="sub">每一次自动保护都会化为守护战力。从定窑月白到瑞鹤祥云，九张卡面各有独属的光效与题字；每张通行证都带一枚独一无二的编号。</p>
+      </header>
+      <div class="pass-grid">
+        <div class="card-stage reveal" id="cardStage">
+          <div class="card3d" id="card3d">
+            <canvas id="heroCard" width="1120" height="700" aria-label="守护者通行证卡面"></canvas>
+            <div class="sheen" id="sheen"></div>
+          </div>
+          <div class="card-shadow"></div>
+        </div>
+        <div class="card-info reveal">
+          <div class="lv" id="ciLv">LV.9 · 上境 · 镇山河</div>
+          <h3 class="song" id="ciTitle">海晏河清</h3>
+          <p class="ed" id="ciEd">瑞鹤祥云 · 光效「瑞鹤流金」</p>
+          <p class="gear" id="ciGear">金翅幞头小 C · 仙鹤相随 · 天青瑞鹤泥金描边</p>
+          <blockquote id="ciQuote">仙禽告瑞忽来仪<cite>宋徽宗《瑞鹤图》题诗</cite></blockquote>
+          <dl class="ci-meta">
+            <div><dt>解锁战力</dt><dd id="ciPower">1800</dd></div>
+            <div><dt>编号</dt><dd class="mono" id="ciSerial">NO.0001</dd></div>
+          </dl>
+        </div>
+      </div>
+      <div class="realms reveal" id="realms"></div>
+      <div class="serial-note reveal">
+        <div><b class="mono">NO.0001</b><p>每张通行证都带一枚唯一编号：依据 GitHub Releases 累计下载量铸造，领取后永久保存在本机，从此不再改变。</p></div>
+        <div><b>6 项守护功业</b><p>电掣断流 · 固若金汤 · 中流砥柱 · 夜阑守望 · 拨云见日 · 泾渭分明——守护越久，晋升越高。</p></div>
+        <div><b>只存本机</b><p>战力来自本机防护记录，只统计类别与次数，不记录你访问的网址或内容。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═════════ ARCHITECTURE ═════════ -->
+  <section class="sec" id="arch">
+    <div class="wrap arch">
+      <header class="sec-h reveal">
+        <p class="kicker">SECURITY ARCHITECTURE</p>
+        <h2>未核验的出口，永不放行。</h2>
+        <p class="sub">每一条设计都以「失败即关闭」为前提——宁可暂停，也不让一个请求从错误的出口发出。</p>
+      </header>
+      <div class="principles">
+        <div class="pr reveal"><h4>无锁 CAS 闸门</h4><p>所有状态切换走 compare-and-swap，任何并发重载都无法把「已断开」覆盖回「放行」。</p></div>
+        <div class="pr reveal"><h4>先断流，再落盘</h4><p>断网指令先广播 TCP RST，再以 0600 原子写入；文件绑定本次开机 UUID，损坏也只会保持断开。</p></div>
+        <div class="pr reveal"><h4>三点出口核验</h4><p>代理出口、系统全局出口与 claude.ai 实测出口必须一致，Aegis 才会加载第一个网页。</p></div>
+        <div class="pr reveal"><h4>修复不制造新风险</h4><p>自动换节点只在同一国家、限频、默认关闭；新出口核验通过前，闸门始终保持关闭。</p></div>
+        <div class="pr reveal"><h4>测不出，就不算通过</h4><p>权限错误、DNS 探测不完整或风控源不可用时，绝不显示绿色；低覆盖率自动封顶扣分。</p></div>
+        <div class="pr reveal"><h4>100% 可还原</h4><p>卸载会还原原版 Claude.app、默认浏览器、settings.json、pf 锚点与全部 LaunchAgents。</p></div>
+      </div>
+      <div class="boundary reveal">
+        <div class="b-h"><h3>能力边界：我们只做一件事，并把它做到极致。</h3><p>Claude Shield 专注于「网络与运行环境」这一层。它不能、也不会承诺账号永远不被风控。</p></div>
+        <div class="b-cols">
+          <div><h5 class="ok">Claude Shield 全权负责</h5><ul><li>出口 IP 纯净度与稳定性</li><li>休眠唤醒、断网、节点漂移瞬间的裸连</li><li>DNS / IPv6 / QUIC / WebRTC 旁路泄露</li><li>时区、语言与出口地区一致</li><li>多账号之间的 Cookie 与配置隔离</li></ul></div>
+          <div><h5 class="warn">需要你自己把关</h5><ul><li>付款卡的发卡地区与账单地址</li><li>注册与验证用的手机号</li><li>账号使用行为（频繁切换、共享、批量注册）</li><li>多个账号之间的支付与身份关联</li><li>违反 Anthropic 使用政策的内容</li></ul></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═════════ AI NATIVE ═════════ -->
+  <section class="sec" id="ai">
+    <div class="wrap ai">
+      <div class="ai-t">
+        <header class="sec-h reveal">
+          <p class="kicker">AI NATIVE</p>
+          <h2>为 AI 时代的开发者而生。</h2>
+          <p class="sub">Claude Shield 不只是一个图标。它是 Claude Code 的安全门禁、Agent 可调用的 Skill，也是一套写得清清楚楚的命令行。</p>
+        </header>
+        <ul class="ai-list">
+          <li class="reveal"><b>Claude Code CLI 门禁</b><span>包装器在每次启动前校验闸门，注入 IPv4 优先，并加固 settings.json：开启官方 Seatbelt 沙盒、关闭遥测与后台更新。</span></li>
+          <li class="reveal"><b>Agent Skill</b><span>把仓库里的 SKILL.md 放进 ~/.claude/skills/claude-shield/，你的 Agent 就能按规范完成部署、体检与排障。</span></li>
+          <li class="reveal"><b>机器可读</b><span>官网提供 <a href="llms.txt">llms.txt</a>，任何 AI 助手都能准确理解产品能力与边界。</span></li>
+        </ul>
+      </div>
+      <div class="term reveal" aria-label="终端命令示例">
+        <div class="term-bar"><i></i><i></i><i></i><span>claude-shield — zsh</span></div>
+        <pre id="term"></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═════════ FILM ═════════ -->
+  <section class="sec film" id="film">
+    <div class="wrap">
+      <header class="sec-h reveal center">
+        <p class="kicker">LAUNCH FILM</p>
+        <h2>Claude Shield 4.4 · 正式发布</h2>
+        <p class="sub">90 秒，每一帧都由代码实时渲染：WebGL 运镜、体积光、景深与全合成配乐。</p>
+      </header>
+      <button class="poster reveal" data-film aria-label="播放发布影片">
+        <img src="assets/showcase-hero.jpg" alt="" loading="lazy" width="2000" height="1000" />
+        <span class="play"><svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg></span>
+        <span class="poster-cap">▶ 播放 · 1:30 · 建议打开声音</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- ═════════ DOWNLOAD ═════════ -->
+  <section class="sec dl" id="download">
+    <div class="wrap">
+      <header class="sec-h reveal center">
+        <p class="kicker">DOWNLOAD</p>
+        <h2>30 秒，开箱即用。</h2>
+        <p class="sub">下载、拖入「应用程序」，4 步引导向导自动完成全部部署；不需要时一键卸载，100% 无损还原。</p>
+      </header>
+      <div class="dl-grid">
+        <div class="dl-card reveal">
+          <div class="dl-head">
+            <img src="assets/icon.png" alt="" width="64" height="64" />
+            <div><h3>Claude Shield 4.4.1</h3><p>macOS 13 Ventura 及以上 · Apple Silicon<br /><span class="muted">内置 Aegis 浏览器（需 macOS 14+）</span></p></div>
+          </div>
+          <a class="btn primary block" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.4.1/Claude-Shield-v4.4.1-macOS-arm64.dmg">下载 .dmg 安装包<small>13.5 MB</small></a>
+          <a class="btn ghost block" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.4.1/Claude-Shield-v4.4.1-macOS-arm64.zip">下载 .zip 压缩包<small>13.3 MB</small></a>
+          <details class="sha">
+            <summary>SHA-256 校验值</summary>
+            <div class="sha-row"><span>.dmg</span><code>ea80da3a8a9a748be95149883e800f28d0a6a0b5f3ed070b7402dd17de6f4655</code><button class="copy" data-copy="ea80da3a8a9a748be95149883e800f28d0a6a0b5f3ed070b7402dd17de6f4655">复制</button></div>
+            <div class="sha-row"><span>.zip</span><code>c055178e192033ae1eda293f04737e782d947668919d0c45bd068a9e4304dbe3</code><button class="copy" data-copy="c055178e192033ae1eda293f04737e782d947668919d0c45bd068a9e4304dbe3">复制</button></div>
+          </details>
+          <div class="dl-links">
+            <a href="https://github.com/luvio-arlan/claude-shield/releases" target="_blank" rel="noopener">全部版本与更新日志 ↗</a>
+            <a href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+          </div>
+        </div>
+        <div class="dl-steps">
+          <ol>
+            <li class="reveal"><b>下载并拖入「应用程序」</b><span>Aegis 浏览器已内置，自动同步安装。</span></li>
+            <li class="reveal"><b>首次打开放行一次</b><span>开源版本采用本地签名，如遇 macOS 安全提示，在终端执行一次即可：</span>
+              <div class="cmd"><code>xattr -cr "/Applications/Claude Shield.app"</code><button class="copy" data-copy='xattr -cr "/Applications/Claude Shield.app"'>复制</button></div></li>
+            <li class="reveal"><b>4 步引导，一键开启防护</b><span>自动扫描代理端口 → 识别出口与时区 → 确认系统级防护 → 一键开启。</span></li>
+          </ol>
+          <div class="src reveal">
+            <p>从源码构建</p>
+            <div class="cmd"><code>git clone https://github.com/luvio-arlan/claude-shield.git &amp;&amp; cd claude-shield &amp;&amp; ./scripts/dev-reload.sh</code><button class="copy" data-copy="git clone https://github.com/luvio-arlan/claude-shield.git && cd claude-shield && ./scripts/dev-reload.sh">复制</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═════════ FAQ ═════════ -->
+  <section class="sec faq" id="faq">
+    <div class="wrap narrow">
+      <header class="sec-h reveal center"><p class="kicker">FAQ</p><h2>常见问题</h2></header>
+      <details class="reveal"><summary>Claude Shield 收费吗？</summary><p>完全免费，源代码以 MIT 协议在 GitHub 开源。</p></details>
+      <details class="reveal"><summary>用了 Claude Shield 就一定不会被封号吗？</summary><p>不能这样承诺。Shield 只负责「网络与运行环境」这一层：出口纯净稳定、断网与唤醒不裸连、DNS / IPv6 / QUIC / WebRTC 不旁路、时区语言与出口一致、多账号隔离。付款卡、手机号、使用行为与账号关联等因素不在任何网络工具的能力范围内。</p></details>
+      <details class="reveal"><summary>会收集我的数据吗？</summary><p>防护记录与守护战力只保存在你的 Mac 上，只记录事件类别和次数，不记录网址或内容。纯净度体检会向第三方风控数据源查询你的出口 IP 评分；通行证编号铸造时会读取 GitHub Releases 的公开下载数。</p></details>
+      <details class="reveal"><summary>关闭菜单栏图标后还有保护吗？</summary><p>有。退出菜单栏只退出界面进程——0ms 断线保护、pf 防火墙、桌面版代理参数、CLI 门禁、原版隐藏与每日巡检全部独立运行。</p></details>
+      <details class="reveal"><summary>如何卸载？</summary><p>在「防护设置 → 引导与维护 → 卸载并还原」一键完成，或在终端执行 <code>claude-shield uninstall --remove-app</code>。原版 Claude.app、默认浏览器、settings.json、pf 规则与全部后台服务都会被完整还原。</p></details>
+      <details class="reveal"><summary>支持 Intel Mac 吗？</summary><p>当前发布的安装包面向 Apple Silicon（arm64）。</p></details>
+      <details class="reveal"><summary>和 Anthropic 是什么关系？</summary><p>Claude Shield 是独立的开源项目，与 Anthropic 没有任何官方关联。Claude 是 Anthropic 的商标。</p></details>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <div class="foot-brand">
+      <a class="brand" href="#top"><img src="assets/icon.png" alt="" width="28" height="28" /><span>Claude Shield</span></a>
+      <p>让网络环境，不再成为短板。</p>
+    </div>
+    <div class="foot-cols">
+      <div><h6>产品</h6><a href="#features">核心能力</a><a href="#pass">守护者通行证</a><a href="#arch">安全架构</a><a href="#film">发布影片</a></div>
+      <div><h6>资源</h6><a href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/luvio-arlan/claude-shield/releases" target="_blank" rel="noopener">版本发布</a><a href="https://github.com/luvio-arlan/claude-shield/issues" target="_blank" rel="noopener">问题反馈</a><a href="llms.txt">llms.txt</a></div>
+      <div><h6>开源</h6><a href="https://github.com/luvio-arlan/claude-shield/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a><a href="https://github.com/luvio-arlan/claude-shield/blob/main/SKILL.md" target="_blank" rel="noopener">Agent Skill</a></div>
+    </div>
+  </div>
+  <div class="wrap foot-bot">
+    <span>© 2026 Claude Shield · claudeshield.cn</span>
+    <span>独立开源项目，与 Anthropic 无官方关联。Claude 是 Anthropic 的商标。</span>
+  </div>
+</footer>
+
+<div class="modal" id="filmModal" role="dialog" aria-modal="true" aria-label="发布影片" hidden>
+  <div class="modal-in">
+    <button class="modal-x" id="filmClose" aria-label="关闭">✕</button>
+    <div class="modal-frame" id="filmFrame"></div>
+  </div>
+</div>
+
+<script src="film/js/guardian.js?v=4.4.1"></script>
+<script src="app.js?v=4.4.1"></script>
+</body>
+</html>
