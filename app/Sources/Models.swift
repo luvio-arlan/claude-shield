@@ -331,6 +331,9 @@ struct PatrolReportModel: Codable, Sendable {
     let auto_healed: [String]
     let purity: PurityReport
     let defenses: LocalDefenseModel
+    /// `passed` | `attention` | `offline` (network unmeasurable, nothing judged). Older cores omit it.
+    let status: String?
+    let unix_ts: Int64?
 }
 
 struct DetectResultModel: Codable, Sendable {

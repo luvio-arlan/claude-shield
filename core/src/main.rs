@@ -91,7 +91,12 @@ async fn main() {
         "patrol" => {
             let notify = args.iter().any(|a| a == "--notify");
             let auto_kill = !args.iter().any(|a| a == "--no-kill");
-            let report = run_daily_patrol(&cfg, notify, auto_kill).await;
+            // `--notify` is the LaunchAgent run: retry while the network is unmeasurable.
+            let report = if notify {
+                patrol::run_scheduled_patrol(&cfg, notify, auto_kill).await
+            } else {
+                run_daily_patrol(&cfg, notify, auto_kill).await
+            };
             if json_mode {
                 println!("{}", serde_json::to_string(&report).unwrap_or_default());
             } else {

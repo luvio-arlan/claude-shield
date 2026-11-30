@@ -388,3 +388,19 @@ def check_switch_pause_recovery_and_live_kill(errors: list[str]) -> None:
     for name in ("ffi.rs", "patrol.rs"):
         if re.search(r"(?<!_)kill_pids\(&", (src / name).read_text(encoding="utf-8")):
             errors.append(fail("KILL_ONLY_LIVE_CLAUDE_PIDS", f"core/src/{name} SIGKILLs PIDs from an earlier snapshot.", "Use `proc_audit::kill_live_claude_pids` so a reused PID is never killed."))
+
+
+def check_patrol_offline_is_not_a_finding(errors: list[str]) -> None:
+    """A patrol that could not reach the network (Mac asleep) judged nothing: never report it as
+    banned region / drift / 0 points / time-zone mismatch, never notify, never kill on it, and never
+    kill while the gate already cut Claude's traffic."""
+    src = ROOT / "core" / "src"
+    p = (src / "patrol.rs").read_text(encoding="utf-8")
+    breach = p[p.find("let critical_network_breach"):p.find("if auto_kill && critical_network_breach")]
+    if "network_unmeasured(" not in p or "!offline" not in breach or "!gate_closed" not in breach or "&& (!purity.dual_channel_match" not in breach:
+        errors.append(fail("PATROL_OFFLINE_IS_NOT_A_FINDING", "Patrol can kill Claude or raise network alerts on an unmeasured network / closed gate.", "Gate `critical_network_breach` with `!offline && !gate_closed && (…)` and skip `network_alerts` when `network_unmeasured`."))
+    if "run_scheduled_patrol" not in (src / "main.rs").read_text(encoding="utf-8"):
+        errors.append(fail("PATROL_OFFLINE_IS_NOT_A_FINDING", "The LaunchAgent patrol no longer retries an unmeasurable network.", "Use `patrol::run_scheduled_patrol` for `patrol --notify`."))
+    store = (APP_SOURCES_DIR / "ShieldEventsStore.swift").read_text(encoding="utf-8")
+    if "PatrolDigest.normalize(" not in store or '"offline"' not in store:
+        errors.append(fail("PATROL_OFFLINE_IS_NOT_A_FINDING", "The timeline shows an unmeasured patrol as N 项需要注意.", "Normalize offline runs to `offline` and show their details in the row."))

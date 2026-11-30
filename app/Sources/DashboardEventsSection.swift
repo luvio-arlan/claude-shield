@@ -242,6 +242,7 @@ struct DashboardEventsSection: View {
                             row: row,
                             isOpenPause: row.id == openPauseID && gateState == .paused,
                             profile: profileLookup[row.event.profile_id],
+                            patrol: row.event.kind == "patrol_result" ? store.patrolDetails[row.event.ts] : nil,
                             palette: palette
                         )
                     }
@@ -313,9 +314,26 @@ private struct CleanTimelineRow: View {
     let row: ShieldTimelineRow
     let isOpenPause: Bool
     let profile: IdentityProfileModel?
+    let patrol: PatrolDigest?
     let palette: ShieldPalette
 
     @StateObject private var hover = LocalState(false)
+    @StateObject private var expanded = LocalState(false)
+
+    /// Patrol rows open to the plain list of what was found / what Shield did about it.
+    private var patrolLines: [(icon: String, text: String)] {
+        guard let p = patrol else { return [] }
+        var lines = p.alerts.map { (icon: "exclamationmark.circle", text: $0) }
+        if p.offline {
+            // Older builds still acted on such a run — say so instead of "nothing was done".
+            let note = p.autoHealed.isEmpty
+                ? PatrolDigest.offlineNote
+                : "巡检时连不上网络（电脑在睡眠或代理没开），这次其实没能检测；旧版本当时把它误判成了异常，并做了下面的处理"
+            lines.insert((icon: "wifi.slash", text: note), at: 0)
+        }
+        lines += p.autoHealed.map { (icon: "wrench.and.screwdriver", text: "已处理：\($0)") }
+        return lines
+    }
 
     private var ev: ShieldEventModel { row.event }
 
@@ -333,6 +351,41 @@ private struct CleanTimelineRow: View {
     }
 
     var body: some View {
+        if patrolLines.isEmpty {
+            rowLine
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    withAnimation(ShieldMotion.decelEase) { expanded.value.toggle() }
+                } label: {
+                    rowLine.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(expanded.value ? "收起详情" : "查看这次巡检发现了什么")
+
+                if expanded.value {
+                    VStack(alignment: .leading, spacing: 7) {
+                        ForEach(Array(patrolLines.enumerated()), id: \.offset) { _, line in
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                Image(systemName: line.icon)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundColor(palette.subtleLabelColor)
+                                Text(line.text)
+                                    .font(ShieldType.captionRegular)
+                                    .foregroundColor(palette.labelColor)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(.leading, 50)
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 12)
+                }
+            }
+        }
+    }
+
+    private var rowLine: some View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: ev.icon)
                 .font(.system(size: 13, weight: .medium))
@@ -405,10 +458,17 @@ private struct CleanTimelineRow: View {
                 .font(ShieldType.monoCaption)
                 .foregroundColor(palette.subtleLabelColor)
         } else if ev.kind == "patrol_result" {
-            let passed = ev.detail == "passed"
-            Text(passed ? "通过" : "需关注")
-                .font(ShieldType.captionMedium)
-                .foregroundColor(passed ? palette.safeGreen : palette.warnAmber)
+            let passed = ev.detail == "passed", offline = ev.detail == "offline"
+            HStack(spacing: 4) {
+                Text(passed ? "通过" : (offline ? "未检测" : "需关注"))
+                    .font(ShieldType.captionMedium)
+                    .foregroundColor(passed ? palette.safeGreen : (offline ? palette.subtleLabelColor : palette.warnAmber))
+                if !patrolLines.isEmpty {
+                    Image(systemName: expanded.value ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(palette.subtleLabelColor)
+                }
+            }
         }
     }
 

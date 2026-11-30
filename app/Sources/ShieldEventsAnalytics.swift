@@ -290,7 +290,7 @@ struct GuardianBoardSnapshot: Equatable {
 
         let nodeSwitches30d = events.filter { $0.kind == "node_switch" }.reduce(0) { $0 + Int(clamping: $1.count) }
         let passedPatrols30d = events.filter { $0.kind == "patrol_result" && $0.detail == "passed" }.reduce(0) { $0 + Int(clamping: $1.count) }
-        let totalPatrols30d = events.filter { $0.kind == "patrol_result" }.reduce(0) { $0 + Int(clamping: $1.count) }
+        let totalPatrols30d = events.filter { $0.kind == "patrol_result" && $0.detail != "offline" }.reduce(0) { $0 + Int(clamping: $1.count) }
         let profileSwitches30d = events.filter { $0.kind == "profile_switch" }.reduce(0) { $0 + Int(clamping: $1.count) }
 
         let power = Int(clamping: monthMetrics.gateTrips) * 15

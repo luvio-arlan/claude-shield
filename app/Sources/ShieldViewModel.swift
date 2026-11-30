@@ -752,7 +752,7 @@ final class ShieldViewModel: ObservableObject {
                     self.onStatusChange?(updatedSnap, report.purity)
                     self.rescheduleTimer()
                     self.refresh(force: true)
-                    if !silent {
+                    if !silent, report.status == "offline" { self.showToast("这次连不上网络，没有完成体检，请确认代理已开启后再试") } else if !silent {
                         if report.passed {
                             if !report.auto_healed.isEmpty {
                                 self.showToast("全面体检通过（已自动修复 \(report.auto_healed.count) 项）· \(report.purity_score) 分")

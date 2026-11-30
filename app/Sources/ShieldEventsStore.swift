@@ -16,6 +16,8 @@ final class ShieldEventsStore: ObservableObject {
     @Published private(set) var summary: ShieldEventsWeeklySummaryModel?
     @Published private(set) var boardSnapshot: GuardianBoardSnapshot = GuardianBoardSnapshot.build(events: [], summary: nil)
     @Published private(set) var hasLoaded = false
+    /// What each `patrol_result` row found, keyed by the event's timestamp (local patrol-history.jsonl).
+    @Published private(set) var patrolDetails: [Int64: PatrolDigest] = [:]
     @Published var weeklyDigestEnabled: Bool {
         didSet { UserDefaults.standard.set(weeklyDigestEnabled, forKey: Self.digestKey) }
     }
@@ -63,9 +65,15 @@ final class ShieldEventsStore: ObservableObject {
         Task.detached(priority: .userInitiated) {
             let list = CoreWorkerClient.shared.fetchEvents(since: since)
             let s = CoreWorkerClient.shared.fetchWeeklyEventSummary()
+            let history = PatrolDigest.loadHistory()
             await MainActor.run {
                 let store = ShieldEventsStore.shared
                 var changed = false
+                let details = PatrolDigest.match(events: list ?? store.events, history: history)
+                if details != store.patrolDetails {
+                    store.patrolDetails = details
+                    changed = true
+                }
                 // Keep on-disk (chronological) order: same-second trip → restore pairs stay ordered.
                 if let list, list != store.events {
                     store.events = list
@@ -87,7 +95,7 @@ final class ShieldEventsStore: ObservableObject {
         let curHour = Int64(now.timeIntervalSince1970) / 3600
         guard force || curHour != lastSnapshotHour else { return }
         lastSnapshotHour = curHour
-        let next = GuardianBoardSnapshot.build(events: events, summary: summary, now: now)
+        let next = GuardianBoardSnapshot.build(events: PatrolDigest.normalize(events, details: patrolDetails), summary: summary, now: now)
         if next != boardSnapshot {
             boardSnapshot = next
         }
@@ -248,6 +256,7 @@ extension ShieldEventModel {
         case "profile_switch": return "已切换身份空间"
         case "patrol_result":
             if detail == "passed" { return "自动巡检通过" }
+            if detail == "offline" { return "自动巡检时连不上网络，这次没有检测" }
             let n = detail.split(separator: ":").last.map(String.init) ?? ""
             return n.isEmpty ? "自动巡检发现需要注意的问题" : "自动巡检发现 \(n) 项需要注意"
         default: return "防护事件"
@@ -275,8 +284,79 @@ extension ShieldEventModel {
         case "purity_change":
             let parts = detail.split(separator: ":").compactMap { Int($0) }
             return parts.count == 2 && parts[1] < parts[0] ? .warn : .good
-        case "patrol_result": return detail == "passed" ? .good : .warn
+        case "patrol_result": return detail == "passed" ? .good : (detail == "offline" ? .neutral : .warn)
         default: return .neutral
+        }
+    }
+}
+
+// MARK: - Patrol run details (what "自动巡检发现 N 项需要注意" actually found)
+
+/// One patrol run from the local `patrol-history.jsonl` (never leaves the Mac).
+struct PatrolDigest: Equatable, Sendable {
+    let ts: Int64
+    /// Real findings only (an unmeasurable network produces none).
+    let alerts: [String]
+    let autoHealed: [String]
+    /// The network could not be measured at all (Mac asleep / proxy not up): nothing was judged.
+    let offline: Bool
+
+    static let offlineNote = "巡检时连不上网络（电脑在睡眠或代理没开），这次没有检测，也没有做任何处理"
+    /// Findings older builds derived from an unreachable network (all of them meant "no network").
+    private static let legacyOfflinePrefixes = ["出口地区", "出口 IP 漂移", "DNS 泄露探测未完成", "IP 纯净度评分偏低", "目标时区"]
+
+    private struct Line: Decodable {
+        struct Purity: Decodable {
+            let exit_ip: String
+            let claude_edge_ip: String
+        }
+        let timestamp: String
+        let alerts: [String]
+        let auto_healed: [String]
+        let status: String?
+        let unix_ts: Int64?
+        let purity: Purity
+    }
+
+    nonisolated static func loadHistory() -> [PatrolDigest] {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/claude-guard/patrol-history.jsonl")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let decoder = JSONDecoder()
+        return text.split(separator: "\n").compactMap { raw in
+            guard let line = try? decoder.decode(Line.self, from: Data(raw.utf8)) else { return nil }
+            // Prefer the zone-free Unix time; older runs only have local wall time.
+            let ts = line.unix_ts.flatMap { $0 > 0 ? $0 : nil }
+                ?? formatter.date(from: line.timestamp).map { Int64($0.timeIntervalSince1970) }
+            guard let ts else { return nil }
+            let offline = line.status == "offline"
+                || (line.purity.exit_ip == "无法连通" && line.purity.claude_edge_ip == "无法连通")
+            let alerts = line.alerts.filter { a in
+                a != offlineNote && !(offline && legacyOfflinePrefixes.contains { a.hasPrefix($0) })
+            }
+            return PatrolDigest(ts: ts, alerts: alerts, autoHealed: line.auto_healed, offline: offline)
+        }
+    }
+
+    /// The event is written when a run ends; the run's timestamp is when it started (<= 5 min before).
+    static func match(events: [ShieldEventModel], history: [PatrolDigest]) -> [Int64: PatrolDigest] {
+        var out: [Int64: PatrolDigest] = [:]
+        for ev in events where ev.kind == "patrol_result" {
+            if let run = history.filter({ $0.ts <= ev.ts && ev.ts - $0.ts <= 300 }).max(by: { $0.ts < $1.ts }) {
+                out[ev.ts] = run
+            }
+        }
+        return out
+    }
+
+    /// Re-label runs older builds counted as "N 项需要注意" although the network was simply unreachable.
+    static func normalize(_ events: [ShieldEventModel], details: [Int64: PatrolDigest]) -> [ShieldEventModel] {
+        events.map { ev in
+            guard ev.kind == "patrol_result", ev.detail != "offline",
+                  let run = details[ev.ts], run.offline, run.alerts.isEmpty else { return ev }
+            return ShieldEventModel(ts: ev.ts, kind: ev.kind, profile_id: ev.profile_id, detail: "offline", count: ev.count)
         }
     }
 }

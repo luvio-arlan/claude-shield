@@ -1,0 +1,61 @@
+{
+ "checked_at": "2026-11-30 09:30:49",
+ "exit_ip": "无法连通",
+ "expected_ip": "203.0.113.7",
+ "claude_edge_ip": "无法连通",
+ "tun_ip": "无法连通",
+ "dual_channel_match": false,
+ "claude_edge_match": false,
+ "country_code": "??",
+ "country": "Unknown",
+ "region": "",
+ "city": "Unknown",
+ "isp": "无法连接代理",
+ "asn": "-",
+ "ip_type": "离线",
+ "is_residential": false,
+ "is_hosting": false,
+ "is_proxy_or_vpn": false,
+ "is_tor": false,
+ "is_broadcast": false,
+ "is_anycast": false,
+ "is_blacklisted": false,
+ "region_supported": false,
+ "ip_timezone": null,
+ "target_timezone": "America/Los_Angeles",
+ "timezone_aligned": false,
+ "claude_colo": null,
+ "claude_tls": null,
+ "claude_warp": null,
+ "scamalytics_score": null,
+ "ippure_fraud_score": null,
+ "proxycheck_risk": null,
+ "ipquery_risk": null,
+ "combined_fraud_score": null,
+ "dns_proxy": {
+  "ip": null,
+  "geo": null,
+  "leaked": false
+ },
+ "dns_tun": {
+  "ip": null,
+  "geo": null,
+  "leaked": false
+ },
+ "dns_leak": false,
+ "dns_ecs_leak": false,
+ "ipv6_leak": false,
+ "ipv6_exposed_ip": null,
+ "purity_score": 0,
+ "grade": "F",
+ "verdict": "代理或网络不可达 · 已熔断",
+ "risk_headline": "关键项目没测出来，现在还不能下结论，请确认代理已开启后重新检测。",
+ "factors": [
+  {
+   "severity": "critical",
+   "title": "无法连通本地代理",
+   "detail": "请检查代理服务 127.0.0.1:7897 与 TUN 模式是否运行",
+   "penalty": -100
+  }
+ ]
+}

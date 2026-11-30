@@ -17,6 +17,23 @@ pub struct PatrolReport {
     pub auto_healed: Vec<String>,
     pub purity: PurityReport,
     pub defenses: LocalDefenseAudit,
+    /// `passed` | `attention` | `offline` (the network could not be measured at all — e.g. the Mac
+    /// was asleep — so nothing was judged and nothing was killed).
+    #[serde(default)]
+    pub status: String,
+    /// Unix seconds when the run started (`timestamp` is local wall time, which depends on `TZ`).
+    #[serde(default)]
+    pub unix_ts: i64,
+}
+
+/// Scheduled patrol retries while the network is unmeasurable (asleep / proxy not up yet).
+const OFFLINE_RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+const OFFLINE_RETRIES: u32 = 15;
+const OFFLINE_NOTE: &str = "巡检时连不上网络（电脑在睡眠或代理没开），这次没有检测，也没有做任何处理";
+
+/// The audit reached nothing (fallback report): every network field is unknown, not bad.
+pub fn network_unmeasured(p: &PurityReport) -> bool {
+    p.exit_ip == "无法连通" && p.claude_edge_ip == "无法连通"
 }
 
 /// Daily & On-Demand Deep Security Patrol:
@@ -25,8 +42,76 @@ pub struct PatrolReport {
 /// - Audits Desktop & CLI processes and auto-kills unprotected/drifted sessions if `auto_kill` is true
 /// - Persists bounded audit trail to ~/.config/claude-guard/patrol-history.jsonl
 /// - Notifies user via macOS Notification Center ONLY when anomalies or auto-heals occur
+/// - ZERO FAKE: an unmeasurable network is reported once as `offline` — never as "banned region",
+///   "IP drift", "0 points" or "time zone mismatch", and never kills anything.
 pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool) -> PatrolReport {
-    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let report = audit_once(cfg, auto_kill).await;
+    persist(cfg, &report, notify);
+    report
+}
+
+/// Scheduled (LaunchAgent) patrol: if the network is unmeasurable — typically the 09:30 run fires
+/// during a sleep maintenance wake — retry once a minute (time asleep does not count) and record
+/// only the final result.
+pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool) -> PatrolReport {
+    let mut report = audit_once(cfg, auto_kill).await;
+    for _ in 0..OFFLINE_RETRIES {
+        if report.status != "offline" {
+            break;
+        }
+        tokio::time::sleep(OFFLINE_RETRY_EVERY).await;
+        report = audit_once(cfg, auto_kill).await;
+    }
+    persist(cfg, &report, notify);
+    report
+}
+
+/// Network findings only from what was actually MEASURED (unknown is never reported as bad).
+pub fn network_alerts(purity: &PurityReport, expected_ip: &str) -> Vec<String> {
+    let mut alerts = Vec::new();
+    let country_known = purity.country_code.len() == 2 && purity.country_code != "??";
+    if country_known && !purity.region_supported {
+        alerts.push(format!("出口在 {}，这个地区不支持 Claude（封号高危）", purity.country_code));
+    } else if !country_known {
+        alerts.push("没能确认出口所在的国家或地区".to_string());
+    }
+    if !purity.dual_channel_match || !purity.claude_edge_match {
+        alerts.push(format!(
+            "出口 IP 和绑定的不一致（Claude 看到 {} / 系统全局 {} / 应该是 {}）",
+            purity.claude_edge_ip, purity.tun_ip, expected_ip
+        ));
+    }
+    if purity.dns_ecs_leak {
+        alerts.push("域名解析暴露了你的真实地区（EDNS ECS 泄露）".to_string());
+    } else if purity.dns_leak {
+        alerts.push("域名解析走到了高风险地区的运营商（DNS 泄露）".to_string());
+    } else if !purity.dns_verified() {
+        alerts.push("DNS 泄露检测没有完成，结果暂时无法确认".to_string());
+    }
+    if purity.ipv6_leak {
+        alerts.push(format!(
+            "检测到原生 IPv6 泄露（{}）",
+            purity.ipv6_exposed_ip.as_deref().unwrap_or("未知地址")
+        ));
+    }
+    if purity.is_tor {
+        alerts.push("出口是 Tor 匿名节点（封号高危）".to_string());
+    }
+    if purity.is_blacklisted {
+        alerts.push("出口 IP 在外部威胁黑名单里（风控风险很高）".to_string());
+    }
+    if purity.combined_fraud_score.is_some() && purity.purity_score < 70 {
+        alerts.push(format!("IP 纯净度偏低：{} 分（{} 级 · {}）", purity.purity_score, purity.grade, purity.ip_type));
+    }
+    if let Some(ip_tz) = purity.ip_timezone.as_deref().filter(|_| !purity.timezone_aligned) {
+        alerts.push(format!("Claude 里用的时区 {} 和出口 IP 所在时区 {} 不一致", purity.target_timezone, ip_tz));
+    }
+    alerts
+}
+
+async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
+    let started = Local::now();
+    let timestamp = started.format("%Y-%m-%d %H:%M:%S").to_string();
     let mut alerts: Vec<String> = Vec::new();
     let mut auto_healed: Vec<String> = Vec::new();
 
@@ -38,56 +123,18 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
 
     let purity = run_purity_audit(cfg).await;
     let defenses = audit_local_defenses(cfg);
-
-    if !purity.region_supported {
-        alerts.push(format!("出口地区 {} 不受 Claude 支持（封号高危）", purity.country_code));
-    }
-    if !purity.dual_channel_match || !purity.claude_edge_match {
-        alerts.push(format!(
-            "出口 IP 漂移或分流不一致（Claude边缘: {} / TUN: {} / 期望: {}）",
-            purity.claude_edge_ip, purity.tun_ip, cfg.expected_ip
-        ));
-    }
-    if purity.dns_ecs_leak {
-        alerts.push("检测到 EDNS Client Subnet (ECS) 地区泄露".to_string());
-    } else if purity.dns_leak {
-        alerts.push("检测到 DNS 泄露至高风险地区运营商".to_string());
-    } else if !purity.dns_verified() {
-        alerts.push("DNS 泄露探测未完成，请复检解析出口".to_string());
-    }
-    if purity.ipv6_leak {
-        alerts.push(format!(
-            "检测到原生 IPv6 泄露 ({})",
-            purity.ipv6_exposed_ip.as_deref().unwrap_or("unknown")
-        ));
-    }
-    if purity.is_tor {
-        alerts.push("检测到 Tor 匿名出口节点（封号高危）".to_string());
-    }
-    if purity.is_blacklisted {
-        alerts.push("当前出口 IP 命中外部威胁黑名单（极高风控）".to_string());
-    }
-    if purity.purity_score < 70 {
-        alerts.push(format!(
-            "IP 纯净度评分偏低 ({}/100 · {} 级 · {})",
-            purity.purity_score, purity.grade, purity.ip_type
-        ));
-    }
-    if !purity.timezone_aligned {
-        alerts.push(format!(
-            "目标时区 {} 与出口 IP 时区 {} 不一致",
-            purity.target_timezone,
-            purity.ip_timezone.as_deref().unwrap_or("未知")
-        ));
+    let offline = network_unmeasured(&purity);
+    if !offline {
+        alerts.extend(network_alerts(&purity, &cfg.expected_ip));
     }
     if !defenses.oauth_locked {
-        alerts.push("OAuth 弹窗拦截器未就绪".to_string());
+        alerts.push("登录弹窗拦截没有就绪".to_string());
     }
     if !defenses.sandbox_enabled {
-        alerts.push("~/.claude/settings.json 的 Seatbelt 沙盒未开启".to_string());
+        alerts.push("Claude Code 的沙盒（~/.claude/settings.json）没有开启".to_string());
     }
     if !defenses.telemetry_disabled {
-        alerts.push("~/.claude/settings.json 的去遥测环境变量未完整生效".to_string());
+        alerts.push("Claude Code 的去遥测设置没有完全生效".to_string());
     }
 
     let desktop_unprotected = defenses.desktop_pid.is_some()
@@ -126,14 +173,18 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
         }
     }
 
-    let critical_network_breach = !purity.dual_channel_match
-        || !purity.claude_edge_match
-        || !purity.region_supported
-        || purity.dns_leak
-        || purity.dns_ecs_leak
-        || purity.ipv6_leak
-        || purity.is_tor
-        || purity.is_blacklisted;
+    // The gate already cut Claude's traffic (asleep / tripped): killing sessions protects nothing.
+    let gate_closed = cfg.gate_enabled && defenses.gate_running && defenses.gate_mode != "open";
+    let critical_network_breach = !offline
+        && !gate_closed
+        && (!purity.dual_channel_match
+            || !purity.claude_edge_match
+            || (!purity.region_supported && purity.country_code.len() == 2 && purity.country_code != "??")
+            || purity.dns_leak
+            || purity.dns_ecs_leak
+            || purity.ipv6_leak
+            || purity.is_tor
+            || purity.is_blacklisted);
 
     if auto_kill && critical_network_breach {
         if !desktop_killed && defenses.desktop_pid.is_some() {
@@ -151,40 +202,83 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
         }
     }
 
-    let passed = alerts.is_empty();
+    let passed = alerts.is_empty() && !offline;
+    let status = if offline && alerts.is_empty() {
+        "offline"
+    } else if passed {
+        "passed"
+    } else {
+        "attention"
+    };
+    if offline {
+        alerts.insert(0, OFFLINE_NOTE.to_string());
+    }
 
-    let report = PatrolReport {
+    PatrolReport {
         timestamp,
         passed,
         purity_score: purity.purity_score,
         grade: purity.grade.clone(),
-        alerts: alerts.clone(),
-        auto_healed: auto_healed.clone(),
+        alerts,
+        auto_healed,
         purity,
         defenses,
-    };
+        status: status.to_string(),
+        unix_ts: started.timestamp(),
+    }
+}
 
-    cfg.write_cache_json("last_patrol.json", &report);
-    cfg.append_jsonl_capped("patrol-history.jsonl", &report, 200);
-    let patrol_detail = if passed { "passed".to_string() } else { format!("alerts:{}", alerts.len()) };
-    crate::shield_events::record_now(cfg, crate::shield_events::kind::PATROL_RESULT, &patrol_detail);
+/// Coarse timeline token: `passed`, `offline`, or `alerts:N` (N = real findings only).
+pub fn patrol_event_detail(r: &PatrolReport) -> String {
+    match r.status.as_str() {
+        "passed" => "passed".to_string(),
+        "offline" => "offline".to_string(),
+        _ => format!("alerts:{}", r.alerts.iter().filter(|a| a.as_str() != OFFLINE_NOTE).count()),
+    }
+}
 
-    if notify && (!alerts.is_empty() || !auto_healed.is_empty()) {
-        let summary = if !alerts.is_empty() {
-            alerts.join("；")
+fn persist(cfg: &ShieldConfig, report: &PatrolReport, notify: bool) {
+    cfg.write_cache_json("last_patrol.json", report);
+    cfg.append_jsonl_capped("patrol-history.jsonl", report, 200);
+    crate::shield_events::record_now(cfg, crate::shield_events::kind::PATROL_RESULT, &patrol_event_detail(report));
+
+    // An unmeasured run is not news: never wake the user with it.
+    let real_alerts: Vec<&String> = report.alerts.iter().filter(|a| a.as_str() != OFFLINE_NOTE).collect();
+    if notify && (!real_alerts.is_empty() || !report.auto_healed.is_empty()) {
+        let summary = if !real_alerts.is_empty() {
+            real_alerts.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("；")
         } else {
-            auto_healed.join("；")
+            report.auto_healed.join("；")
         };
         send_macos_notification(
-            if alerts.is_empty() {
-                "Claude Shield 自动巡检修复"
-            } else {
-                "Claude Shield 巡检安全预警"
-            },
+            if real_alerts.is_empty() { "Claude Shield 自动巡检修复" } else { "Claude Shield 巡检发现需要注意的问题" },
             &summary,
-            if alerts.is_empty() { None } else { Some("Sosumi") },
+            if real_alerts.is_empty() { None } else { Some("Sosumi") },
         );
     }
-
-    report
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offline_report() -> PurityReport {
+        let raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/patrol-offline-purity.json")).expect("fixture");
+        serde_json::from_str(&raw).expect("parse fixture")
+    }
+
+    #[test]
+    fn an_unreachable_network_is_unmeasured_not_banned_drifted_or_zero_points() {
+        let p = offline_report();
+        assert!(network_unmeasured(&p));
+        let mut measured = p.clone();
+        measured.exit_ip = "203.0.113.7".into();
+        measured.claude_edge_ip = "203.0.113.7".into();
+        assert!(!network_unmeasured(&measured));
+        // Partially measured: unknown region / time zone / score are never reported as bad.
+        let alerts = network_alerts(&measured, "203.0.113.7");
+        assert!(alerts.iter().all(|a| !a.contains("封号高危") && !a.contains("纯净度偏低") && !a.contains("时区")), "{alerts:?}");
+        assert!(alerts.iter().any(|a| a.contains("没能确认出口所在")));
+    }
+}
+
