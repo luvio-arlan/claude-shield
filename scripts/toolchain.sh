@@ -5,6 +5,11 @@
 # Compatible with macOS /bin/bash 3.2 under `set -u` (empty arrays use the ${a[@]+...} idiom).
 
 TOOLCHAIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Prefer the official rustup toolchain over a Homebrew `rust` earlier in PATH: Homebrew compiles the
+# Rust std for the HOST macOS, which `verify_core_min_macos` rejects for anything we ship.
+if [[ -x "${HOME}/.cargo/bin/cargo" && "$(command -v cargo)" != "${HOME}/.cargo/bin/cargo" ]]; then
+  export PATH="${HOME}/.cargo/bin:${PATH}"
+fi
 TOOLCHAIN_ARCH="$(uname -m)"
 CORE_STATICLIB="${TOOLCHAIN_ROOT}/core/target/release/libclaude_shield_core.a"
 CORE_HEADER="${TOOLCHAIN_ROOT}/app/Sources/ClaudeShieldCore.h"

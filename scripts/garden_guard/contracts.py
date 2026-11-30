@@ -324,6 +324,8 @@ def check_core_deployment_target(errors: list[str]) -> None:
     v = re.search(r'MACOSX_DEPLOYMENT_TARGET\s*=\s*\{\s*value\s*=\s*"([0-9.]+)"', cfg_text)
     if not m or not v or v.group(1) != m.group(1):
         errors.append(fail("CORE_DEPLOYMENT_TARGET_PARITY", "core/.cargo/config.toml MACOSX_DEPLOYMENT_TARGET differs from SHIELD_MIN_MACOS.", "Keep both at the same value so a plain `cargo build` never targets the host macOS."))
+    if '"${HOME}/.cargo/bin/cargo"' not in tc:
+        errors.append(fail("CORE_DEPLOYMENT_TARGET_PARITY", "scripts/toolchain.sh no longer prefers the rustup toolchain over Homebrew's rust.", "Prepend ~/.cargo/bin to PATH when rustup's cargo exists (Homebrew builds std for the host macOS)."))
     rel = (ROOT / "scripts" / "build-release.sh").read_text(encoding="utf-8")
     if "verify_core_min_macos strict" not in rel:
         errors.append(fail("CORE_DEPLOYMENT_TARGET_PARITY", "build-release.sh no longer verifies the staticlib's minimum macOS.", "Call `verify_core_min_macos strict` right after the release cargo build."))
