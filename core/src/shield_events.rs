@@ -131,6 +131,35 @@ pub fn record_gate_transition(was_open: bool, now_open: bool, reason: Option<&st
     }
 }
 
+/// Coarse cause token for blocked connections: the trip token, `paused` for manual / space pauses.
+pub fn leak_cause(reason: Option<&str>) -> &'static str {
+    trip_detail(reason).unwrap_or("paused")
+}
+
+/// Sampling grace: the last once-a-minute counter sample of a pause lands up to ~65s after restore.
+const PAUSE_SAMPLE_GRACE_SECS: i64 = 65;
+
+/// Classify sleep for history written before samples were tagged: an untagged `leak_blocked` inside
+/// a sleep pause (or within the sampling grace after its restore) is a sleep-time reconnect.
+/// Mirrored by `ShieldEventModel.tagSleepEpisodes` in the app.
+pub fn tag_sleep_episodes(events: &mut [ShieldEvent]) {
+    let mut sleep_until: Option<i64> = None;
+    for e in events.iter_mut() {
+        match e.kind.as_str() {
+            kind::GATE_TRIP => sleep_until = (e.detail == "wake").then_some(i64::MAX),
+            kind::GATE_RESTORE if sleep_until == Some(i64::MAX) => sleep_until = Some(e.ts + PAUSE_SAMPLE_GRACE_SECS),
+            kind::LEAK_BLOCKED if e.detail.is_empty() && sleep_until.is_some_and(|t| e.ts <= t) => e.detail = "wake".into(),
+            _ => {}
+        }
+    }
+}
+
+/// The Mac went to sleep (or a reconnect was refused while it slept): shown, never counted as an
+/// incident or a protection.
+pub fn is_sleep_related(e: &ShieldEvent) -> bool {
+    e.detail == "wake" && (e.kind == kind::GATE_TRIP || e.kind == kind::LEAK_BLOCKED)
+}
+
 fn has_pending_events() -> bool {
     ring().lock().map(|q| !q.is_empty()).unwrap_or(false)
 }
@@ -214,7 +243,13 @@ pub fn summarize(events: &[ShieldEvent], now: i64) -> ShieldEventsWeeklySummary 
         s.last_node_switch_ts = Some(last.ts);
         s.last_node_switch_to = Some(last.detail.clone());
     }
-    for e in events {
+    let mut events = events.to_vec();
+    events.sort_by_key(|e| e.ts);
+    tag_sleep_episodes(&mut events);
+    for e in &events {
+        if is_sleep_related(e) {
+            continue;
+        }
         let risky = matches!(e.kind.as_str(), kind::GATE_TRIP | kind::LEAK_BLOCKED);
         if e.ts >= prev_start && e.ts < start && risky {
             s.last_week_protections += e.count;
@@ -285,14 +320,22 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
             LOGGED_TRIP_PENDING.store(trip_detail(st.reason.as_deref()).is_some(), Ordering::Relaxed);
         }
         let (mut last_leak, mut last_tel, mut tick) = (st.blocked_fail_closed, st.blocked_telemetry, 0u32);
+        // Why the gate was closed during this sampling window (coarse token, e.g. `wake` = asleep).
+        let mut window_cause: &'static str = "";
         loop {
             ticker.tick().await;
             tick = tick.wrapping_add(1);
+            let st = rt.status_brief();
+            if st.mode != crate::gate_policy::GateMode::Open.as_str() {
+                window_cause = leak_cause(st.reason.as_deref());
+            }
             if tick % COUNTER_SAMPLE_EVERY_TICKS == 0 {
-                let st = rt.status_brief();
                 let (leak, tel) = (st.blocked_fail_closed, st.blocked_telemetry);
                 if leak > last_leak {
-                    record(kind::LEAK_BLOCKED, "", leak - last_leak);
+                    record(kind::LEAK_BLOCKED, window_cause, leak - last_leak);
+                }
+                if st.mode == crate::gate_policy::GateMode::Open.as_str() {
+                    window_cause = "";
                 }
                 if tel > last_tel {
                     record(kind::TELEMETRY_BLOCKED, "", tel - last_tel);
@@ -377,6 +420,29 @@ mod tests {
         assert_eq!((s.gate_trips, s.leaks_blocked, s.telemetry_blocked, s.purity_changes), (1, 7, 40, 1));
         assert_eq!(s.protections, 8);
         assert_eq!(s.last_week_protections, 2);
+    }
+
+    #[test]
+    fn sleep_pauses_and_sleep_reconnects_are_not_counted_as_protections() {
+        let start = week_start(now_ts());
+        let tagged = |ts, k: &str, d: &str, count| ShieldEvent { ts, kind: k.into(), profile_id: "p".into(), detail: d.into(), count };
+        let events = vec![
+            tagged(start + 100, kind::GATE_TRIP, "wake", 1),
+            ev(start + 160, kind::LEAK_BLOCKED, 30),
+            tagged(start + 4000, kind::GATE_RESTORE, "", 1),
+            ev(start + 4050, kind::LEAK_BLOCKED, 5),
+            tagged(start + 5000, kind::GATE_TRIP, "drift", 1),
+            ev(start + 5060, kind::LEAK_BLOCKED, 7),
+            tagged(start + 5100, kind::GATE_RESTORE, "", 1),
+            tagged(start + 9000, kind::LEAK_BLOCKED, "wake", 9),
+        ];
+        let s = summarize(&events, now_ts());
+        assert_eq!((s.gate_trips, s.leaks_blocked, s.protections), (1, 7, 8));
+        let mut v = events.clone();
+        tag_sleep_episodes(&mut v);
+        assert_eq!(v.iter().filter(|e| is_sleep_related(e)).count(), 4);
+        assert_eq!(leak_cause(Some("system_sleep")), "wake");
+        assert_eq!(leak_cause(Some("manual_pause")), "paused");
     }
 
     #[test]

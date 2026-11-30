@@ -138,6 +138,8 @@ struct ShieldTimelineRow: Identifiable, Equatable {
     let event: ShieldEventModel
     /// Seconds between this pause and the verified restore (nil = not a pause, or not restored yet).
     let pausedSeconds: Int64?
+    /// Connections refused while THIS pause was in effect (folded in instead of one row per minute).
+    var blockedDuringPause: UInt64 = 0
 
     var restoreLabel: String? {
         guard let s = pausedSeconds else { return nil }
@@ -152,21 +154,39 @@ struct ShieldTimelineRow: Identifiable, Equatable {
         return m == 0 ? "\(h) 小时" : "\(h) 小时 \(m) 分钟"
     }
 
-    /// `events` in chronological order → newest-first rows, each restore folded into its pause.
+    /// The gate daemon samples its blocked-connection counter once a minute, so the last sample of a
+    /// pause lands up to ~65s after the restore.
+    static let pauseSampleGrace: Int64 = 65
+
+    /// `events` in chronological order → newest-first rows. Each restore folds into its pause, and the
+    /// once-a-minute `leak_blocked` samples of a pause fold into that pause's row (no per-minute spam).
     static func build(from events: [ShieldEventModel]) -> [ShieldTimelineRow] {
         var rows: [ShieldTimelineRow] = []
         var openPause: Int?
+        var closedPause: (row: Int, graceUntil: Int64)?
         for (i, ev) in events.enumerated() {
             let id = "\(ev.ts)-\(ev.kind)-\(i)"
             switch ev.kind {
             case "gate_trip":
                 rows.append(ShieldTimelineRow(id: id, event: ev, pausedSeconds: nil))
                 openPause = rows.count - 1
+                closedPause = nil
+            case "leak_blocked":
+                if let idx = openPause ?? closedPause.flatMap({ ev.ts <= $0.graceUntil ? $0.row : nil }) {
+                    rows[idx].blockedDuringPause += ev.count
+                } else if let last = rows.last, last.event.kind == "leak_blocked", last.event.detail == ev.detail,
+                          ev.ts - last.event.ts <= 300 {
+                    let merged = ShieldEventModel(ts: ev.ts, kind: ev.kind, profile_id: ev.profile_id, detail: ev.detail, count: last.event.count + ev.count)
+                    rows[rows.count - 1] = ShieldTimelineRow(id: last.id, event: merged, pausedSeconds: nil)
+                } else {
+                    rows.append(ShieldTimelineRow(id: id, event: ev, pausedSeconds: nil))
+                }
             case "gate_restore":
                 if let idx = openPause {
                     let trip = rows[idx]
-                    rows[idx] = ShieldTimelineRow(id: trip.id, event: trip.event, pausedSeconds: ev.ts - trip.event.ts)
+                    rows[idx] = ShieldTimelineRow(id: trip.id, event: trip.event, pausedSeconds: ev.ts - trip.event.ts, blockedDuringPause: trip.blockedDuringPause)
                     openPause = nil
+                    closedPause = (idx, ev.ts + pauseSampleGrace)
                 } else {
                     rows.append(ShieldTimelineRow(id: id, event: ev, pausedSeconds: nil))
                 }
@@ -183,17 +203,42 @@ struct ShieldTimelineRow: Identifiable, Equatable {
 extension ShieldEventModel {
     var date: Date { Date(timeIntervalSince1970: TimeInterval(ts)) }
 
+    /// A pause caused by the Mac going to sleep, or a connection refused while it slept (Power Nap /
+    /// DarkWake reconnects). Real and shown, but never counted as a network incident or protection.
+    var isSleepRelated: Bool { detail == "wake" && (kind == "gate_trip" || kind == "leak_blocked") }
+
+    /// Mirror of `shield_events::tag_sleep_episodes`: `leak_blocked` samples recorded inside a sleep
+    /// pause (or within the sampling grace after its restore) get `detail = "wake"`, so history written
+    /// before the daemon tagged them is classified the same way.
+    static func tagSleepEpisodes(_ events: [ShieldEventModel]) -> [ShieldEventModel] {
+        var sleepUntil: Int64?
+        return events.map { ev in
+            switch ev.kind {
+            case "gate_trip":
+                sleepUntil = ev.detail == "wake" ? .max : nil
+            case "gate_restore":
+                if sleepUntil == .max { sleepUntil = ev.ts + ShieldTimelineRow.pauseSampleGrace }
+            case "leak_blocked" where ev.detail.isEmpty && (sleepUntil.map { ev.ts <= $0 } ?? false):
+                return ShieldEventModel(ts: ev.ts, kind: ev.kind, profile_id: ev.profile_id, detail: "wake", count: ev.count)
+            default:
+                break
+            }
+            return ev
+        }
+    }
+
     var title: String {
         switch kind {
         case "gate_trip":
             switch detail {
-            case "wake": return "电脑唤醒时自动暂停访问"
+            case "wake": return "电脑进入睡眠，已暂停访问"
             case "drift": return "出口 IP 变化，已自动断开 Claude 流量"
             case "offline": return "代理中断，已自动暂停访问防止裸连"
             default: return "出口无法核验，已自动暂停访问"
             }
         case "gate_restore": return "出口核验通过，已恢复访问"
-        case "leak_blocked": return "暂停期间拦截了 \(count) 次连接尝试"
+        case "leak_blocked":
+            return detail == "wake" ? "睡眠期间拦下 \(count) 次后台连接" : "暂停期间拦截了 \(count) 次连接尝试"
         case "telemetry_blocked": return "拦截了 \(count) 次遥测上报"
         case "purity_change":
             let parts = detail.split(separator: ":")
@@ -224,7 +269,7 @@ extension ShieldEventModel {
 
     var tone: ShieldTone {
         switch kind {
-        case "gate_trip", "leak_blocked": return .warn
+        case "gate_trip", "leak_blocked": return isSleepRelated ? .info : .warn
         case "gate_restore": return .good
         case "telemetry_blocked", "node_switch", "profile_switch": return .info
         case "purity_change":

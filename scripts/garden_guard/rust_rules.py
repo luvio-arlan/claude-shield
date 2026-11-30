@@ -358,3 +358,18 @@ def check_node_switch_contract(errors: list[str]) -> None:
         errors.append(fail("MIHOMO_LOOPBACK_ONLY", "mihomo_ctl.rs lost its loopback / owned-socket / GET-PUT whitelist checks.", "Only dial user-owned Unix sockets or loopback TCP, and only whitelisted GET/PUT paths."))
     if not re.search(r"autoKey\)\s*as\?\s*Bool\s*\?\?\s*false", swift):
         errors.append(fail("NODE_SWITCH_OPT_IN", "Same-region auto switch must default to OFF (notify only).", "Default `sameRegionAutoSwitch` to false."))
+
+
+def check_sleep_is_not_an_incident(errors: list[str]) -> None:
+    """A Mac going to sleep closes the gate on purpose. That pause (and the DarkWake reconnects it
+    refuses) must never be sold as 断流 / 拦停 / recovery time, in Rust or in the app."""
+    ev = (ROOT / "core" / "src" / "shield_events.rs").read_text(encoding="utf-8")
+    summ = ev[ev.find("pub fn summarize"):ev.find("pub fn weekly_summary")]
+    if "tag_sleep_episodes(" not in summ or "is_sleep_related(" not in summ:
+        errors.append(fail("SLEEP_NOT_AN_INCIDENT", "`summarize` counts sleep pauses / sleep-time reconnects as protections.", "Tag episodes with `tag_sleep_episodes` and skip `is_sleep_related` events."))
+    if "record(kind::LEAK_BLOCKED, \"\"" in ev:
+        errors.append(fail("SLEEP_NOT_AN_INCIDENT", "leak_blocked samples are recorded without their pause cause.", "Record `leak_cause(reason)` so sleep-time blocks are tagged `wake`."))
+    store = (APP_SOURCES_DIR / "ShieldEventsStore.swift").read_text(encoding="utf-8")
+    ana = (APP_SOURCES_DIR / "ShieldEventsAnalytics.swift").read_text(encoding="utf-8")
+    if "唤醒时自动暂停" in store or "tagSleepEpisodes(rawEvents)" not in ana or "isSleepRelated" not in ana:
+        errors.append(fail("SLEEP_NOT_AN_INCIDENT", "The app labels the sleep pause as a wake pause or counts it as 断流/拦停/复原.", "Pause happens when the Mac SLEEPS; tag episodes in `GuardianBoardSnapshot.build` and exclude `isSleepRelated` from metrics."))

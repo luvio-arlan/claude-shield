@@ -186,6 +186,8 @@ struct GuardianDayGroup: Identifiable, Equatable {
     let trips: UInt64
     let leaks: UInt64
     let avgRestoreSeconds: Int64?
+    /// Pauses because the Mac slept — shown apart, never as 断流 or in the recovery average.
+    var sleepPauses: UInt64 = 0
 
     var id: Date { day }
 }
@@ -224,6 +226,7 @@ struct GuardianBoardSnapshot: Equatable {
         let scoped = allRows.filter { row in
             if scope == .week && row.event.ts < weekStartTs { return false }
             return filter.matches(row.event)
+                || (filter == .leaks && row.blockedDuringPause > 0 && !row.event.isSleepRelated)
         }
         let grouped = Dictionary(grouping: scoped) { cal.startOfDay(for: $0.event.date) }
         return grouped.keys.sorted(by: >).map { day in
@@ -240,9 +243,13 @@ struct GuardianBoardSnapshot: Equatable {
             var leaks: UInt64 = 0
             var restoreSum: Int64 = 0
             var restoreCount: Int64 = 0
-            for r in dayRows {
-                if r.event.kind == "gate_trip" {
+            var sleepPauses: UInt64 = 0
+            for r in dayRows where !r.event.isSleepRelated || r.event.kind != "leak_blocked" {
+                if r.event.kind == "gate_trip" && r.event.isSleepRelated {
+                    sleepPauses += r.event.count
+                } else if r.event.kind == "gate_trip" {
                     trips += r.event.count
+                    leaks += r.blockedDuringPause
                     if let s = r.pausedSeconds {
                         restoreSum += max(1, s)
                         restoreCount += 1
@@ -252,7 +259,7 @@ struct GuardianBoardSnapshot: Equatable {
                 }
             }
             let avgSec = restoreCount > 0 ? (restoreSum / restoreCount) : nil
-            return GuardianDayGroup(day: day, label: label, rows: dayRows, trips: trips, leaks: leaks, avgRestoreSeconds: avgSec)
+            return GuardianDayGroup(day: day, label: label, rows: dayRows, trips: trips, leaks: leaks, avgRestoreSeconds: avgSec, sleepPauses: sleepPauses)
         }
     }
 
@@ -266,7 +273,8 @@ struct GuardianBoardSnapshot: Equatable {
 
     // MARK: - Factory
 
-    static func build(events: [ShieldEventModel], summary: ShieldEventsWeeklySummaryModel?, now: Date = Date()) -> GuardianBoardSnapshot {
+    static func build(events rawEvents: [ShieldEventModel], summary: ShieldEventsWeeklySummaryModel?, now: Date = Date()) -> GuardianBoardSnapshot {
+        let events = ShieldEventModel.tagSleepEpisodes(rawEvents)
         let rows = ShieldTimelineRow.build(from: events)
         let cal = Calendar.current
         let weekStartTs = summary?.week_start_ts ?? Self.mondayStartTimestamp(for: now, calendar: cal)
@@ -337,11 +345,11 @@ struct GuardianBoardSnapshot: Equatable {
         for ev in events {
             switch ev.kind {
             case "gate_trip":
+                if ev.isSleepRelated { wake += ev.count; continue }
                 trips += ev.count
                 if ev.detail == "offline" { offline += ev.count }
-                else if ev.detail == "wake" { wake += ev.count }
             case "leak_blocked":
-                leaks += ev.count
+                if !ev.isSleepRelated { leaks += ev.count }
             case "telemetry_blocked":
                 telemetry += ev.count
             case "purity_change":
@@ -352,7 +360,7 @@ struct GuardianBoardSnapshot: Equatable {
         }
 
         let restoredDurations: [Int64] = rows.compactMap { row in
-            guard row.event.kind == "gate_trip", let s = row.pausedSeconds else { return nil }
+            guard row.event.kind == "gate_trip", !row.event.isSleepRelated, let s = row.pausedSeconds else { return nil }
             return max(1, s)
         }
         let avgSec: Int64? = restoredDurations.isEmpty ? nil : (restoredDurations.reduce(0, +) / Int64(restoredDurations.count))
@@ -396,7 +404,7 @@ struct GuardianBoardSnapshot: Equatable {
             statLine: fastest.map { "最快 \($0) 秒复原" } ?? "待首次触发",
             story: fastUnlocked
                 ? "共完成 \(monthMetrics.restoredTripsCount) 次自动断流并核验复原，最快仅暂停 \(ShieldTimelineRow.durationText(fastest ?? 1))即恢复安全访问。"
-                : "当网络波动、唤醒或出口变化触发自动断流并自动恢复后解锁。",
+                : "当网络波动或出口变化触发自动断流并自动恢复后解锁。",
             progress: fastUnlocked ? 1.0 : 0.0,
             accent: .amber
         )
@@ -430,7 +438,7 @@ struct GuardianBoardSnapshot: Equatable {
         )
 
         // 3. Wave Breaker (单波高能连挡)
-        let peakEvent = events.filter { $0.kind == "leak_blocked" }.max(by: { $0.count < $1.count })
+        let peakEvent = events.filter { $0.kind == "leak_blocked" && !$0.isSleepRelated }.max(by: { $0.count < $1.count })
         let peakCount = peakEvent?.count ?? 0
         let waveUnlocked = peakCount >= 15
         let peakTimeText = peakEvent.map { Self.shortDateTimeFormatter.string(from: $0.date) } ?? ""
@@ -592,6 +600,7 @@ struct GuardianBoardSnapshot: Equatable {
         _ slot: inout (start: Date, trips: UInt64, leaks: UInt64, tel: UInt64, env: UInt64),
         event: ShieldEventModel
     ) {
+        if event.isSleepRelated { return }
         switch event.kind {
         case "gate_trip": slot.trips += event.count
         case "leak_blocked": slot.leaks += event.count

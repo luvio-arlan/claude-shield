@@ -209,7 +209,7 @@ struct GuardianHeroBanner: View {
         if metrics.leaksBlocked > 0 {
             return "在暂停保护窗口挡下 \(metrics.leaksBlocked) 次后台连接尝试，严守固定出口边界。"
         }
-        return "0ms 闸门已就位，唤醒、断网或出口漂移的瞬间将自动为你切流护航。"
+        return "0ms 闸门已就位，睡眠、断网或出口漂移的瞬间将自动为你切流护航。"
     }
 
     private var recoveryDisplayValue: String {

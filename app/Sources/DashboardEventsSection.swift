@@ -146,7 +146,7 @@ struct DashboardEventsSection: View {
                     ShieldEmptyState(
                         icon: "clock.arrow.circlepath",
                         title: "最近 \(ShieldEventsStore.timelineDays) 天还没有防护事件",
-                        detail: "电脑唤醒、出口变化或断网时自动暂停访问后，会在这里留下记录。",
+                        detail: "电脑睡眠、出口变化或断网时自动暂停访问后，会在这里留下记录。",
                         palette: palette
                     )
                     .frame(maxWidth: .infinity)
@@ -203,6 +203,7 @@ struct DashboardEventsSection: View {
             if group.trips > 0 { parts.append("断流 \(group.trips)") }
             if group.leaks > 0 { parts.append("拦停 \(group.leaks) 次") }
             if let avg = group.avgRestoreSeconds { parts.append("均 \(ShieldTimelineRow.durationText(avg))复原") }
+            if group.sleepPauses > 0 { parts.append("睡眠暂停 \(group.sleepPauses) 次") }
             return parts.joined(separator: " · ")
         }()
 
@@ -350,6 +351,13 @@ private struct CleanTimelineRow: View {
                         .foregroundColor(palette.subtleLabelColor)
                         .lineLimit(1)
                 }
+
+                if row.blockedDuringPause > 0 {
+                    Text(ev.isSleepRelated ? "· 睡眠期间拦下 \(row.blockedDuringPause) 次后台连接" : "· 期间拦截 \(row.blockedDuringPause) 次连接")
+                        .font(ShieldType.captionRegular)
+                        .foregroundColor(palette.subtleLabelColor)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 12)
@@ -375,7 +383,8 @@ private struct CleanTimelineRow: View {
             HStack(spacing: 4) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10.5, weight: .semibold))
-                Text("已恢复 · \(ShieldTimelineRow.durationText(sec))")
+                // A sleep pause lasts as long as the Mac slept — that is not a recovery time.
+                Text(ev.isSleepRelated ? "唤醒后已恢复" : "已恢复 · \(ShieldTimelineRow.durationText(sec))")
                     .font(ShieldType.captionMedium)
                     .monospacedDigit()
             }

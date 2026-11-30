@@ -359,3 +359,4 @@
 - **自动放行只认「断开之后才开始」的探测**（Swift 雷达 + Aegis）：探测进行中闸门被熔断时，这次探测的结果可能早于漂移发生，现在不能再用它重新放行。雷达用 `gateClosedAt` 对比探测开始时间，Aegis 在探测前先读闸门状态（`mayReopenCut`）。雷达还要求 Cloudflare 返回了出口地区（`exitRegionKnown`），和 Rust 闸门一致。
 - **`Process` 启动失败不再闪退**：`try? p.run()` 之后调用 `waitUntilExit()`，一旦启动失败会抛出 Swift 捕获不了的 Objective-C 异常，整个应用崩溃（包括更新器里的 `codesign` 验签）。9 处统一换成 `Process.runAndWait()`。
 - 护栏：新增 `PROCESS_WAIT_AFTER_FAILED_LAUNCH`、`GATE_REOPEN_FRESH_PROBE`。
+- **防护记录：睡眠不再算成「断流 / 拦停」**：闸门是在 Mac **进入睡眠**时冻结的（`system_sleep`），旧文案写成「唤醒时自动暂停」是错的。睡眠期间 macOS 会做 DarkWake / Power Nap 维护唤醒，后台程序趁机重连，被闸门拦下，于是每分钟多出一行「暂停期间拦截了 N 次」，还被算进拦停次数；整段睡眠时长也被当成「复原时间」，平均值被拉到 1 小时以上。现在：守护进程给每次拦截带上暂停原因（`leak_cause`）；Rust 周报和 App 看板都按睡眠时段归类（老数据也能事后识别），睡眠暂停单独显示「睡眠暂停 N 次」，不计入断流、拦停、复原时间和守护战力；同一次暂停内的拦截合并到这次暂停那一行（「期间拦截 N 次」）。护栏：`SLEEP_NOT_AN_INCIDENT`。
