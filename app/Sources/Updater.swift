@@ -484,17 +484,14 @@ enum GitHubUpdater {
         let xattr = Process()
         xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
         xattr.arguments = ["-cr", candidateApp.path]
-        try? xattr.run()
-        xattr.waitUntilExit()
+        xattr.runAndWait()
 
         let verifySign = Process()
         verifySign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         verifySign.arguments = ["--verify", "--deep", "--strict", candidateApp.path]
         verifySign.standardOutput = FileHandle.nullDevice
         verifySign.standardError = FileHandle.nullDevice
-        try? verifySign.run()
-        verifySign.waitUntilExit()
-        guard verifySign.terminationStatus == 0 else {
+        guard verifySign.runAndWait() == 0 else {
             throw UpdateError.signatureVerificationFailed
         }
 

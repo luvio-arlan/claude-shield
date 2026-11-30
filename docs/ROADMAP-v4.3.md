@@ -356,3 +356,6 @@
 - **`set_mode` 串行化**：CAS、原因、落盘三步由 `mode_write` 锁串起来，磁盘顺序永远等于内存顺序。生产守护进程是单线程，目前触发不到；但 `GateRuntime` 是 `pub` 且 `Sync`，这样以后多线程调用也不会出现「内存已熔断、磁盘仍写着 open、重启后放行」。
 - **IPv6 出口规范化**：`expected_ip` 与 Cloudflare trace 的 `ip=` 都转成规范写法，手写的 `2606:4700:0:0::1111` 不会再被误判漂移而熔断。
 - 护栏：新增 `GATE_SET_MODE_SERIAL`、`GATE_ACCEPT_BACKOFF`、`ATOMIC_WRITE_FSYNC`；`core/tests/gate_runtime_consistency.rs` 覆盖多线程模式竞争与 IPv6 规范化。
+- **自动放行只认「断开之后才开始」的探测**（Swift 雷达 + Aegis）：探测进行中闸门被熔断时，这次探测的结果可能早于漂移发生，现在不能再用它重新放行。雷达用 `gateClosedAt` 对比探测开始时间，Aegis 在探测前先读闸门状态（`mayReopenCut`）。雷达还要求 Cloudflare 返回了出口地区（`exitRegionKnown`），和 Rust 闸门一致。
+- **`Process` 启动失败不再闪退**：`try? p.run()` 之后调用 `waitUntilExit()`，一旦启动失败会抛出 Swift 捕获不了的 Objective-C 异常，整个应用崩溃（包括更新器里的 `codesign` 验签）。9 处统一换成 `Process.runAndWait()`。
+- 护栏：新增 `PROCESS_WAIT_AFTER_FAILED_LAUNCH`、`GATE_REOPEN_FRESH_PROBE`。

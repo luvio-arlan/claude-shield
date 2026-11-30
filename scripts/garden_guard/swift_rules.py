@@ -420,3 +420,21 @@ def check_space_transition(errors: list[str]) -> None:
     guard_rs = (ROOT / "core" / "src" / "guard.rs").read_text(encoding="utf-8")
     if "desktop_user_data_dir" not in guard_rs or "--user-data-dir=" not in guard_rs:
         errors.append(fail("SPACE_OWN_DESKTOP_LOGIN", "Claude Desktop is launched without the space's own data folder.", "Pass `--user-data-dir` from `profiles::desktop_user_data_dir` so each space has its own Desktop login (primary keeps the default)."))
+
+
+def check_process_and_gate_reopen(errors: list[str]) -> None:
+    """`try? p.run()` + `p.waitUntilExit()` crashes the app when the launch fails (uncatchable
+    Objective-C exception); automatic gate reopen must only trust probes that started after the cut."""
+    pattern = re.compile(r"try\? (\w+)\.run\(\)\s*\n\s*\1\.(waitUntilExit|terminationStatus)")
+    for src in sorted((ROOT / "app" / "Sources").glob("*.swift")) + sorted((ROOT / "browser" / "Sources").glob("*.swift")):
+        text = src.read_text(encoding="utf-8")
+        if pattern.search(text):
+            errors.append(fail("PROCESS_WAIT_AFTER_FAILED_LAUNCH", f"{src.relative_to(ROOT)} waits on a Process whose `try? run()` may have failed.", "Use `Process.runAndWait()` (returns nil when the launch fails)."))
+    vm = ROOT / "app" / "Sources" / "ShieldViewModel.swift"
+    if vm.exists():
+        t = vm.read_text(encoding="utf-8")
+        if "startedAt > gateClosedAt" not in t or "result.exitRegionKnown" not in t:
+            errors.append(fail("GATE_REOPEN_FRESH_PROBE", "Radar auto-reopens the gate from a probe that may predate the cut, or with an unknown exit region.", "Require `startedAt > gateClosedAt` and `result.exitRegionKnown` before sending `open`."))
+    ag = ROOT / "browser" / "Sources" / "AegisGuard.swift"
+    if ag.exists() and "!mayReopenCut" not in ag.read_text(encoding="utf-8"):
+        errors.append(fail("GATE_REOPEN_FRESH_PROBE", "Aegis reopens an auto-cut gate from a probe that started while the gate was still open.", "Only reopen when the gate was already cut before the probe started (`mayReopenCut`)."))

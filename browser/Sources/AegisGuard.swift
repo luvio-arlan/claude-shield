@@ -244,8 +244,11 @@ final class AegisGuard: ObservableObject {
         if !silent { isRefreshing = true }
         if phase == .preparing { phase = .verifying }
         Task.detached(priority: .userInitiated) {
+            // A cut that lands DURING the probe means this result may predate the drift: it must
+            // never reopen the gate. Only a probe that started on an already-cut gate may.
+            let cutBeforeProbe = AegisCore.gateState().map { !$0.isOpen } ?? true
             let result = AegisCore.verifyExit(resetPool: resetPool)
-            await MainActor.run { self.finishVerify(result) }
+            await MainActor.run { self.finishVerify(result, mayReopenCut: cutBeforeProbe) }
         }
     }
 
@@ -258,7 +261,7 @@ final class AegisGuard: ObservableObject {
         verify(resetPool: false, silent: true)
     }
 
-    private func finishVerify(_ result: AegisExitCheckModel?) {
+    private func finishVerify(_ result: AegisExitCheckModel?, mayReopenCut: Bool) {
         verifying = false
         if isProfileChanged {
             isRefreshing = false
@@ -296,7 +299,7 @@ final class AegisGuard: ObservableObject {
             guard let self, !self.isProfileChanged else { return }
             await AegisEngine.shared.ensureContentRulesReady()
             let (blocked, needRt, waitGate, activeID, gatePort) = await Task.detached(priority: .userInitiated) {
-                let (b, nr, wg, gp) = Self.checkGateStateOffMain(expectedPort: expectedPort)
+                let (b, nr, wg, gp) = Self.checkGateStateOffMain(expectedPort: expectedPort, mayReopenCut: mayReopenCut)
                 let aid = AegisCore.profiles()?.active_profile_id
                 return (b, nr, wg, aid, gp)
             }.value
@@ -336,7 +339,7 @@ final class AegisGuard: ObservableObject {
         }
     }
 
-    private nonisolated static func checkGateStateOffMain(expectedPort: Int?) -> (String?, Bool, Bool, Int?) {
+    private nonisolated static func checkGateStateOffMain(expectedPort: Int?, mayReopenCut: Bool) -> (String?, Bool, Bool, Int?) {
         guard let expectedPort, expectedPort > 0 else {
             return ("缺少有效代理端口，已阻止联网", true, false, nil)
         }
@@ -349,6 +352,9 @@ final class AegisGuard: ObservableObject {
         }
         if !gate.running {
             return ("断线保护服务正在重启", true, false, gate.gate_port)
+        }
+        if gate.isAutoCut, !mayReopenCut {
+            return ("出口刚发生变化，正在重新核验", false, false, gate.gate_port)
         }
         if gate.isAutoCut, let reopened = AegisCore.controlGate("open") {
             gate = reopened

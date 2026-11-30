@@ -1,5 +1,17 @@
 import Foundation
 
+extension Process {
+    /// Launch, wait, return the exit status — or `nil` when the launch itself failed. Calling
+    /// `waitUntilExit()` / `terminationStatus` on a task that never launched raises an Objective-C
+    /// exception Swift cannot catch, which crashes the whole app.
+    @discardableResult
+    func runAndWait() -> Int32? {
+        do { try run() } catch { return nil }
+        waitUntilExit()
+        return terminationStatus
+    }
+}
+
 // MARK: - Rust Core Bridge (Single-Binary Zero-Fork-Overhead Engine)
 
 enum RustCoreBridge {
@@ -393,13 +405,11 @@ enum RustCoreBridge {
                 let bootout = Process()
                 bootout.executableURL = URL(fileURLWithPath: "/bin/launchctl")
                 bootout.arguments = ["bootout", "gui/\(uid)", plistURL.path]
-                try? bootout.run()
-                bootout.waitUntilExit()
+                bootout.runAndWait()
                 let boot = Process()
                 boot.executableURL = URL(fileURLWithPath: "/bin/launchctl")
                 boot.arguments = ["bootstrap", "gui/\(uid)", plistURL.path]
-                try? boot.run()
-                boot.waitUntilExit()
+                boot.runAndWait()
                 return true
             } catch {
                 return false
@@ -408,8 +418,7 @@ enum RustCoreBridge {
             let bootout = Process()
             bootout.executableURL = URL(fileURLWithPath: "/bin/launchctl")
             bootout.arguments = ["bootout", "gui/\(uid)", plistURL.path]
-            try? bootout.run()
-            bootout.waitUntilExit()
+            bootout.runAndWait()
             try? FileManager.default.removeItem(at: plistURL)
             return false
         }

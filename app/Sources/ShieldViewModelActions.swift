@@ -321,8 +321,7 @@ extension ShieldViewModel {
             let alert = Process()
             alert.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
             alert.arguments = ["-e", script]
-            try? alert.run()
-            alert.waitUntilExit()
+            alert.runAndWait()
         }
     }
 
@@ -508,6 +507,7 @@ extension ShieldViewModel {
 
     /// Internal fail-closed control (sleep freeze / drift trip / verified reopen). Never a UI button.
     func controlGateDaemon(action: String, reason: String? = nil, toast: String? = nil) {
+        if action != "open" { gateClosedAt = Date() }
         Task.detached(priority: .userInitiated) {
             let updated = RustCoreBridge.controlGateDaemon(action: action, reason: reason)
             await MainActor.run {

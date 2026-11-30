@@ -130,6 +130,8 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
     }
 
     var isConfirmedNetworkBreach: Bool { isConfirmedIPDrift || regionBanned }
+    /// Mirrors the Rust gate: an exit whose country Cloudflare did not report is never re-opened.
+    var exitRegionKnown: Bool { [claude_edge.loc, tun.loc].contains { !($0 ?? "").trimmingCharacters(in: .whitespaces).isEmpty } }
 
     var isSafe: Bool { proxyOK && tunOK && !regionBanned && !desktopUnprotected && !hasUnprotectedCLI }
 

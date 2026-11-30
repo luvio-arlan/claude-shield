@@ -126,8 +126,7 @@ final class ShieldEventsStore: ObservableObject {
             proc.arguments = ["-e", script]
             proc.standardOutput = FileHandle.nullDevice
             proc.standardError = FileHandle.nullDevice
-            try? proc.run()
-            proc.waitUntilExit()
+            proc.runAndWait()
         }
     }
 }

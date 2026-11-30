@@ -198,8 +198,7 @@ final class SpaceLaunchers: ObservableObject {
             let iconProc = Process()
             iconProc.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
             iconProc.arguments = ["-c", "icns", iconset.path, "-o", icns.path]
-            try? iconProc.run()
-            iconProc.waitUntilExit()
+            iconProc.runAndWait()
 
             // Abort before moving into place if a newer sync superseded this build (e.g., space deleted/renamed).
             guard isCurrentGeneration(generation) else {
@@ -219,8 +218,7 @@ final class SpaceLaunchers: ObservableObject {
                 p.arguments = ["-f", app.path]
                 p.standardOutput = FileHandle.nullDevice
                 p.standardError = FileHandle.nullDevice
-                try? p.run()
-                p.waitUntilExit()
+                p.runAndWait()
             }
         } catch {
             try? fm.removeItem(at: staging)
@@ -256,8 +254,7 @@ final class SpaceLaunchers: ObservableObject {
             p.arguments = ["Dock"]
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
-            try? p.run()
-            p.waitUntilExit()
+            p.runAndWait()
         }
     }
 

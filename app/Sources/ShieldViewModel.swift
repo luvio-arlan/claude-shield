@@ -75,6 +75,7 @@ final class ShieldViewModel: ObservableObject {
     private var lastConfigFilesStamp: String?
     private var consecutiveUnreachableCount = 0
     private(set) var lastRefreshAt: Date?
+    var gateClosedAt = Date.distantPast // auto-reopen only trusts probes STARTED after the last close
     private var configWatcherArmed = false
     private var claudeDirWatcherArmed = false
     private var currentTimerInterval: TimeInterval?
@@ -317,6 +318,7 @@ final class ShieldViewModel: ObservableObject {
             _ = RustCoreBridge.controlGateDaemon(action: "freeze", reason: "system_sleep")
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.gateClosedAt = Date()
                 self.isSystemAsleep = true
                 self.mihomoMonitor.setPaused(true)
                 self.rescheduleTimer()
@@ -405,6 +407,7 @@ final class ShieldViewModel: ObservableObject {
                 if changed && !self.isSystemAsleep {
                     // 0ms fail-closed cut when TUN drops or interface disconnects (eliminates 800ms leak window).
                     if !satisfied || (hadUtun && !hasUtun) {
+                        self.gateClosedAt = Date()
                         Task.detached(priority: .userInitiated) {
                             _ = RustCoreBridge.controlGateDaemon(action: "trip", reason: "tun_lost")
                         }
@@ -573,7 +576,8 @@ final class ShieldViewModel: ObservableObject {
         if !force, !userInitiated, let last = lastRefreshAt, Date().timeIntervalSince(last) < 1.8 {
             return
         }
-        lastRefreshAt = Date()
+        let startedAt = Date()
+        lastRefreshAt = startedAt
         isProbeInFlight = true
         if userInitiated {
             isRefreshing = true
@@ -595,7 +599,7 @@ final class ShieldViewModel: ObservableObject {
                     if !next.userInitiated {
                         self.isRefreshing = false
                     }
-                    self.applyTelemetryResult(result)
+                    self.applyTelemetryResult(result, startedAt: startedAt)
                     self.refresh(
                         force: true,
                         mode: next.mode,
@@ -605,12 +609,12 @@ final class ShieldViewModel: ObservableObject {
                     return
                 }
                 self.isRefreshing = false
-                self.applyTelemetryResult(result)
+                self.applyTelemetryResult(result, startedAt: startedAt)
             }
         }
     }
 
-    private func applyTelemetryResult(_ result: TelemetrySnapshot?) {
+    private func applyTelemetryResult(_ result: TelemetrySnapshot?, startedAt: Date) {
         guard let result = result else { return }
         if self.snapshot != result {
             self.snapshot = result
@@ -628,7 +632,8 @@ final class ShieldViewModel: ObservableObject {
         if result.isSafe {
             self.consecutiveUnreachableCount = 0
             let mode = result.defenses.gateModeValue
-            if result.defenses.isGateRunning && (mode == "frozen_sleep" || mode == "tripped_drift") {
+            if result.defenses.isGateRunning && (mode == "frozen_sleep" || mode == "tripped_drift"),
+               startedAt > gateClosedAt, result.exitRegionKnown {
                 self.controlGateDaemon(action: "open", reason: nil, toast: "网络已恢复正常，断线保护已自动重新放行")
             }
             return
