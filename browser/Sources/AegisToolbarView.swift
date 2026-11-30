@@ -535,10 +535,10 @@ struct AegisIdentityPanel: View {
                 row("出口节点", guardian.isReady ? guardian.statusDetail : "—")
                 row("锁定位置与时区", expectedTZ.isEmpty ? "—" : expectedTZ)
                 row("浏览器语言", "English (US)")
-                row("真实 IP 防漏", integrity.webrtcDisabled ? "已关闭 WebRTC" : (AegisEngine.shared.isConfigured ? "脚本拦截" : "准备中"))
+                row("真实 IP 防漏", integrity.selfTest == nil ? "检测中…" : (!integrity.webrtcVerifiedOff ? "未能关闭 WebRTC" : (integrity.webrtcDisabled ? "已关闭 WebRTC" : "脚本拦截")))
                 row("本地防探测", integrity.localPortScanBlocked ? "已拦截" : "准备中")
                 row("追踪器拦截", integrity.trackerBlockerActive ? "已开启" : "准备中")
-                row("安全连接", integrity.httpsFirstEnabled ? "优先 HTTPS" : "关闭")
+                row("安全连接", integrity.httpsFirstEnabled ? "常见网站自动用 HTTPS" : "关闭")
                 row("环境一致性", integrity.selfTest == nil ? "检测中…" : (coherent ? "页面与后台一致" : "检测未通过"), last: true)
             }
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.recessedTray))

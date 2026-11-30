@@ -71,7 +71,8 @@ enum AegisSmokeTest {
             }
             return text
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 45) {
+        // The settle window must fit inside the hard timeout, or a slow interstitial reads as "timeout".
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45 + settleSeconds) {
             report(encodeJSON([
                 "ok": false,
                 "error": "timeout",
@@ -96,7 +97,10 @@ enum AegisSmokeTest {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { poll() }
                 return
             }
-            guard let tab = model.selected else { return }
+            guard let tab = model.selected else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { poll() }
+                return
+            }
             if tab.isStartPage || tab.url == nil { tab.load(url) }
             if let failure = tab.failure {
                 report(encodeJSON(["ok": false, "error": failure.detail]))

@@ -124,7 +124,7 @@ struct GuardianHeroBanner: View {
                             .font(.system(size: 16, weight: .semibold, design: .rounded))
                             .foregroundColor(palette.labelColor)
                     }
-                } else {
+                } else if gateState == .open {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("稳如磐石")
                             .font(.system(size: 28, weight: .bold, design: .rounded))
@@ -132,6 +132,16 @@ struct GuardianHeroBanner: View {
                         Text(scope == .week ? "本周 0 次突发险情" : "近 30 天 0 次险情")
                             .font(ShieldType.body2Medium)
                             .foregroundColor(palette.safeGreen)
+                    }
+                } else {
+                    // Zero records while the gate is stopped / paused / unread is not "safe" — say so plainly.
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(gateState == .stopped ? "保护未运行" : (gateState == .paused ? "正在核验" : "读取中"))
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .foregroundColor(palette.inkPrimary)
+                        Text(scope == .week ? "本周暂无防护记录" : "近 30 天暂无防护记录")
+                            .font(ShieldType.body2Medium)
+                            .foregroundColor(palette.subtleLabelColor)
                     }
                 }
 

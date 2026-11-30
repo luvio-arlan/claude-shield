@@ -113,6 +113,9 @@ final class AegisStore: ObservableObject {
 
     private var profileID: String = "primary"
     private var saveTask: Task<Void, Never>?
+    /// The profile whose file has been read; until then saves are held (see `finishLoad`).
+    private var loadedProfileID: String?
+    private var changedBeforeLoad = false
 
     private struct Snapshot: Codable {
         var searchEngine: AegisSearchEngine
@@ -144,6 +147,8 @@ final class AegisStore: ObservableObject {
         saveTask?.cancel()
         saveTask = nil
         profileID = pid
+        loadedProfileID = nil
+        changedBeforeLoad = false
         // Always reset in-memory state first so a new profile never inherits another space's history/bookmarks.
         searchEngine = .google
         favorites = Self.defaultFavorites
@@ -151,18 +156,33 @@ final class AegisStore: ObservableObject {
         history = []
         let url = fileURL(for: pid)
         Task.detached(priority: .utility) {
-            guard let data = try? Data(contentsOf: url),
-                  let snap = try? JSONDecoder().decode(Snapshot.self, from: data) else {
-                return
-            }
-            await MainActor.run {
-                guard self.profileID == pid else { return }
-                self.searchEngine = snap.searchEngine
-                self.favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
-                self.bookmarks = snap.bookmarks
-                self.history = snap.history
-            }
+            let snap = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
+            await MainActor.run { self.finishLoad(snap, profileID: pid) }
         }
+    }
+
+    /// Merge what is on disk with anything recorded while it was still loading (a visit, a new
+    /// bookmark), so an early save can never overwrite the saved history with a near-empty list.
+    private func finishLoad(_ snap: Snapshot?, profileID pid: String) {
+        guard profileID == pid else { return }
+        loadedProfileID = pid
+        guard let snap else {
+            if changedBeforeLoad { scheduleSave() }
+            return
+        }
+        if !changedBeforeLoad {
+            searchEngine = snap.searchEngine
+            favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
+            bookmarks = snap.bookmarks
+            history = snap.history
+            return
+        }
+        let earlyHistory = Set(history.map(\.url))
+        history = Array((history + snap.history.filter { !earlyHistory.contains($0.url) }).prefix(300))
+        let earlyBookmarks = Set(bookmarks.map(\.url))
+        bookmarks += snap.bookmarks.filter { !earlyBookmarks.contains($0.url) }
+        if favorites == Self.defaultFavorites { favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites }
+        scheduleSave()
     }
 
     func setSearchEngine(_ engine: AegisSearchEngine) {
@@ -359,6 +379,11 @@ final class AegisStore: ObservableObject {
 
     private func scheduleSave() {
         saveTask?.cancel()
+        guard loadedProfileID == profileID else {
+            changedBeforeLoad = true
+            saveTask = nil
+            return
+        }
         let snap = Snapshot(
             searchEngine: searchEngine,
             favorites: favorites,

@@ -225,9 +225,9 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
         score -= 40;
         factors.push(RiskFactor {
             severity: "critical".to_string(),
-            title: "双通道 / Claude 边缘 IP 不一致".to_string(),
+            title: "出口 IP 与设定不一致".to_string(),
             detail: format!(
-                "Claude 边缘: {} | TUN: {} | 白名单: {}",
+                "Claude 看到的出口 {} · 系统网络出口 {} · 设定出口 {}",
                 s.claude_edge_ip, s.tun_ip, s.expected_ip
             ),
             penalty: -40,
@@ -235,8 +235,8 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
     } else {
         factors.push(RiskFactor {
             severity: "good".to_string(),
-            title: "三点出口 100% 一致".to_string(),
-            detail: format!("Proxy = TUN = claude.ai ({})", s.exit_ip),
+            title: "出口与设定一致".to_string(),
+            detail: format!("代理、系统网络和 Claude 看到的都是同一个出口 {}", s.exit_ip),
             penalty: 0,
         });
     }
@@ -261,7 +261,7 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
             severity: "critical".to_string(),
             title: title.to_string(),
             detail: format!(
-                "Proxy DNS: {} | TUN DNS: {}",
+                "代理通道解析位置: {} · 系统通道解析位置: {}",
                 s.dns_proxy.geo.as_deref().unwrap_or("未知"),
                 s.dns_tun.geo.as_deref().unwrap_or("未知")
             ),
@@ -272,15 +272,15 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
         factors.push(RiskFactor {
             severity: "warn".to_string(),
             title: "DNS 泄露检测未完成".to_string(),
-            detail: "EDNS 探测接口暂不可达，无法确认解析出口，请稍后复测".to_string(),
+            detail: "DNS 检测服务暂时没有回应，还不能确认域名解析在哪里完成，请稍后重新体检".to_string(),
             penalty: -5,
         });
     } else {
         factors.push(RiskFactor {
             severity: "good".to_string(),
-            title: "零 DNS / ECS 泄露".to_string(),
+            title: "没有 DNS 泄露".to_string(),
             detail: format!(
-                "解析出口: {}",
+                "域名解析位置: {}",
                 s.dns_tun
                     .geo
                     .as_deref()
@@ -307,8 +307,8 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
     } else {
         factors.push(RiskFactor {
             severity: "good".to_string(),
-            title: "零 IPv6 泄露".to_string(),
-            detail: "直连 IPv6 通道已完全封闭".to_string(),
+            title: "没有 IPv6 泄露".to_string(),
+            detail: "没有发现能绕过代理直连的 IPv6 出口".to_string(),
             penalty: 0,
         });
     }
@@ -471,8 +471,8 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
     } else {
         factors.push(RiskFactor {
             severity: "good".to_string(),
-            title: "时区严格对齐".to_string(),
-            detail: format!("注入时区 {} 与出口 IP 100% 匹配", s.target_timezone),
+            title: "时区与出口一致".to_string(),
+            detail: format!("设定时区 {} 与出口所在地一致", s.target_timezone),
             penalty: 0,
         });
     }

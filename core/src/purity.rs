@@ -112,7 +112,9 @@ pub(crate) async fn fetch_phase2_intel(pc: &Client, ip: &str) -> CachedPhase2Int
         fetch_json_guarded(pc, &ipquery_url, Some("ipquery"))
     );
     let fresh = CachedPhase2Intel { scamalytics, proxycheck, ipapi, ipinfo, ipquery, cached_at: std::time::Instant::now() };
-    if fresh.scamalytics.is_some() || fresh.proxycheck.is_some() || fresh.ipapi.is_some() || fresh.ipquery.is_some() {
+    // Cache only when at least one fraud engine answered: a geo-only result (fraud sources all
+    // down) must not pin "风险情报源暂不可达" for 15 minutes after the engines come back.
+    if fresh.scamalytics.as_ref().is_some_and(|s| s.score.is_some()) || fresh.proxycheck.is_some() || fresh.ipquery.is_some() {
         put_cached_phase2_intel(ip, fresh.clone());
     }
     fresh

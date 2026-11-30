@@ -43,7 +43,10 @@ enum RustCoreBridge {
         return try? JSONDecoder().decode(PurityReport.self, from: data)
     }
 
-    static func runCore(_ args: [String]) -> Data? {
+    /// Fallback CLI path (the worker is down). A wedged child must never pin the calling thread —
+    /// every caller waits on this — so it is terminated after `timeout` (SIGKILL 2s later) and the
+    /// call reports "no answer" instead of a partial/fake result.
+    static func runCore(_ args: [String], timeout: TimeInterval = 90) -> Data? {
         let bin = coreBinaryPath
         guard FileManager.default.isExecutableFile(atPath: bin) else { return nil }
         let task = Process()
@@ -52,14 +55,21 @@ enum RustCoreBridge {
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
-        do {
-            try task.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            task.waitUntilExit()
-            return data.isEmpty ? nil : data
-        } catch {
-            return nil
+        do { try task.run() } catch { return nil }
+        let watchdog = DispatchWorkItem {
+            guard task.isRunning else { return }
+            task.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+                if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+            }
         }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: watchdog)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        watchdog.cancel()
+        // Killed by the watchdog (or any signal): whatever was printed is incomplete.
+        guard task.terminationReason == .exit else { return nil }
+        return data.isEmpty ? nil : data
     }
 
     static func fetchTelemetry(mode: TelemetryProbeMode = .full, resetPool: Bool = false, skipApi: Bool = false) -> TelemetrySnapshot? {
@@ -94,7 +104,8 @@ enum RustCoreBridge {
         var args = ["patrol", "--json"]
         if notify { args.append("--notify") }
         if !autoKill { args.append("--no-kill") }
-        guard let data = runCore(args) else { return nil }
+        // `--notify` retries an offline network for up to 15 min (LaunchAgent path): cap it here.
+        guard let data = runCore(args, timeout: 120) else { return nil }
         return try? JSONDecoder().decode(PatrolReportModel.self, from: data)
     }
 
@@ -207,7 +218,8 @@ enum RustCoreBridge {
         if !enableProxyGate { args.append("--no-gate") }
         if !gateKeepAlive { args.append("--no-gate-keepalive") }
         if !gateBlockTelemetry { args.append("--no-telemetry-block") }
-        guard let data = runCore(args) else { return nil }
+        // Setup installs LaunchAgents, syncs Aegis and verifies the gate: allow it real time.
+        guard let data = runCore(args, timeout: 300) else { return nil }
         return try? JSONDecoder().decode(SetupReportModel.self, from: data)
     }
 
@@ -355,7 +367,7 @@ enum RustCoreBridge {
     }
 
     static func runUninstall() -> UninstallReportModel? {
-        guard let data = runCore(["uninstall", "--json"]) else { return nil }
+        guard let data = runCore(["uninstall", "--json"], timeout: 300) else { return nil }
         return try? JSONDecoder().decode(UninstallReportModel.self, from: data)
     }
 

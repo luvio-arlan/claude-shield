@@ -82,10 +82,15 @@ enum AegisSession {
             .appendingPathComponent("Library/Application Support/Aegis", isDirectory: true)
     }
 
+    private static let writeQueue = DispatchQueue(label: "com.local.claude.shield.aegis.session", qos: .utility)
+
     private static var legacyFileURL: URL { directory.appendingPathComponent("session.json") }
 
+    /// Same folder rule as `AegisStore` (letters, digits, `-`, `_`): an odd profile id can never
+    /// escape `profiles/`, and both files of one space always land in the same folder.
     static func fileURL(for profileID: String) -> URL {
-        let safe = profileID.isEmpty ? "primary" : profileID
+        let filtered = profileID.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+        let safe = filtered.isEmpty ? "primary" : filtered
         return directory
             .appendingPathComponent("profiles", isDirectory: true)
             .appendingPathComponent(safe, isDirectory: true)
@@ -118,10 +123,11 @@ enum AegisSession {
             try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
             try? data.write(to: target, options: .atomic)
         }
+        // One serial queue: an older snapshot can never land after a newer one.
         if sync {
-            write()
+            writeQueue.sync { write() }
         } else {
-            Task.detached(priority: .utility) { write() }
+            writeQueue.async { write() }
         }
     }
 }

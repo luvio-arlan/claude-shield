@@ -43,7 +43,9 @@ final class CoreWorkerClient: @unchecked Sendable {
     }
 
     func detectEnvironment(port: Int?) -> DetectResultModel? {
-        let portArg = Int32(port ?? 0)
+        // The port comes straight from a text field: `Int32(_:)` traps on huge values, so pass
+        // only a real TCP port (0 = "scan the usual ports").
+        let portArg = port.flatMap { (1...65535).contains($0) ? Int32($0) : nil } ?? 0
         return decodeFFI(claude_shield_detect_json(portArg), as: DetectResultModel.self)
     }
 

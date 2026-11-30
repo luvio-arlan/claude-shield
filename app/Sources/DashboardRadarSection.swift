@@ -167,13 +167,16 @@ extension ShieldDashboardView {
                 }
 
                 let d = vm.snapshot.defenses
-                let tzOK = vm.purity?.timezone_aligned ?? true
+                // Unknown exit time zone (never audited / lookup failed) is grey, never a green tick.
+                let tzKnown = vm.purity?.ip_timezone != nil
+                let tzOK = tzKnown && (vm.purity?.timezone_aligned ?? false)
                 LazyVGrid(columns: matrixCols, spacing: 14) {
                     DashboardDefenseTile(
                         icon: "globe.americas.fill",
                         title: "时区与语言",
-                        value: "\(vm.snapshot.region_short) · en-US",
+                        value: tzKnown ? "\(vm.snapshot.region_short) · en-US" : "时区待体检确认",
                         ok: tzOK,
+                        dim: !tzKnown,
                         palette: palette
                     ) {
                         withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = tzOK ? .purity : .spaces }

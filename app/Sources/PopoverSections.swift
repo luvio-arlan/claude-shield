@@ -78,12 +78,13 @@ extension ShieldPopoverView {
         let d = vm.snapshot.defenses
         return VStack(spacing: 8) {
             HStack(spacing: 8) {
-                let tzOK = vm.purity?.timezone_aligned ?? true
+                let tzKnown = vm.purity?.ip_timezone != nil
                 metricTile(
                     icon: "globe.americas.fill",
                     title: "时区与语言",
-                    value: "\(vm.snapshot.region_short) · en-US",
-                    ok: tzOK
+                    value: tzKnown ? "\(vm.snapshot.region_short) · en-US" : "时区待确认",
+                    ok: tzKnown && (vm.purity?.timezone_aligned ?? false),
+                    dim: !tzKnown
                 )
                 metricTile(
                     icon: "person.badge.key.fill",
@@ -285,7 +286,7 @@ extension ShieldPopoverView {
                     leakPill(title: "Claude", value: p.claude_edge_match ? (p.claude_colo ?? "一致") : "异常", tone: p.claude_edge_match ? .safe : .danger)
                     leakPill(title: "DNS", value: p.dnsStatus.compactLabel, tone: p.dnsStatus.tone)
                     leakPill(title: "IPv6", value: p.ipv6_leak ? "泄露" : "已封闭", tone: p.ipv6_leak ? .danger : .safe)
-                    leakPill(title: "时区", value: p.timezone_aligned ? "一致" : "偏移", tone: p.timezone_aligned ? .safe : .warn)
+                    leakPill(title: "时区", value: p.ip_timezone == nil ? "待确认" : (p.timezone_aligned ? "一致" : "偏移"), tone: p.ip_timezone == nil ? .warn : (p.timezone_aligned ? .safe : .warn))
                 }
 
                 ZStack(alignment: .bottom) {

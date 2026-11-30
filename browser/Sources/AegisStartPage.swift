@@ -418,9 +418,10 @@ struct AegisProtectionCard: View {
                             .font(ShieldType.captionMedium)
                             .foregroundColor(palette.subtleLabelColor)
                         HStack(spacing: 5) {
-                            Image(systemName: "checkmark.shield.fill")
+                            // Green only when every protection is really on — never a fixed green tick.
+                            Image(systemName: shieldCount == 6 ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(palette.safeGreen)
+                                .foregroundColor(shieldCount == 6 ? palette.safeGreen : palette.warnAmber)
                             Text("\(shieldCount)/6 项已开启")
                                 .font(ShieldType.body2Semibold)
                                 .foregroundColor(palette.inkPrimary)

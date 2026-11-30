@@ -55,18 +55,22 @@ extension ShieldDashboardView {
                     dashboardLeakCard(title: "Claude 连通", value: p.claude_edge_match ? (p.claude_colo ?? "一致") : "异常", tone: p.claude_edge_match ? .safe : .danger)
                     dashboardLeakCard(title: "DNS 通道", value: p.dnsStatus.dashboardLabel, tone: p.dnsStatus.tone)
                     dashboardLeakCard(title: "IPv6 隔离", value: p.ipv6_leak ? "检测到泄露" : "已封闭", tone: p.ipv6_leak ? .danger : .safe)
-                    dashboardLeakCard(title: "时区对齐", value: p.timezone_aligned ? "完全一致" : "存在偏移", tone: p.timezone_aligned ? .safe : .warn)
+                    dashboardLeakCard(title: "时区对齐", value: p.ip_timezone == nil ? "待确认" : (p.timezone_aligned ? "一致" : "存在偏移"), tone: p.ip_timezone == nil ? .warn : (p.timezone_aligned ? .safe : .warn))
                 }
 
                 // BoardUI BarListCard: Multi-source Fraud Engine Breakdown (Symmetric Huber Fusion)
                 ShieldBarListCard(
                     title: "风控评分明细",
-                    subtitle: p.combined_fraud_score.map { "综合风控评分 \($0) / 100，越低越干净 · 4 家风控数据源加权" } ?? "风控数据源暂未返回，综合评分无法计算",
+                    subtitle: p.combined_fraud_score.map { score in
+                        let n = [p.scamalytics_score, p.proxycheck_risk, p.ipquery_risk, p.ippure_fraud_score].compactMap { $0 }.count
+                        return "综合风控评分 \(score) / 100，越低越干净 · \(n)/4 家风控数据源已返回"
+                    } ?? "风控数据源暂未返回，综合评分无法计算",
                     entries: [
+                        // Same weights as `purity_intel::fuse_fraud_scores` (garden-guard FRAUD_WEIGHT_LABELS).
                         .init(id: "scamalytics", name: "Scamalytics", weightLabel: "权重 34%", score: p.scamalytics_score),
-                        .init(id: "ippure", name: "IPPure", weightLabel: "权重 30%", score: p.ippure_fraud_score),
-                        .init(id: "proxycheck", name: "ProxyCheck", weightLabel: "权重 21%", score: p.proxycheck_risk),
-                        .init(id: "ipquery", name: "IPQuery", weightLabel: "权重 15%", score: p.ipquery_risk)
+                        .init(id: "proxycheck", name: "ProxyCheck", weightLabel: "权重 30%", score: p.proxycheck_risk),
+                        .init(id: "ipquery", name: "IPQuery", weightLabel: "权重 21%", score: p.ipquery_risk),
+                        .init(id: "ippure", name: "IPPure", weightLabel: "权重 15%", score: p.ippure_fraud_score)
                     ],
                     palette: palette
                 )
@@ -103,10 +107,11 @@ extension ShieldDashboardView {
 
                     if filteredFactors.isEmpty {
                         ShieldCard(palette: palette, padding: 20, radius: 14) {
+                            let noPasses = purityFilter.value == "good"
                             ShieldEmptyState(
-                                icon: "checkmark.seal.fill",
-                                title: "当前筛选下没有异常项",
-                                detail: "所有已检测指标均符合安全预期。",
+                                icon: noPasses ? "exclamationmark.triangle.fill" : "checkmark.seal.fill",
+                                title: noPasses ? "还没有通过的检测项" : "当前筛选下没有异常项",
+                                detail: noPasses ? "请先处理「需关注」里的问题，再重新体检。" : "所有已检测指标均符合安全预期。",
                                 palette: palette
                             )
                         }

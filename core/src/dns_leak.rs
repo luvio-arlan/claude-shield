@@ -61,8 +61,10 @@ pub(crate) fn parse_edns_response(v: &Value) -> Option<(DnsProbeInfo, bool)> {
     let display_geo = match (geo, ecs_geo) {
         (Some(g), Some(eg)) if ecs_leaked => Some(format!("{} [ECS: {}]", g, eg)),
         (Some(g), _) => Some(g),
-        (None, Some(eg)) => Some(format!("ECS: {}", eg)),
-        (None, None) => None,
+        // Resolver geography unseen: a leaking ECS subnet is still a leak, but a clean ECS alone
+        // never proves the resolver is overseas — leave `geo` empty so the check stays 未完成.
+        (None, Some(eg)) if ecs_leaked => Some(format!("[ECS: {}]", eg)),
+        (None, _) => None,
     };
     Some((DnsProbeInfo { ip, geo: display_geo, leaked: dns_leaked || ecs_leaked }, ecs_leaked))
 }
@@ -166,6 +168,17 @@ mod tests {
         assert!(ecs_flag);
         assert!(ecs_info.leaked);
         assert!(ecs_info.geo.as_deref().unwrap_or("").contains("ECS:"));
+
+        // Only a clean ECS subnet, no resolver geography: not enough to claim "no DNS leak".
+        let ecs_clean_only = serde_json::json!({ "edns": { "ip": "203.0.113.0", "geo": "United States - Example" } });
+        let (info, flag) = parse_edns_response(&ecs_clean_only).expect("payload present");
+        assert!(!flag && !info.leaked);
+        assert!(info.geo.is_none(), "resolver geo unknown must stay unverified");
+        // Only a leaking ECS subnet: still a leak, labelled as ECS (bracketed for the title split).
+        let ecs_leak_only = serde_json::json!({ "edns": { "ip": "203.0.113.0", "geo": "China - China Telecom" } });
+        let (info, flag) = parse_edns_response(&ecs_leak_only).expect("payload present");
+        assert!(flag && info.leaked);
+        assert!(info.geo.as_deref().unwrap_or("").starts_with("[ECS:"));
     }
 
     #[tokio::test(start_paused = true)]

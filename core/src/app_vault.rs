@@ -4,6 +4,20 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// True only when `/usr/bin/python3` resolves to a real interpreter (Xcode or the Command Line
+/// Tools are installed). `xcode-select -p` itself never shows the install prompt.
+fn developer_python_available() -> bool {
+    Path::new("/usr/bin/python3").exists()
+        && Command::new("/usr/bin/xcode-select")
+            .arg("-p")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+}
+
 fn is_macos_hidden(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -109,7 +123,9 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
         })
         .unwrap_or(false);
 
-    if dock_may_contain_claude {
+    // `/usr/bin/python3` is only a shim on Macs without the Command Line Tools: running it pops
+    // an "install developer tools" dialog every patrol. The Dock tidy-up is cosmetic, so skip it.
+    if dock_may_contain_claude && developer_python_available() {
         let dock_clean_script = r#"
 import plistlib, os, subprocess, sys, tempfile
 p = sys.argv[1]

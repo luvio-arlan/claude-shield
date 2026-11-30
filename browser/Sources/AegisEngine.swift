@@ -47,10 +47,14 @@ struct AegisIntegrity: Equatable {
     var httpsFirstEnabled = true
     var selfTest: AegisSelfTest?
 
+    /// WebRTC is only "off" once the in-engine self test saw no `RTCPeerConnection` — the selector
+    /// existing (or the fallback script being queued) is not proof.
+    var webrtcVerifiedOff: Bool { selfTest.map { !$0.webrtcPresent } ?? false }
+
     var activeShieldCount: Int {
         [
             timezonePinned,
-            webrtcDisabled,
+            webrtcVerifiedOff,
             proxyPinned,
             localPortScanBlocked,
             trackerBlockerActive,
