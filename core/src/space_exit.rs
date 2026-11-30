@@ -19,7 +19,19 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MEASURED_TTL: Duration = Duration::from_secs(30 * 60);
-const PROBE_REASON: &str = "space_probe";
+pub const PROBE_REASON: &str = "space_probe";
+const PROBE_MARKER: &str = "space-probe-inflight";
+/// A live exit probe never holds the gate longer than this (1.5s settle + 15s probe + 8s verify).
+const PROBE_MARKER_MAX_AGE: Duration = Duration::from_secs(120);
+
+/// True while an exit probe is (plausibly) still holding the gate paused in some process.
+pub fn probe_in_progress(cfg: &ShieldConfig) -> bool {
+    std::fs::metadata(cfg.config_dir.join(PROBE_MARKER))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < PROBE_MARKER_MAX_AGE)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SpaceExitMeasurement {
@@ -117,14 +129,19 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     if selection.is_some() && prev.is_none() {
         return fail("连不上代理软件的节点组，没法检测这个节点。请确认 Clash Verge / mihomo 正在运行", port);
     }
+    let marker = cfg.config_dir.join(PROBE_MARKER);
     if must_route {
+        // Marks the pause as ours so launch/wake recovery can tell a live probe from a crashed one.
+        let _ = crate::fs_atomic::write_atomic(&marker, b"1\n", 0o600);
         if cfg.gate_enabled && send_gate_control(cfg, "pause", Some(PROBE_REASON)).is_err() {
+            let _ = std::fs::remove_file(&marker);
             return fail("无法暂停 Claude 访问，已取消检测", port);
         }
         crate::exit_lease::invalidate_verified_exit_lease(cfg);
         if let Some((g, n)) = selection {
             if !select_node(cfg, g, n) {
                 restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref());
+                let _ = std::fs::remove_file(&marker);
                 return fail(format!("没能在代理软件里选中节点「{}」", n), port);
             }
         }
@@ -159,6 +176,7 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     });
     if must_route {
         restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref());
+        let _ = std::fs::remove_file(&marker);
     }
 
     let Some((probes, (tz_opt, _, city, isp))) = result else {

@@ -97,6 +97,11 @@ pub(crate) fn write_executable(path: &Path, content: &str) -> Result<(), String>
         .map_err(|e| format!("无法写入 {}: {}", path.display(), e))
 }
 
+#[doc(hidden)]
+pub fn ensure_shell_path_block_for_test(rc_path: &Path) -> bool {
+    ensure_shell_path_block(rc_path).is_some()
+}
+
 pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     const START_MARK: &str = "# >>> Claude Shield >>>";
     const END_MARK: &str = "# <<< Claude Shield <<<";

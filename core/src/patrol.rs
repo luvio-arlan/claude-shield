@@ -1,6 +1,6 @@
 use crate::config::ShieldConfig;
 use crate::guard::{
-    audit_local_defenses, hide_original_claude_app, kill_claude_desktop, kill_pids,
+    audit_local_defenses, hide_original_claude_app, kill_claude_desktop,
     send_macos_notification, LocalDefenseAudit,
 };
 use crate::purity::{run_purity_audit, PurityReport};
@@ -116,7 +116,7 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
             summary
         ));
         if auto_kill {
-            let killed = kill_pids(&defenses.unprotected_cli_pids);
+            let killed = crate::proc_audit::kill_live_claude_pids(&defenses.unprotected_cli_pids);
             if killed > 0 {
                 auto_healed.push(format!(
                     "已自动终止 {} 个未受保护的 Claude Code 进程（{}）",
@@ -141,7 +141,7 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
             auto_healed.push("巡检发现出口/防泄露高危异常，已自动急停 Claude 桌面版防裸连".to_string());
         }
         if !defenses.active_cli_pids.is_empty() {
-            let killed = kill_pids(&defenses.active_cli_pids);
+            let killed = crate::proc_audit::kill_live_claude_pids(&defenses.active_cli_pids);
             if killed > 0 {
                 auto_healed.push(format!(
                     "巡检发现出口/防泄露高危异常，已自动终止 {} 个运行中的 Claude Code 进程",

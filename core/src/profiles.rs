@@ -555,6 +555,13 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
     }
 
     let removed = store.profiles.remove(idx);
+    if let Err(e) = save_profiles(cfg, &store) {
+        // Report what is really on disk (the space is still there), not the in-memory removal.
+        return ProfileActionOutcome { ok: false, message: e, store: load_profiles(cfg) };
+    }
+
+    // Only after the list no longer references it: a failed save must never leave a listed space
+    // whose login data is already gone.
     if is_safe_profile_id(&removed.id) {
         if let Some(ref cli_dir) = removed.cli_config_dir {
             let dir_path = PathBuf::from(cli_dir);
@@ -577,14 +584,6 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
         if aegis_prof_dir.exists() {
             let _ = fs::remove_dir_all(&aegis_prof_dir);
         }
-    }
-
-    if let Err(e) = save_profiles(cfg, &store) {
-        return ProfileActionOutcome {
-            ok: false,
-            message: e,
-            store,
-        };
     }
 
     ProfileActionOutcome {

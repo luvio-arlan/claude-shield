@@ -373,3 +373,18 @@ def check_sleep_is_not_an_incident(errors: list[str]) -> None:
     ana = (APP_SOURCES_DIR / "ShieldEventsAnalytics.swift").read_text(encoding="utf-8")
     if "唤醒时自动暂停" in store or "tagSleepEpisodes(rawEvents)" not in ana or "isSleepRelated" not in ana:
         errors.append(fail("SLEEP_NOT_AN_INCIDENT", "The app labels the sleep pause as a wake pause or counts it as 断流/拦停/复原.", "Pause happens when the Mac SLEEPS; tag episodes in `GuardianBoardSnapshot.build` and exclude `isSleepRelated` from metrics."))
+
+
+def check_switch_pause_recovery_and_live_kill(errors: list[str]) -> None:
+    """Nothing reopens a `paused` gate automatically, so every switch-owned pause needs a live marker
+    and launch/wake recovery; kills from an old snapshot must re-verify the PID is still Claude."""
+    src = ROOT / "core" / "src"
+    auto = (src / "autopilot.rs").read_text(encoding="utf-8")
+    sx = (src / "space_exit.rs").read_text(encoding="utf-8")
+    if "recover_orphaned_switch_pause(cfg)" not in auto or "probe_in_progress(cfg)" not in auto:
+        errors.append(fail("ORPHANED_SWITCH_PAUSE_RECOVERY", "ensure_protection no longer recovers a pause orphaned by a crashed switch/probe.", "Keep `recover_orphaned_switch_pause` (pause -> trip, reopened only after a verified exit)."))
+    if 'send_gate_control(cfg, "pause", Some(PROBE_REASON))' in sx and "PROBE_MARKER" not in sx:
+        errors.append(fail("ORPHANED_SWITCH_PAUSE_RECOVERY", "space_exit pauses the gate without a live-probe marker.", "Write `space-probe-inflight` before pausing and remove it after `restore_after_probe`."))
+    for name in ("ffi.rs", "patrol.rs"):
+        if re.search(r"(?<!_)kill_pids\(&", (src / name).read_text(encoding="utf-8")):
+            errors.append(fail("KILL_ONLY_LIVE_CLAUDE_PIDS", f"core/src/{name} SIGKILLs PIDs from an earlier snapshot.", "Use `proc_audit::kill_live_claude_pids` so a reused PID is never killed."))

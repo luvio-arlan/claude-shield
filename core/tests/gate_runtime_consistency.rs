@@ -55,3 +55,21 @@ fn ipv6_expected_ip_is_canonicalised_on_load() {
     assert!(!ShieldConfig::from_home(dir.clone()).is_ip_configured());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn shell_rc_symlink_and_mode_survive_setup_and_uninstall_blocks() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let (_, dir) = temp_cfg("rc");
+    let real = dir.join("dotfiles-zshrc");
+    fs::write(&real, "export FOO=1\n").expect("write");
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).expect("chmod");
+    let link = dir.join(".zshrc");
+    symlink(&real, &link).expect("symlink");
+
+    assert!(claude_shield_core::setup::ensure_shell_path_block_for_test(&link));
+    assert!(claude_shield_core::uninstall::remove_shell_path_block_for_test(&link));
+    assert!(fs::symlink_metadata(&link).expect("lstat").file_type().is_symlink(), "rc symlink was replaced by a file");
+    assert_eq!(fs::read_to_string(&real).expect("read"), "export FOO=1\n");
+    assert_eq!(fs::metadata(&real).expect("stat").permissions().mode() & 0o777, 0o600);
+    let _ = fs::remove_dir_all(&dir);
+}

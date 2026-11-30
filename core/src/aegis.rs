@@ -173,7 +173,9 @@ fn check_fresh_verified_telemetry(cfg: &ShieldConfig) -> (bool, Option<String>, 
         return (false, None, None);
     };
     let expected = val.pointer("/expected_ip").and_then(|v| v.as_str()).unwrap_or("");
-    if expected != cfg.expected_ip {
+    let port = val.pointer("/proxy_port").and_then(|v| v.as_u64());
+    // Same binding as the lease: a snapshot taken through another proxy port proves nothing.
+    if expected != cfg.expected_ip || port != Some(u64::from(cfg.proxy_port)) {
         return (false, None, None);
     }
     let check_chan = |ptr: &str| -> bool {

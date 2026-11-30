@@ -33,6 +33,11 @@ pub(crate) fn remove_launch_agent(cfg: &ShieldConfig, plist_path: &Path) -> bool
     fs::remove_file(plist_path).is_ok()
 }
 
+#[doc(hidden)]
+pub fn remove_shell_path_block_for_test(rc_path: &Path) -> bool {
+    remove_shell_path_block(rc_path)
+}
+
 pub(crate) fn remove_shell_path_block(rc_path: &Path) -> bool {
     const START_MARK: &str = "# >>> Claude Shield >>>";
     const END_MARK: &str = "# <<< Claude Shield <<<";
@@ -66,7 +71,14 @@ pub(crate) fn remove_shell_path_block(rc_path: &Path) -> bool {
     if !final_text.is_empty() {
         final_text.push('\n');
     }
-    crate::fs_atomic::write_atomic(rc_path, final_text.as_bytes(), 0o644).is_ok()
+    // Rewrite the REAL file: a dotfile-managed `~/.zshrc` symlink must stay a symlink, and the
+    // user's own permissions (often 0600) are kept.
+    let target = fs::canonicalize(rc_path).unwrap_or_else(|_| rc_path.to_path_buf());
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(&target).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644)
+    };
+    crate::fs_atomic::write_atomic(&target, final_text.as_bytes(), mode).is_ok()
 }
 
 fn is_valid_bundle_id(bid: &str) -> bool {

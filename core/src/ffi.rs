@@ -8,7 +8,7 @@ use crate::config::ShieldConfig;
 use crate::detect::detect_environment;
 use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status, send_gate_control};
 use crate::guard::{
-    audit_local_defenses, hide_original_claude_app, kill_claude_sessions, kill_pids,
+    audit_local_defenses, hide_original_claude_app, kill_claude_sessions,
     spawn_hardened_claude_desktop, LaunchDesktopOutcome,
 };
 use crate::patrol::run_daily_patrol;
@@ -386,7 +386,7 @@ pub unsafe extern "C" fn claude_shield_kill_pids_json(csv_pids: *const c_char) -
             .filter(|s| !s.is_empty())
             .map(String::from)
             .collect();
-        into_raw_c_string(Some(serde_json::json!({ "killed": kill_pids(&pids) }).to_string()))
+        into_raw_c_string(Some(serde_json::json!({ "killed": crate::proc_audit::kill_live_claude_pids(&pids) }).to_string()))
     })
 }
 

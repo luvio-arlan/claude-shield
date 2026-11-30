@@ -643,6 +643,18 @@ pub fn inspect_claude_processes(_proxy_port: u16) -> ClaudeProcessInspection {
     ClaudeProcessInspection::default()
 }
 
+/// Kill PIDs handed over from an earlier snapshot (FFI): re-inspect first and only signal PIDs that
+/// are STILL Claude processes, so a PID the kernel reused for another app in the meantime is spared.
+pub fn kill_live_claude_pids(pids: &[String]) -> usize {
+    let live = inspect_claude_processes(0);
+    let still_claude: Vec<String> = pids
+        .iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| live.desktop_pids.contains(p) || live.active_cli_pids.contains(p) || live.desktop_pid.as_deref() == Some(p.as_str()))
+        .collect();
+    crate::guard::kill_pids(&still_claude)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

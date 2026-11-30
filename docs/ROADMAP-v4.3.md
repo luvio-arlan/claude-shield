@@ -360,3 +360,7 @@
 - **`Process` 启动失败不再闪退**：`try? p.run()` 之后调用 `waitUntilExit()`，一旦启动失败会抛出 Swift 捕获不了的 Objective-C 异常，整个应用崩溃（包括更新器里的 `codesign` 验签）。9 处统一换成 `Process.runAndWait()`。
 - 护栏：新增 `PROCESS_WAIT_AFTER_FAILED_LAUNCH`、`GATE_REOPEN_FRESH_PROBE`。
 - **防护记录：睡眠不再算成「断流 / 拦停」**：闸门是在 Mac **进入睡眠**时冻结的（`system_sleep`），旧文案写成「唤醒时自动暂停」是错的。睡眠期间 macOS 会做 DarkWake / Power Nap 维护唤醒，后台程序趁机重连，被闸门拦下，于是每分钟多出一行「暂停期间拦截了 N 次」，还被算进拦停次数；整段睡眠时长也被当成「复原时间」，平均值被拉到 1 小时以上。现在：守护进程给每次拦截带上暂停原因（`leak_cause`）；Rust 周报和 App 看板都按睡眠时段归类（老数据也能事后识别），睡眠暂停单独显示「睡眠暂停 N 次」，不计入断流、拦停、复原时间和守护战力；同一次暂停内的拦截合并到这次暂停那一行（「期间拦截 N 次」）。护栏：`SLEEP_NOT_AN_INCIDENT`。
+- **切换被中断后闸门不再永久暂停**：空间编辑里「检测出口」会把闸门暂停（`space_probe`），但不留进行中标记；检测途中 App 崩溃或退出，闸门就一直停在 `paused`——雷达和 Aegis 只会自动恢复「熔断」，从不恢复「暂停」。现在检测期间写 `space-probe-inflight` 标记，`ensure_protection`（启动 / 唤醒）发现没有任何进行中切换的切换类暂停时，改成熔断：依旧不放行，出口核验通过后自动恢复。节点切换如果「新出口核验通过但重新放行失败」，会撤销身份空间的新绑定，和随后的回滚保持一致。
+- **只杀仍是 Claude 的进程**：巡检先记下 PID，跑完几秒钟的纯净度检测才动手；FFI 的 PID 也来自较早的快照。现在 `kill_live_claude_pids` 动手前重新扫描，PID 已被系统复用给其他程序就不会误杀。
+- **卸载不再破坏 dotfile 软链接**：卸载清理 `~/.zshrc` / `~/.bash_profile` 时，原来用原子替换写回，会把软链接（dotfile 管理器常用）换成普通文件，权限也被改成 0644；现在写回真实目标文件并保留原权限。删除身份空间改为「先保存列表，再删数据」。Aegis 快速通道的遥测兜底也要求代理端口一致。
+- 护栏：`ORPHANED_SWITCH_PAUSE_RECOVERY`、`KILL_ONLY_LIVE_CLAUDE_PIDS`。

@@ -123,14 +123,20 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         Err(why) => return outcome(false, why, None, None),
     };
     let p = active_profile(cfg);
-    let saved = upsert_profile(cfg, ProfileUpsertInput { id: Some(p.id.clone()), name: p.name, color: p.color, expected_ip: new_ip.clone(), proxy_port: p.proxy_port, target_tz: p.target_tz, mihomo_group: Some(marker.group.clone()), mihomo_node: Some(marker.to.clone()) });
+    let bind = |ip: String, group: Option<String>, node: Option<String>| {
+        upsert_profile(cfg, ProfileUpsertInput { id: Some(p.id.clone()), name: p.name.clone(), color: p.color.clone(), expected_ip: ip, proxy_port: p.proxy_port, target_tz: p.target_tz.clone(), mihomo_group: group, mihomo_node: node })
+    };
+    let saved = bind(new_ip.clone(), Some(marker.group.clone()), Some(marker.to.clone()));
     if !saved.ok {
         return outcome(false, format!("无法更新身份空间的出口：{}", saved.message), None, None);
     }
-    crate::shield_events::record_now(cfg, crate::shield_events::kind::NODE_SWITCH, &marker.to.chars().take(64).collect::<String>());
     if let Err(e) = send_gate_control(cfg, "open", None) {
-        return outcome(false, format!("新节点已绑定，但重新打开闸门失败：{}", e), Some(new_ip), Some(country));
+        // The caller now puts the old node back and runs `restore`, which verifies the bound exit:
+        // undo the rebinding so the identity matches the node it is about to be on again.
+        let _ = bind(p.expected_ip.clone(), p.mihomo_group.clone().or(Some(String::new())), p.mihomo_node.clone().or(Some(String::new())));
+        return outcome(false, format!("新节点核验通过，但重新打开闸门失败：{}", e), None, None);
     }
+    crate::shield_events::record_now(cfg, crate::shield_events::kind::NODE_SWITCH, &marker.to.chars().take(64).collect::<String>());
     clear_inflight(cfg);
     reset_triggers();
     outcome(true, format!("已切换到同地区节点「{}」，新出口通过核验，访问已恢复", marker.to), Some(new_ip), Some(country))
