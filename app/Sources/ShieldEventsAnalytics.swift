@@ -398,7 +398,7 @@ struct GuardianBoardSnapshot: Equatable {
         let fastest = monthMetrics.fastestRestoreSeconds
         let fastBadge = GuardianAchievement(
             id: "fast_cut",
-            title: "闪电断流",
+            title: "电掣断流",
             icon: "bolt.shield.fill",
             unlocked: fastUnlocked,
             statLine: fastest.map { "最快 \($0) 秒复原" } ?? "待首次触发",
@@ -426,13 +426,13 @@ struct GuardianBoardSnapshot: Equatable {
         let wallProgress = wallMaxed ? 1.0 : min(1.0, Double(leaks) / Double(nextGoal))
         let wallBadge = GuardianAchievement(
             id: "iron_wall",
-            title: "百战铁壁",
+            title: "固若金汤",
             icon: "hand.raised.fill",
             unlocked: wallLv > 0,
             statLine: leaks > 0 ? "累计 \(leaks) 次" : "0 / 10",
             story: wallLv > 0
-                ? "近 30 天在暂停保护期累计挡下 \(leaks) 次后台连接尝试" + (wallMaxed ? "，已达铁壁满级！" : "，距离下一阶（\(nextGoal) 次）还差 \(nextGoal - leaks) 次。")
-                : "累计在暂停保护期挡下 10 次后台连接尝试即可点亮 Lv.1 铁壁徽章。",
+                ? "近 30 天在暂停保护期累计挡下 \(leaks) 次后台连接尝试" + (wallMaxed ? "，已达金汤满阶！" : "，距离下一阶（\(nextGoal) 次）还差 \(nextGoal - leaks) 次。")
+                : "累计在暂停保护期挡下 10 次后台连接尝试即可点亮第一阶「固若金汤」。",
             progress: wallProgress,
             accent: .terracotta
         )
@@ -444,12 +444,12 @@ struct GuardianBoardSnapshot: Equatable {
         let peakTimeText = peakEvent.map { Self.shortDateTimeFormatter.string(from: $0.date) } ?? ""
         let waveBadge = GuardianAchievement(
             id: "wave_breaker",
-            title: "连挡狂潮",
+            title: "中流砥柱",
             icon: "flame.fill",
             unlocked: waveUnlocked,
             statLine: peakCount > 0 ? "最高 \(peakCount) 连挡" : "0 / 15",
             story: waveUnlocked
-                ? "\(peakTimeText) 单次暂停窗口内连续拦下 \(peakCount) 次后台重连尝试，稳稳守住出口防线。"
+                ? "\(peakTimeText) 单次暂停窗口内连续拦下 \(peakCount) 次后台重连尝试，如中流砥柱，稳稳守住出口防线。"
                 : "单次暂停保护窗口内连续挡下 15 次及以上连接尝试时解锁（当前最高 \(peakCount) 次）。",
             progress: min(1.0, Double(peakCount) / 15.0),
             accent: .amber
@@ -460,7 +460,7 @@ struct GuardianBoardSnapshot: Equatable {
         let nightUnlocked = nightCount > 0
         let nightBadge = GuardianAchievement(
             id: "night_watch",
-            title: "暗夜守望",
+            title: "夜阑守望",
             icon: "moon.stars.fill",
             unlocked: nightUnlocked,
             statLine: nightUnlocked ? "护航 \(nightCount) 次" : "待唤醒触发",
@@ -471,7 +471,7 @@ struct GuardianBoardSnapshot: Equatable {
             accent: .indigo
         )
 
-        // 5. Purity Surge (净土跃升 / 同区换节点)
+        // 5. Purity Surge (拨云见日 / 同区换节点)
         let bestSurge = events.compactMap { ev -> (from: Int, to: Int, delta: Int, date: Date)? in
             guard ev.kind == "purity_change", let p = ev.purityDelta else { return nil }
             return (p.from, p.to, p.to - p.from, ev.date)
@@ -494,7 +494,7 @@ struct GuardianBoardSnapshot: Equatable {
         }()
         let surgeBadge = GuardianAchievement(
             id: "purity_surge",
-            title: "净土跃升",
+            title: "拨云见日",
             icon: "sparkles",
             unlocked: surgeQualified,
             statLine: surgeStat,
@@ -516,12 +516,12 @@ struct GuardianBoardSnapshot: Equatable {
         }()
         let sentinelBadge = GuardianAchievement(
             id: "space_sentinel",
-            title: "秩序守门",
+            title: "泾渭分明",
             icon: "person.2.crop.square.stack.fill",
             unlocked: sentinelUnlocked,
             statLine: sentinelStat,
             story: sentinelUnlocked
-                ? "近 30 天记录了 \(profileSwitches30d) 次独立身份空间切换与 \(totalPatrols30d) 次自动巡检，保持环境秩序清晰。"
+                ? "近 30 天记录了 \(profileSwitches30d) 次独立身份空间切换与 \(totalPatrols30d) 次自动巡检，各空间泾渭分明、互不相扰。"
                 : "切换独立身份空间或完成一次每日自动巡检后即可点亮。",
             progress: sentinelUnlocked ? 1.0 : 0.0,
             accent: .teal

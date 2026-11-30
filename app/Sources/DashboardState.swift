@@ -416,8 +416,9 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
             initialFrame = restored
         } else if let screen = NSScreen.main ?? NSScreen.screens.first {
             let vf = screen.visibleFrame
-            let w = min(980, vf.width - 64)
-            let h = min(752, vf.height - 48)
+            // Roomy enough that the 守护者卡册 and the 防护记录 board open fully without scrolling.
+            let w = min(1180, vf.width - 64)
+            let h = min(860, vf.height - 40)
             initialFrame = NSRect(
                 x: vf.midX - w / 2.0,
                 y: vf.midY - h / 2.0 + 12,
@@ -425,7 +426,7 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
                 height: h
             )
         } else {
-            initialFrame = NSRect(x: 0, y: 0, width: 980, height: 752)
+            initialFrame = NSRect(x: 0, y: 0, width: 1180, height: 860)
         }
 
         let win = ShieldDashboardWindow(

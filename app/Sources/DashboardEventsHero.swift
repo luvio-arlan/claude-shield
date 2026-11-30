@@ -15,9 +15,12 @@ struct GuardianHeroBanner: View {
     let onOpenPromotion: (Int) -> Void
 
     @StateObject private var roadHover = LocalState(false)
+    @ObservedObject private var wardrobe = GuardianCardWardrobe.shared
 
     private var metrics: GuardianScopedMetrics { snapshot.metrics(for: scope) }
-    private var finish: GuardianCardFinish { GuardianCardFinish.forLevel(snapshot.tier.level) }
+    /// The worn card face (cosmetic only); level, power and the road always use `snapshot.tier`.
+    private var wornEdition: GuardianRankEdition { wardrobe.displayEdition(for: snapshot.tier) }
+    private var finish: GuardianCardFinish { GuardianCardFinish.forLevel(wornEdition.level) }
     private var surfaceAccent: Color { GuardianCardFinish.surfaceAccent(forLevel: snapshot.tier.level, palette: palette) }
 
     var body: some View {
@@ -37,7 +40,7 @@ struct GuardianHeroBanner: View {
 
             Rectangle().fill(palette.dividerColor).frame(height: 1)
 
-            // Bottom Strip: Interactive 6-Rank Promotion Road (晋升之路)
+            // Bottom Strip: Interactive 9-Rank Promotion Road (晋升之路)
             promotionRoadStrip
         }
         .padding(.horizontal, 24)
@@ -65,15 +68,16 @@ struct GuardianHeroBanner: View {
 
     private var cardStage: some View {
         GuardianIdCardView(
-            edition: snapshot.tier.edition,
+            edition: wornEdition,
             serialText: serialText,
             holderLabel: holderLabel,
             isLocked: false,
+            holderLevel: snapshot.tier.level,
             cardWidth: wide ? 292 : 280
         ) {
-            onOpenPromotion(snapshot.tier.level)
+            onOpenPromotion(wornEdition.level)
         }
-        .help("悬停感受卡面光效，点击查看晋升之路与全部限定 ID 卡")
+        .help("悬停看卡面光效「\(wornEdition.lightName)」，点击打开守护者卡册，已得卡面可随时佩戴")
     }
 
     private var summaryStage: some View {
@@ -267,7 +271,7 @@ struct GuardianHeroBanner: View {
         .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
     }
 
-    // MARK: - Interactive 6-Node Promotion Road Strip
+    // MARK: - Interactive 9-Node Promotion Road Strip
 
     private var promotionRoadStrip: some View {
         let curLevel = snapshot.tier.level
@@ -312,7 +316,7 @@ struct GuardianHeroBanner: View {
                 .onHover { h in withAnimation(ShieldMotion.hoverEase) { roadHover.value = h } }
             }
 
-            // 6-Node Equal-Width Centered Progression Rail (Zero Truncation)
+            // 9-Node Equal-Width Centered Progression Rail (Zero Truncation)
             ZStack(alignment: .top) {
                 // Continuous baseline rail passing cleanly through node centers
                 GeometryReader { geo in
