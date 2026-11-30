@@ -112,7 +112,7 @@ void main(){
     c = vec4(uCol * g * uEmis, 0.0); mask = 1.0;
   }
   // rim light just inside the rounded edge
-  float rim = exp(d / max(uSize.y * 0.012, 0.004)) * uRim * mask;
+  float rim = exp(min(d, 0.0) / max(uSize.y * 0.012, 0.004)) * uRim * mask; // min(): edge-on panels blow fwidth up → never exp(+big)
   // diagonal specular sweep
   float s = dot(vUv, normalize(vec2(1.0, 0.42))) ; float band = exp(-pow((s - uSweep) / uSweepW, 2.0));
   float body = (uMode == 0 ? c.a : 1.0) * mask;
@@ -160,7 +160,7 @@ precision highp float; in float vA; uniform vec3 uCol; uniform float uA; out vec
 void main(){ vec2 d = gl_PointCoord - 0.5; float g = exp(-dot(d, d) * 18.0); o = vec4(uCol * g * vA * uA, 0.0); }`;
 const FS_BRIGHT = `#version 300 es
 precision highp float; in vec2 vUv; uniform sampler2D uS; uniform float uTh; out vec4 o;
-void main(){ vec3 c = texture(uS, vUv).rgb; float l = max(max(c.r, c.g), c.b); float k = max(l - uTh, 0.0) / max(l, 1e-4);
+void main(){ vec3 c = clamp(texture(uS, vUv).rgb, 0.0, 24.0); if (any(isnan(c))) c = vec3(0.0); float l = max(max(c.r, c.g), c.b); float k = max(l - uTh, 0.0) / max(l, 1e-4);
   o = vec4(c * k, 1.0); }`;
 const FS_BLUR = `#version 300 es
 precision highp float; in vec2 vUv; uniform sampler2D uS; uniform vec2 uD; out vec4 o;
@@ -177,13 +177,13 @@ vec3 soft(vec3 c){ const float k = 0.78; vec3 hi = k + (1.0 - k) * (1.0 - exp(-(
 void main(){
   vec2 d = (vUv - 0.5); float r2 = dot(d, d);
   vec2 ca = d * uCA * r2 * 0.035;
-  vec3 s = vec3(texture(uS, vUv + ca).r, texture(uS, vUv).g, texture(uS, vUv - ca).b);
+  vec3 s = clamp(vec3(texture(uS, vUv + ca).r, texture(uS, vUv).g, texture(uS, vUv - ca).b), 0.0, 24.0);
   vec3 b = texture(uB1, vUv).rgb * 0.55 + texture(uB2, vUv).rgb * 0.75 + texture(uB3, vUv).rgb * 1.0;
   vec3 st = texture(uSt, vUv).rgb;
   vec3 c = s + b * uBloom + st * uStreakC * uStreak;
   c = soft(c);
   c *= mix(1.0, smoothstep(1.05, 0.25, length(d * vec2(1.25, 1.0))), uVig);
-  vec4 hud = texture(uHud, vUv) * uHudA;
+  vec4 hud = texture(uHud, vec2(vUv.x, 1.0 - vUv.y)) * uHudA; // uploaded without FLIP_Y (fast GPU path)
   c = hud.rgb + c * (1.0 - hud.a);
   c = mix(c * uFade, vec3(1.0), uFlash);
   c += (h(vUv * 1920.0 + fract(uT * 7.13) * 100.0) - 0.5) * 0.028;
@@ -260,7 +260,19 @@ const RT = {
 };
 const hudCv = document.createElement('canvas'); hudCv.width = W; hudCv.height = H;
 const hud = hudCv.getContext('2d');
-const hudTex = texFrom(hudCv, false);
+const hudTex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, hudTex);
+for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+let hudWasDirty = true;
+// Canvas 2D is premultiplied and top-down: upload as-is (no flip / no conversion) and only when it changed.
+function uploadHud(dirty) {
+  if (!dirty && !hudWasDirty) return;
+  hudWasDirty = dirty;
+  gl.bindTexture(gl.TEXTURE_2D, hudTex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, hudCv);
+}
 
 function pass(p, dst, setup) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, dst ? dst.f : null);
@@ -293,17 +305,25 @@ function put(F, o) { F.items.push(o); return o; }
 function drawItem(u, it, VP, view, refl, F) {
   if ((it.a ?? 1) <= 0.002) return;
   const mode = it.mode ?? 0;
-  let M;
+  let M, a = it.a ?? 1;
   if (it.bill) {
     const r = [view[0], view[4], view[8]], up = [view[1], view[5], view[9]], fw = [view[2], view[6], view[10]];
     M = new Float32Array([r[0] * it.w, r[1] * it.w, r[2] * it.w, 0, up[0] * it.h, up[1] * it.h, up[2] * it.h, 0, fw[0], fw[1], fw[2], 0, it.pos[0], it.pos[1], it.pos[2], 1]);
-  } else M = M4.trs(it.pos, it.rot || [0, 0, 0], it.w, it.h);
+  } else {
+    M = M4.trs(it.pos, it.rot || [0, 0, 0], it.w, it.h);
+    // panels turning edge-on fade out instead of collapsing into a bright line
+    if ((mode === 0 || mode === 2) && F.cam.eye) {
+      const d = V.norm(V.sub(it.pos, F.cam.eye)), f = Math.abs(M[8] * d[0] + M[9] * d[1] + M[10] * d[2]);
+      const k = clamp((f - 0.05) / 0.25); a *= k * k * (3 - 2 * k);
+      if (a <= 0.002) return;
+    }
+  }
   gl.uniformMatrix4fv(u.uM, false, M);
   gl.uniform1i(u.uMode, mode);
   gl.uniform4fv(u.uCrop, (it.tex && it.tex.crop) || BLANK.crop);
   gl.uniform2f(u.uSize, it.w, it.h);
   gl.uniform1f(u.uR, Math.min(it.r ?? 0, Math.min(it.w, it.h) / 2));
-  gl.uniform1f(u.uA, it.a ?? 1);
+  gl.uniform1f(u.uA, a);
   gl.uniform1f(u.uEmis, it.emis ?? 1);
   gl.uniform1f(u.uSweep, it.sweep ?? -9); gl.uniform1f(u.uSweepW, it.sweepW ?? 0.12);
   gl.uniform3fv(u.uSweepC, it.sweepC || [1.6, 1.6, 1.55]);
@@ -377,7 +397,7 @@ function renderFrame(F, t) {
     pass(P.blur, RT.s2, (uu) => { bindT(uu.uS, 0, RT.s1.t); gl.uniform2f(uu.uD, k / RT.s1.w, 0); });
     pass(P.blur, RT.s1, (uu) => { bindT(uu.uS, 0, RT.s2.t); gl.uniform2f(uu.uD, k * 1.6 / RT.s1.w, 0); });
   }
-  updateTex(hudTex, hudCv, false);
+  uploadHud(F.hudDirty !== false);
   pass(P.comp, null, (uu) => {
     bindT(uu.uS, 0, RT.scene.t); bindT(uu.uB1, 1, RT.a1.t); bindT(uu.uB2, 2, RT.a2.t); bindT(uu.uB3, 3, RT.a3.t); bindT(uu.uSt, 4, RT.s1.t); bindT(uu.uHud, 5, hudTex);
     gl.uniform1f(uu.uBloom, po.bloom); gl.uniform1f(uu.uStreak, po.streak); gl.uniform3fv(uu.uStreakC, po.streakC);

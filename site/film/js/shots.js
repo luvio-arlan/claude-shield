@@ -1,62 +1,111 @@
 'use strict';
 // ───────────────────────────────────────────────────────────────
-// Storyboard · 90 s launch film. Each shot fills a frame description
+// Storyboard · launch film (90 s of storyboard time, played back in 69 s via KNOTS). Each shot fills a frame description
 // (camera, stage, modules, post) as a pure function of local time.
 // HUD typography is drawn on a 2D layer composited after post.
 // ───────────────────────────────────────────────────────────────
-const DUR = 90;
+// Pacing: output time → storyboard time. Knots put every cut on a beat of the
+// 120 BPM score (integer seconds); feature shots run 1.3–1.6× while the
+// Guardian hero card (56–60 s) and the finale stay at 1×. Monotone cubic
+// (Fritsch–Carlson) keeps speed ramps smooth inside a shot.
+const KNOTS = [[0, 0], [3.5, 6.5], [9.5, 13], [15.5, 21], [22.5, 31], [29.5, 40], [35.5, 48], [41.5, 56], [46.5, 63], [51.5, 70], [55.5, 76.4], [59.5, 80.4], [62.5, 84], [70, 90]];
+const DUR = KNOTS[KNOTS.length - 1][0];
+const KM = (() => {
+  const n = KNOTS.length, d = [], m = [];
+  for (let i = 0; i < n - 1; i++) d[i] = (KNOTS[i + 1][1] - KNOTS[i][1]) / (KNOTS[i + 1][0] - KNOTS[i][0]);
+  m[0] = d[0]; m[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) m[i] = (d[i - 1] + d[i]) / 2;
+  for (let i = 0; i < n - 1; i++) { const a = m[i] / d[i], b2 = m[i + 1] / d[i], q = a * a + b2 * b2; if (q > 9) { const k = 3 / Math.sqrt(q); m[i] = k * a * d[i]; m[i + 1] = k * b2 * d[i]; } }
+  return m;
+})();
+function srcOf(T) {
+  T = clamp(T, 0, DUR);
+  let i = 0; while (i < KNOTS.length - 2 && T > KNOTS[i + 1][0]) i++;
+  const [x0, y0] = KNOTS[i], [x1, y1] = KNOTS[i + 1], h = x1 - x0, u = (T - x0) / h, u2 = u * u, u3 = u2 * u;
+  return (2 * u3 - 3 * u2 + 1) * y0 + (u3 - 2 * u2 + u) * h * KM[i] + (-2 * u3 + 3 * u2) * y1 + (u3 - u2) * h * KM[i + 1];
+}
+function outOf(src) { let lo = 0, hi = DUR; for (let k = 0; k < 40; k++) { const mid = (lo + hi) / 2; if (srcOf(mid) < src) lo = mid; else hi = mid; } return (lo + hi) / 2; }
 const JADE = [0.22, 0.84, 0.6], SPARK = [0.85, 0.47, 0.34], GOLD = [0.98, 0.79, 0.42], RED = [1.0, 0.3, 0.32];
 const CUTS = [ // [time, kind, width]
   [6.5, 'flash', 0.5], [13, 'dip', 0.28], [21, 'flash', 0.45], [31, 'dip', 0.2], [40, 'dip', 0.2],
-  [48, 'dip', 0.2], [56, 'dip', 0.2], [63, 'dip', 0.2], [70, 'dip', 0.55], [84, 'flash', 0.6],
+  [48, 'dip', 0.2], [56, 'dip', 0.2], [63, 'dip', 0.2], [70, 'dip', 0.55], [84, 'dip', 0.5],
 ];
 
 // ── HUD typography ─────────────────────────────────────────────
+// Text is rasterized once into cached sprites and revealed with a mask wipe
+// (no per-frame canvas blur → steady realtime playback). The HUD layer is only
+// cleared / re-uploaded when something was drawn (HUD_DIRTY).
+let HUD_DIRTY = false, HUD_HAD = false;
+const NOHUD = new URLSearchParams(location.search).has('nohud');
+const SPR = new Map();
+function sprite(s, o) {
+  const size = o.size ?? 64, w = o.w ?? 600, font = o.font ?? F_SANS, col = o.col ?? '#FFFFFF', ls = o.ls ?? 0, glw = o.glow || '';
+  const key = `${s}|${size}|${w}|${font}|${col}|${ls}|${glw}`;
+  let sp = SPR.get(key);
+  if (sp) return sp;
+  const m = mkCanvas(4, 4).getContext('2d'); m.font = `${w} ${size}px ${font}`; m.letterSpacing = `${ls}px`;
+  const pad = glw ? 40 : 6, tw = Math.ceil(m.measureText(s).width), c = mkCanvas(tw + pad * 2, Math.ceil(size * 1.5) + pad * 2), g = c.getContext('2d');
+  g.font = m.font; g.letterSpacing = `${ls}px`; g.textBaseline = 'alphabetic'; g.fillStyle = col;
+  if (glw) { g.shadowColor = glw; g.shadowBlur = 30; }
+  g.fillText(s, pad, pad + size * 1.12);
+  sp = { c, tw, pad, base: pad + size * 1.12 };
+  SPR.set(key, sp);
+  return sp;
+}
 function txt(s, x, y, o = {}) {
   const a = o.a ?? 1; if (a <= 0.003) return;
-  hud.save();
+  const sp = sprite(s, o), align = o.align ?? 'left', wipe = clamp(o.wipe ?? 1);
+  if (wipe <= 0.001) return;
+  const left = align === 'center' ? x - sp.tw / 2 : align === 'right' ? x - sp.tw : x;
+  // wipe: left-aligned grows rightwards, centered grows from the middle
+  let sx = 0, sw = sp.c.width;
+  if (wipe < 1) { sw = sp.pad * 2 + sp.tw * wipe; if (align === 'center') sx = (sp.c.width - sw) / 2; else if (align === 'right') sx = sp.c.width - sw; }
   hud.globalAlpha = a;
-  hud.font = `${o.w ?? 600} ${o.size ?? 64}px ${o.font ?? F_SANS}`;
-  hud.letterSpacing = `${o.ls ?? 0}px`;
-  hud.textAlign = o.align ?? 'left'; hud.textBaseline = 'alphabetic';
-  if (o.blur) hud.filter = `blur(${o.blur.toFixed(1)}px)`;
-  if (o.glow) { hud.shadowColor = o.glow; hud.shadowBlur = 30; }
-  hud.fillStyle = o.col ?? '#FFFFFF';
-  hud.fillText(s, x, y);
-  hud.restore();
+  hud.drawImage(sp.c, sx, 0, sw, sp.c.height, left - sp.pad + sx, y - sp.base, sw, sp.c.height);
+  hud.globalAlpha = 1; HUD_DIRTY = true;
 }
-// Staggered reveal: rise + de-blur + tracking settle
+// Staggered reveal: rise + mask wipe; exits fade and drift up slightly
 function reveal(lt, a, b, i = 0) {
-  const k = E.o3(clamp((lt - a - i * 0.12) / 0.9)), out = 1 - seg(lt, b - 0.45, b, E.io);
-  return { a: Math.min(k, out), dy: (1 - k) * 26, blur: (1 - k) * 9 + (1 - out) * 6, ls: (1 - k) * 10 };
+  const k = E.o3(clamp((lt - a - i * 0.1) / 0.8)), out = 1 - seg(lt, b - 0.4, b, E.io);
+  return { a: Math.min(clamp(k * 1.4), out), dy: (1 - k) * 22 - (1 - out) * 10, wipe: E.io(clamp((lt - a - i * 0.1) / 0.7)), blur: 0, ls: 0 };
 }
+const SCRIM = new Map();
 function scrim(a, align, y) {
   if (a <= 0.01) return;
-  hud.save(); hud.globalAlpha = a;
-  const g = align === 'center' ? hud.createLinearGradient(0, H, 0, H * 0.55) : hud.createRadialGradient(380, y + 20, 40, 380, y + 20, 820);
-  g.addColorStop(0, 'rgba(0,0,0,0.62)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-  hud.fillStyle = g; hud.fillRect(0, 0, W, H); hud.restore();
+  const key = align === 'center' ? 'c' : `l${y}`;
+  let c = SCRIM.get(key);
+  if (!c) {
+    c = mkCanvas(W, H); const g = c.getContext('2d');
+    const gr = align === 'center' ? g.createLinearGradient(0, H, 0, H * 0.5) : g.createRadialGradient(380, y + 20, 40, 380, y + 20, 820);
+    gr.addColorStop(0, 'rgba(0,0,0,0.66)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, W, H);
+    SCRIM.set(key, c);
+  }
+  hud.globalAlpha = a; hud.drawImage(c, 0, 0); hud.globalAlpha = 1; HUD_DIRTY = true;
 }
 function caption(lt, a, b, { k, title, body = [], x = 140, y = 820, align = 'left', size = 68, dark = true }) {
   let i = 0;
   if (dark) scrim(win(lt, a, b, 0.6, 0.5), align, y);
-  if (k) { const r = reveal(lt, a, b, i++); txt(k, x, y - size - 30 + r.dy, { size: 24, w: 600, font: F_MONO, col: '#38D59A', ls: 6 + r.ls, a: r.a, blur: r.blur, align }); }
-  const r1 = reveal(lt, a, b, i++); txt(title, x, y + r1.dy, { size, w: 650, ls: r1.ls * 0.5, a: r1.a, blur: r1.blur, align });
-  body.forEach((line, j) => { const r = reveal(lt, a, b, i + j); txt(line, x, y + 62 + j * 46 + r.dy, { size: 30, w: 400, col: '#AEB8BF', a: r.a * 0.95, blur: r.blur, align }); });
+  if (k) { const r = reveal(lt, a, b, i++); txt(k, x, y - size - 30 + r.dy, { size: 24, w: 600, font: F_MONO, col: '#38D59A', ls: 6, a: r.a, wipe: r.wipe, align }); }
+  const r1 = reveal(lt, a, b, i++); txt(title, x, y + r1.dy, { size, w: 650, a: r1.a, wipe: r1.wipe, align });
+  body.forEach((line, j) => { const r = reveal(lt, a, b, i + j); txt(line, x, y + 62 + j * 46 + r.dy, { size: 30, w: 400, col: '#AEB8BF', a: r.a * 0.95, wipe: r.wipe, align }); });
 }
 function chrome(t, chapter) {
   const a = 0.55 * win(t, 13.4, 83.6, 0.6, 0.6);
-  txt('CLAUDE SHIELD  4.4', 140, 92, { size: 20, w: 600, font: F_MONO, ls: 5, col: '#DDE3E6', a });
+  txt('CLAUDE SHIELD  1.0', 140, 92, { size: 20, w: 600, font: F_MONO, ls: 5, col: '#DDE3E6', a });
   if (chapter) txt(chapter, W - 140, 92, { size: 20, w: 600, font: F_MONO, ls: 5, col: '#DDE3E6', a, align: 'right' });
 }
+const PILL = new Map();
 function pill(s, x, y, tone, a) {
   if (a <= 0.003) return;
-  hud.save(); hud.globalAlpha = a; hud.font = `600 26px ${F_SANS}`;
-  const w = hud.measureText(s).width + 76;
-  hud.beginPath(); hud.roundRect(x - w / 2, y - 26, w, 52, 26); hud.fillStyle = 'rgba(10,14,18,0.72)'; hud.fill();
-  hud.strokeStyle = tone + '99'; hud.lineWidth = 2; hud.stroke();
-  hud.fillStyle = tone; hud.beginPath(); hud.arc(x - w / 2 + 30, y, 6, 0, 7); hud.fill();
-  hud.fillText(s, x - w / 2 + 48, y + 9); hud.restore();
+  let c = PILL.get(s + tone);
+  if (!c) {
+    const m = mkCanvas(4, 4).getContext('2d'); m.font = `600 26px ${F_SANS}`;
+    const w = Math.ceil(m.measureText(s).width) + 76; c = mkCanvas(w + 4, 56); const g = c.getContext('2d');
+    g.beginPath(); g.roundRect(2, 2, w, 52, 26); g.fillStyle = 'rgba(10,14,18,0.72)'; g.fill(); g.strokeStyle = tone + '99'; g.lineWidth = 2; g.stroke();
+    g.fillStyle = tone; g.beginPath(); g.arc(32, 28, 6, 0, 7); g.fill(); g.font = m.font; g.fillText(s, 50, 37);
+    PILL.set(s + tone, c);
+  }
+  hud.globalAlpha = a; hud.drawImage(c, x - c.width / 2, y - 28); hud.globalAlpha = 1; HUD_DIRTY = true;
 }
 
 // ── shared stage helpers ───────────────────────────────────────
@@ -74,7 +123,7 @@ const SHOTS_LIST = [
     glow(F, 0, 1.7, 0.05, lerp(0.8, 4, grow) + open * 8, JADE, 0.9 * seg(l, 0.3, 1.5) + open * 3);
     F.post.streak = 0.9; F.post.flash = Math.pow(open, 3) * 0.7;
     const r = reveal(l, 1.6, 5.6);
-    txt('每一次连接，都值得被认真对待。', W / 2, 640 + r.dy, { size: 52, w: 300, ls: 10 + r.ls, align: 'center', a: r.a, blur: r.blur, col: '#E9EEEC' });
+    txt('每一次连接，都值得被认真对待。', W / 2, 640 + r.dy, { size: 52, w: 300, ls: 10, align: 'center', a: r.a, wipe: r.wipe, col: '#E9EEEC' });
   } },
   // 2 · Emblem — top-down crane into a front hero
   { a: 6.5, b: 13, run(F, l) {
@@ -86,8 +135,8 @@ const SHOTS_LIST = [
     panel(F, 'icon', 0, 2.4, 0, 1.8, { r: 0.4, rim: 0.5, rimC: [1.2, 1.1, 1.0], sweep: lerp(-0.4, 1.7, seg(l, 2.4, 3.8, E.io)), sweepW: 0.16 });
     F.post.flash = 0.85 * Math.pow(1 - seg(l, 0, 0.55, E.o3), 2); F.post.streakC = [1, 0.7, 0.5];
     caption(l, 3.4, 6.5, { title: 'Claude Shield', body: [], x: W / 2, y: 880, align: 'center', size: 112 });
-    const r = reveal(l, 3.8, 6.5); txt('4.4  ·  正式发布', W / 2, 940 + r.dy, { size: 28, w: 600, font: F_MONO, ls: 12 + r.ls, col: '#38D59A', align: 'center', a: r.a, blur: r.blur });
-    const r2 = reveal(l, 4.1, 6.5); txt('macOS 原生 Claude 网络安全套件', W / 2, 990 + r2.dy, { size: 26, w: 400, ls: 4, col: '#AEB8BF', align: 'center', a: r2.a, blur: r2.blur });
+    const r = reveal(l, 3.8, 6.5); txt('1.0  ·  正式发布', W / 2, 940 + r.dy, { size: 28, w: 600, font: F_MONO, ls: 12, col: '#38D59A', align: 'center', a: r.a, wipe: r.wipe });
+    const r2 = reveal(l, 4.1, 6.5); txt('macOS 原生 Claude 网络安全套件', W / 2, 990 + r2.dy, { size: 26, w: 400, ls: 4, col: '#AEB8BF', align: 'center', a: r2.a, wipe: r2.wipe });
   } },
   // 3 · Problem — lateral truck past the leaks nobody sees
   { a: 13, b: 21, run(F, l) {
@@ -106,8 +155,8 @@ const SHOTS_LIST = [
     put(F, { mode: 3, pos: [x + 2.6, 1.8, 0], rot: [0, 0, Math.PI / 2], w: 7 * cut, h: 0.5, col: [0.6, 1, 0.85], emis: 4 * win(l, 6.4, 8, 0.3, 0.6) });
     F.post.flash = 0.3 * win(l, 6.6, 7.6, 0.2, 0.8);
     chrome(13 + l);
-    caption(l, 0.6, 7.7, { k: 'THE PROBLEM', title: '封号，往往不是忘了开代理，', body: [], y: 850 });
-    const r = reveal(l, 1.5, 7.7); txt('而是死于系统细节。', 140, 940 + r.dy, { size: 68, w: 650, col: '#FF7A7E', a: r.a, blur: r.blur, ls: r.ls * 0.5 });
+    caption(l, 0.6, 7.7, { k: 'THE PROBLEM', title: '风险，往往藏在细节里。', body: [], y: 850 });
+    const r = reveal(l, 1.5, 7.7); txt('看不见的地方，Shield 替你守着。', 140, 940 + r.dy, { size: 52, w: 600, col: '#7FE6B9', a: r.a, wipe: r.wipe });
   } },
   // 4 · Product reveal — low orbit, push into the menu bar radar
   { a: 21, b: 31, run(F, l) {
@@ -153,7 +202,7 @@ const SHOTS_LIST = [
     F.post.flash = 0.35 * Math.pow(1 - seg(l, 4.6, 5.1), 2) * (l >= 4.6 ? 1 : 0);
     chrome(31 + l, '02 / 07');
     caption(l, 0.6, 8.7, { k: '02 · FAIL-CLOSED', title: '0ms 断线保护', body: ['出口一旦漂移，闸门在本地立即关闭，所有连接同时收到 TCP RST。'] });
-    const r = reveal(l, 5.4, 8.7); txt('未核验的出口，永不放行。', 140, 958 + r.dy, { size: 30, w: 600, col: '#FFFFFF', a: r.a, blur: r.blur });
+    const r = reveal(l, 5.4, 8.7); txt('未核验的出口，永不放行。', 140, 958 + r.dy, { size: 30, w: 600, col: '#FFFFFF', a: r.a, wipe: r.wipe });
     const st = l < 4.6 ? ['出口 203.0.113.42 · 三点核验通过', '#38D59A'] : l < 7.2 ? ['检测到出口漂移 · 已断流', '#FF5A5F'] : ['重新核验通过 · 已恢复放行', '#38D59A'];
     pill(st[0], W / 2, 150, st[1], win(l, 0.4, 8.7));
   } },
@@ -267,39 +316,46 @@ const SHOTS_LIST = [
     }
     chrome(70 + l, '07 / 07');
     const rA = reveal(l, 0.5, 2.6);
-    txt('07 · GUARDIAN PASS', W / 2, 870 + rA.dy, { size: 24, w: 600, font: F_MONO, col: '#F2C46D', ls: 8 + rA.ls, a: rA.a, blur: rA.blur, align: 'center' });
-    txt('守护者通行证', W / 2, 950 + rA.dy, { size: 72, w: 650, font: F_SONG, ls: 10 + rA.ls, a: rA.a, blur: rA.blur, align: 'center' });
+    txt('07 · GUARDIAN PASS', W / 2, 870 + rA.dy, { size: 24, w: 600, font: F_MONO, col: '#F2C46D', ls: 8, a: rA.a, wipe: rA.wipe, align: 'center' });
+    txt('守护者通行证', W / 2, 950 + rA.dy, { size: 72, w: 650, font: F_SONG, ls: 10, a: rA.a, wipe: rA.wipe, align: 'center' });
     caption(l, 3.0, 6.4, { title: '三境九品，宋韵卡册', body: [], x: W / 2, y: 900, align: 'center', size: 64 });
     ['初境 · 守一隅', '中境 · 御八方', '上境 · 镇山河'].forEach((s, i) => {
-      const r = reveal(l, 3.3 + i * 0.5, 6.4); txt(s, W / 2 + (i - 1) * 300, 970 + r.dy, { size: 28, w: 500, font: F_SONG, col: ['#E8D9B8', '#A8D4CE', '#F2C46D'][i], a: r.a, blur: r.blur, align: 'center' });
+      const r = reveal(l, 3.3 + i * 0.5, 6.4); txt(s, W / 2 + (i - 1) * 300, 970 + r.dy, { size: 28, w: 500, font: F_SONG, col: ['#E8D9B8', '#A8D4CE', '#F2C46D'][i], a: r.a, wipe: r.wipe, align: 'center' });
     });
     caption(l, 7.6, 10.4, { k: 'LV.9 · 瑞鹤祥云', title: '每张通行证，', body: [], x: 1080, y: 470, size: 60, dark: false });
-    const r9 = reveal(l, 7.8, 10.4); txt('都有独一无二的编号。', 1080, 545 + r9.dy, { size: 60, w: 650, a: r9.a, blur: r9.blur });
-    const rB = reveal(l, 8.0, 10.4); txt('序号按下载顺序铸造，领取后永久不变。', 1080, 615 + rB.dy, { size: 30, w: 400, col: '#AEB8BF', a: rB.a, blur: rB.blur });
-    const rN = reveal(l, 8.3, 10.4); txt('NO.0001', 1080, 760 + rN.dy, { size: 88, w: 600, font: F_MONO, ls: 14 + rN.ls, col: '#F2C46D', a: rN.a, blur: rN.blur, glow: 'rgba(242,196,109,0.55)' });
+    const r9 = reveal(l, 7.8, 10.4); txt('都有独一无二的编号。', 1080, 545 + r9.dy, { size: 60, w: 650, a: r9.a, wipe: r9.wipe });
+    const rB = reveal(l, 8.0, 10.4); txt('序号按下载顺序铸造，领取后永久不变。', 1080, 615 + rB.dy, { size: 30, w: 400, col: '#AEB8BF', a: rB.a, wipe: rB.wipe });
+    const rN = reveal(l, 8.3, 10.4); txt('NO.0001', 1080, 760 + rN.dy, { size: 88, w: 600, font: F_MONO, ls: 14, col: '#F2C46D', a: rN.a, wipe: rN.wipe, glow: 'rgba(242,196,109,0.55)' });
     caption(l, 11.0, 13.8, { k: 'MERITS · 守护功业', title: '守护越久，晋升越高', body: ['每一次自动保护都会化为战力  ·  6 项守护功业  ·  记录只存本机'], x: W / 2, y: 900, align: 'center', size: 60 });
   } },
-  // 11 · Finale — the emblem returns, lockup, call to action
+  // 11 · Finale — quiet, premium end card: icon rises into soft light, wordmark wipes in
   { a: 84, b: 90, run(F, l) {
-    F.cam = { eye: [0, 2.15, lerp(10.5, 8.6, seg(l, 0, 6, E.o3))], tgt: [0, 1.75, 0], fov: 30 };
-    stage(F, [0.08, 0.09, 0.07], 6); F.bg.beam = 1.1; F.bg.glowP = [0.5, 0.66];
-    put(F, { mode: 3, pos: [0, 2.35, -1.2], w: 16 * seg(l, 0, 2.2, E.cine), h: 0.12, col: [0.6, 1, 0.88], emis: 2.2 });
-    for (let i = 0; i < 3; i++) { const k = ((l * 0.32 + i / 3) % 1); put(F, { mode: 5, pos: [0, 2.35, -0.3], w: 2.4 + k * 6, h: 2.4 + k * 6, col: [1, 0.8, 0.6], emis: 1.2, a: (1 - k) * seg(l, 0.3, 1) }); }
-    glow(F, 0, 2.35, -1.4, 10, [0.85, 0.55, 0.38], 0.6);
-    panel(F, 'icon', 0, 2.35, 0, 2.0, { r: 0.45, rim: 0.5, rimC: [1.2, 1.1, 1.0], sweep: lerp(-0.4, 1.8, seg(l, 0.8, 2.2)) });
-    F.post.flash = 0.8 * Math.pow(1 - seg(l, 0, 0.6, E.o3), 2); F.post.fade = 1 - seg(l, 5.0, 6.0, E.io); F.post.streakC = [1, 0.75, 0.55];
-    caption(l, 1.0, 6.2, { title: 'Claude Shield', x: W / 2, y: 790, align: 'center', size: 120 });
-    const r = reveal(l, 1.4, 6.2); txt('让网络环境，不再成为短板。', W / 2, 870 + r.dy, { size: 40, w: 400, ls: 6 + r.ls, col: '#E9EEEC', align: 'center', a: r.a, blur: r.blur });
-    const r2 = reveal(l, 1.9, 6.2); txt('免费开源  ·  macOS 13+  ·  Apple Silicon  ·  MIT', W / 2, 940 + r2.dy, { size: 24, w: 600, font: F_MONO, ls: 4, col: '#38D59A', align: 'center', a: r2.a, blur: r2.blur });
-    const r3 = reveal(l, 2.1, 6.2); txt('github.com/luvio-arlan/claude-shield', W / 2, 982 + r3.dy, { size: 24, w: 500, font: F_MONO, ls: 3, col: '#C9D1D6', align: 'center', a: r3.a, blur: r3.blur });
-    txt('Claude Shield 为独立开源项目，与 Anthropic 无官方关联。', W / 2, 1046, { size: 17, w: 400, col: '#6B757D', align: 'center', a: win(l, 2.4, 6.2, 0.6, 0.5) });
+    const k = seg(l, 0, 6, E.cine), rise = seg(l, 0.1, 1.9, E.cine);
+    F.cam = { eye: [Math.sin(l * 0.18) * 0.22, lerp(2.85, 2.4, k), lerp(9.6, 8.0, k)], tgt: [0, 1.95, 0], fov: 28 };
+    stage(F, [0.06, 0.05, 0.04], 4.5);
+    F.bg.a = [0.012, 0.012, 0.014]; F.bg.b = [0, 0, 0]; F.bg.beam = 0.32 * seg(l, 0.4, 2.6); F.bg.glowP = [0.5, 0.72]; F.bg.fog = 0.2;
+    F.dust.a = 0.3; F.dust.col = [1, 0.92, 0.8];
+    glow(F, 0, 2.5, -1.4, 5.5, [0.9, 0.62, 0.42], 0.3 * rise);
+    panel(F, 'icon', 0, lerp(2.28, 2.5, rise), 0, 1.3, { r: 0.29, a: rise, rim: 0.25, rimC: [1.1, 1.0, 0.9], sweep: lerp(-0.4, 1.8, seg(l, 1.8, 3.2, E.io)), sweepW: 0.08, sweepC: [1.0, 0.95, 0.9] });
+    F.post.bloom = 0.7; F.post.streak = 0.2; F.post.streakC = [1, 0.8, 0.6]; F.post.fade = 1 - seg(l, 5.25, 6.0, E.io);
+    const o1 = { size: 92, w: 600 }, o2 = { size: 92, w: 300, col: '#38D59A' };
+    const tw = sprite('Claude Shield', o1).tw, vw = sprite('1.0', o2).tw, left = W / 2 - (tw + 26 + vw) / 2;
+    const r1 = reveal(l, 1.5, 6.4), r1b = reveal(l, 1.85, 6.4);
+    txt('Claude Shield', left, 790 + r1.dy, { ...o1, a: r1.a, wipe: r1.wipe });
+    txt('1.0', left + tw + 26, 790 + r1b.dy, { ...o2, a: r1b.a, wipe: r1b.wipe });
+    const r2 = reveal(l, 2.2, 6.4); txt('安稳守护，减少封号风险。', W / 2, 862 + r2.dy, { size: 32, w: 400, ls: 6, col: '#C9D1D6', align: 'center', a: r2.a, wipe: r2.wipe });
+    const r3 = reveal(l, 2.7, 6.4); txt('claudeshield.cn', W / 2, 948 + r3.dy, { size: 30, w: 600, font: F_MONO, ls: 8, col: '#FFFFFF', align: 'center', a: r3.a, wipe: r3.wipe });
+    const r4 = reveal(l, 3.0, 6.4); txt('免费开源  ·  macOS 13+  ·  Apple Silicon', W / 2, 994 + r4.dy, { size: 18, w: 500, font: F_MONO, ls: 3, col: '#7E8A92', align: 'center', a: r4.a, wipe: r4.wipe });
+    txt('Claude Shield 为独立开源项目，与 Anthropic 无官方关联。', W / 2, 1050, { size: 15, w: 400, col: '#5B656D', align: 'center', a: 0.9 * win(l, 3.2, 6.2, 0.8, 0.5) });
   } },
 ];
 function sstep01(x, a, b) { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); }
 
-function renderAt(t) {
+function renderAt(T) {
+  const t = srcOf(T);
   const F = newFrame();
-  hud.clearRect(0, 0, W, H);
+  if (HUD_HAD) hud.clearRect(0, 0, W, H);
+  HUD_DIRTY = false;
   const s = SHOTS_LIST.find((sh) => t >= sh.a && t < sh.b) || SHOTS_LIST[SHOTS_LIST.length - 1];
   s.run(F, t - s.a);
   for (const [c, kind, w] of CUTS) {
@@ -309,5 +365,7 @@ function renderAt(t) {
   }
   if (t < 0.6) F.post.fade *= t / 0.6;
   F.dust.c = F.cam.tgt;
+  F.hudDirty = HUD_DIRTY || HUD_HAD; HUD_HAD = HUD_DIRTY;
+  if (NOHUD) F.post.hudA = 0;
   renderFrame(F, t);
 }

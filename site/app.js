@@ -6,8 +6,22 @@ const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const DPR = Math.min(devicePixelRatio || 1, 2);
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+let THEME = {};
+const readTheme = () => { THEME = { field: css('--field'), jade: css('--jade'), red: css('--red'), ink: css('--ink'), mute: css('--mute'), surf: css('--surf'), line: css('--line2'), light: document.documentElement.dataset.theme === 'light' }; };
+readTheme();
 
-// nav state
+// theme toggle (persists; default follows the system)
+$('#themeBtn').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next; localStorage.setItem('cs-theme', next); readTheme();
+});
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', (e) => {
+  if (localStorage.getItem('cs-theme')) return;
+  document.documentElement.dataset.theme = e.matches ? 'light' : 'dark'; readTheme();
+});
+
+// nav
 const nav = $('#nav');
 const onScroll = () => nav.classList.toggle('scrolled', scrollY > 12);
 addEventListener('scroll', onScroll, { passive: true }); onScroll();
@@ -20,220 +34,186 @@ $$('.reveal').forEach((el) => {
   io.observe(el);
 });
 
-// count-up stats
+// count-up
 $$('[data-count]').forEach((el) => {
-  const n = +el.dataset.count, suf = el.dataset.suffix || '';
-  if (!n || RM) return;
+  const n = +el.dataset.count; if (RM) return;
   const o = new IntersectionObserver(([e]) => {
     if (!e.isIntersecting) return; o.disconnect();
     const t0 = performance.now();
-    const step = (t) => { const k = Math.min(1, (t - t0) / 1200), v = Math.round(n * (1 - Math.pow(1 - k, 3))); el.textContent = v + suf; if (k < 1) requestAnimationFrame(step); };
+    const step = (t) => { const k = Math.min(1, (t - t0) / 1000); el.textContent = Math.round(n * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
     requestAnimationFrame(step);
   });
   o.observe(el);
 });
 
-// visible-only animation loop helper
 function loopWhileVisible(el, fn) {
   let on = false, raf = 0;
   const tick = (t) => { fn(t); if (on) raf = requestAnimationFrame(tick); };
   new IntersectionObserver(([e]) => { on = e.isIntersecting; cancelAnimationFrame(raf); if (on) raf = requestAnimationFrame(tick); }).observe(el);
-  if (RM) fn(0);
+  if (RM) requestAnimationFrame(() => fn(0));
 }
+function sizeCanvas(cv, g) { const w = cv.clientWidth, h = cv.clientHeight; cv.width = w * DPR; cv.height = h * DPR; g.setTransform(DPR, 0, 0, DPR, 0, 0); return [w, h]; }
 
-// ── hero light field: packets converging on a gate ──
+// hero light field: a few packets drifting into the product window (kept away from the headline)
 (() => {
   const cv = $('#field'), g = cv.getContext('2d');
-  let w = 0, h = 0;
-  const size = () => { w = cv.clientWidth; h = cv.clientHeight; cv.width = w * DPR; cv.height = h * DPR; g.setTransform(DPR, 0, 0, DPR, 0, 0); };
-  size(); addEventListener('resize', size);
-  const N = 70, P = Array.from({ length: N }, (_, i) => ({ s: Math.random(), lane: (i / N) * 2 - 1, v: 0.04 + Math.random() * 0.07, side: i % 2 ? 1 : -1, bad: Math.random() < 0.12 }));
+  let [w, h] = sizeCanvas(cv, g);
+  addEventListener('resize', () => { [w, h] = sizeCanvas(cv, g); });
+  const P = Array.from({ length: 38 }, () => ({ s: Math.random(), lane: Math.random() * 2 - 1, v: 0.03 + Math.random() * 0.05, bad: Math.random() < 0.1 }));
   loopWhileVisible(cv, (t) => {
     g.clearRect(0, 0, w, h);
-    const cx = w / 2, cy = Math.min(h * 0.58, 520);
-    g.lineWidth = 1;
-    for (let i = 0; i < 18; i++) {
-      const lane = (i / 17) * 2 - 1;
-      for (const side of [-1, 1]) {
-        g.beginPath();
-        g.moveTo(cx + side * w * 0.55, cy + lane * h * 0.5);
-        g.bezierCurveTo(cx + side * w * 0.3, cy + lane * h * 0.42, cx + side * w * 0.14, cy + lane * 40, cx + side * 20, cy + lane * 8);
-        g.strokeStyle = `rgba(56,213,154,${0.035 + 0.03 * (1 - Math.abs(lane))})`; g.stroke();
-      }
-    }
-    const tt = t / 1000;
+    const wide = w > 1040, cx = wide ? w * 0.7 : w * 0.5, cy = wide ? h * 0.5 : h * 0.72, x0 = w * 1.08, F = THEME.field, tt = t / 1000;
     for (const p of P) {
-      const k = (p.s + tt * p.v) % 1, e = k * k * (3 - 2 * k);
-      const x0 = cx + p.side * w * 0.55, y0 = cy + p.lane * h * 0.5, x1 = cx + p.side * 20, y1 = cy + p.lane * 8;
-      const u = 1 - e, x = u * u * u * x0 + 3 * u * u * e * (cx + p.side * w * 0.3) + 3 * u * e * e * (cx + p.side * w * 0.14) + e * e * e * x1;
-      const y = u * u * u * y0 + 3 * u * u * e * (cy + p.lane * h * 0.42) + 3 * u * e * e * (cy + p.lane * 40) + e * e * e * y1;
-      const a = Math.sin(k * Math.PI) * (p.bad && k > 0.82 ? 0 : 1);
-      const col = p.bad ? '245,165,36' : '56,213,154';
-      g.fillStyle = `rgba(${col},${0.85 * a})`; g.beginPath(); g.arc(x, y, 1.6, 0, 7); g.fill();
-      g.fillStyle = `rgba(${col},${0.12 * a})`; g.beginPath(); g.arc(x, y, 6, 0, 7); g.fill();
+      const k = (p.s + tt * p.v) % 1, e = k * k * (3 - 2 * k), u = 1 - e;
+      const x = u * u * x0 + 2 * u * e * (cx + w * 0.2) + e * e * cx, y = u * u * (cy + p.lane * h * 0.45) + 2 * u * e * (cy + p.lane * h * 0.2) + e * e * cy;
+      const a = Math.sin(k * Math.PI) * (p.bad && k > 0.8 ? 0 : 1) * 0.55, col = p.bad ? '245,165,36' : F;
+      g.fillStyle = `rgba(${col},${a})`; g.beginPath(); g.arc(x, y, 1.5, 0, 7); g.fill();
+      g.fillStyle = `rgba(${col},${a * 0.15})`; g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill();
     }
-    const gr = g.createRadialGradient(cx, cy, 0, cx, cy, 160); gr.addColorStop(0, 'rgba(56,213,154,.18)'); gr.addColorStop(1, 'rgba(56,213,154,0)');
-    g.fillStyle = gr; g.fillRect(cx - 160, cy - 160, 320, 320);
   });
 })();
 
-// ── hero 3D stage: pointer parallax + scroll flatten ──
+// smooth scroll-linked motion: hero window tilts with the pointer and settles flat as you scroll;
+// the product showcase rises into place; the film poster gently zooms out
 (() => {
   if (RM) return;
-  const st = $('#stage3d'), layers = $$('.layer', st);
-  let mx = 0, my = 0, cx = 0, cy = 0;
+  const tilt = $('#hvTilt'), hv = $('#heroVisual'), scaleEls = $$('[data-sl="scale"]'), zoomEls = $$('[data-sl="zoom"]');
+  const clamp01 = (x) => Math.max(0, Math.min(1, x)), E3 = (t) => 1 - Math.pow(1 - t, 3);
+  const prog = (el, from = 1, to = 0.35) => { const r = el.getBoundingClientRect(), vh = innerHeight; return clamp01((vh * from - r.top) / (vh * (from - to))); };
+  let mx = 0, my = 0, cx = 0, cy = 0, sy = scrollY;
   addEventListener('pointermove', (e) => { mx = e.clientX / innerWidth - 0.5; my = e.clientY / innerHeight - 0.5; }, { passive: true });
   const tick = () => {
-    cx += (mx - cx) * 0.06; cy += (my - cy) * 0.06;
-    const k = Math.max(0, Math.min(1, scrollY / 600));
-    st.style.transform = `rotateX(${14 - 12 * k - cy * 6}deg) rotateY(${cx * 8}deg)`;
-    for (const l of layers) { const d = +l.dataset.depth; l.style.transform = `translate3d(${cx * -22 * d}px, ${cy * -16 * d - k * 30 * d}px, ${d * 40}px)`; }
+    cx += (mx - cx) * 0.07; cy += (my - cy) * 0.07; sy += (scrollY - sy) * 0.14;
+    const k = clamp01(sy / 700);
+    tilt.style.transform = `rotateY(${-9 + 9 * k + cx * 5}deg) rotateX(${4 - 4 * k - cy * 4}deg) translate3d(0, ${-k * 40}px, 0)`;
+    hv.style.opacity = String(1 - k * 0.35);
+    for (const el of scaleEls) { const p = E3(prog(el)); el.style.transform = `translate3d(0, ${(1 - p) * 60}px, 0) scale(${0.9 + 0.1 * p})`; }
+    for (const el of zoomEls) { const p = E3(prog(el.parentElement, 1, 0.2)); el.style.transform = `scale(${1.14 - 0.14 * p})`; }
     requestAnimationFrame(tick);
   };
   tick();
 })();
 
-// bento spotlight
 $$('.cell').forEach((c) => c.addEventListener('pointermove', (e) => { const r = c.getBoundingClientRect(); c.style.setProperty('--mx', `${e.clientX - r.left}px`); c.style.setProperty('--my', `${e.clientY - r.top}px`); }));
 
-// ── 0ms gate demo (6.5 s cycle: flow → drift trip → re-verify) ──
+// 0ms gate demo: flow → drift trip → re-verify (6.5 s loop)
 (() => {
   const cv = $('#gateViz'), g = cv.getContext('2d'), stat = $('#gateStatus'), txt = $('span', stat);
-  let w = 0, h = 0, last = '';
-  const size = () => { w = cv.clientWidth; h = cv.clientHeight; cv.width = w * DPR; cv.height = h * DPR; g.setTransform(DPR, 0, 0, DPR, 0, 0); };
-  size(); addEventListener('resize', size);
-  const box = (x, y, bw, label, sub, col) => {
-    g.beginPath(); g.roundRect(x - bw / 2, y - 34, bw, 68, 14); g.fillStyle = 'rgba(14,18,22,.92)'; g.fill(); g.strokeStyle = col + '66'; g.lineWidth = 1; g.stroke();
-    g.fillStyle = '#F3F5F4'; g.font = '600 14px -apple-system, "PingFang SC", sans-serif'; g.textAlign = 'center'; g.fillText(label, x, y - 4);
-    g.fillStyle = '#7B868E'; g.font = '500 11px "SF Mono", Menlo, monospace'; g.fillText(sub, x, y + 16);
+  let [w, h] = sizeCanvas(cv, g), last = '';
+  addEventListener('resize', () => { [w, h] = sizeCanvas(cv, g); });
+  const box = (x, y, label) => {
+    g.beginPath(); g.roundRect(x - 64, y - 22, 128, 44, 12); g.fillStyle = THEME.surf; g.fill(); g.strokeStyle = THEME.line; g.lineWidth = 1; g.stroke();
+    g.fillStyle = THEME.ink; g.font = '600 13px -apple-system, "PingFang SC", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(label, x, y + 1);
   };
   loopWhileVisible(cv, (t) => {
-    const c = ((t / 1000) % 6.5), trip = c > 3.4 && c < 5.2, y = h / 2, gx = w / 2;
-    const state = trip ? 'trip' : 'ok';
-    if (state !== last) { last = state; stat.classList.toggle('trip', trip); txt.textContent = trip ? '检测到出口漂移 · 已断流 · TCP RST' : (c >= 5.2 ? '重新核验通过 · 已恢复放行' : '出口 203.0.113.42 · 三点核验通过'); }
+    const c = (t / 1000) % 6.5, trip = c > 3.4 && c < 5.2, y = h / 2, gx = w / 2;
+    const state = trip ? 'trip' : c >= 5.2 ? 'back' : 'ok';
+    if (state !== last) { last = state; stat.classList.toggle('trip', trip); txt.textContent = trip ? '出口漂移 · 已断流' : state === 'back' ? '重新核验 · 放行' : '已核验 · 放行'; }
     g.clearRect(0, 0, w, h);
-    const col = trip ? '#FF5A5F' : '#38D59A';
-    const lg = g.createLinearGradient(80, 0, w - 80, 0); lg.addColorStop(0, 'rgba(56,213,154,.05)'); lg.addColorStop(0.5, col + '55'); lg.addColorStop(1, 'rgba(56,213,154,.05)');
-    g.fillStyle = lg; g.fillRect(80, y - 1, w - 160, 2);
-    for (let i = 0; i < 26; i++) {
-      const lane = ((i % 3) - 1) * 14, ph = ((t / 1000) * 0.32 + i / 26) % 1;
-      let x = 110 + ph * (w - 220), a = 1, pc = '56,213,154';
-      if (trip) { if (x < gx) { x = Math.min(x, gx - 14); pc = '255,90,95'; a = Math.max(0, 1 - (c - 3.4) * 1.2); } else a = Math.max(0, 1 - (c - 3.4) * 4); }
-      g.fillStyle = `rgba(${pc},${a})`; g.beginPath(); g.arc(x, y + lane, 2.4, 0, 7); g.fill();
-      g.fillStyle = `rgba(${pc},${a * 0.15})`; g.beginPath(); g.arc(x, y + lane, 8, 0, 7); g.fill();
+    const col = trip ? THEME.red : THEME.jade, rgb = trip ? '216,66,74' : THEME.field;
+    g.fillStyle = `rgba(${rgb},0.25)`; g.fillRect(80, y - 0.5, w - 160, 1);
+    for (let i = 0; i < 24; i++) {
+      const lane = ((i % 3) - 1) * 12, ph = ((t / 1000) * 0.32 + i / 24) % 1;
+      let x = 110 + ph * (w - 220), a = 1, pc = THEME.field;
+      if (trip) { if (x < gx) { x = Math.min(x, gx - 14); pc = '216,66,74'; a = Math.max(0, 1 - (c - 3.4) * 1.2); } else a = Math.max(0, 1 - (c - 3.4) * 4); }
+      g.fillStyle = `rgba(${pc},${a})`; g.beginPath(); g.arc(x, y + lane, 2.3, 0, 7); g.fill();
+      g.fillStyle = `rgba(${pc},${a * 0.14})`; g.beginPath(); g.arc(x, y + lane, 8, 0, 7); g.fill();
     }
-    const gl = g.createLinearGradient(gx, y - 70, gx, y + 70); gl.addColorStop(0, col + '00'); gl.addColorStop(0.5, col); gl.addColorStop(1, col + '00');
+    const gl = g.createLinearGradient(gx, y - 70, gx, y + 70); gl.addColorStop(0, `rgba(${rgb},0)`); gl.addColorStop(0.5, col); gl.addColorStop(1, `rgba(${rgb},0)`);
     g.fillStyle = gl; g.fillRect(gx - (trip ? 3 : 1.5), y - 70, trip ? 6 : 3, 140);
-    const rg = g.createRadialGradient(gx, y, 0, gx, y, trip ? 120 : 70); rg.addColorStop(0, col + (trip ? '55' : '33')); rg.addColorStop(1, col + '00');
-    g.fillStyle = rg; g.fillRect(gx - 130, y - 130, 260, 260);
-    box(90, y, 150, 'Claude 进程', 'Desktop · Code', '#38D59A');
-    box(w - 90, y, 150, '已核验出口', '203.0.113.42', trip ? '#5E6870' : '#38D59A');
-    g.fillStyle = col; g.font = '600 11px "SF Mono", Menlo, monospace'; g.textAlign = 'center';
-    g.fillText(trip ? '0 ms · CLOSED' : '0 ms GATE · OPEN', gx, y - 84);
+    const rg = g.createRadialGradient(gx, y, 0, gx, y, trip ? 110 : 64); rg.addColorStop(0, `rgba(${rgb},${trip ? 0.3 : 0.18})`); rg.addColorStop(1, `rgba(${rgb},0)`);
+    g.fillStyle = rg; g.fillRect(gx - 120, y - 120, 240, 240);
+    box(90, y, 'Claude'); box(w - 90, y, '已核验出口');
+    g.fillStyle = col; g.font = '600 11px "SF Mono", Menlo, monospace'; g.textAlign = 'center'; g.fillText(trip ? 'CLOSED · 0 ms' : 'OPEN', gx, y - 84);
   });
 })();
 
-// ── product tabs ──
+// product tabs
 (() => {
-  const img = $('#shotImg'), cap = $('#shotCap'), tabs = $$('.tabs button');
+  const img = $('#shotImg'), tabs = $$('.tabs button');
   tabs.forEach((b) => b.addEventListener('click', () => {
     tabs.forEach((x) => x.setAttribute('aria-selected', String(x === b)));
     img.classList.add('swap');
     const next = new Image(); next.src = `assets/${b.dataset.shot}.jpg`;
-    next.decode().catch(() => {}).then(() => { img.src = next.src; img.alt = b.textContent; cap.textContent = b.dataset.cap; requestAnimationFrame(() => img.classList.remove('swap')); });
+    next.decode().catch(() => {}).then(() => { img.src = next.src; img.alt = b.textContent; requestAnimationFrame(() => img.classList.remove('swap')); });
   }));
 })();
 
-// ── Guardian Pass: real card faces from the shared painter ──
+// Guardian Pass — exactly the app's card (painter shared with the film) and its hover
 (() => {
-  const INFO = {
-    1: ['定窑月白', '烛影摇红', '提灯小 C · 一盏暖烛 · 牙白瓷面刻花与金扣芒口', '一灯如豆，长夜可守', '卡面自题'],
-    2: ['米家烟雨', '雨丝流光', '斗笠小 C · 招手报更 · 米点云山与斜风细雨', '小楼一夜听春雨', '陆游《临安春雨初霁》'],
-    3: ['孤山疏影', '暗香浮动', '簪花小 C · 鬓边一朵红梅 · 绢本梅枝横斜', '疏影横斜水清浅', '林逋《山园小梅》'],
-    4: ['汝窑天青', '云破天光', '天青瓷盾小 C · 冰裂开片 · 雨霁云破天光', '雨过天青云破处', '古人咏天青釉色'],
-    5: ['建窑曜变', '曜变虹彩', '星瞳小 C · 手捧建盏 · 黑釉盏心星斑流转', '人间有味是清欢', '苏轼《浣溪沙》'],
-    6: ['溪山行旅', '山岚出岫', '展脚幞头小 C · 手持笏板 · 雨点皴巨嶂飞瀑', '千仞壁立，风雨不移', '卡面自题 · 致范宽'],
-    7: ['赤壁夜游', '月涌大江', '幞头小 C · 振臂朱盾 · 朱崖明月与一叶孤舟', '惟江上之清风，与山间之明月', '苏轼《前赤壁赋》'],
-    8: ['千里青绿', '泥金闪烁', '金边幞头小 C · 青绿玉盾 · 石青石绿千里江山', '江山如画，一时多少豪杰', '苏轼《赤壁怀古》'],
-    9: ['瑞鹤祥云', '瑞鹤流金', '金翅幞头小 C · 仙鹤相随 · 天青瑞鹤泥金描边', '仙禽告瑞忽来仪', '宋徽宗《瑞鹤图》题诗'],
-  };
-  const REALMS = [['初境 · 守一隅', '一灯一雨，守此方寸', [1, 2, 3]], ['中境 · 御八方', '瓷盏为器，山岳为骨', [4, 5, 6]], ['上境 · 镇山河', '江山万里，海晏河清', [7, 8, 9]]];
-  const SERIAL = 'NO.0001';
-  const draw = (cv, L) => { const g = cv.getContext('2d'); g.setTransform(cv.width / 1120, 0, 0, cv.height / 700, 0, 0); g.clearRect(0, 0, 1120, 700); paintGuardianCard(g, 1120, 700, L, SERIAL); };
+  const INFO = { 1: ['烛影摇红', '一灯如豆，长夜可守'], 2: ['雨丝流光', '小楼一夜听春雨'], 3: ['暗香浮动', '疏影横斜水清浅'], 4: ['云破天光', '雨过天青云破处'], 5: ['曜变虹彩', '人间有味是清欢'],
+    6: ['山岚出岫', '千仞壁立，风雨不移'], 7: ['月涌大江', '惟江上之清风，与山间之明月'], 8: ['泥金闪烁', '江山如画，一时多少豪杰'], 9: ['瑞鹤流金', '仙禽告瑞忽来仪'] };
+  const REALMS = [['初境 · 守一隅', [1, 2, 3]], ['中境 · 御八方', [4, 5, 6]], ['上境 · 镇山河', [7, 8, 9]]];
+  const SERIAL = 'NO.0001', HOLDER = '主力身份';
+  const draw = (cv, L, opts) => { const g = cv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); paintGuardianCard(g, cv.width, cv.height, L, SERIAL, HOLDER, opts); };
   const hero = $('#heroCard'), wrap = $('#realms');
-  REALMS.forEach(([name, motto, lvs]) => {
+  hero.width = 588 * DPR; hero.height = 368 * DPR;
+  let cur = 9;
+  REALMS.forEach(([name, lvs]) => {
     const r = document.createElement('div'); r.className = 'realm';
-    r.innerHTML = `<h5>${name}<span>${motto}</span></h5><div class="thumbs"></div>`;
+    r.innerHTML = `<h5>${name}</h5><div class="thumbs"></div>`;
     lvs.forEach((L) => {
-      const b = document.createElement('button'); b.className = 'thumb'; b.setAttribute('aria-pressed', String(L === 9)); b.setAttribute('aria-label', `LV.${L} ${EDITIONS[L - 1][1]}`); b.dataset.lv = L;
-      const c = document.createElement('canvas'); c.width = 280 * DPR; c.height = 175 * DPR; b.appendChild(c); draw(c, L);
+      const b = document.createElement('button'); b.className = 'thumb'; b.dataset.lv = L; b.setAttribute('aria-pressed', String(L === cur)); b.setAttribute('aria-label', `LV.${L} ${EDITIONS[L - 1][1]}`);
+      const c = document.createElement('canvas'); c.width = 147 * DPR * 1.2; c.height = 92 * DPR * 1.2; b.appendChild(c); draw(c, L);
       b.addEventListener('click', () => select(L));
       $('.thumbs', r).appendChild(b);
     });
     wrap.appendChild(r);
   });
   function select(L) {
-    draw(hero, L);
+    cur = L; draw(hero, L);
     $$('.thumb').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.lv === L)));
-    const [ed, light, gear, quote, src] = INFO[L], [, title, , power] = EDITIONS[L - 1];
-    $('#ciLv').textContent = `LV.${L} · ${REALMS[Math.floor((L - 1) / 3)][0].replace(' · ', ' · ')}`;
-    $('#ciTitle').textContent = title; $('#ciEd').textContent = `${ed} · 光效「${light}」`; $('#ciGear').textContent = gear;
-    $('#ciQuote').innerHTML = `${quote}<cite>${src}</cite>`; $('#ciPower').textContent = power; $('#ciSerial').textContent = SERIAL;
-    const c3 = $('#card3d'); c3.animate([{ transform: 'rotateY(-14deg) scale(.97)', opacity: 0.6 }, { transform: 'none', opacity: 1 }], { duration: 600, easing: 'cubic-bezier(.2,.7,.1,1)' });
+    const [, title, edition] = EDITIONS[L - 1], [light, quote] = INFO[L];
+    $('#ciLv').textContent = `LV.${L} · ${REALMS[Math.floor((L - 1) / 3)][0].split(' · ')[0]}`;
+    $('#ciTitle').textContent = title; $('#ciEd').textContent = `${edition} · ${light}`; $('#ciQuote').textContent = quote;
+    if (!RM) $('#card3d').animate([{ opacity: 0.4, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 450, easing: 'cubic-bezier(.2,.7,.1,1)' });
   }
   select(9);
-  const stage = $('#cardStage'), card = $('#card3d'), sheen = $('#sheen');
-  if (!RM) {
-    stage.addEventListener('pointermove', (e) => {
-      const r = stage.getBoundingClientRect(), x = (e.clientX - r.left) / r.width - 0.5, y = (e.clientY - r.top) / r.height - 0.5;
-      card.style.transform = `rotateY(${x * 18}deg) rotateX(${-y * 14}deg) translateZ(20px)`;
-      sheen.style.setProperty('--sx', `${(x + 0.5) * 100}%`); sheen.style.setProperty('--sy', `${(y + 0.5) * 100}%`); sheen.style.setProperty('--bp', `${(0.5 - x) * 100 + 50}%`);
-    });
-    stage.addEventListener('pointerleave', () => { card.style.transform = ''; sheen.style.setProperty('--bp', '100%'); });
-  }
+  // GuardianIdCardView hover: scale 1.022, rotateX −ny·6.5°, rotateY nx·8.5°, foil shadow, live light
+  const card = $('#card3d');
+  let hover = false, nx = 0, ny = 0, raf = 0;
+  const frame = (t) => { draw(hero, cur, { hover, nx, ny, t: t / 1000 }); if (hover) raf = requestAnimationFrame(frame); };
+  card.addEventListener('pointerenter', () => { if (RM) return; hover = true; cancelAnimationFrame(raf); raf = requestAnimationFrame(frame); });
+  card.addEventListener('pointermove', (e) => {
+    if (RM) return;
+    const r = card.getBoundingClientRect(); nx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1)); ny = Math.max(-1, Math.min(1, ((e.clientY - r.top) / r.height) * 2 - 1));
+    card.style.transform = `scale(1.022) rotateX(${-ny * 6.5}deg) rotateY(${nx * 8.5}deg)`;
+    card.style.boxShadow = `${nx * -6}px 13px 24px ${FINISH[cur][2]}47`;
+  });
+  card.addEventListener('pointerleave', () => { hover = false; cancelAnimationFrame(raf); card.style.transform = ''; card.style.boxShadow = ''; draw(hero, cur); });
 })();
 
-// ── terminal ──
+// terminal
 (() => {
   const pre = $('#term');
-  const L = [
-    ['$', 'claude-shield detect', '# 并发探测本地代理端口、出口 IP 与归属时区'],
-    ['$', 'claude-shield purity', '# 4 源风控融合 + 双通道 DNS / IPv6 纯净度深度体检'],
-    ['$', 'claude-shield pf-guard status', '# 内核级 pf 防泄露实时校验状态与规则'],
-    ['$', 'claude-shield profile list', '# 查看或管理多账号身份空间'],
-    ['$', 'claude-shield aegis open --url https://claude.ai/', '# 在 Aegis 浏览器中打开'],
-    ['$', 'claude-shield patrol', '# 全链路安全巡检与本地防线自愈'],
-    ['$', 'claude-shield uninstall --remove-app', '# 一键卸载并完整还原系统环境'],
-  ];
+  const L = [['claude-shield detect', '探测代理与出口'], ['claude-shield purity', '纯净度体检'], ['claude-shield patrol', '安全巡检'], ['claude-shield profile list', '身份空间'], ['claude-shield uninstall', '一键还原']];
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  const full = () => L.map(([p, c, m]) => `<span class="c">${esc(m)}</span>\n<span class="p">${p}</span> ${esc(c)}\n`).join('\n');
-  if (RM) { pre.innerHTML = full(); return; }
+  const line = ([c, m]) => `<span class="p">$</span> ${esc(c)}  <span class="c"># ${esc(m)}</span>\n`;
+  if (RM) { pre.innerHTML = L.map(line).join(''); return; }
   let started = false;
   new IntersectionObserver(([e]) => {
     if (!e.isIntersecting || started) return; started = true;
     let li = 0, ci = 0, out = '';
     const step = () => {
       if (li >= L.length) { pre.innerHTML = out + '<span class="p">$</span> <span class="cur"></span>'; return; }
-      const [p, c, m] = L[li];
-      if (ci === 0) out += `<span class="c">${esc(m)}</span>\n<span class="p">${p}</span> `;
-      if (ci < c.length) { out += esc(c[ci++]); pre.innerHTML = out + '<span class="cur"></span>'; setTimeout(step, 18 + Math.random() * 30); }
-      else { out += '\n\n'; li++; ci = 0; setTimeout(step, 380); }
+      const [c] = L[li];
+      if (ci < c.length) { ci++; pre.innerHTML = out + `<span class="p">$</span> ${esc(c.slice(0, ci))}<span class="cur"></span>`; setTimeout(step, 22 + Math.random() * 30); }
+      else { out += line(L[li]); li++; ci = 0; setTimeout(step, 420); }
     };
     step();
   }, { threshold: 0.4 }).observe(pre);
 })();
 
-// ── copy buttons ──
+// copy
 $$('.copy').forEach((b) => b.addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = '已复制'; b.classList.add('done'); }
-  catch { b.textContent = '请手动复制'; }
+  try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = '已复制'; b.classList.add('done'); } catch { b.textContent = '请手动复制'; }
   setTimeout(() => { b.textContent = '复制'; b.classList.remove('done'); }, 1600);
 }));
 
-// ── film modal (iframe mounted on demand so audio stops on close) ──
+// film modal (iframe mounted on demand so audio stops on close)
 (() => {
   const m = $('#filmModal'), fr = $('#filmFrame');
-  const open = () => { fr.innerHTML = '<iframe src="film/index.html" title="Claude Shield 4.4 发布影片" allow="autoplay; fullscreen" allowfullscreen></iframe>'; m.hidden = false; document.body.style.overflow = 'hidden'; $('#filmClose').focus(); };
+  const open = () => { fr.innerHTML = '<iframe src="film/index.html" title="Claude Shield 1.0 发布影片" allow="autoplay; fullscreen" allowfullscreen></iframe>'; m.hidden = false; document.body.style.overflow = 'hidden'; $('#filmClose').focus(); };
   const close = () => { m.hidden = true; fr.innerHTML = ''; document.body.style.overflow = ''; };
   $$('[data-film]').forEach((b) => b.addEventListener('click', open));
   $('#filmClose').addEventListener('click', close);

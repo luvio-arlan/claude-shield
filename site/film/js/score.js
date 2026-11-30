@@ -1,10 +1,11 @@
 'use strict';
 // ───────────────────────────────────────────────────────────────
-// Score · 100% synthesized cinematic soundtrack (WebAudio).
-// One event table drives both realtime playback and the
-// OfflineAudioContext used for frame-exact MP4 export.
+// Score · light, upbeat, 100% synthesized (WebAudio). F major,
+// 120 BPM — every cut in shots.js KNOTS lands on a beat. One event
+// table drives realtime playback and the OfflineAudioContext export.
+// Event times are OUTPUT seconds; outOf(src) maps storyboard moments.
 // ───────────────────────────────────────────────────────────────
-const BEAT = 0.5; // 120 BPM
+const BEAT = 0.5;
 const mf = (m) => 440 * Math.pow(2, (m - 69) / 12);
 const EVT = [];
 const S = (t, f, d = 0) => EVT.push({ t, f, d });
@@ -23,156 +24,137 @@ function instruments(ctx, bus) {
   const pan = (dest, p) => { const s = ctx.createStereoPanner(); s.pan.value = p; s.connect(dest); return s; };
 
   const I = {
-    duck(T, depth = 0.3, rel = 0.5) { const g = bus.music.gain; g.cancelScheduledValues(T); g.setValueAtTime(depth, T); g.linearRampToValueAtTime(1, T + rel); },
-    drone(T, m, dur, v = 0.09) {
-      const g = G(bus.music, 0), lp = F('lowpass', 300, 0.8, g);
-      [-7, 0, 7].forEach((dt) => { const o = O('sawtooth', mf(m), T, dur, lp); o.detune.value = dt; });
-      O('sine', mf(m - 12), T, dur, g);
-      lp.frequency.setValueAtTime(220, T); lp.frequency.linearRampToValueAtTime(900, T + dur * 0.8);
-      env(g, T, v, dur, Math.min(2.5, dur * 0.4), Math.min(2, dur * 0.3)); send(g, bus.rev, 0.5);
+    duck(T, depth = 0.72, rel = 0.2) { const g = bus.music.gain; g.cancelScheduledValues(T); g.setValueAtTime(depth, T); g.linearRampToValueAtTime(1, T + rel); },
+    kick(T, v = 0.55) {
+      const g = G(bus.master, 0), o = O('sine', 118, T, 0.32, g); o.frequency.exponentialRampToValueAtTime(48, T + 0.09); perc(g, T, v, 0.26, 0.002);
+      const c = G(bus.master, 0); N(T, 0.015, F('highpass', 3500, 0.7, c)); perc(c, T, v * 0.08, 0.01);
+      I.duck(T);
     },
-    pad(T, notes, dur, v = 0.045, cut = 1800, att = 0.9) {
-      const g = G(bus.music, 0), lp = F('lowpass', cut, 0.6, g);
-      notes.forEach((m, i) => [-10, 0, 10].forEach((dt) => { const o = O(i % 2 ? 'triangle' : 'sawtooth', mf(m), T, dur, lp); o.detune.value = dt; }));
-      env(g, T, v, dur, att, Math.min(1.4, dur * 0.4)); send(g, bus.rev, 0.55);
+    clap(T, v = 0.12) {
+      const g = G(bus.master, 0), bp = F('bandpass', 1300, 0.9, g); N(T, 0.25, bp);
+      g.gain.setValueAtTime(0.0001, T);
+      [0, 0.01, 0.021].forEach((d) => { g.gain.setValueAtTime(v, T + d); g.gain.exponentialRampToValueAtTime(v * 0.3, T + d + 0.008); });
+      g.gain.exponentialRampToValueAtTime(0.0001, T + 0.16); send(g, bus.rev, 0.4);
     },
-    sub(T, f = 55, dur = 1.6, v = 0.7) { const g = G(bus.master, 0); const o = O('sine', f, T, dur, g); o.frequency.exponentialRampToValueAtTime(f * 0.55, T + dur); perc(g, T, v, dur, 0.006); },
-    kick(T, v = 0.8) {
-      const g = G(bus.master, 0); const o = O('sine', 150, T, 0.45, g); o.frequency.exponentialRampToValueAtTime(42, T + 0.11); perc(g, T, v, 0.38, 0.002);
-      const c = G(bus.master, 0); N(T, 0.02, F('highpass', 2800, 0.7, c)); perc(c, T, v * 0.18, 0.012);
-      I.duck(T, 0.55, 0.22);
+    shaker(T, v = 0.028, p = 0) { const g = G(pan(bus.music, p), 0); N(T, 0.06, F('highpass', 6800, 0.8, g), 1.2); perc(g, T, v, 0.045, 0.006); },
+    bass(T, m, dur, v = 0.2) {
+      const g = G(bus.music, 0), lp = F('lowpass', 700, 0.8, g);
+      O('sine', mf(m), T, dur, lp); const t2 = G(lp, 0.35); O('triangle', mf(m + 12), T, dur, t2);
+      g.gain.setValueAtTime(0.0001, T); g.gain.exponentialRampToValueAtTime(v, T + 0.006); g.gain.exponentialRampToValueAtTime(v * 0.45, T + 0.12); g.gain.exponentialRampToValueAtTime(0.0001, T + dur);
     },
-    impact(T, v = 1) {
-      I.sub(T, 58, 2.6, 0.85 * v); I.kick(T, Math.min(1, v));
-      const g = G(bus.master, 0), lp = F('lowpass', 6000, 0.6, g); N(T, 2.2, lp);
-      lp.frequency.setValueAtTime(6000, T); lp.frequency.exponentialRampToValueAtTime(120, T + 1.8); perc(g, T, 0.42 * v, 1.9, 0.004);
-      send(g, bus.rev, 0.7);
-      const b = G(bus.master, 0); O('sine', 36, T, 3, b); perc(b, T, 0.5 * v, 2.8, 0.01);
-      I.duck(T, 0.05, 1.4);
+    pluck(T, m, v = 0.06, p = 0, dec = 0.42) { // marimba-ish
+      const g = G(pan(bus.music, p), 0); O('sine', mf(m), T, dec, g); perc(g, T, v, dec, 0.002);
+      const h = G(pan(bus.music, p), 0); O('sine', mf(m) * 4, T, 0.08, h); perc(h, T, v * 0.22, 0.05, 0.001);
+      send(g, bus.delay, 0.22); send(g, bus.rev, 0.18);
     },
-    riser(T, dur, v = 0.16) {
-      const g = G(bus.master, 0), bp = F('bandpass', 300, 1.4, g); N(T, dur, bp);
-      bp.frequency.setValueAtTime(260, T); bp.frequency.exponentialRampToValueAtTime(7000, T + dur);
-      g.gain.setValueAtTime(0.0001, T); g.gain.exponentialRampToValueAtTime(v, T + dur * 0.96); g.gain.linearRampToValueAtTime(0.0001, T + dur + 0.04);
-      const s = G(bus.music, 0), o = O('sawtooth', 110, T, dur, F('lowpass', 2200, 1, s)); o.frequency.exponentialRampToValueAtTime(880, T + dur);
-      s.gain.setValueAtTime(0.0001, T); s.gain.exponentialRampToValueAtTime(v * 0.18, T + dur * 0.95); s.gain.linearRampToValueAtTime(0.0001, T + dur + 0.04);
-      send(g, bus.rev, 0.4);
+    pad(T, notes, dur, v = 0.026, cut = 2200, att = 0.6) {
+      const g = G(bus.music, 0), lp = F('lowpass', cut, 0.5, g);
+      notes.forEach((m) => [-6, 6].forEach((dt) => { const o = O('triangle', mf(m), T, dur, lp); o.detune.value = dt; }));
+      env(g, T, v, dur, att, Math.min(1.0, dur * 0.4)); send(g, bus.rev, 0.45);
     },
-    whoosh(T, dur = 0.7, v = 0.2, dir = 1) {
-      const p = ctx.createStereoPanner(); p.connect(bus.master);
-      const g = G(p, 0), bp = F('bandpass', 400, 1.1, g); N(T, dur, bp, 0.8);
-      p.pan.setValueAtTime(-0.8 * dir, T); p.pan.linearRampToValueAtTime(0.8 * dir, T + dur);
-      bp.frequency.setValueAtTime(350, T); bp.frequency.exponentialRampToValueAtTime(2600, T + dur * 0.55); bp.frequency.exponentialRampToValueAtTime(500, T + dur);
-      g.gain.setValueAtTime(0.0001, T); g.gain.exponentialRampToValueAtTime(v, T + dur * 0.55); g.gain.exponentialRampToValueAtTime(0.0001, T + dur);
-      send(g, bus.rev, 0.25);
-    },
-    tick(T, v = 0.06, p = 0) { const g = G(pan(bus.music, p), 0); N(T, 0.03, F('highpass', 6500, 0.9, g)); perc(g, T, v, 0.02, 0.001); },
-    hat(T, v = 0.05, open = false) { const g = G(bus.music, 0); N(T, open ? 0.3 : 0.06, F('highpass', 8200, 0.8, g)); perc(g, T, v, open ? 0.22 : 0.035); },
-    snare(T, v = 0.2) { const g = G(bus.master, 0); N(T, 0.25, F('bandpass', 1900, 0.7, g)); perc(g, T, v, 0.2); send(g, bus.rev, 0.4); },
-    bass(T, m, dur, v = 0.22) {
-      const g = G(bus.music, 0), lp = F('lowpass', 900, 5, g);
-      O('sawtooth', mf(m), T, dur, lp); O('square', mf(m - 12), T, dur, lp);
-      lp.frequency.setValueAtTime(1300, T); lp.frequency.exponentialRampToValueAtTime(180, T + Math.min(dur, 0.22));
-      env(g, T, v, dur, 0.006, dur * 0.3);
-    },
-    pluck(T, m, v = 0.1, dec = 0.6, p = 0) {
-      const g = G(pan(bus.music, p), 0); O('triangle', mf(m), T, dec, g); O('sine', mf(m) * 2, T, dec * 0.5, g); perc(g, T, v, dec);
-      send(g, bus.delay, 0.35); send(g, bus.rev, 0.3);
-    },
-    bell(T, m, v = 0.09, dec = 2.4, p = 0) {
+    bell(T, m, v = 0.05, dec = 1.6, p = 0) {
       const g = G(pan(bus.master, p), 0);
-      [[1, 1], [2.76, 0.32], [5.4, 0.12], [8.93, 0.05]].forEach(([r, a]) => { const gg = G(g, a); O('sine', mf(m) * r, T, dec, gg); });
-      perc(g, T, v, dec, 0.002); send(g, bus.rev, 0.6); send(g, bus.delay, 0.25);
+      [[1, 1], [2.0, 0.25], [3.0, 0.12], [4.2, 0.05]].forEach(([r, a]) => { const gg = G(g, a); O('sine', mf(m) * r, T, dec, gg); });
+      perc(g, T, v, dec, 0.002); send(g, bus.rev, 0.5); send(g, bus.delay, 0.2);
     },
-    alarm(T, dur = 1.6, v = 0.05) {
-      const g = G(bus.master, 0), trem = ctx.createOscillator(), tg = ctx.createGain();
-      tg.gain.value = 0.5; trem.frequency.value = 9; trem.connect(tg); tg.connect(g.gain); trem.start(T); trem.stop(T + dur + 0.1);
-      O('sine', 1046, T, dur, g); O('sine', 1108, T, dur, g);
-      env(g, T, v, dur, 0.01, 0.6); send(g, bus.rev, 0.3);
+    whoosh(T, dur = 0.5, v = 0.06, dir = 1) {
+      const p = ctx.createStereoPanner(); p.connect(bus.master);
+      const g = G(p, 0), bp = F('bandpass', 600, 0.9, g); N(T, dur, bp, 0.8);
+      p.pan.setValueAtTime(-0.6 * dir, T); p.pan.linearRampToValueAtTime(0.6 * dir, T + dur);
+      bp.frequency.setValueAtTime(500, T); bp.frequency.exponentialRampToValueAtTime(3200, T + dur);
+      g.gain.setValueAtTime(0.0001, T); g.gain.exponentialRampToValueAtTime(v, T + dur * 0.9); g.gain.linearRampToValueAtTime(0.0001, T + dur);
     },
-    crash(T, v = 0.12) { const g = G(bus.master, 0); N(T, 2.4, F('highpass', 4800, 0.5, g), 0.9); perc(g, T, v, 2.2); send(g, bus.rev, 0.5); },
+    riser(T, dur, v = 0.06) {
+      const g = G(bus.master, 0), bp = F('bandpass', 400, 1.2, g); N(T, dur, bp);
+      bp.frequency.setValueAtTime(400, T); bp.frequency.exponentialRampToValueAtTime(6000, T + dur);
+      g.gain.setValueAtTime(0.0001, T); g.gain.exponentialRampToValueAtTime(v, T + dur * 0.95); g.gain.linearRampToValueAtTime(0.0001, T + dur);
+      send(g, bus.rev, 0.3);
+    },
+    crash(T, v = 0.045) { const g = G(bus.master, 0); N(T, 1.8, F('highpass', 6000, 0.5, g), 0.9); perc(g, T, v, 1.6); send(g, bus.rev, 0.4); },
+    hit(T, v = 1) { I.kick(T, 0.62 * v); I.crash(T, 0.05 * v); const g = G(bus.master, 0), o = O('sine', 55, T, 1.2, g); o.frequency.exponentialRampToValueAtTime(40, T + 1); perc(g, T, 0.22 * v, 1.0, 0.01); },
+    bloop(T, v = 0.05) { [0, 0.16].forEach((d, i) => { const g = G(bus.master, 0), o = O('sine', mf(i ? 69 : 72), T + d, 0.2, g); o.frequency.exponentialRampToValueAtTime(mf(i ? 64 : 67), T + d + 0.14); perc(g, T + d, v, 0.16, 0.004); send(g, bus.rev, 0.3); }); },
+    lowpassMusic(T, dur) { const f = bus.musicLP.frequency; f.cancelScheduledValues(T); f.setValueAtTime(18000, T); f.exponentialRampToValueAtTime(700, T + 0.25); f.setValueAtTime(700, T + dur - 0.3); f.exponentialRampToValueAtTime(18000, T + dur); },
   };
   return I;
 }
 
 function buildScore() {
   EVT.length = 0;
-  const Dm = [50, 57, 62, 65], Bb = [46, 53, 58, 62], Fm = [53, 57, 60, 65], C = [48, 55, 60, 64], Gm = [55, 58, 62, 67];
-  // 0 – 6.5 · overture: drone, shimmer, riser into the emblem
-  S(0, (I, T, b, r) => I.drone(T, 38, r, 0.11), 7.2);
-  S(0.6, (I, T, b, r) => I.pad(T, [62, 69, 74], r, 0.018, 2600, 2.4), 6.2);
-  [1.6, 2.8, 3.9, 4.8].forEach((t, i) => S(t, (I, T) => I.bell(T, [81, 86, 88, 93][i], 0.035, 2.4, (i % 2 ? 0.4 : -0.4))));
-  S(3.6, (I, T) => I.riser(T, 2.9, 0.18));
-  // 6.5 · emblem
-  S(6.5, (I, T) => I.impact(T, 1.0));
-  S(6.5, (I, T, b, r) => I.pad(T, Dm, r, 0.06, 2000, 0.3), 6.4);
-  S(6.5, (I, T, b, r) => I.drone(T, 38, r, 0.12), 6.6);
-  S(9.9, (I, T) => { I.bell(T, 74, 0.09, 3.2); I.bell(T + 0.02, 81, 0.05, 3.2, 0.3); });
-  S(11.6, (I, T) => I.whoosh(T, 1.4, 0.16));
-  // 13 – 21 · the problem: tense pulse, ticks, whooshes past each leak
-  S(13, (I, T) => I.sub(T, 46, 1.8, 0.5));
-  S(13, (I, T, b, r) => I.pad(T, [50, 51, 57, 63], r, 0.045, 1200, 0.4), 8.0);
-  for (let i = 0; i < 32; i++) {
-    const t = 13 + i * 0.25;
-    S(t, (I, T) => I.bass(T, i % 8 === 6 ? 39 : 38, 0.2, 0.2));
-    S(t + 0.125, (I, T) => I.tick(T, 0.05, (i % 2 ? 0.5 : -0.5)));
-    if (i % 4 === 0) S(t, (I, T) => I.kick(T, 0.55));
-  }
-  [13.8, 15.0, 16.1, 17.1, 18.0, 18.8].forEach((t, i) => S(t, (I, T) => I.whoosh(T, 0.6, 0.13, i % 2 ? -1 : 1)));
-  S(19.4, (I, T) => I.snare(T, 0.25)); S(19.4, (I, T) => I.crash(T, 0.1));
-  S(18.6, (I, T) => I.riser(T, 2.4, 0.2));
-  // 21 – 70 · features: driving 120 BPM bed, chords every 2 bars
-  S(21, (I, T) => { I.impact(T, 1.0); I.crash(T, 0.14); });
-  const prog = [Dm, Bb, Fm, C, Dm, Bb, Gm, C, Dm, Bb, Fm, C];
-  for (let k = 0; k < 12; k++) {
-    const t0 = 21 + k * 4, ch = prog[k];
-    if (t0 >= 70) break;
-    const len = Math.min(4, 70 - t0);
-    S(t0, (I, T, b, r) => I.pad(T, ch.map((m) => m + 12), r, 0.038, 2400, 0.5), len);
-    for (let i = 0; i < len / BEAT * 2; i++) {
+  const CH = [[53, 57, 60, 64], [48, 55, 60, 64], [50, 57, 60, 65], [46, 53, 57, 62]]; // Fmaj7 C Dm7 Bbmaj7
+  const ROOT = [41, 36, 38, 34];
+  const ARP = [0, 1, 2, 3, 2, 1, 2, 3];
+  const C = KNOTS.map((k) => k[0]); // output cut times (all on the 0.5 s beat grid)
+  const EMB = C[1], FULL = C[2], GUARD = C[9], HERO = C[10], MER = C[11], FIN = C[12], END = C[13];
+  const trip = outOf(35.6), back = outOf(38.2), cards = outOf(72.6), merits = outOf(80.8);
+  const inTrip = (t) => t >= trip - 0.01 && t < back - 0.01;
+  const CUTS_OUT = C.slice(2, 10);
+
+  // intro: warm pad, sparse marimba, gentle lift into the emblem
+  S(0, (I, T, b, r) => I.pad(T, [53, 60, 64, 67], r, 0.022, 1800, 1.2), EMB + 0.2);
+  [0.4, 0.85, 1.3, 1.75, 2.2, 2.65, 2.9, 3.1, 3.3].forEach((t, i) => S(t, (I, T) => I.pluck(T, [72, 76, 79, 84, 79, 76, 81, 84, 88][i], 0.05, (i % 2 ? 0.3 : -0.3))));
+  S(1.4, (I, T) => I.bell(T, 84, 0.035, 2.2, 0.3));
+  S(EMB - 1.5, (I, T) => I.riser(T, 1.5, 0.05));
+
+  // groove: half-time until FULL, then full; chords change every bar (2 s)
+  for (let bar = 0; ; bar++) {
+    const t0 = EMB + bar * 2, k = bar % 4, ch = CH[k];
+    if (t0 >= GUARD) break;
+    S(t0, (I, T, b, r) => I.pad(T, ch.map((m) => m + 12), r, 0.02, 2600, 0.3), Math.min(2.05, GUARD - t0 + 0.05));
+    for (let i = 0; i < 8; i++) {
       const t = t0 + i * BEAT / 2;
-      if (t >= 35.55 && t < 38.2) continue; // the gate trip: everything stops
-      if (i % 2 === 0) S(t, (I, T) => I.kick(T, 0.72));
-      S(t + BEAT / 4, (I, T) => I.bass(T, ch[0] - 12, 0.2, 0.2));
-      S(t + BEAT / 4, (I, T) => I.hat(T, 0.04, i % 4 === 3));
-      if (i % 4 === 2) S(t, (I, T) => I.snare(T, 0.14));
-      if (k > 0 && (i % 2 === 1)) S(t, (I, T) => I.pluck(T, ch[(i >> 1) % 4] + 24, 0.045, 0.4, (i % 4 === 1 ? -0.35 : 0.35)));
+      if (t >= GUARD || inTrip(t)) continue;
+      const full = t >= FULL;
+      if (i % 2 === 0 && (full || i % 4 === 0)) S(t, (I, T) => I.kick(T, full ? 0.55 : 0.48));
+      if (full && i % 4 === 2) S(t, (I, T) => I.clap(T, 0.11));
+      S(t + BEAT / 4, (I, T) => I.bass(T, ROOT[k], 0.22, 0.17));
+      if (full || i % 2 === 1) S(t, (I, T) => I.pluck(T, ch[ARP[i]] + 24, i % 2 ? 0.038 : 0.05, (i % 2 ? 0.35 : -0.35)));
+      S(t, (I, T) => I.shaker(T, i % 2 ? 0.02 : 0.03, 0.2));
+      if (full) S(t + BEAT / 4, (I, T) => I.shaker(T, 0.016, -0.2));
     }
   }
-  [31, 40, 48, 56, 63].forEach((t) => { S(t - 0.55, (I, T) => I.whoosh(T, 0.75, 0.2)); S(t, (I, T) => { I.crash(T, 0.08); I.sub(T, 50, 0.9, 0.35); }); });
-  S(26.6, (I, T) => I.whoosh(T, 1.0, 0.18, -1));
-  S(34.4, (I, T) => I.whoosh(T, 1.1, 0.2));
-  S(35.6, (I, T) => { I.impact(T, 0.9); I.alarm(T + 0.05, 1.8, 0.045); });
-  S(38.2, (I, T) => { I.bell(T, 74, 0.08, 2.4); I.bell(T + 0.12, 78, 0.06, 2.4, 0.3); I.bell(T + 0.24, 81, 0.06, 2.6, -0.3); });
-  S(49, (I, T) => { for (let i = 0; i < 12; i++) I.tick(T + i * 0.18, 0.035 + i * 0.004, (i % 2 ? 0.3 : -0.3)); });
-  S(51.2, (I, T) => I.bell(T, 86, 0.07, 2.8));
-  S(66.4, (I, T) => { [62, 65, 69, 74, 77].forEach((m, i) => I.pluck(T + i * 0.36, m + 12, 0.07, 0.6)); });
-  S(68.0, (I, T) => I.riser(T, 2.0, 0.14));
-  // 70 – 84 · Guardian Pass: drums drop away, Song-dynasty pentatonic bells
-  S(70, (I, T) => I.sub(T, 44, 2.6, 0.45));
-  S(70, (I, T, b, r) => I.pad(T, [46, 53, 58, 62, 69], r, 0.05, 1600, 1.4), 6.6);
-  S(70.6, (I, T) => I.bell(T, 74, 0.07, 3.4));
-  const penta = [62, 65, 67, 69, 72, 74, 77, 79, 81];
-  for (let i = 0; i < 9; i++) S(72.6 + i * 0.09, (I, T) => I.bell(T, penta[i] + 12, 0.05, 1.8, (i - 4) / 5));
-  S(72.4, (I, T) => I.whoosh(T, 1.2, 0.18));
-  S(76.4, (I, T) => I.impact(T, 0.55));
-  S(76.4, (I, T, b, r) => I.pad(T, [53, 57, 60, 64, 69, 72], r, 0.06, 2600, 1.2), 4.2);
-  S(78.0, (I, T) => { I.bell(T, 77, 0.06, 3.4); I.bell(T + 0.5, 84, 0.04, 3.4, 0.4); });
-  S(80.4, (I, T, b, r) => I.pad(T, [55, 58, 62, 65, 70], r, 0.05, 2400, 0.6), 3.6);
-  for (let i = 0; i < 6; i++) S(80.8 + i * 0.12, (I, T) => I.pluck(T, [74, 77, 79, 81, 84, 86][i], 0.07, 0.8, (i - 2.5) / 4));
-  for (let i = 0; i < 12; i++) { const t = 80.6 + i * BEAT / 2; S(t, (I, T) => I.hat(T, 0.03 + i * 0.002)); if (i % 2 === 0) S(t, (I, T) => I.kick(T, 0.5 + i * 0.03)); }
-  S(81.4, (I, T) => I.riser(T, 2.6, 0.22));
-  for (let i = 0; i < 8; i++) S(83 + i * 0.125, (I, T) => I.snare(T, 0.06 + i * 0.022));
-  // 84 – 90 · finale
-  S(84, (I, T) => { I.impact(T, 1.15); I.crash(T, 0.16); });
-  S(84, (I, T, b, r) => I.pad(T, [38, 50, 57, 62, 65, 69, 76], r, 0.07, 2400, 0.2), 6.0);
-  S(84, (I, T, b, r) => I.drone(T, 38, r, 0.1), 6.0);
-  [74, 81, 86].forEach((m, i) => S(85.0 + i * 0.4, (I, T) => I.bell(T, m, 0.06, 3.6, (i - 1) * 0.4)));
-  S(88.2, (I, T, b) => { b.master.gain.setValueAtTime(b.master.gain.value, T); b.master.gain.linearRampToValueAtTime(0.0001, T + 1.8); });
+  S(EMB, (I, T) => { I.hit(T, 0.9); [77, 81, 84].forEach((m, i) => I.bell(T + i * 0.08, m, 0.04, 2, (i - 1) * 0.4)); });
+  CUTS_OUT.forEach((t, i) => { S(t - 0.45, (I, T) => I.whoosh(T, 0.45, 0.05, i % 2 ? -1 : 1)); S(t, (I, T) => I.crash(T, 0.035)); });
+  S(FULL - 1, (I, T) => I.riser(T, 1, 0.045));
+  [0, 1, 2].forEach((d, i) => S(FULL + 8 + d, (I, T) => I.bell(T, [81, 84, 88][i], 0.03, 1.2)));
+  // gate trip: soft drop-out, "bloop", then a resolving chime as the exit re-verifies
+  S(trip, (I, T) => { I.bloop(T, 0.055); I.lowpassMusic(T, back - trip); });
+  S(back, (I, T) => { [72, 76, 79, 84].forEach((m, i) => I.bell(T + i * 0.07, m, 0.04, 1.6, (i - 1.5) * 0.3)); I.kick(T, 0.5); });
+  S(outOf(49.4), (I, T) => { for (let i = 0; i < 8; i++) I.pluck(T + i * 0.12, [72, 74, 76, 77, 79, 81, 84, 86][i], 0.035, (i % 2 ? 0.4 : -0.4), 0.3); });
+  S(GUARD - 1.5, (I, T) => I.riser(T, 1.5, 0.05));
+
+  // Guardian Pass: breakdown → hero (slow) → merits build
+  S(GUARD, (I, T, b, r) => I.pad(T, [46, 53, 57, 62, 69], r, 0.03, 2000, 0.8), HERO - GUARD + 0.1);
+  S(GUARD, (I, T) => I.bell(T, 77, 0.045, 2.4));
+  const PENTA = [65, 67, 69, 72, 74, 77, 79, 81, 84];
+  for (let i = 0; i < 9; i++) S(cards + i * 0.07, (I, T) => I.bell(T, PENTA[i] + 12, 0.032, 1.4, (i - 4) / 5));
+  for (let t = GUARD; t < HERO; t += 0.5) S(t, (I, T) => I.shaker(T, 0.014, ((t * 2) % 2 ? 0.3 : -0.3)));
+  S(HERO - 0.5, (I, T) => I.riser(T, 0.5, 0.04));
+  S(HERO, (I, T) => I.hit(T, 0.6));
+  S(HERO, (I, T, b, r) => I.pad(T, [53, 57, 60, 64, 69, 72], r, 0.034, 2800, 0.5), MER - HERO + 0.1);
+  [[0.5, 84], [1.5, 81], [2.25, 79], [2.75, 81], [3.5, 77]].forEach(([d, m]) => S(HERO + d, (I, T) => I.bell(T, m, 0.045, 2.2, 0.2)));
+  for (let i = 0; i < 8; i++) S(HERO + i * 0.5, (I, T) => I.pluck(T, [65, 69, 72, 76][i % 4] + 12, 0.03, (i % 2 ? 0.3 : -0.3), 0.6));
+  S(MER, (I, T, b, r) => I.pad(T, [46, 53, 58, 62, 65], r, 0.03, 2600, 0.3), FIN - MER + 0.05);
+  for (let i = 0; i < (FIN - MER) * 4; i++) {
+    const t = MER + i * BEAT / 2;
+    if (i % 2 === 0) S(t, (I, T) => I.kick(T, 0.45 + i * 0.012));
+    S(t, (I, T) => I.shaker(T, 0.018 + i * 0.002));
+    S(t + BEAT / 4, (I, T) => I.bass(T, 34, 0.2, 0.15));
+  }
+  for (let i = 0; i < 6; i++) S(merits + i * 0.1, (I, T) => I.pluck(T, [77, 79, 81, 84, 86, 89][i], 0.045, (i - 2.5) / 4, 0.5));
+  for (let i = 0; i < 8; i++) S(FIN - 1 + i * 0.125, (I, T) => I.clap(T, 0.03 + i * 0.01));
+  S(FIN - 1.4, (I, T) => I.riser(T, 1.4, 0.05));
+
+  // finale: warm resolve on F, unhurried bell motif, long gentle fade
+  S(FIN, (I, T) => { I.hit(T, 0.55); });
+  S(FIN, (I, T, b, r) => I.pad(T, [41, 53, 60, 64, 67, 69, 72], r, 0.032, 2200, 0.6), END - FIN);
+  S(FIN, (I, T) => I.bass(T, 41, 3.4, 0.18));
+  [[1.4, 77], [1.85, 81], [2.3, 84], [3.2, 89]].forEach(([d, m], i) => S(FIN + d, (I, T) => I.bell(T, m, 0.042, 2.8, (i - 1.5) * 0.35)));
+  for (let i = 0; i < 10; i++) S(FIN + 1.5 + i * 0.5, (I, T) => I.pluck(T, [72, 76, 79, 84][i % 4], 0.03 * (1 - i / 12), (i % 2 ? 0.35 : -0.35), 0.6));
+  S(END - 1.7, (I, T, b) => { b.master.gain.setValueAtTime(b.master.gain.value, T); b.master.gain.linearRampToValueAtTime(0.0001, T + 1.6); });
   EVT.sort((a, b) => a.t - b.t);
 }
 
-function impulseBuf(ctx, sec = 3.4, decay = 2.6) {
+function impulseBuf(ctx, sec = 2.4, decay = 3.0) {
   const r = ctx.sampleRate, len = Math.floor(r * sec), b = ctx.createBuffer(2, len, r);
   for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (hash(i * 1.37 + ch * 91.3) * 2 - 1) * Math.pow(1 - i / len, decay); }
   return b;
@@ -183,16 +165,17 @@ function audioSession(ctx, out, offset = 0, lead = 0.12) {
   const T0 = ctx.currentTime + lead - offset;
   const outG = ctx.createGain(); outG.connect(out);
   const comp = ctx.createDynamicsCompressor();
-  comp.threshold.value = -14; comp.knee.value = 10; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.25;
+  comp.threshold.value = -16; comp.knee.value = 12; comp.ratio.value = 3; comp.attack.value = 0.005; comp.release.value = 0.2;
   comp.connect(outG);
-  const master = ctx.createGain(); master.gain.value = 0.9; master.connect(comp);
-  const music = ctx.createGain(); music.connect(master);
+  const master = ctx.createGain(); master.gain.value = 0.95; master.connect(comp);
+  const musicLP = ctx.createBiquadFilter(); musicLP.type = 'lowpass'; musicLP.frequency.value = 18000; musicLP.Q.value = 0.7; musicLP.connect(master);
+  const music = ctx.createGain(); music.connect(musicLP);
   const rev = ctx.createConvolver(); rev.buffer = impulseBuf(ctx);
-  const revOut = ctx.createGain(); revOut.gain.value = 0.36; rev.connect(revOut); revOut.connect(master);
+  const revOut = ctx.createGain(); revOut.gain.value = 0.3; rev.connect(revOut); revOut.connect(master);
   const delay = ctx.createDelay(1.5); delay.delayTime.value = BEAT * 0.75;
-  const fb = ctx.createGain(); fb.gain.value = 0.3; delay.connect(fb); fb.connect(delay);
-  const dOut = ctx.createGain(); dOut.gain.value = 0.3; delay.connect(dOut); dOut.connect(master);
-  const bus = { master, music, rev, delay };
+  const fb = ctx.createGain(); fb.gain.value = 0.28; delay.connect(fb); fb.connect(delay);
+  const dOut = ctx.createGain(); dOut.gain.value = 0.26; delay.connect(dOut); dOut.connect(master);
+  const bus = { master, music, musicLP, rev, delay };
   const I = instruments(ctx, bus);
   let idx = 0;
   const now = T0 + offset;

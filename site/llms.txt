@@ -4,7 +4,7 @@
 
 - 官网：https://claudeshield.cn/
 - 源码：https://github.com/luvio-arlan/claude-shield
-- 最新版本：v4.4.1 · https://github.com/luvio-arlan/claude-shield/releases/latest
+- 最新版本：Claude Shield 1.0（安装包构建号 v4.4.1）· https://github.com/luvio-arlan/claude-shield/releases/latest
 - 系统要求：macOS 13+ · Apple Silicon（内置 Aegis 浏览器需 macOS 14+）
 - Agent Skill：https://github.com/luvio-arlan/claude-shield/blob/main/SKILL.md
 

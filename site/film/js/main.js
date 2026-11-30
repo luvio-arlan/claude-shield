@@ -17,14 +17,21 @@ function play(from = cur) {
   ensureAudio(); actx.resume();
   if (sess) sess.stop();
   if (from >= DUR - 0.05) from = 0;
-  cur = from; sess = audioSession(actx, outNode, from);
+  cur = from; sess = audioSession(actx, outNode, from); cur = from;
   playing = true; document.body.classList.add('playing');
 }
 function pause() { if (sess) { sess.stop(); sess = null; } playing = false; document.body.classList.remove('playing'); }
-function seek(t) { cur = clamp(t, 0, DUR); if (playing) play(cur); }
+function seek(t) { cur = clamp(t, 0, DUR); if (playing) play(cur); else renderAt(cur); }
+// Smooth film clock: audio-locked, but interpolated between audio callbacks
+// (getOutputTimestamp) so frames advance evenly instead of in audio-quantum steps.
+function filmNow() {
+  const ts = actx.getOutputTimestamp ? actx.getOutputTimestamp() : null;
+  if (ts && ts.contextTime > 0 && ts.performanceTime > 0) return ts.contextTime + (performance.now() - ts.performanceTime) / 1000 - sess.T0;
+  return actx.currentTime - sess.T0;
+}
 function loop() {
   if (playing && sess) {
-    cur = actx.currentTime - sess.T0;
+    cur = Math.max(cur, filmNow());
     sess.pump(cur);
     if (cur >= DUR) { cur = DUR; pause(); if (rec) setTimeout(() => rec.stop(), 300); }
   }
@@ -77,13 +84,14 @@ window.__wavChunk = (i, size) => window.__wav.slice(i * size, (i + 1) * size);
 (async () => {
   buildScore();
   await buildTextures();
+  if (!Q.has('render')) for (let T = 0; T < DUR; T += 0.25) renderAt(T); // warm every sprite, texture and shader path
   window.__ready = true;
   if (Q.has('render')) { document.body.classList.add('headless'); renderAt(0); return; }
   document.body.classList.add('loaded');
   const still = Q.get('t');
   if (still != null) { cur = parseFloat(still) || 0; document.body.classList.add('started', 'still'); }
   $('go').onclick = () => { document.body.classList.add('started'); play(0); };
-  $('rec').onclick = () => { document.body.classList.add('started'); startRecording(); };
+  if ($('rec')) $('rec').onclick = () => { document.body.classList.add('started'); startRecording(); };
   $('pp').onclick = () => (playing ? pause() : play(cur));
   $('fs').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
   $('scrub').oninput = (e) => seek((+e.target.value / 1000) * DUR);
