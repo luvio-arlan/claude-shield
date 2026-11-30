@@ -109,6 +109,7 @@ void main(){
     c = vec4(uCol * g * ends * uEmis, 0.0); mask = 1.0;
   } else { // halo ring
     float r = length((vUv - 0.5) * 2.0); float g = exp(-abs(r - 0.92) * 60.0) + 0.25 * exp(-abs(r - 0.92) * 10.0);
+    g *= smoothstep(1.0, 0.95, r); // the quad's edge must carry zero light, or a hard rectangle shows when the ring is seen at an angle
     c = vec4(uCol * g * uEmis, 0.0); mask = 1.0;
   }
   // rim light just inside the rounded edge

@@ -12,8 +12,11 @@ const S = (t, f, d = 0) => EVT.push({ t, f, d });
 
 function instruments(ctx, bus) {
   const sr = ctx.sampleRate;
-  const NB = ctx.createBuffer(1, sr * 2, sr);
-  { const d = NB.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = hash(i * 0.917 + 3.3) * 2 - 1; }
+  const NB = cachedBuf('noise', sr, () => {
+    const b = ctx.createBuffer(1, sr * 2, sr), d = b.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = hash(i * 0.917 + 3.3) * 2 - 1;
+    return b;
+  });
   const G = (dest, v = 1) => { const g = ctx.createGain(); g.gain.value = v; g.connect(dest); return g; };
   const O = (type, f, T, dur, dest) => { const o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f, T); o.connect(dest); o.start(T); o.stop(T + dur + 0.1); return o; };
   const N = (T, dur, dest, rate = 1) => { const s = ctx.createBufferSource(); s.buffer = NB; s.loop = true; s.playbackRate.value = rate; s.connect(dest); s.start(T, (T * 0.731) % 1.5); s.stop(T + dur + 0.1); return s; };
@@ -154,10 +157,25 @@ function buildScore() {
   EVT.sort((a, b) => a.t - b.t);
 }
 
+// Big deterministic buffers are generated once (at load, off the playback path) and reused by every
+// session — building them synchronously inside play() froze the first frames of the film.
+const BUF_CACHE = new Map();
+function cachedBuf(key, sr, make) {
+  const k = `${key}@${sr}`;
+  if (!BUF_CACHE.has(k)) BUF_CACHE.set(k, make());
+  return BUF_CACHE.get(k);
+}
 function impulseBuf(ctx, sec = 2.4, decay = 3.0) {
-  const r = ctx.sampleRate, len = Math.floor(r * sec), b = ctx.createBuffer(2, len, r);
-  for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (hash(i * 1.37 + ch * 91.3) * 2 - 1) * Math.pow(1 - i / len, decay); }
-  return b;
+  return cachedBuf(`ir${sec}/${decay}`, ctx.sampleRate, () => {
+    const r = ctx.sampleRate, len = Math.floor(r * sec), b = ctx.createBuffer(2, len, r);
+    for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (hash(i * 1.37 + ch * 91.3) * 2 - 1) * Math.pow(1 - i / len, decay); }
+    return b;
+  });
+}
+function warmAudioBuffers(sr = 48000) {
+  const c = new OfflineAudioContext(2, sr, sr);
+  cachedBuf('noise', sr, () => { const b = c.createBuffer(1, sr * 2, sr), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = hash(i * 0.917 + 3.3) * 2 - 1; return b; });
+  impulseBuf(c);
 }
 // One playback session. Film time t ↔ context time T0 + t. Sustained events
 // that started before the seek point are resumed with their remaining length.

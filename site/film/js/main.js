@@ -97,6 +97,7 @@ window.__wavChunk = (i, size) => window.__wav.slice(i * size, (i + 1) * size);
 
 (async () => {
   buildScore();
+  warmAudioBuffers();
   await buildTextures();
   if (!Q.has('render')) for (let T = 0; T < DUR; T += 0.25) renderAt(T); // warm every sprite, texture and shader path
   window.__ready = true;
