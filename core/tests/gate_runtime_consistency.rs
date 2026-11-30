@@ -73,3 +73,73 @@ fn shell_rc_symlink_and_mode_survive_setup_and_uninstall_blocks() {
     assert_eq!(fs::metadata(&real).expect("stat").permissions().mode() & 0o777, 0o600);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Plain HTTP through the gate is vetted per request. A client that pipelines a second request
+/// (telemetry host) on the same connection must never get it to the upstream proxy.
+#[tokio::test]
+async fn pipelined_second_http_request_never_reaches_upstream() {
+    use claude_shield_core::proxy_gate::run_gate_daemon_with_listeners;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream, UnixListener};
+
+    let seen: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_port = up.local_addr().unwrap().port();
+    let seen_up = Arc::clone(&seen);
+    tokio::spawn(async move {
+        // Deliberately misbehaving upstream: keeps reading after the first request, like a
+        // proxy that ignores `Connection: close`.
+        while let Ok((mut s, _)) = up.accept().await {
+            let seen = Arc::clone(&seen_up);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let mut replied = false;
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 { break; }
+                    seen.lock().unwrap().extend_from_slice(&buf[..n]);
+                    if !replied {
+                        replied = true;
+                        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+                    }
+                }
+            });
+        }
+    });
+
+    let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = gate.local_addr().unwrap().port();
+    let sock = std::env::temp_dir().join(format!(
+        "cs-pipe-{}.sock",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let ipc = UnixListener::bind(&sock).unwrap();
+    let rt = GateRuntime::new(gate_port, up_port, true);
+    let rt_srv = Arc::clone(&rt);
+    let srv = tokio::spawn(async move { run_gate_daemon_with_listeners(gate, ipc, &sock, rt_srv).await });
+
+    let mut c = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
+    c.write_all(
+        b"GET http://claude.ai/a HTTP/1.1\r\nHost: claude.ai\r\n\r\nGET http://statsig.anthropic.com/x HTTP/1.1\r\nHost: statsig.anthropic.com\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut resp = [0u8; 256];
+    let n = c.read(&mut resp).await.unwrap();
+    assert!(String::from_utf8_lossy(&resp[..n]).contains("200 OK"));
+    // A second request sent later on the same connection is ignored as well.
+    let _ = c.write_all(b"GET http://statsig.anthropic.com/y HTTP/1.1\r\nHost: statsig.anthropic.com\r\n\r\n").await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let got = String::from_utf8_lossy(&seen.lock().unwrap()).to_string();
+    assert!(got.contains("claude.ai/a"), "first request must be forwarded: {got}");
+    assert!(!got.contains("statsig"), "pipelined telemetry request leaked upstream: {got}");
+
+    // Chunked uploads cannot be bounded, so the gate refuses them instead of guessing.
+    let mut ch = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
+    ch.write_all(b"POST http://claude.ai/p HTTP/1.1\r\nHost: claude.ai\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n").await.unwrap();
+    let n = ch.read(&mut resp).await.unwrap();
+    assert!(String::from_utf8_lossy(&resp[..n]).contains("501"));
+
+    rt.trigger_shutdown();
+    let _ = srv.await;
+}

@@ -12,6 +12,7 @@ pub mod fs_atomic;
 pub mod gate_ipc;
 pub mod gate_policy;
 pub mod guard;
+pub mod http_single;
 pub mod latency;
 pub mod patrol;
 pub mod pf_guard;

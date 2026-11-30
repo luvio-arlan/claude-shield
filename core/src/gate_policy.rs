@@ -615,6 +615,10 @@ pub fn format_connect_authority(host: &str, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ShieldConfig;
+    use crate::proxy_gate::GateRuntime;
+    use std::sync::Arc;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn telemetry_firewall_blocks_trackers_and_apexes_while_allowing_core_domains() {
@@ -684,5 +688,52 @@ mod tests {
         let text = String::from_utf8_lossy(&rewritten);
         assert!(text.contains("Connection: close\r\nProxy-Connection: close\r\n\r\nBODY"));
         assert!(!text.to_ascii_lowercase().contains("keep-alive"));
+    }
+
+    #[test]
+    fn gate_runtime_restores_persisted_fail_closed_state_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "claude-shield-gate-persist-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let mut cfg = ShieldConfig::from_home(dir.clone());
+        cfg.config_dir = dir.clone();
+        let _ = fs::create_dir_all(&dir);
+        let rt1 = GateRuntime::new_for_config(&cfg);
+        assert!(rt1.fast_control().0.is_open());
+        rt1.set_mode(GateMode::TrippedDrift, Some("ip_drift".to_string()));
+        drop(rt1);
+        let rt2 = GateRuntime::new_for_config(&cfg);
+        assert_eq!(rt2.fast_control().0, GateMode::TrippedDrift);
+        assert_eq!(rt2.current_reason().as_deref(), Some("ip_drift"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gate_cas_never_lets_concurrent_reload_resurrect_open_and_corrupt_state_fails_closed() {
+        let rt = GateRuntime::new(17991, 7897, true);
+        let reloader = {
+            let rt = Arc::clone(&rt);
+            std::thread::spawn(move || {
+                for i in 0..20_000u32 {
+                    rt.reload_policy(Some(7890 + (i % 7) as u16), Some(i % 2 == 0));
+                }
+            })
+        };
+        rt.set_mode(GateMode::TrippedDrift, Some("ip_drift".to_string()));
+        let _ = reloader.join();
+        let (mode, port, _) = rt.fast_control();
+        assert_eq!(mode, GateMode::TrippedDrift);
+        assert!((7890..7897).contains(&port));
+
+        assert_eq!(GateMode::from_persisted("").0, GateMode::TrippedDrift);
+        assert_eq!(GateMode::from_persisted("open\n").0, GateMode::Open);
+        assert_eq!(
+            GateMode::from_persisted_for_boot("boot=OLD-BOOT|open\n", "NEW-BOOT"),
+            (GateMode::FrozenSleep, Some("boot_unverified".to_string()))
+        );
+        let (m, r) = GateMode::from_persisted("\u{0}garbage");
+        assert_eq!(m, GateMode::TrippedDrift);
+        assert_eq!(r.as_deref(), Some("state_corrupt"));
     }
 }

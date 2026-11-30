@@ -387,3 +387,15 @@
 - **评估后没改**：任何本地进程都能发 `enterSpace` 分布式通知触发切换空间。沙盒 App 发分布式通知时带不了 `userInfo`，触发不了；没有沙盒的同用户进程本来就能直接运行 `claude-shield-core`，加令牌也挡不住它，所以没有加。
 - 护栏：新增 `scripts/garden_guard/honesty_rules.py`：`FRAUD_WEIGHT_LABELS`、`NO_PYTHON_SHIM_PROMPT`、`NO_TRAPPING_PORT_CAST`、`CORE_CLI_TIMEOUT`、`TZ_UNKNOWN_NOT_GREEN`、`ECS_ONLY_NOT_VERIFIED`、`AEGIS_WEBRTC_VERIFIED`、`AEGIS_STORE_LOAD_BEFORE_SAVE`。
 - 验证：`./scripts/check.sh` 全部通过；`dev-reload.sh` 后两项 Aegis 冒烟测试通过（时区 America/Los_Angeles、页面与 Worker 都是 en-US、WebRTC 不存在、claude.ai 登录页正常加载）。用户在真实运行的 App 里确认了防护记录：睡眠单独成行（「电脑进入睡眠，已暂停访问 · 睡眠期间拦下 N 次后台连接」），当天标题写「断流 1 · 均 16 秒复原 · 睡眠暂停 3 次」，睡眠不计入断流和复原；没网的巡检显示「这次没有检测 · 未检测」，展开后能看到原因和旧版本当时做过的处理。
+
+### 复查：之前「有意没改」的遗留项（2026-11-29）
+
+- **普通 HTTP 连发绕过遥测拦截——已修**：闸门只对每条连接的第一个请求做主机 / 遥测检查，之后的数据原样转发，所以同一连接上连发的第二个请求（例如发往遥测域名）不会被检查。现在普通 HTTP 只放行「第一个请求的头 + `Content-Length` 声明的正文」，多出来的连发字节丢弃，之后客户端方向不再转发；无法确定长度的请求（`Transfer-Encoding`、重复或冲突的 `Content-Length`）直接回 501 拒绝。新模块 `http_single.rs`；测试 `pipelined_second_http_request_never_reaches_upstream`（上游故意不遵守 `Connection: close`）。
+- 雷达的 mihomo 监听连不上 Clash Verge 服务模式：早已改为走 `mihomo_ctl`（见 `MihomoEventMonitor`），此条遗留已不成立。
+- `enterSpace` 通知不加令牌：重新评估后结论不变（见上文「评估后没改」）。
+
+
+### v4.4.1 闸门加固补丁（2026-11-29）
+
+- 普通 HTTP 连发绕过遥测拦截已修：闸门只放行每条连接的第一个请求（头 + `Content-Length` 声明的正文），多出的连发字节丢弃；无法确定长度的请求回 501。详见上一节与 `http_single.rs`。
+- 清理：版本号统一为 4.4.1（`Cargo.toml` / `Cargo.lock` / `Updater.swift` / README / SKILL）；仓库内无 TODO、调试输出和多余文件；GitHub 只保留 `main` 一个分支，没有未合并的 PR。

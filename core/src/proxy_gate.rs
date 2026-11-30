@@ -1,11 +1,12 @@
 use crate::config::ShieldConfig;
+use crate::http_single::{http_request_body_len, relay_single_http_request, single_request_payload};
 use crate::gate_ipc::{GateControlRequest, GateControlResponse, ProxyGateStatus};
 pub use crate::gate_policy::GateMode;
 use crate::gate_policy::{
     abort_tcp_stream, accept_error_backoff, dial_upstream_connect, extract_http_target_host_port, format_mode_state_line,
     format_recent_audit, is_blocked_telemetry_host, is_self_loop_target, is_valid_proxy_host,
     pack_ctrl, parse_socks5_connect_request, persist_mode_atomic,
-    rewrite_http_head_connection_close, sanitize_header_value, send_socks5_reply, unpack_ctrl,
+    sanitize_header_value, send_socks5_reply, unpack_ctrl,
     verify_ipc_peer_uid, write_all_or_cut, RawAuditEntry,
 };
 use std::collections::VecDeque;
@@ -97,11 +98,11 @@ impl GateRuntime {
 
     /// Lock-free, allocation-free hot-path control snapshot.
     #[inline]
-    fn fast_control(&self) -> (GateMode, u16, bool) {
+    pub(crate) fn fast_control(&self) -> (GateMode, u16, bool) {
         unpack_ctrl(self.packed_ctrl.load(Ordering::Acquire))
     }
 
-    fn current_reason(&self) -> Option<String> {
+    pub(crate) fn current_reason(&self) -> Option<String> {
         self.reason.read().ok().and_then(|g| g.clone())
     }
 
@@ -235,6 +236,7 @@ async fn relay_with_zero_ms_cut(
     mut client: TcpStream,
     mut upstream: TcpStream,
     mut cut_rx: watch::Receiver<u64>,
+    single_request_body: Option<u64>,
 ) {
     if !rt.fast_control().0.is_open() {
         abort_tcp_stream(client);
@@ -243,9 +245,13 @@ async fn relay_with_zero_ms_cut(
     }
 
     rt.active_tunnels.fetch_add(1, Ordering::Relaxed);
-    let was_cut = tokio::select! {
-        _ = tokio::io::copy_bidirectional_with_sizes(&mut client, &mut upstream, COPY_BUF_SIZE, COPY_BUF_SIZE) => false,
-        _ = cut_rx.changed() => true,
+    let was_cut = if let Some(body) = single_request_body {
+        relay_single_http_request(&mut client, &mut upstream, body, &mut cut_rx, COPY_BUF_SIZE).await
+    } else {
+        tokio::select! {
+            _ = tokio::io::copy_bidirectional_with_sizes(&mut client, &mut upstream, COPY_BUF_SIZE, COPY_BUF_SIZE) => false,
+            _ = cut_rx.changed() => true,
+        }
     };
     rt.active_tunnels.fetch_sub(1, Ordering::Relaxed);
     if was_cut {
@@ -373,7 +379,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
                 }
                 rt.total_allowed.fetch_add(1, Ordering::Relaxed);
                 rt.record_audit(&host, port, "CONNECT", "allowed");
-                relay_with_zero_ms_cut(rt, client, upstream, cut_rx).await;
+                relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None).await;
             }
             Some(Err(_)) => {
                 rt.record_audit(&host, port, "CONNECT", "upstream_error");
@@ -383,6 +389,11 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             }
         }
     } else {
+        let Some(body_len) = http_request_body_len(&head_str) else {
+            rt.record_audit(&host, port, "HTTP", "blocked_invalid");
+            let _ = client.write_all(b"HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+            return;
+        };
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
         let connect_res = tokio::select! {
             r = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr)) => Some(r),
@@ -410,7 +421,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             return;
         }
         let _ = upstream.set_nodelay(true);
-        let rewritten = rewrite_http_head_connection_close(&head, header_end);
+        let (rewritten, body_left) = single_request_payload(&head, header_end, body_len);
         if let Err(cut) = write_all_or_cut(&mut upstream, &rewritten, &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await {
             if !cut {
                 rt.record_audit(&host, port, "HTTP", "upstream_error");
@@ -420,7 +431,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         }
         rt.total_allowed.fetch_add(1, Ordering::Relaxed);
         rt.record_audit(&host, port, "HTTP", "allowed");
-        relay_with_zero_ms_cut(rt, client, upstream, cut_rx).await;
+        relay_with_zero_ms_cut(rt, client, upstream, cut_rx, Some(body_left)).await;
     }
 }
 
@@ -484,7 +495,7 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
             }
             rt.total_allowed.fetch_add(1, Ordering::Relaxed);
             rt.record_audit(&host, port, "SOCKS5", "allowed");
-            relay_with_zero_ms_cut(rt, client, upstream, cut_rx).await;
+            relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None).await;
         }
         Some(Err(_)) => {
             rt.record_audit(&host, port, "SOCKS5", "upstream_error");
@@ -749,52 +760,5 @@ mod tests {
 
         rt.trigger_shutdown();
         let _ = srv.await;
-    }
-
-    #[test]
-    fn gate_runtime_restores_persisted_fail_closed_state_across_restart() {
-        let dir = std::env::temp_dir().join(format!(
-            "claude-shield-gate-persist-{}",
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        let mut cfg = ShieldConfig::from_home(dir.clone());
-        cfg.config_dir = dir.clone();
-        let _ = fs::create_dir_all(&dir);
-        let rt1 = GateRuntime::new_for_config(&cfg);
-        assert!(rt1.fast_control().0.is_open());
-        rt1.set_mode(GateMode::TrippedDrift, Some("ip_drift".to_string()));
-        drop(rt1);
-        let rt2 = GateRuntime::new_for_config(&cfg);
-        assert_eq!(rt2.fast_control().0, GateMode::TrippedDrift);
-        assert_eq!(rt2.current_reason().as_deref(), Some("ip_drift"));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn gate_cas_never_lets_concurrent_reload_resurrect_open_and_corrupt_state_fails_closed() {
-        let rt = GateRuntime::new(17991, 7897, true);
-        let reloader = {
-            let rt = Arc::clone(&rt);
-            std::thread::spawn(move || {
-                for i in 0..20_000u32 {
-                    rt.reload_policy(Some(7890 + (i % 7) as u16), Some(i % 2 == 0));
-                }
-            })
-        };
-        rt.set_mode(GateMode::TrippedDrift, Some("ip_drift".to_string()));
-        let _ = reloader.join();
-        let (mode, port, _) = rt.fast_control();
-        assert_eq!(mode, GateMode::TrippedDrift);
-        assert!((7890..7897).contains(&port));
-
-        assert_eq!(GateMode::from_persisted("").0, GateMode::TrippedDrift);
-        assert_eq!(GateMode::from_persisted("open\n").0, GateMode::Open);
-        assert_eq!(
-            GateMode::from_persisted_for_boot("boot=OLD-BOOT|open\n", "NEW-BOOT"),
-            (GateMode::FrozenSleep, Some("boot_unverified".to_string()))
-        );
-        let (m, r) = GateMode::from_persisted("\u{0}garbage");
-        assert_eq!(m, GateMode::TrippedDrift);
-        assert_eq!(r.as_deref(), Some("state_corrupt"));
     }
 }
