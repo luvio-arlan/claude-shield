@@ -139,7 +139,7 @@ const SHOTS_LIST = [
     stage(F, [0.09, 0.08, 0.06], 5); F.bg.beam = 0.9 * seg(l, 1.5, 4); F.bg.beamX = 0.5; F.bg.glowP = [0.5, 0.62];
     glow(F, 0, 2.4, -1.6, 8, [0.85, 0.55, 0.38], 0.55 * seg(l, 0.6, 3));
     put(F, { mode: 5, pos: [0, 2.4, -0.3], w: lerp(2.0, 3.1, seg(l, 1.6, 6.5, E.o3)), h: lerp(2.0, 3.1, seg(l, 1.6, 6.5, E.o3)), col: [1, 0.75, 0.55], emis: 1.4, a: win(l, 1.6, 6.5, 0.6, 1) });
-    panel(F, 'icon', 0, 2.4, 0, 1.8, { r: 0.4, rim: 0.5, rimC: [1.2, 1.1, 1.0], sweep: lerp(-0.4, 1.7, seg(l, 2.4, 3.8, E.io)), sweepW: 0.16 });
+    panel(F, 'icon', 0, 2.4, 0, 1.8, { r: 0.4, rim: 0.4, rimC: [0.8, 0.74, 0.68], col: [0.84, 0.84, 0.84], sweep: lerp(-0.5, 1.8, seg(l, 2.2, 4.4, E.io)), sweepW: 0.24, sweepC: [0.42, 0.38, 0.34] });
     F.post.flash = 0.85 * Math.pow(1 - seg(l, 0, 0.55, E.o3), 2); F.post.streakC = [1, 0.7, 0.5];
     caption(l, 3.4, 6.5, { title: 'Claude Shield', body: [], x: W / 2, y: 880, align: 'center', size: 112 });
     const r = reveal(l, 3.8, 6.5); txt('1.0  ·  正式发布', W / 2, 940 + r.dy, { size: 28, w: 600, font: F_MONO, ls: 12, col: '#38D59A', align: 'center', a: r.a, wipe: r.wipe });
