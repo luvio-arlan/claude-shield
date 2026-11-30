@@ -24,6 +24,15 @@
 
 `site/` 变更同时也会由 `.github/workflows/pages.yml` 发布到 GitHub Pages（备用通道，可按需关闭）。
 
+## CI 自动部署
+
+`.github/workflows/deploy-site.yml`：push 到 `main` 且改动了 `site/**` 时自动 rsync；也可在 Actions 里手动触发（workflow_dispatch）。
+
+- GitHub Secrets：`DEPLOY_SSH_KEY`（专用部署私钥）、`DEPLOY_KNOWN_HOSTS`（固定服务器主机指纹）、`DEPLOY_HOST`。
+- 该公钥在服务器 `/root/.ssh/authorized_keys` 里带 `restrict,command="rrsync /var/www/claudeshield"`，只能 rsync 到站点目录，不能开 shell。注释标记为 `github-actions-claudeshield-site`。
+- 轮换密钥：本地生成新 ed25519 → 替换 authorized_keys 里那一行 → `gh secret set DEPLOY_SSH_KEY < key` → 删除本地私钥。
+- 私钥绝不进仓库（仓库是公开的）。
+
 ## 规则（Agent 必读）
 
 1. 服务器与其他项目共用 nginx：**只增改 `claudeshield.cn` 相关文件**，不得改动其他 `sites-enabled/*`、`conf.d/*`。改 nginx 前先 `nginx -t`，再 `nginx -s reload`。
