@@ -8,7 +8,7 @@
 | --- | --- |
 | 服务器 | 阿里云 ECS `120.26.147.100`，Ubuntu 22.04，与其他项目（echoxai.net 等）**共用** |
 | 登录 | 仅 SSH 密钥（密码登录已关闭）。本机别名 `talent-ecs`（`~/.ssh/config`，root，`IdentityFile ~/.ssh/id_ed25519_people_ai`） |
-| 站点根目录 | `/var/www/claudeshield/`（纯静态，对应仓库 `site/`，不含 `CNAME`） |
+| 站点根目录 | `/var/www/claudeshield/`（纯静态，对应仓库 `site/`） |
 | nginx 配置 | `/etc/nginx/sites-enabled/claudeshield.cn`（80 → 301 到 `https://claudeshield.cn`；`www` → 301 主域名；443 ssl http2 + HSTS + gzip；`/assets/` 缓存 30 天） |
 | 证书 | Let's Encrypt ECC，acme.sh（`/root/.acme.sh/claudeshield.cn_ecc/`），已安装到 `/etc/nginx/ssl/claudeshield.cn.{crt,key}`，自动续期并 reload nginx；HTTP-01 验证目录 `/var/www/html` |
 | DNS | `claudeshield.cn` 与 `www` 的 A 记录 → `120.26.147.100` |
@@ -22,7 +22,7 @@
 ./scripts/deploy-site.sh             # 同步并检查 HTTP 状态
 ```
 
-`site/` 变更同时也会由 `.github/workflows/pages.yml` 发布到 GitHub Pages（备用通道，可按需关闭）。
+服务器是唯一的发布通道：已移除 GitHub Pages 工作流与 `site/CNAME`，不要再加回来（会重复发布并因未启用 Pages 而失败）。
 
 ## CI 自动部署
 

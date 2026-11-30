@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 HOST="${DEPLOY_HOST:-talent-ecs}"
 REMOTE_DIR="/var/www/claudeshield/"
-FLAGS=(-az --delete --exclude CNAME)
+FLAGS=(-az --delete)
 [[ "${1:-}" == "--dry-run" ]] && FLAGS+=(--dry-run -v)
 
 rsync "${FLAGS[@]}" -e "ssh -o BatchMode=yes" site/ "${HOST}:${REMOTE_DIR}"
