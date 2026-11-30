@@ -386,4 +386,4 @@
 - **端口输入框填超大数字不再闪退**：`CoreWorkerClient.detectEnvironment` 里 `Int32(port)` 遇到超出范围的数字会直接崩溃；现在只把 1–65535 的端口交给内核，其他按「自动扫描」处理。
 - **评估后没改**：任何本地进程都能发 `enterSpace` 分布式通知触发切换空间。沙盒 App 发分布式通知时带不了 `userInfo`，触发不了；没有沙盒的同用户进程本来就能直接运行 `claude-shield-core`，加令牌也挡不住它，所以没有加。
 - 护栏：新增 `scripts/garden_guard/honesty_rules.py`：`FRAUD_WEIGHT_LABELS`、`NO_PYTHON_SHIM_PROMPT`、`NO_TRAPPING_PORT_CAST`、`CORE_CLI_TIMEOUT`、`TZ_UNKNOWN_NOT_GREEN`、`ECS_ONLY_NOT_VERIFIED`、`AEGIS_WEBRTC_VERIFIED`、`AEGIS_STORE_LOAD_BEFORE_SAVE`。
-- 验证：`./scripts/check.sh` 全部通过；`dev-reload.sh` 后两项 Aegis 冒烟测试通过（时区 America/Los_Angeles、页面与 Worker 都是 en-US、WebRTC 不存在、claude.ai 登录页正常加载）。**还没做**：在真实运行的 App 里查看防护记录的「睡眠暂停」行和可展开的巡检行（这次会话用不了屏幕操作）。
+- 验证：`./scripts/check.sh` 全部通过；`dev-reload.sh` 后两项 Aegis 冒烟测试通过（时区 America/Los_Angeles、页面与 Worker 都是 en-US、WebRTC 不存在、claude.ai 登录页正常加载）。用户在真实运行的 App 里确认了防护记录：睡眠单独成行（「电脑进入睡眠，已暂停访问 · 睡眠期间拦下 N 次后台连接」），当天标题写「断流 1 · 均 16 秒复原 · 睡眠暂停 3 次」，睡眠不计入断流和复原；没网的巡检显示「这次没有检测 · 未检测」，展开后能看到原因和旧版本当时做过的处理。
