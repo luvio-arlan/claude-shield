@@ -21,7 +21,7 @@
 <script>
   (() => { const s = localStorage.getItem('cs-theme'); document.documentElement.dataset.theme = s || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); })();
 </script>
-<link rel="stylesheet" href="styles.css?v=1.0.7" />
+<link rel="stylesheet" href="styles.css?v=1.0.9" />
 <script type="application/ld+json">
 { "@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Claude Shield", "softwareVersion": "1.0",
   "operatingSystem": "macOS 13+", "applicationCategory": "SecurityApplication", "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
@@ -150,7 +150,37 @@
         <button role="tab" aria-selected="false" data-shot="win-phone">手机体检</button>
         <button role="tab" aria-selected="false" data-shot="win-menubar">菜单栏</button>
       </div>
-      <figure class="shot reveal"><div class="shot-frame" data-sl="scale"><img id="shotImg" src="assets/win-radar.jpg" alt="实时雷达" width="1800" height="1369" loading="lazy" /></div></figure>
+      <figure class="shot reveal"><div class="shot-frame" data-sl="scale"><div id="winEvents" class="win-events" hidden aria-label="防护记录">
+          <div class="we-hero">
+            <div class="we-top">
+              <canvas id="weCard" width="584" height="366" aria-label="守护者通行证 LV.4"></canvas>
+              <div class="we-sum">
+                <div class="we-row"><span class="we-st"><i></i>静默守护中</span><span class="we-seg"><b>本周</b><u>近 30 天</u></span></div>
+                <div class="we-big"><strong>5</strong><span>次风险本周已挡下</span></div>
+                <p>2 次网络波动全部瞬间切流，平均 20 分钟复原，暂停期挡下 3 次后台重连。</p>
+                <div class="we-stats"><div><b>2</b><small>自动断流</small></div><div><b>3</b><small>拦截泄露</small></div><div><b>20 分钟</b><small>平均复原</small></div><div><b>42</b><small>拦截遥测</small></div></div>
+              </div>
+            </div>
+            <div class="we-road">
+              <div class="we-road-h"><b>晋升之路</b><span>战力 230 · 距 LV.5 曜变观星 还差 120</span><em>查看全部卡面 ›</em></div>
+              <ol id="weRoad"></ol>
+            </div>
+          </div>
+          <div class="we-list">
+            <section><h6>今天</h6>
+              <div><i class="g">✓</i><span>自动巡检通过</span><time>21:30</time></div>
+              <div><i class="g">◉</i><span>拦截了 42 次遥测上报</span><time>20:55</time></div>
+              <div><i class="a">☾</i><span>电脑唤醒时自动暂停访问</span><em>✓ 已恢复 · 暂停 20 秒</em><time>20:15</time></div>
+            </section>
+            <section><h6>昨天</h6>
+              <div><i class="g">⇄</i><span>已自动切换到同地区的更好节点</span><time>22:17</time></div>
+              <div><i class="a">✋</i><span>暂停期间拦截了 3 次连接尝试</span><time>21:37</time></div>
+              <div><i class="a">⚡</i><span>出口 IP 变化，已自动断开 Claude 流量</span><em>✓ 已恢复 · 暂停 40 分钟</em><time>21:35</time></div>
+            </section>
+          </div>
+          <p class="we-foot">防护记录只保存在这台 Mac 上，只记录事件类别和次数，不记录你访问的网址或内容。</p>
+        </div>
+        <img id="shotImg" src="assets/win-radar.jpg" alt="实时雷达" width="1800" height="1369" loading="lazy" /></div></figure>
     </div>
   </section>
 
@@ -295,6 +325,6 @@
 </div>
 
 <script src="film/js/guardian.js?v=1.0.3"></script>
-<script src="app.js?v=1.0.3"></script>
+<script src="app.js?v=1.0.4"></script>
 </body>
 </html>

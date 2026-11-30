@@ -13,7 +13,7 @@ const DUR = KNOTS[KNOTS.length - 1][0];
 const KM = (() => {
   const n = KNOTS.length, d = [], m = [];
   for (let i = 0; i < n - 1; i++) d[i] = (KNOTS[i + 1][1] - KNOTS[i][1]) / (KNOTS[i + 1][0] - KNOTS[i][0]);
-  m[0] = d[0]; m[n - 1] = d[n - 2];
+  m[0] = d[0] * 0.55; m[n - 1] = d[n - 2]; // ease into the opening instead of starting at full speed
   for (let i = 1; i < n - 1; i++) m[i] = (d[i - 1] + d[i]) / 2;
   for (let i = 0; i < n - 1; i++) { const a = m[i] / d[i], b2 = m[i + 1] / d[i], q = a * a + b2 * b2; if (q > 9) { const k = 3 / Math.sqrt(q); m[i] = k * a * d[i]; m[i + 1] = k * b2 * d[i]; } }
   return m;
@@ -118,10 +118,17 @@ const SHOTS_LIST = [
   { a: 0, b: 6.5, run(F, l) {
     F.cam = { eye: [0, 1.7, 9 - l * 0.32], tgt: [0, 1.7, 0], fov: 30 };
     stage(F, [0.02, 0.05, 0.045], 4); F.floor.a = 0.9; F.bg.fog = 0.3; F.dust.a = 0.5;
-    const grow = seg(l, 0.5, 4.4, E.cine), open = seg(l, 5.2, 6.5, E.i3);
-    put(F, { mode: 3, pos: [0, 1.7, 0], w: lerp(0.3, 15, grow), h: lerp(0.09, 1.4, open), col: [0.6, 1, 0.88], emis: 2.6 * seg(l, 0.3, 1.2) + open * 6 });
-    glow(F, 0, 1.7, 0.05, lerp(0.8, 4, grow) + open * 8, JADE, 0.9 * seg(l, 0.3, 1.5) + open * 3);
-    F.post.streak = 0.9; F.post.flash = Math.pow(open, 3) * 0.7;
+    // ignition: a single point of warm light, then it stretches into layered lines (jade core, ember halo, hairline echoes)
+    const ign = seg(l, 0.0, 1.1, E.o3), grow = seg(l, 0.7, 4.6, E.cine), open = seg(l, 5.3, 6.5, E.i3);
+    put(F, { mode: 3, pos: [0, 1.7, 0], w: lerp(0.3, 15, grow), h: lerp(0.09, 1.4, open), col: [0.6, 1, 0.88], emis: 2.6 * ign + open * 6 });
+    [[0.34, 0.55, 0.9], [-0.3, 0.45, 1.3], [0.7, 0.28, 1.7], [-0.62, 0.22, 2.1]].forEach(([dy, e, d]) => {
+      const k = seg(l, d, d + 2.2, E.cine);
+      put(F, { mode: 3, pos: [0, 1.7 + dy * (1 - open * 0.6), -0.05], w: lerp(0.2, 11, k), h: 0.035, col: [0.55, 0.95, 0.85], emis: e * seg(l, d, d + 0.8) * (1 - open) });
+    });
+    glow(F, 0, 1.7, 0.05, lerp(0.8, 4, grow) + open * 5, JADE, 0.9 * ign + open * 1.6);
+    glow(F, 0, 1.7, -0.6, lerp(1.5, 7, grow), SPARK, 0.32 * seg(l, 0.9, 3.2) * (1 - open));
+    put(F, { mode: 5, pos: [0, 1.7, -0.2], w: lerp(0.6, 6, open), h: lerp(0.6, 6, open), col: [0.85, 0.65, 0.5], emis: 0.6, a: open * (1 - seg(l, 6.1, 6.5)) * 0.7 });
+    F.post.streak = 0.9; F.post.flash = Math.pow(open, 3) * 0.7; F.post.ca = 0.9; F.post.vig = 1.0;
     const r = reveal(l, 1.6, 5.6);
     txt('每一次连接，都值得被认真对待。', W / 2, 640 + r.dy, { size: 52, w: 300, ls: 10, align: 'center', a: r.a, wipe: r.wipe, col: '#E9EEEC' });
   } },
@@ -360,10 +367,11 @@ function renderAt(T) {
   s.run(F, t - s.a);
   for (const [c, kind, w] of CUTS) {
     const d = t - c;
-    if (kind === 'dip') F.post.fade *= sstep01(Math.abs(d), 0, w);
-    else if (d < 0 && d > -0.18) F.post.flash = Math.max(F.post.flash, 0.7 * (1 + d / 0.18));
+    // dips breathe: wider, smootherstep dip with a soft bloom lift so cuts glide instead of blink
+    if (kind === 'dip') { const x = clamp(Math.abs(d) / Math.max(w * 1.6, 0.4)); const s = x * x * x * (x * (x * 6 - 15) + 10); F.post.fade *= 0.06 + 0.94 * s; F.post.bloom += 0.25 * (1 - s); }
+    else if (d < 0 && d > -0.3) { const u = 1 + d / 0.3; F.post.flash = Math.max(F.post.flash, 0.7 * u * u); }
   }
-  if (t < 0.6) F.post.fade *= t / 0.6;
+  if (t < 1.2) { const x = t / 1.2; F.post.fade *= x * x * (3 - 2 * x); }
   F.dust.c = F.cam.tgt;
   F.hudDirty = HUD_DIRTY || HUD_HAD; HUD_HAD = HUD_DIRTY;
   if (NOHUD) F.post.hudA = 0;

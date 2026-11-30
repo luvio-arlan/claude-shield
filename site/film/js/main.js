@@ -13,14 +13,23 @@ function ensureAudio() {
   actx = new AudioContext({ latencyHint: 'playback', sampleRate: 48000 });
   outNode = actx.createGain(); outNode.connect(actx.destination);
 }
+let lastNow = 0, playToken = 0;
 function play(from = cur) {
-  ensureAudio(); actx.resume();
-  if (sess) sess.stop();
+  ensureAudio();
+  if (sess) { sess.stop(); sess = null; }
   if (from >= DUR - 0.05) from = 0;
-  cur = from; sess = audioSession(actx, outNode, from); cur = from;
-  playing = true; document.body.classList.add('playing');
+  cur = from; playing = false;
+  // Start the film clock only once the audio device is really running; otherwise T0 is computed
+  // against a frozen context clock and the first frames skip forward when the device wakes up.
+  const token = ++playToken;
+  Promise.resolve(actx.resume()).then(() => {
+    if (token !== playToken) return;
+    sess = audioSession(actx, outNode, from);
+    lastNow = performance.now();
+    playing = true; document.body.classList.add('playing');
+  });
 }
-function pause() { if (sess) { sess.stop(); sess = null; } playing = false; document.body.classList.remove('playing'); }
+function pause() { playToken++; if (sess) { sess.stop(); sess = null; } playing = false; document.body.classList.remove('playing'); }
 function seek(t) { cur = clamp(t, 0, DUR); if (playing) play(cur); else renderAt(cur); }
 // Smooth film clock: audio-locked, but interpolated between audio callbacks
 // (getOutputTimestamp) so frames advance evenly instead of in audio-quantum steps.
@@ -31,7 +40,12 @@ function filmNow() {
 }
 function loop() {
   if (playing && sess) {
-    cur = Math.max(cur, filmNow());
+    // Frame-paced clock slaved gently to audio: advance by wall time (even frames), then bleed off
+    // drift against the audio clock; hard-resync only on a real glitch (tab stall, device change).
+    const now = performance.now(), dt = Math.min((now - lastNow) / 1000, 0.05); lastNow = now;
+    const fn = filmNow(), err = fn - cur;
+    if (fn < 0) cur = Math.min(cur, 0); // audio lead-in: hold the first frame until sound starts
+    else cur = Math.abs(err) > 0.15 ? fn : cur + dt + err * 0.06;
     sess.pump(cur);
     if (cur >= DUR) { cur = DUR; pause(); if (rec) setTimeout(() => rec.stop(), 300); }
   }

@@ -130,9 +130,19 @@ $$('.cell').forEach((c) => c.addEventListener('pointermove', (e) => { const r = 
 
 // product tabs
 (() => {
-  const img = $('#shotImg'), tabs = $$('.tabs button');
+  const img = $('#shotImg'), tabs = $$('.tabs button'), we = $('#winEvents');
+  const TIERS = [[1, '秉烛巡夜'], [2, '听雨司更'], [3, '寒梅守岁'], [4, '天青执盾'], [5, '曜变观星'], [6, '千仞镇岳'], [7, '赤壁横江'], [8, '坐镇江山'], [9, '海晏河清']];
+  $('#weRoad').innerHTML = TIERS.map(([L, t]) => `<li class="${L < 4 ? 'ok' : L === 4 ? 'cur' : ''}"><i>${L < 4 ? '✓' : L === 4 ? '●' : L}</i>LV.${L}<small>${t}</small></li>`).join('');
+  let drawn = false;
+  const drawCard = () => { if (drawn) return; drawn = true; const cv = $('#weCard'); cv.width = 292 * DPR * 1.5; cv.height = 183 * DPR * 1.5; paintGuardianCard(cv.getContext('2d'), cv.width, cv.height, 4, 'NO.0001', '主力身份'); };
   tabs.forEach((b) => b.addEventListener('click', () => {
     tabs.forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+    if (b.dataset.shot === 'win-events') {
+      drawCard(); img.hidden = true; we.hidden = false; we.classList.add('swap');
+      requestAnimationFrame(() => requestAnimationFrame(() => we.classList.remove('swap')));
+      return;
+    }
+    we.hidden = true; img.hidden = false;
     img.classList.add('swap');
     const next = new Image(); next.src = `assets/${b.dataset.shot}.jpg`;
     next.decode().catch(() => {}).then(() => { img.src = next.src; img.alt = b.textContent; requestAnimationFrame(() => img.classList.remove('swap')); });
