@@ -1,0 +1,6 @@
+# Default deployment target for EVERY build of the core (incl. a plain `cargo build --release`).
+# With `lto = true` the Rust std is re-compiled into libclaude_shield_core.a, so a build without
+# this value targets the HOST macOS and the staticlib silently requires it (seen: macOS 27 objects
+# linked into a 13.0 app). Must equal SHIELD_MIN_MACOS in scripts/toolchain.sh (garden-guard).
+[env]
+MACOSX_DEPLOYMENT_TARGET = { value = "13.0", force = false }

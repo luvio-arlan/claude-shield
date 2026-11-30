@@ -312,3 +312,18 @@ def check_risk_scale_parity(errors: list[str]) -> None:
     for banned in ("不会封号", "绝不封号", "99% 安全", "100% 安全", "永不封"):
         if banned in copy_only:
             errors.append(fail("RISK_SCALE_PARITY", f"Risk copy promises `{banned}`.", "Judge the network layer only; never promise an account will not be banned (README 能力边界)."))
+
+
+def check_core_deployment_target(errors: list[str]) -> None:
+    """The Rust core must target the same minimum macOS as the app, and a release must refuse a
+    staticlib whose objects (Homebrew-built std) require a newer macOS."""
+    tc = (ROOT / "scripts" / "toolchain.sh").read_text(encoding="utf-8")
+    m = re.search(r'^SHIELD_MIN_MACOS="([0-9.]+)"', tc, re.M)
+    cfg = ROOT / "core" / ".cargo" / "config.toml"
+    cfg_text = cfg.read_text(encoding="utf-8") if cfg.exists() else ""
+    v = re.search(r'MACOSX_DEPLOYMENT_TARGET\s*=\s*\{\s*value\s*=\s*"([0-9.]+)"', cfg_text)
+    if not m or not v or v.group(1) != m.group(1):
+        errors.append(fail("CORE_DEPLOYMENT_TARGET_PARITY", "core/.cargo/config.toml MACOSX_DEPLOYMENT_TARGET differs from SHIELD_MIN_MACOS.", "Keep both at the same value so a plain `cargo build` never targets the host macOS."))
+    rel = (ROOT / "scripts" / "build-release.sh").read_text(encoding="utf-8")
+    if "verify_core_min_macos strict" not in rel:
+        errors.append(fail("CORE_DEPLOYMENT_TARGET_PARITY", "build-release.sh no longer verifies the staticlib's minimum macOS.", "Call `verify_core_min_macos strict` right after the release cargo build."))

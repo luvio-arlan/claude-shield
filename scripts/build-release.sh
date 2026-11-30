@@ -36,6 +36,7 @@ fi
 
 echo "🦀 [1/4] Building native Rust core engine v${VERSION} (release, LTO + strip)..."
 (cd "${REPO_ROOT}/core" && SHIELD_EXPECTED_TEAM_ID="${TEAM_ID}" MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --release --quiet)
+verify_core_min_macos strict
 
 echo "🦅 [2/4] Assembling Claude Shield.app (SwiftUI + static Rust FFI) + embedded Aegis.app (WebKit), signed (${SHIELD_SIGN_IDENTITY:-ad-hoc})..."
 assemble_shield_bundle "${APP_DIR}" "${VERSION}"

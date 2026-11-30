@@ -196,3 +196,20 @@ quit_process() {
   done
   killall -9 "${name}" >/dev/null 2>&1 || true
 }
+
+# verify_core_min_macos [strict] — every Mach-O object in the core staticlib must target
+# <= SHIELD_MIN_MACOS. A Homebrew-built Rust ships std / compiler_builtins compiled for the HOST
+# macOS, so the app would claim 13.0+ while embedding code built for a newer OS. `strict` fails
+# (release); otherwise it only warns (local reload). Fix: build with the official rustup toolchain.
+verify_core_min_macos() {
+  local lib="${CORE_STATICLIB}" min="${SHIELD_MIN_MACOS}" worst
+  [[ -f "${lib}" ]] || return 0
+  worst="$(otool -l "${lib}" 2>/dev/null | awk '/minos/ {print $2}' | sort -t. -k1,1n -k2,2n | tail -n 1)"
+  [[ -z "${worst}" ]] && return 0
+  if [[ "$(printf '%s\n%s\n' "${worst}" "${min}" | sort -t. -k1,1n -k2,2n | tail -n 1)" != "${min}" ]]; then
+    echo "⚠️  Rust core contains objects built for macOS ${worst} (> ${min}); rustc: $(rustc -V 2>/dev/null)." >&2
+    echo "   Homebrew's Rust compiles std for this Mac. Use rustup's official toolchain for builds you ship." >&2
+    [[ "${1:-}" == "strict" ]] && return 1
+  fi
+  return 0
+}

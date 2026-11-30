@@ -365,3 +365,5 @@
 - **卸载不再破坏 dotfile 软链接**：卸载清理 `~/.zshrc` / `~/.bash_profile` 时，原来用原子替换写回，会把软链接（dotfile 管理器常用）换成普通文件，权限也被改成 0644；现在写回真实目标文件并保留原权限。删除身份空间改为「先保存列表，再删数据」。Aegis 快速通道的遥测兜底也要求代理端口一致。
 - 护栏：`ORPHANED_SWITCH_PAUSE_RECOVERY`、`KILL_ONLY_LIVE_CLAUDE_PIDS`。
 - **Aegis 下载补上隔离标记**：Aegis 下载的文件原来没有 `com.apple.quarantine`（App 也没开 `LSFileQuarantineEnabled`），下载的 App / 脚本 / 磁盘映像首次打开时完全绕过 Gatekeeper。现在下载完成时像 Safari 一样打上「来自网络」的隔离标记。切换身份空间时如果 `begin` 的回复丢失，会立即回滚，不再让闸门停在暂停状态直到下次启动。护栏：`AEGIS_DOWNLOAD_QUARANTINE`、`SPACE_SWITCH_LOST_REPLY_ROLLBACK`。
+- **Rust 核心的最低系统版本**：开了 `lto = true` 之后，Rust 标准库会被重新编译进 `libclaude_shield_core.a`。本机的 Rust 来自 Homebrew，它的 std / `compiler_builtins` 是按本机系统（macOS 27）编译的，静态库里 409 个对象要求 macOS 27，而 App 声明支持 13.0+。新增 `core/.cargo/config.toml`（默认 `MACOSX_DEPLOYMENT_TARGET`，和 `SHIELD_MIN_MACOS` 保持一致），以及 `verify_core_min_macos`：本地 reload 时只警告，`build-release.sh` 里直接失败。要发布，请改用 rustup 官方工具链。护栏：`CORE_DEPLOYMENT_TARGET_PARITY`。
+- 端到端：`dev-reload.sh` 后两项 Aegis 冒烟测试都通过（出口 US/LAX、时区 America/Los_Angeles、WebRTC 关闭、claude.ai 登录页正常加载），闸门守护进程已换成新二进制，状态 `open`。

@@ -13,6 +13,7 @@ VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "${REPO_ROOT}/core/Cargo
 STAGE="${TMPDIR:-/tmp}/claude-shield-reload.$$"
 rm -rf "${STAGE}" && mkdir -p "${STAGE}"
 (cd "${REPO_ROOT}/core" && MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --release --quiet)
+verify_core_min_macos
 assemble_shield_bundle "${STAGE}/Claude Shield.app" "${VERSION}"
 quit_process ClaudeShield
 swap_app_bundle "${STAGE}/Claude Shield.app" "${APP}"
