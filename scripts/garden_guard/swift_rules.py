@@ -438,3 +438,20 @@ def check_process_and_gate_reopen(errors: list[str]) -> None:
     ag = ROOT / "browser" / "Sources" / "AegisGuard.swift"
     if ag.exists() and "!mayReopenCut" not in ag.read_text(encoding="utf-8"):
         errors.append(fail("GATE_REOPEN_FRESH_PROBE", "Aegis reopens an auto-cut gate from a probe that started while the gate was still open.", "Only reopen when the gate was already cut before the probe started (`mayReopenCut`)."))
+
+
+def check_aegis_download_quarantine_and_lost_switch_reply(errors: list[str]) -> None:
+    """Aegis downloads must carry com.apple.quarantine (Gatekeeper), and a lost space-switch reply
+    must roll back instead of leaving the gate paused until the next launch."""
+    td = ROOT / "browser" / "Sources" / "AegisTabDelegates.swift"
+    if td.exists():
+        t = td.read_text(encoding="utf-8")
+        body = t[t.find("func downloadDidFinish"):]
+        if "quarantineProperties" not in t or "Self.quarantine(" not in body[:400]:
+            errors.append(fail("AEGIS_DOWNLOAD_QUARANTINE", "Aegis downloads are written without the quarantine flag.", "Set `quarantineProperties` (kLSQuarantineTypeWebDownload) in `downloadDidFinish` so Gatekeeper checks downloaded apps."))
+    st = APP_SOURCES_DIR / "SpaceTransition.swift"
+    if st.exists():
+        t = st.read_text(encoding="utf-8")
+        ab = t[t.find("private func afterBegin"):t.find("private func afterVerify")]
+        if "rollbackSpaceSwitch()" not in ab:
+            errors.append(fail("SPACE_SWITCH_LOST_REPLY_ROLLBACK", "A lost `begin` reply leaves the space switch (and the paused gate) dangling.", "In `afterBegin`, when the reply is nil and a marker exists, call `rollbackSpaceSwitch()`."))

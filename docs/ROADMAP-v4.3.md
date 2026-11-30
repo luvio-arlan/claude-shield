@@ -364,3 +364,4 @@
 - **只杀仍是 Claude 的进程**：巡检先记下 PID，跑完几秒钟的纯净度检测才动手；FFI 的 PID 也来自较早的快照。现在 `kill_live_claude_pids` 动手前重新扫描，PID 已被系统复用给其他程序就不会误杀。
 - **卸载不再破坏 dotfile 软链接**：卸载清理 `~/.zshrc` / `~/.bash_profile` 时，原来用原子替换写回，会把软链接（dotfile 管理器常用）换成普通文件，权限也被改成 0644；现在写回真实目标文件并保留原权限。删除身份空间改为「先保存列表，再删数据」。Aegis 快速通道的遥测兜底也要求代理端口一致。
 - 护栏：`ORPHANED_SWITCH_PAUSE_RECOVERY`、`KILL_ONLY_LIVE_CLAUDE_PIDS`。
+- **Aegis 下载补上隔离标记**：Aegis 下载的文件原来没有 `com.apple.quarantine`（App 也没开 `LSFileQuarantineEnabled`），下载的 App / 脚本 / 磁盘映像首次打开时完全绕过 Gatekeeper。现在下载完成时像 Safari 一样打上「来自网络」的隔离标记。切换身份空间时如果 `begin` 的回复丢失，会立即回滚，不再让闸门停在暂停状态直到下次启动。护栏：`AEGIS_DOWNLOAD_QUARANTINE`、`SPACE_SWITCH_LOST_REPLY_ROLLBACK`。

@@ -360,6 +360,23 @@ final class AegisDownloads: NSObject, WKDownloadDelegate {
         decisionHandler(.allow)
     }
 
+    /// Mark the file as downloaded from the web, exactly like Safari: Gatekeeper then checks a
+    /// downloaded app / script / disk image before it first runs. Without it Aegis downloads would
+    /// bypass Gatekeeper completely (the app does not set `LSFileQuarantineEnabled`).
+    static func quarantine(_ file: URL, source: URL?) {
+        var props: [String: Any] = [
+            kLSQuarantineAgentNameKey as String: "Aegis",
+            kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String,
+        ]
+        if let source, ["http", "https"].contains(source.scheme?.lowercased() ?? "") {
+            props[kLSQuarantineDataURLKey as String] = source
+        }
+        var values = URLResourceValues()
+        values.quarantineProperties = props
+        var target = file
+        try? target.setResourceValues(values)
+    }
+
     private func uniqueDestination(for suggested: String) -> URL {
         let fm = FileManager.default
         let dir = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first
@@ -392,6 +409,7 @@ final class AegisDownloads: NSObject, WKDownloadDelegate {
     func downloadDidFinish(_ download: WKDownload) {
         let key = ObjectIdentifier(download)
         if let dst = destinations[key] {
+            Self.quarantine(dst, source: download.originalRequest?.url)
             DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: dst.path)
             hosts[key]?.value?.presentToast("已下载「\(dst.lastPathComponent)」", fileURL: dst)
         }

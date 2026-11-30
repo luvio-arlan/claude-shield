@@ -80,8 +80,21 @@ final class SpaceTransition: ObservableObject {
     }
 
     private func afterBegin(_ r: SpaceSwitchOutcomeModel?, then: Then) {
-        guard let r, r.ok else {
-            finish(ok: false, message: r?.message ?? "没能开始切换，请稍后再试", store: r?.store)
+        guard let r else {
+            // The reply was lost, but the core may already have paused the gate and written its
+            // marker: roll back now instead of leaving Claude paused until the next launch.
+            phase = .returning
+            detail = "没能确认切换状态，正在回到「\(fromName)」"
+            Task.detached(priority: .userInitiated) {
+                let back = CoreWorkerClient.shared.spaceSwitchInflight() != nil ? CoreWorkerClient.shared.rollbackSpaceSwitch() : nil
+                await MainActor.run {
+                    SpaceTransition.shared.finish(ok: false, message: "没能开始切换。\(back?.message ?? "请稍后再试")", store: back?.store)
+                }
+            }
+            return
+        }
+        guard r.ok else {
+            finish(ok: false, message: r.message, store: r.store)
             return
         }
         vm?.profileStore = r.store
