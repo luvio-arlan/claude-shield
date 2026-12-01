@@ -108,6 +108,8 @@ for r in releases:
 
 summary = {
     "unique_guardians": reg.get("total"),
+    "legacy_baseline": reg.get("legacy_baseline"),
+    "live_devices": reg.get("live_devices"),
     "next_serial": reg.get("next_serial"),
     "registry_via": via or None,
     "github": {
@@ -136,9 +138,12 @@ print(f"{D}{'─' * 56}{R}")
 
 if isinstance(summary["unique_guardians"], int):
     nxt = summary["next_serial"]
-    print(f"  {B}真实去重设备数（唯一硬件 ID）{R}:  {G}{B}{summary['unique_guardians']}{R} 台  {D}(下一编号 NO.{nxt:04d} · via {via}){R}")
+    base = summary.get("legacy_baseline")
+    live = summary.get("live_devices")
+    extra = f"历史 {base} + v4.5.2+ 去重设备 {live} 台 · " if isinstance(base, int) and base > 0 else ""
+    print(f"  {B}官网实时守护者总数{R}:             {G}{B}{summary['unique_guardians']}{R} 位  {D}({extra}下一编号 NO.{nxt:04d} · via {via}){R}")
 else:
-    print(f"  {B}真实去重设备数（唯一硬件 ID）{R}:  {Y}暂不可达{R}")
+    print(f"  {B}官网实时守护者总数{R}:             {Y}暂不可达{R}")
 
 gh = summary["github"]
 print(f"  {B}GitHub 安装包累计下载{R}:          {C}{B}{gh['total_installers']}{R} 次  {D}(.dmg {gh['total_dmg']} + .zip {gh['total_zip']} · 共 {gh['releases_count']} 个版本){R}")

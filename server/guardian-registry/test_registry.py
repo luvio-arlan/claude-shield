@@ -70,7 +70,8 @@ class GuardianRegistryTests(unittest.TestCase):
     def test_founder_reserved_and_sequential_idempotent_claims(self) -> None:
         code, count = self._get("/api/guardian/count")
         self.assertEqual(code, 200)
-        self.assertEqual(count, {"total": 1, "next_serial": 2})
+        self.assertEqual(count["total"], 1)
+        self.assertEqual(count["next_serial"], 2)
 
         h1 = hashlib.sha256(b"claude-shield:guardian:v1:mac-device-alpha").hexdigest()
         n1 = solve_pow(h1)
@@ -118,6 +119,20 @@ class GuardianRegistryTests(unittest.TestCase):
             bad_n += 1
         code, _ = self._post("/api/guardian/claim", {"h": h, "n": bad_n})
         self.assertEqual(code, 403)
+
+    def test_legacy_baseline_advances_serials_without_collision(self) -> None:
+        db2 = Path(self.tmp.name) / "legacy.sqlite3"
+        s = registry.GuardianStore(db2, legacy_baseline=96)
+        try:
+            self.assertEqual(s.stats(), {"total": 96, "next_serial": 97, "legacy_baseline": 96, "live_devices": 0})
+            h1 = hashlib.sha256(b"mac-after-legacy-1").hexdigest()
+            self.assertEqual(s.claim(h1), (97, 97, True))
+            self.assertEqual(s.claim(h1), (97, 97, False))
+            h2 = hashlib.sha256(b"mac-after-legacy-2").hexdigest()
+            self.assertEqual(s.claim(h2), (98, 98, True))
+            self.assertEqual(s.stats(), {"total": 98, "next_serial": 99, "legacy_baseline": 96, "live_devices": 2})
+        finally:
+            s.close()
 
 
 if __name__ == "__main__":

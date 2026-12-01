@@ -31,6 +31,10 @@ from pathlib import Path
 
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 FOUNDER_SENTINEL = "founder-reserved-no-0001"
+# Verified pre-v4.5.2 GitHub Releases installer downloads (.dmg + .zip across 24 legacy releases)
+# before the hardware-bound registry went live. New v4.5.2+ claims start cleanly at NO.0097 so
+# they never collide with any legacy serial while remaining strictly deduplicated per Mac.
+DEFAULT_LEGACY_BASELINE = 96
 MAX_BODY_BYTES = 512
 POW_ZERO_BYTES = 2  # 16-bit PoW: ~65,536 hashes (~3 ms on Apple Silicon, ~2 us server verify)
 NEW_LIMIT_WINDOW_SECS = 600
@@ -84,11 +88,12 @@ class EphemeralRateLimiter:
 
 
 class GuardianStore:
-    """Thread-safe SQLite WAL registry (NO.0001 reserved; unique sequential NO.0002+)."""
+    """Thread-safe SQLite WAL registry (NO.0001 reserved; unique sequential IDs after legacy baseline)."""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, legacy_baseline: int = 0) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.legacy_baseline = max(0, int(legacy_baseline))
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(self.db_path), isolation_level=None, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode = WAL")
@@ -103,16 +108,40 @@ class GuardianStore:
             )
             """
         )
-        # Permanently reserve NO.0001 for the founder so public claims begin cleanly at NO.0002.
+        # Permanently reserve NO.0001 for the founder.
         self._conn.execute(
             "INSERT OR IGNORE INTO guardians(serial, hash, created_at) VALUES (1, ?, ?)",
             (FOUNDER_SENTINEL, int(time.time())),
         )
-        self._total = self._query_total_unlocked()
+        # Advance AUTOINCREMENT sequence past legacy_baseline so v4.5.2+ IDs never collide with legacy downloads.
+        if self.legacy_baseline > 1:
+            seq_row = self._conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'guardians'").fetchone()
+            cur_seq = int(seq_row[0]) if seq_row else 1
+            if cur_seq < self.legacy_baseline:
+                self._conn.execute(
+                    "UPDATE sqlite_sequence SET seq = ? WHERE name = 'guardians'",
+                    (self.legacy_baseline,),
+                )
+        self._live_devices = self._query_live_devices_unlocked()
+        self._total = self._compute_total_unlocked()
 
-    def _query_total_unlocked(self) -> int:
-        row = self._conn.execute("SELECT COUNT(*) FROM guardians").fetchone()
-        return int(row[0]) if row else 1
+    def _query_live_devices_unlocked(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) FROM guardians WHERE hash != ?", (FOUNDER_SENTINEL,)).fetchone()
+        return int(row[0]) if row else 0
+
+    def _compute_total_unlocked(self) -> int:
+        if self.legacy_baseline > 0:
+            return self.legacy_baseline + self._live_devices
+        return 1 + self._live_devices
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "total": self._total,
+                "next_serial": self._total + 1,
+                "legacy_baseline": self.legacy_baseline,
+                "live_devices": self._live_devices,
+            }
 
     def total(self) -> int:
         with self._lock:
@@ -146,7 +175,8 @@ class GuardianStore:
                     (device_hash, int(time.time())),
                 )
                 serial = int(cur.lastrowid)
-                self._total = self._query_total_unlocked()
+                self._live_devices = self._query_live_devices_unlocked()
+                self._total = self._compute_total_unlocked()
                 self._conn.execute("COMMIT")
                 return serial, self._total, True
             except Exception:
@@ -182,8 +212,7 @@ def make_handler(store: GuardianStore, limiter: EphemeralRateLimiter, pow_zero_b
                 self._send_json(200, {"ok": True})
                 return
             if path == "/api/guardian/count":
-                total = store.total()
-                self._send_json(200, {"total": total, "next_serial": total + 1}, cache_control="public, max-age=5")
+                self._send_json(200, store.stats(), cache_control="public, max-age=5")
                 return
             self._send_json(404, {"error": "not_found"})
 
@@ -241,8 +270,9 @@ def main() -> int:
     host = os.environ.get("REGISTRY_HOST", "127.0.0.1")
     port = int(os.environ.get("REGISTRY_PORT", "18910"))
     db_path = os.environ.get("REGISTRY_DB", "/var/lib/claudeshield-registry/guardians.sqlite3")
+    legacy_baseline = int(os.environ.get("REGISTRY_LEGACY_BASELINE", str(DEFAULT_LEGACY_BASELINE)))
 
-    store = GuardianStore(db_path)
+    store = GuardianStore(db_path, legacy_baseline=legacy_baseline)
     limiter = EphemeralRateLimiter()
     server = RegistryHTTPServer((host, port), make_handler(store, limiter))
 
