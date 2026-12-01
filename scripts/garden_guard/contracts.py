@@ -244,8 +244,20 @@ def check_ffi_header_parity(errors: list[str]) -> None:
 
 
 def check_shell_and_single_rule_entry(errors: list[str]) -> None:
+    import os
+    import shutil
+
+    bash_bin = "bash"
+    if os.name == "nt":
+        git_bash = pathlib.Path(r"C:\Program Files\Git\bin\bash.exe")
+        if git_bash.exists():
+            bash_bin = str(git_bash)
+        else:
+            found = shutil.which("bash")
+            if found:
+                bash_bin = found
     for sh in sorted((ROOT / "scripts").glob("*.sh")):
-        proc = subprocess.run(["bash", "-n", str(sh)], capture_output=True, text=True)
+        proc = subprocess.run([bash_bin, "-n", str(sh)], capture_output=True, text=True)
         if proc.returncode != 0:
             errors.append(fail("SHELL_SYNTAX", f"Syntax error in {sh.relative_to(ROOT)}: {proc.stderr.strip()}", "Fix bash syntax errors before committing."))
         if re.search(r"\b(pkill|pgrep)\b", sh.read_text(encoding="utf-8")):
