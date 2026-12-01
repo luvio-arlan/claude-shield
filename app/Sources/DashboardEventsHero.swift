@@ -68,7 +68,8 @@ struct GuardianHeroBanner: View {
     }
 
     private var cardStage: some View {
-        ZStack(alignment: .bottom) {
+        let hovered = cardHover.value
+        return VStack(alignment: .center, spacing: 9) {
             GuardianIdCardView(
                 edition: wornEdition,
                 serialText: serialText,
@@ -81,35 +82,54 @@ struct GuardianHeroBanner: View {
                 onOpenPromotion(wornEdition.level)
             }
 
-            // Sleek floating hover pill replacing the raw grey macOS system tooltip
-            HStack(spacing: 5) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(finish.foilPrimary)
-                Text("\(wornEdition.lightName) · 点击打开卡册")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.white.opacity(0.95))
-                    .lineLimit(1)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(.white.opacity(0.62))
+            // Dedicated clickable gallery plaque directly below the card (zero overlap, zero layout shift)
+            Button {
+                ShieldSoundEngine.shared.play(.softTap)
+                onOpenPromotion(wornEdition.level)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(hovered ? surfaceAccent : palette.subtleLabelColor)
+                    Text("\(wornEdition.lightName) · 点击打开卡册")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(hovered ? palette.inkPrimary : palette.labelColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(hovered ? surfaceAccent.opacity(0.85) : palette.subtleLabelColor.opacity(0.8))
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 24)
+                .background(
+                    Capsule()
+                        .fill(
+                            hovered
+                                ? surfaceAccent.opacity(palette.isDark ? 0.22 : 0.12)
+                                : palette.recessedTray.opacity(palette.isDark ? 0.65 : 0.72)
+                        )
+                        .shadow(
+                            color: hovered
+                                ? (palette.isDark ? Color.black.opacity(0.24) : surfaceAccent.opacity(0.14))
+                                : Color.clear,
+                            radius: hovered ? 6 : 0,
+                            y: hovered ? 2 : 0
+                        )
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            hovered
+                                ? surfaceAccent.opacity(0.42)
+                                : palette.cardBorder.opacity(0.7),
+                            lineWidth: 0.75
+                        )
+                )
+                .contentShape(Capsule())
+                .animation(ShieldMotion.hoverEase, value: hovered)
             }
-            .padding(.horizontal, 11)
-            .frame(height: 25)
-            .background(
-                Capsule()
-                    .fill(Color(red: 0.10, green: 0.11, blue: 0.13).opacity(0.88))
-                    .shadow(color: Color.black.opacity(0.24), radius: 10, y: 4)
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
-            )
-            .offset(y: cardHover.value ? 12 : 6)
-            .opacity(cardHover.value ? 1 : 0)
-            .scaleEffect(cardHover.value ? 1.0 : 0.96)
-            .animation(.timingCurve(0.16, 1.0, 0.30, 1.0, duration: 0.22), value: cardHover.value)
-            .allowsHitTesting(false)
+            .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
         }
         .onHover { h in cardHover.value = h }
     }

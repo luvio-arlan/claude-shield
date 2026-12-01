@@ -146,9 +146,11 @@ struct AegisDownloadsPopover: View {
                                 .background(Capsule().fill(palette.recessedTray))
                         }
                     }
-                    Text("按当前身份空间独立记录 · 保存在系统「下载」目录")
+                    Text("当前空间独立记录 · 保存至「下载」目录")
                         .font(.system(size: 11.5))
                         .foregroundColor(palette.subtleLabelColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
 
                 Spacer(minLength: 8)
@@ -172,6 +174,7 @@ struct AegisDownloadsPopover: View {
                     ShieldGhostButton(title: "清空", palette: palette) {
                         downloads.clearHistory()
                     }
+                    .fixedSize()
                     .help("仅清空列表记录，不会删除已下载的本地文件")
                 }
             }
@@ -254,7 +257,7 @@ struct AegisDownloadsPopover: View {
             }
         }
         .padding(16)
-        .frame(width: 376)
+        .frame(width: 392)
         .onAppear {
             downloads.markRead()
             downloads.refreshFileAvailability()

@@ -306,6 +306,8 @@ private struct ShieldSpaceOptionRow: View {
                             Text(vt)
                                 .font(ShieldType.caption2Medium)
                                 .foregroundColor(palette.subtleLabelColor)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
 
@@ -313,6 +315,9 @@ private struct ShieldSpaceOptionRow: View {
                         Text(profile.expected_ip)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundColor(palette.labelColor)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
                         Text("· \(profile.cityName)")
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(palette.subtleLabelColor)
@@ -485,6 +490,7 @@ struct ShieldPolicyGroupPicker: View {
                     .font(ShieldType.captionSemibold)
                     .foregroundColor(palette.inkPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(isOpen.value || hover.value ? palette.titaniumAccent : palette.subtleLabelColor)
@@ -526,40 +532,16 @@ struct ShieldPolicyGroupPicker: View {
                     ScrollView(.vertical, showsIndicators: groups.count > 6) {
                         VStack(spacing: 3) {
                             ForEach(groups, id: \.self) { g in
-                                let count = groupNodes[g]?.count ?? 0
-                                let now = groupCurrentNode[g].map { ShieldNodeRegion.displayNameStrippingLeadingFlag($0) }
-                                Button {
+                                ShieldPolicyGroupRow(
+                                    name: g,
+                                    currentNode: groupCurrentNode[g].map { ShieldNodeRegion.displayNameStrippingLeadingFlag($0) },
+                                    nodeCount: groupNodes[g]?.count ?? 0,
+                                    isSelected: selectedGroup == g,
+                                    palette: palette
+                                ) {
                                     onSelect(g)
                                     isOpen.value = false
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        VStack(alignment: .leading, spacing: 1.5) {
-                                            Text(g)
-                                                .font(selectedGroup == g ? ShieldType.body2Semibold : ShieldType.body2Medium)
-                                                .foregroundColor(palette.inkPrimary)
-                                            if let now, !now.isEmpty {
-                                                Text("当前：\(now) · \(count) 节点")
-                                                    .font(ShieldType.caption2Medium)
-                                                    .foregroundColor(palette.subtleLabelColor)
-                                                    .lineLimit(1)
-                                            }
-                                        }
-                                        Spacer(minLength: 6)
-                                        if selectedGroup == g {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .font(.system(size: 13.5, weight: .semibold))
-                                                .foregroundColor(palette.safeGreen)
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                            .fill(selectedGroup == g ? palette.recessedTray : Color.clear)
-                                    )
-                                    .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
                                 }
-                                .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
                             }
                         }
                     }
@@ -567,7 +549,54 @@ struct ShieldPolicyGroupPicker: View {
                 }
             }
             .padding(12)
-            .frame(width: 288)
+            .frame(width: 304)
         }
+    }
+}
+
+private struct ShieldPolicyGroupRow: View {
+    let name: String
+    let currentNode: String?
+    let nodeCount: Int
+    let isSelected: Bool
+    let palette: ShieldPalette
+    let action: () -> Void
+
+    @StateObject private var hover = LocalState(false)
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(name)
+                        .font(isSelected ? ShieldType.body2Semibold : ShieldType.body2Medium)
+                        .foregroundColor(palette.inkPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let currentNode, !currentNode.isEmpty {
+                        Text("当前：\(currentNode) · \(nodeCount) 节点")
+                            .font(ShieldType.caption2Medium)
+                            .foregroundColor(palette.subtleLabelColor)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                Spacer(minLength: 6)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(palette.safeGreen)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .fill(isSelected || hover.value ? palette.recessedTray : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        }
+        .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
+        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
     }
 }

@@ -5,36 +5,46 @@ import Foundation
 
 enum AegisSearchEngine: String, CaseIterable, Identifiable, Codable {
     case google
-    case duckduckgo
-    case perplexity
     case bing
+    case perplexity
 
     var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? ""
+        self = AegisSearchEngine(rawValue: raw) ?? .google
+    }
 
     var title: String {
         switch self {
         case .google: return "Google"
-        case .duckduckgo: return "DuckDuckGo"
-        case .perplexity: return "Perplexity"
         case .bing: return "Bing"
+        case .perplexity: return "Perplexity"
         }
     }
 
     var shortLabel: String {
         switch self {
         case .google: return "Google"
-        case .duckduckgo: return "DDG"
-        case .perplexity: return "Perplexity"
         case .bing: return "Bing"
+        case .perplexity: return "Perplexity"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .google: return "通用网页搜索"
-        case .duckduckgo: return "无痕隐私搜索"
-        case .perplexity: return "AI 深度检索"
-        case .bing: return "微软必应搜索"
+        case .google: return "通用网页搜索 · 默认推荐"
+        case .bing: return "微软必应网页搜索"
+        case .perplexity: return "AI 联网问答与引用检索"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .google: return "magnifyingglass"
+        case .bing: return "globe"
+        case .perplexity: return "sparkles"
         }
     }
 
@@ -45,20 +55,23 @@ enum AegisSearchEngine: String, CaseIterable, Identifiable, Codable {
         case .google:
             base = "https://www.google.com/search"
             param = "q"
-        case .duckduckgo:
-            base = "https://duckduckgo.com/"
+        case .bing:
+            base = "https://www.bing.com/search"
             param = "q"
         case .perplexity:
             base = "https://www.perplexity.ai/search"
-            param = "q"
-        case .bing:
-            base = "https://www.bing.com/search"
             param = "q"
         }
         var comps = URLComponents(string: base)
         comps?.queryItems = [URLQueryItem(name: param, value: query)]
         return comps?.url
     }
+}
+
+enum AddFavoriteResult: Equatable {
+    case added
+    case invalidInput
+    case duplicate
 }
 
 struct AegisFavorite: Codable, Equatable, Identifiable {
@@ -127,10 +140,10 @@ final class AegisStore: ObservableObject {
 
     static let defaultFavorites: [AegisFavorite] = [
         AegisFavorite(id: "claude", title: "Claude", url: "https://claude.ai/", symbol: "sparkle", isBuiltin: true),
-        AegisFavorite(id: "console", title: "Console", url: "https://console.anthropic.com/", symbol: "terminal", isBuiltin: true),
-        AegisFavorite(id: "docs", title: "文档", url: "https://docs.claude.com/", symbol: "book", isBuiltin: true),
-        AegisFavorite(id: "status", title: "服务状态", url: "https://status.claude.com/", symbol: "waveform.path.ecg", isBuiltin: true),
-        AegisFavorite(id: "google", title: "Google", url: "https://www.google.com/", symbol: "magnifyingglass", isBuiltin: true)
+        AegisFavorite(id: "console", title: "Console", url: "https://console.anthropic.com/", symbol: "terminal", isBuiltin: false),
+        AegisFavorite(id: "docs", title: "文档", url: "https://docs.claude.com/", symbol: "book", isBuiltin: false),
+        AegisFavorite(id: "status", title: "服务状态", url: "https://status.claude.com/", symbol: "waveform.path.ecg", isBuiltin: false),
+        AegisFavorite(id: "google", title: "Google", url: "https://www.google.com/", symbol: "magnifyingglass", isBuiltin: false)
     ]
 
     private init() {}
@@ -243,13 +256,38 @@ final class AegisStore: ObservableObject {
         return true
     }
 
-    func addFavorite(title: String, rawURL: String) -> Bool {
+    var canRestoreDefaultFavorites: Bool {
+        let existingIDs = Set(favorites.map(\.id))
+        return Self.defaultFavorites.contains { !existingIDs.contains($0.id) }
+    }
+
+    private static func normalizedFavoriteKey(for url: URL) -> String {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.absoluteString.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        comps.scheme = comps.scheme?.lowercased()
+        comps.host = comps.host?.lowercased()
+        while comps.path.hasSuffix("/") {
+            comps.path.removeLast()
+        }
+        return comps.string ?? url.absoluteString.lowercased()
+    }
+
+    func addFavorite(title: String, rawURL: String) -> AddFavoriteResult {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty,
               let resolved = AegisAddress.directURLIfHostLike(rawURL),
               let scheme = resolved.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
-            return false
+            return .invalidInput
+        }
+        let targetKey = Self.normalizedFavoriteKey(for: resolved)
+        let isDuplicate = favorites.contains { fav in
+            guard let existingURL = URL(string: fav.url) else { return false }
+            return Self.normalizedFavoriteKey(for: existingURL) == targetKey
+        }
+        if isDuplicate {
+            return .duplicate
         }
         let fav = AegisFavorite(
             id: UUID().uuidString,
@@ -260,14 +298,24 @@ final class AegisStore: ObservableObject {
         )
         favorites.append(fav)
         scheduleSave()
-        return true
+        return .added
     }
 
     func removeFavorite(id: String) {
+        guard id != "claude" else { return }
         favorites.removeAll { $0.id == id }
         if favorites.isEmpty {
             favorites = Self.defaultFavorites
         }
+        scheduleSave()
+    }
+
+    func restoreDefaultFavorites() {
+        let defaultIDs = Set(Self.defaultFavorites.map(\.id))
+        let existingByID = Dictionary(uniqueKeysWithValues: favorites.map { ($0.id, $0) })
+        let defaultsInOrder = Self.defaultFavorites.map { existingByID[$0.id] ?? $0 }
+        let custom = favorites.filter { !defaultIDs.contains($0.id) }
+        favorites = Array((defaultsInOrder + custom).prefix(8))
         scheduleSave()
     }
 

@@ -140,6 +140,8 @@ struct ShieldProxyNodePicker: View {
                     Text(proto)
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                         .foregroundColor(palette.subtleLabelColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(palette.recessedTray))
@@ -466,21 +468,25 @@ private struct ShieldProxyNodeRow: View {
                             Text("已被「\(owner)」绑定")
                                 .font(ShieldType.caption2Medium)
                                 .foregroundColor(palette.subtleLabelColor)
+                                .lineLimit(1)
                         } else {
                             if let proto = meta?.shortProtocolLabel {
                                 Text(proto)
                                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                     .foregroundColor(palette.subtleLabelColor)
+                                    .lineLimit(1)
                             }
                             if isCurrentInProxy {
                                 Text("代理当前正在用")
                                     .font(ShieldType.caption2Medium)
                                     .foregroundColor(palette.safeGreen)
+                                    .lineLimit(1)
                             }
                             if isOldAvoidNode {
                                 Text("净尘前旧节点 · 建议避开")
                                     .font(ShieldType.caption2Semibold)
                                     .foregroundColor(palette.warnAmber)
+                                    .lineLimit(1)
                             }
                         }
                     }
@@ -493,6 +499,8 @@ private struct ShieldProxyNodeRow: View {
                     Text("\(ms)ms")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundColor(lc)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(lc.opacity(palette.isDark ? 0.16 : 0.10)))
@@ -550,6 +558,8 @@ struct ShieldPickerFooterButton: View {
                 Text(title)
                     .font(selected ? ShieldType.captionSemibold : ShieldType.captionMedium)
                     .foregroundColor(selected ? palette.inkPrimary : palette.labelColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Spacer(minLength: 6)
                 if selected {
                     Image(systemName: "checkmark")

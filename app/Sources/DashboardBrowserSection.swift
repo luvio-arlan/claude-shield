@@ -48,6 +48,8 @@ extension ShieldDashboardView {
                     Text(isDirect ? "请切为全局模式" : "建议切为全局模式")
                         .font(ShieldType.bodyMedium)
                         .foregroundColor(inkPrimary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     ShieldChip(
                         text: "当前：\(aegis.proxyModeDisplayName)",
                         tone: chipTone,
@@ -57,7 +59,8 @@ extension ShieldDashboardView {
                 Text(isDirect ? "直连会绕过纯净节点，切换后恢复全流量保护" : "防止 Google、Apple 登录及网页分流串区")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(labelColor)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineSpacing(1.8)
             }
 
             Spacer(minLength: 12)
@@ -130,6 +133,8 @@ extension ShieldDashboardView {
                         Text("Aegis 浏览器")
                             .font(ShieldType.title2)
                             .foregroundColor(inkPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         ShieldChip(text: profileName, tone: .neutral, palette: palette)
                     }
                     Text(AegisBrand.slogan)
@@ -227,6 +232,7 @@ extension ShieldDashboardView {
                             Text("Claude 登录自动在 Aegis 中打开")
                                 .font(ShieldType.bodyMedium)
                                 .foregroundColor(inkPrimary)
+                                .lineLimit(1)
                             if isOn {
                                 ShieldChip(
                                     text: routerActive ? "已生效" : "待授权",
@@ -238,7 +244,8 @@ extension ShieldDashboardView {
                         Text(subtitle)
                             .font(ShieldType.captionRegular)
                             .foregroundColor(labelColor)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .lineSpacing(1.8)
                     }
                     Spacer(minLength: 12)
                     ShieldSwitch(isOn: isOn, palette: palette) {
@@ -258,7 +265,8 @@ extension ShieldDashboardView {
                         Text("需确认一次系统授权：弹窗点「使用 Claude Shield」，其他网页仍用 \(dailyBrowser)")
                             .font(ShieldType.captionRegular)
                             .foregroundColor(labelColor)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .lineSpacing(1.8)
                         Spacer(minLength: 8)
                         ShieldGhostButton(title: "系统设置", palette: palette) {
                             SystemURLRouter.openDefaultBrowserSettings()

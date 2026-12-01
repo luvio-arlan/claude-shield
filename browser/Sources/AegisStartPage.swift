@@ -100,6 +100,8 @@ struct AegisStartPage: View {
                     Text(store.searchEngine.shortLabel)
                         .font(ShieldType.captionSemibold)
                         .foregroundColor(palette.inkPrimary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(palette.subtleLabelColor)
@@ -152,10 +154,17 @@ struct AegisStartPage: View {
                 AegisFavoriteTile(
                     fav: fav,
                     palette: palette,
+                    canRestoreDefaults: store.canRestoreDefaultFavorites,
                     onOpen: {
                         if let url = URL(string: fav.url) { model.selected?.load(url) }
                     },
-                    onRemove: fav.isBuiltin ? nil : { store.removeFavorite(id: fav.id) }
+                    onCopyURL: {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(fav.url, forType: .string)
+                        model.presentToast("已复制网址：\(fav.url)")
+                    },
+                    onRemove: fav.id != "claude" ? { store.removeFavorite(id: fav.id) } : nil,
+                    onRestoreDefaults: { store.restoreDefaultFavorites() }
                 )
             }
 
@@ -172,6 +181,20 @@ struct AegisStartPage: View {
         .frame(maxWidth: 660)
     }
 
+    private func submitNewFavorite() {
+        switch store.addFavorite(title: newFavTitle.value, rawURL: newFavURL.value) {
+        case .added:
+            newFavTitle.value = ""
+            newFavURL.value = ""
+            favError.value = nil
+            addingFav.value = false
+        case .invalidInput:
+            favError.value = "请填写名称和有效网址，例如 github.com"
+        case .duplicate:
+            favError.value = "该网址已在快捷方式中"
+        }
+    }
+
     private var addFavoritePopover: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("添加快捷方式")
@@ -179,7 +202,9 @@ struct AegisStartPage: View {
                 .foregroundColor(palette.inkPrimary)
 
             ShieldTextField(placeholder: "名称，例如 GitHub", text: $newFavTitle.value, isMonospaced: false, height: 34, palette: palette)
+                .onSubmit { submitNewFavorite() }
             ShieldTextField(placeholder: "网址，例如 github.com", text: $newFavURL.value, isMonospaced: true, height: 34, palette: palette)
+                .onSubmit { submitNewFavorite() }
 
             if let err = favError.value {
                 Text(err)
@@ -188,25 +213,32 @@ struct AegisStartPage: View {
             }
 
             HStack(spacing: 8) {
-                Spacer()
+                if store.canRestoreDefaultFavorites {
+                    Button(action: {
+                        store.restoreDefaultFavorites()
+                        favError.value = nil
+                        addingFav.value = false
+                    }) {
+                        Text("恢复默认快捷方式")
+                            .font(ShieldType.captionMedium)
+                            .foregroundColor(palette.titaniumAccent)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 8)
                 ShieldGhostButton(title: "取消", palette: palette) {
                     favError.value = nil
                     addingFav.value = false
                 }
                 ShieldPrimaryButton(title: "添加", height: 34, palette: palette) {
-                    if store.addFavorite(title: newFavTitle.value, rawURL: newFavURL.value) {
-                        newFavTitle.value = ""
-                        newFavURL.value = ""
-                        favError.value = nil
-                        addingFav.value = false
-                    } else {
-                        favError.value = "请填写名称和有效网址，例如 github.com"
-                    }
+                    submitNewFavorite()
                 }
             }
         }
         .padding(16)
-        .frame(width: 288)
+        .frame(width: 304)
     }
 }
 
@@ -247,8 +279,11 @@ private struct AegisAddFavoriteTile: View {
 private struct AegisFavoriteTile: View {
     let fav: AegisFavorite
     let palette: ShieldPalette
+    let canRestoreDefaults: Bool
     let onOpen: () -> Void
+    let onCopyURL: () -> Void
     let onRemove: (() -> Void)?
+    let onRestoreDefaults: () -> Void
     @StateObject private var hover = AegisLocal(false)
 
     var body: some View {
@@ -293,6 +328,18 @@ private struct AegisFavoriteTile: View {
             }
         }
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
+        .contextMenu {
+            Button("打开", action: onOpen)
+            Button("复制网址", action: onCopyURL)
+            if let onRemove {
+                Divider()
+                Button("移除快捷方式", role: .destructive, action: onRemove)
+            }
+            if canRestoreDefaults {
+                Divider()
+                Button("恢复默认快捷方式", action: onRestoreDefaults)
+            }
+        }
     }
 }
 
@@ -329,6 +376,7 @@ struct AegisProtectionCard: View {
                 Text(guardian.isRefreshing ? "正在检测出口…" : guardian.statusTitle)
                     .font(ShieldType.bodyMedium)
                     .foregroundColor(palette.inkPrimary)
+                    .lineLimit(1)
 
                 Rectangle()
                     .fill(palette.dividerColor)
@@ -425,6 +473,7 @@ struct AegisProtectionCard: View {
                             Text("\(shieldCount)/6 项已开启")
                                 .font(ShieldType.body2Semibold)
                                 .foregroundColor(palette.inkPrimary)
+                                .lineLimit(1)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(palette.subtleLabelColor)
@@ -460,10 +509,13 @@ struct AegisProtectionCard: View {
                 Text(label)
                     .font(ShieldType.captionMedium)
                     .foregroundColor(palette.subtleLabelColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 if let trailingTag {
                     Text(trailingTag)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundColor(palette.safeGreen)
+                        .lineLimit(1)
                 }
             }
             Text(value)
@@ -475,5 +527,104 @@ struct AegisProtectionCard: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 15)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - BoardUI Search Engine Popover (Shared by Start Page & Toolbar)
+
+struct AegisSearchEnginePopover: View {
+    @ObservedObject var store: AegisStore
+    let palette: ShieldPalette
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("选择默认搜索引擎")
+                .font(ShieldType.captionSemibold)
+                .foregroundColor(palette.subtleLabelColor)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+                .padding(.bottom, 4)
+
+            ForEach(AegisSearchEngine.allCases) { engine in
+                AegisSearchEngineRow(
+                    engine: engine,
+                    active: store.searchEngine == engine,
+                    palette: palette
+                ) {
+                    store.setSearchEngine(engine)
+                    onDismiss()
+                }
+            }
+        }
+        .padding(8)
+        .frame(width: 284)
+    }
+}
+
+private struct AegisSearchEngineRow: View {
+    let engine: AegisSearchEngine
+    let active: Bool
+    let palette: ShieldPalette
+    let action: () -> Void
+    @StateObject private var hover = AegisLocal(false)
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .fill(
+                            active
+                                ? palette.safeGreen.opacity(palette.isDark ? 0.20 : 0.12)
+                                : palette.recessedTray
+                        )
+                        .frame(width: 28, height: 28)
+                    Image(systemName: engine.icon)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(active ? palette.safeGreen : palette.labelColor)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(engine.title)
+                        .font(active ? ShieldType.body2Semibold : ShieldType.body2Medium)
+                        .foregroundColor(palette.inkPrimary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    Text(engine.subtitle)
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(palette.subtleLabelColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 8)
+
+                if active {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(palette.safeGreen)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8.5)
+            .background(
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                    .fill(
+                        active
+                            ? palette.safeGreen.opacity(palette.isDark ? 0.14 : 0.08)
+                            : (hover.value ? palette.recessedTray.opacity(0.65) : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                    .strokeBorder(active ? palette.safeGreen.opacity(0.32) : Color.clear, lineWidth: 0.8)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
+        }
+        .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
+        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
     }
 }

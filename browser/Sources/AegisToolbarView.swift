@@ -97,7 +97,7 @@ private struct AegisOmniboxField: View {
         let currentSuggestions = dropdownVisible.value ? store.suggestions(for: addressState.text, openTabs: model.tabs) : []
         let dropdownShowing = dropdownVisible.value && !currentSuggestions.isEmpty
         let bookmarked = store.isBookmarked(tab.sessionURL)
-        let showEnginePicker = tab.isStartPage || addressFocused
+        let showEnginePicker = tab.isStartPage || addressFocused || engineMenuOpen.value
 
         HStack(spacing: 8) {
             Button(action: {
@@ -116,6 +116,8 @@ private struct AegisOmniboxField: View {
                         Text(store.searchEngine.shortLabel)
                             .font(ShieldType.captionSemibold)
                             .foregroundColor(palette.labelColor)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 .padding(.horizontal, 6)
@@ -385,71 +387,6 @@ private struct AegisSuggestionRow: View {
     }
 }
 
-/// Shared clean search-engine selector (used by both Start Page & Toolbar — zero cryptic bang symbols).
-struct AegisSearchEnginePopover: View {
-    @ObservedObject var store: AegisStore
-    let palette: ShieldPalette
-    let onDismiss: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("选择默认搜索引擎")
-                .font(ShieldType.captionSemibold)
-                .foregroundColor(palette.subtleLabelColor)
-                .padding(.horizontal, 10)
-                .padding(.top, 4)
-                .padding(.bottom, 2)
-
-            ForEach(AegisSearchEngine.allCases) { engine in
-                AegisSearchEngineRow(
-                    engine: engine,
-                    active: store.searchEngine == engine,
-                    palette: palette
-                ) {
-                    store.setSearchEngine(engine)
-                    onDismiss()
-                }
-            }
-        }
-        .padding(8)
-        .frame(width: 242)
-    }
-}
-
-private struct AegisSearchEngineRow: View {
-    let engine: AegisSearchEngine
-    let active: Bool
-    let palette: ShieldPalette
-    let action: () -> Void
-    @StateObject private var hover = AegisLocal(false)
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(active ? palette.safeGreen : palette.subtleLabelColor.opacity(0.65))
-                Text(engine.title)
-                    .font(active ? ShieldType.body2Semibold : ShieldType.body2Medium)
-                    .foregroundColor(palette.inkPrimary)
-                Spacer(minLength: 8)
-                Text(engine.subtitle)
-                    .font(ShieldType.captionRegular)
-                    .foregroundColor(palette.subtleLabelColor)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: ShieldRadius.small, style: .continuous)
-                    .fill(active ? palette.recessedTray : (hover.value ? palette.recessedTray.opacity(0.55) : Color.clear))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: ShieldRadius.small, style: .continuous))
-        }
-        .buttonStyle(ShieldTonalPressStyle())
-        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
-    }
-}
-
 // MARK: Identity Shield Pill + Inspector + Profile Switcher
 
 struct AegisShieldPill: View {
@@ -586,15 +523,13 @@ struct AegisIdentityPanel: View {
                     Text("切换身份空间")
                         .font(ShieldType.captionSemibold)
                         .foregroundColor(palette.subtleLabelColor)
-                    ForEach(guardian.profiles) { prof in
-                        AegisProfileOptionRow(
-                            profile: prof,
-                            active: prof.id == id?.profile_id,
-                            palette: palette
-                        ) {
-                            model.identityPanelVisible = false
-                            guardian.switchProfileAndRelaunch(id: prof.id)
+                    if guardian.profiles.count > 4 {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            profileOptionList(activeID: id?.profile_id)
                         }
+                        .frame(height: 184)
+                    } else {
+                        profileOptionList(activeID: id?.profile_id)
                     }
                 }
             }
@@ -621,12 +556,30 @@ struct AegisIdentityPanel: View {
         .onAppear { guardian.refreshProxyMode() }
     }
 
+    private func profileOptionList(activeID: String?) -> some View {
+        VStack(spacing: 6) {
+            ForEach(guardian.profiles) { prof in
+                AegisProfileOptionRow(
+                    profile: prof,
+                    active: prof.id == activeID,
+                    palette: palette
+                ) {
+                    model.identityPanelVisible = false
+                    guardian.switchProfileAndRelaunch(id: prof.id)
+                }
+            }
+        }
+    }
+
     private func row(_ key: String, _ value: String, valueColor: Color? = nil, last: Bool = false) -> some View {
         VStack(spacing: 0) {
             HStack {
                 Text(key)
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
                 Spacer(minLength: 12)
                 Text(value)
                     .font(ShieldType.captionSemibold)
@@ -663,6 +616,8 @@ private struct AegisProfileOptionRow: View {
                 Text(profile.expected_ip)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundColor(palette.subtleLabelColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 if active {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold))
