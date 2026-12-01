@@ -82,7 +82,7 @@ LangString RemoveFailed ${LANG_SIMPCHINESE} "部分安装文件或快捷方式�
     ${EndIf}
   ${Else}
     IntOp $0 $0 & 0x410 ; FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY
-    ${If} $0 != 0x10
+    ${If} $0 <> 16
       !insertmacro FailWith BadDirectory 1
     ${EndIf}
   ${EndIf}

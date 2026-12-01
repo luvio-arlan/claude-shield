@@ -275,6 +275,8 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
             errors.append(fail("WIN_INSTALLER_CLEAN_UNINSTALL", "claude-shield.nsi missing `--uninstall-service` cleanup.", "Remove WFP filters and ClaudeShieldFirewall service before deleting binaries."))
         if "${STAGING_DIR}/" in nsi:
             errors.append(fail("WIN_INSTALLER_BACKSLASH_PATHS", "claude-shield.nsi uses POSIX forward slashes under ${STAGING_DIR}/ which fails makensis.exe on Windows.", "Use backslashes (`${STAGING_DIR}\\...`) in File and !if /FileExists directives."))
+        if re.search(r"[!=]=\s*0x[0-9a-fA-F]+", nsi):
+            errors.append(fail("WIN_INSTALLER_NO_HEX_STRCMP", "claude-shield.nsi uses LogicLib string `==`/`!=` against a hex literal (IntOp produces decimal strings, breaking upgrade & uninstall).", "Use numeric `=` / `<>` against decimal constants (e.g. `${If} $0 <> 16`)."))
         if "26214400" not in ps1 and "25" not in ps1:
             errors.append(fail("WIN_INSTALLER_SIZE_BUDGET", "build-release.ps1 missing 25 MiB installer size budget guard.", "Fail build if Setup.exe exceeds 25 MiB."))
         if "SHA256SUMS" not in ps1 or "signtool" not in ps1.lower():

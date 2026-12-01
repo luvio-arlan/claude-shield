@@ -27,7 +27,7 @@ $aegisExe = Join-Path $installDir 'Aegis.exe'
 $appExe = Join-Path $installDir 'Claude Shield.exe'
 $uninstExe = Join-Path $installDir 'Uninstall.exe'
 
-Write-Host "[E2E 1/7] Running silent NSIS install: $SetupPath"
+Write-Host "[E2E 1/8] Running silent NSIS install: $SetupPath"
 $instProc = Start-Process -FilePath $SetupPath -ArgumentList '/S' -Wait -PassThru
 Assert-True ($instProc.ExitCode -eq 0) "NSIS silent install exited with $($instProc.ExitCode)"
 
@@ -36,12 +36,12 @@ foreach ($f in @($coreExe, $fwExe, $aegisExe, $appExe, $uninstExe)) {
 }
 Write-Host "  OK: All 5 installed binaries verified in $installDir"
 
-Write-Host "[E2E 2/7] Verifying ClaudeShieldFirewall LocalSystem Windows Service..."
+Write-Host "[E2E 2/8] Verifying ClaudeShieldFirewall LocalSystem Windows Service..."
 $svc = Get-Service -Name 'ClaudeShieldFirewall' -ErrorAction Stop
 Assert-True ($svc.Status -eq 'Running') "ClaudeShieldFirewall service is '$($svc.Status)', expected 'Running'"
 Write-Host "  OK: ClaudeShieldFirewall is Running"
 
-Write-Host "[E2E 3/7] Proving live WFP kernel rules + cross-process Named Pipe & Boot UUID verification..."
+Write-Host "[E2E 3/8] Proving live WFP kernel rules + cross-process Named Pipe & Boot UUID verification..."
 try {
     $enableJson = & $fwExe --enable --expected-ip 1.1.1.1 --proxy-port 7897 --gate-port 17897
     Assert-True ($LASTEXITCODE -eq 0) "claude-shield-fw --enable exited $LASTEXITCODE"
@@ -59,7 +59,7 @@ try {
     Assert-True ($corePf.active_rules_count -eq $enableObj.status.active_rules_count) "rule count mismatch between fw and core"
     Write-Host "  OK: Live BFE WFP verified ($($corePf.active_rules_count) rules) & cross-process Named Pipe + Boot UUID matched"
 } finally {
-    Write-Host "[E2E 4/7] Disabling WFP rules & verifying clean zero-filter teardown..."
+    Write-Host "[E2E 4/8] Disabling WFP rules & verifying clean zero-filter teardown..."
     $disableJson = & $fwExe --disable
     Assert-True ($LASTEXITCODE -eq 0) "claude-shield-fw --disable exited $LASTEXITCODE"
     $disableObj = $disableJson | ConvertFrom-Json
@@ -68,7 +68,7 @@ try {
     Write-Host "  OK: WFP disabled cleanly with 0 orphaned rules"
 }
 
-Write-Host "[E2E 5/7] Proving live 0ms proxy gate Named Pipe daemon, trip & shutdown..."
+Write-Host "[E2E 5/8] Proving live 0ms proxy gate Named Pipe daemon, trip & shutdown..."
 $gateProc = $null
 try {
     $cfgDir = Join-Path $env:USERPROFILE '.config\claude-guard'
@@ -106,7 +106,7 @@ try {
     }
 }
 
-Write-Host "[E2E 6/7] Proving core CLI discovery + Aegis.exe headless --purge-store..."
+Write-Host "[E2E 6/8] Proving core CLI discovery + Aegis.exe headless --purge-store..."
 $rtRaw = & $coreExe aegis runtime --json
 Assert-True ($LASTEXITCODE -eq 0) "core aegis runtime exited $LASTEXITCODE"
 $rt = $rtRaw | ConvertFrom-Json
@@ -131,7 +131,14 @@ try {
 }
 Write-Host "  OK: core runtime/defenses & Aegis.exe --purge-store verified"
 
-Write-Host "[E2E 7/7] Proving clean silent uninstall & zero orphaned service/binaries..."
+Write-Host "[E2E 7/8] Proving silent in-place upgrade over existing install & running firewall service..."
+$upgProc = Start-Process -FilePath $SetupPath -ArgumentList '/S' -Wait -PassThru
+Assert-True ($upgProc.ExitCode -eq 0) "NSIS silent in-place upgrade exited with $($upgProc.ExitCode)"
+$svcUpg = Get-Service -Name 'ClaudeShieldFirewall' -ErrorAction Stop
+Assert-True ($svcUpg.Status -eq 'Running') "ClaudeShieldFirewall is '$($svcUpg.Status)' after upgrade, expected 'Running'"
+Write-Host "  OK: Silent in-place upgrade preserved healthy running firewall service"
+
+Write-Host "[E2E 8/8] Proving clean silent uninstall & zero orphaned service/binaries..."
 $uninstProc = Start-Process -FilePath $uninstExe -ArgumentList '/S' -Wait -PassThru
 Assert-True ($uninstProc.ExitCode -eq 0) "Uninstall.exe /S exited with $($uninstProc.ExitCode)"
 
@@ -153,4 +160,4 @@ if (-not $uninstalled) {
     Assert-True $false "Silent uninstall did not finish within 45s (service=$($svcDiag.Status), remaining=$($leftDiag -join ', '))"
 }
 Write-Host "  OK: Silent uninstall removed service, WFP filters, and all binaries cleanly"
-Write-Host "ALL 7 LIVE WINDOWS E2E CHECKS PASSED."
+Write-Host "ALL 8 LIVE WINDOWS E2E CHECKS PASSED."
