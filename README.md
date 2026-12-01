@@ -5,19 +5,20 @@
 <h1 align="center">Claude Shield</h1>
 
 <p align="center">
-  <strong>下载即用的 macOS 原生 Claude 网络安全套件</strong><br/>
-  Rust 原生内核 · Aegis 专属浏览器 · 空间净尘 · 多账号身份空间 · 内核级 pf 防泄露 · 菜单栏雷达与 Studio 控制台
+  <strong>下载即用的 macOS · Windows 原生 Claude 网络安全套件</strong><br/>
+  Rust 共享内核 · Aegis 专属浏览器（WebKit / WebView2）· 空间净尘 · 多账号身份空间 · 内核级 pf / WFP 防泄露 · 托盘雷达与控制台
 </p>
 
 <p align="center">
   <a href="https://github.com/luvio-arlan/claude-shield/releases/latest">
-    <img src="https://img.shields.io/github/v/release/luvio-arlan/claude-shield?style=for-the-badge&color=D97655&label=Download%20macOS%20App" alt="Download Latest Release" />
+    <img src="https://img.shields.io/github/v/release/luvio-arlan/claude-shield?style=for-the-badge&color=D97655&label=Download%20Latest" alt="Download Latest Release" />
   </a>
   <a href="https://claudeshield.cn/">
     <img src="https://img.shields.io/badge/Website-claudeshield.cn-1F2937?style=for-the-badge" alt="Official Website" />
   </a>
   <img src="https://img.shields.io/badge/macOS-13.0%2B%20Apple%20Silicon-111111?style=for-the-badge&logo=apple" alt="macOS 13+" />
-  <img src="https://img.shields.io/badge/Core-Rust%20%2B%20SwiftUI-000000?style=for-the-badge&logo=rust" alt="Rust + SwiftUI" />
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?style=for-the-badge&logo=windows11" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/Core-Rust%20%2B%20SwiftUI%20%2F%20Tauri-000000?style=for-the-badge&logo=rust" alt="Rust + SwiftUI / Tauri" />
   <img src="https://img.shields.io/badge/License-MIT-3B82F6?style=for-the-badge" alt="MIT License" />
 </p>
 
@@ -70,7 +71,7 @@
 - **旁路泄露**：IPv6、QUIC/UDP、WebRTC 或明文 DNS 绕过代理直连。
 - **多账号串号与节点劣化**：共享 Cookie/数据目录，或出口风控分升高却未察觉。
 
-Claude Shield 以 **单进程内嵌 Rust FFI 内核 + 原生 SwiftUI 界面 + Aegis WebKit 浏览器** 统一覆盖三端，无需虚拟机；通过 **5 步引导向导** 30 秒完成净尘与部署，不需要时可 **一键无损卸载还原**。
+Claude Shield 以 **共享原生 Rust 安全内核** 分别搭配 **macOS（SwiftUI + WebKit Aegis + `pf`）** 与 **Windows x64（Tauri v2 BoardUI + Win32/WebView2 Aegis + 原生 WFP 系统服务）**，统一覆盖三端且零虚拟机损耗；通过 **5 步引导向导** 30 秒完成净尘与部署，不需要时可 **一键无损卸载还原**。
 
 ---
 
@@ -94,8 +95,8 @@ Claude Shield 以 **单进程内嵌 Rust FFI 内核 + 原生 SwiftUI 界面 + Ae
 | 模块 | 机制与亮点 |
 | --- | --- |
 | **0ms 断线保护闸门** | 无锁 CAS 控制字；断网先发 TCP `RST` 再原子落盘；首次启动、状态损坏或未验证的开机状态一律保持关闭（fail-closed）；确认出口漂移或受限时自动关闭全部 Claude 桌面版与 CLI 进程。 |
-| **内核级 `pf` 防泄露** | root 独立 helper + `pfctl -E/-X` 引用计数 + 开机 LaunchDaemon；IPv6 / QUIC / WebRTC / 直连 DNS 阻断规则位于 `utun` 放行之前，控制台实时可查、一键还原。 |
-| **Aegis 专属浏览器** | 原生 macOS WebKit，每空间独立 `WKWebsiteDataStore` 与标签会话；引擎层锁定时区与 `en-US` 语言、禁用 WebRTC、`allowFailover = false`、C++ 规则拦截本地端口扫描与追踪；支持 HTTPS-First、原生下载管理与后台闲置休眠。 |
+| **内核级 `pf` / WFP 防泄露** | macOS：root 独立 helper + `pfctl -E/-X` 引用计数 + 开机 LaunchDaemon；Windows：LocalSystem 系统服务 `ClaudeShieldFirewall` + 原生 WFP 原子事务与实时枚举校验。两平台均在 TUN 放行前阻断 IPv6 / QUIC / WebRTC / 直连 DNS，控制台实时可查、一键还原。 |
+| **Aegis 专属浏览器** | macOS 原生 WebKit / Windows 原生 Win32 + Edge WebView2，每空间独立物理数据容器与标签会话；引擎层锁定时区与 `en-US` 语言、禁用非代理 WebRTC、绝不回落直连、原生拦截本地端口扫描与追踪（零 JS 魔改注入）；支持 HTTPS-First、原生下载与闲置休眠。 |
 | **空间净尘与身份空间** | 内置加权痕迹体检与 6 工序崩溃安全清理，无损保留 `CLAUDE.md` / `skills/` / `commands/` / `agents/`，Aegis 轮换全新容器并二次独立复检；多账号空间独立出口、节点绑定、数据目录与专属程序坞图标，切换走原子事务。 |
 | **纯净度与延迟监测** | 4 源风控（Scamalytics / ProxyCheck / IPQuery / IPPure）对称 Huber IRLS 加权 + 双通道 EDNS DNS / IPv6 检测，唤醒半就绪定向复核不虚标绿灯；HTTP/2 热连接直测 API，Hampel-MAD + CUSUM + 真实 P95。 |
 | **后台低耗架构** | 仅向界面传输代理组当前选择（不复制整张节点表）；窗口被遮挡时自动降回后台低频节奏；安装包校验采用 256 KiB 分块流式 SHA-256；支持同地区自动换节点（默认仅提醒）。 |
@@ -107,13 +108,15 @@ Claude Shield 以 **单进程内嵌 Rust FFI 内核 + 原生 SwiftUI 界面 + Ae
 
 ### 1. 下载安装
 
-前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v4.5.7-macOS-arm64.dmg`**（双击拖入 `Applications`，内置 Aegis 浏览器会自动同步安装）
+前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 按系统下载：
 
-> 开源版本采用本地签名（暂未 Apple 公证），首次打开如遇安全提示，执行一次即可放行：
-> ```bash
-> xattr -cr "/Applications/Claude Shield.app"
-> ```
+- **macOS (Apple Silicon, macOS 13+)**：
+  - **`Claude-Shield-v4.5.7-macOS-arm64.dmg`**（双击拖入 `Applications`，内置 Aegis 浏览器会自动同步安装）
+  - 首次未公证提示放行一次即可：`xattr -cr "/Applications/Claude Shield.app"`
+- **Windows (Win10 2004+ / Win11 x64)**：
+  - **`Claude-Shield-v4.5.7-Windows-x64-Setup.exe`**（推荐：完整安装应用、Aegis 与 `ClaudeShieldFirewall` WFP 内核防泄露服务）
+  - 或 **`Claude-Shield-v4.5.7-Windows-x64.zip`**（便携压缩包）
+  - 首次运行如遇 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
 
 ### 2. 五步引导向导
 
@@ -155,16 +158,24 @@ claude-shield uninstall --remove-app  # 一键无损卸载还原
 
 ## 源码编译与开发
 
-> 环境要求：macOS 13+（编译 Aegis 需 macOS 14 SDK）、Xcode Command Line Tools、Rust 工具链（`rustup`）。架构与运维细节见 [AGENTS.md](./AGENTS.md) 与 [docs/OPS.md](./docs/OPS.md)。
+> 环境要求：
+> - **macOS**：macOS 13+（编译 Aegis 需 macOS 14 SDK）、Xcode Command Line Tools、Rust 工具链（`rustup`）。
+> - **Windows**：Windows 10/11 x64、Visual Studio C++ Build Tools、Rust MSVC 工具链、Node 22 + pnpm 12、NSIS（用于打包 `Setup.exe`）。
+> - 架构与运维细节见 [AGENTS.md](./AGENTS.md) 与 [docs/OPS.md](./docs/OPS.md)。
 
 ```bash
 git clone https://github.com/luvio-arlan/claude-shield.git
 cd claude-shield
 
+# macOS
 ./scripts/check.sh                 # 统一质量门禁（Guardrails + 注册服务单测 + Clippy + Rust 单测 + 双 App 类型检查）
 ./scripts/dev-reload.sh            # 本地编译并热重载到 /Applications
 ./scripts/stats.sh                 # 查看去重设备数与 Release 下载统计
-bash scripts/build-release.sh 4.5.7 # 打包 .app / .dmg / .zip 与 SHA256SUMS.txt
+bash scripts/build-release.sh 4.5.7 # 打包 macOS .app / .dmg / .zip 与 SHA256SUMS.txt
+
+# Windows (PowerShell)
+./scripts/check.ps1                         # Windows 统一质量门禁（Guardrails + Rust + WFP + Aegis + Tauri + 前端）
+./windows/installer/build-release.ps1       # 打包 Windows Setup.exe + 便携 ZIP 与 SHA256SUMS-Windows.txt
 ```
 
 > 可选 Developer ID 签名与公证（凭据仅存钥匙串）：

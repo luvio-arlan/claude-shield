@@ -3,8 +3,6 @@ name: Build Windows Release
 on:
   workflow_dispatch:
   push:
-    branches:
-      - "feat/windows-v1"
     tags:
       - "v*"
 

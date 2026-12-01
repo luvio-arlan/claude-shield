@@ -4,14 +4,14 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Claude Shield — 安稳守护，减少封号风险</title>
-<meta name="description" content="Claude Shield 1.0：macOS 原生的 Claude 网络安全层。0ms 断线保护、内核级防泄露、Aegis 专属浏览器、空间净尘、多账号身份空间与守护者通行证。免费开源。" />
+<meta name="description" content="Claude Shield 1.0：macOS 与 Windows 原生的 Claude 网络安全层。0ms 断线保护、内核级防泄露、Aegis 专属浏览器、空间净尘、多账号身份空间与守护者通行证。免费开源。" />
 <link rel="canonical" href="https://claudeshield.cn/" />
 <meta name="theme-color" content="#050607" media="(prefers-color-scheme: dark)" />
 <meta name="theme-color" content="#F6F6F3" media="(prefers-color-scheme: light)" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="Claude Shield" />
 <meta property="og:title" content="Claude Shield 1.0 — 安稳守护，减少封号风险" />
-<meta property="og:description" content="macOS 原生的 Claude 网络安全层。出口一变，0ms 断流。免费开源。" />
+<meta property="og:description" content="macOS 与 Windows 原生的 Claude 网络安全层。出口一变，0ms 断流。免费开源。" />
 <meta property="og:url" content="https://claudeshield.cn/" />
 <meta property="og:image" content="https://claudeshield.cn/assets/og-image.jpg" />
 <meta name="twitter:card" content="summary_large_image" />
@@ -21,10 +21,10 @@
 <script>
   (() => { const s = localStorage.getItem('cs-theme'); document.documentElement.dataset.theme = s || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); })();
 </script>
-<link rel="stylesheet" href="styles.css?v=1.0.11" />
+<link rel="stylesheet" href="styles.css?v=1.0.12" />
 <script type="application/ld+json">
 { "@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Claude Shield", "softwareVersion": "1.0",
-  "operatingSystem": "macOS 13+", "applicationCategory": "SecurityApplication", "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
+  "operatingSystem": "macOS 13+, Windows 10/11 x64", "applicationCategory": "SecurityApplication", "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
   "license": "https://opensource.org/licenses/MIT", "downloadUrl": "https://github.com/luvio-arlan/claude-shield/releases/latest",
   "codeRepository": "https://github.com/luvio-arlan/claude-shield", "url": "https://claudeshield.cn/", "image": "https://claudeshield.cn/assets/icon.png" }
 </script>
@@ -62,15 +62,18 @@
       <div class="hero-copy">
         <a class="announce reveal" href="#pass"><span class="dot"></span>Claude Shield 1.0 正式发布<span class="arr">→</span></a>
         <h1 class="reveal">安稳守护，<br /><span class="grad">减少封号风险。</span></h1>
-        <p class="lede reveal">macOS 原生的 Claude 网络安全层。<br />出口一变，0ms 断流。</p>
+        <p class="lede reveal">macOS · Windows 原生的 Claude 网络安全层。<br />出口一变，0ms 断流。</p>
         <div class="cta reveal">
-          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.dmg">
-            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.820-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
+          <a class="btn primary lg" id="heroDlBtn"
+             href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.dmg"
+             data-mac-href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.dmg"
+             data-win-href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-Windows-x64-Setup.exe">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
             下载 macOS 版
           </a>
           <button class="btn ghost lg" data-film><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>观看发布影片</button>
         </div>
-        <p class="meta reveal">免费开源 · macOS 13+ · Apple Silicon</p>
+        <p class="meta reveal">免费开源 · macOS 13+ Apple Silicon · Windows 10/11 x64</p>
         <a class="hero-live" id="heroLive" href="#pass" hidden aria-live="polite">
           <span class="live-dot" aria-hidden="true"></span>
           <span>已有</span>
@@ -128,12 +131,12 @@
         </article>
         <article class="cell c-pf reveal">
           <div class="cell-t"><h3>内核级防泄露</h3><p>IPv6 · QUIC · WebRTC 拦在门外。</p></div>
-          <ol class="layers"><li><b>L4</b>Claude 应用</li><li><b>L3</b>0ms 闸门</li><li class="hot"><b>L2</b>pf 防火墙</li><li><b>L1</b>已核验出口</li></ol>
+          <ol class="layers"><li><b>L4</b>Claude 应用</li><li><b>L3</b>0ms 闸门</li><li class="hot"><b>L2</b>pf / WFP 防火墙</li><li><b>L1</b>已核验出口</li></ol>
         </article>
         <article class="cell c-aegis reveal">
           <div class="cell-t"><h3>Aegis 浏览器</h3><p>每个身份，一个独立容器。</p></div>
           <div class="aegis-foot">
-            <div class="aegis-tags"><span class="on">WebKit</span><span>时区 · 语言锁定</span></div>
+            <div class="aegis-tags"><span class="on">WebKit · WebView2</span><span>时区 · 语言锁定</span></div>
             <img class="aegis-ic" src="assets/aegis-icon.png" alt="Aegis 浏览器图标" width="76" height="76" loading="lazy" />
           </div>
         </article>
@@ -191,7 +194,7 @@
               <div><i class="a">⚡</i><span>出口 IP 变化，已自动断开 Claude 流量</span><em>✓ 已恢复 · 暂停 40 分钟</em><time>21:35</time></div>
             </section>
           </div>
-          <p class="we-foot">防护记录只保存在这台 Mac 上，只记录事件类别和次数，不记录你访问的网址或内容。</p>
+          <p class="we-foot">防护记录只保存在这台电脑上，只记录事件类别和次数，不记录你访问的网址或内容。</p>
         </div>
         <img id="shotImg" src="assets/win-radar.jpg" alt="实时雷达" width="1800" height="1369" loading="lazy" /></div></figure>
     </div>
@@ -297,22 +300,49 @@
       <div class="dl-card reveal">
         <img class="dl-ic" src="assets/icon.png" alt="" width="88" height="88" />
         <h3>Claude Shield 1.0</h3>
-        <p class="muted">macOS 13+ · Apple Silicon · 10 MB</p>
-        <div class="dl-btns">
-          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.dmg">下载 .dmg</a>
-          <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.zip">.zip</a>
+        <div class="dl-os" role="tablist" aria-label="选择操作系统">
+          <button role="tab" type="button" aria-selected="true" data-os="mac">macOS</button>
+          <button role="tab" type="button" aria-selected="false" data-os="win">Windows</button>
         </div>
-        <ol class="steps">
-          <li><b>1</b>拖入「应用程序」</li>
-          <li><b>2</b>首次打开放行一次</li>
-          <li><b>3</b>向导一键开启</li>
-        </ol>
-        <div class="cmd"><code>xattr -cr "/Applications/Claude Shield.app"</code><button class="copy" data-copy='xattr -cr "/Applications/Claude Shield.app"'>复制</button></div>
-        <details class="sha">
-          <summary>SHA-256 校验</summary>
-          <div class="sha-row"><span>.dmg</span><code>ccad834eb484e404d1e302615d4eec8ea0cdfe97275c7d287c80db88b65378d4</code><button class="copy" data-copy="ccad834eb484e404d1e302615d4eec8ea0cdfe97275c7d287c80db88b65378d4">复制</button></div>
-          <div class="sha-row"><span>.zip</span><code>4f7da5efe6998253c6c05a1f46d3c50eb30a6bf82c140f3d3d7e13b834e46e7e</code><button class="copy" data-copy="4f7da5efe6998253c6c05a1f46d3c50eb30a6bf82c140f3d3d7e13b834e46e7e">复制</button></div>
-        </details>
+
+        <div class="dl-panel" data-os-panel="mac">
+          <p class="muted">macOS 13+ · Apple Silicon · 10.3 MB</p>
+          <div class="dl-btns">
+            <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.dmg">下载 .dmg</a>
+            <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.zip">.zip</a>
+          </div>
+          <ol class="steps">
+            <li><b>1</b>拖入「应用程序」</li>
+            <li><b>2</b>首次打开放行一次</li>
+            <li><b>3</b>向导一键开启</li>
+          </ol>
+          <div class="cmd"><code>xattr -cr "/Applications/Claude Shield.app"</code><button class="copy" data-copy='xattr -cr "/Applications/Claude Shield.app"'>复制</button></div>
+          <details class="sha">
+            <summary>macOS SHA-256 校验</summary>
+            <div class="sha-row"><span>.dmg</span><code>c70ed92b175dfa2b2bb3d52488a4efa811e5cec49ed33c3440a0787a004ed202</code><button class="copy" data-copy="c70ed92b175dfa2b2bb3d52488a4efa811e5cec49ed33c3440a0787a004ed202">复制</button></div>
+            <div class="sha-row"><span>.zip</span><code>3ef28956fbe0126a516844c66a2157a7f98d2400e1e0cf9d4c8fceb0c9f965e9</code><button class="copy" data-copy="3ef28956fbe0126a516844c66a2157a7f98d2400e1e0cf9d4c8fceb0c9f965e9">复制</button></div>
+          </details>
+        </div>
+
+        <div class="dl-panel" data-os-panel="win" hidden>
+          <p class="muted">Windows 10/11 x64 · 原生 WFP + WebView2 · 4.9 MB</p>
+          <div class="dl-btns">
+            <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-Windows-x64-Setup.exe">下载安装程序 (.exe)</a>
+            <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-Windows-x64.zip">便携版 .zip</a>
+          </div>
+          <ol class="steps">
+            <li><b>1</b>运行 Setup.exe</li>
+            <li><b>2</b>授权安装 WFP 防泄露服务</li>
+            <li><b>3</b>向导一键开启</li>
+          </ol>
+          <div class="dl-note"><strong>首次运行提示：</strong>开源版本暂未购置商业代码签名，若弹出 Windows SmartScreen 拦截，点击「更多信息 → 仍要运行」即可。</div>
+          <details class="sha">
+            <summary>Windows SHA-256 校验</summary>
+            <div class="sha-row"><span>Setup.exe</span><code>263dccf17c2e6da282acf7adf7c137e9986f1610b0a092fdde954958ea671a9a</code><button class="copy" data-copy="263dccf17c2e6da282acf7adf7c137e9986f1610b0a092fdde954958ea671a9a">复制</button></div>
+            <div class="sha-row"><span>.zip</span><code>e2740850cf00557c5ea688ca6730300c52bbbbc017c6f870dabbaed75fc7c3a5</code><button class="copy" data-copy="e2740850cf00557c5ea688ca6730300c52bbbbc017c6f870dabbaed75fc7c3a5">复制</button></div>
+          </details>
+        </div>
+
         <div class="dl-links">
           <a href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener">GitHub ↗</a>
           <a href="https://github.com/luvio-arlan/claude-shield/releases" target="_blank" rel="noopener">历史版本 ↗</a>
@@ -330,10 +360,10 @@
       <details class="reveal"><summary>旧号被封过，启新号前要清本机痕迹吗？</summary><p>需要。首次引导的「空间净尘」与身份空间内的「净尘换新」会自动清除桌面端缓存、终端身份指纹与钥匙串旧凭据，为 Aegis 换发全新物理容器，同时无损保留你的 CLAUDE.md、skills 与指令；净尘后再配合全新的出口 IP、付款方式、手机号与邮箱启程。</p></details>
       <details class="reveal"><summary>用了就一定不会封号吗？</summary><p>不能这样保证。Shield 降低的是网络环境带来的风险；付款卡、手机号、使用习惯和账号之间的关联同样重要，需要你自己把关。</p></details>
       <details class="reveal"><summary>支持哪些 Claude？</summary><p>Claude 桌面版、Claude Code 命令行，以及通过 Aegis 浏览器访问的网页端。</p></details>
-      <details class="reveal"><summary>需要什么环境？</summary><p>Apple Silicon 芯片的 Mac，macOS 13 及以上（Aegis 浏览器需 macOS 14+），并且已经有一个可用的代理工具，例如 Clash Verge Rev。</p></details>
+      <details class="reveal"><summary>需要什么环境？</summary><p>macOS 13+（Apple Silicon，内置 Aegis 需 macOS 14+）或 Windows 10 (2004+) / Windows 11 x64（自带或安装 Edge WebView2 运行时），且已准备好可用的代理工具（例如 Clash Verge Rev、Mihomo、v2rayN 等）。</p></details>
       <details class="reveal"><summary>会上传我的数据吗？</summary><p>不会上传你的使用记录。防护记录只保存在本机，也不记录网址；激活守护者通行证唯一编号时，仅单向发送本机设备码的不可逆 SHA-256 摘要（不存原始设备码与 IP，开源可审计）；做纯净度体检时，会向第三方风控数据源查询你的出口 IP。</p></details>
-      <details class="reveal"><summary>首次打开提示“无法验证开发者”？</summary><p>开源版本暂未经过 Apple 公证。在终端运行一次下载区里的 xattr 命令，之后即可正常打开。</p></details>
-      <details class="reveal"><summary>不想用了，怎么卸载？</summary><p>在「系统设置 → 向导与卸载」点击「卸载并还原」，原版 Claude、系统设置与防火墙规则都会恢复到安装前的样子。</p></details>
+      <details class="reveal"><summary>首次打开提示安全警告怎么办？</summary><p>开源版本暂未经过 Apple 公证或商业代码签名。macOS 在终端运行一次下载区的 xattr 命令即可；Windows 如遇 SmartScreen 提示，点击「更多信息 → 仍要运行」即可正常安装。</p></details>
+      <details class="reveal"><summary>不想用了，怎么卸载？</summary><p>在「系统设置 → 向导与卸载」点击「卸载并还原」，或在 Windows「设置 → 应用」运行卸载程序，原版 Claude、系统设置与内核防火墙（pf / WFP）规则都会恢复到安装前的样子。</p></details>
       <details class="reveal"><summary>和 Anthropic 有关系吗？</summary><p>没有。Claude Shield 是独立的开源项目，与 Anthropic 没有官方关联。</p></details>
     </div>
   </section>
@@ -356,6 +386,6 @@
 
 <script src="film/js/guardian.js?v=1.0.3"></script>
 <script src="sound.js?v=1.0.1"></script>
-<script src="app.js?v=1.0.7"></script>
+<script src="app.js?v=1.0.8"></script>
 </body>
 </html>
