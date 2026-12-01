@@ -108,7 +108,7 @@ Claude Shield 以 **单进程内嵌 Rust FFI 内核 + 原生 SwiftUI 界面 + Ae
 ### 1. 下载安装
 
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v4.5.5-macOS-arm64.dmg`**（双击拖入 `Applications`，内置 Aegis 浏览器会自动同步安装）
+- **`Claude-Shield-v4.5.6-macOS-arm64.dmg`**（双击拖入 `Applications`，内置 Aegis 浏览器会自动同步安装）
 
 > 开源版本采用本地签名（暂未 Apple 公证），首次打开如遇安全提示，执行一次即可放行：
 > ```bash
@@ -164,7 +164,7 @@ cd claude-shield
 ./scripts/check.sh                 # 统一质量门禁（Guardrails + 注册服务单测 + Clippy + Rust 单测 + 双 App 类型检查）
 ./scripts/dev-reload.sh            # 本地编译并热重载到 /Applications
 ./scripts/stats.sh                 # 查看去重设备数与 Release 下载统计
-bash scripts/build-release.sh 4.5.5 # 打包 .app / .dmg / .zip 与 SHA256SUMS.txt
+bash scripts/build-release.sh 4.5.6 # 打包 .app / .dmg / .zip 与 SHA256SUMS.txt
 ```
 
 > 可选 Developer ID 签名与公证（凭据仅存钥匙串）：
@@ -172,7 +172,7 @@ bash scripts/build-release.sh 4.5.5 # 打包 .app / .dmg / .zip 与 SHA256SUMS.t
 > xcrun notarytool store-credentials claude-shield-notary
 > SHIELD_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 > SHIELD_NOTARY_PROFILE=claude-shield-notary \
-> bash scripts/build-release.sh 4.5.5
+> bash scripts/build-release.sh 4.5.6
 > ```
 >
 > AI Agent Skill：同步根目录 [SKILL.md](./SKILL.md) 至 `~/.claude/skills/claude-shield/SKILL.md` 即可。

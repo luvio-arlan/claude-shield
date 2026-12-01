@@ -59,7 +59,7 @@ def check_swift_guardrails(errors: list[str]) -> None:
                 )
             )
 
-    for pop_name in ("PopoverView.swift", "PopoverSections.swift"):
+    for pop_name in ("PopoverView.swift", "PopoverSections.swift", "StatusBarContextMenuView.swift"):
         pop_path = APP_SOURCES_DIR / pop_name
         if pop_path.exists():
             pop_fonts = re.findall(r"\.font\(\.system\(size:\s*([0-9]+(?:\.[0-9]+)?)", pop_path.read_text(encoding="utf-8"))
@@ -130,12 +130,12 @@ def check_swift_guardrails(errors: list[str]) -> None:
     app_delegate_path = APP_SOURCES_DIR / "AppDelegate.swift"
     if app_delegate_path.exists():
         delegate_text = app_delegate_path.read_text(encoding="utf-8")
-        if "hostingController = nil" not in delegate_text:
+        if "hostingController = nil" not in delegate_text or "contextMenuHostingController = nil" not in delegate_text:
             errors.append(
                 fail(
                     "POPOVER_TEARDOWN_ON_CLOSE",
-                    "AppDelegate.swift does not release `hostingController = nil` when the popover closes.",
-                    "Tear down the hidden SwiftUI NSHostingController in popoverDidClose to eliminate idle CPU and memory footprint.",
+                    "AppDelegate.swift does not release `hostingController = nil` and `contextMenuHostingController = nil` when popovers close.",
+                    "Tear down both hidden SwiftUI NSHostingControllers in popoverDidClose to eliminate idle CPU and memory footprint.",
                 )
             )
         launch_block = re.search(
@@ -143,11 +143,11 @@ def check_swift_guardrails(errors: list[str]) -> None:
             delegate_text,
             re.S,
         )
-        if launch_block and "ensurePopover()" in launch_block.group(0):
+        if launch_block and ("ensurePopover()" in launch_block.group(0) or "ensureContextMenuPopover()" in launch_block.group(0)):
             errors.append(
                 fail(
                     "NO_PREWARM_HIDDEN_POPOVER",
-                    "Found `ensurePopover()` pre-warming inside applicationDidFinishLaunching.",
+                    "Found `ensurePopover()` or `ensureContextMenuPopover()` pre-warming inside applicationDidFinishLaunching.",
                     "Lazily construct NSPopover on user click so `--radar-only` launches with zero hidden SwiftUI view trees.",
                 )
             )
@@ -264,7 +264,7 @@ def check_swift_guardrails(errors: list[str]) -> None:
     required_patterns = [
         ("NSPopoverDelegate", "POPOVER_ANTI_FLICKER", "AppDelegate must conform to NSPopoverDelegate and track lastPopoverClosedAt."),
         ("lastPopoverClosedAt", "POPOVER_ANTI_FLICKER", "Track popoverDidClose timestamp and guard togglePopover."),
-        ("sendAction(on: [.leftMouseDown])", "STATUS_BUTTON_RESPONSIVENESS", "Trigger statusItem.button on .leftMouseDown for zero-lag clicks."),
+        ("sendAction(on: [.leftMouseDown, .rightMouseDown])", "STATUS_BUTTON_RESPONSIVENESS", "Trigger statusItem.button on .leftMouseDown and .rightMouseDown for zero-lag clicks and right-click context menu."),
         ("setDockVisible(true)", "CONSOLE_DOCK_INTEGRATION", "Show Claude Shield in the Dock (.regular) when the Console opens."),
         ("setDockVisible(false)", "MENUBAR_RESIDENT_ACCESSORY", "Return to .accessory when the Console hides to the menu bar."),
         ("sizingOptions = .preferredContentSize", "POPOVER_NATIVE_SIZING", "Use NSHostingController.sizingOptions = .preferredContentSize."),
@@ -373,6 +373,7 @@ def check_product_simplicity(errors: list[str]) -> None:
     ui_files = [
         p for p in swift_files()
         if (p.name.startswith(("Dashboard", "Popover")) and p.name != "DashboardState.swift")
+        or p.name == "StatusBarContextMenuView.swift"
         or p.name in CONSOLE_UI_FILES
     ]
     banned_copy = ("Tier ", "三级", "指纹种子", "刷新指纹", "内核护盾", "内核锁死", "手动阻断闸门", "放行 / 启动闸门", "CDP", "Camoufox")

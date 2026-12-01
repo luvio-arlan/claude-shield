@@ -24,12 +24,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover?
     private var hostingController: NSHostingController<ShieldPopoverView>?
+    private var contextMenuPopover: NSPopover?
+    private var contextMenuHostingController: NSHostingController<StatusBarContextMenuView>?
     private let viewModel = ShieldViewModel()
     private let launchGuardController = LaunchGuardWindowController()
     private let dashboardController = ShieldDashboardWindowController()
     private var hasCompletedInitialLaunch = false
     private var launchedForIncomingURL = false
     private var lastPopoverClosedAt: Date = .distantPast
+    private var lastContextMenuClosedAt: Date = .distantPast
     private var popoverGlobalMonitor: Any?
     private var popoverLocalMonitor: Any?
     private var resignActiveObserver: NSObjectProtocol?
@@ -101,9 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
             button.imagePosition = .imageLeading
-            button.action = #selector(togglePopover(_:))
+            button.action = #selector(handleStatusBarClick(_:))
             button.target = self
-            button.sendAction(on: [.leftMouseDown])
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
             applyStatusButtonFromSnapshot(viewModel.snapshot, purity: viewModel.purity)
         }
 
@@ -113,9 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         viewModel.onRequestClosePopover = { [weak self] in
-            if self?.popover?.isShown == true {
-                self?.popover?.performClose(nil)
-            }
+            self?.closeAllPopovers(nil)
         }
 
         viewModel.onShowLaunchGuard = { [weak self] context in
@@ -125,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         viewModel.onShowDashboard = { [weak self] section, isFirstRun in
             guard let self = self else { return }
-            if self.popover?.isShown == true { self.popover?.performClose(nil) }
+            self.closeAllPopovers(nil)
             self.dashboardController.show(viewModel: self.viewModel, section: section, isFirstRun: isFirstRun)
         }
 
@@ -173,6 +174,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         pop.contentViewController = hc
         self.popover = pop
         return pop
+    }
+
+    private func ensureContextMenuPopover() -> NSPopover {
+        if let existing = contextMenuPopover {
+            return existing
+        }
+        let view = StatusBarContextMenuView(
+            vm: viewModel,
+            onClose: { [weak self] in
+                self?.closeContextMenuPopover(nil)
+            },
+            onQuit: {
+                NSApp.terminate(nil)
+            }
+        )
+        let hc = NSHostingController(rootView: view)
+        hc.sizingOptions = .preferredContentSize
+        self.contextMenuHostingController = hc
+
+        let pop = NSPopover()
+        pop.behavior = .applicationDefined
+        pop.animates = true
+        pop.delegate = self
+        pop.contentViewController = hc
+        self.contextMenuPopover = pop
+        return pop
+    }
+
+    private var activePopover: NSPopover? {
+        if let pop = popover, pop.isShown { return pop }
+        if let ctx = contextMenuPopover, ctx.isShown { return ctx }
+        return nil
+    }
+
+    private func closeMainPopover(_ sender: Any?) {
+        if popover?.isShown == true {
+            popover?.performClose(sender)
+        }
+    }
+
+    private func closeContextMenuPopover(_ sender: Any?) {
+        if contextMenuPopover?.isShown == true {
+            contextMenuPopover?.performClose(sender)
+        }
+    }
+
+    private func closeAllPopovers(_ sender: Any?) {
+        closeMainPopover(sender)
+        closeContextMenuPopover(sender)
     }
 
     private func applyStatusButtonFromSnapshot(_ snap: TelemetrySnapshot, purity: PurityReport?) {
@@ -228,15 +278,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
-        teardownPopoverMonitors()
-        lastPopoverClosedAt = Date()
-        viewModel.setPopoverVisible(false)
-        // Release hidden SwiftUI view tree so closed menu bar radar uses zero background CPU/GPU
-        popover?.contentViewController = nil
-        hostingController = nil
-        popover = nil
-        if !viewModel.isDashboardVisible {
-            ShieldSoundEngine.shared.purgeCache()
+        let closedPopover = notification.object as? NSPopover
+
+        if closedPopover === contextMenuPopover || (closedPopover == nil && popover == nil) {
+            lastContextMenuClosedAt = Date()
+            contextMenuPopover?.contentViewController = nil
+            contextMenuHostingController = nil
+            contextMenuPopover = nil
+        }
+
+        if closedPopover === popover || closedPopover == nil {
+            lastPopoverClosedAt = Date()
+            viewModel.setPopoverVisible(false)
+            // Release hidden SwiftUI view tree so closed menu bar radar uses zero background CPU/GPU
+            popover?.contentViewController = nil
+            hostingController = nil
+            popover = nil
+        }
+
+        if activePopover == nil {
+            teardownPopoverMonitors()
+            if !viewModel.isDashboardVisible {
+                ShieldSoundEngine.shared.purgeCache()
+            }
         }
     }
 
@@ -247,7 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, let pop = self.popover, pop.isShown else { return }
+                guard let self, let pop = self.activePopover else { return }
                 if let btnFrame = self.statusItem.button?.window?.frame,
                    btnFrame.contains(NSEvent.mouseLocation) {
                     return
@@ -259,7 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popoverLocalMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .keyDown]
         ) { [weak self] event in
-            guard let self, let pop = self.popover, pop.isShown else { return event }
+            guard let self, let pop = self.activePopover else { return event }
             if event.type == .keyDown {
                 if event.keyCode == 53 {
                     pop.performClose(nil)
@@ -281,9 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                if self?.popover?.isShown == true {
-                    self?.popover?.performClose(nil)
-                }
+                self?.closeAllPopovers(nil)
             }
         }
     }
@@ -351,6 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func showPopoverNow() {
         guard let button = statusItem.button else { return }
+        closeContextMenuPopover(nil)
         let pop = ensurePopover()
         viewModel.setPopoverVisible(true)
         NSApp.activate(ignoringOtherApps: true)
@@ -359,12 +422,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         installPopoverMonitors()
     }
 
-    @objc private func togglePopover(_ sender: AnyObject?) {
+    private func showContextMenuPopoverNow() {
+        guard let button = statusItem.button else { return }
+        closeMainPopover(nil)
+        let pop = ensureContextMenuPopover()
+        NSApp.activate(ignoringOtherApps: true)
+        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        pop.contentViewController?.view.window?.makeKey()
+        installPopoverMonitors()
+    }
+
+    @objc private func handleStatusBarClick(_ sender: AnyObject?) {
+        let event = NSApp.currentEvent
+        let isContextClick = event?.type == .rightMouseDown
+            || (event?.type == .leftMouseDown && event?.modifierFlags.contains(.control) == true)
+        if isContextClick {
+            toggleContextMenuPopover(sender)
+        } else {
+            togglePopover(sender)
+        }
+    }
+
+    private func toggleContextMenuPopover(_ sender: AnyObject?) {
+        if let ctx = contextMenuPopover, ctx.isShown {
+            ctx.performClose(sender)
+            return
+        }
+        let switchingFromMain = popover?.isShown == true
+        if !switchingFromMain && Date().timeIntervalSince(lastContextMenuClosedAt) < 0.06 {
+            return
+        }
+        showContextMenuPopoverNow()
+    }
+
+    private func togglePopover(_ sender: AnyObject?) {
         if let pop = popover, pop.isShown {
             pop.performClose(sender)
             return
         }
-        if Date().timeIntervalSince(lastPopoverClosedAt) < 0.06 {
+        let switchingFromContext = contextMenuPopover?.isShown == true
+        if !switchingFromContext && Date().timeIntervalSince(lastPopoverClosedAt) < 0.06 {
             return
         }
         showPopoverNow()
