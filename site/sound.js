@@ -243,105 +243,17 @@ window.ShieldSiteAudio = (() => {
   let bgmDuckedByFilm = false;
   let userMuted = localStorage.getItem(MUTE_KEY) === '1';
   let fileAudio = null;
-  let fileAvailable = null; // null=untested, true=mp3 ok, false=use WebAudio ambient
-  let ambientTimer = null;
-  let ambientMaster = null;
-  let ambientStep = 0;
+  let resolvedBGMUrl = null; // prefers custom `assets/bgm.mp3`, defaults to original `assets/breeze-hill.mp3`
   let bgmBtn = null;
 
   function syncBtn() {
     if (!bgmBtn) return;
     bgmBtn.classList.toggle('playing', bgmPlaying && !bgmDuckedByFilm);
     bgmBtn.setAttribute('aria-pressed', String(bgmPlaying && !bgmDuckedByFilm));
-    bgmBtn.title = bgmPlaying ? '暂停背景音乐' : '播放背景音乐';
+    bgmBtn.title = bgmPlaying ? '暂停背景音乐 · 青岚风坡' : '播放背景音乐 · 青岚风坡';
   }
 
-  // Original royalty-free G-major pentatonic hillside piano + breeze ambience
-  const AMBIENT_CHORDS = [
-    [196.0, 293.66, 392.0, 493.88, 587.33, 783.99],   // Gmaj9
-    [164.81, 246.94, 329.63, 392.0, 493.88, 739.99],  // Em9
-    [130.81, 196.0, 261.63, 329.63, 493.88, 587.33],  // Cmaj9
-    [146.83, 220.0, 293.66, 369.99, 440.0, 659.25],   // Dadd9
-  ];
-  const ARP = [0, 2, 4, 5, 4, 3, 2, 4];
-
-  function startAmbientLoop() {
-    const ac = ensureCtx();
-    if (!ac) return false;
-    stopAmbientLoop();
-    ambientMaster = ac.createGain();
-    ambientMaster.gain.setValueAtTime(0.0001, ac.currentTime);
-    ambientMaster.gain.exponentialRampToValueAtTime(0.16, ac.currentTime + 1.4);
-    ambientMaster.connect(ac.destination);
-
-    const playNote = () => {
-      if (!bgmPlaying || bgmDuckedByFilm || !ambientMaster || !ctx) return;
-      const now = ctx.currentTime;
-      const bar = Math.floor(ambientStep / ARP.length) % AMBIENT_CHORDS.length;
-      const chord = AMBIENT_CHORDS[bar];
-      const idx = ARP[ambientStep % ARP.length];
-      const freq = chord[idx];
-
-      // Warm piano-like fundamental + soft 2nd harmonic
-      const osc = ctx.createOscillator();
-      const osc2 = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'triangle';
-      osc2.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-      osc2.frequency.setValueAtTime(freq * 2, now);
-      const g2 = ctx.createGain();
-      g2.gain.value = 0.22;
-
-      g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(idx === 0 ? 0.28 : 0.19, now + 0.025);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 2.8);
-
-      osc.connect(g);
-      osc2.connect(g2);
-      g2.connect(g);
-      g.connect(ambientMaster);
-      osc.start(now);
-      osc2.start(now);
-      osc.stop(now + 2.9);
-      osc2.stop(now + 2.9);
-
-      // Gentle bass pad on beat 0 of each bar
-      if (ambientStep % ARP.length === 0) {
-        const pad = ctx.createOscillator();
-        const pg = ctx.createGain();
-        pad.type = 'sine';
-        pad.frequency.setValueAtTime(chord[0] * 0.5, now);
-        pg.gain.setValueAtTime(0.0001, now);
-        pg.gain.linearRampToValueAtTime(0.24, now + 0.9);
-        pg.gain.exponentialRampToValueAtTime(0.0001, now + 4.4);
-        pad.connect(pg);
-        pg.connect(ambientMaster);
-        pad.start(now);
-        pad.stop(now + 4.5);
-      }
-      ambientStep++;
-    };
-
-    playNote();
-    ambientTimer = setInterval(playNote, 560);
-    return true;
-  }
-
-  function stopAmbientLoop() {
-    if (ambientTimer) { clearInterval(ambientTimer); ambientTimer = null; }
-    if (ambientMaster && ctx) {
-      try {
-        ambientMaster.gain.cancelScheduledValues(ctx.currentTime);
-        ambientMaster.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.12);
-      } catch {}
-      const old = ambientMaster;
-      ambientMaster = null;
-      setTimeout(() => { try { old.disconnect(); } catch {} }, 450);
-    }
-  }
-
-  function fadeAudioVolume(audio, target, ms = 900) {
+  function fadeAudioVolume(audio, target, ms = 1100) {
     const start = audio.volume;
     const t0 = performance.now();
     const tick = (t) => {
@@ -352,44 +264,37 @@ window.ShieldSiteAudio = (() => {
     requestAnimationFrame(tick);
   }
 
-  async function probeBGMFile() {
-    if (fileAvailable !== null) return fileAvailable;
+  async function resolveBGMUrl() {
+    if (resolvedBGMUrl) return resolvedBGMUrl;
     try {
       const r = await fetch('assets/bgm.mp3', { method: 'HEAD', cache: 'no-store' });
-      fileAvailable = r.ok;
-    } catch {
-      fileAvailable = false;
-    }
-    return fileAvailable;
+      if (r.ok) {
+        resolvedBGMUrl = 'assets/bgm.mp3';
+        return resolvedBGMUrl;
+      }
+    } catch {}
+    resolvedBGMUrl = 'assets/breeze-hill.mp3?v=1';
+    return resolvedBGMUrl;
   }
 
   async function startBGM() {
     if (bgmPlaying || bgmDuckedByFilm) return true;
-    const hasFile = await probeBGMFile();
-    if (hasFile) {
-      if (!fileAudio) {
-        fileAudio = new Audio('assets/bgm.mp3');
-        fileAudio.loop = true;
-        fileAudio.preload = 'auto';
-        fileAudio.volume = 0.01;
-      }
-      try {
-        await fileAudio.play();
-        bgmPlaying = true;
-        fadeAudioVolume(fileAudio, 0.34, 1200);
-        syncBtn();
-        return true;
-      } catch {
-        return false; // blocked by browser autoplay policy until first gesture
-      }
+    const url = await resolveBGMUrl();
+    if (!fileAudio) {
+      fileAudio = new Audio(url);
+      fileAudio.loop = true;
+      fileAudio.preload = 'auto';
+      fileAudio.volume = 0.01;
     }
-    // WebAudio fallback
-    const ac = ensureCtx();
-    if (!ac || ac.state === 'suspended') return false;
-    bgmPlaying = true;
-    startAmbientLoop();
-    syncBtn();
-    return true;
+    try {
+      await fileAudio.play();
+      bgmPlaying = true;
+      fadeAudioVolume(fileAudio, 0.36, 1200);
+      syncBtn();
+      return true;
+    } catch {
+      return false; // blocked by browser autoplay policy until first gesture
+    }
   }
 
   function stopBGM() {
@@ -397,7 +302,6 @@ window.ShieldSiteAudio = (() => {
     if (fileAudio) {
       try { fileAudio.pause(); } catch {}
     }
-    stopAmbientLoop();
     syncBtn();
   }
 
@@ -405,13 +309,8 @@ window.ShieldSiteAudio = (() => {
     bgmDuckedByFilm = active;
     if (active) {
       if (fileAudio && !fileAudio.paused) fileAudio.pause();
-      stopAmbientLoop();
-    } else if (bgmPlaying && !userMuted) {
-      if (fileAvailable && fileAudio) {
-        fileAudio.play().then(() => fadeAudioVolume(fileAudio, 0.34, 600)).catch(() => {});
-      } else {
-        startAmbientLoop();
-      }
+    } else if (bgmPlaying && !userMuted && fileAudio) {
+      fileAudio.play().then(() => fadeAudioVolume(fileAudio, 0.36, 650)).catch(() => {});
     }
     syncBtn();
   }
