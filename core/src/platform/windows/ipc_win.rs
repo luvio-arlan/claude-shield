@@ -137,9 +137,18 @@ pub fn resolve_core_binary_for_daemon(cfg: &ShieldConfig) -> Option<PathBuf> {
         .ok()
         .and_then(|p| p.parent().map(|d| d.join(exe)))
         .filter(|p| p.is_file())
+        .or_else(|| {
+            crate::aegis_install::is_real_home(cfg)
+                .then(|| std::env::var_os("ProgramFiles").map(PathBuf::from))
+                .flatten()
+                .map(|p| p.join("Claude Shield").join(exe))
+                .filter(|p| p.is_file())
+        })
         .or_else(|| Some(cfg.home_dir.join(".local/bin").join(exe)).filter(|p| p.is_file()))
 }
 pub(super) const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub(super) const RUN_APP: &str = "ClaudeShield";
+pub(super) const RUN_GATE: &str = "ClaudeShieldGate";
 pub fn install_gate_launch_agent(cfg: &ShieldConfig, _keep_alive: bool) -> bool {
     if !crate::aegis_install::is_real_home(cfg) {
         return false;
@@ -150,7 +159,7 @@ pub fn install_gate_launch_agent(cfg: &ShieldConfig, _keep_alive: bool) -> bool 
     super::registry::update(
         cfg,
         RUN,
-        "ClaudeShield",
+        RUN_GATE,
         super::registry::Value {
             kind: REG_SZ,
             text: format!("\"{}\" gate-daemon", exe.display()),
@@ -163,5 +172,7 @@ pub fn remove_gate_launch_agent(cfg: &ShieldConfig) -> bool {
     if !crate::aegis_install::is_real_home(cfg) {
         return false;
     }
-    super::registry::restore(cfg, RUN, "ClaudeShield").is_ok()
+    let gate_ok = super::registry::restore(cfg, RUN, RUN_GATE).is_ok();
+    let app_ok = super::registry::restore(cfg, RUN, RUN_APP).is_ok();
+    gate_ok && app_ok
 }

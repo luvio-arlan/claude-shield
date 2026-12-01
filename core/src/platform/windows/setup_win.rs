@@ -82,6 +82,7 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions) -> Result<Vec<String>, String
                 u8::from(opts.gate_block_telemetry).to_string(),
             ),
             ("hide_original", u8::from(opts.hide_original).to_string()),
+            ("daily_patrol_enabled", u8::from(opts.enable_daily_patrol).to_string()),
             ("oauth_browser_mode", opts.oauth_browser_mode.clone()),
         ] {
             store(&cfg.config_dir.join(name), format!("{value}\n").as_bytes())?;
@@ -148,12 +149,40 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions) -> Result<Vec<String>, String
                     text: parts.join(";"),
                 },
             )?;
-            if opts.enable_autostart || opts.gate_keep_alive {
-                if !ipc_win::install_gate_launch_agent(cfg, true) {
-                    return Err(io::Error::other("未能设置登录启动"));
+            if opts.enable_autostart {
+                let app_exe = PathBuf::from(&opts.app_bundle_path);
+                let radar_exe = if app_exe.is_file()
+                    && app_exe
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case("Claude Shield.exe"))
+                {
+                    Some(app_exe)
+                } else {
+                    std::env::var_os("ProgramFiles")
+                        .map(|p| PathBuf::from(p).join("Claude Shield/Claude Shield.exe"))
+                        .filter(|p| p.is_file())
+                };
+                if let Some(app_path) = radar_exe {
+                    registry::update(
+                        cfg,
+                        ipc_win::RUN,
+                        ipc_win::RUN_APP,
+                        registry::Value {
+                            kind: 1,
+                            text: format!("\"{}\" --radar-only", app_path.display()),
+                        },
+                    )?;
                 }
             } else {
-                registry::restore(cfg, ipc_win::RUN, "ClaudeShield")?;
+                registry::restore(cfg, ipc_win::RUN, ipc_win::RUN_APP)?;
+            }
+            if opts.enable_autostart || opts.gate_keep_alive {
+                if !ipc_win::install_gate_launch_agent(cfg, true) {
+                    return Err(io::Error::other("未能设置网关登录启动"));
+                }
+            } else {
+                registry::restore(cfg, ipc_win::RUN, ipc_win::RUN_GATE)?;
             }
             if opts.enable_proxy_gate {
                 crate::gate_ipc::ensure_gate_daemon_started(&fresh).map_err(io::Error::other)?;

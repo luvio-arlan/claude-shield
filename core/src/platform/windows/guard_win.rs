@@ -148,11 +148,17 @@ pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
         unprotected_cli_details: p.unprotected_cli_details,
         cli_ready,
         login_item_enabled: crate::aegis_install::is_real_home(cfg)
-            && registry::read(super::ipc_win::RUN, "ClaudeShield")
+            && (registry::read(super::ipc_win::RUN, super::ipc_win::RUN_APP)
                 .ok()
                 .flatten()
-                .is_some(),
-        daily_patrol_enabled: false,
+                .is_some()
+                || registry::read(super::ipc_win::RUN, super::ipc_win::RUN_GATE)
+                    .ok()
+                    .flatten()
+                    .is_some()),
+        daily_patrol_enabled: fs::read_to_string(cfg.config_dir.join("daily_patrol_enabled"))
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false),
         gate_running: gate.running,
         gate_mode: gate.mode,
         pf_guard_configured: crate::aegis_install::is_real_home(cfg)

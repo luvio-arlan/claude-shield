@@ -62,5 +62,8 @@ pub fn start_firewall_service() -> Reply<()> {
     let path = std::path::PathBuf::from(String::from_utf16(&folder[..end]).map_err(err)?)
         .join("Claude Shield")
         .join("claude-shield-fw.exe");
+    if !path.is_file() {
+        return Err("未在系统安装目录找到防火墙服务，请使用安装版（Setup.exe）安装后再开启 WFP 内核防泄露。".into());
+    }
     elevated(&path, "--install-service", true)
 }

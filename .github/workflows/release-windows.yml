@@ -65,6 +65,10 @@ jobs:
         shell: pwsh
         run: ./windows/installer/build-release.ps1
 
+      - name: Live Windows E2E Smoke Test (Install, WFP, Gate, Aegis, Uninstall)
+        shell: pwsh
+        run: ./windows/installer/e2e-smoke.ps1
+
       - name: Upload Windows Release Artifacts
         uses: actions/upload-artifact@v4
         with:

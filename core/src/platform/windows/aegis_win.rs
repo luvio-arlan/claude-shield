@@ -19,10 +19,18 @@ pub fn find_embedded_aegis(dir: Option<&Path>) -> Option<PathBuf> {
         })
 }
 pub fn find_aegis_app(cfg: &ShieldConfig) -> Option<PathBuf> {
-    find_embedded_aegis(None).or_else(|| {
-        Some(super::app_data(&cfg.home_dir, true).join("Programs/Claude Shield/Aegis.exe"))
-            .filter(|p| p.is_file())
-    })
+    find_embedded_aegis(None)
+        .or_else(|| {
+            is_real_home(cfg)
+                .then(|| std::env::var_os("ProgramFiles").map(PathBuf::from))
+                .flatten()
+                .map(|p| p.join("Claude Shield/Aegis.exe"))
+                .filter(|p| p.is_file())
+        })
+        .or_else(|| {
+            Some(super::app_data(&cfg.home_dir, true).join("Programs/Claude Shield/Aegis.exe"))
+                .filter(|p| p.is_file())
+        })
 }
 pub fn sync_aegis_bundle(cfg: &ShieldConfig, src: &Path) -> Result<Option<PathBuf>, String> {
     if src.is_file() && find_aegis_app(cfg).as_deref() == Some(src) {

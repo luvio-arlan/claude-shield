@@ -263,6 +263,15 @@ pub fn locate_core_binary() -> PathBuf {
         }
     }
 
+    if cfg!(windows) {
+        if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+            let installed = pf.join("Claude Shield").join(bin_name);
+            if installed.is_file() {
+                return installed;
+            }
+        }
+    }
+
     if let Some(home) = user_home_dir() {
         let local_bin = home.join(".local").join("bin").join(bin_name);
         if local_bin.is_file() {
