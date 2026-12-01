@@ -220,6 +220,85 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
   setTimeout(() => { b.textContent = '复制'; b.classList.remove('done'); }, 1600);
 }));
 
+// live deduplicated guardian odometer (same-origin /api/guardian/count; hides cleanly if unreachable)
+(() => {
+  const heroLive = $('#heroLive'), heroNext = $('#heroNextSerial'), heroOdo = $('[data-odo="hero"]');
+  const passStat = $('#passSerialStat'), passLabel = $('#passSerialLabel');
+  if (!heroLive || !heroOdo) return;
+
+  const DIGITS = '<span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span>';
+  const fmtSerial = (n) => `NO.${String(n).padStart(4, '0')}`;
+
+  function renderOdometer(el, value, animateFromZero) {
+    const text = Number(value).toLocaleString('en-US');
+    const prevText = el.dataset.val || '';
+    if (prevText === text) return;
+    el.dataset.val = text;
+    el.setAttribute('aria-label', `${value} 位守护者`);
+
+    const needsRebuild = el.children.length !== text.length
+      || [...text].some((ch, i) => (ch >= '0' && ch <= '9') !== el.children[i].classList.contains('odo-col'));
+
+    if (needsRebuild) {
+      el.innerHTML = [...text].map((ch, i) => (ch >= '0' && ch <= '9'
+        ? `<span class="odo-col"><span class="odo-strip" style="--od:${Math.min(i, 6) * 40}ms;transform:translateY(${animateFromZero && !RM ? 0 : -Number(ch) * 1.15}em)">${DIGITS}</span></span>`
+        : `<span class="odo-sep">${ch}</span>`
+      )).join('');
+      if (animateFromZero && !RM) {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          [...text].forEach((ch, i) => {
+            if (ch >= '0' && ch <= '9') {
+              const strip = el.children[i]?.firstElementChild;
+              if (strip) strip.style.transform = `translateY(${-Number(ch) * 1.15}em)`;
+            }
+          });
+        }));
+      }
+      return;
+    }
+
+    [...text].forEach((ch, i) => {
+      if (ch >= '0' && ch <= '9') {
+        const strip = el.children[i]?.firstElementChild;
+        if (strip) strip.style.transform = `translateY(${-Number(ch) * 1.15}em)`;
+      }
+    });
+  }
+
+  let passOdo = null, currentTotal = null;
+  function applyCount(total, nextSerial) {
+    const first = currentTotal === null;
+    currentTotal = total;
+    heroLive.hidden = false;
+    renderOdometer(heroOdo, total, first);
+    if (heroNext && nextSerial) heroNext.textContent = `下一编号 ${fmtSerial(nextSerial)}`;
+    if (passStat) {
+      if (!passOdo) {
+        passStat.innerHTML = '<span class="odo" data-odo="pass"></span>';
+        passOdo = passStat.firstElementChild;
+      }
+      renderOdometer(passOdo, total, first);
+      if (passLabel && nextSerial) passLabel.textContent = `位守护者已领唯一编号 · 下一枚 ${fmtSerial(nextSerial)}`;
+    }
+  }
+
+  async function refreshCount() {
+    if (document.visibilityState === 'hidden') return;
+    try {
+      const res = await fetch('/api/guardian/count', { cache: 'no-store' });
+      if (!res.ok) return;
+      const d = await res.json();
+      if (typeof d.total === 'number' && d.total >= 1) {
+        applyCount(d.total, typeof d.next_serial === 'number' ? d.next_serial : d.total + 1);
+      }
+    } catch {}
+  }
+
+  refreshCount();
+  setInterval(refreshCount, 30000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshCount(); });
+})();
+
 // film modal (iframe mounted on demand so audio stops on close)
 (() => {
   const m = $('#filmModal'), fr = $('#filmFrame');

@@ -98,7 +98,7 @@
 - **内核级 `pf` 防泄露**：root 独立 helper（`/Library/PrivilegedHelperTools/com.local.claude.shield.pf`）+ `pfctl -E/-X` 引用计数锚点 + 开机 LaunchDaemon（保留既有锚点、安装前暂存验签）；IPv6 / QUIC / WebRTC 阻断规则位于 `utun` 放行之前，完整堵死旁路泄露，规则可在控制台实时查看、一键还原。
 - **真实可信的延迟测量**：HTTP/2 热连接直测 `api.anthropic.com`，Hampel-MAD 抗毛刺 + CUSUM 跃迁快切 + RFC 3550 抖动；P95 采用线性插值分位（不再被单个重传钉成窗口最大值）；控制台曲线使用单调三次样条，平滑但绝不虚构波谷。
 - **多源 IP 纯净度融合**：流式并行 + 15 分钟缓存 + 429 熔断保护；4 大风控源对称 Huber IRLS 抗离群加权，双通道（代理 + TUN）EDNS 均验证通过才标记零 DNS 泄露，低覆盖率自动封顶扣分，绝不虚标高分。
-- **防护记录看板与守护者通行证（v4.4）**：休眠唤醒、出口变化、断网时的每一次自动断流与恢复都会留下本机记录；控制台全新呈现 **3D 像素小 C 守护者通行证**、三境九品宋韵晋升卡册（定窑月白、米家烟雨、孤山疏影、汝窑天青、建窑曜变、溪山行旅、赤壁夜游、千里青绿、瑞鹤祥云）、24h/14天/30天拦截脉冲图、6 项守护功业（电掣断流、固若金汤、中流砥柱、夜阑守望、拨云见日、泾渭分明）与极简时间线，菜单栏显示「本周已自动保护 N 次」，每周一给一次本地报告。只记录类别和次数，绝不记录你访问的网址。
+- **防护记录看板与守护者通行证（v4.4 / v4.5.2）**：休眠唤醒、出口变化、断网时的每一次自动断流与恢复都会留下本机记录；控制台呈现 **3D 像素小 C 守护者通行证**、三境九品宋韵晋升卡册（定窑月白、米家烟雨、孤山疏影、汝窑天青、建窑曜变、溪山行旅、赤壁夜游、千里青绿、瑞鹤祥云）、24h/14天/30天拦截脉冲图、6 项守护功业与极简时间线。每台 Mac 通过本地 `IOPlatformUUID` 不可逆加盐 `SHA-256` 一次性领取全球唯一顺号（`NO.0002` 起，重装/换 IP 编号不变，不上传原始设备码、IP 或浏览记录；服务端代码位于 `server/guardian-registry/` 完全开源可审计）。
 - **统一的暴露风险评分**：电脑端纯净度体检和手机体检共用一套 S / A / B / C / F 等级（极低风险 → 高风险）与一句话结论；每一项扣了几分都看得见，红线问题直接封顶，测不出来的项目绝不算通过。
 - **扫码给手机体检**：控制台生成一次性二维码（128 位随机令牌、5 分钟自动失效、只在局域网开放），手机扫码后自动检测出口 IP、地区、与 Mac 是否同出口、纯净度、WebRTC / IPv6 泄露、时区与语言，结果同时显示在手机和 Mac 上，并附手机推荐设置。
 - **同地区自动换节点（可选）**：节点纯净度变差、延迟持续劣化或出口无法核验时，只在**同一个国家**内找更好的节点；切换全程断流，新出口三点核验通过才放行；每个身份 30 分钟最多 1 次、每天最多 3 次。默认只提醒，开启后才自动切换。支持 Clash Verge Rev 服务模式的本机控制接口。
@@ -111,7 +111,7 @@
 ### 1. 下载安装
 
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v4.5.1-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
+- **`Claude-Shield-v4.5.2-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
 
 > **首次打开提示**：开源版本采用本地签名（暂未进行 Apple 公证），首次打开如遇 macOS 安全提示，执行一次即可永久放行：
 > ```bash
@@ -196,14 +196,17 @@ cd claude-shield
 # 本地快速编译并热更新到 /Applications
 ./scripts/dev-reload.sh
 
+# 一秒查看实时去重设备数与 GitHub 下载统计
+./scripts/stats.sh
+
 # 打包独立的 macOS .app / .dmg / .zip 与 SHA256SUMS.txt（输出至 dist/）
-bash scripts/build-release.sh 4.5.1
+bash scripts/build-release.sh 4.5.2
 
 # 可选：Developer ID 签名 + Apple 公证（凭据只存在钥匙串，绝不写进仓库）
 xcrun notarytool store-credentials claude-shield-notary   # 仅首次，交互式输入
 SHIELD_SIGN_IDENTITY="Developer ID Application: 你的名字 (TEAMID)" \
 SHIELD_NOTARY_PROFILE=claude-shield-notary \
-bash scripts/build-release.sh 4.5.1
+bash scripts/build-release.sh 4.5.2
 ```
 
 > 支持作为 AI Agent Skill 集成使用：将根目录 [SKILL.md](./SKILL.md) 同步至 `~/.gemini/config/skills/claude-shield/SKILL.md` 或 `~/.claude/skills/claude-shield/SKILL.md` 即可。

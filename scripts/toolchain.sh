@@ -16,7 +16,7 @@ CORE_HEADER="${TOOLCHAIN_ROOT}/app/Sources/ClaudeShieldCore.h"
 
 SHIELD_MIN_MACOS="13.0"
 AEGIS_MIN_MACOS="14.0"
-SHIELD_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework Network -framework QuartzCore -framework Security -framework SystemConfiguration)
+SHIELD_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework Network -framework QuartzCore -framework Security -framework SystemConfiguration -framework IOKit)
 AEGIS_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework WebKit -framework Network)
 # SwiftUI-only files compiled verbatim into BOTH apps.
 AEGIS_SHARED_SOURCES=("app/Sources/ShieldPalette.swift" "app/Sources/ShieldPrimitives.swift" "app/Sources/AegisEmblem.swift")

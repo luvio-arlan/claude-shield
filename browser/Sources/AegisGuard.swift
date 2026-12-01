@@ -31,8 +31,26 @@ final class AegisGuard: ObservableObject {
     @Published private(set) var profiles: [AegisProfileSummaryModel] = []
     @Published private(set) var lastVerifiedAt: Date?
     @Published private(set) var isRefreshing = false
+    @Published private(set) var proxyMode: String?
 
     var isReady: Bool { phase == .ready }
+    var normalizedProxyMode: String? {
+        proxyMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    var isGlobalProxyMode: Bool { normalizedProxyMode == "global" }
+    var isNonGlobalProxyMode: Bool {
+        guard let mode = normalizedProxyMode, !mode.isEmpty else { return false }
+        return mode != "global"
+    }
+    var proxyModeLabel: String? {
+        switch normalizedProxyMode {
+        case "global": return "全局模式（全流量锁定）"
+        case "rule": return "规则模式（推荐切全局）"
+        case "direct": return "直连模式（请切全局）"
+        case "script": return "脚本模式（推荐切全局）"
+        default: return nil
+        }
+    }
     var isProfileChanged: Bool {
         if case .profileChanged = phase { return true }
         return false
@@ -116,6 +134,17 @@ final class AegisGuard: ObservableObject {
         }
     }
 
+    func refreshProxyMode() {
+        Task.detached(priority: .utility) {
+            let mode = AegisCore.proxyMode()
+            await MainActor.run {
+                if self.proxyMode != mode {
+                    self.proxyMode = mode
+                }
+            }
+        }
+    }
+
     /// Switch the active identity space through Claude Shield's one fail-closed transition
     /// (pause → close this space's apps → select node → verify → reopen, or return automatically),
     /// which reopens Aegis in the new space once its exit verifies.
@@ -193,6 +222,7 @@ final class AegisGuard: ObservableObject {
             return
         }
         runtime = rt
+        if proxyMode != rt.proxy_mode { proxyMode = rt.proxy_mode }
         guard rt.configured else {
             drainVerifyCompletions(nil)
             phase = .notConfigured(rt.message)
@@ -368,15 +398,17 @@ final class AegisGuard: ObservableObject {
                 return
             }
             await AegisEngine.shared.ensureContentRulesReady()
-            let (blocked, needRt, waitGate, activeID, gatePort) = await Task.detached(priority: .userInitiated) {
+            let (blocked, needRt, waitGate, activeID, gatePort, latestProxyMode) = await Task.detached(priority: .userInitiated) {
                 let (b, nr, wg, gp) = Self.checkGateStateOffMain(expectedPort: expectedPort, mayReopenCut: mayReopenCut)
                 let aid = AegisCore.profiles()?.active_profile_id
-                return (b, nr, wg, aid, gp)
+                let mode = AegisCore.proxyMode()
+                return (b, nr, wg, aid, gp, mode)
             }.value
             guard !self.isProfileChanged, self.phaseEpoch == startEpoch else {
                 callbacks.forEach { $0(result) }
                 return
             }
+            if self.proxyMode != latestProxyMode { self.proxyMode = latestProxyMode }
             if let gp = gatePort, gp > 0 { Self.knownGatePort = gp }
             if let activeID, let expectedProfileID, activeID != expectedProfileID {
                 self.lockForProfileChange("控制台已切换身份空间，请重启 Aegis 以进入独立环境")

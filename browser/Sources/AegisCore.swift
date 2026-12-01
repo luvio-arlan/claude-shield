@@ -29,6 +29,7 @@ struct AegisRuntimeModel: Codable, Sendable {
     let fast_verified: Bool
     let fast_loc: String?
     let fast_colo: String?
+    let proxy_mode: String?
     let message: String
 }
 
@@ -115,6 +116,15 @@ enum AegisCore {
 
     static func profiles() -> AegisProfileStoreModel? {
         decode(claude_shield_profiles_json(), as: AegisProfileStoreModel.self)
+    }
+
+    private struct ProxyModeSnapshot: Decodable {
+        let proxy_mode: String?
+    }
+
+    /// Lightweight read of the user's mihomo routing mode (`global` / `rule` / `direct` / `script`).
+    static func proxyMode() -> String? {
+        decode(claude_shield_aegis_status_json(), as: ProxyModeSnapshot.self)?.proxy_mode
     }
 
     static func markRunning(_ running: Bool) {

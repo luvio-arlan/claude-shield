@@ -274,6 +274,7 @@ final class ShieldViewModel: ObservableObject {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             guard let self = self else { return }
+            GuardianSerialStore.shared.ensureLoaded(proxyPort: self.snapshot.proxy_port)
             if self.purity == nil {
                 self.refreshPurity(silent: true)
             }

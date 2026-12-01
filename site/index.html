@@ -21,7 +21,7 @@
 <script>
   (() => { const s = localStorage.getItem('cs-theme'); document.documentElement.dataset.theme = s || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); })();
 </script>
-<link rel="stylesheet" href="styles.css?v=1.0.9" />
+<link rel="stylesheet" href="styles.css?v=1.0.10" />
 <script type="application/ld+json">
 { "@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Claude Shield", "softwareVersion": "1.0",
   "operatingSystem": "macOS 13+", "applicationCategory": "SecurityApplication", "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
@@ -61,13 +61,20 @@
         <h1 class="reveal">安稳守护，<br /><span class="grad">减少封号风险。</span></h1>
         <p class="lede reveal">macOS 原生的 Claude 网络安全层。<br />出口一变，0ms 断流。</p>
         <div class="cta reveal">
-          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.1/Claude-Shield-v4.5.1-macOS-arm64.dmg">
+          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.2/Claude-Shield-v4.5.2-macOS-arm64.dmg">
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.820-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
             下载 macOS 版
           </a>
           <button class="btn ghost lg" data-film><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>观看发布影片</button>
         </div>
         <p class="meta reveal">免费开源 · macOS 13+ · Apple Silicon</p>
+        <a class="hero-live" id="heroLive" href="#pass" hidden aria-live="polite">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>已有</span>
+          <span class="odo" data-odo="hero" aria-label="守护者人数"></span>
+          <span>位守护者正在使用</span>
+          <em class="mono" id="heroNextSerial"></em>
+        </a>
       </div>
       <div class="hero-visual reveal" id="heroVisual">
         <div class="hv-tilt" id="hvTilt">
@@ -202,9 +209,12 @@
       </div>
       <div class="realms reveal" id="realms"></div>
       <div class="pass-facts reveal">
-        <div><b class="mono">NO.0001</b><span>唯一编号</span></div>
+        <div>
+          <b class="mono" id="passSerialStat">NO.0001</b>
+          <span id="passSerialLabel">唯一编号 · 硬件单向绑定</span>
+        </div>
         <div><b>6</b><span>守护功业</span></div>
-        <div><b>100%</b><span>只存本机</span></div>
+        <div><b>100%</b><span>防护记录只存本机</span></div>
       </div>
     </div>
   </section>
@@ -270,8 +280,8 @@
         <h3>Claude Shield 1.0</h3>
         <p class="muted">macOS 13+ · Apple Silicon · 10 MB</p>
         <div class="dl-btns">
-          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.1/Claude-Shield-v4.5.1-macOS-arm64.dmg">下载 .dmg</a>
-          <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.1/Claude-Shield-v4.5.1-macOS-arm64.zip">.zip</a>
+          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.2/Claude-Shield-v4.5.2-macOS-arm64.dmg">下载 .dmg</a>
+          <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.2/Claude-Shield-v4.5.2-macOS-arm64.zip">.zip</a>
         </div>
         <ol class="steps">
           <li><b>1</b>拖入「应用程序」</li>
@@ -281,8 +291,8 @@
         <div class="cmd"><code>xattr -cr "/Applications/Claude Shield.app"</code><button class="copy" data-copy='xattr -cr "/Applications/Claude Shield.app"'>复制</button></div>
         <details class="sha">
           <summary>SHA-256 校验</summary>
-          <div class="sha-row"><span>.dmg</span><code>0404e8a18169a548b7df346757bd2ec1c28a898071187455ca5f887698957f1e</code><button class="copy" data-copy="0404e8a18169a548b7df346757bd2ec1c28a898071187455ca5f887698957f1e">复制</button></div>
-          <div class="sha-row"><span>.zip</span><code>2d163b59feaf7c6278da221309ada738fb94169808062c8ccee8a586b689ebbc</code><button class="copy" data-copy="2d163b59feaf7c6278da221309ada738fb94169808062c8ccee8a586b689ebbc">复制</button></div>
+          <div class="sha-row"><span>.dmg</span><code>5665da95379426f0e78d8e7e2eaf8b926baf9aa18c28ccfcf8c12b7e7bf2804b</code><button class="copy" data-copy="5665da95379426f0e78d8e7e2eaf8b926baf9aa18c28ccfcf8c12b7e7bf2804b">复制</button></div>
+          <div class="sha-row"><span>.zip</span><code>f1cb13ef3403dda8677c3b325f566bd836826737952a88b209aca5f1bfd02934</code><button class="copy" data-copy="f1cb13ef3403dda8677c3b325f566bd836826737952a88b209aca5f1bfd02934">复制</button></div>
         </details>
         <div class="dl-links">
           <a href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener">GitHub ↗</a>
@@ -302,7 +312,7 @@
       <details class="reveal"><summary>用了就一定不会封号吗？</summary><p>不能这样保证。Shield 降低的是网络环境带来的风险；付款卡、手机号、使用习惯和账号之间的关联同样重要，需要你自己把关。</p></details>
       <details class="reveal"><summary>支持哪些 Claude？</summary><p>Claude 桌面版、Claude Code 命令行，以及通过 Aegis 浏览器访问的网页端。</p></details>
       <details class="reveal"><summary>需要什么环境？</summary><p>Apple Silicon 芯片的 Mac，macOS 13 及以上（Aegis 浏览器需 macOS 14+），并且已经有一个可用的代理工具，例如 Clash Verge Rev。</p></details>
-      <details class="reveal"><summary>会上传我的数据吗？</summary><p>不会上传你的使用记录。防护记录只保存在本机，也不记录网址；做纯净度体检时，会向第三方风控数据源查询你的出口 IP。</p></details>
+      <details class="reveal"><summary>会上传我的数据吗？</summary><p>不会上传你的使用记录。防护记录只保存在本机，也不记录网址；激活守护者通行证唯一编号时，仅单向发送本机设备码的不可逆 SHA-256 摘要（不存原始设备码与 IP，开源可审计）；做纯净度体检时，会向第三方风控数据源查询你的出口 IP。</p></details>
       <details class="reveal"><summary>首次打开提示“无法验证开发者”？</summary><p>开源版本暂未经过 Apple 公证。在终端运行一次下载区里的 xattr 命令，之后即可正常打开。</p></details>
       <details class="reveal"><summary>不想用了，怎么卸载？</summary><p>在「系统设置 → 向导与卸载」点击「卸载并还原」，原版 Claude、系统设置与防火墙规则都会恢复到安装前的样子。</p></details>
       <details class="reveal"><summary>和 Anthropic 有关系吗？</summary><p>没有。Claude Shield 是独立的开源项目，与 Anthropic 没有官方关联。</p></details>
@@ -326,6 +336,6 @@
 </div>
 
 <script src="film/js/guardian.js?v=1.0.3"></script>
-<script src="app.js?v=1.0.5"></script>
+<script src="app.js?v=1.0.6"></script>
 </body>
 </html>

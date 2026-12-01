@@ -635,7 +635,7 @@ extension ShieldViewModel {
                 brand: fresh.brand, installed: fresh.installed, app_path: fresh.app_path,
                 running: effectiveRunning, supported: fresh.supported, configured: fresh.configured,
                 oauth_takeover: fresh.oauth_takeover, gate_ready: fresh.gate_ready, gate_port: fresh.gate_port,
-                identity: fresh.identity
+                identity: fresh.identity, proxy_mode: fresh.proxy_mode
             )
         }
         if aegisStatus != target {
@@ -755,7 +755,7 @@ extension ShieldViewModel {
                 brand: current.brand, installed: current.installed, app_path: current.app_path,
                 running: current.running, supported: current.supported, configured: current.configured,
                 oauth_takeover: enabled, gate_ready: current.gate_ready, gate_port: current.gate_port,
-                identity: current.identity
+                identity: current.identity, proxy_mode: current.proxy_mode
             )
         }
         if enabled {

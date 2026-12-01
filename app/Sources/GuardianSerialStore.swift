@@ -1,11 +1,19 @@
+import CryptoKit
 import Foundation
+import IOKit
 
-// MARK: - Guardian Pass Serial Number (NO.0001 reserved for creator; new installs mint from GitHub Releases)
+// MARK: - Guardian Pass Serial Number (NO.0001 reserved for creator; unique device-bound NO.0002+ via registry)
 
 private struct GuardianSerialRecord: Codable {
     let serial: Int
     let source: String
     let assigned_at: Int64
+}
+
+private struct GuardianClaimResponse: Codable {
+    let serial: Int
+    let total: Int
+    let created: Bool?
 }
 
 private struct GitHubReleaseDownloadItem: Codable {
@@ -21,11 +29,16 @@ private struct GitHubReleaseDownloadItem: Codable {
 final class GuardianSerialStore: ObservableObject {
     static let shared = GuardianSerialStore()
 
+    nonisolated static let registryClaimURL = "https://claudeshield.cn/api/guardian/claim"
+    nonisolated private static let digestSalt = "claude-shield:guardian:v1:"
+    private static let sourceRegistry = "guardian_registry"
+    private static let sourceFounder = "founder"
+
     @Published private(set) var serial: Int?
     @Published private(set) var source: String?
     private var isFetching = false
     private var lastFailedAt: Date?
-    private static let failureCooldownSeconds: TimeInterval = 300
+    private static let failureCooldownSeconds: TimeInterval = 600
 
     private static var recordURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -37,36 +50,53 @@ final class GuardianSerialStore: ObservableObject {
         return String(format: "NO.%04d", n)
     }
 
+    private var isPermanentlyBound: Bool {
+        guard let s = serial else { return false }
+        return s == 1 || source == Self.sourceFounder || source == Self.sourceRegistry
+    }
+
     private init() {
         loadFromDisk()
     }
 
-    /// Loads persisted serial, or mints once from GitHub Releases cumulative installer downloads (`max(2, total + 1)`).
-    /// `NO.0001` is strictly reserved for founder/local-source installs and is never overwritten once stored.
+    /// Loads persisted serial, or claims a permanent, globally unique sequential ID bound to a local
+    /// one-way salted SHA-256 of this Mac's `IOPlatformUUID` (never sends raw UUID, IP, or usage data).
+    /// `NO.0001` is strictly reserved for founder builds and is never overwritten once stored.
+    /// Legacy `github_releases` records automatically upgrade once to `guardian_registry`.
     func ensureLoaded(proxyPort: Int = 7897) {
-        if serial != nil { return }
+        if isPermanentlyBound { return }
         loadFromDisk()
-        if serial != nil || isFetching { return }
+        if isPermanentlyBound || isFetching { return }
         if let failed = lastFailedAt, Date().timeIntervalSince(failed) < Self.failureCooldownSeconds {
             return
         }
         isFetching = true
+        let hadFallbackSerial = serial != nil
 
         Task.detached(priority: .utility) {
-            let assigned = await Self.fetchNextSerialFromGitHub(proxyPort: proxyPort)
+            if let claimed = await Self.claimSerialFromRegistry(proxyPort: proxyPort) {
+                await MainActor.run {
+                    let store = GuardianSerialStore.shared
+                    store.isFetching = false
+                    store.loadFromDisk()
+                    guard !store.isPermanentlyBound else { return }
+                    store.lastFailedAt = nil
+                    store.persist(serial: max(2, claimed.serial), source: Self.sourceRegistry)
+                }
+                return
+            }
+
+            // Fallback estimate ONLY when no serial is shown yet; future launches retry the registry.
+            let fallback: Int? = hadFallbackSerial ? nil : await Self.fetchNextSerialFromGitHub(proxyPort: proxyPort)
             await MainActor.run {
                 let store = GuardianSerialStore.shared
                 store.isFetching = false
-                // Re-check disk in case another process/reload wrote the file while fetching
                 store.loadFromDisk()
-                guard store.serial == nil else { return }
-                guard let num = assigned else {
-                    store.lastFailedAt = Date()
-                    return
+                guard !store.isPermanentlyBound else { return }
+                store.lastFailedAt = Date()
+                if store.serial == nil, let num = fallback {
+                    store.persist(serial: max(2, num), source: "github_releases")
                 }
-                store.lastFailedAt = nil
-                let minted = max(2, num)
-                store.persist(serial: minted, source: "github_releases")
             }
         }
     }
@@ -98,27 +128,99 @@ final class GuardianSerialStore: ObservableObject {
         self.source = src
     }
 
+    /// Reads macOS hardware `IOPlatformUUID` in-process and immediately returns an irreversible
+    /// salted SHA-256 hex digest. The raw platform UUID never leaves this function.
+    nonisolated private static func computeDeviceDigest() -> String? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        guard let rawProp = IORegistryEntryCreateCFProperty(service, kIOPlatformUUIDKey as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String else {
+            return nil
+        }
+        let cleaned = rawProp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        let digest = SHA256.hash(data: Data((digestSalt + cleaned).utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Lightweight 16-bit PoW (`SHA256("<hash>:<nonce>")` starts with `0000`, ~3 ms on Apple Silicon).
+    nonisolated private static func solvePoW(deviceHash: String) -> UInt64 {
+        let prefix = Array((deviceHash + ":").utf8)
+        var buf = [UInt8]()
+        buf.reserveCapacity(prefix.count + 20)
+        var nonce: UInt64 = 0
+        while true {
+            buf.removeAll(keepingCapacity: true)
+            buf.append(contentsOf: prefix)
+            buf.append(contentsOf: String(nonce).utf8)
+            let digest = SHA256.hash(data: buf)
+            var it = digest.makeIterator()
+            if it.next() == 0 && it.next() == 0 {
+                return nonce
+            }
+            nonce &+= 1
+        }
+    }
+
+    nonisolated private static func makeSession(proxyPort: Int?) -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 12
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        if let p = proxyPort, (1...65535).contains(p) {
+            cfg.connectionProxyDictionary = [
+                kCFNetworkProxiesHTTPEnable as String: 1,
+                kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPPort as String: p,
+                kCFNetworkProxiesHTTPSEnable as String: 1,
+                kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPSPort as String: p
+            ]
+        }
+        return URLSession(configuration: cfg)
+    }
+
+    nonisolated private static func claimSerialFromRegistry(proxyPort: Int) async -> GuardianClaimResponse? {
+        guard let url = URL(string: registryClaimURL),
+              let deviceHash = computeDeviceDigest() else {
+            return nil
+        }
+        let nonce = solvePoW(deviceHash: deviceHash)
+        guard let body = try? JSONSerialization.data(withJSONObject: ["h": deviceHash, "n": nonce]) else {
+            return nil
+        }
+
+        func send(port: Int?) async -> GuardianClaimResponse? {
+            let session = makeSession(proxyPort: port)
+            defer { session.finishTasksAndInvalidate() }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("Claude-Shield/\(AppReleaseConfig.currentVersion)", forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  let decoded = try? JSONDecoder().decode(GuardianClaimResponse.self, from: data),
+                  decoded.serial >= 2 else {
+                return nil
+            }
+            return decoded
+        }
+
+        if let viaProxy = await send(port: proxyPort) {
+            return viaProxy
+        }
+        return await send(port: nil)
+    }
+
     nonisolated private static func fetchNextSerialFromGitHub(proxyPort: Int) async -> Int? {
         guard let url = URL(string: "https://api.github.com/repos/\(AppReleaseConfig.githubRepo)/releases?per_page=100") else {
             return nil
         }
 
         func request(port: Int?) async -> Data? {
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 10
-            cfg.timeoutIntervalForResource = 15
-            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-            if let p = port, p > 0 {
-                cfg.connectionProxyDictionary = [
-                    kCFNetworkProxiesHTTPEnable as String: 1,
-                    kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
-                    kCFNetworkProxiesHTTPPort as String: p,
-                    kCFNetworkProxiesHTTPSEnable as String: 1,
-                    kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
-                    kCFNetworkProxiesHTTPSPort as String: p
-                ]
-            }
-            let session = URLSession(configuration: cfg)
+            let session = makeSession(proxyPort: port)
             defer { session.finishTasksAndInvalidate() }
             var req = URLRequest(url: url)
             req.setValue("Claude-Shield/\(AppReleaseConfig.currentVersion)", forHTTPHeaderField: "User-Agent")
@@ -142,7 +244,6 @@ final class GuardianSerialStore: ObservableObject {
             return nil
         }
 
-        // Count real macOS installer downloads (.dmg / .zip), skipping SHA256SUMS.txt
         var totalDownloads = 0
         for rel in releases where rel.draft != true {
             for asset in rel.assets {
@@ -152,7 +253,6 @@ final class GuardianSerialStore: ObservableObject {
                 }
             }
         }
-        // Reserve NO.0001 strictly for founder; first public release downloader starts at NO.0002.
         return max(2, totalDownloads + 1)
     }
 }

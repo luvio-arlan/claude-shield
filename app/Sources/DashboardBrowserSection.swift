@@ -9,9 +9,27 @@ extension ShieldDashboardView {
         let aegis = vm.aegisStatus
         return VStack(alignment: .leading, spacing: 20) {
             aegisHeroCard(aegis)
+            if let aegis, aegis.configured, aegis.isNonGlobalProxyMode {
+                aegisProxyModeBanner(aegis)
+            }
             aegisGuaranteesCard(aegis)
             aegisLoginTakeoverCard(aegis)
         }
+    }
+
+    private func aegisProxyModeBanner(_ aegis: AegisStatusModel) -> some View {
+        let isDirect = aegis.normalizedProxyMode == "direct"
+        return ShieldAnnouncementBanner(
+            icon: isDirect ? "exclamationmark.triangle.fill" : "globe.americas.fill",
+            title: isDirect ? "代理软件当前为直连模式，请切换为全局模式" : "推荐在代理软件中切为「全局模式」",
+            detail: isDirect
+                ? "直连模式下流量不会经过已绑定的纯净节点，切为全局模式后即可恢复 Aegis 全流量保护"
+                : "当前为规则分流模式，Aegis 访问 Google、Apple 登录或其他网页时可能串到其他地区或直连；切为全局模式可让全部流量统一走当前纯净节点",
+            tone: isDirect ? .warn : .info,
+            actionTitle: "重新检查",
+            palette: palette,
+            onAction: { vm.refreshAegisStatus() }
+        )
     }
 
     private struct AegisHeroState {

@@ -1,0 +1,23 @@
+[Unit]
+Description=Claude Shield Guardian Pass Registry (Zero-PII Unique Serial Counter)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/claudeshield-registry/registry.py
+Environment=REGISTRY_HOST=127.0.0.1
+Environment=REGISTRY_PORT=18910
+Environment=REGISTRY_DB=/var/lib/claudeshield-registry/guardians.sqlite3
+WorkingDirectory=/var/lib/claudeshield-registry
+StateDirectory=claudeshield-registry
+StateDirectoryMode=0700
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/claudeshield-registry
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

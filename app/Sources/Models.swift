@@ -512,6 +512,18 @@ struct AegisStatusModel: Codable, Sendable, Equatable {
     let gate_ready: Bool
     let gate_port: Int
     let identity: AegisIdentityModel
+    let proxy_mode: String?
+
+    var normalizedProxyMode: String? {
+        proxy_mode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    var isGlobalProxyMode: Bool { normalizedProxyMode == "global" }
+
+    var isNonGlobalProxyMode: Bool {
+        guard let mode = normalizedProxyMode, !mode.isEmpty else { return false }
+        return mode != "global"
+    }
 }
 
 struct AegisLaunchOutcomeModel: Codable, Sendable {

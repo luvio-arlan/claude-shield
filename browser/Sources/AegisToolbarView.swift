@@ -539,6 +539,9 @@ struct AegisIdentityPanel: View {
 
             VStack(spacing: 0) {
                 row("出口节点", guardian.isReady ? guardian.statusDetail : "—")
+                if let modeLabel = guardian.proxyModeLabel {
+                    row("代理模式", modeLabel, valueColor: guardian.isGlobalProxyMode ? palette.safeGreen : palette.warnAmber)
+                }
                 row("锁定位置与时区", expectedTZ.isEmpty ? "—" : expectedTZ)
                 row("浏览器语言", "English (US)")
                 row("真实 IP 防漏", integrity.selfTest == nil ? "检测中…" : (!integrity.webrtcVerifiedOff ? "未能关闭 WebRTC" : (integrity.webrtcDisabled ? "已关闭 WebRTC" : "脚本拦截")))
@@ -550,11 +553,33 @@ struct AegisIdentityPanel: View {
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.recessedTray))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
 
-            Text("提示：代理软件处于规则模式时，非 Claude 网站（如 muse.ai）按代理软件分流规则走出口；若网页提示地区不可用，请将该域名加入美国节点规则或切全局。")
-                .font(.system(size: 11))
-                .foregroundColor(palette.subtleLabelColor)
-                .fixedSize(horizontal: false, vertical: true)
-                .lineSpacing(2)
+            if guardian.isNonGlobalProxyMode {
+                let isDirect = guardian.normalizedProxyMode == "direct"
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: isDirect ? "exclamationmark.triangle.fill" : "globe.americas.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(palette.warnAmber)
+                        .padding(.top, 1.5)
+                    Text(isDirect
+                         ? "代理软件当前为直连模式，请切换为「全局模式」，确保 Aegis 全部流量经由纯净节点访问。"
+                         : "推荐在代理软件中切为「全局模式」，确保 Aegis 访问所有网页及 Google / Apple 登录都统一走当前纯净节点，不串区、不直连。")
+                        .font(.system(size: 11))
+                        .foregroundColor(palette.inkPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(2)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.amberBannerBg))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.8))
+            } else if !guardian.isGlobalProxyMode {
+                Text("提示：推荐在代理软件中开启「全局模式」，可确保 Aegis 所有网页与第三方登录统一走当前纯净节点，不被规则分流。")
+                    .font(.system(size: 11))
+                    .foregroundColor(palette.subtleLabelColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineSpacing(2)
+            }
 
             if guardian.profiles.count > 1 {
                 VStack(alignment: .leading, spacing: 6) {
@@ -593,9 +618,10 @@ struct AegisIdentityPanel: View {
         }
         .padding(18)
         .frame(width: 348)
+        .onAppear { guardian.refreshProxyMode() }
     }
 
-    private func row(_ key: String, _ value: String, last: Bool = false) -> some View {
+    private func row(_ key: String, _ value: String, valueColor: Color? = nil, last: Bool = false) -> some View {
         VStack(spacing: 0) {
             HStack {
                 Text(key)
@@ -604,7 +630,7 @@ struct AegisIdentityPanel: View {
                 Spacer(minLength: 12)
                 Text(value)
                     .font(ShieldType.captionSemibold)
-                    .foregroundColor(palette.inkPrimary)
+                    .foregroundColor(valueColor ?? palette.inkPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }

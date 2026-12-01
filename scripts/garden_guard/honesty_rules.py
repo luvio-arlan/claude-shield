@@ -67,6 +67,17 @@ def check_review_honesty_and_robustness(errors: list[str]) -> None:
     if "loadedProfileID == profileID" not in save[:400]:
         errors.append(fail("AEGIS_STORE_LOAD_BEFORE_SAVE", "AegisStore can save before the profile's store.json finished loading.", "Hold saves until `finishLoad` merged the file (`loadedProfileID == profileID`)."))
 
+    # 9. Guardian Pass unique serial registry must remain strictly zero-PII (one-way local SHA-256 only).
+    serial_sw = _read(APP_SOURCES_DIR / "GuardianSerialStore.swift")
+    if "SHA256.hash(" not in serial_sw or '["h": deviceHash, "n": nonce]' not in serial_sw:
+        errors.append(fail("GUARDIAN_REGISTRY_ZERO_PII", "GuardianSerialStore.swift must hash IOPlatformUUID locally with SHA256 and submit only `{h, n}`.", "Never send raw hardware UUIDs, IPs, or user metadata when claiming a Guardian Pass serial."))
+    reg_py = _read(ROOT / "server" / "guardian-registry" / "registry.py")
+    if reg_py:
+        schema_m = re.search(r"CREATE TABLE IF NOT EXISTS guardians\s*\((.*?)\)", reg_py, re.S)
+        schema = schema_m.group(1).lower() if schema_m else ""
+        if not schema or any(col in schema for col in ("ip", "email", "user_agent", "uuid")) or "def log_message" not in reg_py:
+            errors.append(fail("GUARDIAN_REGISTRY_ZERO_PII", "server/guardian-registry/registry.py stores PII columns or enables HTTP access logging.", "Keep the guardians table strictly `(serial, hash, created_at)` and silence request logging."))
+
 
 def check_space_purify_contract(errors: list[str]) -> None:
     """L2 deterministic guardrails for Space Purify (hermetic, symlink-safe, zero-fake, honest boundary)."""

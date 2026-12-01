@@ -41,7 +41,7 @@ description: >-
 
 ### 方式 A：下载安装包（推荐）
 
-从 GitHub Releases 下载 `Claude-Shield-v4.5.1-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **5 步引导向导**（欢迎 → 空间净尘 → 出口与身份 → 防护策略 → 准备就绪）：
+从 GitHub Releases 下载 `Claude-Shield-v4.5.2-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **5 步引导向导**（欢迎 → 空间净尘 → 出口与身份 → 防护策略 → 准备就绪）：
 1. **欢迎**：概览核心防线并在后台静默体检本机历史 Claude 痕迹。
 2. **空间净尘（按需可选）**：若旧号曾被封禁或准备启新号，可一键先净化本机空间（无损保留个人工程资产）；正常主力号可直接跳过。
 3. **出口与身份**：自动探测本机代理端口（支持 Clash Verge Rev `7897`、ClashX `7890`、Surge `6152` 等）与当前出口 IP / 时区。

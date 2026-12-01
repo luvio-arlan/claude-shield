@@ -367,6 +367,30 @@ fn complete_enough(raw: &[u8]) -> bool {
     parse_response(raw).is_some()
 }
 
+/// Normalize mihomo's `GET /configs` `mode` field (`global` | `rule` | `direct` | `script`).
+pub(crate) fn parse_mode_from_configs(body: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    let mode = val.get("mode")?.as_str()?.trim().to_ascii_lowercase();
+    match mode.as_str() {
+        "global" | "rule" | "direct" | "script" => Some(mode),
+        _ => None,
+    }
+}
+
+/// Fast, best-effort read of the user's mihomo routing mode (`global` / `rule` / `direct` / `script`).
+/// Skipped for non-real-home hermetic configs and capped at `PROBE_TIMEOUT` so UI queries never stall.
+pub fn current_proxy_mode(cfg: &ShieldConfig) -> Option<String> {
+    if !crate::aegis_install::is_real_home(cfg) {
+        return None;
+    }
+    let ctl = discover(cfg)?;
+    let (status, body) = send(&ctl, "GET", "/configs", None, PROBE_TIMEOUT).ok()?;
+    if !(200..300).contains(&status) {
+        return None;
+    }
+    parse_mode_from_configs(&body)
+}
+
 /// FFI entry: one whitelisted request to the user's own mihomo controller.
 pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>) -> MihomoResponse {
     let Some(ctl) = discover(cfg) else {
@@ -461,5 +485,16 @@ mod tests {
         let req = srv.join().expect("join");
         assert!(req.starts_with("GET /version HTTP/1.1") && req.contains("Authorization: Bearer s3"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn configs_mode_parser_normalizes_known_modes_and_rejects_unknown() {
+        assert_eq!(parse_mode_from_configs(r#"{"mode":"Global"}"#).as_deref(), Some("global"));
+        assert_eq!(parse_mode_from_configs(r#"{"mode":" rule "}"#).as_deref(), Some("rule"));
+        assert_eq!(parse_mode_from_configs(r#"{"mode":"DIRECT"}"#).as_deref(), Some("direct"));
+        assert_eq!(parse_mode_from_configs(r#"{"mode":"script"}"#).as_deref(), Some("script"));
+        assert_eq!(parse_mode_from_configs(r#"{"mode":"custom"}"#), None);
+        assert_eq!(parse_mode_from_configs(r#"{"port":7897}"#), None);
+        assert_eq!(parse_mode_from_configs("not json"), None);
     }
 }

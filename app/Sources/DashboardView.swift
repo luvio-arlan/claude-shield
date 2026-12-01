@@ -357,6 +357,9 @@ struct ShieldDashboardView: View {
             if nav.selectedSection != section {
                 ShieldSoundEngine.shared.play(.softTap)
             }
+            if section == .browser {
+                vm.refreshAegisStatus()
+            }
             withAnimation(ShieldMotion.snappySpring) {
                 nav.selectedSection = section
             }

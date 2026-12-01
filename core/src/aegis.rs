@@ -65,6 +65,7 @@ pub struct AegisStatus {
     pub gate_ready: bool,
     pub gate_port: u16,
     pub identity: AegisIdentity,
+    pub proxy_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +88,7 @@ pub struct AegisRuntime {
     pub fast_verified: bool,
     pub fast_loc: Option<String>,
     pub fast_colo: Option<String>,
+    pub proxy_mode: Option<String>,
     pub message: String,
 }
 
@@ -273,12 +275,14 @@ pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
         gate_ready,
         gate_port: cfg.client_proxy_port(),
         identity: aegis_identity(cfg),
+        proxy_mode: crate::mihomo_ctl::current_proxy_mode(cfg),
     }
 }
 
 pub fn aegis_runtime(cfg: &ShieldConfig) -> AegisRuntime {
     let identity = aegis_identity(cfg);
     let configured = cfg.is_ip_configured();
+    let proxy_mode = crate::mihomo_ctl::current_proxy_mode(cfg);
     match ensure_aegis_network_status(cfg) {
         Ok((port, gate_st)) => {
             let (fast_verified, fast_loc, fast_colo) =
@@ -292,6 +296,7 @@ pub fn aegis_runtime(cfg: &ShieldConfig) -> AegisRuntime {
                 fast_verified,
                 fast_loc,
                 fast_colo,
+                proxy_mode,
                 message: "保护通道已就绪".to_string(),
             }
         }
@@ -304,6 +309,7 @@ pub fn aegis_runtime(cfg: &ShieldConfig) -> AegisRuntime {
             fast_verified: false,
             fast_loc: None,
             fast_colo: None,
+            proxy_mode,
             message,
         },
     }
@@ -593,6 +599,8 @@ mod tests {
         assert!(!rt.ok);
         assert!(!rt.configured);
         assert!(rt.expected_ip.is_empty());
+        assert!(rt.proxy_mode.is_none());
+        assert!(aegis_status(&cfg).proxy_mode.is_none());
         let out = open_in_aegis(&cfg, Some("javascript:alert(1)"));
         assert!(!out.ok);
         assert_eq!(out.action, "blocked");
