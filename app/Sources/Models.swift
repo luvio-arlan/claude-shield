@@ -322,6 +322,16 @@ extension PurityReport {
         if dns_leak || (dns_ecs_leak ?? false) { return .leaked }
         return dnsVerified ? .clean : .unverified
     }
+
+    /// True when live telemetry proves the network is healthy (`isSafe`), yet this cached purity
+    /// report still shows a stale exit, an unreachable/mismatched channel, or missing fraud intel.
+    func needsRecoveryRefresh(against snap: TelemetrySnapshot) -> Bool {
+        guard snap.isSafe else { return false }
+        if exit_ip != snap.expected_ip { return true }
+        if !dual_channel_match || !claude_edge_match { return true }
+        if combined_fraud_score == nil { return true }
+        return false
+    }
 }
 
 struct PatrolReportModel: Codable, Sendable {

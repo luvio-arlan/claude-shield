@@ -7,6 +7,24 @@ import subprocess
 
 from .common import *  # noqa: F401,F403
 
+# Single source of truth for non-Dashboard* Console UI files checked for typography,
+# window-drag safety, plain commercial copy, and no manual gate controls.
+CONSOLE_UI_FILES = {
+    "ClawdGuardianCard.swift",
+    "GuardianPromotionSheet.swift",
+    "SpaceEditorSheet.swift",
+    "SpacePurifySheet.swift",
+    "SpacePurifyVisuals.swift",
+    "PhoneCheckSheet.swift",
+    "LaunchGuardView.swift",
+    "OnboardingWizardView.swift",
+    "DeploymentCompletionView.swift",
+    "PfRulesInspectorView.swift",
+    "NodeSwitchViews.swift",
+    "ShieldSelectors.swift",
+    "ShieldSpaceSwitcher.swift",
+}
+
 
 def check_swift_guardrails(errors: list[str]) -> None:
     files = swift_files()
@@ -16,25 +34,10 @@ def check_swift_guardrails(errors: list[str]) -> None:
 
     all_swift = "\n".join(p.read_text(encoding="utf-8") for p in files)
 
-    console_ui_names = {
-        "ClawdGuardianCard.swift",
-        "GuardianPromotionSheet.swift",
-        "SpaceEditorSheet.swift",
-        "SpacePurifySheet.swift",
-        "SpacePurifyVisuals.swift",
-        "PhoneCheckSheet.swift",
-        "LaunchGuardView.swift",
-        "OnboardingWizardView.swift",
-        "DeploymentCompletionView.swift",
-        "PfRulesInspectorView.swift",
-        "NodeSwitchViews.swift",
-        "ShieldSelectors.swift",
-        "ShieldSpaceSwitcher.swift",
-    }
     dashboard_texts = [
         (p.name, p.read_text(encoding="utf-8"))
         for p in files
-        if (p.name.startswith("Dashboard") and p.name != "DashboardState.swift") or p.name in console_ui_names
+        if (p.name.startswith("Dashboard") and p.name != "DashboardState.swift") or p.name in CONSOLE_UI_FILES
     ]
     for name, body in dashboard_texts:
         if ".onTapGesture" in body:
@@ -369,17 +372,8 @@ def check_product_simplicity(errors: list[str]) -> None:
                 errors.append(fail("NO_MULTI_ENGINE_BROWSER", f"Found legacy multi-engine token `{banned}` in {p.relative_to(ROOT)}.", "Aegis is the single engine; do not reintroduce engine tiers or fingerprint seeds."))
     ui_files = [
         p for p in swift_files()
-        if p.name.startswith(("Dashboard", "Popover"))
-        or p.name in {
-            "ClawdGuardianCard.swift",
-            "GuardianPromotionSheet.swift",
-            "SpaceEditorSheet.swift",
-            "PhoneCheckSheet.swift",
-            "LaunchGuardView.swift",
-            "OnboardingWizardView.swift",
-            "PfRulesInspectorView.swift",
-            "NodeSwitchViews.swift",
-        }
+        if (p.name.startswith(("Dashboard", "Popover")) and p.name != "DashboardState.swift")
+        or p.name in CONSOLE_UI_FILES
     ]
     banned_copy = ("Tier ", "三级", "指纹种子", "刷新指纹", "内核护盾", "内核锁死", "手动阻断闸门", "放行 / 启动闸门", "CDP", "Camoufox")
     for p in ui_files:

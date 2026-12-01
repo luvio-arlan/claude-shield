@@ -59,6 +59,28 @@ pub(crate) fn get_cached_phase2_intel(exit_ip: &str) -> Option<CachedPhase2Intel
     (entry.cached_at.elapsed() < INTEL_CACHE_TTL).then(|| entry.clone())
 }
 
+/// Only cache Phase-2 intel when it is complete enough to avoid pinning a transient wake-up /
+/// single-source blip for 15 minutes: require geo/ASN context (`ipapi` or `ipinfo`) AND at least
+/// 2 fraud engines (or >= 1 when at least 2 of the 3 Phase-2 fraud providers are circuit-open).
+pub(crate) fn is_phase2_cacheable(intel: &CachedPhase2Intel) -> bool {
+    let has_geo = intel
+        .ipapi
+        .as_ref()
+        .is_some_and(|v| v.get("status").and_then(|s| s.as_str()) == Some("success"))
+        || intel.ipinfo.as_ref().and_then(|v| v.get("data")).is_some();
+    if !has_geo {
+        return false;
+    }
+    let fraud_hits = usize::from(intel.scamalytics.as_ref().is_some_and(|s| s.score.is_some()))
+        + usize::from(intel.proxycheck.is_some())
+        + usize::from(intel.ipquery.is_some());
+    let open_breakers = usize::from(is_provider_circuit_open("scamalytics"))
+        + usize::from(is_provider_circuit_open("proxycheck"))
+        + usize::from(is_provider_circuit_open("ipquery"));
+    let min_hits = if open_breakers >= 2 { 1 } else { 2 };
+    fraud_hits >= min_hits
+}
+
 pub(crate) fn put_cached_phase2_intel(exit_ip: &str, entry: CachedPhase2Intel) {
     const MAX_INTEL_CACHE: usize = 32;
     if let Ok(mut g) = intel_cache().lock() {
@@ -527,5 +549,43 @@ mod tests {
         });
         assert!(relay.is_proxy_or_vpn);
         assert_eq!(relay.ip_type, "代理 / VPN");
+    }
+
+    #[test]
+    fn phase2_cache_rejects_incomplete_wake_blips_and_accepts_healthy_intel() {
+        let ok_geo = Some(serde_json::json!({ "status": "success", "countryCode": "US" }));
+        let ok_pc = Some(serde_json::json!({ "status": "ok" }));
+        let ok_iq = Some(serde_json::json!({ "risk": { "risk_score": 0 } }));
+        let now = Instant::now();
+
+        let no_geo = CachedPhase2Intel {
+            scamalytics: Some(ScamalyticsInfo { score: Some(10), ..Default::default() }),
+            proxycheck: ok_pc.clone(),
+            ipapi: None,
+            ipinfo: None,
+            ipquery: ok_iq.clone(),
+            cached_at: now,
+        };
+        assert!(!is_phase2_cacheable(&no_geo), "geo-less result must not poison 15m cache");
+
+        let single_source = CachedPhase2Intel {
+            scamalytics: None,
+            proxycheck: ok_pc.clone(),
+            ipapi: ok_geo.clone(),
+            ipinfo: None,
+            ipquery: None,
+            cached_at: now,
+        };
+        assert!(!is_phase2_cacheable(&single_source), "single-source blip must not poison 15m cache");
+
+        let healthy = CachedPhase2Intel {
+            scamalytics: None,
+            proxycheck: ok_pc,
+            ipapi: ok_geo,
+            ipinfo: None,
+            ipquery: ok_iq,
+            cached_at: now,
+        };
+        assert!(is_phase2_cacheable(&healthy));
     }
 }

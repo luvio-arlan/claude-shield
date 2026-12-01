@@ -29,11 +29,42 @@ pub struct PatrolReport {
 /// Scheduled patrol retries while the network is unmeasurable (asleep / proxy not up yet).
 const OFFLINE_RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 const OFFLINE_RETRIES: u32 = 15;
+/// Short settle retries when a scheduled patrol catches the Mac half-awake (proxy up, TUN settling).
+const HALF_AWAKE_RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+const HALF_AWAKE_RETRIES: u32 = 2;
 const OFFLINE_NOTE: &str = "巡检时连不上网络（电脑在睡眠或代理没开），这次没有检测，也没有做任何处理";
 
 /// The audit reached nothing (fallback report): every network field is unknown, not bad.
 pub fn network_unmeasured(p: &PurityReport) -> bool {
     p.exit_ip == "无法连通" && p.claude_edge_ip == "无法连通"
+}
+
+/// True only when a reachable channel observed an IP different from the bound exit (or Claude's
+/// own proxy channel failed to verify). A timed-out TUN probe while Claude matches is unverified,
+/// not a confirmed IP drift.
+pub fn has_confirmed_exit_mismatch(p: &PurityReport) -> bool {
+    !p.claude_edge_match || (!p.dual_channel_match && p.tun_ip != "无法连通")
+}
+
+/// True when the 0ms gate was already closed either when the patrol began or when it ended
+/// (for instance, the Mac woke up and reopened the gate mid-audit).
+pub fn patrol_gate_was_closed(
+    gate_enabled: bool,
+    pre: &LocalDefenseAudit,
+    post: &LocalDefenseAudit,
+) -> bool {
+    gate_enabled
+        && ((pre.gate_running && pre.gate_mode != "open")
+            || (post.gate_running && post.gate_mode != "open"))
+}
+
+/// True when a patrol caught the Mac half-awake: Claude proxy channel matched the bound exit,
+/// while the direct/TUN channel was still settling (`无法连通`).
+pub fn is_half_awake_patrol(report: &PatrolReport) -> bool {
+    !network_unmeasured(&report.purity)
+        && report.purity.claude_edge_match
+        && !report.purity.dual_channel_match
+        && report.purity.tun_ip == "无法连通"
 }
 
 /// Daily & On-Demand Deep Security Patrol:
@@ -51,8 +82,8 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
 }
 
 /// Scheduled (LaunchAgent) patrol: if the network is unmeasurable — typically the 09:30 run fires
-/// during a sleep maintenance wake — retry once a minute (time asleep does not count) and record
-/// only the final result.
+/// during a sleep maintenance wake — retry once a minute (time asleep does not count); if it wakes
+/// half-settled (proxy up while TUN is still coming online), retry briefly before persisting.
 pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool) -> PatrolReport {
     let mut report = audit_once(cfg, auto_kill).await;
     for _ in 0..OFFLINE_RETRIES {
@@ -60,6 +91,13 @@ pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: b
             break;
         }
         tokio::time::sleep(OFFLINE_RETRY_EVERY).await;
+        report = audit_once(cfg, auto_kill).await;
+    }
+    for _ in 0..HALF_AWAKE_RETRIES {
+        if !is_half_awake_patrol(&report) {
+            break;
+        }
+        tokio::time::sleep(HALF_AWAKE_RETRY_EVERY).await;
         report = audit_once(cfg, auto_kill).await;
     }
     persist(cfg, &report, notify);
@@ -75,11 +113,13 @@ pub fn network_alerts(purity: &PurityReport, expected_ip: &str) -> Vec<String> {
     } else if !country_known {
         alerts.push("没能确认出口所在的国家或地区".to_string());
     }
-    if !purity.dual_channel_match || !purity.claude_edge_match {
+    if has_confirmed_exit_mismatch(purity) {
         alerts.push(format!(
             "出口 IP 和绑定的不一致（Claude 看到 {} / 系统全局 {} / 应该是 {}）",
             purity.claude_edge_ip, purity.tun_ip, expected_ip
         ));
+    } else if !purity.dual_channel_match {
+        alerts.push("系统全局（TUN）通道暂时无法连通，未能核验全局出口".to_string());
     }
     if purity.dns_ecs_leak {
         alerts.push("域名解析暴露了你的真实地区（EDNS ECS 泄露）".to_string());
@@ -173,12 +213,11 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
         }
     }
 
-    // The gate already cut Claude's traffic (asleep / tripped): killing sessions protects nothing.
-    let gate_closed = cfg.gate_enabled && defenses.gate_running && defenses.gate_mode != "open";
+    // The gate already cut Claude's traffic (asleep / tripped before or after audit): killing protects nothing.
+    let gate_closed = patrol_gate_was_closed(cfg.gate_enabled, &pre_defenses, &defenses);
     let critical_network_breach = !offline
         && !gate_closed
-        && (!purity.dual_channel_match
-            || !purity.claude_edge_match
+        && (has_confirmed_exit_mismatch(&purity)
             || (!purity.region_supported && purity.country_code.len() == 2 && purity.country_code != "??")
             || purity.dns_leak
             || purity.dns_ecs_leak
@@ -279,6 +318,59 @@ mod tests {
         let alerts = network_alerts(&measured, "203.0.113.7");
         assert!(alerts.iter().all(|a| !a.contains("封号高危") && !a.contains("纯净度偏低") && !a.contains("时区")), "{alerts:?}");
         assert!(alerts.iter().any(|a| a.contains("没能确认出口所在")));
+    }
+
+    #[test]
+    fn tun_unreachable_while_claude_matches_is_not_confirmed_drift_and_pre_closed_gate_prevents_kill() {
+        let mut p = offline_report();
+        p.exit_ip = "192.220.27.106".into();
+        p.expected_ip = "192.220.27.106".into();
+        p.claude_edge_ip = "192.220.27.106".into();
+        p.claude_edge_match = true;
+        p.tun_ip = "无法连通".into();
+        p.dual_channel_match = false;
+        p.country_code = "US".into();
+        p.region_supported = true;
+
+        assert!(!has_confirmed_exit_mismatch(&p));
+        let alerts = network_alerts(&p, "192.220.27.106");
+        assert!(alerts.iter().any(|a| a.contains("TUN")), "{alerts:?}");
+        assert!(alerts.iter().all(|a| !a.contains("和绑定的不一致")), "{alerts:?}");
+
+        let mut drifted = p.clone();
+        drifted.tun_ip = "156.59.149.33".into();
+        assert!(has_confirmed_exit_mismatch(&drifted));
+        let drift_alerts = network_alerts(&drifted, "192.220.27.106");
+        assert!(drift_alerts.iter().any(|a| a.contains("和绑定的不一致")), "{drift_alerts:?}");
+
+        let mut pre = LocalDefenseAudit {
+            oauth_locked: true,
+            original_hidden: true,
+            original_app_exposed: false,
+            hide_original_enabled: true,
+            sandbox_enabled: true,
+            telemetry_disabled: true,
+            desktop_pid: None,
+            desktop_pids: vec![],
+            desktop_proxy_bound: true,
+            desktop_bypass_locked: true,
+            desktop_quic_disabled: true,
+            desktop_webrtc_locked: true,
+            active_cli_pids: vec![],
+            unprotected_cli_pids: vec![],
+            unprotected_cli_details: vec![],
+            cli_ready: true,
+            login_item_enabled: true,
+            daily_patrol_enabled: true,
+            gate_running: true,
+            gate_mode: "frozen_sleep".into(),
+            pf_guard_configured: true,
+        };
+        let mut post = pre.clone();
+        post.gate_mode = "open".into();
+        assert!(patrol_gate_was_closed(true, &pre, &post));
+        pre.gate_mode = "open".into();
+        assert!(!patrol_gate_was_closed(true, &pre, &post));
     }
 }
 

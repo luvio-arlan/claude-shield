@@ -106,7 +106,9 @@ final class ShieldViewModel: ObservableObject {
     var networkSettleEndTask: Task<Void, Never>?
     var graceRecheckTask: Task<Void, Never>?
     var routerRecheckTask: Task<Void, Never>?
+    var deferredPurityCheckTask: Task<Void, Never>?
     var lastAutoRouterPromptAt: Date = .distantPast
+    var lastAutoPurityRecoveryAt: Date = .distantPast
     private var toastDismissTask: Task<Void, Never>?
     private var pendingRefresh: (mode: TelemetryProbeMode, resetPool: Bool, userInitiated: Bool)?
 
@@ -130,6 +132,7 @@ final class ShieldViewModel: ObservableObject {
         networkSettleEndTask?.cancel()
         graceRecheckTask?.cancel()
         routerRecheckTask?.cancel()
+        deferredPurityCheckTask?.cancel()
         hideOriginalRetryTask?.cancel()
         toastDismissTask?.cancel()
         pathMonitor?.cancel()
@@ -281,10 +284,7 @@ final class ShieldViewModel: ObservableObject {
         }
         purityTimer?.invalidate()
         let pTimer = Timer.scheduledTimer(withTimeInterval: 14400.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self = self, !self.isSystemAsleep else { return }
-                self.runFullCheckup(silent: true)
-            }
+            Task { @MainActor in self?.handleScheduledPurityTick() }
         }
         pTimer.tolerance = 600.0
         purityTimer = pTimer
@@ -678,6 +678,7 @@ final class ShieldViewModel: ObservableObject {
             }
             self.onStatusChange?(result, self.purity)
             self.rescheduleTimer()
+            self.reconcileStalePurityIfNeeded(for: result)
             return
         }
         // Entering a space / measuring its exit: the mismatch is expected and the gate is paused.

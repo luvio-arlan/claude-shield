@@ -78,6 +78,24 @@ def check_review_honesty_and_robustness(errors: list[str]) -> None:
         if not schema or any(col in schema for col in ("ip", "email", "user_agent", "uuid")) or "def log_message" not in reg_py:
             errors.append(fail("GUARDIAN_REGISTRY_ZERO_PII", "server/guardian-registry/registry.py stores PII columns or enables HTTP access logging.", "Keep the guardians table strictly `(serial, hash, created_at)` and silence request logging."))
 
+    # 10. Half-awake / partial-channel purity resilience: never conflate unreachable TUN with -40
+    # IP drift, retry failed partial legs once in-audit, and never cache incomplete wake-blip intel.
+    score_rs = _read(src / "purity_score.rs")
+    purity_rs = _read(src / "purity.rs")
+    if 's.tun_ip == "无法连通"' not in score_rs or "系统全局通道暂未连通" not in score_rs:
+        errors.append(fail("PURITY_HALF_AWAKE_RESILIENCE", "purity_score.rs conflates an unreachable TUN probe with -40 IP drift.", "Score `claude_edge_match && !dual_channel_match && tun_ip == \"无法连通\"` as a warn capped below S, reserving -40 critical for confirmed IP mismatches."))
+    if "needs_partial_recovery(" not in purity_rs or "is_phase2_cacheable(" not in purity_rs or "fn is_phase2_cacheable(" not in intel:
+        errors.append(fail("PURITY_HALF_AWAKE_RESILIENCE", "purity.rs / purity_intel.rs lost partial-channel recovery retry or Phase-2 cache completeness gating.", "Keep `needs_partial_recovery` retry in core/src/purity.rs and `is_phase2_cacheable` (geo + multi-source fraud hits) in core/src/purity_intel.rs."))
+
+    # 11. Background purity timer must respect wake-settling grace, and safe live telemetry must
+    # reconcile stale degraded purity reports automatically.
+    vm_sw = _read(APP_SOURCES_DIR / "ShieldViewModel.swift")
+    net_sw = _read(APP_SOURCES_DIR / "ShieldNetworkState.swift")
+    if "handleScheduledPurityTick()" not in vm_sw or "reconcileStalePurityIfNeeded(for:" not in vm_sw:
+        errors.append(fail("PURITY_WAKE_GRACE_AND_RECOVERY", "ShieldViewModel.swift fires purityTimer ungated on wake or never reconciles stale degraded purity reports.", "Route `purityTimer` through `handleScheduledPurityTick()` and call `reconcileStalePurityIfNeeded(for:)` when live telemetry is safe."))
+    if "func handleScheduledPurityTick()" not in net_sw or "isInNetworkGrace" not in net_sw[net_sw.find("func handleScheduledPurityTick()"):] or "needsRecoveryRefresh(against:" not in net_sw:
+        errors.append(fail("PURITY_WAKE_GRACE_AND_RECOVERY", "ShieldNetworkState.swift lost wake-grace deferral or stale purity auto-recovery.", "Defer scheduled purity ticks while `!isPathSatisfied || isInNetworkGrace` and reconcile via `needsRecoveryRefresh(against:)` with rate limiting."))
+
 
 def check_space_purify_contract(errors: list[str]) -> None:
     """L2 deterministic guardrails for Space Purify (hermetic, symlink-safe, zero-fake, honest boundary)."""

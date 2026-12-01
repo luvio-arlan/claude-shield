@@ -4,7 +4,7 @@
 
 - 官网：https://claudeshield.cn/
 - 源码：https://github.com/luvio-arlan/claude-shield
-- 最新版本：Claude Shield 1.0（安装包构建号 v4.5.2）· https://github.com/luvio-arlan/claude-shield/releases/latest
+- 最新版本：Claude Shield 1.0（安装包构建号 v4.5.3）· https://github.com/luvio-arlan/claude-shield/releases/latest
 - 系统要求：macOS 13+ · Apple Silicon（内置 Aegis 浏览器需 macOS 14+）
 - Agent Skill：https://github.com/luvio-arlan/claude-shield/blob/main/SKILL.md
 
@@ -29,7 +29,7 @@
 
 ## 安装
 
-1. 下载 Claude-Shield-v4.5.2-macOS-arm64.dmg，拖入「应用程序」。
+1. 下载 Claude-Shield-v4.5.3-macOS-arm64.dmg，拖入「应用程序」。
 2. 首次打开如遇安全提示：xattr -cr "/Applications/Claude Shield.app"
 3. 5 步引导向导一键净尘并开启防护。卸载：claude-shield uninstall --remove-app（完整还原）。
 

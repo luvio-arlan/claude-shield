@@ -88,7 +88,7 @@ struct ShieldPopoverView: View {
         withAnimation(ShieldMotion.snappySpring) {
             vm.selectedTab = tab
         }
-        if tab == .purity && vm.purity == nil {
+        if tab == .purity && (vm.purity == nil || vm.purity?.needsRecoveryRefresh(against: vm.snapshot) == true) {
             vm.refreshPurity(silent: true)
         }
     }

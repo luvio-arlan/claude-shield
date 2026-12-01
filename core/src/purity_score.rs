@@ -221,7 +221,18 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
         });
     }
 
-    if !s.dual_channel_match || !s.claude_edge_match {
+    if s.claude_edge_match && !s.dual_channel_match && s.tun_ip == "无法连通" {
+        score = (score - 12).min(85);
+        factors.push(RiskFactor {
+            severity: "warn".to_string(),
+            title: "系统全局通道暂未连通".to_string(),
+            detail: format!(
+                "Claude 代理出口 {} 与设定一致，但系统直连/TUN 通道未回应，请检查代理软件 TUN 模式或稍后复检",
+                s.claude_edge_ip
+            ),
+            penalty: -12,
+        });
+    } else if !s.dual_channel_match || !s.claude_edge_match {
         score -= 40;
         factors.push(RiskFactor {
             severity: "critical".to_string(),
@@ -629,5 +640,25 @@ mod tests {
         no_intel.combined_fraud_score = None;
         let (ni_score, ni_grade, _, _) = evaluate_purity_score(&no_intel);
         assert!(ni_score <= 77 && ni_grade != "S" && ni_grade != "A");
+
+        // TUN probe unreachable while Claude proxy exit matches: warn (-12, capped below S),
+        // NEVER falsely penalize -40 as "出口 IP 与设定不一致" and NEVER fake S/100.
+        let mut tun_down = base_signals(&dns);
+        tun_down.tun_ip = "无法连通";
+        tun_down.dual_channel_match = false;
+        let (td_score, td_grade, _, td_factors) = evaluate_purity_score(&tun_down);
+        assert_eq!(td_score, 85);
+        assert_eq!(td_grade, "A");
+        assert!(td_factors.iter().any(|f| f.severity == "warn" && f.title == "系统全局通道暂未连通" && f.penalty == -12));
+        assert!(td_factors.iter().all(|f| f.title != "出口 IP 与设定不一致"));
+
+        // Confirmed TUN IP drift (different reachable IP) MUST still incur -40 critical penalty.
+        let mut tun_drift = base_signals(&dns);
+        tun_drift.tun_ip = "156.59.149.33";
+        tun_drift.dual_channel_match = false;
+        let (dr_score, dr_grade, _, dr_factors) = evaluate_purity_score(&tun_drift);
+        assert_eq!(dr_score, 60);
+        assert_eq!(dr_grade, "B");
+        assert!(dr_factors.iter().any(|f| f.severity == "critical" && f.title == "出口 IP 与设定不一致" && f.penalty == -40));
     }
 }

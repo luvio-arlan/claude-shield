@@ -154,13 +154,13 @@ struct ShieldDashboardView: View {
             if state.isFirstRun || state.expectedIP.isEmpty {
                 state.runAutoDetect()
             }
-            if nav.selectedSection == .purity && vm.purity == nil {
+            if nav.selectedSection == .purity && (vm.purity == nil || vm.purity?.needsRecoveryRefresh(against: vm.snapshot) == true) {
                 vm.refreshPurity(silent: true)
             }
             vm.refreshProtectionStatus()
         }
         .onChange(of: nav.selectedSection) { newSection in
-            if newSection == .purity && vm.purity == nil {
+            if newSection == .purity && (vm.purity == nil || vm.purity?.needsRecoveryRefresh(against: vm.snapshot) == true) {
                 vm.refreshPurity(silent: true)
             }
             if newSection == .spaces {

@@ -25,7 +25,7 @@ description: >-
 | **② 内核级 macOS `pf` 防泄露** | 独立 root-owned helper（`/Library/PrivilegedHelperTools/com.local.claude.shield.pf`，`0:0 0755`）+ `pfctl -E/-X` 引用计数锚点管理 + 开机 LaunchDaemon；保留局域网/Bonjour 与代理节点 UDP/443，阻断公网全局 IPv6、QUIC、WebRTC STUN/TURN 与直连 DNS/DoT（53/853） | Electron/Node/系统组件通过 IPv6、UDP/QUIC、WebRTC 或明文 DNS 旁路直连 |
 | **③ Aegis 专属 WebKit 浏览器** | 独立 Bundle ID + 每身份专属 `WKWebsiteDataStore(forIdentifier:)` + 独立标签会话；WebKit 引擎层锁定目标时区（含 iframe/Web Worker）与 `en-US` 语言、关闭 `RTCPeerConnection`、`allowFailover = false` 强制走 0ms 闸门、C++ `WKContentRuleList`（`rules.v7` O(1) 域名规则）0ms 拦截本地端口扫描与第三方追踪、HTTPS-First 自动升级与 HTTP 回退、原生下载管理（含 Gatekeeper Quarantine）、多标签零闪屏切换与后台闲置休眠、100% 本地地址栏补全 | 宿主机日常浏览器 Cookie/指纹串号、JS 伪造被检测、本地端口探测与登录授权外溢 |
 | **④ 多账号身份空间** | 开箱默认 1 个主力身份（平滑继承既有 Cookie），按需创建多个独立身份空间，禁止跨空间共用出口 IP；各自隔离出口、节点绑定、时区、Claude 桌面版 `--user-data-dir`、Aegis 容器、`CLAUDE_CONFIG_DIR` 与专属程序坞启动器，切换全程走原子事务并支持失败自动回滚 | 多账号共用浏览器存储、桌面端数据目录、代理节点或 CLI 配置触发关联风控 |
-| **⑤ 4 源鲁棒融合 IP 纯净度体检** | 流式并行拉取 Claude Edge + Scamalytics (34%) + ProxyCheck (30%) + IPQuery (21%) + IPPure (15%) + 双通道 EDNS DNS 泄露 + IPv6 泄露 + 时区一致性；采用**对称 Huber IRLS** 抗离群加权与覆盖率封顶评分（0–100 / S–F） | 节点风控分飙升、单源失真误判、隐藏 DNS/IPv6 泄露或跨库地理漂移 |
+| **⑤ 4 源鲁棒融合 IP 纯净度体检** | 流式并行拉取 Claude Edge + Scamalytics (34%) + ProxyCheck (30%) + IPQuery (21%) + IPPure (15%) + 双通道 EDNS DNS 泄露 + IPv6 泄露 + 时区一致性；采用**对称 Huber IRLS** 抗离群加权与覆盖率封顶评分（0–100 / S–F），内置唤醒半就绪定向复核、完整情报入缓存与雷达安全态自动刷新 | 节点风控分飙升、单源失真误判、唤醒半就绪误掉分、隐藏 DNS/IPv6 泄露或跨库地理漂移 |
 | **⑥ Hampel-MAD 真实 API 延迟校准** | HTTP/2 Keep-Alive 热连接池直测 `api.anthropic.com`，16 样本滑窗 + Hampel-MAD 抗毛刺 + 2-sample CUSUM 跃迁快切 + RFC 3550 抖动 + 真实 P95 + 24 点趋势曲线 | 冷建连测速虚高、偶发毛刺干扰或节点慢请求尾部延迟不可见 |
 | **⑦ 桌面版 & CLI 全谱系审计与急停** | CLI 包装器强制校验闸门并注入 `NODE_OPTIONS="--dns-result-order=ipv4first"`；桌面版绑定代理/禁 QUIC/禁非代理 WebRTC/`en-US` 偏好域锁定；实时审计 Electron 主进程与全部 `Claude Helper*` 子进程，结合 `SCDynamicStore` / `NWPathMonitor` / Mihomo 路由监听异常 0 秒断流，并在确认出口异常时立即关闭全部 Claude 进程 | 未受保护进程裸跑、代理切节点瞬间泄露或 Electron 子进程绕过代理 |
 | **⑧ 原版隐藏与登录接管** | 将 `/Applications/Claude.app` 移入 `~/.local/apps/` 并注销 Spotlight/Launchpad/Dock；系统级 URL 路由（`SystemURLRouter`）+ `open` / `$BROWSER` 拦截，精准将 Claude/Anthropic 登录授权导向 Aegis，非 Claude 链接透明转发回日常浏览器 | 误点原版应用裸连、自动更新复活双图标或 OAuth 弹窗拉起宿主机浏览器 |
@@ -41,7 +41,7 @@ description: >-
 
 ### 方式 A：下载安装包（推荐）
 
-从 GitHub Releases 下载 `Claude-Shield-v4.5.2-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **5 步引导向导**（欢迎 → 空间净尘 → 出口与身份 → 防护策略 → 准备就绪）：
+从 GitHub Releases 下载 `Claude-Shield-v4.5.3-macOS-arm64.dmg` 拖入 `/Applications`，首次打开自动启动 **5 步引导向导**（欢迎 → 空间净尘 → 出口与身份 → 防护策略 → 准备就绪）：
 1. **欢迎**：概览核心防线并在后台静默体检本机历史 Claude 痕迹。
 2. **空间净尘（按需可选）**：若旧号曾被封禁或准备启新号，可一键先净化本机空间（无损保留个人工程资产）；正常主力号可直接跳过。
 3. **出口与身份**：自动探测本机代理端口（支持 Clash Verge Rev `7897`、ClashX `7890`、Surge `6152` 等）与当前出口 IP / 时区。

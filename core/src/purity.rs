@@ -5,8 +5,8 @@ use crate::probe::{
 };
 use crate::purity_intel::{
     classify_ip_profile, fetch_scamalytics, fuse_fraud_scores, get_cached_phase2_intel,
-    is_provider_circuit_open, put_cached_phase2_intel, trip_provider_circuit, CachedPhase2Intel,
-    IpClassificationInput,
+    is_phase2_cacheable, is_provider_circuit_open, put_cached_phase2_intel, trip_provider_circuit,
+    CachedPhase2Intel, IpClassificationInput,
 };
 use crate::purity_score::{
     evaluate_purity_score, is_dns_verified, is_region_supported, timezones_match,
@@ -112,9 +112,9 @@ pub(crate) async fn fetch_phase2_intel(pc: &Client, ip: &str) -> CachedPhase2Int
         fetch_json_guarded(pc, &ipquery_url, Some("ipquery"))
     );
     let fresh = CachedPhase2Intel { scamalytics, proxycheck, ipapi, ipinfo, ipquery, cached_at: std::time::Instant::now() };
-    // Cache only when at least one fraud engine answered: a geo-only result (fraud sources all
-    // down) must not pin "风险情报源暂不可达" for 15 minutes after the engines come back.
-    if fresh.scamalytics.as_ref().is_some_and(|s| s.score.is_some()) || fresh.proxycheck.is_some() || fresh.ipquery.is_some() {
+    // Cache only sufficiently complete intel (geo/ASN + >=2 fraud engines, or >=1 when breakers
+    // are open) so a transient wake-up blip never pins degraded data for 15 minutes.
+    if is_phase2_cacheable(&fresh) {
         put_cached_phase2_intel(ip, fresh.clone());
     }
     fresh
@@ -212,7 +212,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let edns_tun_fut = tokio::spawn(async move { probe_edns(&dc_bg2, 120).await });
     let ipv6_fut = tokio::spawn(probe_ipv6_leak());
 
-    let claude_trace = probe_trace_channel(&pc, "https://claude.ai/cdn-cgi/trace", false).await;
+    let mut claude_trace = probe_trace_channel(&pc, "https://claude.ai/cdn-cgi/trace", false).await;
     let mut ippure_val = if claude_trace.reachable {
         None
     } else if let Some(h) = ippure_fut.take() {
@@ -244,10 +244,48 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     if let Some(h) = ippure_fut.take() {
         ippure_val = h.await.ok().flatten();
     }
-    let tun_trace = tun_res.unwrap_or_else(|_| crate::probe::ChannelProbe::unreachable());
-    let (dns_proxy, ecs_proxy_leak) = edns_p_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
-    let (dns_tun, ecs_tun_leak) = edns_t_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
+    let mut tun_trace = tun_res.unwrap_or_else(|_| crate::probe::ChannelProbe::unreachable());
+    let (mut dns_proxy, mut ecs_proxy_leak) = edns_p_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
+    let (mut dns_tun, mut ecs_tun_leak) = edns_t_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
     let (ipv6_leak, ipv6_exposed_ip) = ipv6_res.unwrap_or((false, None));
+
+    // Half-awake / route-handoff recovery: when proxy succeeded (`exit_ip` valid) but any
+    // parallel leg (TUN, Cloudflare colo metadata, EDNS, IPPure) failed early at t=0, perform one
+    // bounded confirmation retry with a fresh direct client so wake-settling never fakes a drop.
+    if needs_partial_recovery(tun_trace.reachable, claude_trace.colo.is_some(), &dns_proxy, &dns_tun, ippure_val.is_none()) {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let dc_retry = build_direct_v4_client(6).unwrap_or_else(|_| dc.clone());
+        let retry_tun_needed = !tun_trace.reachable;
+        let retry_claude_needed = claude_trace.colo.is_none();
+        let retry_dns_p_needed = !dns_proxy.leaked && dns_proxy.geo.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
+        let retry_dns_t_needed = !dns_tun.leaked && dns_tun.geo.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
+        let retry_ippure_needed = ippure_val.is_none() && !is_provider_circuit_open("ippure");
+
+        let (r_tun, r_claude, r_dns_p, r_dns_t, r_ippure) = tokio::join!(
+            async { if retry_tun_needed { Some(probe_trace_channel(&dc_retry, "https://1.1.1.1/cdn-cgi/trace", false).await) } else { None } },
+            async { if retry_claude_needed { Some(probe_trace_channel(&pc, "https://claude.ai/cdn-cgi/trace", false).await) } else { None } },
+            async { if retry_dns_p_needed { Some(probe_edns(&pc, 0).await) } else { None } },
+            async { if retry_dns_t_needed { Some(probe_edns(&dc_retry, 100).await) } else { None } },
+            async { if retry_ippure_needed { fetch_json_guarded(&pc, "https://my.ippure.com/v1/info", Some("ippure")).await } else { None } }
+        );
+        if let Some(t) = r_tun.filter(|t| t.reachable) {
+            tun_trace = t;
+        }
+        if let Some(c) = r_claude.filter(|c| c.reachable && c.ip == exit_ip && c.colo.is_some()) {
+            claude_trace = c;
+        }
+        if let Some((dp, ep)) = r_dns_p.filter(|(d, _)| d.geo.is_some() || d.leaked) {
+            dns_proxy = dp;
+            ecs_proxy_leak = ecs_proxy_leak || ep;
+        }
+        if let Some((dt, et)) = r_dns_t.filter(|(d, _)| d.geo.is_some() || d.leaked) {
+            dns_tun = dt;
+            ecs_tun_leak = ecs_tun_leak || et;
+        }
+        if ippure_val.is_none() {
+            ippure_val = r_ippure;
+        }
+    }
     let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipquery_val) =
         (phase2.scamalytics, phase2.proxycheck, phase2.ipapi, phase2.ipinfo, phase2.ipquery);
 
@@ -602,9 +640,23 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         factors,
     };
 
-    crate::shield_events::record_purity(cfg, report.purity_score, &report.grade, report.combined_fraud_score.is_some());
+    let complete_for_timeline = report.combined_fraud_score.is_some() && report.tun_ip != "无法连通";
+    crate::shield_events::record_purity(cfg, report.purity_score, &report.grade, complete_for_timeline);
     cfg.write_cache_json("last_purity.json", &report);
     report
+}
+
+pub(crate) fn needs_partial_recovery(
+    tun_reachable: bool,
+    claude_has_colo: bool,
+    dns_proxy: &DnsProbeInfo,
+    dns_tun: &DnsProbeInfo,
+    ippure_missing: bool,
+) -> bool {
+    !tun_reachable
+        || !claude_has_colo
+        || !is_dns_verified(dns_proxy, dns_tun)
+        || (ippure_missing && !is_provider_circuit_open("ippure"))
 }
 
 fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> PurityReport {
@@ -658,5 +710,25 @@ fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> PurityReport
             detail: format!("请检查代理服务 127.0.0.1:{} 与 TUN 模式是否运行", cfg.proxy_port),
             penalty: -100,
         }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_recovery_triggers_only_when_a_leg_failed() {
+        let ok_dns = DnsProbeInfo {
+            ip: Some("1.1.1.1".into()),
+            geo: Some("United States - Cloudflare, Inc.".into()),
+            leaked: false,
+        };
+        let empty_dns = DnsProbeInfo { ip: None, geo: None, leaked: false };
+        assert!(!needs_partial_recovery(true, true, &ok_dns, &ok_dns, false));
+        assert!(needs_partial_recovery(false, true, &ok_dns, &ok_dns, false));
+        assert!(needs_partial_recovery(true, false, &ok_dns, &ok_dns, false));
+        assert!(needs_partial_recovery(true, true, &ok_dns, &empty_dns, false));
+        assert!(needs_partial_recovery(true, true, &ok_dns, &ok_dns, true));
     }
 }

@@ -170,14 +170,40 @@ def check_version_parity(errors: list[str]) -> None:
         )
 
     skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-    if f"v{major_minor}" not in skill:
+    if f"v{major_minor}" not in skill or f"Claude-Shield-v{ver}-macOS-arm64.dmg" not in skill:
         errors.append(
             fail(
                 "VERSION_PARITY",
-                f"SKILL.md does not reference `v{major_minor}`.",
-                f"Update SKILL.md version header/description to v{major_minor}.",
+                f"SKILL.md does not reference `v{major_minor}` and `Claude-Shield-v{ver}-macOS-arm64.dmg`.",
+                f"Update SKILL.md version header and download filename to v{ver} / v{major_minor}.",
             )
         )
+
+    site_html = ROOT / "site" / "index.html"
+    if site_html.exists():
+        html_text = site_html.read_text(encoding="utf-8")
+        for ext in ("dmg", "zip"):
+            expected_url = f"releases/download/v{ver}/Claude-Shield-v{ver}-macOS-arm64.{ext}"
+            if expected_url not in html_text:
+                errors.append(
+                    fail(
+                        "VERSION_PARITY",
+                        f"site/index.html download link is missing `{expected_url}`.",
+                        f"Update site/index.html .dmg/.zip links (and SHA-256 hashes) to v{ver}.",
+                    )
+                )
+
+    site_llms = ROOT / "site" / "llms.txt"
+    if site_llms.exists():
+        llms_text = site_llms.read_text(encoding="utf-8")
+        if f"v{ver}" not in llms_text or f"Claude-Shield-v{ver}-macOS-arm64.dmg" not in llms_text:
+            errors.append(
+                fail(
+                    "VERSION_PARITY",
+                    f"site/llms.txt is out of sync with v{ver}.",
+                    f"Update site/llms.txt version and download filename to v{ver}.",
+                )
+            )
 
 
 def check_toolchain_single_source(errors: list[str]) -> None:

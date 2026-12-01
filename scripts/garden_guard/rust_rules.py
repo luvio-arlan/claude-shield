@@ -55,10 +55,7 @@ def check_rust_guardrails(errors: list[str]) -> None:
                     "edns.ip-api.com answers in 1.6-6s; keep the first lookup alive and hedge a second nonce instead of timeout+retry.",
                 )
             )
-    purity_rs = dns_leak_rs
-    if purity_rs.exists():
-        purity_text = purity_rs.read_text(encoding="utf-8")
-        if re.search(r"http://\{[a-zA-Z0-9_]+:016x\}\.edns\.ip-api\.com", purity_text):
+        if re.search(r"http://\{[a-zA-Z0-9_]+:016x\}\.edns\.ip-api\.com", dns_text):
             errors.append(
                 fail(
                     "EDNS_NONCE_MUST_BE_32_CHARS",
@@ -429,12 +426,19 @@ def check_switch_pause_recovery_and_live_kill(errors: list[str]) -> None:
 def check_patrol_offline_is_not_a_finding(errors: list[str]) -> None:
     """A patrol that could not reach the network (Mac asleep) judged nothing: never report it as
     banned region / drift / 0 points / time-zone mismatch, never notify, never kill on it, and never
-    kill while the gate already cut Claude's traffic."""
+    kill while the gate already cut Claude's traffic or when only TUN timed out half-awake."""
     src = ROOT / "core" / "src"
     p = (src / "patrol.rs").read_text(encoding="utf-8")
     breach = p[p.find("let critical_network_breach"):p.find("if auto_kill && critical_network_breach")]
-    if "network_unmeasured(" not in p or "!offline" not in breach or "!gate_closed" not in breach or "&& (!purity.dual_channel_match" not in breach:
-        errors.append(fail("PATROL_OFFLINE_IS_NOT_A_FINDING", "Patrol can kill Claude or raise network alerts on an unmeasured network / closed gate.", "Gate `critical_network_breach` with `!offline && !gate_closed && (…)` and skip `network_alerts` when `network_unmeasured`."))
+    if (
+        "network_unmeasured(" not in p
+        or "!offline" not in breach
+        or "!gate_closed" not in breach
+        or "has_confirmed_exit_mismatch(&purity)" not in breach
+        or "patrol_gate_was_closed(" not in p
+        or "is_half_awake_patrol(" not in p
+    ):
+        errors.append(fail("PATROL_OFFLINE_IS_NOT_A_FINDING", "Patrol can kill Claude or raise false drift alerts on an unmeasured/half-awake network or pre-closed gate.", "Gate `critical_network_breach` with `!offline && !gate_closed && (has_confirmed_exit_mismatch(&purity) || …)`, check `patrol_gate_was_closed` across pre+post defenses, and retry `is_half_awake_patrol` in `run_scheduled_patrol`."))
     if "run_scheduled_patrol" not in (src / "main.rs").read_text(encoding="utf-8"):
         errors.append(fail("PATROL_OFFLINE_IS_NOT_A_FINDING", "The LaunchAgent patrol no longer retries an unmeasurable network.", "Use `patrol::run_scheduled_patrol` for `patrol --notify`."))
     store = (APP_SOURCES_DIR / "ShieldEventsStore.swift").read_text(encoding="utf-8")

@@ -232,6 +232,33 @@ extension ShieldViewModel {
         return true
     }
 
+    /// Guard the 4-hour background checkup against wake/settling windows so overdue macOS timers
+    /// never audit a half-awake TUN interface right after sleep.
+    func handleScheduledPurityTick() {
+        guard !isSystemAsleep, !spaceTransitionActive, !MihomoNodeSwitcher.shared.isSwitching else { return }
+        if !isPathSatisfied || isInNetworkGrace {
+            deferredPurityCheckTask?.cancel()
+            let waitSec = max(3.0, networkSettlingUntil.timeIntervalSinceNow + 1.5)
+            deferredPurityCheckTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000))
+                guard !Task.isCancelled, let self, !self.isSystemAsleep, self.isPathSatisfied, !self.isInNetworkGrace else { return }
+                self.runFullCheckup(silent: true)
+            }
+            return
+        }
+        runFullCheckup(silent: true)
+    }
+
+    /// Reconcile a stale/degraded cached purity report once live telemetry confirms the network is
+    /// healthy (`isSafe`), rate-limited so transient wake blips self-heal without polling loops.
+    func reconcileStalePurityIfNeeded(for snap: TelemetrySnapshot) {
+        guard !isSystemAsleep, !isAuditing, !spaceTransitionActive, !isInNetworkGrace else { return }
+        guard let current = purity, current.needsRecoveryRefresh(against: snap) else { return }
+        guard Date().timeIntervalSince(lastAutoPurityRecoveryAt) >= 90 else { return }
+        lastAutoPurityRecoveryAt = Date()
+        refreshPurity(silent: true)
+    }
+
     /// One-click recovery when the active space has a bound mihomo node and network drift occurred.
     func reconnectBoundNode() {
         guard let active = profileStore?.activeProfile,
