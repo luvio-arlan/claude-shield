@@ -21,7 +21,7 @@
 <script>
   (() => { const s = localStorage.getItem('cs-theme'); document.documentElement.dataset.theme = s || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); })();
 </script>
-<link rel="stylesheet" href="styles.css?v=1.0.12" />
+<link rel="stylesheet" href="styles.css?v=1.0.14" />
 <script type="application/ld+json">
 { "@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Claude Shield", "softwareVersion": "1.0",
   "operatingSystem": "macOS 13+, Windows 10/11 x64", "applicationCategory": "SecurityApplication", "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
@@ -60,20 +60,30 @@
     <canvas class="field" id="field" aria-hidden="true"></canvas>
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <a class="announce reveal" href="#pass"><span class="dot"></span>Claude Shield 1.0 正式发布<span class="arr">→</span></a>
+        <a class="announce reveal" href="#download"><span class="dot"></span>Claude Shield 1.0 正式发布<span class="arr">→</span></a>
         <h1 class="reveal">安稳守护，<br /><span class="grad">减少封号风险。</span></h1>
         <p class="lede reveal">macOS · Windows 原生的 Claude 网络安全层。<br />出口一变，0ms 断流。</p>
-        <div class="cta reveal">
-          <a class="btn primary lg" id="heroDlBtn"
-             href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.dmg"
-             data-mac-href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.dmg"
-             data-win-href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-Windows-x64-Setup.exe">
+        <div class="cta reveal" id="heroCta">
+          <a class="btn primary lg" id="heroMacBtn" data-hero-os="mac"
+             href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.dmg">
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
-            下载 macOS 版
+            下载 macOS
           </a>
-          <button class="btn ghost lg" data-film><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>观看发布影片</button>
+          <a class="btn surface lg" id="heroWinBtn" data-hero-os="win"
+             href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-Windows-x64-Setup.exe">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M3 5.55 10.95 4.4v7.15H3V5.55zm8.9-1.28L21 3v8.55h-9.1V4.27zM3 12.45h7.95v7.15L3 18.45v-6zm8.9 0H21V21l-9.1-1.27v-7.28z"/></svg>
+            下载 Windows
+          </a>
         </div>
-        <p class="meta reveal">免费开源 · macOS 13+ Apple Silicon · Windows 10/11 x64</p>
+        <div class="hero-sub reveal">
+          <button class="film-link" type="button" data-film>
+            <span class="film-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="10" height="10"><path fill="currentColor" d="M8 5v14l11-7z"/></svg></span>
+            <span>观看发布影片</span>
+            <em class="mono">1:10</em>
+          </button>
+          <span class="hero-sep" aria-hidden="true">·</span>
+          <span class="meta-inline">免费开源 · Apple Silicon &amp; Windows x64</span>
+        </div>
         <a class="hero-live" id="heroLive" href="#pass" hidden aria-live="polite">
           <span class="live-dot" aria-hidden="true"></span>
           <span>已有</span>
@@ -296,56 +306,133 @@
   <!-- DOWNLOAD -->
   <section class="sec dl" id="download">
     <div class="wrap">
-      <h2 class="title center reveal">30 秒，开箱即用。</h2>
-      <div class="dl-card reveal">
-        <img class="dl-ic" src="assets/icon.png" alt="" width="88" height="88" />
-        <h3>Claude Shield 1.0</h3>
-        <div class="dl-os" role="tablist" aria-label="选择操作系统">
-          <button role="tab" type="button" aria-selected="true" data-os="mac">macOS</button>
-          <button role="tab" type="button" aria-selected="false" data-os="win">Windows</button>
+      <div class="dl-head reveal">
+        <img class="dl-ic" src="assets/icon.png" alt="" width="56" height="56" />
+        <p class="dl-eyebrow mono">CLAUDE SHIELD 1.0 · MIT 免费开源</p>
+        <h2 class="title center">30 秒，开箱即用。</h2>
+        <div class="dl-switch" id="dlSwitch" data-active="mac" role="tablist" aria-label="选择操作系统">
+          <span class="dl-switch-thumb" aria-hidden="true"></span>
+          <button type="button" role="tab" id="tabMac" aria-selected="true" aria-controls="panelMac" data-os="mac">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
+            <span>macOS</span>
+          </button>
+          <button type="button" role="tab" id="tabWin" aria-selected="false" aria-controls="panelWin" data-os="win">
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M3 5.55 10.95 4.4v7.15H3V5.55zm8.9-1.28L21 3v8.55h-9.1V4.27zM3 12.45h7.95v7.15L3 18.45v-6zm8.9 0H21V21l-9.1-1.27v-7.28z"/></svg>
+            <span>Windows</span>
+          </button>
         </div>
+      </div>
 
-        <div class="dl-panel" data-os-panel="mac">
-          <p class="muted">macOS 13+ · Apple Silicon · 10.3 MB</p>
-          <div class="dl-btns">
-            <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.dmg">下载 .dmg</a>
-            <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.zip">.zip</a>
+      <div class="dl-stage reveal" id="dlStage">
+        <div class="dl-panels">
+          <div class="dl-panel is-active" id="panelMac" role="tabpanel" aria-labelledby="tabMac" data-os-panel="mac">
+            <div class="dl-main">
+              <div class="dl-left">
+                <div class="dl-os-row">
+                  <span class="dl-os-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="21" height="21"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
+                  </span>
+                  <div class="dl-os-meta">
+                    <div class="dl-os-title">
+                      <h3>macOS</h3>
+                      <span class="dl-badge" data-dl-badge="mac"><i></i>当前系统</span>
+                    </div>
+                    <p class="dl-spec">macOS 13+ · Apple Silicon · 内置 Aegis · 10.3 MB</p>
+                  </div>
+                </div>
+                <div class="dl-act">
+                  <a class="btn primary dl-main-btn" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.dmg">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>
+                    下载安装包 (.dmg)
+                  </a>
+                  <a class="btn subtle dl-alt-btn" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-macOS-arm64.zip">压缩包 .zip</a>
+                </div>
+              </div>
+
+              <div class="dl-right">
+                <p class="dl-flow-h">三步完成部署</p>
+                <ol class="dl-flow">
+                  <li><span>01</span>拖入「应用程序」文件夹</li>
+                  <li><span>02</span>首次打开放行一次权限</li>
+                  <li><span>03</span>按向导一键开启防护</li>
+                </ol>
+              </div>
+            </div>
+
+            <div class="dl-strip">
+              <span class="dl-strip-tag">首次打开放行</span>
+              <code class="dl-strip-code">xattr -cr "/Applications/Claude Shield.app"</code>
+              <button class="copy" type="button" data-copy='xattr -cr "/Applications/Claude Shield.app"'>复制命令</button>
+            </div>
           </div>
-          <ol class="steps">
-            <li><b>1</b>拖入「应用程序」</li>
-            <li><b>2</b>首次打开放行一次</li>
-            <li><b>3</b>向导一键开启</li>
-          </ol>
-          <div class="cmd"><code>xattr -cr "/Applications/Claude Shield.app"</code><button class="copy" data-copy='xattr -cr "/Applications/Claude Shield.app"'>复制</button></div>
-          <details class="sha">
-            <summary>macOS SHA-256 校验</summary>
-            <div class="sha-row"><span>.dmg</span><code>c70ed92b175dfa2b2bb3d52488a4efa811e5cec49ed33c3440a0787a004ed202</code><button class="copy" data-copy="c70ed92b175dfa2b2bb3d52488a4efa811e5cec49ed33c3440a0787a004ed202">复制</button></div>
-            <div class="sha-row"><span>.zip</span><code>3ef28956fbe0126a516844c66a2157a7f98d2400e1e0cf9d4c8fceb0c9f965e9</code><button class="copy" data-copy="3ef28956fbe0126a516844c66a2157a7f98d2400e1e0cf9d4c8fceb0c9f965e9">复制</button></div>
-          </details>
-        </div>
 
-        <div class="dl-panel" data-os-panel="win" hidden>
-          <p class="muted">Windows 10/11 x64 · 原生 WFP + WebView2 · 4.9 MB</p>
-          <div class="dl-btns">
-            <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-Windows-x64-Setup.exe">下载安装程序 (.exe)</a>
-            <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-Windows-x64.zip">便携版 .zip</a>
+          <div class="dl-panel" id="panelWin" role="tabpanel" aria-labelledby="tabWin" data-os-panel="win" inert aria-hidden="true">
+            <div class="dl-main">
+              <div class="dl-left">
+                <div class="dl-os-row">
+                  <span class="dl-os-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="19" height="19"><path fill="currentColor" d="M3 5.55 10.95 4.4v7.15H3V5.55zm8.9-1.28L21 3v8.55h-9.1V4.27zM3 12.45h7.95v7.15L3 18.45v-6zm8.9 0H21V21l-9.1-1.27v-7.28z"/></svg>
+                  </span>
+                  <div class="dl-os-meta">
+                    <div class="dl-os-title">
+                      <h3>Windows</h3>
+                      <span class="dl-badge" data-dl-badge="win" hidden><i></i>当前系统</span>
+                    </div>
+                    <p class="dl-spec">Windows 10/11 x64 · 原生 WFP + WebView2 · 4.9 MB</p>
+                  </div>
+                </div>
+                <div class="dl-act">
+                  <a class="btn primary dl-main-btn" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-Windows-x64-Setup.exe">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>
+                    下载安装包 (.exe)
+                  </a>
+                  <a class="btn subtle dl-alt-btn" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.7/Claude-Shield-v4.5.7-Windows-x64.zip">压缩包 .zip</a>
+                </div>
+              </div>
+
+              <div class="dl-right">
+                <p class="dl-flow-h">三步完成部署</p>
+                <ol class="dl-flow">
+                  <li><span>01</span>运行 Setup.exe 安装</li>
+                  <li><span>02</span>授权 WFP 内核防泄露服务</li>
+                  <li><span>03</span>按向导一键开启防护</li>
+                </ol>
+              </div>
+            </div>
+
+            <div class="dl-strip">
+              <span class="dl-strip-tag">首次运行提示</span>
+              <p class="dl-strip-text">开源版暂未购置商业代码签名，若弹出 SmartScreen 拦截，点击「更多信息 → 仍要运行」即可。</p>
+            </div>
           </div>
-          <ol class="steps">
-            <li><b>1</b>运行 Setup.exe</li>
-            <li><b>2</b>授权安装 WFP 防泄露服务</li>
-            <li><b>3</b>向导一键开启</li>
-          </ol>
-          <div class="dl-note"><strong>首次运行提示：</strong>开源版本暂未购置商业代码签名，若弹出 Windows SmartScreen 拦截，点击「更多信息 → 仍要运行」即可。</div>
-          <details class="sha">
-            <summary>Windows SHA-256 校验</summary>
-            <div class="sha-row"><span>Setup.exe</span><code>263dccf17c2e6da282acf7adf7c137e9986f1610b0a092fdde954958ea671a9a</code><button class="copy" data-copy="263dccf17c2e6da282acf7adf7c137e9986f1610b0a092fdde954958ea671a9a">复制</button></div>
-            <div class="sha-row"><span>.zip</span><code>e2740850cf00557c5ea688ca6730300c52bbbbc017c6f870dabbaed75fc7c3a5</code><button class="copy" data-copy="e2740850cf00557c5ea688ca6730300c52bbbbc017c6f870dabbaed75fc7c3a5">复制</button></div>
-          </details>
         </div>
+      </div>
 
-        <div class="dl-links">
-          <a href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener">GitHub ↗</a>
+      <div class="dl-util reveal">
+        <div class="dl-util-bar">
+          <button class="dl-util-toggle" id="shaToggle" type="button" aria-expanded="false" aria-controls="shaDrawer">
+            <span>SHA-256 校验值</span>
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+          </button>
+          <span class="dl-util-sep" aria-hidden="true">·</span>
+          <a href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener">GitHub 源码 ↗</a>
+          <span class="dl-util-sep" aria-hidden="true">·</span>
           <a href="https://github.com/luvio-arlan/claude-shield/releases" target="_blank" rel="noopener">历史版本 ↗</a>
+        </div>
+
+        <div class="sha-drawer" id="shaDrawer" hidden>
+          <div class="sha-grid">
+            <div class="sha-col">
+              <h6>macOS · arm64</h6>
+              <div class="sha-row"><span>.dmg</span><code>c70ed92b175dfa2b2bb3d52488a4efa811e5cec49ed33c3440a0787a004ed202</code><button class="copy" type="button" data-copy="c70ed92b175dfa2b2bb3d52488a4efa811e5cec49ed33c3440a0787a004ed202">复制</button></div>
+              <div class="sha-row"><span>.zip</span><code>3ef28956fbe0126a516844c66a2157a7f98d2400e1e0cf9d4c8fceb0c9f965e9</code><button class="copy" type="button" data-copy="3ef28956fbe0126a516844c66a2157a7f98d2400e1e0cf9d4c8fceb0c9f965e9">复制</button></div>
+            </div>
+            <div class="sha-col">
+              <h6>Windows · x64</h6>
+              <div class="sha-row"><span>Setup.exe</span><code>263dccf17c2e6da282acf7adf7c137e9986f1610b0a092fdde954958ea671a9a</code><button class="copy" type="button" data-copy="263dccf17c2e6da282acf7adf7c137e9986f1610b0a092fdde954958ea671a9a">复制</button></div>
+              <div class="sha-row"><span>.zip</span><code>e2740850cf00557c5ea688ca6730300c52bbbbc017c6f870dabbaed75fc7c3a5</code><button class="copy" type="button" data-copy="e2740850cf00557c5ea688ca6730300c52bbbbc017c6f870dabbaed75fc7c3a5">复制</button></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -386,6 +473,6 @@
 
 <script src="film/js/guardian.js?v=1.0.3"></script>
 <script src="sound.js?v=1.0.1"></script>
-<script src="app.js?v=1.0.8"></script>
+<script src="app.js?v=1.0.10"></script>
 </body>
 </html>

@@ -94,7 +94,7 @@ function sizeCanvas(cv, g) { const w = cv.clientWidth, h = cv.clientHeight; cv.w
   tick();
 })();
 
-$$('.cell').forEach((c) => c.addEventListener('pointermove', (e) => { const r = c.getBoundingClientRect(); c.style.setProperty('--mx', `${e.clientX - r.left}px`); c.style.setProperty('--my', `${e.clientY - r.top}px`); }));
+$$('.cell, .dl-stage').forEach((c) => c.addEventListener('pointermove', (e) => { const r = c.getBoundingClientRect(); c.style.setProperty('--mx', `${e.clientX - r.left}px`); c.style.setProperty('--my', `${e.clientY - r.top}px`); }));
 
 // 0ms gate demo: flow → drift trip → re-verify (6.5 s loop)
 (() => {
@@ -219,33 +219,50 @@ $$('.cell').forEach((c) => c.addEventListener('pointermove', (e) => { const r = 
 
 // copy
 $$('.copy').forEach((b) => b.addEventListener('click', async () => {
+  const prev = b.dataset.label || (b.dataset.label = b.textContent);
   try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = '已复制'; b.classList.add('done'); } catch { b.textContent = '请手动复制'; }
-  setTimeout(() => { b.textContent = '复制'; b.classList.remove('done'); }, 1600);
+  setTimeout(() => { b.textContent = prev; b.classList.remove('done'); }, 1600);
 }));
 
-// OS platform switcher & automatic Hero CTA adaptation (macOS / Windows x64)
+// Dual-OS detection: Hero primary adaptation + unified switchable Download stage + SHA drawer
 (() => {
-  const osBtns = $$('.dl-os button');
-  const osPanels = $$('.dl-panel');
-  const heroBtn = $('#heroDlBtn');
-  if (!osBtns.length) return;
-  const ICON = {
-    mac: '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>',
-    win: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M3 5.55 10.95 4.4v7.15H3V5.55zm8.9-1.28L21 3v8.55h-9.1V4.27zM3 12.45h7.95v7.15L3 18.45v-6zm8.9 0H21V21l-9.1-1.27v-7.28z"/></svg>',
-  };
-  const setOs = (os) => {
-    osBtns.forEach((b) => b.setAttribute('aria-selected', String(b.dataset.os === os)));
-    osPanels.forEach((p) => { p.hidden = p.dataset.osPanel !== os; });
-    if (heroBtn) {
-      const url = os === 'win' ? heroBtn.dataset.winHref : heroBtn.dataset.macHref;
-      const label = os === 'win' ? '下载 Windows 版' : '下载 macOS 版';
-      if (url) heroBtn.href = url;
-      heroBtn.innerHTML = `${ICON[os] || ICON.mac}${label}`;
-    }
-  };
-  osBtns.forEach((b) => b.addEventListener('click', () => setOs(b.dataset.os)));
   const plat = String((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || '').toLowerCase();
-  if (plat.includes('win')) setOs('win');
+  const detectedOs = plat.includes('win') ? 'win' : 'mac';
+
+  const heroCta = $('#heroCta');
+  const heroMac = $('#heroMacBtn'), heroWin = $('#heroWinBtn');
+  if (heroCta && heroMac && heroWin && detectedOs === 'win') {
+    heroCta.insertBefore(heroWin, heroMac);
+    heroWin.classList.replace('surface', 'primary');
+    heroMac.classList.replace('primary', 'surface');
+  }
+
+  $$('[data-dl-badge]').forEach((b) => { b.hidden = b.dataset.dlBadge !== detectedOs; });
+
+  const sw = $('#dlSwitch');
+  const tabs = $$('.dl-switch button');
+  const panels = $$('.dl-panel');
+  const setOs = (os) => {
+    if (sw) sw.dataset.active = os;
+    tabs.forEach((t) => t.setAttribute('aria-selected', String(t.dataset.os === os)));
+    panels.forEach((p) => {
+      const on = p.dataset.osPanel === os;
+      p.classList.toggle('is-active', on);
+      p.setAttribute('aria-hidden', String(!on));
+      p.inert = !on;
+    });
+  };
+  tabs.forEach((t) => t.addEventListener('click', () => setOs(t.dataset.os)));
+  setOs(detectedOs);
+
+  const shaToggle = $('#shaToggle'), shaDrawer = $('#shaDrawer');
+  if (shaToggle && shaDrawer) {
+    shaToggle.addEventListener('click', () => {
+      const open = shaDrawer.hidden;
+      shaDrawer.hidden = !open;
+      shaToggle.setAttribute('aria-expanded', String(open));
+    });
+  }
 })();
 
 // live deduplicated guardian odometer (same-origin /api/guardian/count; hides cleanly if unreachable)
