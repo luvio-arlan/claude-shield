@@ -44,7 +44,11 @@ pub struct ControlListener {
 }
 impl ControlListener {
     fn create(path: &Path, first: bool) -> io::Result<ControlStream> {
-        let sddl: Vec<_> = "D:P(A;;GA;;;OW)(A;;GA;;;SY)\0".encode_utf16().collect();
+        let sddl_str = match super::pipe::current_user_sid_string() {
+            Some(sid) => format!("D:P(A;;GA;;;{sid})(A;;GA;;;BA)(A;;GA;;;SY)\0"),
+            None => "D:P(A;;GA;;;OW)(A;;GA;;;BA)(A;;GA;;;SY)\0".to_string(),
+        };
+        let sddl: Vec<_> = sddl_str.encode_utf16().collect();
         unsafe {
             let mut sd = null_mut();
             if ConvertStringSecurityDescriptorToSecurityDescriptorW(

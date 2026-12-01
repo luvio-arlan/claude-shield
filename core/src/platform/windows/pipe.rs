@@ -5,14 +5,52 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_PIPE_BUSY},
     Security::{
-        Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT},
-        EqualSid, GetTokenInformation, IsWellKnownSid, TokenUser, WinLocalSystemSid,
-        OWNER_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
+        Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT},
+        EqualSid, GetTokenInformation, IsWellKnownSid, TokenOwner, TokenUser,
+        WinBuiltinAdministratorsSid, WinLocalSystemSid, OWNER_SECURITY_INFORMATION, TOKEN_OWNER,
+        TOKEN_QUERY, TOKEN_USER,
     },
     Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT},
     System::Pipes::PeekNamedPipe,
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
+
+pub(super) fn current_user_sid_string() -> Option<String> {
+    use std::ptr::null_mut;
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut size = 0;
+        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut size);
+        let mut data = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+        let mut out = None;
+        if size as usize >= size_of::<TOKEN_USER>()
+            && GetTokenInformation(
+                token,
+                TokenUser,
+                data.as_mut_ptr().cast(),
+                size,
+                &mut size,
+            ) != 0
+        {
+            let sid = (*data.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let mut wide_sid = null_mut();
+            if ConvertSidToStringSidW(sid, &mut wide_sid) != 0 && !wide_sid.is_null() {
+                let mut len = 0usize;
+                while *wide_sid.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(wide_sid, len);
+                out = String::from_utf16(slice).ok();
+                LocalFree(wide_sid.cast());
+            }
+        }
+        CloseHandle(token);
+        out
+    }
+}
 
 pub(super) struct Pipe {
     pub file: File,
@@ -40,27 +78,45 @@ impl Pipe {
                 return Err(io::Error::from_raw_os_error(rc as i32));
             }
             let trusted = !owner.is_null()
-                && (IsWellKnownSid(owner, WinLocalSystemSid) != 0 || {
-                    let mut token = null_mut();
-                    if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                        false
-                    } else {
-                        let mut size = 0;
-                        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut size);
-                        let mut data = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
-                        let ok = size as usize >= size_of::<TOKEN_USER>()
-                            && GetTokenInformation(
-                                token,
-                                TokenUser,
-                                data.as_mut_ptr().cast(),
-                                size,
-                                &mut size,
-                            ) != 0
-                            && EqualSid(owner, (*data.as_ptr().cast::<TOKEN_USER>()).User.Sid) != 0;
-                        CloseHandle(token);
-                        ok
-                    }
-                });
+                && (IsWellKnownSid(owner, WinLocalSystemSid) != 0
+                    || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+                    || {
+                        let mut token = null_mut();
+                        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                            false
+                        } else {
+                            let mut size = 0;
+                            GetTokenInformation(token, TokenUser, null_mut(), 0, &mut size);
+                            let mut data = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+                            let user_ok = size as usize >= size_of::<TOKEN_USER>()
+                                && GetTokenInformation(
+                                    token,
+                                    TokenUser,
+                                    data.as_mut_ptr().cast(),
+                                    size,
+                                    &mut size,
+                                ) != 0
+                                && EqualSid(owner, (*data.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+                                    != 0;
+                            let mut osize = 0;
+                            GetTokenInformation(token, TokenOwner, null_mut(), 0, &mut osize);
+                            let mut odata =
+                                vec![0usize; (osize as usize).div_ceil(size_of::<usize>())];
+                            let owner_ok = !user_ok
+                                && osize as usize >= size_of::<TOKEN_OWNER>()
+                                && GetTokenInformation(
+                                    token,
+                                    TokenOwner,
+                                    odata.as_mut_ptr().cast(),
+                                    osize,
+                                    &mut osize,
+                                ) != 0
+                                && EqualSid(owner, (*odata.as_ptr().cast::<TOKEN_OWNER>()).Owner)
+                                    != 0;
+                            CloseHandle(token);
+                            user_ok || owner_ok
+                        }
+                    });
             LocalFree(descriptor);
             if trusted {
                 Ok(())
