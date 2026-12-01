@@ -212,20 +212,34 @@ pub fn is_executable_file(path: &Path) -> bool {
 /// while an indexer holds a handle), and `WRITE_THROUGH` makes the rename durable so a crash can
 /// never resurrect the previous generation of a `gate_mode.state` file.
 pub fn publish_atomic(tmp: &Path, dst: &Path) -> io::Result<()> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const MAX_ATTEMPTS: u32 = 20;
+
     let from = to_wide_path(tmp);
     let to = to_wide_path(dst);
-    let ok = unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    for attempt in 0..MAX_ATTEMPTS {
+        let ok = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        let transient = matches!(
+            err.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+        );
+        if !transient || attempt + 1 == MAX_ATTEMPTS {
+            return Err(err);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(u64::from(attempt.min(8) + 1) * 2));
     }
+    Err(io::Error::other("publish_atomic exhausted retries"))
 }
 
 /// Unique same-directory temp path for an atomic write of `dst`.
