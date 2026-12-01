@@ -187,19 +187,19 @@ Section "$(MainSection)"
 
   ClearErrors
   SetOutPath "$INSTDIR"
-  File "${STAGING_DIR}/Claude Shield.exe"
-  File "${STAGING_DIR}/Aegis.exe"
-  File "${STAGING_DIR}/claude-shield-core.exe"
-  File "${STAGING_DIR}/claude-shield-fw.exe"
-  !if /FileExists "${STAGING_DIR}/WebView2Loader.dll"
-    File "${STAGING_DIR}/WebView2Loader.dll"
+  File "${STAGING_DIR}\Claude Shield.exe"
+  File "${STAGING_DIR}\Aegis.exe"
+  File "${STAGING_DIR}\claude-shield-core.exe"
+  File "${STAGING_DIR}\claude-shield-fw.exe"
+  !if /FileExists "${STAGING_DIR}\WebView2Loader.dll"
+    File "${STAGING_DIR}\WebView2Loader.dll"
   !else
     ${If} ${FileExists} "$INSTDIR\WebView2Loader.dll"
       Delete "$INSTDIR\WebView2Loader.dll"
     ${EndIf}
   !endif
-  File "${STAGING_DIR}/LICENSE"
-  File "${STAGING_DIR}/README.md"
+  File "${STAGING_DIR}\LICENSE"
+  File "${STAGING_DIR}\README.md"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\Claude Shield"
