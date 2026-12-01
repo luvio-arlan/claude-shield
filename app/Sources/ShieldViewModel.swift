@@ -23,9 +23,11 @@ final class ShieldViewModel: ObservableObject {
     @Published var isAuditing: Bool = false
     @Published var isCheckingLaunch: Bool = false
     @Published var isOpeningAegis: Bool = false
+    @Published var isCheckingProxyMode: Bool = false
     @Published var isTogglingPf: Bool = false
     @Published var isMutatingProfile: Bool = false
     @Published var networkPhase: NetworkTransitionPhase = .steady
+    @Published var mihomoProxyState: MihomoProxyState = .unknown
     @Published var isSystemURLRouterActive: Bool = SystemURLRouter.isDefaultForHTTPS()
     @Published var dailyBrowserName: String = SystemURLRouter.dailyBrowserDisplayName()
     /// True only when both CLI OAuth shim and macOS default http(s) routing (when Aegis takeover is ON) are live.
@@ -78,7 +80,7 @@ final class ShieldViewModel: ObservableObject {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var powerObserver: NSObjectProtocol?
     private var vnodeWatchers: [VnodeWatcher] = []
-    private let mihomoMonitor = MihomoEventMonitor()
+    let mihomoMonitor = MihomoEventMonitor()
     private var lastPathSignature: String?
     private var lastConfigFilesStamp: String?
     var consecutiveUnreachableCount = 0
@@ -94,8 +96,8 @@ final class ShieldViewModel: ObservableObject {
     private var claudeDirWatcherArmed = false
     private var currentTimerInterval: TimeInterval?
     var isSystemAsleep: Bool = false
-    private var isScreenOff: Bool = false
-    private var isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
+    var isScreenOff: Bool = false
+    var isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
     private var isAuditingDefenses: Bool = false
     private var isHidingOriginalApp: Bool = false
     private var hideOriginalRetryCount: Int = 0
@@ -110,7 +112,7 @@ final class ShieldViewModel: ObservableObject {
     var lastAutoRouterPromptAt: Date = .distantPast
     var lastAutoPurityRecoveryAt: Date = .distantPast
     private var toastDismissTask: Task<Void, Never>?
-    private var pendingRefresh: (mode: TelemetryProbeMode, resetPool: Bool, userInitiated: Bool)?
+    private var pendingRefresh: (mode: TelemetryProbeMode, resetPool: Bool, userInitiated: Bool, skipApiOverride: Bool?)?
 
     var isUIVisible: Bool { isPopoverVisible || isDashboardVisible }
 
@@ -196,13 +198,8 @@ final class ShieldViewModel: ObservableObject {
         return (isLowPowerMode || isScreenOff) ? 25.0 : 15.0
     }
 
-    private func syncMihomoLowPower() {
-        let idle = !isUIVisible && !snapshot.anyClaudeRunning && snapshot.isSafe
-        mihomoMonitor.setLowPowerMode(isLowPowerMode || isScreenOff || idle)
-    }
-
     func rescheduleTimer() {
-        syncMihomoLowPower()
+        syncMihomoMonitorCadence()
         let target = desiredTimerInterval()
         if target == currentTimerInterval {
             return
@@ -375,8 +372,7 @@ final class ShieldViewModel: ObservableObject {
                 if wasAsleep {
                     self.beginNetworkSettling(probeDelayNs: 1_200_000_000, windowSeconds: 7.0)
                 } else {
-                    let mode: TelemetryProbeMode = self.isUIVisible ? .full : .light
-                    self.refresh(force: true, mode: mode, resetPool: true)
+                    self.refresh(force: true, mode: .light, resetPool: true)
                 }
             }
         }
@@ -505,13 +501,14 @@ final class ShieldViewModel: ObservableObject {
         ensureConfigWatchers()
 
         // Dual-layer Clash Verge Rev / Mihomo real-time proxy switch & TUN monitor
-        mihomoMonitor.start { [weak self] _ in
-            Task { @MainActor in
-                guard let self = self, !self.isSystemAsleep else { return }
-                let mode: TelemetryProbeMode = self.isUIVisible ? .full : .light
-                self.refresh(force: true, mode: mode, resetPool: true)
+        mihomoMonitor.start(
+            onInfoUpdated: { [weak self] state in
+                Task { @MainActor in self?.updateMihomoProxyState(state) }
+            },
+            onChange: { [weak self] _ in
+                Task { @MainActor in self?.handleMihomoProxyChange() }
             }
-        }
+        )
         rescheduleTimer()
     }
 
@@ -591,7 +588,8 @@ final class ShieldViewModel: ObservableObject {
         force: Bool = false,
         mode: TelemetryProbeMode? = nil,
         resetPool: Bool = false,
-        userInitiated: Bool = false
+        userInitiated: Bool = false,
+        skipApiOverride: Bool? = nil
     ) {
         let resolvedMode: TelemetryProbeMode = mode ?? (userInitiated ? .full : .light)
         if isProbeInFlight {
@@ -600,7 +598,8 @@ final class ShieldViewModel: ObservableObject {
                     (pendingRefresh?.mode == .full || resolvedMode == .full) ? .full : .light
                 let mergedReset = (pendingRefresh?.resetPool ?? false) || resetPool
                 let mergedUser = (pendingRefresh?.userInitiated ?? false) || userInitiated
-                pendingRefresh = (mergedMode, mergedReset, mergedUser)
+                let mergedSkip: Bool? = (mergedMode == .full || mergedUser) ? nil : (skipApiOverride ?? pendingRefresh?.skipApiOverride)
+                pendingRefresh = (mergedMode, mergedReset, mergedUser, mergedSkip)
                 if mergedUser {
                     isRefreshing = true
                 }
@@ -616,13 +615,12 @@ final class ShieldViewModel: ObservableObject {
         if userInitiated {
             isRefreshing = true
         }
-        let skipApi = !isUIVisible
-            && !userInitiated
-            && resolvedMode == .light
-            && !resetPool
-            && !snapshot.anyClaudeRunning
-            && snapshot.isSafe
-            && snapshot.api_latency.warm_rtt_ms != nil
+        let skipApi: Bool = skipApiOverride ?? (
+            resolvedMode == .light
+                && !userInitiated
+                && (!snapshot.isSafe
+                    || (!isUIVisible && !resetPool && !snapshot.anyClaudeRunning && snapshot.api_latency.warm_rtt_ms != nil))
+        )
         let priority: TaskPriority = (isUIVisible || force || userInitiated) ? .userInitiated : .utility
         Task.detached(priority: priority) {
             let result = RustCoreBridge.fetchTelemetry(mode: resolvedMode, resetPool: resetPool, skipApi: skipApi)
@@ -638,7 +636,8 @@ final class ShieldViewModel: ObservableObject {
                         force: true,
                         mode: next.mode,
                         resetPool: next.resetPool,
-                        userInitiated: next.userInitiated
+                        userInitiated: next.userInitiated,
+                        skipApiOverride: next.skipApiOverride
                     )
                     return
                 }

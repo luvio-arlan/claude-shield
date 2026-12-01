@@ -448,9 +448,10 @@ struct ShieldDashboardView: View {
             }
 
             if let toast = vm.toastMessage {
+                let isWarn = toast.contains("失败") || toast.contains("异常") || toast.contains("取消") || toast.contains("仍为") || toast.contains("暂未")
                 ShieldToastBanner(
                     message: toast,
-                    tone: toast.contains("失败") || toast.contains("异常") || toast.contains("取消") ? .warn : .good,
+                    tone: isWarn ? .warn : .good,
                     palette: palette
                 )
                 .padding(.bottom, 18)

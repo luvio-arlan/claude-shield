@@ -661,6 +661,23 @@ extension ShieldViewModel {
         }
     }
 
+    func recheckAegisProxyMode() {
+        guard !isCheckingProxyMode else { return }
+        isCheckingProxyMode = true
+        let startedAt = Date()
+        Task.detached(priority: .userInitiated) {
+            let fresh = RustCoreBridge.fetchAegisStatus()
+            let remaining = max(0, 0.28 - Date().timeIntervalSince(startedAt))
+            if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+            await MainActor.run {
+                self.isCheckingProxyMode = false
+                guard let fresh else { return self.showToast("检查失败，请确认代理软件运行正常") }
+                withAnimation(ShieldMotion.decelEase) { self.applyAegisStatus(fresh) }
+                self.showToast(fresh.proxyModeRecheckMessage)
+            }
+        }
+    }
+
     func openAegis(url: String? = nil) {
         guard !isOpeningAegis else { return }
         isOpeningAegis = true

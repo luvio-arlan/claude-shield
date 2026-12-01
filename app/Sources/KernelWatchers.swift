@@ -128,9 +128,20 @@ final class VnodeWatcher: @unchecked Sendable {
     }
 }
 
+struct MihomoProxyState: Equatable, Sendable {
+    var mode: String
+    var globalNode: String?
+
+    static let unknown = MihomoProxyState(mode: "", globalNode: nil)
+
+    var isGlobalDirect: Bool {
+        mode == "global" && globalNode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "direct"
+    }
+}
+
 /// Dual-layer proxy state monitor for Clash Verge Rev & Mihomo:
 /// 1) Kernel kqueue VNODE watchers on Clash Verge Rev / Mihomo config & bbolt `cache.db`
-///    (works even when `external-controller` is disabled, 0% idle CPU, <350ms reaction).
+///    (works even when `external-controller` is disabled, 0% idle CPU, <180ms reaction).
 /// 2) Controller fingerprint polling through core/src/mihomo_ctl.rs, which also reaches modern
 ///    Clash Verge Rev service mode (TCP controller disabled, per-user Unix socket only).
 final class MihomoEventMonitor: @unchecked Sendable {
@@ -141,33 +152,40 @@ final class MihomoEventMonitor: @unchecked Sendable {
     private var lastControllerFingerprint: String?
     private var lastConfigDigest: (UInt64, Int)?
     private var lastProxiesDigest: (UInt64, Int)?
+    private var lastProxyState: MihomoProxyState = .unknown
     private var controllerAvailable = false
     private var consecutiveControllerFailures: Int = 0
     private var onProxyStateChanged: (@Sendable (String) -> Void)?
+    private var onProxyInfoUpdated: (@Sendable (MihomoProxyState) -> Void)?
     private var isActive = false
     private var isPaused = false
     private var isLowPower = false
+    private var isWaitingForRecovery = false
 
-    func start(onChange: @escaping @Sendable (String) -> Void) {
+    func start(
+        onInfoUpdated: (@Sendable (MihomoProxyState) -> Void)? = nil,
+        onChange: @escaping @Sendable (String) -> Void
+    ) {
         queue.async { [weak self] in
             guard let self else { return }
             self.stopLocked()
+            self.onProxyInfoUpdated = onInfoUpdated
             self.onProxyStateChanged = onChange
             self.isActive = true
             self.isPaused = false
 
             let home = FileManager.default.homeDirectoryForCurrentUser.path
             let watchCandidates: [(String, TimeInterval)] = [
-                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev", 0.35),
-                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml", 0.30),
-                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/verge.yaml", 0.30),
-                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/cache.db", 0.35),
-                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles.yaml", 0.35),
-                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml", 0.35),
-                ("\(home)/.config/mihomo", 0.35),
-                ("\(home)/.config/mihomo/config.yaml", 0.30),
-                ("\(home)/.config/mihomo/cache.db", 0.35),
-                ("\(home)/.config/clash/config.yaml", 0.30),
+                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev", 0.20),
+                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml", 0.15),
+                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/verge.yaml", 0.15),
+                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/cache.db", 0.15),
+                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles.yaml", 0.15),
+                ("\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml", 0.15),
+                ("\(home)/.config/mihomo", 0.20),
+                ("\(home)/.config/mihomo/config.yaml", 0.15),
+                ("\(home)/.config/mihomo/cache.db", 0.15),
+                ("\(home)/.config/clash/config.yaml", 0.15),
             ]
 
             for (targetPath, debounce) in watchCandidates {
@@ -178,6 +196,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
                     self.consecutiveControllerFailures = 0
                     self.refreshControllerDiscoveryLocked()
                     self.startControllerLoopLocked()
+                    self.pollLoopbackControllerAsyncLocked(emitChange: false)
                     self.onProxyStateChanged?("vnode:\(label)")
                 }
                 if watcher.start() {
@@ -216,6 +235,18 @@ final class MihomoEventMonitor: @unchecked Sendable {
         }
     }
 
+    /// Briefly tighten local IPC polling (1.5s) ONLY while paused and waiting for the bound node
+    /// to return; snaps back to 6s/20s the moment traffic is safe or idle.
+    func setWaitingForRecovery(_ waiting: Bool) {
+        queue.async { [weak self] in
+            guard let self, self.isActive, self.isWaitingForRecovery != waiting else { return }
+            self.isWaitingForRecovery = waiting
+            if !self.isPaused {
+                self.startControllerLoopLocked()
+            }
+        }
+    }
+
     func stop() {
         queue.sync {
             stopLocked()
@@ -230,6 +261,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
     private func stopLocked() {
         isActive = false
         isPaused = false
+        isWaitingForRecovery = false
         isPollingController = false
         controllerTimer?.cancel()
         controllerTimer = nil
@@ -239,6 +271,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
         lastControllerFingerprint = nil
         lastConfigDigest = nil
         lastProxiesDigest = nil
+        lastProxyState = .unknown
         consecutiveControllerFailures = 0
     }
 
@@ -254,11 +287,30 @@ final class MihomoEventMonitor: @unchecked Sendable {
 
         // Keep a 20s discovery recovery tick alive even when the controller is temporarily offline,
         // so starting Clash Verge / mihomo after Claude Shield auto-recovers without restart.
-        let interval = intervalSeconds ?? (controllerAvailable ? (isLowPower ? 20 : 6) : 20)
+        let intervalMs: Int
+        let leewayMs: Int
+        if let explicit = intervalSeconds {
+            intervalMs = explicit * 1000
+            leewayMs = 1000
+        } else if !controllerAvailable || isLowPower {
+            intervalMs = 20_000
+            leewayMs = 1000
+        } else if isWaitingForRecovery {
+            intervalMs = 1500
+            leewayMs = 300
+        } else {
+            intervalMs = 6000
+            leewayMs = 1000
+        }
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + .seconds(min(3, interval)), repeating: .seconds(interval), leeway: .seconds(1))
+        let firstDelayMs = min(isWaitingForRecovery ? 1500 : 3000, intervalMs)
+        timer.schedule(
+            deadline: .now() + .milliseconds(firstDelayMs),
+            repeating: .milliseconds(intervalMs),
+            leeway: .milliseconds(leewayMs)
+        )
         timer.setEventHandler { [weak self] in
-            self?.pollLoopbackControllerAsyncLocked()
+            self?.pollLoopbackControllerAsyncLocked(emitChange: true)
         }
         controllerTimer = timer
         timer.resume()
@@ -284,7 +336,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
         return (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
     }
 
-    private func pollLoopbackControllerAsyncLocked() {
+    private func pollLoopbackControllerAsyncLocked(emitChange: Bool) {
         guard isActive, !isPaused, !isPollingController else { return }
         if !controllerAvailable {
             refreshControllerDiscoveryLocked()
@@ -346,25 +398,34 @@ final class MihomoEventMonitor: @unchecked Sendable {
 
             guard let json = Self.parseJSON(rawCfg) else { return }
             let proxiesJSON = Self.parseJSON(proxiesBody)
-            let mode = (json["mode"] as? String) ?? ""
+            let mode = ((json["mode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let tunDict = json["tun"] as? [String: Any]
             let tunEnabled = (tunDict?["enable"] as? Bool) ?? false
             let mixedPort = (json["mixed-port"] as? Int) ?? 0
 
             // Include active Selector/URLTest/Fallback node selections so proxy switches trigger immediately
             var selectedNodes: [String] = []
+            var globalNode: String?
             if let proxiesMap = proxiesJSON?["proxies"] as? [String: [String: Any]] {
+                globalNode = proxiesMap["GLOBAL"]?["now"] as? String
                 for key in proxiesMap.keys.sorted() {
                     if let nowNode = proxiesMap[key]?["now"] as? String, !nowNode.isEmpty {
                         selectedNodes.append("\(key)=\(nowNode)")
                     }
                 }
             }
+            let proxyState = MihomoProxyState(mode: mode, globalNode: globalNode)
+            if proxyState != self.lastProxyState {
+                self.lastProxyState = proxyState
+                self.onProxyInfoUpdated?(proxyState)
+            }
             let fp = "\(mode)|\(tunEnabled)|\(mixedPort)|\(selectedNodes.joined(separator: ";"))"
 
             if let prev = self.lastControllerFingerprint, prev != fp {
                 self.lastControllerFingerprint = fp
-                self.onProxyStateChanged?("mihomo-controller:\(mode):tun=\(tunEnabled)")
+                if emitChange {
+                    self.onProxyStateChanged?("mihomo-controller:\(mode):tun=\(tunEnabled)")
+                }
             } else {
                 self.lastControllerFingerprint = fp
             }

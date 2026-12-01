@@ -106,26 +106,28 @@ extension ShieldDashboardView {
                        let boundNode = active.mihomo_node, !boundNode.isEmpty,
                        active.mihomo_group?.isEmpty == false {
                         HStack(spacing: 8) {
-                            Text("切回绑定节点后会自动恢复放行")
+                            Text(vm.boundNodeRecoveryHint)
                                 .font(ShieldType.captionRegular)
                                 .foregroundColor(labelColor)
-                            Button {
-                                vm.reconnectBoundNode()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.triangle.branch")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                    Text("切回「\(ShieldNodeRegion.displayNameStrippingLeadingFlag(boundNode))」")
-                                        .font(ShieldType.caption2Semibold)
-                                        .lineLimit(1)
+                            if vm.mihomoProxyState.mode != "direct" {
+                                Button {
+                                    vm.reconnectBoundNode()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "arrow.triangle.branch")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                        Text("切回「\(ShieldNodeRegion.displayNameStrippingLeadingFlag(boundNode))」")
+                                            .font(ShieldType.caption2Semibold)
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundColor(titaniumAccent)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 24)
+                                    .background(Capsule().fill(titaniumAccent.opacity(isDark ? 0.18 : 0.10)))
+                                    .overlay(Capsule().strokeBorder(titaniumAccent.opacity(0.32), lineWidth: 0.7))
                                 }
-                                .foregroundColor(titaniumAccent)
-                                .padding(.horizontal, 9)
-                                .frame(height: 24)
-                                .background(Capsule().fill(titaniumAccent.opacity(isDark ? 0.18 : 0.10)))
-                                .overlay(Capsule().strokeBorder(titaniumAccent.opacity(0.32), lineWidth: 0.7))
+                                .buttonStyle(ShieldTonalPressStyle())
                             }
-                            .buttonStyle(ShieldTonalPressStyle())
                         }
                     }
                 }

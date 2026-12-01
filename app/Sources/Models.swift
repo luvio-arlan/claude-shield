@@ -534,6 +534,28 @@ struct AegisStatusModel: Codable, Sendable, Equatable {
         guard let mode = normalizedProxyMode, !mode.isEmpty else { return false }
         return mode != "global"
     }
+
+    var proxyModeDisplayName: String {
+        switch normalizedProxyMode {
+        case "global": return "全局模式"
+        case "rule": return "规则模式"
+        case "direct": return "直连模式"
+        case "script": return "脚本模式"
+        case let other? where !other.isEmpty: return "\(other) 模式"
+        default: return "未知模式"
+        }
+    }
+
+    var proxyModeRecheckMessage: String {
+        switch normalizedProxyMode {
+        case "global": return "已切为全局模式，Aegis 全流量受纯净节点保护"
+        case "direct": return "当前仍为直连模式，请先在代理软件中切为全局"
+        case "rule": return "当前仍为规则模式，请先在代理软件中切为全局"
+        case "script": return "当前仍为脚本模式，请先在代理软件中切为全局"
+        case let other? where !other.isEmpty: return "当前仍为 \(other) 模式，请先在代理软件中切为全局"
+        default: return "暂未读到代理软件模式，请确认代理运行正常"
+        }
+    }
 }
 
 struct AegisLaunchOutcomeModel: Codable, Sendable {

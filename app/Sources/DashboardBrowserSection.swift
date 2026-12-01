@@ -15,21 +15,69 @@ extension ShieldDashboardView {
             aegisGuaranteesCard(aegis)
             aegisLoginTakeoverCard(aegis)
         }
+        .animation(ShieldMotion.decelEase, value: aegis?.isNonGlobalProxyMode)
     }
 
     private func aegisProxyModeBanner(_ aegis: AegisStatusModel) -> some View {
         let isDirect = aegis.normalizedProxyMode == "direct"
-        return ShieldAnnouncementBanner(
-            icon: isDirect ? "exclamationmark.triangle.fill" : "globe.americas.fill",
-            title: isDirect ? "代理软件当前为直连模式，请切换为全局模式" : "推荐在代理软件中切为「全局模式」",
-            detail: isDirect
-                ? "直连模式下流量不会经过已绑定的纯净节点，切为全局模式后即可恢复 Aegis 全流量保护"
-                : "当前为规则分流模式，Aegis 访问 Google、Apple 登录或其他网页时可能串到其他地区或直连；切为全局模式可让全部流量统一走当前纯净节点",
-            tone: isDirect ? .warn : .info,
-            actionTitle: "重新检查",
-            palette: palette,
-            onAction: { vm.refreshAegisStatus() }
-        )
+        let chipTone: ShieldTone = isDirect ? .warn : .neutral
+        let iconTint = isDirect ? palette.warnAmber : palette.profileColor("slate")
+        let iconBg = isDirect ? palette.warnAmber.opacity(palette.isDark ? 0.20 : 0.12) : palette.recessedTray
+        let bg = isDirect
+            ? palette.amberBannerBg
+            : (palette.isDark ? palette.cardSurface.opacity(0.92) : palette.cardSurface.opacity(0.78))
+        let border = isDirect ? palette.amberBannerBorder : palette.cardBorder
+
+        return HStack(alignment: .center, spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous)
+                    .fill(iconBg)
+                    .frame(width: 34, height: 34)
+                if !isDirect {
+                    RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+                        .frame(width: 34, height: 34)
+                }
+                Image(systemName: isDirect ? "exclamationmark.triangle.fill" : "globe.americas.fill")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundColor(iconTint)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(isDirect ? "请切为全局模式" : "建议切为全局模式")
+                        .font(ShieldType.bodyMedium)
+                        .foregroundColor(inkPrimary)
+                    ShieldChip(
+                        text: "当前：\(aegis.proxyModeDisplayName)",
+                        tone: chipTone,
+                        palette: palette
+                    )
+                }
+                Text(isDirect ? "直连会绕过纯净节点，切换后恢复全流量保护" : "防止 Google、Apple 登录及网页分流串区")
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(labelColor)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 12)
+
+            ShieldSecondaryButton(
+                title: vm.isCheckingProxyMode ? "检查中…" : "重新检查",
+                icon: "arrow.clockwise",
+                tone: isDirect ? .warn : .neutral,
+                isLoading: vm.isCheckingProxyMode,
+                height: 32,
+                palette: palette
+            ) {
+                vm.recheckAegisProxyMode()
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(bg))
+        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(border, lineWidth: 0.9))
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     private struct AegisHeroState {

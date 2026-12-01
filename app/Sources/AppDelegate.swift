@@ -92,6 +92,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.viewModel.refreshSystemURLRouterStatus()
+                if self?.viewModel.isDashboardVisible == true {
+                    self?.viewModel.refreshAegisStatus()
+                }
             }
         }
 

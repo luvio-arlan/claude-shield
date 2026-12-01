@@ -595,7 +595,10 @@ struct ShieldAnnouncementBanner: View {
             if isBusy {
                 ProgressView().controlSize(.small)
             } else if let actionTitle, let onAction {
-                Button(action: onAction) {
+                Button {
+                    ShieldHapticSound.play?(.softTap)
+                    onAction()
+                } label: {
                     Text(actionTitle)
                         .font(ShieldType.captionSemibold)
                         .foregroundColor(palette.primaryCTAForeground)

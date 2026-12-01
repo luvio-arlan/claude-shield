@@ -111,7 +111,7 @@
 ### 1. 下载安装
 
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
-- **`Claude-Shield-v4.5.3-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
+- **`Claude-Shield-v4.5.4-macOS-arm64.dmg`**（双击打开并拖入 `Applications` 文件夹；Aegis 浏览器已内置，自动同步安装）
 
 > **首次打开提示**：开源版本采用本地签名（暂未进行 Apple 公证），首次打开如遇 macOS 安全提示，执行一次即可永久放行：
 > ```bash
@@ -200,13 +200,13 @@ cd claude-shield
 ./scripts/stats.sh
 
 # 打包独立的 macOS .app / .dmg / .zip 与 SHA256SUMS.txt（输出至 dist/）
-bash scripts/build-release.sh 4.5.3
+bash scripts/build-release.sh 4.5.4
 
 # 可选：Developer ID 签名 + Apple 公证（凭据只存在钥匙串，绝不写进仓库）
 xcrun notarytool store-credentials claude-shield-notary   # 仅首次，交互式输入
 SHIELD_SIGN_IDENTITY="Developer ID Application: 你的名字 (TEAMID)" \
 SHIELD_NOTARY_PROFILE=claude-shield-notary \
-bash scripts/build-release.sh 4.5.3
+bash scripts/build-release.sh 4.5.4
 ```
 
 > 支持作为 AI Agent Skill 集成使用：将根目录 [SKILL.md](./SKILL.md) 同步至 `~/.gemini/config/skills/claude-shield/SKILL.md` 或 `~/.claude/skills/claude-shield/SKILL.md` 即可。

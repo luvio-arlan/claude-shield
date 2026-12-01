@@ -561,8 +561,8 @@ struct AegisIdentityPanel: View {
                         .foregroundColor(palette.warnAmber)
                         .padding(.top, 1.5)
                     Text(isDirect
-                         ? "代理软件当前为直连模式，请切换为「全局模式」，确保 Aegis 全部流量经由纯净节点访问。"
-                         : "推荐在代理软件中切为「全局模式」，确保 Aegis 访问所有网页及 Google / Apple 登录都统一走当前纯净节点，不串区、不直连。")
+                         ? "当前为直连模式，请切为全局模式以恢复纯净节点全流量保护。"
+                         : "当前为规则分流，建议切为全局模式，防止第三方登录或网页串区。")
                         .font(.system(size: 11))
                         .foregroundColor(palette.inkPrimary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -574,7 +574,7 @@ struct AegisIdentityPanel: View {
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.amberBannerBg))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.8))
             } else if !guardian.isGlobalProxyMode {
-                Text("提示：推荐在代理软件中开启「全局模式」，可确保 Aegis 所有网页与第三方登录统一走当前纯净节点，不被规则分流。")
+                Text("建议在代理软件中开启全局模式，防止第三方登录或网页分流串区。")
                     .font(.system(size: 11))
                     .foregroundColor(palette.subtleLabelColor)
                     .fixedSize(horizontal: false, vertical: true)

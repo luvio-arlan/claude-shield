@@ -384,10 +384,20 @@ pub fn current_proxy_mode(cfg: &ShieldConfig) -> Option<String> {
         return None;
     }
     let ctl = discover(cfg)?;
-    let (status, body) = send(&ctl, "GET", "/configs", None, PROBE_TIMEOUT).ok()?;
-    if !(200..300).contains(&status) {
-        return None;
-    }
+    let body = match send(&ctl, "GET", "/configs", None, PROBE_TIMEOUT) {
+        Ok((status, body)) if (200..300).contains(&status) => body,
+        _ => {
+            if let Ok(mut g) = cache().lock() {
+                *g = None; // controller restarted or moved: rediscover once
+            }
+            let fresh = discover(cfg)?;
+            let (status, body) = send(&fresh, "GET", "/configs", None, PROBE_TIMEOUT).ok()?;
+            if !(200..300).contains(&status) {
+                return None;
+            }
+            body
+        }
+    };
     parse_mode_from_configs(&body)
 }
 

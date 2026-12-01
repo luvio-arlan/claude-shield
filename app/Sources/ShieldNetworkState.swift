@@ -49,8 +49,7 @@ extension ShieldViewModel {
         pathDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: probeDelayNs)
             guard !Task.isCancelled, let self, !self.isSystemAsleep, self.isPathSatisfied else { return }
-            let mode: TelemetryProbeMode = self.isUIVisible ? .full : .light
-            self.refresh(force: true, mode: mode, resetPool: true)
+            self.refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
         }
 
         networkSettleEndTask?.cancel()
@@ -67,7 +66,7 @@ extension ShieldViewModel {
                 self.networkPhase = .steady
                 self.onStatusChange?(self.snapshot, self.purity)
                 if !self.snapshot.isSafe {
-                    self.refresh(force: true, mode: self.isUIVisible ? .full : .light, resetPool: true)
+                    self.refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
                 }
             }
         }
@@ -259,29 +258,110 @@ extension ShieldViewModel {
         refreshPurity(silent: true)
     }
 
+    /// Adaptive local IPC monitor cadence: 1.5s only while paused and actively waiting to recover
+    /// (near-0% CPU local Unix socket digest check), immediately dropping back to 6s / 20s once safe or idle.
+    func syncMihomoMonitorCadence() {
+        let idle = !isUIVisible && !snapshot.anyClaudeRunning && snapshot.isSafe
+        let lowPower = isLowPowerMode || isScreenOff || idle
+        let waitingRecovery = !snapshot.isSafe && isPathSatisfied && !isSystemAsleep && !lowPower && (isUIVisible || persistentUnsafeTicks < 3)
+        mihomoMonitor.setLowPowerMode(lowPower)
+        mihomoMonitor.setWaitingForRecovery(waitingRecovery)
+    }
+
+    func updateMihomoProxyState(_ state: MihomoProxyState) {
+        if mihomoProxyState != state {
+            mihomoProxyState = state
+        }
+    }
+
+    /// Triggered by kqueue VNODE (0% idle CPU, ~150ms) or local controller fingerprint change.
+    /// Uses single-RTT fast exit verification (`skipApiOverride: true`) so returning to the bound
+    /// node snaps green and reopens the 0ms gate immediately without a multi-second API re-benchmark.
+    func handleMihomoProxyChange() {
+        guard !isSystemAsleep else { return }
+        refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
+        refreshAegisStatus()
+    }
+
+    var boundNodeRecoveryHint: String {
+        if mihomoProxyState.mode == "direct" {
+            return "代理当前为直连模式，请先在代理软件切回规则或全局模式"
+        }
+        if mihomoProxyState.isGlobalDirect {
+            return "代理处于全局模式且指向直连，点右侧即可切回绑定节点"
+        }
+        if mihomoProxyState.mode == "global" {
+            return "代理当前处于全局模式，切回绑定节点后会自动恢复放行"
+        }
+        return "切回绑定节点后会自动恢复放行"
+    }
+
+    private nonisolated static func queryMihomoMode() -> String {
+        guard let r = CoreWorkerClient.shared.mihomoRequest(method: "GET", path: "/configs", body: nil),
+              r.ok,
+              let obj = try? JSONSerialization.jsonObject(with: Data(r.body.utf8)) as? [String: Any],
+              let mode = obj["mode"] as? String else {
+            return ""
+        }
+        return mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private nonisolated static func putMihomoSelector(group: String, node: String) -> Bool {
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+        let encoded = group.addingPercentEncoding(withAllowedCharacters: allowed) ?? group
+        guard let body = (try? JSONSerialization.data(withJSONObject: ["name": node]))
+            .flatMap({ String(data: $0, encoding: .utf8) }) else {
+            return false
+        }
+        return CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/\(encoded)", body: body)?.ok == true
+    }
+
     /// One-click recovery when the active space has a bound mihomo node and network drift occurred.
+    /// Supports both Rule mode (switches bound selector group) and Global mode (switches `GLOBAL`
+    /// plus syncs the rule group), then verifies exit IP in a single RTT without re-benchmarking.
     func reconnectBoundNode() {
         guard let active = profileStore?.activeProfile,
               let group = active.mihomo_group, !group.isEmpty,
               let node = active.mihomo_node, !node.isEmpty else {
-            refresh(force: true, mode: .full, resetPool: true, userInitiated: true)
+            refresh(force: true, mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
             return
         }
         guard !isRefreshing else { return }
         isRefreshing = true
         Task.detached(priority: .userInitiated) {
-            let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
-            let encoded = group.addingPercentEncoding(withAllowedCharacters: allowed) ?? group
-            let body = (try? JSONSerialization.data(withJSONObject: ["name": node]))
-                .flatMap { String(data: $0, encoding: .utf8) }
-            let resp = CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/\(encoded)", body: body)
-            let ok = resp?.ok == true
-            if ok {
+            let mode = Self.queryMihomoMode()
+            if mode == "direct" {
                 await MainActor.run {
-                    self.beginNetworkSettling(probeDelayNs: 1_800_000_000, windowSeconds: 7.0)
-                    self.showToast("已切回绑定节点「\(ShieldNodeRegion.displayNameStrippingLeadingFlag(node))」，正在核验出口…")
+                    self.isRefreshing = false
+                    self.mihomoProxyState = MihomoProxyState(mode: "direct", globalNode: self.mihomoProxyState.globalNode)
+                    self.showToast("代理软件当前为「直连」模式，请先切回「规则」或「全局」模式")
                 }
-                try? await Task.sleep(nanoseconds: 900_000_000)
+                return
+            }
+
+            let ok: Bool
+            if mode == "global" {
+                let globalOk = Self.putMihomoSelector(group: "GLOBAL", node: node)
+                    || Self.putMihomoSelector(group: "GLOBAL", node: group)
+                _ = Self.putMihomoSelector(group: group, node: node)
+                ok = globalOk
+            } else {
+                ok = Self.putMihomoSelector(group: group, node: node)
+            }
+
+            if ok {
+                let cleanName = ShieldNodeRegion.displayNameStrippingLeadingFlag(node)
+                await MainActor.run {
+                    if mode == "global" {
+                        self.mihomoProxyState = MihomoProxyState(mode: "global", globalNode: node)
+                        self.showToast("已将全局出口切回「\(cleanName)」，正在核验…")
+                    } else {
+                        self.showToast("已切回绑定节点「\(cleanName)」，正在核验…")
+                    }
+                }
+                // Mihomo applies selector changes synchronously before HTTP 204; a short 120ms settle
+                // is enough before fresh-socket single-RTT verification.
+                try? await Task.sleep(nanoseconds: 120_000_000)
             }
             await MainActor.run {
                 self.isRefreshing = false
@@ -289,9 +369,20 @@ extension ShieldViewModel {
                 self.pathDebounceTask = nil
                 if !ok {
                     self.showToast("未能自动切换节点，请确认代理软件运行正常")
+                    return
                 }
-                self.refresh(force: true, mode: .full, resetPool: true, userInitiated: true)
+                self.refresh(force: true, mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
+                self.scheduleFastReconnectFollowUp()
             }
+        }
+    }
+
+    private func scheduleFastReconnectFollowUp() {
+        graceRecheckTask?.cancel()
+        graceRecheckTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled, let self, !self.isSystemAsleep, !self.snapshot.isSafe else { return }
+            self.refresh(force: true, mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
         }
     }
 }

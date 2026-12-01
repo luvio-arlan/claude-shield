@@ -416,7 +416,13 @@ pub(crate) async fn probe_trace_channel_live(
                             channel_tag
                         );
                         tracker.sync_identity(&identity);
-                        calibrate_live_get_rtt(client, trace_url, first_ms, tracker, CalibrateOpts { assume_warm, burst_samples, bootstrap_min: 2, deadline }).await;
+                        if burst_samples == 0 {
+                            if assume_warm && !tracker.is_suspect_spike(first_ms) {
+                                tracker.record_sample(Instant::now(), first_ms);
+                            }
+                        } else {
+                            calibrate_live_get_rtt(client, trace_url, first_ms, tracker, CalibrateOpts { assume_warm, burst_samples, bootstrap_min: 2, deadline }).await;
+                        }
                         return ChannelProbe {
                             ip: trace.ip,
                             latency_ms: tracker.baseline_rtt(),
@@ -448,7 +454,13 @@ pub(crate) async fn probe_trace_channel_live(
                         let first_ms = t0.elapsed().as_millis().max(1) as u64;
                         let identity = format!("{}|fallback|{}", ip, channel_tag);
                         tracker.sync_identity(&identity);
-                        calibrate_live_get_rtt(client, fallback, first_ms, tracker, CalibrateOpts { assume_warm, burst_samples: 1, bootstrap_min: 1, deadline }).await;
+                        if burst_samples == 0 {
+                            if assume_warm && !tracker.is_suspect_spike(first_ms) {
+                                tracker.record_sample(Instant::now(), first_ms);
+                            }
+                        } else {
+                            calibrate_live_get_rtt(client, fallback, first_ms, tracker, CalibrateOpts { assume_warm, burst_samples: 1, bootstrap_min: 1, deadline }).await;
+                        }
                         return ChannelProbe {
                             ip,
                             latency_ms: tracker.baseline_rtt(),
