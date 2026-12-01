@@ -87,40 +87,54 @@ impl Engine {
         Ok(value)
     }
 
-    // WFP has no sublayer enumeration predicate. Inspect the actual subLayerKey
-    // on every page, including foreign-provider, disabled, and boot-time filters.
+    // WFP rejects a non-null enum template with a zero layerKey (FWP_E_LAYER_NOT_FOUND).
+    // Enumerate with a null template across all layers first (catches foreign-layer filters in our
+    // sublayer), then also scan our V4/V6 layers with INCLUDE_DISABLED | INCLUDE_BOOTTIME,
+    // deduplicating by filterId so every filter in our sublayer is inspected exactly once.
     fn visit(&self, mut visitor: impl FnMut(&FWPM_FILTER0)) -> Result<(), String> {
-        unsafe {
+        let mut seen = std::collections::BTreeSet::<u64>::new();
+        let mut scan = |template: *const FWPM_FILTER_ENUM_TEMPLATE0| -> Result<(), String> {
+            unsafe {
+                let mut handle = null_mut();
+                check(FwpmFilterCreateEnumHandle0(self.0, template, &mut handle))?;
+                let enumeration = Enumeration(self.0, handle);
+                loop {
+                    let mut page = Memory(null_mut());
+                    let mut count = 0;
+                    check(FwpmFilterEnum0(
+                        self.0,
+                        enumeration.1,
+                        256,
+                        &mut page.0,
+                        &mut count,
+                    ))?;
+                    for i in 0..count as usize {
+                        let filter = &**page.0.add(i);
+                        if same(&filter.subLayerKey, &SUBLAYER) && seen.insert(filter.filterId) {
+                            visitor(filter);
+                        }
+                    }
+                    if count < 256 {
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        scan(null())?;
+        for layer_key in [
+            FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+            FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+        ] {
             let template = FWPM_FILTER_ENUM_TEMPLATE0 {
+                layerKey: layer_key,
                 flags: FWP_FILTER_ENUM_FLAG_INCLUDE_DISABLED
                     | FWP_FILTER_ENUM_FLAG_INCLUDE_BOOTTIME,
                 actionMask: u32::MAX,
                 ..Default::default()
             };
-            let mut handle = null_mut();
-            check(FwpmFilterCreateEnumHandle0(self.0, &template, &mut handle))?;
-            let enumeration = Enumeration(self.0, handle);
-            loop {
-                let mut page = Memory(null_mut());
-                let mut count = 0;
-                check(FwpmFilterEnum0(
-                    self.0,
-                    enumeration.1,
-                    256,
-                    &mut page.0,
-                    &mut count,
-                ))?;
-                for i in 0..count as usize {
-                    let filter = &**page.0.add(i);
-                    if same(&filter.subLayerKey, &SUBLAYER) {
-                        visitor(filter);
-                    }
-                }
-                if count < 256 {
-                    return Ok(());
-                }
-            }
+            scan(&template)?;
         }
+        Ok(())
     }
 
     fn registered(&self) -> Result<bool, String> {

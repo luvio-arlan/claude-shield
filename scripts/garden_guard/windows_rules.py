@@ -162,8 +162,11 @@ def check_windows_wfp_and_aegis_invariants(errors: list[str]) -> None:
             ),
             (
                 "WIN_WFP_TRANSACTIONAL_LIVE_ENUM",
-                "FwpmTransactionBegin0" in engine and "FwpmTransactionAbort0" in engine and "FwpmFilterEnum0" in engine,
-                "Keep atomic WFP transactions and live BFE filter enumeration in windows/firewall-svc/src/wfp_engine.rs.",
+                "FwpmTransactionBegin0" in engine
+                and "FwpmTransactionAbort0" in engine
+                and "FwpmFilterEnum0" in engine
+                and "layerKey: layer_key" in engine,
+                "Keep atomic WFP transactions, live BFE filter enumeration, and explicit layerKey on FWPM_FILTER_ENUM_TEMPLATE0 (avoid FWP_E_LAYER_NOT_FOUND 0x80320004).",
             ),
             (
                 "WIN_WFP_BLOCK_BEFORE_TUN",
