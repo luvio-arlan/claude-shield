@@ -147,7 +147,7 @@ Assert-True ($uninstProc.ExitCode -eq 0) "Uninstall.exe /S exited with $($uninst
 $uninstalled = $false
 for ($i = 0; $i -lt 90; $i++) {
     $svcNow = Get-Service -Name 'ClaudeShieldFirewall' -ErrorAction SilentlyContinue
-    $left = @($coreExe, $fwExe, $aegisExe, $appExe) | Where-Object { Test-Path -LiteralPath $_ }
+    $left = @(@($coreExe, $fwExe, $aegisExe, $appExe) | Where-Object { Test-Path -LiteralPath $_ })
     if ($null -eq $svcNow -and $left.Count -eq 0) {
         $uninstalled = $true
         break
@@ -156,8 +156,9 @@ for ($i = 0; $i -lt 90; $i++) {
 }
 if (-not $uninstalled) {
     $svcDiag = Get-Service -Name 'ClaudeShieldFirewall' -ErrorAction SilentlyContinue
-    $leftDiag = @($coreExe, $fwExe, $aegisExe, $appExe) | Where-Object { Test-Path -LiteralPath $_ }
-    Assert-True $false "Silent uninstall did not finish within 45s (service=$($svcDiag.Status), remaining=$($leftDiag -join ', '))"
+    $svcStatus = if ($svcDiag) { $svcDiag.Status } else { 'removed' }
+    $leftDiag = @(@($coreExe, $fwExe, $aegisExe, $appExe) | Where-Object { Test-Path -LiteralPath $_ })
+    Assert-True $false "Silent uninstall did not finish within 45s (service=$svcStatus, remaining=$($leftDiag -join ', '))"
 }
 Write-Host "  OK: Silent uninstall removed service, WFP filters, and all binaries cleanly"
 Write-Host "ALL 8 LIVE WINDOWS E2E CHECKS PASSED."
