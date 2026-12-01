@@ -3,14 +3,14 @@ use std::io::{self, Read, Write};
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, LocalFree, ERROR_NO_DATA, ERROR_PIPE_BUSY},
+    Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_PIPE_BUSY},
     Security::{
         Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT},
         EqualSid, GetTokenInformation, IsWellKnownSid, TokenUser, WinLocalSystemSid,
         OWNER_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
     },
     Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT},
-    System::Pipes::{SetNamedPipeHandleState, PIPE_NOWAIT},
+    System::Pipes::PeekNamedPipe,
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
@@ -79,17 +79,6 @@ impl Pipe {
                 .open(name)
             {
                 Ok(file) => {
-                    if unsafe {
-                        SetNamedPipeHandleState(
-                            file.as_raw_handle(),
-                            &PIPE_NOWAIT,
-                            std::ptr::null(),
-                            std::ptr::null(),
-                        )
-                    } == 0
-                    {
-                        return Err(io::Error::last_os_error());
-                    }
                     return Ok(Self { file, deadline });
                 }
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => wait(deadline)?,
@@ -135,24 +124,42 @@ fn wait(deadline: Instant) -> io::Result<()> {
 }
 impl Read for Pipe {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         loop {
-            match self.file.read(buf) {
-                Err(e) if e.raw_os_error() == Some(ERROR_NO_DATA as i32) => wait(self.deadline)?,
-                result => return result,
+            let mut available = 0u32;
+            let ok = unsafe {
+                PeekNamedPipe(
+                    self.file.as_raw_handle(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut available,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                let code = unsafe { GetLastError() };
+                if code == ERROR_BROKEN_PIPE {
+                    return Ok(0);
+                }
+                return Err(io::Error::from_raw_os_error(code as i32));
             }
+            if available == 0 {
+                wait(self.deadline)?;
+                continue;
+            }
+            let len = buf.len().min(available as usize);
+            return self.file.read(&mut buf[..len]);
         }
     }
 }
 impl Write for Pipe {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        loop {
-            match self.file.write(buf) {
-                Ok(0) if !buf.is_empty() => wait(self.deadline)?,
-                result => return result,
-            }
-        }
+        self.file.write(buf)
     }
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        self.file.flush()
     }
 }

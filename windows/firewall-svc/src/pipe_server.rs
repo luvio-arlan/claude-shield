@@ -70,7 +70,27 @@ fn send(file: &mut File, value: &impl serde::Serialize, cap: usize) -> Result<()
     if bytes.len() > cap {
         return Err("管道消息超过大小限制".into());
     }
-    file.write_all(&bytes).map_err(|e| e.to_string())
+    let start = Instant::now();
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        match file.write(&bytes[offset..]) {
+            Ok(0) => {
+                if start.elapsed() >= IO_TIMEOUT {
+                    return Err("管道写入超时".into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(n) => offset += n,
+            Err(e) if e.raw_os_error() == Some(ERROR_NO_DATA as i32) => {
+                if start.elapsed() >= IO_TIMEOUT {
+                    return Err("管道写入超时".into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
 }
 
 pub fn client(req: &FirewallRequest) -> Result<FirewallResponse, String> {
