@@ -25,7 +25,7 @@ final class SpaceLaunchers: ObservableObject {
     private var hasLoadedDockPaths = false
     private var cancellable: AnyCancellable?
 
-    static var folder: URL {
+    nonisolated static var folder: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Applications", isDirectory: true)
             .appendingPathComponent("Claude Shield 空间", isDirectory: true)
@@ -51,60 +51,67 @@ final class SpaceLaunchers: ObservableObject {
         }
     }
 
-    static func displayName(_ space: IdentityProfileModel) -> String {
+    nonisolated static func displayName(_ space: IdentityProfileModel) -> String {
         let clean = space.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return "Claude · \(clean.isEmpty ? space.id : clean)"
     }
 
-    static func bundleURL(for space: IdentityProfileModel) -> URL {
+    nonisolated static func bundleURL(for space: IdentityProfileModel) -> URL {
         folder.appendingPathComponent("\(displayName(space)).app", isDirectory: true)
     }
 
     // MARK: Sync
 
     func sync(_ store: ProfileStoreModel) {
-        let fm = FileManager.default
         let wanted = store.profiles.filter { !$0.is_primary }
-        let existing = (try? fm.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []
-        var present: [String: (URL, String?, String?)] = [:]
-        for url in existing where url.pathExtension == "app" {
-            let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))
-            guard let id = info?[Self.spaceIDKey] as? String else { continue } // never touch foreign apps
-            let stale = !wanted.contains { $0.id == id }
-            if stale {
-                Self.removeDockTile(for: url)
-                try? fm.removeItem(at: url)
-            } else {
-                present[id] = (url, info?[Self.colorKey] as? String, info?["CFBundleVersion"] as? String)
-            }
-        }
-
-        var pendingWrites: [(space: IdentityProfileModel, target: URL, images: [(String, CGImage)])] = []
-        for space in wanted {
-            let target = Self.bundleURL(for: space)
-            if let (url, color, version) = present[space.id] {
-                if url.standardizedFileURL == target.standardizedFileURL && color == space.color && version == Self.launcherVersion {
-                    continue
-                }
-                Self.removeDockTile(for: url)
-                try? fm.removeItem(at: url)
-            }
-            let images = Self.renderIconImages(space)
-            pendingWrites.append((space, target, images))
-        }
-
-        if wanted.isEmpty, (try? fm.contentsOfDirectory(atPath: Self.folder.path))?.isEmpty == true {
-            try? fm.removeItem(at: Self.folder)
-        }
-
         let gen = Self.bumpGeneration()
-        guard !pendingWrites.isEmpty else { return }
         let shieldID = SystemURLRouter.shieldBundleID
         Self.writeQueue.async {
-            for item in pendingWrites {
+            guard Self.isCurrentGeneration(gen) else { return }
+            let fm = FileManager.default
+            let folder = Self.folder
+            let existing = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            var present: [String: (URL, String?, String?)] = [:]
+            for url in existing where url.pathExtension == "app" {
+                let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))
+                guard let id = info?[Self.spaceIDKey] as? String else { continue } // never touch foreign apps
+                let stale = !wanted.contains { $0.id == id }
+                if stale {
+                    Self.removeDockTileOffMain(for: url)
+                    try? fm.removeItem(at: url)
+                } else {
+                    present[id] = (url, info?[Self.colorKey] as? String, info?["CFBundleVersion"] as? String)
+                }
+            }
+
+            var needsBuild: [(space: IdentityProfileModel, target: URL)] = []
+            for space in wanted {
+                let target = Self.bundleURL(for: space)
+                if let (url, color, version) = present[space.id] {
+                    if url.standardizedFileURL == target.standardizedFileURL && color == space.color && version == Self.launcherVersion {
+                        continue
+                    }
+                    Self.removeDockTileOffMain(for: url)
+                    try? fm.removeItem(at: url)
+                }
+                needsBuild.append((space, target))
+            }
+
+            if wanted.isEmpty, (try? fm.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+                try? fm.removeItem(at: folder)
+            }
+
+            guard !needsBuild.isEmpty, Self.isCurrentGeneration(gen) else { return }
+            DispatchQueue.main.async {
                 guard Self.isCurrentGeneration(gen) else { return }
-                Self.writeBundleOffMain(item.space, to: item.target, images: item.images, shieldBundleID: shieldID, generation: gen)
+                let pendingWrites = needsBuild.map { (space: $0.space, target: $0.target, images: Self.renderIconImages($0.space)) }
+                Self.writeQueue.async {
+                    for item in pendingWrites {
+                        guard Self.isCurrentGeneration(gen) else { return }
+                        Self.writeBundleOffMain(item.space, to: item.target, images: item.images, shieldBundleID: shieldID, generation: gen)
+                    }
+                }
             }
         }
     }
@@ -281,11 +288,24 @@ final class SpaceLaunchers: ObservableObject {
         return true
     }
 
-    private static func removeDockTile(for app: URL) {
+    nonisolated private static func removeDockTileOffMain(for app: URL) {
         let targetPath = app.standardizedFileURL.path
         let apps = dockApps()
         let kept = apps.filter { tilePath($0) != targetPath }
-        if kept.count != apps.count { setDockApps(kept) }
+        guard kept.count != apps.count else { return }
+        CFPreferencesSetAppValue("persistent-apps" as CFString, kept as CFArray, dockDomain)
+        CFPreferencesAppSynchronize(dockDomain)
+        let updatedPaths = Set(kept.compactMap { tilePath($0) })
+        DispatchQueue.main.async {
+            shared.dockTilePaths = updatedPaths
+            shared.hasLoadedDockPaths = true
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+        p.arguments = ["Dock"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        p.runAndWait()
     }
 
     static func removeAllDockTiles() {

@@ -109,6 +109,7 @@ final class AegisStore: ObservableObject {
     @Published var searchEngine: AegisSearchEngine = .google
     @Published var favorites: [AegisFavorite] = AegisStore.defaultFavorites
     @Published var bookmarks: [AegisBookmark] = []
+    private var bookmarkURLs: Set<String> = []
     private(set) var history: [AegisHistoryEntry] = []
 
     private var profileID: String = "primary"
@@ -153,6 +154,7 @@ final class AegisStore: ObservableObject {
         searchEngine = .google
         favorites = Self.defaultFavorites
         bookmarks = []
+        bookmarkURLs = []
         history = []
         let url = fileURL(for: pid)
         Task.detached(priority: .utility) {
@@ -174,6 +176,7 @@ final class AegisStore: ObservableObject {
             searchEngine = snap.searchEngine
             favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
             bookmarks = snap.bookmarks
+            bookmarkURLs = Set(snap.bookmarks.map(\.url))
             history = snap.history
             return
         }
@@ -181,6 +184,7 @@ final class AegisStore: ObservableObject {
         history = Array((history + snap.history.filter { !earlyHistory.contains($0.url) }).prefix(300))
         let earlyBookmarks = Set(bookmarks.map(\.url))
         bookmarks += snap.bookmarks.filter { !earlyBookmarks.contains($0.url) }
+        bookmarkURLs = Set(bookmarks.map(\.url))
         if favorites == Self.defaultFavorites { favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites }
         scheduleSave()
     }
@@ -217,7 +221,7 @@ final class AegisStore: ObservableObject {
 
     func isBookmarked(_ url: URL?) -> Bool {
         guard let abs = url?.absoluteString else { return false }
-        return bookmarks.contains { $0.url == abs }
+        return bookmarkURLs.contains(abs)
     }
 
     @discardableResult
@@ -225,6 +229,7 @@ final class AegisStore: ObservableObject {
         let abs = url.absoluteString
         if let idx = bookmarks.firstIndex(where: { $0.url == abs }) {
             bookmarks.remove(at: idx)
+            bookmarkURLs.remove(abs)
             scheduleSave()
             return false
         }
@@ -233,6 +238,7 @@ final class AegisStore: ObservableObject {
             AegisBookmark(url: abs, title: cleanTitle.isEmpty ? (url.host ?? abs) : cleanTitle, addedAt: Date()),
             at: 0
         )
+        bookmarkURLs.insert(abs)
         scheduleSave()
         return true
     }

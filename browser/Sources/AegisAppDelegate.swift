@@ -32,7 +32,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        AegisCore.markRunning(true)
+        Task.detached(priority: .utility) { AegisCore.markRunning(true) }
         // Start runtime + verified-exit lease hydration BEFORE opening the window so the first frame
         // renders "已受保护" immediately with zero spinner when Shield's radar has a fresh lease.
         guardian.start()
@@ -43,8 +43,8 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         guardian.$runtime
             .compactMap { $0 }
             .sink { [weak self] rt in
-                guard let self else { return }
-                if rt.configured && !self.radarEnsured {
+                guard let self, rt.configured else { return }
+                if !self.radarEnsured {
                     self.radarEnsured = true
                     AegisShell.ensureShieldRadarRunning()
                 }
@@ -62,25 +62,35 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func restoreProfileSession(profileID: String) {
-        let restored = AegisSession.load(profileID: profileID)
-        guard !restored.isEmpty else { return }
-        if controllers.count == 1,
-           let first = controllers.first,
-           first.model.tabs.count == 1,
-           first.model.tabs[0].isStartPage,
-           first.model.tabs[0].sessionURL == nil,
-           let firstWindowURLs = restored.first {
-            for (idx, url) in firstWindowURLs.enumerated() {
-                if idx == 0 {
-                    first.model.tabs[0].load(url)
+        Task.detached(priority: .userInitiated) {
+            let restored = AegisSession.load(profileID: profileID)
+            guard !restored.isEmpty else { return }
+            await MainActor.run {
+                if self.controllers.count == 1,
+                   let first = self.controllers.first,
+                   first.model.tabs.count == 1,
+                   first.model.tabs[0].isStartPage,
+                   first.model.tabs[0].sessionURL == nil,
+                   let firstWindowURLs = restored.first {
+                    for (idx, url) in firstWindowURLs.enumerated() {
+                        if idx == 0 {
+                            first.model.tabs[0].load(url)
+                        } else {
+                            // Lazy restore: unselected tabs stay zero-XPC placeholders until clicked.
+                            first.model.openDeferredTab(url: url)
+                        }
+                    }
+                    restored.dropFirst().forEach { self.openWindow(urls: $0, deferBackgroundTabs: true) }
                 } else {
-                    first.model.openTab(url: url, select: false)
+                    restored.forEach { self.openWindow(urls: $0, deferBackgroundTabs: true) }
                 }
             }
-            restored.dropFirst().forEach { openWindow(urls: $0) }
-        } else {
-            restored.forEach { openWindow(urls: $0) }
         }
+    }
+
+    func flushPersistenceBeforeRelaunch() {
+        guard !AegisSmokeTest.isActive else { return }
+        saveSessionNow(sync: true)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -106,6 +116,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         guard !AegisSmokeTest.isActive else { return }
         saveSessionNow(sync: true)
         AegisStore.shared.flushSaveSync()
+        AegisDownloads.shared.flushSaveSync()
         AegisCore.markRunning(false)
         inboxSource?.cancel()
     }
@@ -122,15 +133,28 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Windows
 
     @discardableResult
-    func openWindow(urls: [URL?]) -> AegisWindowController {
-        let controller = AegisWindowController(guardian: guardian, urls: urls, cascadeFrom: currentController?.window)
+    func openWindow(urls: [URL?], deferBackgroundTabs: Bool = false) -> AegisWindowController {
+        let controller = AegisWindowController(
+            guardian: guardian,
+            urls: urls,
+            cascadeFrom: currentController?.window,
+            deferBackgroundTabs: deferBackgroundTabs
+        )
+        controller.onBeforeClose = { [weak self] closing in
+            guard let self else { return }
+            // Preserve the last window's tabs if the user closes the window before quitting.
+            if self.controllers.count == 1 && self.controllers.first === closing {
+                self.saveSessionNow()
+            }
+        }
         controller.onClose = { [weak self] closed in
             guard let self else { return }
             self.controllers.removeAll { $0 === closed }
             if self.controllers.isEmpty {
                 AegisEngine.shared.releaseStandbyWebView()
+            } else {
+                self.scheduleSessionSave()
             }
-            self.scheduleSessionSave()
         }
         controller.model.onChange = { [weak self] in self?.scheduleSessionSave() }
         controllers.append(controller)
@@ -149,18 +173,25 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
 
     private func openInboxURLs() {
         guard !AegisSmokeTest.isActive, sessionRestored else { return }
-        let urls = AegisCore.drainInbox()
-        guard !urls.isEmpty else { return }
-        let controller = currentController ?? openWindow(urls: [])
-        for url in urls {
-            if let blank = controller.model.selected, blank.isStartPage, blank.sessionURL == nil {
-                blank.load(url)
-            } else {
-                controller.model.openTab(url: url)
+        Task.detached(priority: .utility) {
+            let urls = AegisCore.drainInbox()
+            guard !urls.isEmpty else { return }
+            await MainActor.run {
+                let controller = self.currentController ?? self.openWindow(urls: [])
+                for url in urls {
+                    if let blank = controller.model.selected, blank.isStartPage, blank.sessionURL == nil {
+                        blank.load(url)
+                    } else {
+                        controller.model.openTab(url: url)
+                    }
+                }
+                if controller.window?.isMiniaturized == true {
+                    controller.window?.deminiaturize(nil)
+                }
+                controller.window?.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
             }
         }
-        controller.window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func startInboxWatcher() {
@@ -202,7 +233,8 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func saveSessionNow(sync: Bool = false) {
-        guard !AegisSmokeTest.isActive, sessionRestored, let pid = guardian.identity?.profile_id else { return }
+        guard !AegisSmokeTest.isActive, sessionRestored, !controllers.isEmpty,
+              let pid = guardian.identity?.profile_id else { return }
         AegisSession.save(controllers.map { $0.model.sessionURLs }, profileID: pid, sync: sync)
     }
 
@@ -254,6 +286,10 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     @objc func showIdentity(_ sender: Any?) {
         guardian.reloadProfiles()
         currentModel?.identityPanelVisible = true
+    }
+    @objc func showDownloads(_ sender: Any?) {
+        AegisDownloads.shared.markRead()
+        currentModel?.downloadsPanelVisible.toggle()
     }
     @objc func openShield(_ sender: Any?) { AegisShell.openShield(radarOnly: false) }
 }

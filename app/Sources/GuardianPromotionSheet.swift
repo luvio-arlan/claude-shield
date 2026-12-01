@@ -14,8 +14,11 @@ struct GuardianPromotionSheet: View {
     let palette: ShieldPalette
     let onClose: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var wardrobe = GuardianCardWardrobe.shared
     @StateObject private var selectedLevel: LocalState<Int>
+    @StateObject private var presented = LocalState(ShieldSnapshot.isRendering)
+    @StateObject private var isDismissing = LocalState(false)
     private let tier: GuardianTier
 
     private static let cardWidth: CGFloat = 340
@@ -43,27 +46,73 @@ struct GuardianPromotionSheet: View {
         GuardianRankEdition.all.first(where: { $0.level == selectedLevel.value }) ?? tier.edition
     }
 
+    private func dismissAnimated() {
+        guard !isDismissing.value else { return }
+        isDismissing.value = true
+        ShieldSoundEngine.shared.stopCardSound()
+        ShieldSoundEngine.shared.play(.sheetClose)
+        presented.value = false
+        if reduceMotion || ShieldSnapshot.isRendering {
+            onClose()
+            return
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 195_000_000)
+            onClose()
+        }
+    }
+
     var body: some View {
         GeometryReader { geo in
             let modalW = min(800, max(540, geo.size.width - 48))
             let wide = modalW >= 720
             ZStack {
-                Button(action: onClose) {
+                Button(action: dismissAnimated) {
                     Color.black.opacity(palette.isDark ? 0.46 : 0.28).ignoresSafeArea()
                 }
                 .buttonStyle(.plain)
+                .opacity(presented.value ? 1 : 0)
+                .animation(presented.value ? .easeOut(duration: 0.24) : .easeIn(duration: 0.18), value: presented.value)
 
-                if ShieldSnapshot.isRendering {
-                    sheet(wide: wide).frame(width: modalW)
-                } else {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        sheet(wide: wide)
+                Group {
+                    if ShieldSnapshot.isRendering {
+                        sheet(wide: wide).frame(width: modalW)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            sheet(wide: wide)
+                        }
+                        .frame(width: modalW)
+                        .frame(maxHeight: max(360, geo.size.height - 40))
                     }
-                    .frame(width: modalW)
-                    .frame(maxHeight: max(360, geo.size.height - 40))
                 }
+                .opacity(presented.value ? 1 : 0)
+                .scaleEffect(presented.value || reduceMotion ? 1.0 : (isDismissing.value ? 0.968 : 0.952))
+                .offset(y: presented.value || reduceMotion ? 0 : (isDismissing.value ? 6 : 12))
+                .animation(
+                    presented.value
+                        ? .timingCurve(0.16, 1.0, 0.30, 1.0, duration: 0.30)
+                        : .easeIn(duration: 0.18),
+                    value: presented.value
+                )
             }
             .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .onAppear {
+            guard !ShieldSnapshot.isRendering, !presented.value else { return }
+            ShieldSoundEngine.shared.play(.sheetOpen)
+            let startLevel = selectedLevel.value
+            let startUnlocked = tier.power >= selectedEdition.minPower
+            DispatchQueue.main.async {
+                presented.value = true
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 90_000_000)
+                guard !isDismissing.value else { return }
+                ShieldSoundEngine.shared.playCardSignature(level: startLevel, unlocked: startUnlocked)
+            }
+        }
+        .onDisappear {
+            ShieldSoundEngine.shared.stopCardSound()
         }
     }
 
@@ -111,7 +160,7 @@ struct GuardianPromotionSheet: View {
                     .monospacedDigit()
             }
             Spacer(minLength: 10)
-            ShieldCloseButton(size: 28, palette: palette, action: onClose)
+            ShieldCloseButton(size: 28, palette: palette, action: dismissAnimated)
                 .keyboardShortcut(.cancelAction)
         }
     }
@@ -119,14 +168,19 @@ struct GuardianPromotionSheet: View {
     // MARK: Card
 
     private func preview(edition: GuardianRankEdition) -> some View {
-        GuardianIdCardView(
-            edition: edition,
-            serialText: serialText,
-            holderLabel: holderLabel,
-            isLocked: tier.power < edition.minPower,
-            cardWidth: Self.cardWidth
-        )
-        .help("移动鼠标看光效「\(edition.lightName)」")
+        ZStack {
+            GuardianIdCardView(
+                edition: edition,
+                serialText: serialText,
+                holderLabel: holderLabel,
+                isLocked: tier.power < edition.minPower,
+                cardWidth: Self.cardWidth
+            )
+            .id(edition.level)
+            .transition(.opacity)
+        }
+        .frame(width: Self.cardWidth, height: Self.detailHeight)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: edition.level)
     }
 
     // MARK: Detail (fixed height, single-line rows)
@@ -151,6 +205,18 @@ struct GuardianPromotionSheet: View {
                 Text("LV.\(edition.level)")
                     .font(ShieldType.monoCaption)
                     .foregroundColor(palette.subtleLabelColor)
+                Button {
+                    ShieldSoundEngine.shared.playCardSignature(level: edition.level, unlocked: unlocked)
+                } label: {
+                    Image(systemName: "speaker.wave.2")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(palette.subtleLabelColor)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(palette.recessedTray))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(ShieldTonalPressStyle())
+                .help("试听「\(edition.editionName)」专属声景")
                 Spacer(minLength: 0)
                 statusChip(unlocked: unlocked, wearing: wearing, isCurrentLevel: tier.level == edition.level)
             }
@@ -228,6 +294,7 @@ struct GuardianPromotionSheet: View {
                     .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(palette.recessedTray))
             } else {
                 ShieldPrimaryButton(title: "佩戴此卡面", icon: "sparkles", palette: palette) {
+                    ShieldSoundEngine.shared.play(.equipChime)
                     withAnimation(ShieldMotion.snappySpring) { wardrobe.equip(edition.level, tier: tier) }
                 }
             }
@@ -289,6 +356,7 @@ struct GuardianPromotionSheet: View {
                         isSelected: selectedLevel.value == item.level,
                         palette: palette
                     ) {
+                        ShieldSoundEngine.shared.playCardSignature(level: item.level, unlocked: unlocked)
                         withAnimation(ShieldMotion.snappySpring) { selectedLevel.value = item.level }
                     }
                 }

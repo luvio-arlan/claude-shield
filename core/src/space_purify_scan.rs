@@ -183,7 +183,26 @@ fn scan_aegis_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (Purify
         }
     }
 
-    // 3. Per-profile store.json: inspect history count & bookmark count
+    // 3. Per-profile downloads.json: inspect download history count
+    let downloads_path = prof_dir.join("downloads.json");
+    if let Ok(raw) = fs::read_to_string(&downloads_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(arr) = val.as_array() {
+                if !arr.is_empty() {
+                    items.push(PurifyItem {
+                        id: "aegis_downloads".to_string(),
+                        label: format!("Aegis 下载记录（{} 条记录）", arr.len()),
+                        tier: 2,
+                        bytes: raw.len() as u64,
+                        count: arr.len() as u32,
+                        kind: "aegis".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Per-profile store.json: inspect history count & bookmark count
     let store_path = prof_dir.join("store.json");
     if let Ok(raw) = fs::read_to_string(&store_path) {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {

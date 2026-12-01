@@ -148,19 +148,33 @@ fn candidates(cfg: &ShieldConfig) -> Vec<Controller> {
     out
 }
 
-fn cache() -> &'static Mutex<Option<Controller>> {
-    static C: OnceLock<Mutex<Option<Controller>>> = OnceLock::new();
+const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
+
+enum DiscoveryCache {
+    Found(Controller),
+    Missing(Instant),
+}
+
+fn cache() -> &'static Mutex<Option<DiscoveryCache>> {
+    static C: OnceLock<Mutex<Option<DiscoveryCache>>> = OnceLock::new();
     C.get_or_init(|| Mutex::new(None))
 }
 
-/// First controller that answers `GET /version` (cached; re-discovered on failure).
+/// First controller that answers `GET /version` (cached; 30s negative cache avoids repeated 800ms timeouts).
 pub fn discover(cfg: &ShieldConfig) -> Option<Controller> {
-    if let Some(c) = cache().lock().ok().and_then(|g| g.clone()) {
-        return Some(c);
+    if let Ok(g) = cache().lock() {
+        match g.as_ref() {
+            Some(DiscoveryCache::Found(c)) => return Some(c.clone()),
+            Some(DiscoveryCache::Missing(at)) if at.elapsed() < NEGATIVE_CACHE_TTL => return None,
+            _ => {}
+        }
     }
     let found = candidates(cfg).into_iter().find(|c| send(c, "GET", "/version", None, PROBE_TIMEOUT).map(|(s, _)| s == 200).unwrap_or(false));
-    if let (Some(ref c), Ok(mut g)) = (&found, cache().lock()) {
-        *g = Some(c.clone());
+    if let Ok(mut g) = cache().lock() {
+        *g = Some(match &found {
+            Some(c) => DiscoveryCache::Found(c.clone()),
+            None => DiscoveryCache::Missing(Instant::now()),
+        });
     }
     found
 }
@@ -176,7 +190,12 @@ pub fn allowed(method: &str, path: &str) -> bool {
         None => (path, None),
     };
     let lower_p = p.to_ascii_lowercase();
-    if lower_p.contains("%2e") || lower_p.contains("%2f") || lower_p.contains("%5c") {
+    // Block encoded dot-segments and backslashes; allow `%2f` only inside `/proxies/` segment names
+    // (Clash groups/nodes like `AI / Claude` percent-encode `/` as `%2F`, and dot traversal is blocked).
+    if lower_p.contains("%2e") || lower_p.contains("%5c") {
+        return false;
+    }
+    if lower_p.contains("%2f") && !p.starts_with("/proxies/") {
         return false;
     }
     if p.split('/').any(|seg| seg == "." || seg == "..") {
@@ -357,7 +376,14 @@ pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>)
         Ok((status, body)) => MihomoResponse { ok: (200..300).contains(&status), status, body, error: None },
         Err(e) => {
             if let Ok(mut g) = cache().lock() {
-                *g = None; // controller restarted / moved: rediscover next time
+                *g = None; // controller restarted / moved: rediscover once immediately
+            }
+            if let Some(fresh) = discover(cfg) {
+                if fresh != ctl {
+                    if let Ok((status, body)) = send(&fresh, method, path, body, IO_TIMEOUT) {
+                        return MihomoResponse { ok: (200..300).contains(&status), status, body, error: None };
+                    }
+                }
             }
             MihomoResponse { ok: false, status: 0, body: String::new(), error: Some(e) }
         }
@@ -387,6 +413,9 @@ mod tests {
     #[test]
     fn whitelist_blocks_everything_but_read_and_select() {
         assert!(allowed("GET", "/proxies/%F0%9F%87%BA%F0%9F%87%B8/delay?url=x&timeout=3000"));
+        assert!(allowed("GET", "/proxies/AI%20%2F%20Claude"));
+        assert!(allowed("PUT", "/proxies/AI%20%2F%20Claude"));
+        assert!(!allowed("GET", "/configs%2f.."));
         assert!(allowed("PUT", "/proxies/Proxy"));
         assert!(allowed("GET", "/configs"));
         assert!(!allowed("PUT", "/configs"));

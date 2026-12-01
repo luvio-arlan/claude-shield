@@ -1,6 +1,6 @@
 'use strict';
 // ───────────────────────────────────────────────────────────────
-// Storyboard · launch film (90 s of storyboard time, played back in 69 s via KNOTS). Each shot fills a frame description
+// Storyboard · launch film (90 s of storyboard time, played back in 70 s via KNOTS). Each shot fills a frame description
 // (camera, stage, modules, post) as a pure function of local time.
 // HUD typography is drawn on a 2D layer composited after post.
 // ───────────────────────────────────────────────────────────────

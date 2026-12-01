@@ -26,16 +26,17 @@ enum SystemURLRouter {
             .appendingPathComponent(".config/claude-guard/previous_default_browser")
     }
 
-    private static let oauthRedirectParams: Set<String> = [
-        "redirect_uri", "continue", "return_to", "next", "state_url", "callback"
-    ]
+    private static let embeddedURLHostRegex = try? NSRegularExpression(
+        pattern: #"https?://([a-zA-Z0-9.-]+)"#,
+        options: [.caseInsensitive]
+    )
 
     static func isClaudeURL(_ url: URL) -> Bool {
         isClaudeURL(url, depth: 0)
     }
 
     private static func isClaudeURL(_ url: URL, depth: Int) -> Bool {
-        guard depth <= 2,
+        guard depth <= 3,
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return false
         }
@@ -43,22 +44,47 @@ enum SystemURLRouter {
         if isClaudeHost(host) {
             return true
         }
-        // Only intercept known SSO/OAuth IdPs when a structured redirect parameter (up to 2 hops,
-        // e.g. Google ServiceLogin?continue=oauth2?redirect_uri=claude.ai) targets a Claude host.
-        guard isKnownOAuthIdPHost(host),
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = components.queryItems else {
+        // Only inspect known SSO/OAuth IdPs when a query/fragment redirect (including nested
+        // Google ServiceLogin -> oauth2/auth -> redirect_uri=claude.ai chains) targets a Claude host.
+        guard isKnownOAuthIdPHost(host) else {
             return false
         }
-        for item in items where oauthRedirectParams.contains(item.name.lowercased()) {
-            guard let rawVal = item.value, !rawVal.isEmpty else { continue }
-            let decoded = rawVal.removingPercentEncoding ?? rawVal
-            if let nested = URL(string: decoded) {
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            if let items = components.queryItems {
+                for item in items {
+                    guard let rawVal = item.value, !rawVal.isEmpty else { continue }
+                    if valueTargetsClaude(rawVal, depth: depth) {
+                        return true
+                    }
+                }
+            }
+            if let frag = components.fragment, !frag.isEmpty, valueTargetsClaude(frag, depth: depth) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func valueTargetsClaude(_ rawVal: String, depth: Int) -> Bool {
+        // Note: URLComponents.queryItems already percent-decodes once. Try rawVal BEFORE decoding
+        // a second time so nested URLs with `%20` (e.g. `scope=openid%20email`) don't break URL(string:).
+        var variants: [String] = [rawVal]
+        if let once = rawVal.removingPercentEncoding, once != rawVal {
+            variants.append(once)
+            if let twice = once.removingPercentEncoding, twice != once {
+                variants.append(twice)
+            }
+        }
+        for candidate in variants {
+            if containsEmbeddedClaudeHost(in: candidate) {
+                return true
+            }
+            if let nested = parseNestedURL(candidate) {
                 if let targetHost = nested.host?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(),
                    isClaudeHost(targetHost) {
                     return true
                 }
-                if depth < 2 && isClaudeURL(nested, depth: depth + 1) {
+                if depth < 3 && isClaudeURL(nested, depth: depth + 1) {
                     return true
                 }
             }
@@ -66,19 +92,42 @@ enum SystemURLRouter {
         return false
     }
 
-    private static func isClaudeHost(_ host: String) -> Bool {
+    private static func parseNestedURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let direct = URL(string: trimmed) { return direct }
+        let escaped = trimmed.replacingOccurrences(of: " ", with: "%20")
+        return URL(string: escaped)
+    }
+
+    private static func containsEmbeddedClaudeHost(in text: String) -> Bool {
+        guard let regex = embeddedURLHostRegex else { return false }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        for match in regex.matches(in: text, options: [], range: range) {
+            guard match.numberOfRanges > 1,
+                  let r = Range(match.range(at: 1), in: text) else { continue }
+            let host = String(text[r]).trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+            if isClaudeHost(host) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func isClaudeHost(_ host: String) -> Bool {
         host == "claude.ai" || host.hasSuffix(".claude.ai")
             || host == "anthropic.com" || host.hasSuffix(".anthropic.com")
             || host == "claude.com" || host.hasSuffix(".claude.com")
     }
 
-    private static func isKnownOAuthIdPHost(_ host: String) -> Bool {
+    static func isKnownOAuthIdPHost(_ host: String) -> Bool {
         host == "accounts.google.com"
+            || host == "accounts.youtube.com"
             || host == "appleid.apple.com"
             || host == "login.microsoftonline.com"
             || host == "login.live.com"
             || host == "auth0.com" || host.hasSuffix(".auth0.com")
-            || host.hasSuffix(".okta.com")
+            || host == "okta.com" || host.hasSuffix(".okta.com")
+            || host == "workos.com" || host.hasSuffix(".workos.com")
     }
 
     static func isDefaultForHTTPS() -> Bool {
@@ -103,14 +152,56 @@ enum SystemURLRouter {
         try? (bid + "\n").write(to: previousBrowserFile, atomically: true, encoding: .utf8)
     }
 
-    static func registerAsDefaultRouterIfNeeded() {
-        let appURL = Bundle.main.bundleURL
-        guard appURL.pathExtension == "app" else { return }
-        snapshotCurrentDailyBrowserIfNeeded()
-        guard !isDefaultForHTTPS() else { return }
+    static func dailyBrowserDisplayName() -> String {
+        guard let url = resolveDailyBrowserURL() else { return "日常浏览器" }
+        if let bundle = Bundle(url: url),
+           let display = (bundle.localizedInfoDictionary?["CFBundleDisplayName"] as? String)
+            ?? (bundle.infoDictionary?["CFBundleDisplayName"] as? String)
+            ?? (bundle.infoDictionary?["CFBundleName"] as? String),
+           !display.isEmpty {
+            return display
+        }
+        let name = FileManager.default.displayName(atPath: url.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+    }
 
-        NSWorkspace.shared.setDefaultApplication(at: appURL, toOpenURLsWithScheme: "http") { _ in
-            NSWorkspace.shared.setDefaultApplication(at: appURL, toOpenURLsWithScheme: "https") { _ in }
+    static func openDefaultBrowserSettings() {
+        let candidates = [
+            "x-apple.systempreferences:com.apple.Desktop-Settings.extension",
+            "x-apple.systempreferences:com.apple.preference.general"
+        ]
+        for raw in candidates {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) {
+                return
+            }
+        }
+    }
+
+    static func registerAsDefaultRouterIfNeeded(activateApp: Bool = false, completion: ((Bool) -> Void)? = nil) {
+        let appURL = Bundle.main.bundleURL
+        guard appURL.pathExtension == "app" else {
+            DispatchQueue.main.async { completion?(false) }
+            return
+        }
+        snapshotCurrentDailyBrowserIfNeeded()
+        if isDefaultForHTTPS() {
+            DispatchQueue.main.async { completion?(true) }
+            return
+        }
+        let performRegistration = {
+            if activateApp {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            // macOS 13+ applies both `http` and `https` once the user confirms the single default-browser sheet;
+            // chaining a second `"https"` call while the first dialog is pending causes duplicate system sheets.
+            NSWorkspace.shared.setDefaultApplication(at: appURL, toOpenURLsWithScheme: "http") { _ in
+                DispatchQueue.main.async { completion?(isDefaultForHTTPS()) }
+            }
+        }
+        if Thread.isMainThread {
+            performRegistration()
+        } else {
+            DispatchQueue.main.async(execute: performRegistration)
         }
     }
 

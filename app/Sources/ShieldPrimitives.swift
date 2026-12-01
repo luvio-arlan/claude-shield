@@ -7,6 +7,15 @@ enum ShieldTone {
     case good, warn, danger, info, neutral
 }
 
+/// Optional SwiftUI-only tactile sound hook (implemented in Claude Shield; stays nil in Aegis).
+enum ShieldUISoundKind {
+    case primaryTap, softTap, toggleOn, toggleOff
+}
+
+enum ShieldHapticSound {
+    @MainActor static var play: ((ShieldUISoundKind) -> Void)?
+}
+
 extension ShieldPalette {
     func color(for tone: ShieldTone) -> Color {
         switch tone {
@@ -145,7 +154,10 @@ struct ShieldSwitch: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            ShieldHapticSound.play?(isOn ? .toggleOff : .toggleOn)
+            action()
+        } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Capsule()
                     .fill(isOn ? palette.safeGreen : palette.switchTrackOff)
@@ -219,7 +231,10 @@ struct ShieldPrimaryButton: View {
     @StateObject private var hover = ShieldLocal(false)
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            ShieldHapticSound.play?(.primaryTap)
+            action()
+        } label: {
             HStack(spacing: 7) {
                 if isLoading {
                     ProgressView()
@@ -272,9 +287,11 @@ struct ShieldSecondaryButton: View {
     var body: some View {
         let isDanger = tone == .danger
         let isWarn = tone == .warn
+        let isGood = tone == .good
         let fg: Color = {
             if isDanger { return hover.value ? palette.dangerRed : palette.labelColor }
             if isWarn { return hover.value ? palette.warnAmber : palette.inkPrimary }
+            if isGood { return palette.safeGreen }
             return palette.inkPrimary
         }()
         let bg: Color = {
@@ -284,6 +301,9 @@ struct ShieldSecondaryButton: View {
             if isWarn && hover.value {
                 return palette.warnAmber.opacity(palette.isDark ? 0.16 : 0.08)
             }
+            if isGood {
+                return palette.safeGreen.opacity(hover.value ? (palette.isDark ? 0.22 : 0.14) : (palette.isDark ? 0.14 : 0.08))
+            }
             if hover.value {
                 return palette.isDark ? palette.recessedHover : palette.recessedTray
             }
@@ -292,10 +312,14 @@ struct ShieldSecondaryButton: View {
         let border: Color = {
             if isDanger && hover.value { return palette.dangerRed.opacity(0.36) }
             if isWarn && hover.value { return palette.warnAmber.opacity(0.36) }
+            if isGood { return palette.safeGreen.opacity(hover.value ? 0.52 : 0.34) }
             return hover.value ? palette.borderHover : palette.cardBorder
         }()
 
-        Button(action: action) {
+        Button {
+            ShieldHapticSound.play?(.softTap)
+            action()
+        } label: {
             HStack(spacing: 6) {
                 if isLoading {
                     ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 13, height: 13)
@@ -373,7 +397,10 @@ struct ShieldCloseButton: View {
     @StateObject private var hover = ShieldLocal(false)
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            ShieldHapticSound.play?(.softTap)
+            action()
+        } label: {
             Image(systemName: "xmark")
                 .font(.system(size: max(10, size * 0.40), weight: .semibold))
                 .foregroundColor(hover.value ? palette.inkPrimary : palette.subtleLabelColor)
@@ -451,6 +478,9 @@ struct ShieldSegmentedControl<ID: Hashable>: View {
                     palette: palette,
                     namespace: pillNS
                 ) {
+                    if item.id != selection {
+                        ShieldHapticSound.play?(.softTap)
+                    }
                     if reduceMotion {
                         onSelect(item.id)
                     } else {

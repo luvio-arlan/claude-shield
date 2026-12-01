@@ -45,17 +45,51 @@ enum AegisAddress {
     }
 }
 
+/// Isolated omnibox state so keystrokes redraw ONLY the address bar & dropdown (never tabs or web content).
+@MainActor
+final class AegisAddressState: ObservableObject {
+    @Published var text = ""
+    @Published var focusToken = 0
+}
+
+/// Isolated find-in-page state so typing in ⌘F never invalidates the toolbar, tab strip, or web view.
+@MainActor
+final class AegisFindState: ObservableObject {
+    @Published var visible = false
+    @Published var focusToken = 0
+    @Published var text = ""
+}
+
 @MainActor
 final class AegisWindowModel: ObservableObject, AegisTabHost {
+    private static let maxLiveTabsBeforeHibernation = 8
+    private static let idleHibernationSeconds: TimeInterval = 15 * 60
+
     @Published private(set) var tabs: [AegisTab] = []
     @Published var selectedID: UUID?
-    @Published var addressText = ""
-    @Published var addressFocusToken = 0
-    @Published var findVisible = false
-    @Published var findFocusToken = 0
-    @Published var findText = ""
     @Published var toast: AegisToast?
     @Published var identityPanelVisible = false
+    @Published var downloadsPanelVisible = false
+
+    let addressState = AegisAddressState()
+    let findState = AegisFindState()
+
+    var addressText: String {
+        get { addressState.text }
+        set { if addressState.text != newValue { addressState.text = newValue } }
+    }
+    var findVisible: Bool {
+        get { findState.visible }
+        set { if findState.visible != newValue { findState.visible = newValue } }
+    }
+    var findFocusToken: Int {
+        get { findState.focusToken }
+        set { findState.focusToken = newValue }
+    }
+    var findText: String {
+        get { findState.text }
+        set { if findState.text != newValue { findState.text = newValue } }
+    }
 
     var isAddressFocused = false
     let guardian: AegisGuard
@@ -65,11 +99,14 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     private var closedURLs: [URL] = []
     private var cancellables: Set<AnyCancellable> = []
     private var toastTask: Task<Void, Never>?
+    private var hibernationTask: Task<Void, Never>?
 
-    init(guardian: AegisGuard, urls: [URL?]) {
+    init(guardian: AegisGuard, urls: [URL?], deferBackgroundTabs: Bool = false) {
         self.guardian = guardian
         let initial = urls.isEmpty ? [nil] : urls
-        tabs = initial.map { AegisTab(url: $0, host: nil) }
+        tabs = initial.enumerated().map { idx, url in
+            AegisTab(url: url, host: nil, deferred: deferBackgroundTabs && idx > 0)
+        }
         tabs.forEach { $0.host = self }
         selectedID = tabs.first?.id
         syncAddress()
@@ -83,11 +120,16 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
             }
             .store(in: &cancellables)
         tabs.forEach { $0.activatePendingIfReady() }
+        startHibernationLoop()
     }
 
     var selected: AegisTab? { tabs.first { $0.id == selectedID } ?? tabs.first }
     var hostWindow: NSWindow? { window }
     var guardReady: Bool { guardian.isReady }
+    var contentFrame: NSRect {
+        let rect = window?.contentLayoutRect ?? NSRect(x: 0, y: 0, width: 1280, height: 820)
+        return NSRect(x: 0, y: 0, width: max(720, rect.width), height: max(390, rect.height - 90))
+    }
 
     // MARK: AegisTabHost
 
@@ -99,6 +141,41 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         if select { selectTab(tab.id) }
         onChange?()
         return tab
+    }
+
+    /// Add a lazily restored background tab (0 WebContent XPC until clicked).
+    @discardableResult
+    func openDeferredTab(url: URL) -> AegisTab {
+        let tab = AegisTab(url: url, host: self, deferred: true)
+        tabs.append(tab)
+        return tab
+    }
+
+    private func startHibernationLoop() {
+        hibernationTask?.cancel()
+        hibernationTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.hibernateIdleTabsIfNeeded()
+            }
+        }
+    }
+
+    func hibernateIdleTabsIfNeeded() {
+        let liveTabs = tabs.filter { $0.webView != nil }
+        guard liveTabs.count > Self.maxLiveTabsBeforeHibernation else { return }
+        let now = Date()
+        let activeID = selectedID
+        let candidates = liveTabs
+            .filter { $0.id != activeID }
+            .sorted { $0.lastActiveAt < $1.lastActiveAt }
+        var remaining = liveTabs.count
+        for tab in candidates where remaining > Self.maxLiveTabsBeforeHibernation {
+            if tab.hibernateIfEligible(now: now, idleThreshold: Self.idleHibernationSeconds) {
+                remaining -= 1
+            }
+        }
     }
 
     func adoptPopup(configuration: WKWebViewConfiguration, opener: AegisTab) -> WKWebView {
@@ -143,7 +220,10 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func tabDidChange(_ tab: AegisTab) {
         if tab.id == selectedID && !isAddressFocused { syncAddress() }
-        if tab.id == selectedID { window?.title = tab.title }
+        if tab.id == selectedID, window?.title != tab.title { window?.title = tab.title }
+    }
+
+    func tabSessionDidChange(_ tab: AegisTab) {
         onChange?()
     }
 
@@ -184,11 +264,14 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     // MARK: Commands
 
     func selectTab(_ id: UUID) {
-        selectedID = id
-        syncAddress()
+        selected?.lastActiveAt = Date()
+        if selectedID != id { selectedID = id }
         if let tab = selected {
-            window?.title = tab.title
+            tab.activateIfSelected()
+            if window?.title != tab.title { window?.title = tab.title }
         }
+        syncAddress()
+        hibernateIdleTabsIfNeeded()
     }
 
     func selectTab(index: Int) {
@@ -205,6 +288,31 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func closeSelectedTab() {
         if let tab = selected { closeTab(tab) }
+    }
+
+    func duplicateTab(_ tab: AegisTab) {
+        openTab(url: tab.sessionURL, select: true, after: tab)
+    }
+
+    func closeOtherTabs(keeping survivor: AegisTab) {
+        let others = tabs.filter { $0.id != survivor.id }
+        for tab in others {
+            if let url = tab.sessionURL {
+                closedURLs.append(url)
+                if closedURLs.count > 30 { closedURLs.removeFirst() }
+            }
+            tab.tearDown()
+        }
+        tabs = tabs.filter { $0.id == survivor.id }
+        selectTab(survivor.id)
+        onChange?()
+    }
+
+    func copyTabURL(_ tab: AegisTab) {
+        guard let url = tab.sessionURL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        presentToast("已复制页面网址")
     }
 
     func reopenClosedTab() {
@@ -261,15 +369,17 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     }
 
     func focusAddressBar() {
-        addressFocusToken &+= 1
+        addressState.focusToken &+= 1
     }
 
     func syncAddress() {
-        guard let tab = selected else {
-            addressText = ""
-            return
+        let next: String
+        if let tab = selected {
+            next = tab.isStartPage ? "" : (tab.sessionURL?.absoluteString ?? "")
+        } else {
+            next = ""
         }
-        addressText = tab.isStartPage ? "" : (tab.sessionURL?.absoluteString ?? "")
+        if addressState.text != next { addressState.text = next }
     }
 
     var sessionURLs: [String] {
@@ -277,13 +387,15 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     }
 
     func dismissFind() {
-        findVisible = false
+        findState.visible = false
         selected?.clearFind()
     }
 
     func tearDownAll() {
         toastTask?.cancel()
         toastTask = nil
+        hibernationTask?.cancel()
+        hibernationTask = nil
         tabs.forEach { $0.tearDown() }
         tabs.removeAll()
         cancellables.removeAll()

@@ -86,14 +86,29 @@ extension ShieldPopoverView {
                     ok: tzKnown && (vm.purity?.timezone_aligned ?? false),
                     dim: !tzKnown
                 )
-                metricTile(
+                let wantsAegisOAuth = vm.aegisStatus?.oauth_takeover ?? true
+                let needsRouterAuth = d.oauth_locked && wantsAegisOAuth && !vm.isSystemURLRouterActive
+                let loginTile = metricTile(
                     icon: "person.badge.key.fill",
                     title: "Claude 登录",
-                    value: d.oauth_locked
-                        ? ((vm.aegisStatus?.oauth_takeover ?? true) ? "在 Aegis 打开" : "仅复制链接")
-                        : "未接管",
-                    ok: d.oauth_locked
+                    value: !d.oauth_locked
+                        ? "未接管"
+                        : (wantsAegisOAuth
+                            ? (vm.isSystemURLRouterActive ? "在 Aegis 打开" : "点此授权接管")
+                            : "仅复制链接"),
+                    ok: vm.isDesktopLoginTakeoverVerified
                 )
+                if needsRouterAuth {
+                    Button {
+                        vm.enableSystemURLRouter()
+                    } label: {
+                        loginTile
+                    }
+                    .buttonStyle(ShieldTonalPressStyle())
+                    .help("点击授权 Claude Shield 接管桌面版 Google 登录（其他网页仍用 \(vm.dailyBrowserName)）")
+                } else {
+                    loginTile
+                }
             }
             HStack(spacing: 8) {
                 metricTile(

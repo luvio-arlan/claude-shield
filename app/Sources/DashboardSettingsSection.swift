@@ -241,6 +241,17 @@ extension ShieldDashboardView {
                     events.weeklyDigestEnabled.toggle()
                 }
 
+                Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
+
+                policyRow(
+                    icon: "speaker.wave.2.fill",
+                    title: "界面交互与卡册音效",
+                    subtitle: "微动触感与九品宋韵卡册专属声景，闲置自动释放零内存",
+                    isOn: soundEngine.isEnabled
+                ) {
+                    soundEngine.toggleEnabled()
+                }
+
                 Rectangle().fill(dividerColor).frame(height: 1)
 
                 HStack(spacing: 10) {

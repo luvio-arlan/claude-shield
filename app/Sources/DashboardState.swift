@@ -51,26 +51,29 @@ final class SetupWizardState: ObservableObject {
     }
 
     func syncFromSnapshot(_ snapshot: TelemetrySnapshot) {
-        guard !isApplying && !isDetecting else { return }
+        guard !isApplying && !isDetecting && !isSavingPreferences else { return }
         if !isFirstRun {
             if snapshot.expected_ip != "未配置" && snapshot.expected_ip != "检测中..." {
-                if expectedIP.isEmpty || expectedIP == lastSyncedIP {
+                if (expectedIP.isEmpty || expectedIP == lastSyncedIP) && expectedIP != snapshot.expected_ip {
                     expectedIP = snapshot.expected_ip
                 }
                 lastSyncedIP = snapshot.expected_ip
             }
             let snapPort = String(snapshot.proxy_port)
-            if proxyPortText == lastSyncedPort {
+            if proxyPortText == lastSyncedPort && proxyPortText != snapPort {
                 proxyPortText = snapPort
             }
             lastSyncedPort = snapPort
-            if targetTZ == lastSyncedTZ {
+            if targetTZ == lastSyncedTZ && targetTZ != snapshot.target_tz {
                 targetTZ = snapshot.target_tz
             }
             lastSyncedTZ = snapshot.target_tz
-            hideOriginal = snapshot.defenses.hideOriginalPreference
-            enableAutostart = snapshot.defenses.login_item_enabled
-            enableDailyPatrol = snapshot.defenses.daily_patrol_enabled
+            let nextHide = snapshot.defenses.hideOriginalPreference
+            if hideOriginal != nextHide { hideOriginal = nextHide }
+            let nextAuto = snapshot.defenses.login_item_enabled
+            if enableAutostart != nextAuto { enableAutostart = nextAuto }
+            let nextPatrol = snapshot.defenses.daily_patrol_enabled
+            if enableDailyPatrol != nextPatrol { enableDailyPatrol = nextPatrol }
         }
     }
 
@@ -95,7 +98,7 @@ final class SetupWizardState: ObservableObject {
         }
         if let info = detectedInfo, info.exit_ip == ip {
             let cc = info.country_code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            if TelemetrySnapshot.blockedRegions.contains(cc) {
+            if TelemetrySnapshot.blockedRegions.contains(cc) || TelemetrySnapshot.extraUnsupportedRegions.contains(cc) {
                 errorMessage = "当前检测到的出口位于 Claude 不支持的地区（\(cc)），请先在代理软件中切换到美国、日本、新加坡或欧洲等支持地区的节点后再重新检测。"
                 return false
             }
@@ -211,8 +214,11 @@ final class SetupWizardState: ObservableObject {
                 if let freshProfiles { vm.profileStore = freshProfiles }
                 if let freshAegis { vm.applyAegisStatus(freshAegis) }
                 if freshAegis?.oauth_takeover ?? true {
-                    SystemURLRouter.registerAsDefaultRouterIfNeeded()
+                    SystemURLRouter.registerAsDefaultRouterIfNeeded { _ in
+                        Task { @MainActor in vm.refreshSystemURLRouterStatus() }
+                    }
                 }
+                vm.refreshSystemURLRouterStatus()
                 vm.ensureConfigWatchers()
                 vm.refresh(force: true, mode: .full, resetPool: true)
                 vm.refreshPurity(silent: true)
@@ -467,6 +473,8 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         }
         self.wizardState = nil
         boundViewModel?.setDashboardVisible(false)
+        ShieldSoundEngine.shared.stopCardSound()
+        ShieldSoundEngine.shared.purgeCache()
         setDockVisible(false)
     }
 

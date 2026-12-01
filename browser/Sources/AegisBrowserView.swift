@@ -6,7 +6,7 @@ import WebKit
 
 struct AegisBrowserView: View {
     @ObservedObject var model: AegisWindowModel
-    @ObservedObject var guardian: AegisGuard
+    let guardian: AegisGuard
     @Environment(\.colorScheme) private var colorScheme
 
     private var palette: ShieldPalette { ShieldPalette(isDark: colorScheme == .dark) }
@@ -35,36 +35,117 @@ struct AegisBrowserView: View {
     }
 }
 
-// MARK: Tab strip (flush top, explicit 82pt clearance for macOS traffic lights)
+// MARK: Tab strip (flush top, explicit 82pt clearance for macOS traffic lights, zero mid-letter clipping)
 
 private struct AegisTabStrip: View {
     @ObservedObject var model: AegisWindowModel
     let palette: ShieldPalette
 
+    private static let trafficLightClearance: CGFloat = 82
+    private static let trailingPadding: CGFloat = 10
+    private static let newTabReserve: CGFloat = 38
+    private static let dragTailReserve: CGFloat = 44
+    private static let tabSpacing: CGFloat = 4
+    private static let minTabWidth: CGFloat = 128
+    private static let maxTabWidth: CGFloat = 224
+
     var body: some View {
-        HStack(spacing: 6) {
-            Color.clear.frame(width: 82)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(model.tabs) { tab in
-                        AegisTabItem(
-                            tab: tab,
-                            isActive: tab.id == model.selectedID,
-                            palette: palette,
-                            onSelect: { model.selectTab(tab.id) },
-                            onClose: { model.closeTab(tab) }
-                        )
+        GeometryReader { geo in
+            let avail = max(
+                Self.minTabWidth,
+                geo.size.width - Self.trafficLightClearance - Self.trailingPadding - Self.newTabReserve - Self.dragTailReserve
+            )
+            let count = max(1, model.tabs.count)
+            let totalGaps = CGFloat(max(0, count - 1)) * Self.tabSpacing
+            let naturalWidth = floor((avail - totalGaps) / CGFloat(count))
+            let tabWidth = min(Self.maxTabWidth, max(Self.minTabWidth, naturalWidth))
+            let totalTabsWidth = CGFloat(count) * tabWidth + totalGaps
+            let needsScroll = totalTabsWidth > avail + 1
+
+            ZStack(alignment: .leading) {
+                AegisWindowDragArea()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                HStack(spacing: 6) {
+                    Color.clear
+                        .frame(width: Self.trafficLightClearance)
+                        .allowsHitTesting(false)
+
+                    if needsScroll {
+                        ScrollViewReader { proxy in
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                tabRow(tabWidth: tabWidth)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 5)
+                            }
+                            .frame(width: avail, height: 42)
+                            .overlay(alignment: .leading) {
+                                LinearGradient(colors: [palette.sidebarBg, palette.sidebarBg.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: 8)
+                                    .allowsHitTesting(false)
+                            }
+                            .overlay(alignment: .trailing) {
+                                LinearGradient(colors: [palette.sidebarBg.opacity(0), palette.sidebarBg], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: 12)
+                                    .allowsHitTesting(false)
+                            }
+                            .onAppear {
+                                if let id = model.selectedID {
+                                    proxy.scrollTo(id, anchor: .trailing)
+                                }
+                            }
+                            .onChange(of: model.selectedID) { _, newID in
+                                guard let newID else { return }
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    proxy.scrollTo(newID, anchor: .center)
+                                }
+                            }
+                        }
+                    } else {
+                        tabRow(tabWidth: tabWidth)
+                            .padding(.vertical, 5)
                     }
+
+                    AegisNewTabButton(palette: palette) {
+                        model.openTab(url: nil)
+                        model.focusAddressBar()
+                    }
+
+                    Color.clear
+                        .frame(minWidth: Self.dragTailReserve, maxWidth: .infinity, maxHeight: .infinity)
+                        .allowsHitTesting(false)
                 }
-                .padding(.vertical, 5)
+                .padding(.trailing, Self.trailingPadding)
             }
-            AegisNewTabButton(palette: palette) { model.openTab(url: nil) }
-            AegisWindowDragArea()
-                .frame(minWidth: 24, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.trailing, 10)
         .background(palette.sidebarBg)
         .overlay(alignment: .bottom) { Rectangle().fill(palette.dividerColor).frame(height: 1) }
+    }
+
+    private func tabRow(tabWidth: CGFloat) -> some View {
+        let tabs = model.tabs
+        return HStack(spacing: Self.tabSpacing) {
+            ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+                let active = tab.id == model.selectedID
+                let nextActive = (idx + 1 < tabs.count) && (tabs[idx + 1].id == model.selectedID)
+                let showTrailingDivider = !active && !nextActive && idx < tabs.count - 1
+                AegisTabItem(
+                    tab: tab,
+                    width: tabWidth,
+                    isActive: active,
+                    showTrailingDivider: showTrailingDivider,
+                    canCloseOthers: tabs.count > 1,
+                    palette: palette,
+                    onSelect: { model.selectTab(tab.id) },
+                    onClose: { model.closeTab(tab) },
+                    onReload: { tab.reload() },
+                    onDuplicate: { model.duplicateTab(tab) },
+                    onCopyURL: { model.copyTabURL(tab) },
+                    onCloseOthers: { model.closeOtherTabs(keeping: tab) }
+                )
+                .id(tab.id)
+            }
+        }
     }
 }
 
@@ -104,44 +185,55 @@ private struct AegisWindowDragArea: NSViewRepresentable {
 
 private struct AegisTabItem: View {
     @ObservedObject var tab: AegisTab
+    let width: CGFloat
     let isActive: Bool
+    let showTrailingDivider: Bool
+    let canCloseOthers: Bool
     let palette: ShieldPalette
     let onSelect: () -> Void
     let onClose: () -> Void
+    let onReload: () -> Void
+    let onDuplicate: () -> Void
+    let onCopyURL: () -> Void
+    let onCloseOthers: () -> Void
     @StateObject private var hovering = AegisLocal(false)
 
     var body: some View {
+        let showClose = isActive || hovering.value
         HStack(spacing: 4) {
             Button(action: onSelect) {
                 HStack(spacing: 7) {
                     AegisFavicon(tab: tab, palette: palette)
+                        .fixedSize()
                     Text(tab.title)
                         .font(isActive ? ShieldType.captionSemibold : ShieldType.captionMedium)
                         .foregroundColor(isActive ? palette.inkPrimary : palette.labelColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Spacer(minLength: 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundColor(palette.subtleLabelColor)
-                    .frame(width: 19, height: 19)
-                    .background(Circle().fill(hovering.value ? palette.recessedTray : Color.clear))
-                    .contentShape(Circle())
+            if showClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(palette.subtleLabelColor)
+                        .frame(width: 19, height: 19)
+                        .background(Circle().fill(hovering.value ? palette.recessedHover : Color.clear))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(ShieldTonalPressStyle())
+                .fixedSize()
+                .help("关闭标签页 (⌘W)")
             }
-            .buttonStyle(ShieldTonalPressStyle())
-            .opacity(isActive || hovering.value ? 1 : 0)
-            .help("关闭标签页 (⌘W)")
         }
-        .padding(.leading, 11)
-        .padding(.trailing, 6)
-        .frame(minWidth: 132, idealWidth: 204, maxWidth: 230, minHeight: 32, maxHeight: 32)
+        .padding(.leading, 10)
+        .padding(.trailing, showClose ? 6 : 10)
+        .frame(width: width, height: 32)
         .background(
             RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                 .fill(isActive ? palette.cardSurface : (hovering.value ? palette.recessedTray : Color.clear))
@@ -151,8 +243,30 @@ private struct AegisTabItem: View {
             RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                 .strokeBorder(isActive ? palette.cardBorder : Color.clear, lineWidth: 0.75)
         )
+        .clipShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
+        .overlay(alignment: .trailing) {
+            if showTrailingDivider && !hovering.value {
+                Rectangle()
+                    .fill(palette.dividerColor)
+                    .frame(width: 1, height: 14)
+                    .offset(x: 2.5)
+                    .allowsHitTesting(false)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
         .onHover { hovering.value = $0 }
+        .contextMenu {
+            if !tab.isStartPage {
+                Button("重新加载标签页", action: onReload)
+                Button("复制网址", action: onCopyURL)
+                Button("复制标签页", action: onDuplicate)
+                Divider()
+            }
+            if canCloseOthers {
+                Button("关闭其他标签页", action: onCloseOthers)
+            }
+            Button("关闭标签页", action: onClose)
+        }
         .help(tab.url?.absoluteString ?? tab.title)
     }
 }
@@ -160,6 +274,17 @@ private struct AegisTabItem: View {
 struct AegisFavicon: View {
     @ObservedObject var tab: AegisTab
     let palette: ShieldPalette
+
+    private func hostTint(_ host: String) -> Color {
+        let lower = host.lowercased()
+        if lower.contains("claude.ai") || lower.contains("anthropic.com") || lower.contains("claude.com") {
+            return palette.claudeSpark
+        }
+        let tokens = ["jade", "indigo", "teal", "violet", "amber", "coral"]
+        var hash: UInt64 = 5381
+        for b in lower.utf8 { hash = ((hash << 5) &+ hash) &+ UInt64(b) }
+        return palette.profileColor(tokens[Int(hash % UInt64(tokens.count))])
+    }
 
     var body: some View {
         ZStack {
@@ -170,12 +295,14 @@ struct AegisFavicon: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(palette.safeGreen)
             } else {
-                let letter = tab.displayHost.replacingOccurrences(of: "www.", with: "").prefix(1).uppercased()
+                let cleanHost = tab.displayHost.replacingOccurrences(of: "www.", with: "")
+                let letter = cleanHost.prefix(1).uppercased()
+                let tint = hostTint(cleanHost)
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(palette.titaniumAccent.opacity(0.15))
+                    .fill(tint.opacity(palette.isDark ? 0.22 : 0.14))
                 Text(letter.isEmpty ? "·" : letter)
                     .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundColor(palette.titaniumAccent)
+                    .foregroundColor(tint)
             }
         }
         .frame(width: 17, height: 17)
@@ -210,30 +337,35 @@ private struct AegisContentArea: View {
     let palette: ShieldPalette
 
     var body: some View {
+        let overlayBlocking = !tab.isStartPage && (!guardian.isReady || tab.failure != nil)
         ZStack(alignment: .top) {
+            // Keep live WebViews mounted & hidden rather than removed on tab switch: 0ms switch, zero layer flash.
+            AegisWebContainer(
+                liveWebViews: model.tabs.compactMap(\.webView),
+                activeWebView: (tab.isStartPage || overlayBlocking) ? nil : tab.webView
+            )
+            .allowsHitTesting(!tab.isStartPage && !overlayBlocking)
+
             if tab.isStartPage {
                 AegisStartPage(model: model, guardian: guardian, palette: palette)
-            } else {
-                AegisWebContainer(webView: tab.webView)
-                if let failure = tab.failure, guardian.isReady {
-                    AegisNoticePanel(
-                        icon: "wifi.exclamationmark",
-                        badge: "加载受阻",
-                        tint: palette.warnAmber,
-                        isCritical: false,
-                        title: failure.title,
-                        detail: failure.detail,
-                        metrics: [
-                            ("当前页面", failure.url?.host ?? "—"),
-                            ("保护通道", guardian.statusDetail)
-                        ],
-                        primary: ("重新加载", { tab.reload() }),
-                        secondary: ("返回主页", { model.goHomeSelected() }),
-                        palette: palette
-                    )
-                } else if !guardian.isReady {
-                    AegisGuardPanel(model: model, guardian: guardian, palette: palette)
-                }
+            } else if let failure = tab.failure, guardian.isReady {
+                AegisNoticePanel(
+                    icon: "wifi.exclamationmark",
+                    badge: "加载受阻",
+                    tint: palette.warnAmber,
+                    isCritical: false,
+                    title: failure.title,
+                    detail: failure.detail,
+                    metrics: [
+                        ("当前页面", failure.url?.host ?? "—"),
+                        ("保护通道", guardian.statusDetail)
+                    ],
+                    primary: ("重新加载", { tab.reload() }),
+                    secondary: ("返回主页", { model.goHomeSelected() }),
+                    palette: palette
+                )
+            } else if !guardian.isReady {
+                AegisGuardPanel(model: model, guardian: guardian, palette: palette)
             }
             AegisLoadingProgressBar(
                 progress: tab.progressModel,
@@ -244,20 +376,34 @@ private struct AegisContentArea: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .topTrailing) {
-            if model.findVisible && !tab.isStartPage {
-                AegisFindBar(model: model, palette: palette)
+            AegisFindOverlay(model: model, findState: model.findState, isStartPage: tab.isStartPage, palette: palette)
+        }
+    }
+}
+
+private struct AegisFindOverlay: View {
+    let model: AegisWindowModel
+    @ObservedObject var findState: AegisFindState
+    let isStartPage: Bool
+    let palette: ShieldPalette
+
+    var body: some View {
+        Group {
+            if findState.visible && !isStartPage {
+                AegisFindBar(model: model, findState: findState, palette: palette)
                     .padding(.top, 12)
                     .padding(.trailing, 16)
                     .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .topTrailing)))
             }
         }
-        .animation(ShieldMotion.modalEase, value: model.findVisible)
+        .animation(ShieldMotion.modalEase, value: findState.visible)
     }
 }
 
-/// Hosts the selected tab's live WKWebView without ever recreating it.
+/// Keeps all live tab WKWebViews mounted (hiding inactive ones) so tab switches are 0ms with zero CALayer teardown flash.
 struct AegisWebContainer: NSViewRepresentable {
-    let webView: WKWebView?
+    let liveWebViews: [WKWebView]
+    let activeWebView: WKWebView?
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
@@ -266,15 +412,26 @@ struct AegisWebContainer: NSViewRepresentable {
     }
 
     func updateNSView(_ container: NSView, context: Context) {
-        guard let webView else {
-            container.subviews.forEach { $0.removeFromSuperview() }
-            return
+        let liveSet = Set(liveWebViews.map(ObjectIdentifier.init))
+        for sub in container.subviews {
+            if let wv = sub as? WKWebView, !liveSet.contains(ObjectIdentifier(wv)) {
+                wv.removeFromSuperview()
+            }
         }
-        if webView.superview !== container {
-            container.subviews.forEach { $0.removeFromSuperview() }
-            webView.frame = container.bounds
-            webView.autoresizingMask = [.width, .height]
-            container.addSubview(webView)
+        if let active = activeWebView {
+            if active.superview !== container {
+                active.frame = container.bounds
+                active.autoresizingMask = [.width, .height]
+                container.addSubview(active)
+            } else if active.frame != container.bounds {
+                active.frame = container.bounds
+            }
+        }
+        for sub in container.subviews {
+            let shouldShow = (sub === activeWebView)
+            if sub.isHidden == shouldShow {
+                sub.isHidden = !shouldShow
+            }
         }
     }
 }
@@ -419,6 +576,22 @@ private struct AegisGuardPanel: View {
                 detail: guardian.statusDetail,
                 metrics: [("已绑定节点", expected), ("固定时区", tz)],
                 primary: nil,
+                secondary: ("返回主页", { model.goHomeSelected() }),
+                palette: palette
+            )
+        case .reconnecting:
+            AegisNoticePanel(
+                icon: "wifi",
+                badge: "网络切换保护",
+                tint: palette.titaniumAccent,
+                isCritical: false,
+                title: "正在等待新网络就绪",
+                detail: "\(guardian.statusDetail)。切换期间连接已静默隔离，新网络连通后页面会自动继续。",
+                metrics: [
+                    ("已绑定节点", expected),
+                    ("当前身份", guardian.identity?.profile_name ?? tz)
+                ],
+                primary: ("立即重试", { model.recheckExit() }),
                 secondary: ("返回主页", { model.goHomeSelected() }),
                 palette: palette
             )

@@ -263,6 +263,7 @@ extension ShieldViewModel {
         if let ip = recordIP {
             RustCoreBridge.saveLastLaunchIP(ip)
         }
+        maybePromptSystemURLRouterBeforeDesktopLaunch()
 
         let skipGate = force || gateAlreadyPassed
         showToast(force ? "已忽略告警并安全启动 Claude 桌面版" : "检测通过，正在启动 Claude 桌面版…")
@@ -483,6 +484,7 @@ extension ShieldViewModel {
             await MainActor.run {
                 if let gate { self.gateStatus = gate }
                 if let aegis { self.applyAegisStatus(aegis) }
+                self.refreshSystemURLRouterStatus()
                 if let report, report.configured, report.gate_running, !report.actions.isEmpty, self.isUIVisible {
                     self.showToast(report.actions.joined(separator: " · "))
                 }
@@ -491,6 +493,7 @@ extension ShieldViewModel {
     }
 
     func refreshProtectionStatus() {
+        refreshSystemURLRouterStatus()
         Task.detached(priority: .utility) {
             let gate = RustCoreBridge.fetchGateDaemonStatus()
             let pf = RustCoreBridge.fetchPfStatus()
@@ -688,6 +691,64 @@ extension ShieldViewModel {
         }
     }
 
+    func refreshSystemURLRouterStatus() {
+        let active = SystemURLRouter.isDefaultForHTTPS()
+        if !active {
+            SystemURLRouter.snapshotCurrentDailyBrowserIfNeeded()
+        }
+        let browser = SystemURLRouter.dailyBrowserDisplayName()
+        if isSystemURLRouterActive != active {
+            isSystemURLRouterActive = active
+        }
+        if dailyBrowserName != browser {
+            dailyBrowserName = browser
+        }
+    }
+
+    func enableSystemURLRouter(showAlreadyActiveToast: Bool = true) {
+        SystemURLRouter.snapshotCurrentDailyBrowserIfNeeded()
+        refreshSystemURLRouterStatus()
+        let browser = dailyBrowserName
+        if isSystemURLRouterActive {
+            if showAlreadyActiveToast {
+                showToast("桌面版登录接管已生效（其他网页照常用 \(browser)）")
+            }
+            return
+        }
+        showToast("弹窗点「使用 Claude Shield」即可，其他网页仍用 \(browser)")
+        SystemURLRouter.registerAsDefaultRouterIfNeeded(activateApp: true) { [weak self] ok in
+            guard let self else { return }
+            self.refreshSystemURLRouterStatus()
+            if ok {
+                self.showToast("已开启 Claude 登录接管，日常网页仍用 \(self.dailyBrowserName)")
+                return
+            }
+            // macOS may settle LaunchServices slightly after the user confirms the alert.
+            self.routerRecheckTask?.cancel()
+            self.routerRecheckTask = Task { @MainActor [weak self] in
+                for delayNs in [1_200_000_000 as UInt64, 2_500_000_000 as UInt64] {
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    guard !Task.isCancelled, let self else { return }
+                    let wasActive = self.isSystemURLRouterActive
+                    self.refreshSystemURLRouterStatus()
+                    if !wasActive && self.isSystemURLRouterActive {
+                        self.showToast("已开启 Claude 登录接管，日常网页仍用 \(self.dailyBrowserName)")
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    func maybePromptSystemURLRouterBeforeDesktopLaunch() {
+        guard (aegisStatus?.oauth_takeover ?? true) else { return }
+        refreshSystemURLRouterStatus()
+        guard !isSystemURLRouterActive else { return }
+        guard Date().timeIntervalSince(lastAutoRouterPromptAt) >= 600 else { return }
+        lastAutoRouterPromptAt = Date()
+        enableSystemURLRouter(showAlreadyActiveToast: false)
+    }
+
     func setOAuthTakeover(_ enabled: Bool) {
         if let current = aegisStatus {
             aegisStatus = AegisStatusModel(
@@ -698,13 +759,24 @@ extension ShieldViewModel {
             )
         }
         if enabled {
-            SystemURLRouter.registerAsDefaultRouterIfNeeded()
+            enableSystemURLRouter(showAlreadyActiveToast: false)
+        } else if SystemURLRouter.isDefaultForHTTPS() {
+            Task.detached(priority: .userInitiated) {
+                SystemURLRouter.restorePreviousDefaultBrowser()
+                await MainActor.run { [weak self] in
+                    self?.refreshSystemURLRouterStatus()
+                }
+            }
         }
         Task.detached(priority: .userInitiated) {
             let updated = RustCoreBridge.setOAuthTakeover(enabled)
             await MainActor.run {
                 if let updated { self.applyAegisStatus(updated) }
-                self.showToast(enabled ? "Claude 登录与授权将自动在 Aegis 中打开" : "Claude 登录链接将只复制到剪贴板")
+                if !enabled {
+                    self.showToast("Claude 登录链接将只复制到剪贴板，已恢复默认浏览器")
+                } else if self.isSystemURLRouterActive {
+                    self.showToast("Claude 登录与授权将自动在 Aegis 中打开")
+                }
             }
         }
     }

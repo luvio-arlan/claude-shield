@@ -12,6 +12,22 @@ struct SpacePurifySheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var purify = SpacePurifyState()
     @StateObject private var appeared = LocalState(false)
+    @StateObject private var isDismissing = LocalState(false)
+
+    private func dismissAnimated() {
+        guard !isDismissing.value else { return }
+        isDismissing.value = true
+        ShieldSoundEngine.shared.play(.sheetClose)
+        appeared.value = false
+        if reduceMotion {
+            onClose()
+            return
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 185_000_000)
+            onClose()
+        }
+    }
 
     private let stageLabels = ["痕迹透视", "空间净尘", "换新出口", "澄明启程"]
 
@@ -31,6 +47,8 @@ struct SpacePurifySheet: View {
             ZStack {
                 Color.black.opacity(palette.isDark ? 0.48 : 0.28)
                     .ignoresSafeArea()
+                    .opacity(appeared.value ? 1 : 0)
+                    .animation(appeared.value ? .easeOut(duration: 0.22) : .easeIn(duration: 0.17), value: appeared.value)
 
                 VStack(alignment: .leading, spacing: 18) {
                     sheetHeader
@@ -78,9 +96,16 @@ struct SpacePurifySheet: View {
             purify.resetForProfile(profile)
             purify.runScan(profileID: profile.id)
             nodeSwitcher.refreshSelectorGroups()
+            ShieldSoundEngine.shared.play(.sheetOpen)
             appeared.value = true
         }
+        .onChange(of: purify.stage) { stage in
+            if stage == .complete {
+                ShieldSoundEngine.shared.play(.successChime)
+            }
+        }
         .onDisappear {
+            purify.releasePurifyPauseIfNeeded(vm: vm)
             purify.cancelTasks()
         }
     }
@@ -112,7 +137,7 @@ struct SpacePurifySheet: View {
             if !purify.isExecuting {
                 ShieldCloseButton(palette: palette) {
                     purify.releasePurifyPauseIfNeeded(vm: vm)
-                    onClose()
+                    dismissAnimated()
                 }
             }
         }
@@ -251,47 +276,50 @@ struct SpacePurifySheet: View {
             }
 
             // Optional direct mihomo node picker when local controller is available
-            if !availableNodes.isEmpty, let group = resolvedGroup {
+            if !nodeSwitcher.selectorGroups.isEmpty, let group = resolvedGroup {
+                let othersOccupied: [String: String] = Dictionary(
+                    (vm.profileStore?.profiles ?? [])
+                        .filter { $0.id != profile.id }
+                        .compactMap { p in p.mihomo_node.map { ($0, p.name) } },
+                    uniquingKeysWith: { first, _ in first }
+                )
                 VStack(alignment: .leading, spacing: 8) {
                     Text("直接选择一个新代理节点（策略组：\(group)）")
                         .font(ShieldType.captionSemibold)
                         .foregroundColor(palette.labelColor)
 
                     HStack(spacing: 10) {
-                        Menu {
-                            ForEach(availableNodes, id: \.self) { node in
-                                Button(node == profile.mihomo_node ? "\(node)（旧节点）" : node) {
-                                    purify.selectedGroup = group
-                                    purify.selectedNode = node
-                                    purify.measureCandidateExit(port: profile.proxy_port, group: group, node: node)
-                                }
-                            }
-                        } label: {
-                            HStack {
-                                Image(systemName: "arrow.triangle.branch")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(palette.titaniumAccent)
-                                Text(purify.selectedNode ?? "点击选择新节点")
-                                    .font(ShieldType.body2Medium)
-                                    .foregroundColor(palette.inkPrimary)
-                                    .lineLimit(1)
-                                Spacer()
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(palette.subtleLabelColor)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.recessedTray))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
-                        }
-                        .menuStyle(.borderlessButton)
+                        ShieldProxyNodePicker(
+                            selectedGroup: group,
+                            selectedNode: purify.selectedNode,
+                            selectorGroups: nodeSwitcher.selectorGroups,
+                            nodes: availableNodes,
+                            currentProxyNode: nodeSwitcher.groupCurrentNode[group],
+                            nodeMeta: nodeSwitcher.nodeMeta,
+                            occupiedNodes: othersOccupied,
+                            avoidNode: profile.mihomo_node,
+                            placeholder: "选择全新代理节点…",
+                            allowUnbound: false,
+                            isLoading: nodeSwitcher.isLoadingGroups,
+                            palette: palette,
+                            onSelectGroup: { nextGroup in
+                                purify.selectedGroup = nextGroup
+                                purify.selectedNode = nil
+                            },
+                            onSelectNode: { node in
+                                guard let node else { return }
+                                purify.selectedGroup = group
+                                purify.selectedNode = node
+                                purify.measureCandidateExit(port: profile.proxy_port, group: group, node: node)
+                            },
+                            onRefreshNodes: { nodeSwitcher.refreshSelectorGroups() }
+                        )
 
                         ShieldSecondaryButton(
                             title: purify.isMeasuringExit ? "测出口中…" : "测试当前出口",
                             icon: "antenna.radiowaves.left.and.right",
                             isLoading: purify.isMeasuringExit,
-                            height: 36,
+                            height: 40,
                             palette: palette
                         ) {
                             purify.measureCandidateExit(port: profile.proxy_port, group: purify.selectedGroup, node: purify.selectedNode)
@@ -408,7 +436,7 @@ struct SpacePurifySheet: View {
         HStack(spacing: 10) {
             switch purify.stage {
             case .scan:
-                ShieldGhostButton(title: "暂不清理", palette: palette, action: onClose)
+                ShieldGhostButton(title: "暂不清理", palette: palette, action: dismissAnimated)
                 Spacer()
                 ShieldSecondaryButton(
                     title: purify.isScanning ? "扫描中…" : "重新扫描",
@@ -468,7 +496,7 @@ struct SpacePurifySheet: View {
             case .complete:
                 ShieldSecondaryButton(title: "返回身份空间", height: 34, palette: palette) {
                     purify.releasePurifyPauseIfNeeded(vm: vm)
-                    onClose()
+                    dismissAnimated()
                 }
                 Spacer()
                 ShieldPrimaryButton(
@@ -478,7 +506,7 @@ struct SpacePurifySheet: View {
                     palette: palette
                 ) {
                     purify.releasePurifyPauseIfNeeded(vm: vm) {
-                        onClose()
+                        dismissAnimated()
                         vm.openAegis(url: "https://claude.ai/")
                     }
                 }

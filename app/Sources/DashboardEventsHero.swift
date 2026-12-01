@@ -15,6 +15,7 @@ struct GuardianHeroBanner: View {
     let onOpenPromotion: (Int) -> Void
 
     @StateObject private var roadHover = LocalState(false)
+    @StateObject private var cardHover = LocalState(false)
     @ObservedObject private var wardrobe = GuardianCardWardrobe.shared
 
     private var metrics: GuardianScopedMetrics { snapshot.metrics(for: scope) }
@@ -67,17 +68,50 @@ struct GuardianHeroBanner: View {
     }
 
     private var cardStage: some View {
-        GuardianIdCardView(
-            edition: wornEdition,
-            serialText: serialText,
-            holderLabel: holderLabel,
-            isLocked: false,
-            holderLevel: snapshot.tier.level,
-            cardWidth: wide ? 292 : 280
-        ) {
-            onOpenPromotion(wornEdition.level)
+        ZStack(alignment: .bottom) {
+            GuardianIdCardView(
+                edition: wornEdition,
+                serialText: serialText,
+                holderLabel: holderLabel,
+                isLocked: false,
+                holderLevel: snapshot.tier.level,
+                cardWidth: wide ? 292 : 280
+            ) {
+                ShieldSoundEngine.shared.play(.softTap)
+                onOpenPromotion(wornEdition.level)
+            }
+
+            // Sleek floating hover pill replacing the raw grey macOS system tooltip
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(finish.foilPrimary)
+                Text("\(wornEdition.lightName) · 点击打开卡册")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(0.95))
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white.opacity(0.62))
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 25)
+            .background(
+                Capsule()
+                    .fill(Color(red: 0.10, green: 0.11, blue: 0.13).opacity(0.88))
+                    .shadow(color: Color.black.opacity(0.24), radius: 10, y: 4)
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+            )
+            .offset(y: cardHover.value ? 12 : 6)
+            .opacity(cardHover.value ? 1 : 0)
+            .scaleEffect(cardHover.value ? 1.0 : 0.96)
+            .animation(.timingCurve(0.16, 1.0, 0.30, 1.0, duration: 0.22), value: cardHover.value)
+            .allowsHitTesting(false)
         }
-        .help("悬停看卡面光效「\(wornEdition.lightName)」，点击打开守护者卡册，已得卡面可随时佩戴")
+        .onHover { h in cardHover.value = h }
     }
 
     private var summaryStage: some View {

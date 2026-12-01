@@ -139,6 +139,8 @@ final class MihomoEventMonitor: @unchecked Sendable {
     private var controllerTimer: DispatchSourceTimer?
     private var isPollingController = false
     private var lastControllerFingerprint: String?
+    private var lastConfigDigest: (UInt64, Int)?
+    private var lastProxiesDigest: (UInt64, Int)?
     private var controllerAvailable = false
     private var consecutiveControllerFailures: Int = 0
     private var onProxyStateChanged: (@Sendable (String) -> Void)?
@@ -235,6 +237,8 @@ final class MihomoEventMonitor: @unchecked Sendable {
         watchers.removeAll()
         controllerAvailable = false
         lastControllerFingerprint = nil
+        lastConfigDigest = nil
+        lastProxiesDigest = nil
         consecutiveControllerFailures = 0
     }
 
@@ -260,9 +264,24 @@ final class MihomoEventMonitor: @unchecked Sendable {
         timer.resume()
     }
 
-    private static func getJSON(_ path: String) -> [String: Any]? {
+    private static func getBody(_ path: String) -> String? {
         guard let r = CoreWorkerClient.shared.mihomoRequest(method: "GET", path: path, body: nil), r.ok else { return nil }
-        return (try? JSONSerialization.jsonObject(with: Data(r.body.utf8))) as? [String: Any]
+        return r.body
+    }
+
+    private static func digest(_ body: String) -> (UInt64, Int) {
+        var hash: UInt64 = 0xcbf29ce484222325
+        let utf8 = body.utf8
+        for b in utf8 {
+            hash ^= UInt64(b)
+            hash &*= 0x100000001b3
+        }
+        return (hash, utf8.count)
+    }
+
+    private static func parseJSON(_ body: String?) -> [String: Any]? {
+        guard let body else { return nil }
+        return (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
     }
 
     private func pollLoopbackControllerAsyncLocked() {
@@ -276,16 +295,16 @@ final class MihomoEventMonitor: @unchecked Sendable {
         isPollingController = true
         let group = DispatchGroup()
 
-        var configJSON: [String: Any]?
-        var proxiesJSON: [String: Any]?
+        var configBody: String?
+        var proxiesBody: String?
         let stateLock = NSLock()
         for (path, isConfig) in [("/configs", true), ("/proxies", false)] {
             group.enter()
             DispatchQueue.global(qos: .utility).async {
                 defer { group.leave() }
-                let obj = Self.getJSON(path)
+                let body = Self.getBody(path)
                 stateLock.lock()
-                if isConfig { configJSON = obj } else { proxiesJSON = obj }
+                if isConfig { configBody = body } else { proxiesBody = body }
                 stateLock.unlock()
             }
         }
@@ -295,7 +314,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
             self.isPollingController = false
             guard self.isActive, !self.isPaused else { return }
 
-            guard let json = configJSON else {
+            guard let rawCfg = configBody else {
                 self.consecutiveControllerFailures += 1
                 if self.consecutiveControllerFailures >= 2 {
                     self.refreshControllerDiscoveryLocked() // controller restarted or moved
@@ -312,6 +331,21 @@ final class MihomoEventMonitor: @unchecked Sendable {
             if wasBackedOff {
                 self.startControllerLoopLocked()
             }
+
+            // Fast path: if both `/configs` and `/proxies` payloads are byte-identical to the last
+            // poll (99%+ of steady-state ticks), skip `JSONSerialization` allocations entirely.
+            let cfgDigest = Self.digest(rawCfg)
+            let prxDigest = proxiesBody.map { Self.digest($0) }
+            if self.lastControllerFingerprint != nil,
+               let prevCfg = self.lastConfigDigest, prevCfg == cfgDigest,
+               self.lastProxiesDigest?.0 == prxDigest?.0, self.lastProxiesDigest?.1 == prxDigest?.1 {
+                return
+            }
+            self.lastConfigDigest = cfgDigest
+            self.lastProxiesDigest = prxDigest
+
+            guard let json = Self.parseJSON(rawCfg) else { return }
+            let proxiesJSON = Self.parseJSON(proxiesBody)
             let mode = (json["mode"] as? String) ?? ""
             let tunDict = json["tun"] as? [String: Any]
             let tunEnabled = (tunDict?["enable"] as? Bool) ?? false

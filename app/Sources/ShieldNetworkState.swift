@@ -1,0 +1,270 @@
+import Cocoa
+import SwiftUI
+
+// MARK: - Calm Network Transition State & Deduplicated Breach Protection
+//
+// Switching Wi-Fi / hotspots / wakes triggers a flurry of NWPathMonitor & SCDynamicStore events
+// while DHCP and Clash/Mihomo reconnect (typically 2-6s). The 0ms Proxy Gate STILL fails closed
+// immediately (0 bytes can leak), while this state machine keeps the UI calm, avoids killing
+// Claude mid-handoff when the gate is already shielding it, and eliminates repeated toast/alert
+// storms while offline or on a non-bound network.
+
+enum NetworkTransitionPhase: Equatable, Sendable {
+    case steady
+    case settling
+    case offline
+}
+
+extension ShieldViewModel {
+    /// True when the system has no network or just switched interfaces/routes and is settling.
+    var isInNetworkGrace: Bool {
+        !isPathSatisfied || Date() < networkSettlingUntil
+    }
+
+    /// True when the radar should display a calm network-transition state rather than an alarm.
+    var isShowingCalmNetworkTransition: Bool {
+        !snapshot.isSafe
+            && !snapshot.desktopUnprotected
+            && !snapshot.hasUnprotectedCLI
+            && networkPhase != .steady
+    }
+
+    /// Enter a calm settling grace window after a Wi-Fi/route change or wake so transient handshakes
+    /// do not flash red "出口异常" or spam toasts. The 0ms gate stays fail-closed throughout.
+    func beginNetworkSettling(probeDelayNs: UInt64, windowSeconds: TimeInterval = 7.0) {
+        guard !isSystemAsleep else { return }
+        let deadline = Date().addingTimeInterval(windowSeconds)
+        if deadline > networkSettlingUntil {
+            networkSettlingUntil = deadline
+        }
+        consecutiveUnreachableCount = 0
+        persistentUnsafeTicks = 0
+        if networkPhase != .settling {
+            networkPhase = .settling
+            onStatusChange?(snapshot, purity)
+        }
+        rescheduleTimer()
+
+        pathDebounceTask?.cancel()
+        pathDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: probeDelayNs)
+            guard !Task.isCancelled, let self, !self.isSystemAsleep, self.isPathSatisfied else { return }
+            let mode: TelemetryProbeMode = self.isUIVisible ? .full : .light
+            self.refresh(force: true, mode: mode, resetPool: true)
+        }
+
+        networkSettleEndTask?.cancel()
+        let remainNs = UInt64(max(1.0, networkSettlingUntil.timeIntervalSinceNow) * 1_000_000_000)
+        networkSettleEndTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: remainNs)
+            guard !Task.isCancelled, let self, !self.isSystemAsleep else { return }
+            guard self.isPathSatisfied else {
+                self.networkPhase = .offline
+                self.onStatusChange?(self.snapshot, self.purity)
+                return
+            }
+            if self.networkPhase == .settling {
+                self.networkPhase = .steady
+                self.onStatusChange?(self.snapshot, self.purity)
+                if !self.snapshot.isSafe {
+                    self.refresh(force: true, mode: self.isUIVisible ? .full : .light, resetPool: true)
+                }
+            }
+        }
+    }
+
+    func handleNetworkOffline() {
+        isPathSatisfied = false
+        consecutiveUnreachableCount = 0
+        pathDebounceTask?.cancel()
+        pathDebounceTask = nil
+        networkSettleEndTask?.cancel()
+        networkSettleEndTask = nil
+        if networkPhase != .offline {
+            networkPhase = .offline
+            onStatusChange?(snapshot, purity)
+        }
+        rescheduleTimer()
+    }
+
+    func clearNetworkTransitionOnSafe() {
+        consecutiveUnreachableCount = 0
+        persistentUnsafeTicks = 0
+        lastBreachNotificationKey = nil
+        networkSettlingUntil = .distantPast
+        networkSettleEndTask?.cancel()
+        networkSettleEndTask = nil
+        graceRecheckTask?.cancel()
+        graceRecheckTask = nil
+        if networkPhase != .steady {
+            networkPhase = .steady
+        }
+    }
+
+    /// Deduplicated per-episode breach handler (never spams toasts or repeated gate-trip IPCs).
+    func handleUnsafeTelemetry(_ result: TelemetrySnapshot) {
+        let inGrace = isInNetworkGrace
+        if !isPathSatisfied {
+            if networkPhase != .offline { networkPhase = .offline }
+        } else if Date() < networkSettlingUntil {
+            if networkPhase != .settling { networkPhase = .settling }
+        } else if networkPhase != .steady {
+            networkPhase = .steady
+        }
+        onStatusChange?(result, purity)
+
+        // Always neutralize unprotected processes immediately (they bypass the 0ms gate).
+        if result.desktopUnprotected {
+            emergencyKillClaude(
+                includeCLI: false,
+                reason: "检测到未绑定硬代理或未禁 Bypass/QUIC/WebRTC 的 Claude 桌面版进程（#\(result.defenses.desktop_pid ?? "?")），已自动急停防裸连！"
+            )
+        }
+        if result.hasUnprotectedCLI {
+            killUnprotectedCLI(
+                pids: result.defenses.unprotected_cli_pids,
+                details: result.defenses.unprotectedCLIDetails
+            )
+        }
+
+        let gateActive = result.defenses.isGateRunning
+        let gateAlreadyClosed = gateActive && result.defenses.gateModeValue != "open"
+
+        if result.isConfirmedNetworkBreach {
+            let reason: String
+            if result.regionBanned {
+                let loc = result.bannedRegionCode ?? result.claude_edge.loc ?? result.tun.loc ?? "高危地区"
+                reason = "检测到封禁出口地区（\(loc)）"
+            } else {
+                reason = "检测到出口 IP 变化（代理出口 \(result.proxy.ip) / 全局出口 \(result.tun.ip)）"
+            }
+
+            if gateActive && !gateAlreadyClosed {
+                controlGateDaemon(
+                    action: "trip",
+                    reason: result.regionBanned ? "region_banned" : "ip_drift",
+                    toast: nil
+                )
+            }
+
+            // During the brief Wi-Fi/route settling window, the 0ms gate already blocks 100% of
+            // Claude traffic — give the new network a few seconds to finish reconnecting before
+            // killing running Claude sessions or popping alarms.
+            if inGrace && gateActive {
+                scheduleQuietGraceRecheck()
+                return
+            }
+
+            if result.anyClaudeRunning {
+                let key = "breach:\(result.regionBanned ? "region" : "drift"):\(result.proxy.ip):\(result.tun.ip)"
+                let notifyReason = shouldEmitBreachNotification(key: key)
+                    ? (gateActive
+                        ? "\(reason)，已瞬间断网并关闭所有 Claude 桌面版与终端进程。出口恢复后重新打开即可。"
+                        : "\(reason)，已自动急停所有 Claude 桌面版与终端进程！")
+                    : nil
+                emergencyKillClaude(includeCLI: true, reason: notifyReason)
+                return
+            }
+            persistentUnsafeTicks = min(persistentUnsafeTicks + 1, 20)
+            rescheduleTimer()
+            return
+        }
+
+        // Unreachable proxy or TUN channel (offline / proxy reconnecting / captive portal).
+        if !result.proxyOK || !result.tunOK {
+            if !isPathSatisfied {
+                // Ensure the 0ms gate is closed even if offline began before NWPathMonitor fired.
+                if gateActive && !gateAlreadyClosed {
+                    controlGateDaemon(action: "trip", reason: "upstream_down", toast: nil)
+                }
+                rescheduleTimer()
+                return
+            }
+            if inGrace {
+                if gateActive && !gateAlreadyClosed {
+                    controlGateDaemon(action: "trip", reason: "upstream_down", toast: nil)
+                }
+                scheduleQuietGraceRecheck()
+                return
+            }
+
+            consecutiveUnreachableCount += 1
+            if consecutiveUnreachableCount >= 2 {
+                if gateActive {
+                    if !gateAlreadyClosed {
+                        let toastText: String? = (!hasNotifiedCurrentOutageToast && isUIVisible)
+                            ? "当前网络暂无法连接绑定出口，已静默暂停 Claude 访问，恢复后自动放行"
+                            : nil
+                        hasNotifiedCurrentOutageToast = true
+                        controlGateDaemon(action: "trip", reason: "upstream_down", toast: toastText)
+                    }
+                } else if result.anyClaudeRunning {
+                    let key = "offline:nogate"
+                    let notifyReason = shouldEmitBreachNotification(key: key)
+                        ? "代理或全局通道连续中断，已自动关闭所有 Claude 桌面版与终端进程，防止真实 IP 泄露"
+                        : nil
+                    emergencyKillClaude(includeCLI: true, reason: notifyReason)
+                }
+                persistentUnsafeTicks = min(persistentUnsafeTicks + 1, 20)
+                rescheduleTimer()
+            } else {
+                scheduleQuietGraceRecheck()
+            }
+        }
+    }
+
+    private func scheduleQuietGraceRecheck() {
+        graceRecheckTask?.cancel()
+        graceRecheckTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self, !self.isSystemAsleep, self.isPathSatisfied else { return }
+            self.refresh(force: true, mode: .light, resetPool: true)
+        }
+    }
+
+    func shouldEmitBreachNotification(key: String) -> Bool {
+        let now = Date()
+        if lastBreachNotificationKey == key && now.timeIntervalSince(lastBreachNotificationAt) < 45 {
+            return false
+        }
+        lastBreachNotificationKey = key
+        lastBreachNotificationAt = now
+        return true
+    }
+
+    /// One-click recovery when the active space has a bound mihomo node and network drift occurred.
+    func reconnectBoundNode() {
+        guard let active = profileStore?.activeProfile,
+              let group = active.mihomo_group, !group.isEmpty,
+              let node = active.mihomo_node, !node.isEmpty else {
+            refresh(force: true, mode: .full, resetPool: true, userInitiated: true)
+            return
+        }
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        Task.detached(priority: .userInitiated) {
+            let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+            let encoded = group.addingPercentEncoding(withAllowedCharacters: allowed) ?? group
+            let body = (try? JSONSerialization.data(withJSONObject: ["name": node]))
+                .flatMap { String(data: $0, encoding: .utf8) }
+            let resp = CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/\(encoded)", body: body)
+            let ok = resp?.ok == true
+            if ok {
+                await MainActor.run {
+                    self.beginNetworkSettling(probeDelayNs: 1_800_000_000, windowSeconds: 7.0)
+                    self.showToast("已切回绑定节点「\(ShieldNodeRegion.displayNameStrippingLeadingFlag(node))」，正在核验出口…")
+                }
+                try? await Task.sleep(nanoseconds: 900_000_000)
+            }
+            await MainActor.run {
+                self.isRefreshing = false
+                self.pathDebounceTask?.cancel()
+                self.pathDebounceTask = nil
+                if !ok {
+                    self.showToast("未能自动切换节点，请确认代理软件运行正常")
+                }
+                self.refresh(force: true, mode: .full, resetPool: true, userInitiated: true)
+            }
+        }
+    }
+}

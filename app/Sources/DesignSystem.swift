@@ -493,7 +493,7 @@ struct ShieldTimezonePicker: View {
     }
 }
 
-/// Commercial step indicator for the 4-step Onboarding Wizard (supports clickable completed steps).
+/// Commercial step indicator for the 5-step Onboarding Wizard (supports clickable completed steps).
 struct ShieldStepIndicator: View {
     let steps: [String]
     let currentIndex: Int

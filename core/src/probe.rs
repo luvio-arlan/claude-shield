@@ -93,6 +93,8 @@ const WARM_CONN_TTL: Duration = Duration::from_secs(110);
 /// Hard total deadline for live trace fallback probing so a dead proxy fails fast (<= 4.5s)
 /// instead of head-of-line blocking `FfiEngine` for 24s.
 const LIVE_TRACE_TOTAL_BUDGET: Duration = Duration::from_millis(4500);
+/// Hard total deadline for one-shot gate/detect/purity trace probing so offline networks fail fast.
+const ONE_SHOT_TRACE_TOTAL_BUDGET: Duration = Duration::from_secs(9);
 
 pub fn build_proxy_client(cfg: &ShieldConfig, timeout_secs: u64) -> Result<Client, reqwest::Error> {
     Client::builder()
@@ -230,10 +232,16 @@ pub async fn probe_trace_channel(
     primary_url: &str,
     measure_rtt: bool,
 ) -> ChannelProbe {
+    let deadline = Instant::now() + ONE_SHOT_TRACE_TOTAL_BUDGET;
     for trace_url in trace_url_candidates(primary_url) {
-        if let Ok(resp) = client.get(trace_url).send().await {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        if let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(trace_url).send()).await {
             if resp.status().is_success() {
-                if let Ok(body) = resp.text().await {
+                let rem_body = deadline.saturating_duration_since(Instant::now());
+                if let Ok(Ok(body)) = tokio::time::timeout(rem_body.max(Duration::from_millis(300)), resp.text()).await {
                     let trace = parse_cf_trace(&body);
                     if is_valid_ip_str(&trace.ip) {
                         let rtt = if measure_rtt {
@@ -243,7 +251,7 @@ pub async fn probe_trace_channel(
                                     tokio::time::sleep(Duration::from_millis(TRACE_SAMPLE_PACING_MS))
                                         .await;
                                 }
-                                if let Some(ms) = sample_warm_get_ms(client, trace_url).await {
+                                if let Some(ms) = sample_warm_get_ms_bounded(client, trace_url, deadline).await {
                                     samples.push(ms);
                                 }
                             }
@@ -267,15 +275,20 @@ pub async fn probe_trace_channel(
         }
     }
 
-    // Fallback plain IP providers (always measure a warm follow-up GET when measure_rtt=true)
+    // Fallback plain IP providers (bounded by remaining total deadline)
     for fallback in ["https://api.ipify.org", "https://ifconfig.me/ip"] {
-        if let Ok(resp) = client.get(fallback).send().await {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        if let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(fallback).send()).await {
             if resp.status().is_success() {
-                if let Ok(text) = resp.text().await {
+                let rem_body = deadline.saturating_duration_since(Instant::now());
+                if let Ok(Ok(text)) = tokio::time::timeout(rem_body.max(Duration::from_millis(300)), resp.text()).await {
                     let ip = text.trim().to_string();
                     if is_valid_ip_str(&ip) {
                         let rtt = if measure_rtt {
-                            sample_warm_get_ms(client, fallback).await
+                            sample_warm_get_ms_bounded(client, fallback, deadline).await
                         } else {
                             None
                         };

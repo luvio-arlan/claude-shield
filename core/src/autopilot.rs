@@ -7,7 +7,7 @@
 use crate::aegis_install::{find_aegis_app, find_embedded_aegis, sync_aegis_bundle};
 use crate::config::ShieldConfig;
 use crate::desktop_locale::{ensure_desktop_locale_pin, DESKTOP_LOCALE_PINNED_ACTION};
-use crate::gate_ipc::{ensure_gate_daemon_started, gate_plist_path, install_gate_launch_agent, query_gate_status, send_gate_control};
+use crate::gate_ipc::{ensure_gate_daemon_started, gate_plist_path, install_gate_launch_agent, query_gate_status_brief, send_gate_control};
 use crate::setup::{write_executable, OAUTH_INTERCEPTOR_SCRIPT};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -87,12 +87,13 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
     }
 }
 
-/// Pauses owned by a node switch, space switch or exit probe. Unlike trips, nothing reopens a
-/// pause automatically — the flow that set it must finish it.
+/// Pauses owned by a node switch, space switch, exit probe, or space purify. Unlike trips,
+/// nothing reopens a pause automatically — the flow that set it must finish it.
 const SWITCH_PAUSE_REASONS: &[&str] = &[
     crate::node_switch_exec::PAUSE_REASON,
     crate::space_switch::PAUSE_REASON,
     crate::space_exit::PROBE_REASON,
+    crate::space_purify_exec::PAUSE_REASON,
 ];
 
 /// Pure rule: a switch-owned pause with no live switch/probe behind it was orphaned by a crash or quit.
@@ -100,13 +101,14 @@ pub(crate) fn is_orphaned_switch_pause(mode: &str, reason: Option<&str>, switch_
     mode == "paused" && reason.is_some_and(|r| SWITCH_PAUSE_REASONS.contains(&r)) && !switch_alive
 }
 
-/// An interrupted switch/probe would otherwise leave the gate paused FOREVER (the radar and Aegis
+/// An interrupted switch/probe/purify would otherwise leave the gate paused FOREVER (the radar and Aegis
 /// only reopen trips). Turn it into a trip: still closed, and reopened only after a verified exit.
 fn recover_orphaned_switch_pause(cfg: &ShieldConfig) -> bool {
-    let st = query_gate_status(cfg);
+    let st = query_gate_status_brief(cfg);
     let alive = crate::node_switch_exec::load_inflight(cfg).is_some()
         || crate::space_switch::load_inflight(cfg).is_some()
-        || crate::space_exit::probe_in_progress(cfg);
+        || crate::space_exit::probe_in_progress(cfg)
+        || crate::space_purify_exec::load_inflight(cfg).is_some();
     is_orphaned_switch_pause(&st.mode, st.reason.as_deref(), alive)
         && send_gate_control(cfg, "trip", Some("switch_interrupted")).is_ok()
 }
@@ -134,6 +136,8 @@ mod tests {
         assert!(is_orphaned_switch_pause("paused", Some("space_probe"), false));
         assert!(is_orphaned_switch_pause("paused", Some("node_switch"), false));
         assert!(is_orphaned_switch_pause("paused", Some("space_switch"), false));
+        assert!(is_orphaned_switch_pause("paused", Some("space_purify"), false));
+        assert!(!is_orphaned_switch_pause("paused", Some("space_purify"), true));
         assert!(!is_orphaned_switch_pause("paused", Some("space_switch"), true));
         assert!(!is_orphaned_switch_pause("paused", Some("manual_pause"), false));
         assert!(!is_orphaned_switch_pause("paused", Some("uninstall"), false));

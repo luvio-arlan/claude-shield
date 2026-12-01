@@ -1,6 +1,9 @@
 use crate::config::ShieldConfig;
 use crate::http_single::{http_request_body_len, relay_single_http_request, single_request_payload};
-use crate::gate_ipc::{GateControlRequest, GateControlResponse, ProxyGateStatus};
+use crate::gate_ipc::{
+    enable_tcp_keepalive, GateControlRequest, GateControlResponse, ModePersistWorker,
+    ProxyGateStatus,
+};
 pub use crate::gate_policy::GateMode;
 use crate::gate_policy::{
     abort_tcp_stream, accept_error_backoff, dial_upstream_connect, extract_http_target_host_port, format_mode_state_line,
@@ -19,7 +22,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{watch, Notify, Semaphore};
 
 const MAX_HTTP_HEAD_BYTES: usize = 16 * 1024;
 const MAX_IPC_LINE_BYTES: usize = 8 * 1024;
@@ -39,8 +42,10 @@ pub struct GateRuntime {
     mode_state_path: Option<PathBuf>,
     /// Serialises `set_mode` (CAS + reason + disk) so disk order == memory order; hot path stays lock-free.
     mode_write: Mutex<()>,
+    persist_worker: Mutex<Option<ModePersistWorker>>,
     cut_tx: watch::Sender<u64>,
     shutdown_tx: watch::Sender<bool>,
+    event_notify: Arc<Notify>,
     active_tunnels: AtomicUsize,
     total_allowed: AtomicU64,
     blocked_telemetry: AtomicU64,
@@ -86,8 +91,10 @@ impl GateRuntime {
             reason: RwLock::new(initial_reason),
             mode_state_path,
             mode_write: Mutex::new(()),
+            persist_worker: Mutex::new(None),
             cut_tx,
             shutdown_tx,
+            event_notify: Arc::new(Notify::new()),
             active_tunnels: AtomicUsize::new(0),
             total_allowed: AtomicU64::new(0),
             blocked_telemetry: AtomicU64::new(0),
@@ -146,6 +153,7 @@ impl GateRuntime {
             }
         }
         crate::shield_events::record_gate_transition(prev.is_open(), mode.is_open(), stored_reason.as_deref());
+        self.event_notify.notify_one();
     }
 
     pub fn reload_policy(&self, upstream_port: Option<u16>, telemetry_block: Option<bool>) {
@@ -155,6 +163,39 @@ impl GateRuntime {
             (mode, next_up, telemetry_block.unwrap_or(cur_tb))
         });
     }
+
+    /// Async mode transition for the single-threaded gate reactor: publishes CAS + broadcasts
+    /// 0ms TCP RST, yields so live tunnels abort immediately, then awaits FIFO off-thread `fsync`.
+    pub async fn set_mode_async(&self, mode: GateMode, reason: Option<String>) {
+        let rx = {
+            let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+            let prev = self.update_ctrl(|_, up, tb| (mode, up, tb));
+            if !mode.is_open() {
+                self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
+            }
+            let stored_reason = if mode.is_open() { None } else { reason };
+            if let Ok(mut g) = self.reason.write() { g.clone_from(&stored_reason); }
+            crate::shield_events::record_gate_transition(prev.is_open(), mode.is_open(), stored_reason.as_deref());
+            self.event_notify.notify_one();
+            self.mode_state_path.as_ref().and_then(|path| {
+                let boot = crate::pf_guard::current_boot_session_uuid();
+                let bytes = format_mode_state_line(&boot, mode, stored_reason.as_deref()).into_bytes();
+                ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, !mode.is_open())
+            })
+        };
+        if !mode.is_open() {
+            tokio::task::yield_now().await;
+        }
+        if let Some(rx) = rx { let _ = rx.await; }
+    }
+
+    pub(crate) fn event_notify(&self) -> Arc<Notify> { Arc::clone(&self.event_notify) }
+
+    #[inline]
+    fn inc_fail_closed(&self) { self.blocked_fail_closed.fetch_add(1, Ordering::Relaxed); self.event_notify.notify_one(); }
+
+    #[inline]
+    fn inc_telemetry_blocked(&self) { self.blocked_telemetry.fetch_add(1, Ordering::Relaxed); self.event_notify.notify_one(); }
 
     /// Tear down live tunnels immediately without overwriting `gate_mode.state` with `paused:shutdown`
     /// (which would permanently lock out the gate on next restart since radar never auto-opens `Paused`).
@@ -224,7 +265,7 @@ impl GateRuntime {
 
     fn finish_write_err(&self, cut: bool, client: TcpStream, upstream: TcpStream) {
         if cut {
-            self.blocked_fail_closed.fetch_add(1, Ordering::Relaxed);
+            self.inc_fail_closed();
             abort_tcp_stream(client);
             abort_tcp_stream(upstream);
         }
@@ -249,8 +290,9 @@ async fn relay_with_zero_ms_cut(
         relay_single_http_request(&mut client, &mut upstream, body, &mut cut_rx, COPY_BUF_SIZE).await
     } else {
         tokio::select! {
-            _ = tokio::io::copy_bidirectional_with_sizes(&mut client, &mut upstream, COPY_BUF_SIZE, COPY_BUF_SIZE) => false,
+            biased;
             _ = cut_rx.changed() => true,
+            _ = tokio::io::copy_bidirectional_with_sizes(&mut client, &mut upstream, COPY_BUF_SIZE, COPY_BUF_SIZE) => false,
         }
     };
     rt.active_tunnels.fetch_sub(1, Ordering::Relaxed);
@@ -273,15 +315,11 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         }
         scan_from = head.len().saturating_sub(3);
         if head.len() >= MAX_HTTP_HEAD_BYTES {
-            let _ = client
-                .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n")
-                .await;
+            let _ = client.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n").await;
             return;
         }
         let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
-            return;
-        }
+        if rem.is_zero() { return; }
         let n = match tokio::time::timeout(rem, client.read(&mut chunk)).await {
             Ok(Ok(n)) if n > 0 => n,
             _ => return,
@@ -295,49 +333,34 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("");
     if method.is_empty() || target.is_empty() {
-        let _ = client
-            .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
-            .await;
+        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n").await;
         return;
     }
 
     let (host, port) = extract_http_target_host_port(method, target, &head_str);
-    let protocol: &'static str = if method.eq_ignore_ascii_case("CONNECT") {
-        "CONNECT"
-    } else {
-        "HTTP"
-    };
+    let protocol: &'static str = if method.eq_ignore_ascii_case("CONNECT") { "CONNECT" } else { "HTTP" };
 
     if !is_valid_proxy_host(&host) || is_self_loop_target(&host, port, rt.gate_port) {
         rt.record_audit(&host, port, protocol, "blocked_invalid");
-        let _ = client
-            .write_all(b"HTTP/1.1 403 Forbidden\r\nX-Claude-Shield: invalid-target\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-            .await;
+        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nX-Claude-Shield: invalid-target\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
         return;
     }
 
     let mut cut_rx = rt.subscribe_cut();
     let (mode, upstream_port, telemetry_block) = rt.fast_control();
     if !mode.is_open() {
-        rt.blocked_fail_closed.fetch_add(1, Ordering::Relaxed);
+        rt.inc_fail_closed();
         rt.record_audit(&host, port, protocol, mode.as_str());
         let why = sanitize_header_value(&rt.current_reason().unwrap_or_else(|| mode.as_str().to_string()));
-        let resp = format!(
-            "HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-            why
-        );
+        let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
         let _ = client.write_all(resp.as_bytes()).await;
         return;
     }
 
     if telemetry_block && is_blocked_telemetry_host(&host) {
-        rt.blocked_telemetry.fetch_add(1, Ordering::Relaxed);
+        rt.inc_telemetry_blocked();
         rt.record_audit(&host, port, protocol, "blocked_telemetry");
-        let _ = client
-            .write_all(
-                b"HTTP/1.1 403 Forbidden\r\nX-Claude-Shield: telemetry-blocked\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-            )
-            .await;
+        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nX-Claude-Shield: telemetry-blocked\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
         return;
     }
 
@@ -348,16 +371,17 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         };
         match dial_res {
             None => {
-                rt.blocked_fail_closed.fetch_add(1, Ordering::Relaxed);
+                rt.inc_fail_closed();
                 abort_tcp_stream(client);
             }
             Some(Ok((mut upstream, trailing))) => {
                 if !rt.fast_control().0.is_open() {
-                    rt.blocked_fail_closed.fetch_add(1, Ordering::Relaxed);
+                    rt.inc_fail_closed();
                     abort_tcp_stream(client);
                     abort_tcp_stream(upstream);
                     return;
                 }
+                enable_tcp_keepalive(&upstream);
                 let ok_hdr = b"HTTP/1.1 200 Connection Established\r\n\r\n";
                 let write_client = if trailing.is_empty() {
                     write_all_or_cut(&mut client, ok_hdr, &mut cut_rx, CLIENT_HANDSHAKE_TIMEOUT).await
@@ -383,9 +407,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             }
             Some(Err(_)) => {
                 rt.record_audit(&host, port, "CONNECT", "upstream_error");
-                let _ = client
-                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-                    .await;
+                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
             }
         }
     } else {
@@ -400,27 +422,22 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             _ = cut_rx.changed() => None,
         };
         let mut upstream = match connect_res {
-            None => {
-                rt.blocked_fail_closed.fetch_add(1, Ordering::Relaxed);
-                abort_tcp_stream(client);
-                return;
-            }
+            None => { rt.inc_fail_closed(); abort_tcp_stream(client); return; }
             Some(Ok(Ok(s))) => s,
             _ => {
                 rt.record_audit(&host, port, "HTTP", "upstream_error");
-                let _ = client
-                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-                    .await;
+                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
                 return;
             }
         };
         if !rt.fast_control().0.is_open() {
-            rt.blocked_fail_closed.fetch_add(1, Ordering::Relaxed);
+            rt.inc_fail_closed();
             abort_tcp_stream(client);
             abort_tcp_stream(upstream);
             return;
         }
         let _ = upstream.set_nodelay(true);
+        enable_tcp_keepalive(&upstream);
         let (rewritten, body_left) = single_request_payload(&head, header_end, body_len);
         if let Err(cut) = write_all_or_cut(&mut upstream, &rewritten, &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await {
             if !cut {
@@ -452,13 +469,13 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
     let mut cut_rx = rt.subscribe_cut();
     let (mode, upstream_port, telemetry_block) = rt.fast_control();
     if !mode.is_open() {
-        rt.blocked_fail_closed.fetch_add(1, Ordering::Relaxed);
+        rt.inc_fail_closed();
         rt.record_audit(&host, port, "SOCKS5", mode.as_str());
         send_socks5_reply(&mut client, 0x02).await;
         return;
     }
     if telemetry_block && is_blocked_telemetry_host(&host) {
-        rt.blocked_telemetry.fetch_add(1, Ordering::Relaxed);
+        rt.inc_telemetry_blocked();
         rt.record_audit(&host, port, "SOCKS5", "blocked_telemetry");
         send_socks5_reply(&mut client, 0x02).await;
         return;
@@ -470,16 +487,17 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
     };
     match dial_res {
         None => {
-            rt.blocked_fail_closed.fetch_add(1, Ordering::Relaxed);
+            rt.inc_fail_closed();
             abort_tcp_stream(client);
         }
         Some(Ok((mut upstream, trailing))) => {
             if !rt.fast_control().0.is_open() {
-                rt.blocked_fail_closed.fetch_add(1, Ordering::Relaxed);
+                rt.inc_fail_closed();
                 abort_tcp_stream(client);
                 abort_tcp_stream(upstream);
                 return;
             }
+            enable_tcp_keepalive(&upstream);
             let mut reply = Vec::with_capacity(10 + trailing.len());
             reply.extend_from_slice(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
             reply.extend_from_slice(&trailing);
@@ -506,6 +524,7 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
 
 async fn dispatch_client(mut client: TcpStream, rt: Arc<GateRuntime>) {
     let _ = client.set_nodelay(true);
+    enable_tcp_keepalive(&client);
     let mut first = [0u8; 2048];
     match tokio::time::timeout(CLIENT_HANDSHAKE_TIMEOUT, client.read(&mut first)).await {
         Ok(Ok(n)) if n > 0 && first[0] == 0x05 => handle_socks5(client, rt, &first[..n]).await,
@@ -534,12 +553,12 @@ async fn handle_ipc_client(stream: UnixStream, rt: Arc<GateRuntime>) {
             let brief = req.cmd == "status_brief";
             match req.cmd.as_str() {
                 "status" | "status_brief" => {}
-                "freeze" | "freeze_sleep" => rt.set_mode(GateMode::FrozenSleep, Some(req.reason.unwrap_or_else(|| "system_sleep".to_string()))),
-                "trip" | "trip_drift" => rt.set_mode(GateMode::TrippedDrift, Some(req.reason.unwrap_or_else(|| "ip_drift".to_string()))),
-                "pause" => rt.set_mode(GateMode::Paused, Some(req.reason.unwrap_or_else(|| "manual_pause".to_string()))),
+                "freeze" | "freeze_sleep" => rt.set_mode_async(GateMode::FrozenSleep, Some(req.reason.unwrap_or_else(|| "system_sleep".to_string()))).await,
+                "trip" | "trip_drift" => rt.set_mode_async(GateMode::TrippedDrift, Some(req.reason.unwrap_or_else(|| "ip_drift".to_string()))).await,
+                "pause" => rt.set_mode_async(GateMode::Paused, Some(req.reason.unwrap_or_else(|| "manual_pause".to_string()))).await,
                 "open" | "resume" => {
                     rt.reload_policy(req.upstream_port, req.telemetry_block_enabled);
-                    rt.set_mode(GateMode::Open, None);
+                    rt.set_mode_async(GateMode::Open, None).await;
                 }
                 "reload" => {
                     let fresh = tokio::task::spawn_blocking(ShieldConfig::load).await.unwrap_or_else(|_| ShieldConfig::load());
@@ -604,6 +623,7 @@ pub async fn run_gate_daemon_with_listeners(
                             dispatch_client(stream, rt_clone).await;
                         });
                     } else {
+                        rt.inc_fail_closed();
                         abort_tcp_stream(stream);
                     }
                 } else {

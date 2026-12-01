@@ -20,13 +20,18 @@ enum AegisIdentityPin {
     /// Must run before NSApplication/WebKit initialise (see main.swift).
     static func pinLanguage() {
         let defaults = UserDefaults.standard
+        var changed = false
         if defaults.stringArray(forKey: "AppleLanguages") != languages {
             defaults.set(languages, forKey: "AppleLanguages")
+            changed = true
         }
         if defaults.string(forKey: "AppleLocale") != "en_US" {
             defaults.set("en_US", forKey: "AppleLocale")
+            changed = true
         }
-        defaults.synchronize()
+        if changed {
+            defaults.synchronize()
+        }
     }
 }
 
@@ -78,13 +83,14 @@ struct AegisIntegrity: Equatable {
 /// IMPORTANT: WebKit's WKContentRuleList DFA regex engine does NOT support `|` disjunctions
 /// OR `{n}` repetition quantifiers (`Arbitrary atom repetitions are not supported`).
 private enum AegisContentRules {
-    static let identifier = "com.local.claude.shield.aegis.rules.v6"
+    static let identifier = "com.local.claude.shield.aegis.rules.v7"
     static let obsoleteIdentifiers = [
         "com.local.claude.shield.aegis.rules.v1",
         "com.local.claude.shield.aegis.rules.v2",
         "com.local.claude.shield.aegis.rules.v3",
         "com.local.claude.shield.aegis.rules.v4",
-        "com.local.claude.shield.aegis.rules.v5"
+        "com.local.claude.shield.aegis.rules.v5",
+        "com.local.claude.shield.aegis.rules.v6"
     ]
 
     private static let localPrefixes: [String] = [
@@ -127,36 +133,36 @@ private enum AegisContentRules {
     ]
 
     private static let alwaysBlockedTelemetry: [String] = [
-        "statsig\\.anthropic\\.com",
-        "telemetry\\.anthropic\\.com"
+        "statsig.anthropic.com",
+        "telemetry.anthropic.com"
     ]
 
     private static let trackerDomains: [String] = [
-        "sentry\\.io",
-        "datadoghq\\.com",
-        "segment\\.io",
-        "segment\\.com",
-        "amplitude\\.com",
-        "mixpanel\\.com",
-        "hotjar\\.com",
-        "fullstory\\.com",
-        "logrocket\\.io",
-        "logrocket\\.com",
-        "googletagmanager\\.com",
-        "google-analytics\\.com",
-        "doubleclick\\.net",
-        "connect\\.facebook\\.net",
-        "clarity\\.ms",
-        "statsigapi\\.net",
-        "posthog\\.com",
-        "heapanalytics\\.com",
-        "bugsnag\\.com",
-        "nr-data\\.net",
-        "mouseflow\\.com",
-        "smartlook\\.com",
-        "analytics\\.tiktok\\.com",
-        "bat\\.bing\\.com",
-        "px\\.ads\\.linkedin\\.com"
+        "sentry.io",
+        "datadoghq.com",
+        "segment.io",
+        "segment.com",
+        "amplitude.com",
+        "mixpanel.com",
+        "hotjar.com",
+        "fullstory.com",
+        "logrocket.io",
+        "logrocket.com",
+        "googletagmanager.com",
+        "google-analytics.com",
+        "doubleclick.net",
+        "connect.facebook.net",
+        "clarity.ms",
+        "statsigapi.net",
+        "posthog.com",
+        "heapanalytics.com",
+        "bugsnag.com",
+        "nr-data.net",
+        "mouseflow.com",
+        "smartlook.com",
+        "analytics.tiktok.com",
+        "bat.bing.com",
+        "px.ads.linkedin.com"
     ]
 
     static let jsonRules: String = {
@@ -187,25 +193,23 @@ private enum AegisContentRules {
                 "action": ["type": "block"]
             ])
         }
-        // 2) Always block Anthropic telemetry subdomains (even first-party from console.anthropic.com).
-        for domain in alwaysBlockedTelemetry {
-            rules.append([
-                "trigger": [
-                    "url-filter": "^[^:]+://([^/]+\\.)?\(domain)[:/]"
-                ],
-                "action": ["type": "block"]
-            ])
-        }
-        // 3) Block third-party telemetry & session-replay beacons (covers http/https/ws/wss and explicit ports).
-        for domain in trackerDomains {
-            rules.append([
-                "trigger": [
-                    "url-filter": "^[^:]+://([^/]+\\.)?\(domain)[:/]",
-                    "load-type": ["third-party"]
-                ],
-                "action": ["type": "block"]
-            ])
-        }
+        // 2) Always block Anthropic telemetry subdomains (1 O(1) if-domain rule in WebKit C++).
+        rules.append([
+            "trigger": [
+                "url-filter": ".*",
+                "if-domain": alwaysBlockedTelemetry.map { "*\($0)" }
+            ],
+            "action": ["type": "block"]
+        ])
+        // 3) Block third-party telemetry & session-replay beacons (1 O(1) if-domain rule vs 25 DFA scans).
+        rules.append([
+            "trigger": [
+                "url-filter": ".*",
+                "if-domain": trackerDomains.map { "*\($0)" },
+                "load-type": ["third-party"]
+            ],
+            "action": ["type": "block"]
+        ])
         guard let data = try? JSONSerialization.data(withJSONObject: rules, options: []),
               let text = String(data: data, encoding: .utf8) else {
             return "[]"
@@ -228,7 +232,7 @@ final class AegisEngine {
     private(set) var activeProxyPort: Int = 0
     private(set) var activeStoreUUID: UUID = AegisEngine.defaultStoreIdentifier
     private var processPool: NSObject?
-    private var dataStore: WKWebsiteDataStore = WKWebsiteDataStore(forIdentifier: AegisEngine.defaultStoreIdentifier)
+    private var dataStore: WKWebsiteDataStore?
     private var compiledRules: WKContentRuleList?
     private var rulesCompileTask: Task<Void, Never>?
     private let trackedWebViews = NSHashTable<WKWebView>.weakObjects()
@@ -237,13 +241,12 @@ final class AegisEngine {
     private var replenishTask: Task<Void, Never>?
     private var selfTestView: WKWebView?
     private var selfTestHandler: SelfTestScriptBridge?
-    let userAgentSuffix: String
+    private lazy var cachedUserAgentSuffix: String = "Version/\(Self.safariVersion()) Safari/605.1.15"
 
     var hasCompiledRules: Bool { compiledRules != nil }
+    var userAgentSuffix: String { cachedUserAgentSuffix }
 
-    private init() {
-        userAgentSuffix = "Version/\(Self.safariVersion()) Safari/605.1.15"
-    }
+    private init() {}
 
     /// Exact Safari UA token for this Mac so Google OAuth & Cloudflare see a stock Safari.
     private static func safariVersion() -> String {
@@ -269,8 +272,9 @@ final class AegisEngine {
         activeProxyPort = proxyPort
         if let raw = storeUUIDString, let parsed = UUID(uuidString: raw) {
             activeStoreUUID = parsed
-            dataStore = WKWebsiteDataStore(forIdentifier: parsed)
         }
+        let store = WKWebsiteDataStore(forIdentifier: activeStoreUUID)
+        dataStore = store
         if let pool = Self.makeTimezonePinnedPool(tz) {
             processPool = pool
             integrity.timezonePinned = true
@@ -280,12 +284,12 @@ final class AegisEngine {
             proxy.allowFailover = false
             // Loopback stays direct so verified Claude Code CLI OAuth callbacks (http://localhost:<port>/callback)
             // reach the local CLI instead of leaking the auth code through Clash/VPS. Remote access to
-            // loopback is strictly blocked by both WKContentRuleList v6 and decidePolicyFor.
+            // loopback is strictly blocked by both WKContentRuleList and decidePolicyFor.
             proxy.excludedDomains = ["localhost", "127.0.0.1", "::1"]
-            dataStore.proxyConfigurations = [proxy]
+            store.proxyConfigurations = [proxy]
             integrity.proxyPinned = true
         }
-        integrity.webrtcDisabled = WKPreferences().responds(to: NSSelectorFromString("_setPeerConnectionEnabled:"))
+        integrity.webrtcDisabled = WKPreferences.instancesRespond(to: NSSelectorFromString("_setPeerConnectionEnabled:"))
         integrity.httpsFirstEnabled = true
 
         // Fail-closed: never mark engine ready if proxy or engine-level timezone pinning failed.
@@ -298,8 +302,10 @@ final class AegisEngine {
 
         installNativeContentBlocker()
         prewarmStandbyWebView()
+        // Stagger offline self-test after initial paint so its ephemeral WebContent XPC never competes
+        // with the user's first webpage load (still fails closed immediately if coherence fails).
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            try? await Task.sleep(nanoseconds: 900_000_000)
             self?.runSelfTest()
         }
         return true
@@ -373,8 +379,9 @@ final class AegisEngine {
     }
 
     func trackPopupWebView(_ view: WKWebView) {
-        if let rules = compiledRules {
-            view.configuration.userContentController.removeAllContentRuleLists()
+        // Popups inherit the opener's WKUserContentController (which already holds compiledRules);
+        // avoid calling removeAllContentRuleLists() on it or we briefly strip rules from the opener tab.
+        if let rules = compiledRules, !trackedWebViews.contains(view) {
             view.configuration.userContentController.add(rules)
         }
         trackedWebViews.add(view)
@@ -383,7 +390,7 @@ final class AegisEngine {
     private func scheduleStandbyReplenish() {
         replenishTask?.cancel()
         replenishTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 380_000_000)
+            try? await Task.sleep(nanoseconds: 550_000_000)
             guard let self, !Task.isCancelled, self.isConfigured, self.warmWebView == nil else { return }
             guard !NSApp.windows.allSatisfy({ !$0.isVisible }) else { return }
             self.prewarmStandbyWebView()
@@ -391,7 +398,10 @@ final class AegisEngine {
     }
 
     /// Take the pre-warmed WebView for instant tab load and asynchronously replenish 1 standby process.
-    func takeWebView() -> WKWebView {
+    func takeWebView(frame initialFrame: NSRect = NSRect(x: 0, y: 0, width: 1200, height: 760)) -> WKWebView {
+        let targetFrame = (initialFrame.width > 100 && initialFrame.height > 100)
+            ? initialFrame
+            : NSRect(x: 0, y: 0, width: 1200, height: 760)
         let view: WKWebView
         if let warm = warmWebView {
             let hadRules = warmHasRules
@@ -400,9 +410,10 @@ final class AegisEngine {
             if !hadRules, let rules = compiledRules {
                 warm.configuration.userContentController.add(rules)
             }
+            warm.frame = targetFrame
             view = warm
         } else {
-            view = WKWebView(frame: .zero, configuration: makeConfiguration())
+            view = WKWebView(frame: targetFrame, configuration: makeConfiguration())
         }
         trackedWebViews.add(view)
         scheduleStandbyReplenish()
@@ -435,7 +446,9 @@ final class AegisEngine {
     private func makePreferences() -> WKPreferences {
         let prefs = WKPreferences()
         prefs.isElementFullscreenEnabled = true
-        prefs.isFraudulentWebsiteWarningEnabled = true
+        // Disable macOS SafeBrowsing.Service XPC: it adds per-navigation latency AND routes hash lookups
+        // outside WKWebsiteDataStore.proxyConfigurations (direct / CN Tencent Safe Browsing risk).
+        prefs.isFraudulentWebsiteWarningEnabled = false
         prefs.javaScriptCanOpenWindowsAutomatically = false
         if prefs.responds(to: NSSelectorFromString("_setPeerConnectionEnabled:")) {
             prefs.setValue(false, forKey: "peerConnectionEnabled")
@@ -446,11 +459,12 @@ final class AegisEngine {
     func makeConfiguration() -> WKWebViewConfiguration {
         let cfg = WKWebViewConfiguration()
         if let processPool { cfg.setValue(processPool, forKey: "processPool") }
-        cfg.websiteDataStore = dataStore
+        cfg.websiteDataStore = dataStore ?? WKWebsiteDataStore(forIdentifier: activeStoreUUID)
         cfg.applicationNameForUserAgent = userAgentSuffix
         cfg.preferences = makePreferences()
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true
         cfg.allowsAirPlayForMediaPlayback = false
+        cfg.mediaTypesRequiringUserActionForPlayback = .all
         cfg.upgradeKnownHostsToHTTPS = true
         if let compiledRules {
             cfg.userContentController.add(compiledRules)
@@ -470,7 +484,7 @@ final class AegisEngine {
     private func runSelfTest() {
         let cfg = makeConfiguration()
         let ephemeral = WKWebsiteDataStore.nonPersistent()
-        ephemeral.proxyConfigurations = dataStore.proxyConfigurations
+        ephemeral.proxyConfigurations = dataStore?.proxyConfigurations ?? []
         cfg.websiteDataStore = ephemeral
         let bridge = SelfTestScriptBridge { [weak self] obj in
             Task { @MainActor in
@@ -482,6 +496,7 @@ final class AegisEngine {
                     intlLocale: obj["locale"] as? String ?? "",
                     webrtcPresent: obj["rtc"] as? Bool ?? true
                 )
+                self.selfTestView?.stopLoading()
                 self.selfTestView?.configuration.userContentController.removeScriptMessageHandler(forName: "aegisSelfTest")
                 self.selfTestView = nil
                 self.selfTestHandler = nil
@@ -504,9 +519,10 @@ final class AegisEngine {
             });
         }
         try {
-            const w = new Worker(URL.createObjectURL(new Blob(["postMessage(Intl.DateTimeFormat().resolvedOptions().timeZone)"], {type: 'text/javascript'})));
-            w.onmessage = e => send(e.data);
-            w.onerror = () => send("");
+            const u = URL.createObjectURL(new Blob(["postMessage(Intl.DateTimeFormat().resolvedOptions().timeZone)"], {type: 'text/javascript'}));
+            const w = new Worker(u);
+            w.onmessage = e => { w.terminate(); URL.revokeObjectURL(u); send(e.data); };
+            w.onerror = () => { w.terminate(); URL.revokeObjectURL(u); send(""); };
         } catch (e) { send(""); }
         </script>
         """
@@ -514,6 +530,7 @@ final class AegisEngine {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 3_500_000_000)
             guard let self, self.selfTestView === view else { return }
+            view.stopLoading()
             view.configuration.userContentController.removeScriptMessageHandler(forName: "aegisSelfTest")
             self.selfTestView = nil
             self.selfTestHandler = nil

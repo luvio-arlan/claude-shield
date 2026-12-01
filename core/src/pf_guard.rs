@@ -27,6 +27,13 @@ const PF_CONF_PATH: &str = "/etc/pf.conf";
 
 extern "C" {
     fn geteuid() -> u32;
+    fn sysctlbyname(
+        name: *const std::ffi::c_char,
+        oldp: *mut std::ffi::c_void,
+        oldlenp: *mut usize,
+        newp: *mut std::ffi::c_void,
+        newlen: usize,
+    ) -> i32;
 }
 
 fn is_root() -> bool {
@@ -34,18 +41,33 @@ fn is_root() -> bool {
 }
 
 /// Stable kernel boot session UUID (`kern.bootsessionuuid`). Changes on every macOS reboot.
+/// Direct libc `sysctlbyname` (~3µs, zero subprocess fork).
 pub(crate) fn current_boot_session_uuid() -> String {
     static BOOT_UUID: OnceLock<String> = OnceLock::new();
     BOOT_UUID
         .get_or_init(|| {
-            Command::new("/usr/sbin/sysctl")
-                .args(["-n", "kern.bootsessionuuid"])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_default()
+            let mut buf = [0u8; 64];
+            let mut len = buf.len();
+            let rc = unsafe {
+                sysctlbyname(
+                    c"kern.bootsessionuuid".as_ptr(),
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if rc == 0 && len > 0 {
+                let end = buf[..len.min(buf.len())]
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(len.min(buf.len()));
+                let s = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+            String::new()
         })
         .clone()
 }

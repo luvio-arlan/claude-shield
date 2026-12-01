@@ -61,7 +61,7 @@
         <h1 class="reveal">安稳守护，<br /><span class="grad">减少封号风险。</span></h1>
         <p class="lede reveal">macOS 原生的 Claude 网络安全层。<br />出口一变，0ms 断流。</p>
         <div class="cta reveal">
-          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.0/Claude-Shield-v4.5.0-macOS-arm64.dmg">
+          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.1/Claude-Shield-v4.5.1-macOS-arm64.dmg">
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.820-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
             下载 macOS 版
           </a>
@@ -156,9 +156,9 @@
               <canvas id="weCard" width="584" height="366" aria-label="守护者通行证 LV.4"></canvas>
               <div class="we-sum">
                 <div class="we-row"><span class="we-st"><i></i>静默守护中</span><span class="we-seg"><b>本周</b><u>近 30 天</u></span></div>
-                <div class="we-big"><strong>5</strong><span>次风险本周已挡下</span></div>
-                <p>2 次网络波动全部瞬间切流，平均 20 分钟复原，暂停期挡下 3 次后台重连。</p>
-                <div class="we-stats"><div><b>2</b><small>自动断流</small></div><div><b>3</b><small>拦截泄露</small></div><div><b>20 分钟</b><small>平均复原</small></div><div><b>42</b><small>拦截遥测</small></div></div>
+                <div class="we-big"><strong>4</strong><span>次风险本周已挡下</span></div>
+                <p>1 次出口异常已瞬间切流，40 分钟后出口恢复自动放行，暂停期挡下 3 次后台重连。</p>
+                <div class="we-stats"><div><b>1</b><small>自动断流</small></div><div><b>3</b><small>拦截泄露</small></div><div><b>40 分钟</b><small>平均复原</small></div><div><b>42</b><small>拦截遥测</small></div></div>
               </div>
             </div>
             <div class="we-road">
@@ -170,7 +170,7 @@
             <section><h6>今天</h6>
               <div><i class="g">✓</i><span>自动巡检通过</span><time>21:30</time></div>
               <div><i class="g">◉</i><span>拦截了 42 次遥测上报</span><time>20:55</time></div>
-              <div><i class="a">☾</i><span>电脑唤醒时自动暂停访问</span><em>✓ 已恢复 · 暂停 20 秒</em><time>20:15</time></div>
+              <div><i class="a">☾</i><span>电脑休眠时自动冻结通道</span><em>✓ 唤醒后已核验恢复</em><time>20:15</time></div>
             </section>
             <section><h6>昨天</h6>
               <div><i class="g">⇄</i><span>已自动切换到同地区的更好节点</span><time>22:17</time></div>
@@ -268,10 +268,10 @@
       <div class="dl-card reveal">
         <img class="dl-ic" src="assets/icon.png" alt="" width="88" height="88" />
         <h3>Claude Shield 1.0</h3>
-        <p class="muted">macOS 13+ · Apple Silicon · 13 MB</p>
+        <p class="muted">macOS 13+ · Apple Silicon · 10 MB</p>
         <div class="dl-btns">
-          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.0/Claude-Shield-v4.5.0-macOS-arm64.dmg">下载 .dmg</a>
-          <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.0/Claude-Shield-v4.5.0-macOS-arm64.zip">.zip</a>
+          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.1/Claude-Shield-v4.5.1-macOS-arm64.dmg">下载 .dmg</a>
+          <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.1/Claude-Shield-v4.5.1-macOS-arm64.zip">.zip</a>
         </div>
         <ol class="steps">
           <li><b>1</b>拖入「应用程序」</li>
@@ -281,8 +281,8 @@
         <div class="cmd"><code>xattr -cr "/Applications/Claude Shield.app"</code><button class="copy" data-copy='xattr -cr "/Applications/Claude Shield.app"'>复制</button></div>
         <details class="sha">
           <summary>SHA-256 校验</summary>
-          <div class="sha-row"><span>.dmg</span><code>c8e2f731a7538934bc73c2cd18c210b50a566b40a9da66143ba74ad0abe512ea</code><button class="copy" data-copy="c8e2f731a7538934bc73c2cd18c210b50a566b40a9da66143ba74ad0abe512ea">复制</button></div>
-          <div class="sha-row"><span>.zip</span><code>1f62a260478a88ce892b8083943908ddfaf59caf1c5e55a62cd2db232e445d5a</code><button class="copy" data-copy="1f62a260478a88ce892b8083943908ddfaf59caf1c5e55a62cd2db232e445d5a">复制</button></div>
+          <div class="sha-row"><span>.dmg</span><code>0404e8a18169a548b7df346757bd2ec1c28a898071187455ca5f887698957f1e</code><button class="copy" data-copy="0404e8a18169a548b7df346757bd2ec1c28a898071187455ca5f887698957f1e">复制</button></div>
+          <div class="sha-row"><span>.zip</span><code>2d163b59feaf7c6278da221309ada738fb94169808062c8ccee8a586b689ebbc</code><button class="copy" data-copy="2d163b59feaf7c6278da221309ada738fb94169808062c8ccee8a586b689ebbc">复制</button></div>
         </details>
         <div class="dl-links">
           <a href="https://github.com/luvio-arlan/claude-shield" target="_blank" rel="noopener">GitHub ↗</a>
@@ -304,7 +304,7 @@
       <details class="reveal"><summary>需要什么环境？</summary><p>Apple Silicon 芯片的 Mac，macOS 13 及以上（Aegis 浏览器需 macOS 14+），并且已经有一个可用的代理工具，例如 Clash Verge Rev。</p></details>
       <details class="reveal"><summary>会上传我的数据吗？</summary><p>不会上传你的使用记录。防护记录只保存在本机，也不记录网址；做纯净度体检时，会向第三方风控数据源查询你的出口 IP。</p></details>
       <details class="reveal"><summary>首次打开提示“无法验证开发者”？</summary><p>开源版本暂未经过 Apple 公证。在终端运行一次下载区里的 xattr 命令，之后即可正常打开。</p></details>
-      <details class="reveal"><summary>不想用了，怎么卸载？</summary><p>在「防护设置 → 引导与维护」点击「卸载并还原」，原版 Claude、系统设置与防火墙规则都会恢复到安装前的样子。</p></details>
+      <details class="reveal"><summary>不想用了，怎么卸载？</summary><p>在「系统设置 → 向导与卸载」点击「卸载并还原」，原版 Claude、系统设置与防火墙规则都会恢复到安装前的样子。</p></details>
       <details class="reveal"><summary>和 Anthropic 有关系吗？</summary><p>没有。Claude Shield 是独立的开源项目，与 Anthropic 没有官方关联。</p></details>
     </div>
   </section>

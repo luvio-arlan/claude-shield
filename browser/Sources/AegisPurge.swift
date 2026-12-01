@@ -38,13 +38,17 @@ enum AegisPurge {
     static func drainPendingQueue(excluding activeUUIDString: String) {
         let activeLower = activeUUIDString.lowercased()
         Task { @MainActor in
-            let queued = AegisCore.webkitPurgeQueue(ackUUID: nil)
+            let queued = await Task.detached(priority: .utility) {
+                AegisCore.webkitPurgeQueue(ackUUID: nil)
+            }.value
             for raw in queued {
                 let lower = raw.lowercased()
                 guard lower != activeLower, let parsed = UUID(uuidString: lower) else { continue }
                 let ok = await removeStore(uuid: parsed)
                 if ok {
-                    _ = AegisCore.webkitPurgeQueue(ackUUID: lower)
+                    await Task.detached(priority: .utility) {
+                        _ = AegisCore.webkitPurgeQueue(ackUUID: lower)
+                    }.value
                 }
             }
         }

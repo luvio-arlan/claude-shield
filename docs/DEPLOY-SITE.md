@@ -6,8 +6,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 服务器 | 阿里云 ECS `120.26.147.100`，Ubuntu 22.04，与其他项目（echoxai.net 等）**共用** |
-| 登录 | 仅 SSH 密钥（密码登录已关闭）。本机别名 `talent-ecs`（`~/.ssh/config`，root，`IdentityFile ~/.ssh/id_ed25519_people_ai`） |
+| 服务器 | 阿里云 ECS `120.26.147.100`，Ubuntu 22.04，与其他项目**共用** |
+| 登录 | 仅 SSH 密钥（密码登录已关闭）。使用本机 `~/.ssh/config` 中的 `talent-ecs` 别名（专用部署私钥） |
 | 站点根目录 | `/var/www/claudeshield/`（纯静态，对应仓库 `site/`） |
 | nginx 配置 | `/etc/nginx/sites-enabled/claudeshield.cn`（80 → 301 到 `https://claudeshield.cn`；`www` → 301 主域名；443 ssl http2 + HSTS + gzip；`/assets/` 缓存 30 天） |
 | 证书 | Let's Encrypt ECC，acme.sh（`/root/.acme.sh/claudeshield.cn_ecc/`），已安装到 `/etc/nginx/ssl/claudeshield.cn.{crt,key}`，自动续期并 reload nginx；HTTP-01 验证目录 `/var/www/html` |

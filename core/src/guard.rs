@@ -517,9 +517,12 @@ pub fn kill_claude_desktop() -> usize {
     if pids.is_empty() {
         pids = inspect_claude_processes(0).desktop_pids;
     }
-    let killed = kill_pids(&pids);
-    // Fallback sweep for any transient Electron helper spawned mid-kill
-    let _ = Command::new("/usr/bin/pkill").args(["-9", "-f", "/Claude.app/Contents/"]).status();
+    let mut killed = kill_pids(&pids);
+    // Native sysctl follow-up sweep for any transient Electron helper spawned mid-kill (zero pkill).
+    let stragglers = crate::proc_audit::find_all_claude_desktop_bundle_pids();
+    if !stragglers.is_empty() {
+        killed += kill_pids(&stragglers);
+    }
     killed
 }
 
@@ -527,7 +530,7 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
     let procs = inspect_claude_processes(cfg.client_proxy_port());
     let killed_desktop = kill_claude_desktop();
     let killed_cli = if include_cli {
-        kill_pids(&procs.active_cli_pids)
+        crate::proc_audit::kill_live_claude_pids(&procs.active_cli_pids)
     } else {
         0
     };

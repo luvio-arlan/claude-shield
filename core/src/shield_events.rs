@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -117,8 +117,35 @@ pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
 // A restore is only meaningful after a protective trip (not after a manual pause or an identity
 // switch), otherwise the timeline would show "已恢复" with no cause.
 static LOGGED_TRIP_PENDING: AtomicBool = AtomicBool::new(false);
+/// Coarse cause of the most recent non-open transition (0=none, 1=wake, 2=drift, 3=offline, 4=unknown_exit, 5=paused).
+static LAST_PAUSE_CAUSE: AtomicU8 = AtomicU8::new(0);
+
+fn encode_cause(c: &str) -> u8 {
+    match c {
+        "wake" => 1,
+        "drift" => 2,
+        "offline" => 3,
+        "unknown_exit" => 4,
+        "paused" => 5,
+        _ => 0,
+    }
+}
+
+fn decode_cause(v: u8) -> &'static str {
+    match v {
+        1 => "wake",
+        2 => "drift",
+        3 => "offline",
+        4 => "unknown_exit",
+        5 => "paused",
+        _ => "",
+    }
+}
 
 pub fn record_gate_transition(was_open: bool, now_open: bool, reason: Option<&str>) {
+    if !now_open {
+        LAST_PAUSE_CAUSE.store(encode_cause(leak_cause(reason)), Ordering::Relaxed);
+    }
     match (was_open, now_open) {
         (true, false) => {
             let detail = trip_detail(reason);
@@ -310,38 +337,57 @@ pub fn purity_change_detail(prev: Option<(i32, &str)>, score: u8, grade: &str) -
     ((score as i32 - ps).abs() >= PURITY_CHANGE_MIN_DELTA || pg != grade).then(|| format!("{}:{}", ps, score))
 }
 
-/// Gate-daemon worker: flush every 5s when events exist; once a minute turn counter deltas into aggregated events.
+/// Gate-daemon worker: sleeps with 0 wakeups while idle; on events or counter increments, batches
+/// disk flushes every 5s and aggregates leak/telemetry deltas every 60s (or on cause change).
 pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRuntime>) {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
+        let notify = rt.event_notify();
         let st = rt.status_brief();
         // Daemon restarted while still tripped (crash-safe persisted state): the trip was logged
         // by the previous process, so the upcoming restore must still be recorded.
         if st.mode != crate::gate_policy::GateMode::Open.as_str() {
             LOGGED_TRIP_PENDING.store(trip_detail(st.reason.as_deref()).is_some(), Ordering::Relaxed);
+            LAST_PAUSE_CAUSE.store(encode_cause(leak_cause(st.reason.as_deref())), Ordering::Relaxed);
         }
-        let (mut last_leak, mut last_tel, mut tick) = (st.blocked_fail_closed, st.blocked_telemetry, 0u32);
-        // Why the gate was closed during this sampling window (coarse token, e.g. `wake` = asleep).
-        let mut window_cause: &'static str = "";
+        let (mut last_leak, mut last_tel) = (st.blocked_fail_closed, st.blocked_telemetry);
+        let mut last_cause = decode_cause(LAST_PAUSE_CAUSE.load(Ordering::Relaxed));
+        let mut last_sample_at = std::time::Instant::now();
+        let sample_window = FLUSH_INTERVAL * COUNTER_SAMPLE_EVERY_TICKS;
         loop {
-            ticker.tick().await;
-            tick = tick.wrapping_add(1);
             let st = rt.status_brief();
-            if st.mode != crate::gate_policy::GateMode::Open.as_str() {
-                window_cause = leak_cause(st.reason.as_deref());
+            let is_open = st.mode == crate::gate_policy::GateMode::Open.as_str();
+            let dirty_counters = st.blocked_fail_closed > last_leak || st.blocked_telemetry > last_tel;
+            if is_open && !dirty_counters && !has_pending_events() {
+                notify.notified().await;
+                last_sample_at = std::time::Instant::now();
             }
-            if tick % COUNTER_SAMPLE_EVERY_TICKS == 0 {
-                let (leak, tel) = (st.blocked_fail_closed, st.blocked_telemetry);
+            tokio::time::sleep(FLUSH_INTERVAL).await;
+            let st = rt.status_brief();
+            let cur_cause = if st.mode != crate::gate_policy::GateMode::Open.as_str() {
+                leak_cause(st.reason.as_deref())
+            } else {
+                decode_cause(LAST_PAUSE_CAUSE.load(Ordering::Relaxed))
+            };
+            let cause_changed = !last_cause.is_empty() && !cur_cause.is_empty() && cur_cause != last_cause;
+            let (leak, tel) = (st.blocked_fail_closed, st.blocked_telemetry);
+            if cause_changed || last_sample_at.elapsed() >= sample_window || (st.mode == crate::gate_policy::GateMode::Open.as_str() && (leak > last_leak || tel > last_tel)) {
                 if leak > last_leak {
-                    record(kind::LEAK_BLOCKED, window_cause, leak - last_leak);
-                }
-                if st.mode == crate::gate_policy::GateMode::Open.as_str() {
-                    window_cause = "";
+                    let tag = if cause_changed { last_cause } else if !cur_cause.is_empty() { cur_cause } else { last_cause };
+                    record(kind::LEAK_BLOCKED, tag, leak - last_leak);
                 }
                 if tel > last_tel {
                     record(kind::TELEMETRY_BLOCKED, "", tel - last_tel);
                 }
                 (last_leak, last_tel) = (leak, tel);
+                last_sample_at = std::time::Instant::now();
+                if st.mode == crate::gate_policy::GateMode::Open.as_str() {
+                    LAST_PAUSE_CAUSE.store(0, Ordering::Relaxed);
+                    last_cause = "";
+                } else {
+                    last_cause = cur_cause;
+                }
+            } else if !cur_cause.is_empty() {
+                last_cause = cur_cause;
             }
             if has_pending_events() {
                 let c = cfg.clone();

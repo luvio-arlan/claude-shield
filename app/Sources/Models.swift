@@ -84,6 +84,8 @@ struct KillOutcomeModel: Codable, Sendable {
 
 struct TelemetrySnapshot: Codable, Sendable, Equatable {
     static let blockedRegions: Set<String> = ["CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "VE", "AF", "MM", "YE"]
+    /// Extra non-country / anonymous Cloudflare `loc` markers rejected by Rust `is_region_supported`.
+    static let extraUnsupportedRegions: Set<String> = ["T1", "XX", "A1", "A2", "O1"]
 
     let expected_ip: String
     let proxy_port: Int
@@ -99,17 +101,17 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
 
     var proxyOK: Bool { !expected_ip.isEmpty && expected_ip != "未配置" && proxy.reachable && proxy.ip == expected_ip }
     var tunOK: Bool { !expected_ip.isEmpty && expected_ip != "未配置" && tun.reachable && tun.ip == expected_ip }
-    var regionBanned: Bool {
-        if let loc = claude_edge.loc?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-           Self.blockedRegions.contains(loc) {
-            return true
+    var bannedRegionCode: String? {
+        for raw in [claude_edge.loc, tun.loc] {
+            if let loc = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+               !loc.isEmpty,
+               Self.blockedRegions.contains(loc) || Self.extraUnsupportedRegions.contains(loc) {
+                return loc
+            }
         }
-        if let loc = tun.loc?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-           Self.blockedRegions.contains(loc) {
-            return true
-        }
-        return false
+        return nil
     }
+    var regionBanned: Bool { bannedRegionCode != nil }
     var desktopRunning: Bool { defenses.desktop_pid != nil || !defenses.allDesktopPIDs.isEmpty }
     var desktopUnprotected: Bool {
         desktopRunning

@@ -13,6 +13,9 @@ struct DeploymentCompletionView: View {
     let pfRuleCount: Int
     let pfMessage: String?
     var desktopInstalled: Bool = true
+    var urlRouterActive: Bool? = nil
+    var dailyBrowserName: String = "日常浏览器"
+    var onAuthorizeURLRouter: (() -> Void)? = nil
     let palette: ShieldPalette
     let onOpenAegis: () -> Void
     let onLaunchClaude: () -> Void
@@ -85,9 +88,16 @@ struct DeploymentCompletionView: View {
 
                     // Live Verification Strip
                     if let pfActive {
-                        HStack(spacing: 18) {
+                        HStack(spacing: 16) {
                             ShieldStatusLine(tone: .good, text: "断线自动保护", palette: palette)
                             ShieldStatusLine(tone: .good, text: "Aegis 浏览器就绪", palette: palette)
+                            if let urlRouterActive {
+                                ShieldStatusLine(
+                                    tone: urlRouterActive ? .good : .warn,
+                                    text: urlRouterActive ? "登录路由已接管" : "登录路由待确认",
+                                    palette: palette
+                                )
+                            }
                             ShieldStatusLine(
                                 tone: pfActive ? .good : .warn,
                                 text: pfActive ? "防火墙已生效\(pfRuleCount > 0 ? "（\(pfRuleCount) 条）" : "")" : "系统级防泄露待开启",
@@ -98,6 +108,41 @@ struct DeploymentCompletionView: View {
                         .padding(.vertical, 10)
                         .background(Capsule().fill(palette.recessedTray))
                         .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 0.75))
+
+                        if urlRouterActive == false, let onAuthorizeURLRouter {
+                            HStack(alignment: .center, spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(palette.warnAmber.opacity(palette.isDark ? 0.18 : 0.12))
+                                        .frame(width: 32, height: 32)
+                                    Image(systemName: "person.badge.key.fill")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundColor(palette.warnAmber)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("待系统授权接管登录")
+                                        .font(ShieldType.body2Semibold)
+                                        .foregroundColor(palette.inkPrimary)
+                                    Text("弹窗点「使用 Claude Shield」，其他网页仍用 \(dailyBrowserName)")
+                                        .font(ShieldType.captionRegular)
+                                        .foregroundColor(palette.labelColor)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 8)
+                                ShieldPrimaryButton(
+                                    title: "一键授权",
+                                    icon: "checkmark.shield.fill",
+                                    height: 32,
+                                    palette: palette,
+                                    action: onAuthorizeURLRouter
+                                )
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.amberBannerBg))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.85))
+                        }
 
                         if let pfMessage, !pfActive {
                             ShieldAnnouncementBanner(

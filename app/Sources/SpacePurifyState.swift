@@ -133,7 +133,7 @@ final class SpacePurifyState: ObservableObject {
         executionReport = nil
         revealedStepCount = 0
         stage = .purifying
-        vm.spaceTransitionActive = true
+        SpaceTransition.shared.beginExternalQuietTransition()
 
         choreographyTask = Task { @MainActor in
             let report: PurifyExecutionReportModel? = await Task.detached(priority: .userInitiated) {
@@ -144,7 +144,7 @@ final class SpacePurifyState: ObservableObject {
                 )
             }.value
 
-            vm.spaceTransitionActive = false
+            SpaceTransition.shared.endExternalQuietTransition()
             guard !Task.isCancelled else {
                 self.isExecuting = false
                 return
@@ -175,8 +175,12 @@ final class SpacePurifyState: ObservableObject {
             if report.verified_clean {
                 self.purifiedInOnboarding = true
             }
-            // Refresh profiles (new store_uuid), live radar, and events timeline
-            if let freshStore = CoreWorkerClient.shared.fetchProfiles() {
+            // Refresh profiles (new store_uuid) off MainActor, then update live radar and events timeline.
+            let freshStore = await Task.detached(priority: .utility) {
+                CoreWorkerClient.shared.fetchProfiles()
+            }.value
+            guard !Task.isCancelled else { return }
+            if let freshStore {
                 vm.profileStore = freshStore
                 if let updated = freshStore.profiles.first(where: { $0.id == report.profile_id }) {
                     self.targetProfile = updated
@@ -249,29 +253,42 @@ final class SpacePurifyState: ObservableObject {
                 binding: binding
             )
             // If this is the active space and the user selected a new mihomo node, switch mihomo
-            // to that node (space_exit::measure restores the old node after probing) before reopening.
+            // to that node (space_exit::measure restores the old node after probing). Never open
+            // the 0ms gate blindly — convert any lingering purify pause to fail-closed `trip` so
+            // `vm.refresh` only reopens after live three-point verification succeeds.
             let isActive = outcome?.store.active_profile_id == id
+            var nodeSwitchOK = true
             if outcome?.ok == true && isActive {
                 if let (group, node) = binding {
                     let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
                     let encoded = group.addingPercentEncoding(withAllowedCharacters: allowed) ?? group
                     if let bodyData = try? JSONSerialization.data(withJSONObject: ["name": node]),
                        let bodyStr = String(data: bodyData, encoding: .utf8) {
-                        _ = CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/\(encoded)", body: bodyStr)
-                        try? await Task.sleep(nanoseconds: 600_000_000)
+                        let putResp = CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/\(encoded)", body: bodyStr)
+                        nodeSwitchOK = putResp?.ok == true
+                        if nodeSwitchOK {
+                            try? await Task.sleep(nanoseconds: 600_000_000)
+                        }
+                    } else {
+                        nodeSwitchOK = false
                     }
                 }
-                _ = CoreWorkerClient.shared.controlGateDaemon(action: "open", reason: nil)
+                let st = CoreWorkerClient.shared.fetchGateDaemonStatus()
+                if st?.running == true && st?.mode == "paused" && st?.reason == "space_purify" {
+                    _ = CoreWorkerClient.shared.controlGateDaemon(action: "trip", reason: "space_purify_done")
+                }
             }
+            let switchedOK = nodeSwitchOK
             await MainActor.run {
                 if let outcome, outcome.ok {
                     vm.profileStore = outcome.store
                     if let updated = outcome.store.profiles.first(where: { $0.id == id }) {
                         self.targetProfile = updated
                     }
+                    if isActive { vm.purity = nil }
                     self.exitApplied = true
                     self.checkedNewIP = true
-                    self.exitFeedback = nil
+                    self.exitFeedback = switchedOK ? nil : "新出口已保存，但未能自动切换代理节点，请在代理软件中手动切到该节点"
                     vm.refresh(force: true, mode: .full, resetPool: true)
                     vm.refreshPurity(silent: true)
                     withAnimation(ShieldMotion.modalEase) {
@@ -284,9 +301,9 @@ final class SpacePurifyState: ObservableObject {
         }
     }
 
-    /// If Space Purify paused the 0ms gate (`reason == "space_purify"`) and the user finishes or
-    /// closes the workflow without rotating exit inside Stage 3, lift ONLY the purify pause so the
-    /// gate is never left permanently wedged (live exit verification still fails closed on drift).
+    /// If Space Purify left the 0ms gate in `paused:space_purify`, transition it to fail-closed
+    /// `trip` (`space_purify_done`) rather than blind `open`, so live exit verification decides
+    /// whether traffic can safely resume.
     func releasePurifyPauseIfNeeded(vm: ShieldViewModel, completion: (@MainActor () -> Void)? = nil) {
         guard executionReport != nil && !exitApplied else {
             completion?()
@@ -295,7 +312,7 @@ final class SpacePurifyState: ObservableObject {
         Task.detached(priority: .userInitiated) {
             let st = CoreWorkerClient.shared.fetchGateDaemonStatus()
             if st?.running == true && st?.mode == "paused" && st?.reason == "space_purify" {
-                _ = CoreWorkerClient.shared.controlGateDaemon(action: "open", reason: nil)
+                _ = CoreWorkerClient.shared.controlGateDaemon(action: "trip", reason: "space_purify_done")
             }
             await MainActor.run {
                 vm.refresh(force: true, mode: .full, resetPool: true)

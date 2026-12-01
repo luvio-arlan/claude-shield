@@ -10,6 +10,44 @@ import Foundation
 // and this file never picks a node itself: the target always comes from the Rust plan, which
 // applies the same-region filter (`same_region_candidates`).
 
+struct MihomoNodeMeta: Equatable, Sendable {
+    let type: String
+    let lastDelayMs: Int?
+
+    var isBuiltInNonProxy: Bool {
+        let lower = type.lowercased()
+        return lower == "direct"
+            || lower == "reject"
+            || lower == "rejectdrop"
+            || lower == "pass"
+            || lower == "compatible"
+    }
+
+    var shortProtocolLabel: String? {
+        switch type.lowercased() {
+        case "shadowsocks", "ss": return "SS"
+        case "shadowsocksr", "ssr": return "SSR"
+        case "vmess": return "VMess"
+        case "vless": return "VLESS"
+        case "trojan": return "Trojan"
+        case "hysteria": return "Hy1"
+        case "hysteria2": return "Hy2"
+        case "tuic": return "TUIC"
+        case "wireguard": return "WG"
+        case "anytls": return "AnyTLS"
+        case "snell": return "Snell"
+        case "socks5": return "SOCKS5"
+        case "http": return "HTTP"
+        case "selector": return "策略组"
+        case "urltest": return "自动测速"
+        case "fallback": return "故障转移"
+        case "loadbalance": return "负载均衡"
+        default:
+            return type.isEmpty || isBuiltInNonProxy ? nil : type
+        }
+    }
+}
+
 @MainActor
 final class MihomoNodeSwitcher: ObservableObject {
     static let shared = MihomoNodeSwitcher()
@@ -18,6 +56,11 @@ final class MihomoNodeSwitcher: ObservableObject {
     private static let groupKey = "nodeSwitchPreferredGroup"
     private static let evaluateEvery: TimeInterval = 60
     private static let claudeHosts = ["anthropic.com", "claude.ai", "claude.com"]
+    private static let pseudoKeywords = [
+        "剩余流量", "流量剩余", "剩余:", "剩余：", "到期", "过期", "官网", "网址",
+        "套餐到期", "重置日", "下次重置", "订阅更新", "订阅地址", "距离下次",
+        "expire", "remaining", "reset date", "traffic left"
+    ]
 
     @Published var autoSwitchEnabled: Bool {
         didSet { UserDefaults.standard.set(autoSwitchEnabled, forKey: Self.autoKey) }
@@ -27,8 +70,13 @@ final class MihomoNodeSwitcher: ObservableObject {
         didSet { UserDefaults.standard.set(preferredGroup, forKey: Self.groupKey) }
     }
     @Published private(set) var selectorGroups: [String] = []
-    /// Members of every Selector group (for the identity node-binding menu).
+    /// Members of every Selector group (filtered to real proxy nodes for UI pickers).
     @Published private(set) var groupNodes: [String: [String]] = [:]
+    /// Currently selected `now` member of every Selector group.
+    @Published private(set) var groupCurrentNode: [String: String] = [:]
+    /// Protocol type & most recent delay reported by mihomo `/proxies`.
+    @Published private(set) var nodeMeta: [String: MihomoNodeMeta] = [:]
+    @Published private(set) var isLoadingGroups: Bool = false
     @Published private(set) var detectedGroup: String?
     @Published private(set) var isSwitching = false
 
@@ -36,6 +84,7 @@ final class MihomoNodeSwitcher: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var lastEvaluation = Date.distantPast
     private var isEvaluating = false
+    private var hadDegradedSignal = false
     private var currentNode: String?
     /// Last verified country code per active profile ID so failover still knows the same-region
     /// target country when the active node dies (`snap.claude_edge.loc == nil`).
@@ -104,12 +153,36 @@ final class MihomoNodeSwitcher: ObservableObject {
         return (now, all)
     }
 
+    private static func isPseudoNode(_ name: String, meta: MihomoNodeMeta?) -> Bool {
+        if meta?.isBuiltInNonProxy == true { return true }
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "direct" || lower == "reject" || lower == "reject-drop" || lower == "pass" || lower == "compatible" {
+            return true
+        }
+        return pseudoKeywords.contains { lower.contains($0) }
+    }
+
     func refreshSelectorGroups() {
+        guard !isLoadingGroups else { return }
+        isLoadingGroups = true
         Task {
+            defer { isLoadingGroups = false }
             guard let proxies = await json("/proxies")?["proxies"] as? [String: [String: Any]] else { return }
+            var metaMap: [String: MihomoNodeMeta] = [:]
+            for (name, info) in proxies {
+                let type = (info["type"] as? String) ?? ""
+                let history = info["history"] as? [[String: Any]]
+                let delay = history?.reversed().compactMap { $0["delay"] as? Int }.first(where: { $0 > 0 })
+                metaMap[name] = MihomoNodeMeta(type: type, lastDelayMs: delay)
+            }
             let selectors = proxies.filter { ($0.value["type"] as? String) == "Selector" && $0.key != "GLOBAL" }
+            nodeMeta = metaMap
             selectorGroups = selectors.map(\.key).sorted()
-            groupNodes = selectors.mapValues { ($0["all"] as? [String]) ?? [] }
+            groupCurrentNode = selectors.compactMapValues { $0["now"] as? String }
+            groupNodes = selectors.mapValues { info in
+                let raw = (info["all"] as? [String]) ?? []
+                return raw.filter { !Self.isPseudoNode($0, meta: metaMap[$0]) }
+            }
             if detectedGroup == nil, let g = await discoverGroup() { detectedGroup = g.group }
         }
     }
@@ -131,11 +204,20 @@ final class MihomoNodeSwitcher: ObservableObject {
            loc.count == 2 {
             lastVerifiedCountryByProfile[profileKey] = loc
         }
-        guard !isEvaluating, !isSwitching, Date().timeIntervalSince(lastEvaluation) >= Self.evaluateEvery,
+        guard !isEvaluating, !isSwitching, !vm.isSystemAsleep, vm.isPathSatisfied,
+              Date().timeIntervalSince(lastEvaluation) >= Self.evaluateEvery,
               !vm.spaceTransitionActive else { return }
+        let purity = vm.purity
+        let latencyBad = snap.api_latency.grade == "C" || (snap.api_latency.warm_rtt_ms ?? 0) >= 1000
+        let purityBad = purity?.combined_fraud_score != nil && (purity?.purity_score ?? 100) < 75
+        let exitBad = !(snap.proxy.reachable && snap.claude_edge.reachable)
+        let isDegraded = latencyBad || purityBad || exitBad
+        // Steady-state fast path: when healthy and no Rust trigger timer needs resetting, skip
+        // 60s `/connections` + `/proxies` + Rust plan polling completely.
+        guard isDegraded || hadDegradedSignal else { return }
+        hadDegradedSignal = isDegraded
         lastEvaluation = Date()
         isEvaluating = true
-        let purity = vm.purity
         let resolvedCountry: String? = {
             if let live = (snap.claude_edge.loc ?? snap.tun.loc)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
                live.count == 2 {
@@ -254,10 +336,19 @@ final class MihomoNodeSwitcher: ObservableObject {
     }
 
     private func rememberReputation(_ p: PurityReport) {
-        guard p.combined_fraud_score != nil, let node = currentNode, p.country_code.count == 2 else { return }
+        guard p.combined_fraud_score != nil, p.country_code.count == 2, !p.exit_ip.isEmpty else { return }
         let (ip, cc, score) = (p.exit_ip, p.country_code, p.purity_score)
-        Task.detached(priority: .utility) {
-            CoreWorkerClient.shared.recordNodeReputation(node: node, exitIP: ip, country: cc, score: score)
+        Task {
+            guard let live = await discoverGroup() else { return }
+            detectedGroup = live.group
+            currentNode = live.now
+            // Never record reputation under a node whose current proxy exit IP no longer matches the report.
+            if let snap = vm?.snapshot, snap.proxy.reachable, !snap.proxy.ip.isEmpty, snap.proxy.ip != ip {
+                return
+            }
+            await Task.detached(priority: .utility) {
+                _ = CoreWorkerClient.shared.recordNodeReputation(node: live.now, exitIP: ip, country: cc, score: score)
+            }.value
         }
     }
 }

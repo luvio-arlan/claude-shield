@@ -84,6 +84,7 @@ enum AegisMenu {
         m.addItem(item("放大", #selector(AegisAppDelegate.zoomInPage(_:)), "=", target: t))
         m.addItem(item("缩小", #selector(AegisAppDelegate.zoomOutPage(_:)), "-", target: t))
         m.addItem(.separator())
+        m.addItem(item("下载记录", #selector(AegisAppDelegate.showDownloads(_:)), "l", [.command, .option], target: t))
         m.addItem(item("身份与保护状态", #selector(AegisAppDelegate.showIdentity(_:)), "i", [.command, .shift], target: t))
         m.addItem(item("打开 Claude Shield", #selector(AegisAppDelegate.openShield(_:)), target: t))
         m.addItem(.separator())

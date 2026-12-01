@@ -1,7 +1,7 @@
 'use strict';
 // ───────────────────────────────────────────────────────────────
 // Player: realtime playback, scrubbing, in-browser recording, and
-// the headless API used by promo/render.mjs for frame-exact export.
+// the headless API used by scripts/render-film.mjs for frame-exact export.
 // ───────────────────────────────────────────────────────────────
 const Q = new URLSearchParams(location.search);
 const $ = (id) => document.getElementById(id);

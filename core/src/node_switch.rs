@@ -46,8 +46,12 @@ const REGION_KEYWORDS: &[(&str, &[&str])] = &[
     ("AU", &["澳大利亚", "澳洲", "悉尼", "australia", "sydney"]),
 ];
 const REGION_CODES: &[(&str, &str)] = &[("US", "US"), ("USA", "US"), ("JP", "JP"), ("SG", "SG"), ("TW", "TW"), ("HK", "HK"), ("KR", "KR"), ("UK", "GB"), ("GB", "GB"), ("DE", "DE"), ("FR", "FR"), ("NL", "NL"), ("CA", "CA"), ("AU", "AU")];
-/// Subscription pseudo-entries that are not real nodes.
-const NOT_A_NODE: &[&str] = &["剩余", "到期", "过期", "流量", "官网", "套餐", "expire", "traffic", "remaining", "reset", "direct", "reject"];
+/// Subscription pseudo-entries that are not real nodes (aligned with `MihomoNodeSwitcher.pseudoKeywords`).
+const NOT_A_NODE: &[&str] = &[
+    "剩余流量", "流量剩余", "剩余:", "剩余：", "到期", "过期", "官网", "网址",
+    "套餐到期", "重置日", "下次重置", "订阅更新", "订阅地址", "距离下次",
+    "expire", "remaining", "reset date", "traffic left",
+];
 
 /// Country of a node from its name: flag emoji, Chinese/English place names, or a whole-word
 /// ISO code. Several different countries (relay names like "香港→美国") ⇒ `None` (ambiguous).
@@ -86,7 +90,10 @@ pub fn region_from_name(name: &str) -> Option<String> {
 }
 
 fn is_pseudo_node(name: &str) -> bool {
-    let lower = name.to_lowercase();
+    let lower = name.trim().to_lowercase();
+    if matches!(lower.as_str(), "direct" | "reject" | "reject-drop" | "pass" | "compatible") {
+        return true;
+    }
     NOT_A_NODE.iter().any(|w| lower.contains(w))
 }
 
@@ -291,7 +298,7 @@ fn decide_unthrottled(input: &PlanInput, trigger: Option<Trigger>, history: &Swi
     let delay = best.delay_ms.unwrap_or(0);
     let notify = |msg: String| NodeSwitchPlan { action: "notify".into(), trigger: Some(trigger.kind.into()), target: Some(best.name.clone()), target_delay_ms: best.delay_ms, message: msg, probe_names: Vec::new() };
     if !input.auto_enabled {
-        return notify(format!("{}。同地区有更好的节点「{}」（延迟 {} ms），可在「防护设置」开启「同地区自动切换节点」", trigger.text, best.name, delay));
+        return notify(format!("{}。同地区有更好的节点「{}」（延迟 {} ms），可在「系统设置」开启「同地区自动切换节点」", trigger.text, best.name, delay));
     }
     if let Err(why) = rate_limit(history, now) {
         return notify(format!("{}，但{}，这次只提醒不切换。可以手动切到同地区节点「{}」", trigger.text, why, best.name));

@@ -26,24 +26,63 @@ extension ShieldDashboardView {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8.5) {
-                        Text(vm.snapshot.isSafe ? "防护正常运行" : "检测到出口异常")
+                        let heroHeading: String = {
+                            if vm.snapshot.isSafe { return "防护正常运行" }
+                            if vm.isShowingCalmNetworkTransition {
+                                return vm.networkPhase == .offline ? "等待网络连接" : "正在适应新网络"
+                            }
+                            if vm.snapshot.regionBanned {
+                                if let code = vm.snapshot.bannedRegionCode { return "出口地区受限（\(code)）" }
+                                return "出口地区受限"
+                            }
+                            if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
+                                return "已静默暂停 Claude 访问"
+                            }
+                            return "检测到出口异常"
+                        }()
+                        let heroChipText: String = {
+                            if vm.snapshot.isSafe { return "一切正常" }
+                            if vm.isShowingCalmNetworkTransition {
+                                return vm.networkPhase == .offline ? "通道已暂停" : "保护中 · 重连"
+                            }
+                            if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
+                                return "等待绑定节点"
+                            }
+                            return "已自动拦截"
+                        }()
+                        let heroChipTone: ShieldTone = {
+                            if vm.snapshot.isSafe { return .good }
+                            if vm.isShowingCalmNetworkTransition && vm.networkPhase == .settling { return .info }
+                            return accentColor == dangerRed ? .danger : .warn
+                        }()
+
+                        Text(heroHeading)
                             .font(ShieldType.title2)
                             .foregroundColor(inkPrimary)
 
                         ShieldChip(
-                            text: vm.snapshot.isSafe ? "一切正常" : "已自动拦截",
-                            tone: vm.snapshot.isSafe ? .good : (accentColor == dangerRed ? .danger : .warn),
+                            text: heroChipText,
+                            tone: heroChipTone,
                             palette: palette
                         )
 
-                        if let prof = vm.profileStore?.activeProfile {
-                            Button {
-                                withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .spaces }
-                            } label: {
-                                ShieldChip(text: prof.name, tone: .neutral, palette: palette)
-                            }
-                            .buttonStyle(ShieldTonalPressStyle())
-                            .help("前往「身份空间」切换或编辑身份")
+                        if let store = vm.profileStore, let prof = store.activeProfile {
+                            ShieldSpaceSwitcherButton(
+                                active: prof,
+                                profiles: store.profiles,
+                                verifiedAt: spaceTransition.verifiedAt,
+                                isSwitching: spaceTransition.isBusy,
+                                style: .heroPill,
+                                palette: palette,
+                                onSwitch: { target in
+                                    if target.id != prof.id { vm.switchProfile(id: target.id) }
+                                },
+                                onCreateSpace: { beginNewIdentity() },
+                                onManageSpaces: {
+                                    withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .spaces }
+                                }
+                            )
+                            .help("快速切换或新建身份空间")
                         }
                     }
 
@@ -61,6 +100,34 @@ extension ShieldDashboardView {
                     }
 
                     ShieldLastNodeSwitchLine(store: events, palette: palette)
+
+                    if !vm.snapshot.isSafe, vm.networkPhase == .steady,
+                       let active = vm.profileStore?.activeProfile,
+                       let boundNode = active.mihomo_node, !boundNode.isEmpty,
+                       active.mihomo_group?.isEmpty == false {
+                        HStack(spacing: 8) {
+                            Text("切回绑定节点后会自动恢复放行")
+                                .font(ShieldType.captionRegular)
+                                .foregroundColor(labelColor)
+                            Button {
+                                vm.reconnectBoundNode()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.triangle.branch")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("切回「\(ShieldNodeRegion.displayNameStrippingLeadingFlag(boundNode))」")
+                                        .font(ShieldType.caption2Semibold)
+                                        .lineLimit(1)
+                                }
+                                .foregroundColor(titaniumAccent)
+                                .padding(.horizontal, 9)
+                                .frame(height: 24)
+                                .background(Capsule().fill(titaniumAccent.opacity(isDark ? 0.18 : 0.10)))
+                                .overlay(Capsule().strokeBorder(titaniumAccent.opacity(0.32), lineWidth: 0.7))
+                            }
+                            .buttonStyle(ShieldTonalPressStyle())
+                        }
+                    }
                 }
 
                 Spacer(minLength: 10)
@@ -182,13 +249,16 @@ extension ShieldDashboardView {
                         withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = tzOK ? .purity : .spaces }
                     }
 
+                    let wantsAegisOAuth = vm.aegisStatus?.oauth_takeover ?? true
                     DashboardDefenseTile(
                         icon: "person.badge.key.fill",
                         title: "Claude 登录",
-                        value: d.oauth_locked
-                            ? ((vm.aegisStatus?.oauth_takeover ?? true) ? "在 Aegis 中打开" : "仅复制链接")
-                            : "未接管",
-                        ok: d.oauth_locked,
+                        value: !d.oauth_locked
+                            ? "未接管"
+                            : (wantsAegisOAuth
+                                ? (vm.isSystemURLRouterActive ? "在 Aegis 中打开" : "待确认默认路由")
+                                : "仅复制链接"),
+                        ok: vm.isDesktopLoginTakeoverVerified,
                         palette: palette
                     ) {
                         withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .browser }

@@ -6,7 +6,7 @@ use crate::aegis_install::mark_aegis_running;
 use crate::autopilot::ensure_protection;
 use crate::config::ShieldConfig;
 use crate::detect::detect_environment;
-use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status, send_gate_control};
+use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status_brief, send_gate_control};
 use crate::guard::{
     audit_local_defenses, hide_original_claude_app, kill_claude_sessions,
     spawn_hardened_claude_desktop, LaunchDesktopOutcome,
@@ -117,22 +117,27 @@ impl FfiEngine {
                                     .await
                                     .unwrap_or_else(|_| audit_local_defenses(&cfg));
                                 let payload = build_telemetry_payload(&cfg, net, defenses);
-                                sync_verified_exit_lease_from_telemetry(&cfg, &payload);
                                 let sig = telemetry_cache_signature(&payload);
                                 let now = Instant::now();
-                                if !light
+                                let flush_cache = !light
                                     || should_flush_telemetry_cache(
                                         last_cache_sig.as_deref(),
                                         &sig,
                                         last_cache_written,
                                         now,
-                                    )
-                                {
-                                    cfg.write_cache_json("last_telemetry.json", &payload);
+                                    );
+                                let json = serde_json::to_string(&payload).ok();
+                                if flush_cache {
                                     last_cache_sig = Some(sig);
                                     last_cache_written = Some(now);
                                 }
-                                let _ = reply.send(serde_json::to_string(&payload).ok());
+                                let _ = reply.send(json);
+                                tokio::task::spawn_blocking(move || {
+                                    sync_verified_exit_lease_from_telemetry(&cfg, &payload);
+                                    if flush_cache {
+                                        cfg.write_cache_json("last_telemetry.json", &payload);
+                                    }
+                                });
                             }
                             EngineJob::Gate { reset_pool, reply } => {
                                 let cfg = ShieldConfig::load_cached();
@@ -140,8 +145,10 @@ impl FfiEngine {
                                 let (proxy, tun, edge) = pool.probe_gate(&cfg, reset_pool).await;
                                 let elapsed_ms = t0.elapsed().as_millis() as u64;
                                 let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, elapsed_ms);
-                                sync_verified_exit_lease_from_gate(&cfg, &gate);
                                 let _ = reply.send(serde_json::to_string(&gate).ok());
+                                tokio::task::spawn_blocking(move || {
+                                    sync_verified_exit_lease_from_gate(&cfg, &gate);
+                                });
                             }
                             EngineJob::LaunchDesktop {
                                 skip_gate,
@@ -408,7 +415,7 @@ pub extern "C" fn claude_shield_reset_pool() -> bool {
 pub extern "C" fn claude_shield_gate_daemon_status_json() -> *mut c_char {
     ffi_catch_ptr(|| {
         let cfg = ShieldConfig::load_cached();
-        into_raw_c_string(serde_json::to_string(&query_gate_status(&cfg)).ok())
+        into_raw_c_string(serde_json::to_string(&query_gate_status_brief(&cfg)).ok())
     })
 }
 
@@ -427,12 +434,12 @@ pub unsafe extern "C" fn claude_shield_gate_daemon_control_json(
         let rsn = unsafe { c_str_opt(reason) };
         let out = match act {
             "start" => ensure_gate_daemon_started(&cfg),
-            "status" => Ok(query_gate_status(&cfg)),
+            "status" => Ok(query_gate_status_brief(&cfg)),
             other => send_gate_control(&cfg, other, rsn),
         };
         match out {
             Ok(st) => into_raw_c_string(serde_json::to_string(&st).ok()),
-            Err(_) => into_raw_c_string(serde_json::to_string(&query_gate_status(&cfg)).ok()),
+            Err(_) => into_raw_c_string(serde_json::to_string(&query_gate_status_brief(&cfg)).ok()),
         }
     })
 }
@@ -524,7 +531,7 @@ pub unsafe extern "C" fn claude_shield_ensure_protection_json(app_bundle: *const
 
 #[no_mangle]
 pub extern "C" fn claude_shield_profiles_json() -> *mut c_char {
-    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&load_profiles(&ShieldConfig::load())).ok()))
+    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&load_profiles(&ShieldConfig::load_cached())).ok()))
 }
 
 /// Create or update an isolated identity profile.

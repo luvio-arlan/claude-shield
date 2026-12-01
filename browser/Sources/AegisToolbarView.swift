@@ -7,18 +7,7 @@ struct AegisToolbarView: View {
     @ObservedObject var model: AegisWindowModel
     @ObservedObject var tab: AegisTab
     @ObservedObject var guardian: AegisGuard
-    @ObservedObject private var store = AegisStore.shared
     let palette: ShieldPalette
-    @FocusState private var addressFocused: Bool
-    @StateObject private var dropdownVisible = AegisLocal(false)
-    @StateObject private var blurHideTask = AegisLocal<Task<Void, Never>?>(nil)
-    @StateObject private var selectedSuggestionIdx = AegisLocal(0)
-    @StateObject private var engineMenuOpen = AegisLocal(false)
-
-    private var suggestions: [AegisSuggestion] {
-        guard dropdownVisible.value else { return [] }
-        return store.suggestions(for: model.addressText, openTabs: model.tabs)
-    }
 
     var body: some View {
         HStack(spacing: 5) {
@@ -45,7 +34,7 @@ struct AegisToolbarView: View {
                 model.goHomeSelected()
             }
 
-            addressField
+            AegisOmniboxField(model: model, addressState: model.addressState, tab: tab, guardian: guardian, palette: palette)
                 .padding(.horizontal, 6)
 
             if tab.zoomPercent != 100 && !tab.isStartPage {
@@ -61,50 +50,13 @@ struct AegisToolbarView: View {
                 .help("恢复 100% 缩放 (⌘0)")
             }
 
+            AegisDownloadsToolbarButton(model: model, palette: palette)
             AegisShieldPill(model: model, guardian: guardian, palette: palette)
         }
         .padding(.horizontal, 12)
         .frame(height: 48)
         .background(palette.canvasBg)
         .overlay(alignment: .bottom) { Rectangle().fill(palette.dividerColor).frame(height: 1) }
-        .onChange(of: model.addressFocusToken) { _, _ in addressFocused = true }
-        .onChange(of: model.addressText) { _, _ in selectedSuggestionIdx.value = 0 }
-        .onChange(of: addressFocused) { _, focused in
-            model.isAddressFocused = focused
-            blurHideTask.value?.cancel()
-            if focused {
-                dropdownVisible.value = true
-            } else {
-                // Keep dropdown/clear button alive briefly so mouseUp inside them completes before blur collapses it.
-                blurHideTask.value = Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 140_000_000)
-                    guard !Task.isCancelled, !model.isAddressFocused else { return }
-                    dropdownVisible.value = false
-                    model.syncAddress()
-                }
-            }
-        }
-        .overlay(alignment: .top) {
-            if dropdownVisible.value && !suggestions.isEmpty {
-                AegisOmniboxDropdown(
-                    suggestions: suggestions,
-                    selectedIndex: selectedSuggestionIdx.value,
-                    palette: palette,
-                    onSelect: { item in
-                        blurHideTask.value?.cancel()
-                        dropdownVisible.value = false
-                        addressFocused = false
-                        model.isAddressFocused = false
-                        model.applySuggestion(item)
-                    }
-                )
-                .padding(.top, 46)
-                .padding(.horizontal, 56)
-                .zIndex(99)
-                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
-            }
-        }
-        .animation(.easeOut(duration: ShieldMotion.hover), value: dropdownVisible.value && !suggestions.isEmpty)
     }
 
     private func navButton(
@@ -125,11 +77,29 @@ struct AegisToolbarView: View {
             action: action
         )
     }
+}
 
-    private var addressField: some View {
+/// Isolated omnibox + dropdown observing `addressState` so typing never re-diffs tabs, nav buttons, or web views.
+private struct AegisOmniboxField: View {
+    let model: AegisWindowModel
+    @ObservedObject var addressState: AegisAddressState
+    @ObservedObject var tab: AegisTab
+    let guardian: AegisGuard
+    @ObservedObject private var store = AegisStore.shared
+    let palette: ShieldPalette
+    @FocusState private var addressFocused: Bool
+    @StateObject private var dropdownVisible = AegisLocal(false)
+    @StateObject private var blurHideTask = AegisLocal<Task<Void, Never>?>(nil)
+    @StateObject private var selectedSuggestionIdx = AegisLocal(0)
+    @StateObject private var engineMenuOpen = AegisLocal(false)
+
+    var body: some View {
+        let currentSuggestions = dropdownVisible.value ? store.suggestions(for: addressState.text, openTabs: model.tabs) : []
+        let dropdownShowing = dropdownVisible.value && !currentSuggestions.isEmpty
         let bookmarked = store.isBookmarked(tab.sessionURL)
-        return HStack(spacing: 8) {
-            let showEnginePicker = tab.isStartPage || addressFocused
+        let showEnginePicker = tab.isStartPage || addressFocused
+
+        HStack(spacing: 8) {
             Button(action: {
                 if showEnginePicker {
                     engineMenuOpen.value.toggle()
@@ -163,27 +133,27 @@ struct AegisToolbarView: View {
                 }
             }
 
-            TextField("用 \(store.searchEngine.title) 搜索，或输入网址", text: $model.addressText)
+            TextField("用 \(store.searchEngine.title) 搜索，或输入网址", text: $addressState.text)
                 .textFieldStyle(.plain)
                 .font(ShieldType.body2Regular)
                 .foregroundColor(palette.inkPrimary)
                 .focused($addressFocused)
                 .onKeyPress(.downArrow) {
-                    guard !suggestions.isEmpty else { return .ignored }
-                    selectedSuggestionIdx.value = (selectedSuggestionIdx.value + 1) % suggestions.count
+                    guard !currentSuggestions.isEmpty else { return .ignored }
+                    selectedSuggestionIdx.value = (selectedSuggestionIdx.value + 1) % currentSuggestions.count
                     return .handled
                 }
                 .onKeyPress(.upArrow) {
-                    guard !suggestions.isEmpty else { return .ignored }
-                    selectedSuggestionIdx.value = (selectedSuggestionIdx.value - 1 + suggestions.count) % suggestions.count
+                    guard !currentSuggestions.isEmpty else { return .ignored }
+                    selectedSuggestionIdx.value = (selectedSuggestionIdx.value - 1 + currentSuggestions.count) % currentSuggestions.count
                     return .handled
                 }
                 .onSubmit {
-                    if let chosen = suggestions.indices.contains(selectedSuggestionIdx.value) ? suggestions[selectedSuggestionIdx.value] : nil,
-                       !model.addressText.isEmpty {
+                    if let chosen = currentSuggestions.indices.contains(selectedSuggestionIdx.value) ? currentSuggestions[selectedSuggestionIdx.value] : nil,
+                       !addressState.text.isEmpty {
                         model.applySuggestion(chosen)
                     } else {
-                        model.navigate(model.addressText)
+                        model.navigate(addressState.text)
                     }
                     addressFocused = false
                 }
@@ -193,10 +163,10 @@ struct AegisToolbarView: View {
                 }
                 .disableAutocorrection(true)
 
-            if !model.addressText.isEmpty && dropdownVisible.value {
+            if !addressState.text.isEmpty && dropdownVisible.value {
                 Button(action: {
                     blurHideTask.value?.cancel()
-                    model.addressText = ""
+                    addressState.text = ""
                     addressFocused = true
                 }) {
                     Image(systemName: "xmark.circle.fill")
@@ -230,6 +200,42 @@ struct AegisToolbarView: View {
         )
         .frame(maxWidth: .infinity)
         .animation(ShieldMotion.hoverEase, value: addressFocused)
+        .onChange(of: addressState.focusToken) { _, _ in addressFocused = true }
+        .onChange(of: addressState.text) { _, _ in selectedSuggestionIdx.value = 0 }
+        .onChange(of: addressFocused) { _, focused in
+            model.isAddressFocused = focused
+            blurHideTask.value?.cancel()
+            if focused {
+                dropdownVisible.value = true
+            } else {
+                blurHideTask.value = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 140_000_000)
+                    guard !Task.isCancelled, !model.isAddressFocused else { return }
+                    dropdownVisible.value = false
+                    model.syncAddress()
+                }
+            }
+        }
+        .overlay(alignment: .top) {
+            if dropdownShowing {
+                AegisOmniboxDropdown(
+                    suggestions: currentSuggestions,
+                    selectedIndex: selectedSuggestionIdx.value,
+                    palette: palette,
+                    onSelect: { item in
+                        blurHideTask.value?.cancel()
+                        dropdownVisible.value = false
+                        addressFocused = false
+                        model.isAddressFocused = false
+                        model.applySuggestion(item)
+                    }
+                )
+                .padding(.top, 40)
+                .zIndex(99)
+                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+            }
+        }
+        .animation(.easeOut(duration: ShieldMotion.hover), value: dropdownShowing)
     }
 
     private var lockIcon: String {
@@ -459,7 +465,7 @@ struct AegisShieldPill: View {
                 return palette.profileColor(col)
             }
             return palette.safeGreen
-        case .preparing, .verifying: return palette.titaniumAccent
+        case .preparing, .verifying, .reconnecting: return palette.titaniumAccent
         case .paused, .profileChanged, .notConfigured: return guardian.isCriticalBlock ? palette.dangerRed : palette.warnAmber
         }
     }
@@ -538,11 +544,17 @@ struct AegisIdentityPanel: View {
                 row("真实 IP 防漏", integrity.selfTest == nil ? "检测中…" : (!integrity.webrtcVerifiedOff ? "未能关闭 WebRTC" : (integrity.webrtcDisabled ? "已关闭 WebRTC" : "脚本拦截")))
                 row("本地防探测", integrity.localPortScanBlocked ? "已拦截" : "准备中")
                 row("追踪器拦截", integrity.trackerBlockerActive ? "已开启" : "准备中")
-                row("安全连接", integrity.httpsFirstEnabled ? "常见网站自动用 HTTPS" : "关闭")
+                row("安全连接", integrity.httpsFirstEnabled ? "HTTPS 优先（兼容旧站回落）" : "关闭")
                 row("环境一致性", integrity.selfTest == nil ? "检测中…" : (coherent ? "页面与后台一致" : "检测未通过"), last: true)
             }
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.recessedTray))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
+
+            Text("提示：代理软件处于规则模式时，非 Claude 网站（如 muse.ai）按代理软件分流规则走出口；若网页提示地区不可用，请将该域名加入美国节点规则或切全局。")
+                .font(.system(size: 11))
+                .foregroundColor(palette.subtleLabelColor)
+                .fixedSize(horizontal: false, vertical: true)
+                .lineSpacing(2)
 
             if guardian.profiles.count > 1 {
                 VStack(alignment: .leading, spacing: 6) {
@@ -648,7 +660,8 @@ private struct AegisProfileOptionRow: View {
 // MARK: Find in Page (⌘F / ⌘G / ⇧⌘G / Esc)
 
 struct AegisFindBar: View {
-    @ObservedObject var model: AegisWindowModel
+    let model: AegisWindowModel
+    @ObservedObject var findState: AegisFindState
     let palette: ShieldPalette
     @FocusState private var focused: Bool
 
@@ -657,18 +670,18 @@ struct AegisFindBar: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(palette.subtleLabelColor)
-            TextField("在页面中查找", text: $model.findText)
+            TextField("在页面中查找", text: $findState.text)
                 .textFieldStyle(.plain)
                 .font(ShieldType.body2Regular)
                 .frame(width: 196)
                 .focused($focused)
-                .onSubmit { model.selected?.find(model.findText) }
+                .onSubmit { model.selected?.find(findState.text) }
                 .onExitCommand { model.dismissFind() }
             AegisToolbarIconButton(icon: "chevron.up", enabled: true, palette: palette, help: "上一个 (⇧⌘G)") {
-                model.selected?.find(model.findText, backwards: true)
+                model.selected?.find(findState.text, backwards: true)
             }
             AegisToolbarIconButton(icon: "chevron.down", enabled: true, palette: palette, help: "下一个 (⌘G)") {
-                model.selected?.find(model.findText)
+                model.selected?.find(findState.text)
             }
             ShieldCloseButton(size: 24, helpText: "关闭查找 (Esc)", palette: palette) {
                 model.dismissFind()
@@ -684,6 +697,6 @@ struct AegisFindBar: View {
         )
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
         .onAppear { focused = true }
-        .onChange(of: model.findFocusToken) { _, _ in focused = true }
+        .onChange(of: findState.focusToken) { _, _ in focused = true }
     }
 }

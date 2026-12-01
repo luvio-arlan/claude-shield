@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var popoverGlobalMonitor: Any?
     private var popoverLocalMonitor: Any?
     private var resignActiveObserver: NSObjectProtocol?
+    private var becomeActiveObserver: NSObjectProtocol?
     private var lastStatusState: MenuBarShieldState?
     private var lastStatusText: String?
     private var lastStatusBaseKey: String?
@@ -70,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         ShieldEventsStore.shared.start()
+        ShieldHapticSound.play = { ShieldSoundEngine.shared.playHook($0) }
 
         DistributedNotificationCenter.default().addObserver(
             self,
@@ -83,6 +85,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             name: Self.enterSpaceNotification,
             object: nil
         )
+        becomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.viewModel.refreshSystemURLRouterStatus()
+            }
+        }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
@@ -137,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard hasCompletedInitialLaunch else { return }
         if !RustCoreBridge.isGateKeepAliveEnabled() {
             _ = RustCoreBridge.controlGateDaemon(action: "shutdown", reason: "app_exit")
         }
@@ -165,6 +177,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             updateStatusButton(state: .loading, text: "Shield", baseKey: "loading", latencyMs: nil, tooltip: "Claude Shield 正在检测网络出口…")
             return
         }
+        if !snap.isSafe && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
+            if viewModel.networkPhase == .offline {
+                updateStatusButton(state: .loading, text: "未联网", baseKey: "offline", latencyMs: nil, tooltip: "当前无网络连接，已静默暂停 Claude 访问，联网后自动恢复")
+                return
+            }
+            if viewModel.networkPhase == .settling {
+                updateStatusButton(state: .loading, text: "切换网络…", baseKey: "settling", latencyMs: nil, tooltip: "检测到网络变动，已保护通道并等待新网络就绪…")
+                return
+            }
+        }
         if snap.isSafe {
             let freshAPI = snap.api_latency.isStale ? nil : snap.api_latency.warm_rtt_ms
             let bestMs = freshAPI ?? snap.proxy.latency_ms
@@ -191,9 +213,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 tooltip: tipParts.joined(separator: "\n")
             )
         } else if snap.regionBanned {
-            updateStatusButton(state: .alert, text: "地区受限", baseKey: "alert-region", latencyMs: nil, tooltip: "当前出口地区不支持 Claude，已自动保护")
+            let codeSuffix = snap.bannedRegionCode.map { "（\($0)）" } ?? ""
+            updateStatusButton(state: .alert, text: "地区受限", baseKey: "alert-region", latencyMs: nil, tooltip: "当前出口地区\(codeSuffix)不支持 Claude，已自动保护")
         } else if snap.desktopUnprotected || snap.hasUnprotectedCLI {
             updateStatusButton(state: .alert, text: "进程异常", baseKey: "alert-proc", latencyMs: nil, tooltip: "检测到未受保护的 Claude 进程，点击查看详情")
+        } else if !snap.anyClaudeRunning && snap.defenses.isGateRunning && snap.defenses.gateModeValue != "open" {
+            updateStatusButton(state: .loading, text: "已暂停保护", baseKey: "paused-idle", latencyMs: nil, tooltip: "当前出口与绑定节点不一致，已静默暂停 Claude 访问；切回节点后自动恢复")
         } else {
             updateStatusButton(state: .alert, text: "出口异常", baseKey: "alert-ip", latencyMs: nil, tooltip: "当前出口与已绑定节点不一致，已自动拦截")
         }
@@ -207,6 +232,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover?.contentViewController = nil
         hostingController = nil
         popover = nil
+        if !viewModel.isDashboardVisible {
+            ShieldSoundEngine.shared.purgeCache()
+        }
     }
 
     private func installPopoverMonitors() {

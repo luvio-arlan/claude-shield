@@ -19,6 +19,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const AEGIS_BRAND: &str = "Aegis";
@@ -89,13 +90,17 @@ pub struct AegisRuntime {
     pub message: String,
 }
 
-/// Zero-fork macOS version detection straight from SystemVersion.plist.
+/// Zero-fork cached macOS version detection straight from SystemVersion.plist.
 pub fn host_macos_version() -> String {
-    let fallback = || "14.0".to_string();
-    let Ok(plist) = fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist") else {
-        return fallback();
-    };
-    plist_string_value(&plist, "ProductVersion").unwrap_or_else(fallback)
+    static OS_VER: OnceLock<String> = OnceLock::new();
+    OS_VER
+        .get_or_init(|| {
+            fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist")
+                .ok()
+                .and_then(|plist| plist_string_value(&plist, "ProductVersion"))
+                .unwrap_or_else(|| "14.0".to_string())
+        })
+        .clone()
 }
 
 pub fn host_macos_major() -> u32 {
@@ -142,13 +147,25 @@ pub fn aegis_identity(cfg: &ShieldConfig) -> AegisIdentity {
 /// Fail-closed fast-path check: only returns `(true, loc, colo)` when the live 0ms gate is open
 /// AND either a fresh boot-bound verified exit lease (<= 45s) or a fresh telemetry snapshot (<= 5s)
 /// proves Proxy + TUN + Claude-edge IPs all match `cfg.expected_ip` in supported regions.
-fn check_fresh_verified_telemetry(cfg: &ShieldConfig) -> (bool, Option<String>, Option<String>) {
+fn check_fresh_verified_telemetry(
+    cfg: &ShieldConfig,
+    known_gate: Option<&crate::gate_ipc::ProxyGateStatus>,
+) -> (bool, Option<String>, Option<String>) {
     if !cfg.is_ip_configured() {
         return (false, None, None);
     }
-    let gate = query_gate_status_brief(cfg);
-    if cfg.gate_enabled && (!gate.running || gate.mode != "open") {
-        return (false, None, None);
+    if cfg.gate_enabled {
+        let owned;
+        let gate = match known_gate {
+            Some(g) => g,
+            None => {
+                owned = query_gate_status_brief(cfg);
+                &owned
+            }
+        };
+        if !gate.running || gate.mode != "open" {
+            return (false, None, None);
+        }
     }
     if let Some((loc, colo)) = crate::exit_lease::check_verified_exit_lease(cfg) {
         return (true, loc, colo);
@@ -221,16 +238,20 @@ fn check_fresh_verified_telemetry(cfg: &ShieldConfig) -> (bool, Option<String>, 
 }
 
 /// Fail-closed network path for Aegis: the 0ms gate must be listening before any page loads.
-pub fn ensure_aegis_network(cfg: &ShieldConfig) -> Result<u16, String> {
+fn ensure_aegis_network_status(cfg: &ShieldConfig) -> Result<(u16, Option<crate::gate_ipc::ProxyGateStatus>), String> {
     if !cfg.is_ip_configured() {
         return Err("尚未完成一键部署，请先在 Claude Shield 中完成设置".to_string());
     }
     if !cfg.gate_enabled {
-        return Ok(cfg.proxy_port);
+        return Ok((cfg.proxy_port, None));
     }
     ensure_gate_daemon_started(cfg)
-        .map(|st| st.gate_port)
+        .map(|st| (st.gate_port, Some(st)))
         .map_err(|e| format!("保护通道未就绪：{}", e))
+}
+
+pub fn ensure_aegis_network(cfg: &ShieldConfig) -> Result<u16, String> {
+    ensure_aegis_network_status(cfg).map(|(port, _)| port)
 }
 
 pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
@@ -258,9 +279,10 @@ pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
 pub fn aegis_runtime(cfg: &ShieldConfig) -> AegisRuntime {
     let identity = aegis_identity(cfg);
     let configured = cfg.is_ip_configured();
-    match ensure_aegis_network(cfg) {
-        Ok(port) => {
-            let (fast_verified, fast_loc, fast_colo) = check_fresh_verified_telemetry(cfg);
+    match ensure_aegis_network_status(cfg) {
+        Ok((port, gate_st)) => {
+            let (fast_verified, fast_loc, fast_colo) =
+                check_fresh_verified_telemetry(cfg, gate_st.as_ref());
             AegisRuntime {
                 ok: true,
                 configured,
@@ -405,8 +427,15 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
         }
     }
     static AEGIS_LOCALE_PINNED: AtomicBool = AtomicBool::new(false);
-    if crate::aegis_install::is_real_home(cfg) && !AEGIS_LOCALE_PINNED.swap(true, Ordering::Relaxed) {
-        // Pre-pin Aegis's per-app Cocoa locale once per process so WebKit never caches host locale.
+    let aegis_prefs_plist = cfg
+        .home_dir
+        .join(format!("Library/Preferences/{}.plist", crate::aegis_install::AEGIS_BUNDLE_ID));
+    if crate::aegis_install::is_real_home(cfg)
+        && !AEGIS_LOCALE_PINNED.swap(true, Ordering::Relaxed)
+        && !aegis_prefs_plist.exists()
+    {
+        // Pre-pin Aegis's per-app Cocoa locale once on virgin Macs before first launch;
+        // subsequent launches are already pinned by Aegis's own main.swift (~100ms faster).
         let _ = Command::new("/usr/bin/defaults")
             .args(["write", crate::aegis_install::AEGIS_BUNDLE_ID, "AppleLanguages", "-array", "en-US"])
             .stdout(Stdio::null())

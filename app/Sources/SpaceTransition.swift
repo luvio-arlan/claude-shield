@@ -41,6 +41,16 @@ final class SpaceTransition: ObservableObject {
         vm?.spaceTransitionActive = quietTransitionCount > 0
     }
 
+    /// Reference-counted quiet window for sibling workflows (e.g. Space Purify) so overlapping
+    /// transitions never clear each other's suppression flag early.
+    func beginExternalQuietTransition() {
+        beginQuietTransition()
+    }
+
+    func endExternalQuietTransition() {
+        endQuietTransition()
+    }
+
     func attach(vm: ShieldViewModel) {
         self.vm = vm
         reloadVerifiedTimes()
@@ -56,18 +66,31 @@ final class SpaceTransition: ObservableObject {
 
     func enter(id: String, then: Then = .none) {
         guard !isBusy, !isMeasuring, let vm else { return }
-        let store = vm.profileStore ?? RustCoreBridge.fetchProfiles()
-        guard let space = store?.profiles.first(where: { $0.id == id }) else {
+        guard let store = vm.profileStore else {
+            Task.detached(priority: .userInitiated) {
+                let fetched = CoreWorkerClient.shared.fetchProfiles()
+                await MainActor.run {
+                    guard let fetched else {
+                        vm.showToast("没有找到这个身份空间，它可能已被删除")
+                        return
+                    }
+                    vm.profileStore = fetched
+                    SpaceTransition.shared.enter(id: id, then: then)
+                }
+            }
+            return
+        }
+        guard let space = store.profiles.first(where: { $0.id == id }) else {
             vm.showToast("没有找到这个身份空间，它可能已被删除")
             return
         }
-        if space.id == store?.active_profile_id {
+        if space.id == store.active_profile_id {
             launch(then, verified: false)
             return
         }
         hideTask?.cancel()
         target = space
-        fromName = store?.activeProfile?.name ?? ""
+        fromName = store.activeProfile?.name ?? ""
         detail = "暂停 Claude 访问，关闭「\(fromName)」里的 Claude 和 Aegis"
         phase = .entering
         beginQuietTransition()
@@ -141,6 +164,7 @@ final class SpaceTransition: ObservableObject {
         phase = ok ? .succeeded : .failed
         detail = message
         endQuietTransition()
+        if ok { vm?.purity = nil }
         vm?.refresh(force: true, mode: .full, resetPool: true)
         if ok { vm?.refreshPurity(silent: true) }
         reloadVerifiedTimes()

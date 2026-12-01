@@ -160,7 +160,7 @@ pub(crate) fn write_atomic_root_file(path: &str, content: &[u8], mode: u32) -> R
         .mode(mode)
         .open(&tmp)
         .map_err(|e| format!("无法安全创建临时文件 {}: {}", tmp, e))?;
-    if let Err(e) = f.write_all(content) {
+    if let Err(e) = f.write_all(content).and_then(|_| f.sync_all()) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("无法写入 {}: {}", path, e));
     }

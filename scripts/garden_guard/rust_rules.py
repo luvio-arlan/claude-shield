@@ -154,7 +154,7 @@ def check_kernel_pf_and_commercial_ux(errors: list[str]) -> None:
          "Keep LaunchGuardView at wide 640pt commercial layout with warm mineral amber/coral styling (never revert to cramped 432pt)."),
         ("COMMERCIAL_ONBOARDING_DEFAULT_PF",
          onboard_path.exists() and "enableSystemPfGuard: Bool = true" in dash_state,
-         "Keep the 4-step OnboardingWizardView with System-Level Anti-Leak defaulting to ON (with transparent disclosure & 1-click restore)."),
+         "Keep the 5-step OnboardingWizardView with System-Level Anti-Leak defaulting to ON (with transparent disclosure & 1-click restore)."),
     ]
     vm_sw = (APP_SOURCES_DIR / "ShieldViewModel.swift").read_text(encoding="utf-8")
     vm_act_sw = (APP_SOURCES_DIR / "ShieldViewModelActions.swift").read_text(encoding="utf-8")
@@ -209,6 +209,11 @@ def check_kernel_pf_and_commercial_ux(errors: list[str]) -> None:
          router_path.exists() and "SystemURLRouter.handleIncomingURLs" in app_del_sw
          and "SystemURLRouter.restorePreviousDefaultBrowser()" in vm_act_sw,
          "Route macOS http(s) Claude/Anthropic login URLs through Claude Shield's SystemURLRouter (never Aegis directly) and restore the user's previous browser on uninstall."),
+        ("APP_VAULT_NO_MID_COPY_YANK",
+         "is_app_bundle_ready_for_vault" in vault_rs
+         and "CodeResources" in vault_rs
+         and "631_152_000" in vault_rs,
+         "Guard hide_original_claude_app behind is_app_bundle_ready_for_vault (birthtime sentinel, Info.plist/CodeResources, and mtime quiescence) so Finder DMG copies into /Applications are never moved mid-copy."),
     ])
     for code, ok, fix in checks:
         if not ok:
@@ -269,6 +274,12 @@ def check_gate_control_atomicity(errors: list[str]) -> None:
     for path, text in ((policy, pol), (fs_atomic, fs_atomic.read_text(encoding="utf-8") if fs_atomic.exists() else "")):
         if text and "sync_all()" not in text:
             errors.append(fail("ATOMIC_WRITE_FSYNC", f"{path.relative_to(ROOT)} renames a temp file without `sync_all()`.", "fsync the temp file before rename so a power loss never publishes a zero-length file."))
+    ipc_start = g.find("async fn handle_ipc_client")
+    ipc_end = g.find("pub async fn run_gate_daemon_with_listeners")
+    if ipc_start != -1 and ipc_end > ipc_start:
+        ipc_body = g[ipc_start:ipc_end]
+        if "rt.set_mode_async(" not in ipc_body or "rt.set_mode(" in ipc_body:
+            errors.append(fail("NO_SYNC_FS_IN_GATE_IPC", "handle_ipc_client calls blocking `rt.set_mode(` on the single-threaded Tokio reactor.", "Route IPC mode switches through `rt.set_mode_async(` so APFS fsync runs off-reactor after the 0ms TCP RST."))
 
 
 def check_shield_events_privacy(errors: list[str]) -> None:
@@ -385,9 +396,34 @@ def check_switch_pause_recovery_and_live_kill(errors: list[str]) -> None:
         errors.append(fail("ORPHANED_SWITCH_PAUSE_RECOVERY", "ensure_protection no longer recovers a pause orphaned by a crashed switch/probe.", "Keep `recover_orphaned_switch_pause` (pause -> trip, reopened only after a verified exit)."))
     if 'send_gate_control(cfg, "pause", Some(PROBE_REASON))' in sx and "PROBE_MARKER" not in sx:
         errors.append(fail("ORPHANED_SWITCH_PAUSE_RECOVERY", "space_exit pauses the gate without a live-probe marker.", "Write `space-probe-inflight` before pausing and remove it after `restore_after_probe`."))
-    for name in ("ffi.rs", "patrol.rs"):
-        if re.search(r"(?<!_)kill_pids\(&", (src / name).read_text(encoding="utf-8")):
-            errors.append(fail("KILL_ONLY_LIVE_CLAUDE_PIDS", f"core/src/{name} SIGKILLs PIDs from an earlier snapshot.", "Use `proc_audit::kill_live_claude_pids` so a reused PID is never killed."))
+    sw_block_m = re.search(r"const\s+SWITCH_PAUSE_REASONS\s*:\s*&\[&str\]\s*=\s*&\[([^\]]+)\]", auto, re.S)
+    sw_body = sw_block_m.group(1) if sw_block_m else ""
+    covered_reasons = set(re.findall(r'"([^"]+)"', sw_body))
+    for mod, ident in re.findall(r"crate::([a-z0-9_]+)::([A-Z0-9_]+)", sw_body):
+        mod_path = src / f"{mod}.rs"
+        if mod_path.exists():
+            cm = re.search(rf'const\s+{re.escape(ident)}\s*:\s*&str\s*=\s*"([^"]+)"', mod_path.read_text(encoding="utf-8"))
+            if cm:
+                covered_reasons.add(cm.group(1))
+    for rs_path in rust_files():
+        prod = rs_path.read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+        rel = rs_path.relative_to(ROOT).as_posix()
+        for pm in re.finditer(r'send_gate_control\([^)]*,\s*"pause",\s*Some\(([^)]+)\)', prod):
+            arg = pm.group(1).strip()
+            if arg.startswith('"') and arg.endswith('"'):
+                reason_val = arg[1:-1]
+            else:
+                ident = arg.split("::")[-1]
+                cm = re.search(rf'const\s+{re.escape(ident)}\s*:\s*&str\s*=\s*"([^"]+)"', prod)
+                reason_val = cm.group(1) if cm else None
+            if not reason_val or reason_val not in covered_reasons:
+                errors.append(fail("PAUSE_REASON_RECOVERY_PARITY", f"{rel} pauses gate with `{arg}` (resolved: {reason_val!r}), which is missing from `SWITCH_PAUSE_REASONS` in core/src/autopilot.rs.", "Register every workflow pause reason in `SWITCH_PAUSE_REASONS` + inflight check so crashes never wedge the 0ms gate."))
+        if rs_path.name not in {"guard.rs", "proc_audit.rs"} and re.search(r"(?<!_)kill_pids\(&", prod):
+            errors.append(fail("KILL_ONLY_LIVE_CLAUDE_PIDS", f"{rel} SIGKILLs PIDs from an earlier snapshot.", "Use `proc_audit::kill_live_claude_pids` so a reused PID is never killed."))
+        if 'Command::new("/usr/bin/pkill")' in prod:
+            errors.append(fail("KILL_ONLY_LIVE_CLAUDE_PIDS", f"{rel} shells out to `/usr/bin/pkill`.", "Use `proc_audit` bundle-verified PID scans + `kill_live_claude_pids` instead of pkill."))
+        if 'Command::new("/usr/bin/swift")' in prod:
+            errors.append(fail("NO_SWIFT_SHIM_PROMPT", f"{rel} invokes `/usr/bin/swift` directly (triggers macOS CLT install popup on non-dev Macs).", "Check real Xcode/CLT swift paths before spawning Swift."))
 
 
 def check_patrol_offline_is_not_a_finding(errors: list[str]) -> None:

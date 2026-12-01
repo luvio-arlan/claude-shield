@@ -123,7 +123,8 @@ pub fn query_gate_status(cfg: &ShieldConfig) -> ProxyGateStatus {
     }
 }
 
-/// Lightweight IPC status query for 3s radar defense ticks (skips recent_audit formatting).
+/// Lightweight IPC status query for 3s radar / 4s Aegis ticks (skips recent_audit formatting).
+/// Only falls back to full `status` if a legacy daemon explicitly rejected `status_brief`.
 pub fn query_gate_status_brief(cfg: &ShieldConfig) -> ProxyGateStatus {
     let req = GateControlRequest {
         cmd: "status_brief".to_string(),
@@ -133,7 +134,99 @@ pub fn query_gate_status_brief(cfg: &ShieldConfig) -> ProxyGateStatus {
     };
     match ipc_roundtrip(&cfg.gate_socket_path(), &req) {
         Ok(resp) if resp.ok => resp.status,
-        _ => query_gate_status(cfg),
+        Ok(_) => query_gate_status(cfg),
+        Err(_) => ProxyGateStatus::stopped(cfg),
+    }
+}
+
+/// Enable OS TCP keepalive (60s idle) so half-open tunnels after proxy restarts reclaim permits/buffers.
+pub(crate) fn enable_tcp_keepalive(stream: &tokio::net::TcpStream) {
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn setsockopt(socket: i32, level: i32, option_name: i32, option_value: *const core::ffi::c_void, option_len: u32) -> i32;
+    }
+    #[cfg(target_os = "macos")]
+    const SOL_SOCKET: i32 = 0xffff;
+    #[cfg(not(target_os = "macos"))]
+    const SOL_SOCKET: i32 = 1;
+    #[cfg(target_os = "macos")]
+    const SO_KEEPALIVE: i32 = 0x0008;
+    #[cfg(not(target_os = "macos"))]
+    const SO_KEEPALIVE: i32 = 9;
+    const IPPROTO_TCP: i32 = 6;
+    #[cfg(target_os = "macos")]
+    const TCP_KEEPIDLE_OPT: i32 = 0x10; // TCP_KEEPALIVE on macOS
+    #[cfg(not(target_os = "macos"))]
+    const TCP_KEEPIDLE_OPT: i32 = 4;
+
+    let fd = stream.as_raw_fd();
+    let on: i32 = 1;
+    let idle_secs: i32 = 60;
+    unsafe {
+        let _ = setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (&on as *const i32).cast(), 4);
+        let _ = setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE_OPT, (&idle_secs as *const i32).cast(), 4);
+    }
+}
+
+pub(crate) struct PersistModeJob {
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) clear_lease: bool,
+    pub(crate) done: tokio::sync::oneshot::Sender<()>,
+}
+
+/// Single FIFO background persistence worker so APFS `fsync()` never stalls the single-threaded
+/// Tokio gate reactor while preserving strict disk-order == memory-CAS-order.
+pub(crate) struct ModePersistWorker {
+    tx: std::sync::mpsc::Sender<PersistModeJob>,
+}
+
+impl ModePersistWorker {
+    pub(crate) fn spawn() -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<PersistModeJob>();
+        std::thread::Builder::new()
+            .name("shield-gate-persist".to_string())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    crate::gate_policy::persist_mode_atomic(&job.path, &job.bytes);
+                    if job.clear_lease {
+                        if let Some(dir) = job.path.parent() {
+                            let _ = fs::remove_file(dir.join("verified_exit_lease.json"));
+                        }
+                    }
+                    let _ = job.done.send(());
+                }
+            })
+            .ok()?;
+        Some(Self { tx })
+    }
+
+    pub(crate) fn enqueue_or_sync(
+        slot: &std::sync::Mutex<Option<Self>>,
+        path: &Path,
+        bytes: Vec<u8>,
+        clear_lease: bool,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let job = PersistModeJob { path: path.to_path_buf(), bytes, clear_lease, done: tx };
+        let mut w = slot.lock().unwrap_or_else(|p| p.into_inner());
+        if w.is_none() {
+            *w = Self::spawn();
+        }
+        match w.as_ref().map(|worker| worker.tx.send(job)) {
+            Some(Ok(())) => Some(rx),
+            Some(Err(e)) => {
+                let job = e.0;
+                crate::gate_policy::persist_mode_atomic(&job.path, &job.bytes);
+                if job.clear_lease {
+                    if let Some(dir) = job.path.parent() {
+                        let _ = fs::remove_file(dir.join("verified_exit_lease.json"));
+                    }
+                }
+                None
+            }
+            None => None,
+        }
     }
 }
 
@@ -270,7 +363,7 @@ pub fn remove_gate_launch_agent(cfg: &ShieldConfig) -> bool {
 
 /// Ensure the 0ms local Fail-Closed Proxy Gate daemon is listening and aligned with current config.
 pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus, String> {
-    let current = query_gate_status(cfg);
+    let current = query_gate_status_brief(cfg);
     if current.running && current.gate_port == cfg.gate_port {
         if current.upstream_port != cfg.proxy_port
             || current.telemetry_block_enabled != cfg.gate_block_telemetry
@@ -285,7 +378,7 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
     if cfg.gate_keep_alive && install_gate_launch_agent(cfg, true) {
         for _ in 0..24 {
             std::thread::sleep(Duration::from_millis(25));
-            let st = query_gate_status(cfg);
+            let st = query_gate_status_brief(cfg);
             if st.running {
                 return Ok(st);
             }

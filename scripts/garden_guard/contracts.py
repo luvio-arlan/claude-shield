@@ -252,7 +252,7 @@ def check_readme_boundary(errors: list[str]) -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
     if "## 能力边界" not in readme or "只做一件事" not in readme:
-        errors.append(fail("README_BOUNDARY", "README.md lost the `## 能力边界` section / `只做一件事` statement.", "Restore the capability-boundary section from docs/ROADMAP-v4.3.md Phase 1; never promise effects outside the network layer."))
+        errors.append(fail("README_BOUNDARY", "README.md lost the `## 能力边界` section / `只做一件事` statement.", "Restore the capability-boundary section in README.md; never promise effects outside the network layer."))
     for must in ("付款卡", "手机号", "使用政策"):
         if must not in readme or must not in skill:
             errors.append(fail("README_BOUNDARY", f"README.md / SKILL.md capability boundary no longer mentions `{must}`.", "Keep the user-owned risk factors (payment card, phone number, usage policy) listed in both files."))
@@ -280,7 +280,7 @@ def check_release_signing(errors: list[str]) -> None:
         errors.append(fail("PF_HELPER_SIGNATURE", "pf_guard.rs no longer verifies the installed root helper signature.", "Call `crate::pf_sign_verify::enforce_installed_helper(PF_HELPER_PATH)` after the permission check."))
 
     secret_re = re.compile(r"(--password\b|\.p12\b|AC_PASSWORD|-p 密码)")
-    exempt = {"docs/ROADMAP-v4.3.md", "scripts/garden-guard.py", "scripts/garden_guard/contracts.py"}
+    exempt = {"scripts/garden-guard.py", "scripts/garden_guard/contracts.py"}
     tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=False).stdout.split()
     for rel in tracked:
         path = ROOT / rel

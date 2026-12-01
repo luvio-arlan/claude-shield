@@ -6,6 +6,7 @@ import SwiftUI
 struct ShieldPopoverView: View {
     @ObservedObject var vm: ShieldViewModel
     @Environment(\.colorScheme) var colorScheme
+    @StateObject private var showSpaceSwitcher = LocalState(false)
 
     var isDark: Bool { colorScheme == .dark }
     var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
@@ -23,7 +24,9 @@ struct ShieldPopoverView: View {
     var accentColor: Color {
         if isLoadingInitial { return titaniumAccent }
         if vm.snapshot.isSafe { return safeGreen }
-        if vm.snapshot.regionBanned || vm.snapshot.isConfirmedIPDrift || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI {
+        if vm.isShowingCalmNetworkTransition { return vm.networkPhase == .settling ? titaniumAccent : warnAmber }
+        if vm.snapshot.regionBanned || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI
+            || (vm.snapshot.isConfirmedIPDrift && vm.snapshot.anyClaudeRunning) {
             return dangerRed
         }
         return warnAmber
@@ -32,9 +35,18 @@ struct ShieldPopoverView: View {
     private var headerTitle: String {
         if isLoadingInitial { return "正在检测出口" }
         if vm.snapshot.isSafe { return "防护正常运行" }
-        if vm.snapshot.regionBanned { return "出口地区受限" }
+        if vm.isShowingCalmNetworkTransition {
+            return vm.networkPhase == .offline ? "等待网络连接" : "网络切换中"
+        }
+        if vm.snapshot.regionBanned {
+            if let code = vm.snapshot.bannedRegionCode { return "出口地区受限（\(code)）" }
+            return "出口地区受限"
+        }
         if !vm.snapshot.isConfirmedIPDrift && (vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI) {
             return "发现未保护进程"
+        }
+        if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
+            return "已静默暂停访问"
         }
         return "检测到出口异常"
     }
@@ -42,8 +54,14 @@ struct ShieldPopoverView: View {
     private var headerBadge: String {
         if isLoadingInitial { return "检测中" }
         if vm.snapshot.isSafe { return "正常" }
+        if vm.isShowingCalmNetworkTransition {
+            return vm.networkPhase == .offline ? "未联网" : "重连中"
+        }
         if !vm.snapshot.isConfirmedIPDrift && !vm.snapshot.regionBanned && (vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI) {
             return "需处理"
+        }
+        if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
+            return "等待节点"
         }
         return "已拦截"
     }
@@ -80,6 +98,29 @@ struct ShieldPopoverView: View {
             VStack(spacing: 0) {
                 headerCard
                     .padding(.horizontal, 14)
+
+                if showSpaceSwitcher.value,
+                   let store = vm.profileStore,
+                   store.profiles.count > 1,
+                   let active = store.activeProfile {
+                    PopoverSpaceSwitcherTray(
+                        active: active,
+                        profiles: store.profiles,
+                        palette: palette,
+                        onSwitch: { target in
+                            showSpaceSwitcher.value = false
+                            vm.onRequestClosePopover?()
+                            vm.switchProfile(id: target.id)
+                        },
+                        onManage: {
+                            showSpaceSwitcher.value = false
+                            vm.openDashboard(section: .spaces, isFirstRun: false)
+                        }
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                }
 
                 if vm.shouldShowPopoverUpdateBanner, let info = vm.availableUpdate {
                     updateBannerCard(info)
@@ -201,12 +242,31 @@ struct ShieldPopoverView: View {
                         .overlay(Capsule().strokeBorder(accentColor.opacity(isDark ? 0.30 : 0.20), lineWidth: 0.6))
 
                     if let store = vm.profileStore, store.profiles.count > 1, let prof = store.activeProfile {
-                        Text(prof.name)
-                            .font(ShieldType.caption2Medium)
-                            .foregroundColor(labelColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .layoutPriority(-1)
+                        let pColor = palette.profileColor(prof.color)
+                        Button {
+                            withAnimation(ShieldMotion.snappySpring) {
+                                showSpaceSwitcher.value.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle().fill(pColor).frame(width: 6.5, height: 6.5)
+                                Text(prof.name)
+                                    .font(ShieldType.caption2Semibold)
+                                    .foregroundColor(inkPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Image(systemName: showSpaceSwitcher.value ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(labelColor)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(showSpaceSwitcher.value ? pColor.opacity(isDark ? 0.22 : 0.14) : palette.recessedTray))
+                            .overlay(Capsule().strokeBorder(showSpaceSwitcher.value ? pColor.opacity(0.42) : palette.cardBorder, lineWidth: 0.6))
+                        }
+                        .buttonStyle(ShieldTonalPressStyle())
+                        .layoutPriority(-1)
+                        .help("点击切换身份空间")
                     }
                 }
 

@@ -145,14 +145,68 @@ extension ShieldDashboardView {
 
     private func aegisLoginTakeoverCard(_ aegis: AegisStatusModel?) -> some View {
         let isOn = aegis?.oauth_takeover ?? true
+        let routerActive = vm.isSystemURLRouterActive
+        let dailyBrowser = vm.dailyBrowserName
+        let subtitle: String = {
+            if !isOn { return "已关闭，登录链接仅复制到剪贴板，由你手动打开" }
+            if routerActive { return "桌面版与终端登录自动进入 Aegis，其他网页仍用 \(dailyBrowser)" }
+            return "桌面版与终端发起的登录链接将自动直达 Aegis"
+        }()
+
         return ShieldCard(palette: palette, padding: 20, radius: 18) {
-            ShieldSwitchRow(
-                title: "Claude 登录自动在 Aegis 中打开",
-                subtitle: isOn ? "桌面版与终端发起的登录链接将自动直达 Aegis，不唤起日常浏览器" : "已关闭，登录链接仅复制到剪贴板，由你手动打开",
-                isOn: isOn,
-                palette: palette
-            ) {
-                vm.setOAuthTakeover(!isOn)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text("Claude 登录自动在 Aegis 中打开")
+                                .font(ShieldType.bodyMedium)
+                                .foregroundColor(inkPrimary)
+                            if isOn {
+                                ShieldChip(
+                                    text: routerActive ? "已生效" : "待授权",
+                                    tone: routerActive ? .good : .warn,
+                                    palette: palette
+                                )
+                            }
+                        }
+                        Text(subtitle)
+                            .font(ShieldType.captionRegular)
+                            .foregroundColor(labelColor)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 12)
+                    ShieldSwitch(isOn: isOn, palette: palette) {
+                        vm.setOAuthTakeover(!isOn)
+                    }
+                }
+
+                if isOn && !routerActive {
+                    Rectangle()
+                        .fill(palette.dividerColor)
+                        .frame(height: 1)
+
+                    HStack(alignment: .center, spacing: 10) {
+                        Circle()
+                            .fill(warnAmber)
+                            .frame(width: 6.5, height: 6.5)
+                        Text("需确认一次系统授权：弹窗点「使用 Claude Shield」，其他网页仍用 \(dailyBrowser)")
+                            .font(ShieldType.captionRegular)
+                            .foregroundColor(labelColor)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        ShieldGhostButton(title: "系统设置", palette: palette) {
+                            SystemURLRouter.openDefaultBrowserSettings()
+                        }
+                        ShieldPrimaryButton(
+                            title: "一键授权",
+                            icon: "checkmark.shield.fill",
+                            height: 30,
+                            palette: palette
+                        ) {
+                            vm.enableSystemURLRouter()
+                        }
+                    }
+                }
             }
         }
     }

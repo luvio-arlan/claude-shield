@@ -25,6 +25,14 @@ final class ShieldViewModel: ObservableObject {
     @Published var isOpeningAegis: Bool = false
     @Published var isTogglingPf: Bool = false
     @Published var isMutatingProfile: Bool = false
+    @Published var networkPhase: NetworkTransitionPhase = .steady
+    @Published var isSystemURLRouterActive: Bool = SystemURLRouter.isDefaultForHTTPS()
+    @Published var dailyBrowserName: String = SystemURLRouter.dailyBrowserDisplayName()
+    /// True only when both CLI OAuth shim and macOS default http(s) routing (when Aegis takeover is ON) are live.
+    var isDesktopLoginTakeoverVerified: Bool {
+        guard snapshot.defenses.oauth_locked else { return false }
+        return (aegisStatus?.oauth_takeover ?? true) ? isSystemURLRouterActive : true
+    }
     /// True while a 身份空间 is being entered or its exit measured: the gate is paused on purpose,
     /// so breach handling and toasts stay quiet (SpaceTransition shows the one progress view).
     var spaceTransitionActive = false
@@ -73,20 +81,32 @@ final class ShieldViewModel: ObservableObject {
     private let mihomoMonitor = MihomoEventMonitor()
     private var lastPathSignature: String?
     private var lastConfigFilesStamp: String?
-    private var consecutiveUnreachableCount = 0
+    var consecutiveUnreachableCount = 0
+    var persistentUnsafeTicks = 0
+    var isPathSatisfied = true
+    var networkSettlingUntil: Date = .distantPast
+    var hasNotifiedCurrentOutageToast = false
+    var lastBreachNotificationKey: String?
+    var lastBreachNotificationAt: Date = .distantPast
     private(set) var lastRefreshAt: Date?
     var gateClosedAt = Date.distantPast // auto-reopen only trusts probes STARTED after the last close
     private var configWatcherArmed = false
     private var claudeDirWatcherArmed = false
     private var currentTimerInterval: TimeInterval?
-    private var isSystemAsleep: Bool = false
+    var isSystemAsleep: Bool = false
     private var isScreenOff: Bool = false
     private var isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
     private var isAuditingDefenses: Bool = false
     private var isHidingOriginalApp: Bool = false
+    private var hideOriginalRetryCount: Int = 0
+    private var hideOriginalRetryTask: Task<Void, Never>?
     private var isProbeInFlight: Bool = false
     var inFlightKillCLIPIDs: Set<String> = []
-    private var pathDebounceTask: Task<Void, Never>?
+    var pathDebounceTask: Task<Void, Never>?
+    var networkSettleEndTask: Task<Void, Never>?
+    var graceRecheckTask: Task<Void, Never>?
+    var routerRecheckTask: Task<Void, Never>?
+    var lastAutoRouterPromptAt: Date = .distantPast
     private var toastDismissTask: Task<Void, Never>?
     private var pendingRefresh: (mode: TelemetryProbeMode, resetPool: Bool, userInitiated: Bool)?
 
@@ -107,6 +127,10 @@ final class ShieldViewModel: ObservableObject {
         purityTimer?.invalidate()
         updateTimer?.invalidate()
         pathDebounceTask?.cancel()
+        networkSettleEndTask?.cancel()
+        graceRecheckTask?.cancel()
+        routerRecheckTask?.cancel()
+        hideOriginalRetryTask?.cancel()
         toastDismissTask?.cancel()
         pathMonitor?.cancel()
         routeWatcher.stop()
@@ -130,6 +154,7 @@ final class ShieldViewModel: ObservableObject {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
             refreshProtectionStatus()
+            refreshSystemURLRouterStatus()
         }
     }
 
@@ -143,6 +168,7 @@ final class ShieldViewModel: ObservableObject {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
             runAutopilot()
+            refreshSystemURLRouterStatus()
         }
     }
 
@@ -150,11 +176,16 @@ final class ShieldViewModel: ObservableObject {
         if isSystemAsleep {
             return nil
         }
+        if !isPathSatisfied && !isUIVisible {
+            return nil
+        }
         if isUIVisible {
-            return 3.0
+            return isPathSatisfied ? 3.0 : 8.0
         }
         if !snapshot.isSafe {
-            return 4.0
+            // Back off cleanly when persistently offline or on a non-bound network with UI hidden.
+            let steps: [TimeInterval] = [4.0, 8.0, 15.0, 30.0]
+            return steps[min(persistentUnsafeTicks, steps.count - 1)]
         }
         if snapshot.anyClaudeRunning {
             return (isLowPowerMode || isScreenOff) ? 10.0 : 4.0
@@ -167,7 +198,7 @@ final class ShieldViewModel: ObservableObject {
         mihomoMonitor.setLowPowerMode(isLowPowerMode || isScreenOff || idle)
     }
 
-    private func rescheduleTimer() {
+    func rescheduleTimer() {
         syncMihomoLowPower()
         let target = desiredTimerInterval()
         if target == currentTimerInterval {
@@ -340,13 +371,11 @@ final class ShieldViewModel: ObservableObject {
                 self.rescheduleTimer()
                 self.auditDefensesImmediately()
                 self.runAutopilot()
-                let mode: TelemetryProbeMode = self.isUIVisible ? .full : .light
-                self.refresh(force: true, mode: mode, resetPool: true)
                 if wasAsleep {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-                        guard let self = self, !self.isSystemAsleep else { return }
-                        self.refresh(force: true, mode: self.isUIVisible ? .full : .light)
-                    }
+                    self.beginNetworkSettling(probeDelayNs: 1_200_000_000, windowSeconds: 7.0)
+                } else {
+                    let mode: TelemetryProbeMode = self.isUIVisible ? .full : .light
+                    self.refresh(force: true, mode: mode, resetPool: true)
                 }
             }
         }
@@ -402,8 +431,16 @@ final class ShieldViewModel: ObservableObject {
                 guard let self = self else { return }
                 let hadUtun = self.lastHadUtun
                 self.lastHadUtun = hasUtun
+                let firstEvent = self.lastPathSignature == nil
                 let changed = self.lastPathSignature != nil && self.lastPathSignature != sig
                 self.lastPathSignature = sig
+                self.isPathSatisfied = satisfied
+                if firstEvent && !satisfied {
+                    self.gateClosedAt = Date()
+                    Task.detached(priority: .userInitiated) { _ = RustCoreBridge.controlGateDaemon(action: "trip", reason: "tun_lost") }
+                    self.handleNetworkOffline()
+                    return
+                }
                 if changed && !self.isSystemAsleep {
                     // 0ms fail-closed cut when TUN drops or interface disconnects (eliminates 800ms leak window).
                     if !satisfied || (hadUtun && !hasUtun) {
@@ -412,12 +449,10 @@ final class ShieldViewModel: ObservableObject {
                             _ = RustCoreBridge.controlGateDaemon(action: "trip", reason: "tun_lost")
                         }
                     }
-                    self.pathDebounceTask?.cancel()
-                    self.pathDebounceTask = Task { @MainActor [weak self] in
-                        try? await Task.sleep(nanoseconds: 650_000_000)
-                        guard !Task.isCancelled, let self = self, !self.isSystemAsleep else { return }
-                        let mode: TelemetryProbeMode = self.isUIVisible ? .full : .light
-                        self.refresh(force: true, mode: mode, resetPool: true)
+                    if !satisfied {
+                        self.handleNetworkOffline()
+                    } else {
+                        self.beginNetworkSettling(probeDelayNs: 1_500_000_000, windowSeconds: 7.0)
                     }
                 }
             }
@@ -427,13 +462,8 @@ final class ShieldViewModel: ObservableObject {
 
         routeWatcher.start { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.isSystemAsleep else { return }
-                self.pathDebounceTask?.cancel()
-                self.pathDebounceTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 450_000_000)
-                    guard !Task.isCancelled, let self, !self.isSystemAsleep else { return }
-                    self.refresh(force: true, mode: self.isUIVisible ? .full : .light, resetPool: true)
-                }
+                guard let self, !self.isSystemAsleep, self.isPathSatisfied else { return }
+                self.beginNetworkSettling(probeDelayNs: 1_200_000_000, windowSeconds: 7.0)
             }
         }
 
@@ -459,10 +489,13 @@ final class ShieldViewModel: ObservableObject {
         vnodeWatchers.removeAll()
         configWatcherArmed = false
         claudeDirWatcherArmed = false
-        let appsWatcher = VnodeWatcher(path: "/Applications", debounceInterval: 0.40) { [weak self] in
+        // Use a 2s debounce on /Applications so Finder DMG drags have time to begin cleanly,
+        // paired with Rust's bundle-completeness & 3s settle guard in `app_vault.rs`.
+        let appsWatcher = VnodeWatcher(path: "/Applications", debounceInterval: 2.0) { [weak self] in
             Task { @MainActor in
                 guard let self = self, !self.isSystemAsleep else { return }
                 if FileManager.default.fileExists(atPath: "/Applications/Claude.app") {
+                    self.hideOriginalRetryCount = 0
                     self.auditDefensesImmediately()
                 }
             }
@@ -630,12 +663,20 @@ final class ShieldViewModel: ObservableObject {
         }
 
         if result.isSafe {
-            self.consecutiveUnreachableCount = 0
+            let hadOutage = self.hasNotifiedCurrentOutageToast
+            let wasTransitioning = self.networkPhase != .steady
+            self.hasNotifiedCurrentOutageToast = false
+            self.clearNetworkTransitionOnSafe()
             let mode = result.defenses.gateModeValue
             if result.defenses.isGateRunning && (mode == "frozen_sleep" || mode == "tripped_drift"),
                startedAt > gateClosedAt, result.exitRegionKnown {
-                self.controlGateDaemon(action: "open", reason: nil, toast: "网络已恢复正常，断线保护已自动重新放行")
+                let reopenToast: String? = (hadOutage || (self.isUIVisible && !wasTransitioning))
+                    ? "网络已恢复正常，断线保护已自动重新放行"
+                    : nil
+                self.controlGateDaemon(action: "open", reason: nil, toast: reopenToast)
             }
+            self.onStatusChange?(result, self.purity)
+            self.rescheduleTimer()
             return
         }
         // Entering a space / measuring its exit: the mismatch is expected and the gate is paused.
@@ -643,76 +684,7 @@ final class ShieldViewModel: ObservableObject {
         if MihomoNodeSwitcher.shared.isSwitching { return }
 
         if self.autoKillOnBreach {
-            var killedAllSessions = false
-            let gateActive = result.defenses.isGateRunning
-            if result.isConfirmedNetworkBreach {
-                let reason: String
-                if result.regionBanned {
-                    let loc = result.claude_edge.loc ?? result.tun.loc ?? "高危地区"
-                    reason = "检测到封禁出口地区（\(loc)）"
-                } else {
-                    reason = "检测到出口 IP 变化（代理出口 \(result.proxy.ip) / 全局出口 \(result.tun.ip)）"
-                }
-                if gateActive {
-                    self.controlGateDaemon(
-                        action: "trip",
-                        reason: result.regionBanned ? "region_banned" : "ip_drift",
-                        toast: nil
-                    )
-                    // Confirmed exit breach: the 0ms gate has already cut traffic; also quit every
-                    // Claude process right now instead of leaving a dead session on screen.
-                    if result.anyClaudeRunning {
-                        self.emergencyKillClaude(
-                            includeCLI: true,
-                            reason: "\(reason)，已瞬间断网并关闭所有 Claude 桌面版与终端进程。出口恢复后重新打开即可。"
-                        )
-                        killedAllSessions = true
-                    }
-                } else if result.anyClaudeRunning {
-                    self.emergencyKillClaude(
-                        includeCLI: true,
-                        reason: "\(reason)，已自动急停所有 Claude 桌面版与终端进程！"
-                    )
-                    killedAllSessions = true
-                }
-            } else {
-                if result.desktopUnprotected {
-                    self.emergencyKillClaude(
-                        includeCLI: false,
-                        reason: "检测到未绑定硬代理或未禁 Bypass/QUIC/WebRTC 的 Claude 桌面版进程（#\(result.defenses.desktop_pid ?? "?")），已自动急停防裸连！"
-                    )
-                }
-                if result.hasUnprotectedCLI {
-                    self.killUnprotectedCLI(
-                        pids: result.defenses.unprotected_cli_pids,
-                        details: result.defenses.unprotectedCLIDetails
-                    )
-                }
-            }
-
-            if !killedAllSessions && (!result.proxyOK || !result.tunOK) {
-                self.consecutiveUnreachableCount += 1
-                if self.consecutiveUnreachableCount >= 2 {
-                    self.consecutiveUnreachableCount = 0
-                    if gateActive {
-                        self.controlGateDaemon(
-                            action: "trip",
-                            reason: "upstream_down",
-                            toast: "代理连续多次无响应，已自动断开 Claude 流量，防止裸连"
-                        )
-                    } else if result.anyClaudeRunning {
-                        self.emergencyKillClaude(
-                            includeCLI: true,
-                            reason: "代理或全局通道连续中断，已自动关闭所有 Claude 桌面版与终端进程，防止真实 IP 泄露"
-                        )
-                    }
-                } else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                        guard let self = self, !self.isSystemAsleep else { return }
-                        self.refresh(force: true, mode: .light, resetPool: true)
-                    }
-                }
-            }
+            self.handleUnsafeTelemetry(result)
         }
     }
 
@@ -771,12 +743,32 @@ final class ShieldViewModel: ObservableObject {
     }
 
     private func triggerAutoHideOriginalAppIfNeeded() {
-        guard !isHidingOriginalApp else { return }
+        guard !isHidingOriginalApp, hideOriginalRetryCount < 12 else { return }
         isHidingOriginalApp = true
-        Task.detached(priority: .utility) {
-            _ = RustCoreBridge.hideOriginalApp()
-            await MainActor.run {
+        Task.detached(priority: .utility) { [weak self] in
+            let actions = RustCoreBridge.hideOriginalApp()
+            let stillExposed = FileManager.default.fileExists(atPath: "/Applications/Claude.app")
+            await MainActor.run { [weak self] in
+                guard let self else { return }
                 self.isHidingOriginalApp = false
+                if !actions.isEmpty {
+                    self.hideOriginalRetryCount = 0
+                    self.hideOriginalRetryTask?.cancel()
+                    self.hideOriginalRetryTask = nil
+                    if self.isUIVisible {
+                        self.showToast("已将新安装的 Claude.app 移入安全隔离仓")
+                    }
+                    self.auditDefensesImmediately()
+                } else if stillExposed && self.hideOriginalRetryCount < 12 {
+                    // Finder DMG copy or auto-updater is still writing Claude.app; retry calmly once settled.
+                    self.hideOriginalRetryCount += 1
+                    self.hideOriginalRetryTask?.cancel()
+                    self.hideOriginalRetryTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        guard !Task.isCancelled, let self, !self.isSystemAsleep else { return }
+                        self.triggerAutoHideOriginalAppIfNeeded()
+                    }
+                }
             }
         }
     }

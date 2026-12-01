@@ -3,6 +3,76 @@ use crate::config::ShieldConfig;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Finder stamps in-progress `.app` copies with Apple's 1984-01-24 sentinel birthtime until the
+/// entire copy commits. Any birthtime before 1990-01-01 UTC means Finder is still writing files.
+const FINDER_IN_PROGRESS_BIRTH_CUTOFF_SECS: u64 = 631_152_000;
+/// Minimum quiet period after the last write inside `/Applications/Claude.app` before moving it
+/// into the vault (protects Finder DMG drags, `ditto`/`cp -R`, and Electron Squirrel auto-updates).
+const BUNDLE_SETTLE_WINDOW: Duration = Duration::from_secs(3);
+
+/// True only when `/Applications/Claude.app` is a finished, settled app bundle — NEVER while
+/// Finder or an updater is mid-copy (yanking a folder mid-copy makes Finder abort with
+/// "你不能拷贝项目 Claude.app，因为它的名称太长或包括的字符在目的宗卷上无效" and corrupts the vault).
+pub fn is_app_bundle_ready_for_vault(app: &Path) -> bool {
+    is_app_bundle_ready_for_vault_at(app, BUNDLE_SETTLE_WINDOW, SystemTime::now())
+}
+
+fn is_app_bundle_ready_for_vault_at(app: &Path, settle: Duration, now: SystemTime) -> bool {
+    let Ok(root_meta) = fs::symlink_metadata(app) else {
+        return false;
+    };
+    if !root_meta.is_dir() {
+        return false;
+    }
+    if let Ok(created) = root_meta.created() {
+        if let Ok(since_epoch) = created.duration_since(UNIX_EPOCH) {
+            if since_epoch.as_secs() > 0 && since_epoch.as_secs() < FINDER_IN_PROGRESS_BIRTH_CUTOFF_SECS {
+                return false;
+            }
+        }
+    }
+
+    let required_files = [
+        app.join("Contents/Info.plist"),
+        app.join("Contents/MacOS/Claude"),
+        app.join("Contents/_CodeSignature/CodeResources"),
+    ];
+    for req in &required_files {
+        let Ok(meta) = fs::metadata(req) else {
+            return false;
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            return false;
+        }
+    }
+
+    if !settle.is_zero() {
+        let watched = [
+            app.to_path_buf(),
+            app.join("Contents"),
+            app.join("Contents/MacOS"),
+            app.join("Contents/Resources"),
+            app.join("Contents/Frameworks"),
+            app.join("Contents/_CodeSignature"),
+            app.join("Contents/Info.plist"),
+            app.join("Contents/MacOS/Claude"),
+            app.join("Contents/_CodeSignature/CodeResources"),
+        ];
+        for path in &watched {
+            if let Ok(meta) = fs::metadata(path) {
+                if let Ok(modified) = meta.modified() {
+                    if now.duration_since(modified).map(|age| age < settle).unwrap_or(false) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    true
+}
 
 /// True only when `/usr/bin/python3` resolves to a real interpreter (Xcode or the Command Line
 /// Tools are installed). `xcode-select -p` itself never shows the install prompt.
@@ -47,8 +117,24 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
     let _ = fs::create_dir_all(&vault_dir);
 
     let was_exposed = apps_src.exists();
+    if was_exposed && !is_app_bundle_ready_for_vault(apps_src) {
+        // Finder / DMG drag or auto-updater is still copying Claude.app; wait until it settles.
+        return actions;
+    }
+    let desktop_running = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
+    if !desktop_running {
+        // Reclaim any orphaned `Claude.app.old.<pid>` left behind after an in-flight update.
+        if let Ok(entries) = fs::read_dir(&vault_dir) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.starts_with("Claude.app.old.") {
+                        let _ = fs::remove_dir_all(entry.path());
+                    }
+                }
+            }
+        }
+    }
     if was_exposed {
-        let desktop_running = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
         if vault_app.exists() {
             let backup = vault_dir.join(format!("Claude.app.old.{}", std::process::id()));
             let _ = fs::remove_dir_all(&backup);
@@ -167,4 +253,38 @@ if removed:
     }
 
     actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_bundle(tag: &str, with_sig: bool) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("cs-vault-test-{}-{}.app", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Contents/MacOS")).expect("mkdir macos");
+        fs::create_dir_all(root.join("Contents/Resources")).expect("mkdir res");
+        fs::write(root.join("Contents/Info.plist"), b"<plist/>").expect("plist");
+        fs::write(root.join("Contents/MacOS/Claude"), b"binary").expect("bin");
+        if with_sig {
+            fs::create_dir_all(root.join("Contents/_CodeSignature")).expect("mkdir sig");
+            fs::write(root.join("Contents/_CodeSignature/CodeResources"), b"<plist/>").expect("sig");
+        }
+        root
+    }
+
+    #[test]
+    fn bundle_readiness_rejects_partial_or_freshly_written_copies() {
+        let partial = make_bundle("partial", false);
+        let future = SystemTime::now() + Duration::from_secs(10);
+        assert!(!is_app_bundle_ready_for_vault_at(&partial, BUNDLE_SETTLE_WINDOW, future));
+        let _ = fs::remove_dir_all(&partial);
+
+        let complete = make_bundle("complete", true);
+        // Just written -> still inside the 3s settle window, must NOT be moved mid-copy.
+        assert!(!is_app_bundle_ready_for_vault_at(&complete, BUNDLE_SETTLE_WINDOW, SystemTime::now()));
+        // After the settle window elapses -> safe to move into the vault.
+        assert!(is_app_bundle_ready_for_vault_at(&complete, BUNDLE_SETTLE_WINDOW, future));
+        let _ = fs::remove_dir_all(&complete);
+    }
 }

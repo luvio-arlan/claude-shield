@@ -162,7 +162,7 @@ pub(crate) fn close_space_apps(cfg: &ShieldConfig) {
                 .filter(|p| p.parse::<i32>().map(|pid| unsafe { kill(pid, 0) } == 0).unwrap_or(false))
                 .collect();
             if !still_alive.is_empty() {
-                crate::guard::kill_pids(&still_alive);
+                let _ = crate::proc_audit::kill_live_claude_pids(&still_alive);
             }
         }
     }
@@ -329,10 +329,10 @@ pub fn rollback(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     }
     let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
     let (ok, _) = verify_active_exit(&fresh, Duration::from_secs(10));
-    clear_inflight(cfg);
     let names = (from.name.as_str(), attempted.as_str());
     if ok {
         let _ = send_gate_control(&fresh, "open", None);
+        clear_inflight(cfg);
         remember_verified(cfg, &from.id);
         if !from.expected_ip.is_empty() && from.expected_ip != "未配置" {
             let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join("last_launch_ip"), format!("{}\n", from.expected_ip).as_bytes(), 0o600);
@@ -341,6 +341,7 @@ pub fn rollback(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     } else {
         // Hand over to the radar: it reopens only after a verified exit.
         let _ = send_gate_control(&fresh, "trip", Some("ip_drift"));
+        clear_inflight(cfg);
         outcome(cfg, false, "returned", format!("已回到「{}」，它的出口暂时没通过核验，保持断开，恢复后会自动放行", from.name), names, (expected, None))
     }
 }

@@ -34,6 +34,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub const PAUSE_REASON: &str = "space_purify";
+
 pub fn load_inflight(cfg: &ShieldConfig) -> Option<PurifyInflightMarker> {
     let raw = fs::read_to_string(cfg.config_dir.join(PURIFY_INFLIGHT_FILE)).ok()?;
     serde_json::from_str(&raw).ok()
@@ -74,7 +76,7 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
         );
     }
     let gate_paused = if is_real_home(cfg) && (is_active_space || profile.is_primary) {
-        send_gate_control(cfg, "pause", Some("space_purify")).is_ok()
+        send_gate_control(cfg, "pause", Some(PAUSE_REASON)).is_ok()
     } else {
         false
     };
@@ -210,6 +212,11 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
     let t5 = Instant::now();
     record_last_purified_ip(cfg, &profile.id, &profile.expected_ip);
     invalidate_verified_exit_lease(cfg);
+    // Convert paused:space_purify -> tripped_drift BEFORE clearing inflight so the gate stays
+    // fail-closed until a verified exit passes, yet can never remain permanently wedged on CLI/wizard/close.
+    if gate_paused {
+        let _ = send_gate_control(cfg, "trip", Some("space_purify_done"));
+    }
     clear_inflight(cfg);
 
     let post_scan = scan_space_traces(cfg, Some(&profile.id));
@@ -302,16 +309,32 @@ fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
     }
 
     if signaled > 0 {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
         let deadline = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < deadline {
             let desktop_alive = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
-            if !desktop_alive && !is_aegis_running(cfg) {
+            let cli_alive = cli_pids
+                .iter()
+                .filter_map(|p| p.parse::<i32>().ok())
+                .any(|p| unsafe { kill(p, 0) } == 0);
+            if !desktop_alive && !cli_alive && !is_aegis_running(cfg) {
                 break;
             }
             thread::sleep(Duration::from_millis(120));
         }
         if !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty() {
             crate::guard::kill_claude_desktop();
+        }
+        if !cli_pids.is_empty() {
+            let still_cli: Vec<String> = cli_pids
+                .into_iter()
+                .filter(|p| p.parse::<i32>().map(|pid| unsafe { kill(pid, 0) } == 0).unwrap_or(false))
+                .collect();
+            if !still_cli.is_empty() {
+                let _ = crate::proc_audit::kill_live_claude_pids(&still_cli);
+            }
         }
         if is_aegis_running(cfg) {
             let _ = Command::new("/usr/bin/killall").args(["-KILL", "Aegis"]).output();
@@ -536,7 +559,7 @@ fn purify_aegis_container(
         .home_dir
         .join("Library/Application Support/Aegis/profiles")
         .join(&profile.id);
-    let mut session_files = vec![prof_dir.join("session.json")];
+    let mut session_files = vec![prof_dir.join("session.json"), prof_dir.join("downloads.json")];
     if profile.is_primary {
         session_files.push(cfg.home_dir.join("Library/Application Support/Aegis/session.json"));
     }

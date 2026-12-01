@@ -56,7 +56,7 @@ async fn main() {
                 if p > 0 {
                     pf_cfg.proxy_port = p;
                     if pf_cfg.gate_port == p {
-                        pf_cfg.gate_port = if p == 17991 { 17992 } else { 17991 };
+                        pf_cfg.gate_port = if p == 17897 { 17898 } else { 17897 };
                     }
                 }
             }
@@ -247,9 +247,25 @@ async fn main() {
                 }
             }
         }
+        "profile" => {
+            let store = claude_shield_core::profiles::load_profiles(&cfg);
+            if json_mode {
+                println!("{}", serde_json::to_string(&store).unwrap_or_default());
+            } else {
+                println!("身份空间（共 {} 个）", store.profiles.len());
+                for p in &store.profiles {
+                    let active = if p.id == store.active_profile_id { "● 当前" } else { "  " };
+                    let node = p.mihomo_node.as_deref().filter(|s| !s.is_empty()).unwrap_or("未绑定节点");
+                    println!("{} {} [{}] | IP={} | :{} | {} | {}", active, p.name, p.id, p.expected_ip, p.proxy_port, p.target_tz, node);
+                }
+            }
+        }
+        "--version" | "-V" | "version" => {
+            println!("claude-shield-core {}", env!("CARGO_PKG_VERSION"));
+        }
         _ => {
             println!("Claude Shield Core v{} (Native Rust Engine)", env!("CARGO_PKG_VERSION"));
-            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|purify|patrol|hide-original|detect|setup|uninstall|exec-cli|launch-desktop> [--json]");
+            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|purify|profile|patrol|hide-original|detect|setup|uninstall|exec-cli|launch-desktop|--version> [--json]");
         }
     }
 }
@@ -521,7 +537,7 @@ async fn cmd_purity(cfg: &ShieldConfig, json_mode: bool) {
         "B" => "\x1b[1;33m",
         _ => "\x1b[1;31m",
     };
-    println!("\n\x1b[1m🛡️  Claude Shield IP 纯净度深度体检 (ip.net.coffee 级)\x1b[0m");
+    println!("\n\x1b[1m🛡️  Claude Shield IP 纯净度深度体检（4 源风控加权融合）\x1b[0m");
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     println!(
         "综合评分: {}{}/100 ({} 级)\x1b[0m  —  {}",

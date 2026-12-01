@@ -38,6 +38,7 @@ struct AegisExitCheckModel: Codable, Sendable {
     let error: String?
     let expected_ip: String
     let proxy_ip: String
+    let tun_ip: String?
     let claude_loc: String?
     let claude_colo: String?
     let elapsed_ms: Int

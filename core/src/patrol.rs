@@ -37,7 +37,7 @@ pub fn network_unmeasured(p: &PurityReport) -> bool {
 }
 
 /// Daily & On-Demand Deep Security Patrol:
-/// - Runs full ip.net.coffee-grade IP purity + DNS/IPv6 leak audit
+/// - Runs full 4-source fusion IP purity + dual-channel DNS/IPv6 leak audit
 /// - Auto-hides /Applications/Claude.app if enabled and Claude Desktop auto-updater recreated it
 /// - Audits Desktop & CLI processes and auto-kills unprotected/drifted sessions if `auto_kill` is true
 /// - Persists bounded audit trail to ~/.config/claude-guard/patrol-history.jsonl

@@ -25,8 +25,11 @@ def check_swift_guardrails(errors: list[str]) -> None:
         "PhoneCheckSheet.swift",
         "LaunchGuardView.swift",
         "OnboardingWizardView.swift",
+        "DeploymentCompletionView.swift",
         "PfRulesInspectorView.swift",
         "NodeSwitchViews.swift",
+        "ShieldSelectors.swift",
+        "ShieldSpaceSwitcher.swift",
     }
     dashboard_texts = [
         (p.name, p.read_text(encoding="utf-8"))
@@ -218,6 +221,22 @@ def check_swift_guardrails(errors: list[str]) -> None:
                 )
             )
 
+    browser_sec = (APP_SOURCES_DIR / "DashboardBrowserSection.swift").read_text(encoding="utf-8")
+    radar_sec = (APP_SOURCES_DIR / "DashboardRadarSection.swift").read_text(encoding="utf-8")
+    pop_sec = (APP_SOURCES_DIR / "PopoverSections.swift").read_text(encoding="utf-8")
+    if (
+        "isSystemURLRouterActive" not in browser_sec
+        or "isDesktopLoginTakeoverVerified" not in radar_sec
+        or "isDesktopLoginTakeoverVerified" not in pop_sec
+    ):
+        errors.append(
+            fail(
+                "SYSTEM_OAUTH_ROUTER_HONEST_UI",
+                "Login takeover UI does not verify live macOS default http(s) routing (`isSystemURLRouterActive` / `isDesktopLoginTakeoverVerified`).",
+                "Never display green '在 Aegis 中打开' unless `SystemURLRouter.isDefaultForHTTPS()` is confirmed; surface 1-click authorization when unconfirmed.",
+            )
+        )
+
     for ui_name in ("DashboardPuritySection.swift", "PopoverSections.swift"):
         ui_path = APP_SOURCES_DIR / ui_name
         if ui_path.exists():
@@ -336,6 +355,8 @@ def check_aegis_invariants(errors: list[str]) -> None:
     aegis_block = aegis_block_match.group(0) if aegis_block_match else toolchain
     if "CFBundleURLTypes" in aegis_block or "CFBundleURLSchemes" in aegis_block:
         errors.append(fail("AEGIS_NO_URL_HANDLER", "Aegis Info.plist template declares URL types.", "Aegis must never claim http(s): links from other apps must not land in the isolated Claude identity."))
+    if "NSAllowsArbitraryLoadsInWebContent" not in aegis_block:
+        errors.append(fail("AEGIS_ATS_WEBCONTENT", "Aegis Info.plist template is missing `NSAllowsArbitraryLoadsInWebContent`.", "Enable `NSAllowsArbitraryLoadsInWebContent` under `NSAppTransportSecurity` so WebKit can navigate/upgrade plain-HTTP search links (e.g. muse.ai) without ATS fatal errors."))
 
 
 def check_product_simplicity(errors: list[str]) -> None:
@@ -440,6 +461,16 @@ def check_process_and_gate_reopen(errors: list[str]) -> None:
     ag = ROOT / "browser" / "Sources" / "AegisGuard.swift"
     if ag.exists() and "!mayReopenCut" not in ag.read_text(encoding="utf-8"):
         errors.append(fail("GATE_REOPEN_FRESH_PROBE", "Aegis reopens an auto-cut gate from a probe that started while the gate was still open.", "Only reopen when the gate was already cut before the probe started (`mayReopenCut`)."))
+    app_del = APP_SOURCES_DIR / "AppDelegate.swift"
+    if app_del.exists():
+        ad = app_del.read_text(encoding="utf-8")
+        term_idx = ad.find("func applicationWillTerminate")
+        term_body = ad[term_idx:term_idx + 320] if term_idx != -1 else ""
+        if "guard hasCompletedInitialLaunch else { return }" not in term_body:
+            errors.append(fail("SINGLE_INSTANCE_CLEAN_EXIT", "AppDelegate.applicationWillTerminate does not guard on `hasCompletedInitialLaunch`.", "Guard `applicationWillTerminate` with `guard hasCompletedInitialLaunch else { return }` so a second-instance exit never shuts down the running primary gate daemon."))
+    purify_st = APP_SOURCES_DIR / "SpacePurifyState.swift"
+    if purify_st.exists() and re.search(r'controlGateDaemon\(\s*action:\s*"open"', purify_st.read_text(encoding="utf-8")):
+        errors.append(fail("NO_BLIND_GATE_OPEN", "SpacePurifyState.swift calls `controlGateDaemon(action: \"open\")` without live exit verification.", "Transition `paused:space_purify` to `trip` (`space_purify_done`) and let `ShieldViewModel.refresh` reopen only after live verification succeeds."))
 
 
 def check_aegis_download_quarantine_and_lost_switch_reply(errors: list[str]) -> None:

@@ -75,7 +75,10 @@ struct OnboardingWizardView: View {
                 purify.runScan(profileID: nil)
             }
         }
-        .onDisappear { purify.cancelTasks() }
+        .onDisappear {
+            purify.releasePurifyPauseIfNeeded(vm: vm)
+            purify.cancelTasks()
+        }
     }
 
     // MARK: Step 0 — Editorial Centered Welcome
@@ -600,6 +603,9 @@ struct OnboardingWizardView: View {
                 pfRuleCount: ruleCount,
                 pfMessage: state.pfActivationMessage,
                 desktopInstalled: hasDesktop,
+                urlRouterActive: (vm.aegisStatus?.oauth_takeover ?? true) ? vm.isSystemURLRouterActive : true,
+                dailyBrowserName: vm.dailyBrowserName,
+                onAuthorizeURLRouter: { vm.enableSystemURLRouter() },
                 palette: palette,
                 onOpenAegis: {
                     vm.openAegis(url: "https://claude.ai/")

@@ -136,6 +136,9 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         let _ = bind(p.expected_ip.clone(), p.mihomo_group.clone().or(Some(String::new())), p.mihomo_node.clone().or(Some(String::new())));
         return outcome(false, format!("新节点核验通过，但重新打开闸门失败：{}", e), None, None);
     }
+    if !new_ip.is_empty() && new_ip != "未配置" {
+        let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join("last_launch_ip"), format!("{}\n", new_ip).as_bytes(), 0o600);
+    }
     crate::shield_events::record_now(cfg, crate::shield_events::kind::NODE_SWITCH, &marker.to.chars().take(64).collect::<String>());
     clear_inflight(cfg);
     reset_triggers();
@@ -157,16 +160,18 @@ pub fn restore(cfg: &ShieldConfig) -> NodeSwitchOutcome {
     }
     let bound = cfg.expected_ip.clone();
     let verified = probe_blocking(cfg).map(|(p, t, e)| crate::evaluate_gate_with_probes(cfg, p, t, e, 0)).map(|g| g.ok).unwrap_or(false);
-    clear_inflight(cfg);
     reset_triggers();
     if verified {
         if let Err(e) = send_gate_control(cfg, "open", None) {
+            clear_inflight(cfg);
             return outcome(false, format!("已回到原节点，但放行闸门失败：{}", e), None, None);
         }
+        clear_inflight(cfg);
         outcome(true, "已回到原节点，出口核验通过，访问已恢复", Some(bound), None)
     } else {
         // Hand over to the normal radar flow, which reopens only after a verified exit.
         let _ = send_gate_control(cfg, "trip", Some("ip_drift"));
+        clear_inflight(cfg);
         outcome(false, "原节点暂时无法核验，保持断开，恢复后会自动放行", None, None)
     }
 }

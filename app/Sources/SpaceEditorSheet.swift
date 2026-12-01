@@ -27,6 +27,7 @@ struct SpaceEditorSheet: View {
         ("amber", "琥珀"), ("teal", "青绿"), ("coral", "珊瑚"), ("slate", "钛灰")
     ]
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var draftName: LocalState<String>
     @StateObject private var draftColor: LocalState<String>
     @StateObject private var draftGroup: LocalState<String?>
@@ -38,6 +39,8 @@ struct SpaceEditorSheet: View {
     @StateObject private var isDetecting = LocalState(false)
     @StateObject private var showAdvanced = LocalState(false)
     @StateObject private var errorMessage = LocalState<String?>(nil)
+    @StateObject private var presented = LocalState(ShieldSnapshot.isRendering)
+    @StateObject private var isDismissing = LocalState(false)
 
     init(
         mode: SpaceEditorMode,
@@ -88,9 +91,15 @@ struct SpaceEditorSheet: View {
         resolvedGroup.flatMap { nodeSwitcher.groupNodes[$0] } ?? []
     }
 
-    private var usedNodesByOthers: Set<String> {
+    private var occupiedNodesByOthers: [String: String] {
         let others = (vm.profileStore?.profiles ?? []).filter { $0.id != editing?.id }
-        return Set(others.compactMap(\.mihomo_node))
+        var map: [String: String] = [:]
+        for p in others {
+            if let node = p.mihomo_node, !node.isEmpty {
+                map[node] = p.name
+            }
+        }
+        return map
     }
 
     /// True whenever the exit IP has not yet been measured for the current node/port selection.
@@ -111,26 +120,59 @@ struct SpaceEditorSheet: View {
         draftTZ.value.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? draftTZ.value
     }
 
+    private func dismissAnimated() {
+        guard !isDismissing.value else { return }
+        isDismissing.value = true
+        ShieldSoundEngine.shared.play(.sheetClose)
+        presented.value = false
+        if reduceMotion || ShieldSnapshot.isRendering {
+            onClose()
+            return
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 185_000_000)
+            onClose()
+        }
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 Color.black.opacity(palette.isDark ? 0.48 : 0.28)
                     .ignoresSafeArea()
+                    .opacity(presented.value ? 1 : 0)
+                    .animation(presented.value ? .easeOut(duration: 0.22) : .easeIn(duration: 0.17), value: presented.value)
 
-                if ShieldSnapshot.isRendering {
-                    editorCard
-                } else {
-                    ScrollView(.vertical, showsIndicators: false) {
+                Group {
+                    if ShieldSnapshot.isRendering {
                         editorCard
+                    } else {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            editorCard
+                        }
+                        .frame(maxHeight: min(640, geo.size.height - 56))
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    .frame(maxHeight: min(640, geo.size.height - 56))
-                    .fixedSize(horizontal: true, vertical: false)
                 }
+                .opacity(presented.value ? 1 : 0)
+                .scaleEffect(presented.value || reduceMotion ? 1.0 : (isDismissing.value ? 0.968 : 0.955))
+                .offset(y: presented.value || reduceMotion ? 0 : (isDismissing.value ? 6 : 10))
+                .animation(
+                    presented.value
+                        ? .timingCurve(0.16, 1.0, 0.30, 1.0, duration: 0.28)
+                        : .easeIn(duration: 0.17),
+                    value: presented.value
+                )
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .onAppear {
             nodeSwitcher.refreshSelectorGroups()
+            guard !ShieldSnapshot.isRendering, !presented.value else { return }
+            ShieldSoundEngine.shared.play(.sheetOpen)
+            DispatchQueue.main.async {
+                presented.value = true
+            }
         }
         .onChange(of: draftPort.value) { _ in
             if let m = measured.value, m.proxy_port != parsedDraftPort {
@@ -159,7 +201,7 @@ struct SpaceEditorSheet: View {
             footerRow
         }
         .padding(24)
-        .frame(width: 528)
+        .frame(width: 552)
         .background(
             RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
                 .fill(palette.cardSurface)
@@ -193,7 +235,7 @@ struct SpaceEditorSheet: View {
             Spacer()
             ShieldCloseButton(helpText: "关闭", palette: palette) {
                 guard !isDetecting.value else { return }
-                onClose()
+                dismissAnimated()
             }
             .disabled(isDetecting.value)
             .keyboardShortcut(.cancelAction)
@@ -243,85 +285,61 @@ struct SpaceEditorSheet: View {
     }
 
     private var exitSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let hasMihomo = !nodeSwitcher.selectorGroups.isEmpty
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center) {
-                Text(availableNodes.isEmpty ? "代理出口" : "出口节点")
+                Text(hasMihomo ? "出口节点" : "代理出口")
                     .font(ShieldType.captionSemibold)
                     .foregroundColor(palette.labelColor)
                 Spacer()
-                if nodeSwitcher.selectorGroups.count > 1, let g = resolvedGroup {
-                    Menu {
-                        ForEach(nodeSwitcher.selectorGroups, id: \.self) { groupName in
-                            Button(groupName) {
-                                draftGroup.value = groupName
-                                if let cur = draftNode.value, !(nodeSwitcher.groupNodes[groupName] ?? []).contains(cur) {
-                                    draftNode.value = nil
-                                    measured.value = nil
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("策略组：\(g)")
-                                .font(ShieldType.caption2Medium)
-                                .foregroundColor(palette.subtleLabelColor)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(palette.subtleLabelColor)
-                        }
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                if hasMihomo, let g = resolvedGroup {
+                    Text("策略组 · \(g) · \(availableNodes.count) 个可用节点")
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(palette.subtleLabelColor)
                 }
             }
 
             HStack(spacing: 10) {
-                if !availableNodes.isEmpty {
-                    Menu {
-                        ForEach(availableNodes, id: \.self) { node in
-                            let taken = usedNodesByOthers.contains(node)
-                            Button(taken ? "\(node)（已被其他空间使用）" : node) {
-                                draftNode.value = node
+                if hasMihomo {
+                    ShieldProxyNodePicker(
+                        selectedGroup: resolvedGroup,
+                        selectedNode: draftNode.value,
+                        selectorGroups: nodeSwitcher.selectorGroups,
+                        nodes: availableNodes,
+                        currentProxyNode: resolvedGroup.flatMap { nodeSwitcher.groupCurrentNode[$0] },
+                        nodeMeta: nodeSwitcher.nodeMeta,
+                        occupiedNodes: occupiedNodesByOthers,
+                        placeholder: isCreating ? "选择代理出口节点…" : "未绑定（跟随当前代理）",
+                        allowUnbound: true,
+                        isLoading: nodeSwitcher.isLoadingGroups,
+                        palette: palette,
+                        onSelectGroup: { groupName in
+                            draftGroup.value = groupName
+                            if let cur = draftNode.value, !(nodeSwitcher.groupNodes[groupName] ?? []).contains(cur) {
+                                draftNode.value = nil
                                 measured.value = nil
-                                errorMessage.value = nil
-                                if isCreating { draftProfileIP.value = "" }
+                                if !isCreating, let prof = editing { draftProfileIP.value = prof.expected_ip }
                             }
-                            .disabled(taken)
-                        }
-                        Divider()
-                        Button("不绑定节点（手动切换代理）") {
-                            draftNode.value = nil
+                        },
+                        onSelectNode: { node in
+                            draftNode.value = node
                             measured.value = nil
                             errorMessage.value = nil
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(draftNode.value != nil ? palette.titaniumAccent : palette.subtleLabelColor)
-                            Text(draftNode.value ?? (isCreating ? "选择代理节点…" : "未绑定（跟随当前代理）"))
-                                .font(ShieldType.body2Medium)
-                                .foregroundColor(draftNode.value != nil ? palette.inkPrimary : palette.labelColor)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(palette.subtleLabelColor)
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 36)
-                        .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(palette.inputSurface))
-                        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.9))
-                    }
-                    .menuStyle(.borderlessButton)
+                            if isCreating {
+                                draftProfileIP.value = ""
+                            } else if node == nil, let prof = editing {
+                                draftProfileIP.value = prof.expected_ip
+                            }
+                        },
+                        onRefreshNodes: { nodeSwitcher.refreshSelectorGroups() }
+                    )
                 } else {
                     HStack(spacing: 8) {
                         Text("端口")
                             .font(ShieldType.captionMedium)
                             .foregroundColor(palette.subtleLabelColor)
-                        ShieldTextField(placeholder: "7897", text: $draftPort.value, height: 36, palette: palette)
-                            .frame(width: 100)
+                        ShieldTextField(placeholder: "7897", text: $draftPort.value, height: 40, palette: palette)
+                            .frame(width: 110)
                         Spacer(minLength: 0)
                     }
                 }
@@ -329,8 +347,9 @@ struct SpaceEditorSheet: View {
                 ShieldSecondaryButton(
                     title: isDetecting.value ? "核验中…" : "检测出口",
                     icon: "antenna.radiowaves.left.and.right",
+                    tone: needsMeasure && draftNode.value != nil ? .good : .neutral,
                     isLoading: isDetecting.value,
-                    height: 36,
+                    height: 40,
                     palette: palette
                 ) {
                     measureExit()
@@ -477,7 +496,7 @@ struct SpaceEditorSheet: View {
     private var footerRow: some View {
         HStack(spacing: 10) {
             Spacer()
-            ShieldGhostButton(title: "取消", isEnabled: !isDetecting.value, palette: palette, action: onClose)
+            ShieldGhostButton(title: "取消", isEnabled: !isDetecting.value, palette: palette, action: dismissAnimated)
             ShieldPrimaryButton(
                 title: isCreating ? "创建空间" : "保存修改",
                 icon: "checkmark",
@@ -570,7 +589,7 @@ struct SpaceEditorSheet: View {
             binding: binding
         ) { ok, msg in
             if ok {
-                onClose()
+                dismissAnimated()
             } else {
                 errorMessage.value = msg
             }

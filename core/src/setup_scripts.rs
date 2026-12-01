@@ -14,7 +14,7 @@ is_claude_oauth_arg() {
   if [[ "${u}" =~ ^https?://([^/?#]*\.)?(claude\.ai|anthropic\.com|claude\.com)(:|/|\?|#|$) ]]; then
     return 0
   fi
-  if [[ "${u}" =~ ^https?://([^/?#]*\.)?(accounts\.google\.com|appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com)(:|/|\?) ]]; then
+  if [[ "${u}" =~ ^https?://([^/?#]*\.)?(accounts\.google\.com|accounts\.youtube\.com|appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|workos\.com)(:|/|\?) ]]; then
     if [[ "${u}" == *"claude.ai"* || "${u}" == *"anthropic.com"* || "${u}" == *"claude.com"* ]]; then
       return 0
     fi

@@ -9,6 +9,7 @@ struct ShieldDashboardView: View {
     @ObservedObject var events = ShieldEventsStore.shared
     @ObservedObject var serialStore = GuardianSerialStore.shared
     @ObservedObject var nodeSwitcher = MihomoNodeSwitcher.shared
+    @ObservedObject var soundEngine = ShieldSoundEngine.shared
     let onHideToMenuBar: () -> Void
     let onLaunchClaude: () -> Void
     let onUninstall: () -> Void
@@ -40,7 +41,9 @@ struct ShieldDashboardView: View {
     var warnAmber: Color { palette.warnAmber }
     var accentColor: Color {
         if vm.snapshot.isSafe { return safeGreen }
-        if vm.snapshot.regionBanned || vm.snapshot.isConfirmedIPDrift || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI {
+        if vm.isShowingCalmNetworkTransition { return vm.networkPhase == .settling ? titaniumAccent : warnAmber }
+        if vm.snapshot.regionBanned || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI
+            || (vm.snapshot.isConfirmedIPDrift && vm.snapshot.anyClaudeRunning) {
             return dangerRed
         }
         return warnAmber
@@ -227,36 +230,23 @@ struct ShieldDashboardView: View {
                         .fill(dividerColor)
                         .frame(height: 1)
 
-                    // Quick Space Switcher (surfaces cleanly in footer only when user has >= 2 spaces)
-                    if let store = vm.profileStore, store.profiles.count > 1, let active = store.activeProfile {
-                        Menu {
-                            ForEach(store.profiles) { prof in
-                                Button {
-                                    if prof.id != active.id { vm.switchProfile(id: prof.id) }
-                                } label: {
-                                    Text(prof.id == active.id ? "✓ \(prof.name)（当前）" : "\(prof.name) · \(prof.expected_ip)")
-                                }
+                    // Quick Space Switcher (machined card in sidebar footer: switch spaces or create new)
+                    if let store = vm.profileStore, let active = store.activeProfile {
+                        ShieldSpaceSwitcherButton(
+                            active: active,
+                            profiles: store.profiles,
+                            verifiedAt: spaceTransition.verifiedAt,
+                            isSwitching: spaceTransition.isBusy,
+                            style: .sidebarCard,
+                            palette: palette,
+                            onSwitch: { prof in
+                                if prof.id != active.id { vm.switchProfile(id: prof.id) }
+                            },
+                            onCreateSpace: { beginNewIdentity() },
+                            onManageSpaces: {
+                                withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .spaces }
                             }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(palette.profileColor(active.color))
-                                    .frame(width: 7.5, height: 7.5)
-                                Text(active.name)
-                                    .font(ShieldType.captionSemibold)
-                                    .foregroundColor(inkPrimary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundColor(subtleLabelColor)
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(height: 30)
-                            .background(RoundedRectangle(cornerRadius: 8.5, style: .continuous).fill(cardSurface))
-                            .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.75))
-                        }
-                        .menuStyle(.borderlessButton)
+                        )
                     }
 
                     VStack(alignment: .leading, spacing: 4.5) {
@@ -364,6 +354,9 @@ struct ShieldDashboardView: View {
             palette: palette,
             namespace: navNamespace
         ) {
+            if nav.selectedSection != section {
+                ShieldSoundEngine.shared.play(.softTap)
+            }
             withAnimation(ShieldMotion.snappySpring) {
                 nav.selectedSection = section
             }
@@ -472,9 +465,25 @@ struct ShieldDashboardView: View {
                     .foregroundColor(inkPrimary)
 
                 if !vm.snapshot.isSafe {
+                    let chipText: String = {
+                        if vm.isShowingCalmNetworkTransition {
+                            return vm.networkPhase == .offline ? "未联网" : "切换网络中"
+                        }
+                        if vm.snapshot.regionBanned { return "地区受限" }
+                        if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
+                            return "已静默暂停"
+                        }
+                        return "出口异常"
+                    }()
+                    let chipTone: ShieldTone = {
+                        if vm.isShowingCalmNetworkTransition {
+                            return vm.networkPhase == .settling ? .info : .warn
+                        }
+                        return accentColor == dangerRed ? .danger : .warn
+                    }()
                     ShieldChip(
-                        text: vm.snapshot.regionBanned ? "地区受限" : "出口异常",
-                        tone: accentColor == dangerRed ? .danger : .warn,
+                        text: chipText,
+                        tone: chipTone,
                         palette: palette
                     )
                 }

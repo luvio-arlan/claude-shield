@@ -6,10 +6,11 @@ import SwiftUI
 @MainActor
 final class AegisWindowController: NSWindowController, NSWindowDelegate {
     let model: AegisWindowModel
+    var onBeforeClose: ((AegisWindowController) -> Void)?
     var onClose: ((AegisWindowController) -> Void)?
 
-    init(guardian: AegisGuard, urls: [URL?], cascadeFrom previous: NSWindow?) {
-        model = AegisWindowModel(guardian: guardian, urls: urls)
+    init(guardian: AegisGuard, urls: [URL?], cascadeFrom previous: NSWindow?, deferBackgroundTabs: Bool = false) {
+        model = AegisWindowModel(guardian: guardian, urls: urls, deferBackgroundTabs: deferBackgroundTabs)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -60,6 +61,7 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        onBeforeClose?(self)
         model.tearDownAll()
         onClose?(self)
     }

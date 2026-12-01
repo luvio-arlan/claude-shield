@@ -49,16 +49,20 @@ pub(crate) async fn relay_single_http_request(
 ) -> bool {
     let (mut cr, mut cw) = client.split();
     let (mut ur, mut uw) = upstream.split();
-    let up = async {
-        let mut body = (&mut cr).take(body_remaining);
-        let _ = tokio::io::copy_buf(&mut tokio::io::BufReader::with_capacity(buf_size, &mut body), &mut uw).await;
-    };
     let down = async {
         let _ = tokio::io::copy_buf(&mut tokio::io::BufReader::with_capacity(buf_size, &mut ur), &mut cw).await;
     };
     // The response ending (upstream closes after `Connection: close`) ends the exchange even if
-    // the client never finished its body; a finished body just waits for the response.
+    // the client never finished its body; skip allocating the 64KB upload buffer for GET/HEAD.
     let exchange = async {
+        if body_remaining == 0 {
+            down.await;
+            return;
+        }
+        let up = async {
+            let mut body = (&mut cr).take(body_remaining);
+            let _ = tokio::io::copy_buf(&mut tokio::io::BufReader::with_capacity(buf_size, &mut body), &mut uw).await;
+        };
         tokio::pin!(down);
         tokio::select! {
             _ = &mut down => {}
@@ -66,8 +70,9 @@ pub(crate) async fn relay_single_http_request(
         }
     };
     tokio::select! {
-        _ = exchange => false,
+        biased;
         _ = cut_rx.changed() => true,
+        _ = exchange => false,
     }
 }
 

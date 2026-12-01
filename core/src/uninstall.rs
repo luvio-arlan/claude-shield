@@ -303,15 +303,25 @@ if args.count >= 2 {
     _ = LSSetDefaultHandlerForURLScheme("http" as CFString, s)
     _ = LSSetDefaultHandlerForURLScheme("https" as CFString, s)
 }"#;
-                if Command::new("/usr/bin/swift")
-                    .args(["-e", RESTORE_SWIFT, "--", bid])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-                {
-                    restored.push(format!("已还原系统默认浏览器 ({})", bid));
+                // Guard `/usr/bin/swift` behind an installed toolchain check so Macs without Xcode/CLT
+                // never pop Apple's "Install Command Line Developer Tools" dialog during uninstall.
+                let real_swift = [
+                    "/Library/Developer/CommandLineTools/usr/bin/swift",
+                    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift",
+                ]
+                .into_iter()
+                .find(|p| Path::new(p).is_file());
+                if let Some(swift_bin) = real_swift {
+                    if Command::new(swift_bin)
+                        .args(["-e", RESTORE_SWIFT, "--", bid])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                    {
+                        restored.push(format!("已还原系统默认浏览器 ({})", bid));
+                    }
                 }
             }
         }

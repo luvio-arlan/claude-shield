@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - 同地区自动换节点 — settings rows + radar "last switch" line
 
-/// 「防护设置」: the opt-in switch plus which mihomo group Claude uses (auto-detected or manual).
+/// 「系统设置」: the opt-in switch plus which mihomo group Claude uses (auto-detected or manual).
 struct NodeSwitchSettingsRows: View {
     @ObservedObject var switcher: MihomoNodeSwitcher
     let palette: ShieldPalette
@@ -38,32 +38,22 @@ struct NodeSwitchSettingsRows: View {
                     .font(ShieldType.captionSemibold)
                     .foregroundColor(palette.labelColor)
                 Spacer(minLength: 10)
-                Menu {
-                    Button("自动识别（推荐）") { switcher.preferredGroup = nil }
-                    if !switcher.selectorGroups.isEmpty { Divider() }
-                    ForEach(switcher.selectorGroups, id: \.self) { g in
-                        Button(g) { switcher.preferredGroup = g }
-                    }
-                } label: {
-                    Text(groupLabel)
-                        .font(ShieldType.captionSemibold)
-                        .foregroundColor(palette.inkPrimary)
-                        .lineLimit(1)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                ShieldPolicyGroupPicker(
+                    selectedGroup: switcher.preferredGroup,
+                    detectedGroup: switcher.detectedGroup,
+                    groups: switcher.selectorGroups,
+                    groupNodes: switcher.groupNodes,
+                    groupCurrentNode: switcher.groupCurrentNode,
+                    palette: palette,
+                    onSelect: { switcher.preferredGroup = $0 },
+                    onRefresh: { switcher.refreshSelectorGroups() }
+                )
             }
             .padding(.leading, 70)
             .padding(.trailing, 22)
             .padding(.vertical, 12)
             .onAppear { switcher.refreshSelectorGroups() }
         }
-    }
-
-    private var groupLabel: String {
-        if let manual = switcher.preferredGroup { return "手动：\(manual)" }
-        if let detected = switcher.detectedGroup { return "自动识别：\(detected)" }
-        return "自动识别（打开 Claude 后识别）"
     }
 
     private func iconTile(_ name: String, on: Bool) -> some View {

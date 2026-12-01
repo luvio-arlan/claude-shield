@@ -309,7 +309,7 @@ struct AegisProtectionCard: View {
     var body: some View {
         let tint: Color = guardian.isReady
             ? palette.safeGreen
-            : (guardian.phase == .verifying || guardian.phase == .preparing ? palette.titaniumAccent : (guardian.isCriticalBlock ? palette.dangerRed : palette.warnAmber))
+            : ((guardian.phase == .verifying || guardian.phase == .preparing || { if case .reconnecting = guardian.phase { return true }; return false }()) ? palette.titaniumAccent : (guardian.isCriticalBlock ? palette.dangerRed : palette.warnAmber))
         let profName = guardian.identity?.profile_name ?? "主力身份"
         let city = (guardian.identity?.timezone.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") }) ?? "—"
         let exitIP = guardian.exit?.proxy_ip ?? guardian.runtime?.expected_ip ?? "—"
