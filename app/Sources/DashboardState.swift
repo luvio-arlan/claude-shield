@@ -524,6 +524,11 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         boundViewModel?.setDashboardVisible(false)
     }
 
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow, win === window, !isHiding else { return }
+        boundViewModel?.setDashboardVisible(win.occlusionState.contains(.visible) && !win.isMiniaturized, checkProtection: false)
+    }
+
     func windowDidDeminiaturize(_ notification: Notification) {
         guard let win = window else { return }
         boundViewModel?.setDashboardVisible(true)

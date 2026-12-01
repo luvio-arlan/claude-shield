@@ -56,6 +56,22 @@ fn ipv6_expected_ip_is_canonicalised_on_load() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn persistence_failure_reports_error_without_undoing_trip() {
+    let (cfg, dir) = temp_cfg("write-error");
+    let rt = GateRuntime::new_for_config(&cfg);
+    rt.set_mode_async(GateMode::Open, None).await.unwrap();
+    let path = dir.join("gate_mode.state");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap(); // deterministic write failure, even when running as root
+    let lease = dir.join("verified_exit_lease.json");
+    fs::write(&lease, b"test").unwrap();
+    assert!(rt.set_mode_async(GateMode::TrippedDrift, Some("ip_drift".into())).await.is_err());
+    assert_eq!(rt.status_brief().mode, "tripped_drift");
+    assert!(!lease.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn shell_rc_symlink_and_mode_survive_setup_and_uninstall_blocks() {
     use std::os::unix::fs::{symlink, PermissionsExt};

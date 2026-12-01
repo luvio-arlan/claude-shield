@@ -13,6 +13,7 @@
 
 use crate::config::ShieldConfig;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::MetadataExt;
@@ -401,6 +402,24 @@ pub fn current_proxy_mode(cfg: &ShieldConfig) -> Option<String> {
     parse_mode_from_configs(&body)
 }
 
+/// The background radar needs group selections, not every proxy's history and candidate list.
+pub(crate) fn selected_nodes(cfg: &ShieldConfig) -> Option<BTreeMap<String, String>> {
+    let response = request(cfg, "GET", "/proxies", None);
+    if !response.ok { return None; }
+    parse_selected_nodes(&response.body)
+}
+
+fn parse_selected_nodes(body: &str) -> Option<BTreeMap<String, String>> {
+    #[derive(Deserialize)]
+    struct Proxy { now: Option<String> }
+    #[derive(Deserialize)]
+    struct Response { proxies: BTreeMap<String, Proxy> }
+    let response: Response = serde_json::from_str(body).ok()?;
+    Some(response.proxies.into_iter().filter_map(|(name, proxy)| {
+        proxy.now.map(|node| (name, node))
+    }).collect())
+}
+
 /// FFI entry: one whitelisted request to the user's own mihomo controller.
 pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>) -> MihomoResponse {
     let Some(ctl) = discover(cfg) else {
@@ -426,6 +445,15 @@ pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn monitor_only_exports_group_selections() {
+        let body = r#"{"proxies":{"GLOBAL":{"now":"DIRECT","all":["DIRECT"]},"地区":{"now":"香港"},"node":{"history":[{"delay":42}]}}}"#;
+        let nodes = super::parse_selected_nodes(body).unwrap();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes["GLOBAL"], "DIRECT");
+        assert_eq!(nodes["地区"], "香港");
+        assert!(super::parse_selected_nodes("{}").is_none());
+    }
     use super::*;
     use std::os::unix::net::UnixListener;
 

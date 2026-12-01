@@ -214,21 +214,24 @@ impl ShieldConfig {
         if max_lines == 0 {
             return;
         }
-        let _ = ensure_dir_private(&self.config_dir);
+        if ensure_dir_private(&self.config_dir).is_err() {
+            return;
+        }
         let dst = self.config_dir.join(name);
         let Ok(line) = serde_json::to_string(value) else {
             return;
         };
         let lock_path = self.config_dir.join(format!(".{}.lock", name));
-        let lock = OpenOptions::new()
+        let Ok(lock) = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .mode(0o600)
-            .open(&lock_path)
-            .ok();
-        if let Some(ref f) = lock {
-            let _ = f.lock();
+            .open(&lock_path) else {
+            return;
+        };
+        if lock.lock().is_err() {
+            return;
         }
 
         if let Ok(existing) = fs::read_to_string(&dst) {
@@ -243,18 +246,12 @@ impl ShieldConfig {
                 rotated.push_str(&line);
                 rotated.push('\n');
                 let _ = write_atomic(&dst, rotated.as_bytes(), 0o600);
-                if let Some(ref f) = lock {
-                    let _ = f.unlock();
-                }
                 return;
             }
         }
 
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).mode(0o600).open(dst) {
             let _ = writeln!(f, "{}", line);
-        }
-        if let Some(ref f) = lock {
-            let _ = f.unlock();
         }
     }
 }
@@ -379,6 +376,12 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines[0].contains("\"seq\":3"));
         assert!(lines[2].contains("\"seq\":5"));
+
+        let lock_path = cfg.config_dir.join(".history.jsonl.lock");
+        fs::remove_file(&lock_path).unwrap();
+        fs::create_dir(&lock_path).unwrap();
+        cfg.append_jsonl_capped("history.jsonl", &serde_json::json!({"seq": 6}), 3);
+        assert_eq!(fs::read_to_string(cfg.config_dir.join("history.jsonl")).unwrap(), body);
 
         let _ = fs::remove_dir_all(&home);
     }

@@ -74,9 +74,7 @@ pub struct GateControlResponse {
     pub status: ProxyGateStatus,
 }
 
-fn ipc_roundtrip_once(socket_path: &Path, req: &GateControlRequest) -> Result<GateControlResponse, String> {
-    let mut stream = UnixStream::connect(socket_path)
-        .map_err(|e| format!("无法连接本地断线保护 IPC ({}): {}", socket_path.display(), e))?;
+fn exchange(mut stream: UnixStream, req: &GateControlRequest) -> Result<GateControlResponse, String> {
     let timeout = Some(Duration::from_millis(800));
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
@@ -97,17 +95,23 @@ fn ipc_roundtrip_once(socket_path: &Path, req: &GateControlRequest) -> Result<Ga
 }
 
 fn ipc_roundtrip(socket_path: &Path, req: &GateControlRequest) -> Result<GateControlResponse, String> {
-    match ipc_roundtrip_once(socket_path, req) {
-        Ok(resp) => Ok(resp),
-        Err(first_err) => {
-            if socket_path.exists() {
-                std::thread::sleep(Duration::from_millis(25));
-                ipc_roundtrip_once(socket_path, req).map_err(|_| first_err)
-            } else {
-                Err(first_err)
-            }
+    // A failed connect cannot have delivered the command. After connecting, only reads
+    // are safe to replay: a lost reply does not mean a transition wasn't applied.
+    let connect = || UnixStream::connect(socket_path)
+        .map_err(|e| format!("无法连接本地断线保护 IPC ({}): {}", socket_path.display(), e));
+    let first = match connect() {
+        Ok(stream) => exchange(stream, req),
+        Err(e) if socket_path.exists() => {
+            std::thread::sleep(Duration::from_millis(25));
+            return exchange(connect().map_err(|_| e)?, req);
         }
+        Err(e) => return Err(e),
+    };
+    if first.is_err() && matches!(req.cmd.as_str(), "status" | "status_brief") && socket_path.exists() {
+        std::thread::sleep(Duration::from_millis(25));
+        return exchange(connect()?, req);
     }
+    first
 }
 
 pub fn query_gate_status(cfg: &ShieldConfig) -> ProxyGateStatus {
@@ -172,7 +176,23 @@ pub(crate) struct PersistModeJob {
     pub(crate) path: PathBuf,
     pub(crate) bytes: Vec<u8>,
     pub(crate) clear_lease: bool,
-    pub(crate) done: tokio::sync::oneshot::Sender<()>,
+    pub(crate) done: tokio::sync::oneshot::Sender<std::io::Result<()>>,
+}
+
+impl PersistModeJob {
+    fn finish(self) {
+        let written = crate::gate_policy::persist_mode_atomic(&self.path, &self.bytes);
+        let mut cleared = Ok(());
+        if self.clear_lease {
+            if let Some(dir) = self.path.parent() {
+                cleared = match fs::remove_file(dir.join("verified_exit_lease.json")) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    result => result,
+                };
+            }
+        }
+        let _ = self.done.send(written.and(cleared));
+    }
 }
 
 /// Single FIFO background persistence worker so APFS `fsync()` never stalls the single-threaded
@@ -188,13 +208,7 @@ impl ModePersistWorker {
             .name("shield-gate-persist".to_string())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
-                    crate::gate_policy::persist_mode_atomic(&job.path, &job.bytes);
-                    if job.clear_lease {
-                        if let Some(dir) = job.path.parent() {
-                            let _ = fs::remove_file(dir.join("verified_exit_lease.json"));
-                        }
-                    }
-                    let _ = job.done.send(());
+                    job.finish();
                 }
             })
             .ok()?;
@@ -206,27 +220,22 @@ impl ModePersistWorker {
         path: &Path,
         bytes: Vec<u8>,
         clear_lease: bool,
-    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    ) -> tokio::sync::oneshot::Receiver<std::io::Result<()>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let job = PersistModeJob { path: path.to_path_buf(), bytes, clear_lease, done: tx };
         let mut w = slot.lock().unwrap_or_else(|p| p.into_inner());
         if w.is_none() {
             *w = Self::spawn();
         }
-        match w.as_ref().map(|worker| worker.tx.send(job)) {
-            Some(Ok(())) => Some(rx),
-            Some(Err(e)) => {
-                let job = e.0;
-                crate::gate_policy::persist_mode_atomic(&job.path, &job.bytes);
-                if job.clear_lease {
-                    if let Some(dir) = job.path.parent() {
-                        let _ = fs::remove_file(dir.join("verified_exit_lease.json"));
-                    }
-                }
-                None
+        if let Some(worker) = w.as_ref() {
+            if let Err(e) = worker.tx.send(job) {
+                *w = None;
+                e.0.finish();
             }
-            None => None,
+        } else {
+            job.finish();
         }
+        rx
     }
 }
 
@@ -429,5 +438,25 @@ mod tests {
         assert_eq!(st.mode, "stopped");
         assert_eq!(st.gate_port, 17897);
         assert_eq!(st.upstream_port, 7897);
+    }
+
+    #[test]
+    fn lost_open_reply_does_not_replay_command() {
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!("cs-ack-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        let peer = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).unwrap(); // closes without reply
+            assert_eq!(serde_json::from_str::<GateControlRequest>(&line).unwrap().cmd, "open");
+            listener
+        });
+        let req = GateControlRequest { cmd: "open".into(), reason: None, upstream_port: None, telemetry_block_enabled: None };
+        assert!(ipc_roundtrip(&path, &req).is_err());
+        let listener = peer.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        fs::remove_file(path).unwrap();
     }
 }

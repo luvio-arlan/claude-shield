@@ -151,7 +151,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
     private var isPollingController = false
     private var lastControllerFingerprint: String?
     private var lastConfigDigest: (UInt64, Int)?
-    private var lastProxiesDigest: (UInt64, Int)?
+    private var lastSelections: [String: String]?
     private var lastProxyState: MihomoProxyState = .unknown
     private var controllerAvailable = false
     private var consecutiveControllerFailures: Int = 0
@@ -270,7 +270,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
         controllerAvailable = false
         lastControllerFingerprint = nil
         lastConfigDigest = nil
-        lastProxiesDigest = nil
+        lastSelections = nil
         lastProxyState = .unknown
         consecutiveControllerFailures = 0
     }
@@ -348,16 +348,19 @@ final class MihomoEventMonitor: @unchecked Sendable {
         let group = DispatchGroup()
 
         var configBody: String?
-        var proxiesBody: String?
+        var selections: [String: String]?
         let stateLock = NSLock()
-        for (path, isConfig) in [("/configs", true), ("/proxies", false)] {
+        for isConfig in [true, false] {
             group.enter()
             DispatchQueue.global(qos: .utility).async {
                 defer { group.leave() }
-                let body = Self.getBody(path)
-                stateLock.lock()
-                if isConfig { configBody = body } else { proxiesBody = body }
-                stateLock.unlock()
+                if isConfig {
+                    let body = Self.getBody("/configs")
+                    stateLock.withLock { configBody = body }
+                } else {
+                    let nodes = CoreWorkerClient.shared.mihomoSelections()
+                    stateLock.withLock { selections = nodes }
+                }
             }
         }
 
@@ -384,36 +387,25 @@ final class MihomoEventMonitor: @unchecked Sendable {
                 self.startControllerLoopLocked()
             }
 
-            // Fast path: if both `/configs` and `/proxies` payloads are byte-identical to the last
-            // poll (99%+ of steady-state ticks), skip `JSONSerialization` allocations entirely.
+            // Node latency histories can change every poll without changing the selected route.
             let cfgDigest = Self.digest(rawCfg)
-            let prxDigest = proxiesBody.map { Self.digest($0) }
             if self.lastControllerFingerprint != nil,
                let prevCfg = self.lastConfigDigest, prevCfg == cfgDigest,
-               self.lastProxiesDigest?.0 == prxDigest?.0, self.lastProxiesDigest?.1 == prxDigest?.1 {
+               self.lastSelections == selections {
                 return
             }
-            self.lastConfigDigest = cfgDigest
-            self.lastProxiesDigest = prxDigest
-
             guard let json = Self.parseJSON(rawCfg) else { return }
-            let proxiesJSON = Self.parseJSON(proxiesBody)
+            self.lastConfigDigest = cfgDigest
+            self.lastSelections = selections
             let mode = ((json["mode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let tunDict = json["tun"] as? [String: Any]
             let tunEnabled = (tunDict?["enable"] as? Bool) ?? false
             let mixedPort = (json["mixed-port"] as? Int) ?? 0
 
             // Include active Selector/URLTest/Fallback node selections so proxy switches trigger immediately
-            var selectedNodes: [String] = []
-            var globalNode: String?
-            if let proxiesMap = proxiesJSON?["proxies"] as? [String: [String: Any]] {
-                globalNode = proxiesMap["GLOBAL"]?["now"] as? String
-                for key in proxiesMap.keys.sorted() {
-                    if let nowNode = proxiesMap[key]?["now"] as? String, !nowNode.isEmpty {
-                        selectedNodes.append("\(key)=\(nowNode)")
-                    }
-                }
-            }
+            let selectedNodes = (selections ?? [:]).filter { !$0.value.isEmpty }
+                .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+            let globalNode = selections?["GLOBAL"]
             let proxyState = MihomoProxyState(mode: mode, globalNode: globalNode)
             if proxyState != self.lastProxyState {
                 self.lastProxyState = proxyState

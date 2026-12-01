@@ -8,13 +8,16 @@ source "${SCRIPT_DIR}/toolchain.sh"
 REPO_ROOT="${TOOLCHAIN_ROOT}"
 cd "${REPO_ROOT}"
 
-echo "🌱 [1/5] Running AI-Native Garden guardrails..."
+echo "🌱 [1/6] Running AI-Native Garden guardrails..."
 python3 "${REPO_ROOT}/scripts/garden-guard.py"
 
-echo "🦀 [2/5] Running Rust clippy (-D warnings)..."
+echo "[2/6] Testing Guardian Registry against a temporary SQLite database..."
+python3 -B -m unittest discover -s server/guardian-registry -p 'test_*.py'
+
+echo "🦀 [3/6] Running Rust clippy (-D warnings)..."
 cargo clippy --manifest-path "${REPO_ROOT}/core/Cargo.toml" --all-targets --quiet -- -D warnings
 
-echo "🧪 [3/5] Running Rust test suite..."
+echo "🧪 [4/6] Running Rust test suite..."
 cargo test --manifest-path "${REPO_ROOT}/core/Cargo.toml" --quiet
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -22,10 +25,10 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
-echo "🦅 [4/5] Typechecking Claude Shield (app/Sources, macOS ${SHIELD_MIN_MACOS}+)..."
+echo "🦅 [5/6] Typechecking Claude Shield (app/Sources, macOS ${SHIELD_MIN_MACOS}+)..."
 shield_swiftc -typecheck
 
-echo "🛡️  [5/5] Typechecking Aegis browser (browser/Sources, macOS ${AEGIS_MIN_MACOS}+)..."
+echo "🛡️  [6/6] Typechecking Aegis browser (browser/Sources, macOS ${AEGIS_MIN_MACOS}+)..."
 aegis_swiftc -typecheck
 
 echo "✅ All Claude Shield quality gates passed."

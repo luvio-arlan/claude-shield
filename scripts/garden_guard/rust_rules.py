@@ -35,6 +35,9 @@ def check_rust_guardrails(errors: list[str]) -> None:
         cycle_parts = pool_text.split("fn run_telemetry_cycle", 1)
         cycle_body = cycle_parts[1] if len(cycle_parts) == 2 else pool_text
         gate_idx = cycle_body.find("is_safe_to_probe_anthropic_api(")
+        probe_gate = pool_text.split("fn is_safe_to_probe_anthropic_api(")[-1].split("\n}", 1)[0]
+        if "!cfg.is_ip_configured()" not in probe_gate:
+            errors.append(fail("NO_UNBOUND_API_PROBE", "API latency probes need a configured exit IP.", "Reject unconfigured exits before comparing channel IPs."))
         warmup_idx = cycle_body.find("warmup_anthropic_api(")
         if gate_idx == -1 or (warmup_idx != -1 and warmup_idx < gate_idx):
             errors.append(
@@ -258,19 +261,22 @@ def check_gate_control_atomicity(errors: list[str]) -> None:
     body = g[g.find("pub fn set_mode"):g.find("pub fn reload_policy")]
     if "send_modify" not in body or body.find("send_modify") > body.find("persist_mode_atomic"):
         errors.append(fail("GATE_CUT_BEFORE_PERSIST", "`GateRuntime::set_mode` must broadcast the tunnel cut before persisting the mode.", "Call `cut_tx.send_modify` before `persist_mode_atomic`."))
-    if "fs::write(path" in g or "fs::rename(&tmp, path)" not in pol:
+    atomic = (ROOT / "core/src/fs_atomic.rs").read_text(encoding="utf-8")
+    if ("fs::write(path" in g or "crate::fs_atomic::write_atomic(path, bytes, 0o600)" not in pol
+            or "fs::rename(&tmp, path)" not in atomic or ".create_new(true)" not in atomic):
         errors.append(fail("GATE_STATE_ATOMIC", "gate_mode.state is not persisted via tmp + rename.", "Use `persist_mode_atomic` in core/src/gate_policy.rs."))
     if '"state_corrupt"' not in pol:
         errors.append(fail("GATE_STATE_FAIL_CLOSED", "Unknown persisted gate state does not fail closed.", "Map unrecognised `gate_mode.state` tokens to `TrippedDrift(\"state_corrupt\")`."))
+    restore = g[g.index("pub fn new_for_config"):g.index("fn new_with_state")]
+    if "GateMode::Open" in restore:
+        errors.append(fail("GATE_RESTORE_FAIL_CLOSED", "Gate startup defaults to Open.", "Only restore Open from verified, boot-bound state."))
     if "mode_write" not in body:
         errors.append(fail("GATE_SET_MODE_SERIAL", "`GateRuntime::set_mode` is not serialised by `mode_write`.", "Hold `mode_write` across CAS + reason + persist so disk order always equals memory order (a stale `open` on disk would reopen the gate after restart)."))
     loop_body = g[g.find("pub async fn run_gate_daemon_with_listeners"):g.find("pub async fn run_gate_daemon(")]
     if loop_body.count(".accept() =>") != loop_body.count("accept_error_backoff().await"):
         errors.append(fail("GATE_ACCEPT_BACKOFF", "A gate accept branch has no `accept_error_backoff()` on error.", "EMFILE/ENFILE make `accept()` fail instantly; back off or the single-threaded gate spins at 100% CPU."))
-    fs_atomic = ROOT / "core" / "src" / "fs_atomic.rs"
-    for path, text in ((policy, pol), (fs_atomic, fs_atomic.read_text(encoding="utf-8") if fs_atomic.exists() else "")):
-        if text and "sync_all()" not in text:
-            errors.append(fail("ATOMIC_WRITE_FSYNC", f"{path.relative_to(ROOT)} renames a temp file without `sync_all()`.", "fsync the temp file before rename so a power loss never publishes a zero-length file."))
+    if not 0 <= atomic.find("file.sync_all()?") < atomic.find("fs::rename(&tmp, path)"):
+        errors.append(fail("ATOMIC_WRITE_FSYNC", "Shared atomic writer must sync before rename.", "Sync the temporary file before publishing gate state or settings."))
     ipc_start = g.find("async fn handle_ipc_client")
     ipc_end = g.find("pub async fn run_gate_daemon_with_listeners")
     if ipc_start != -1 and ipc_end > ipc_start:
@@ -358,6 +364,8 @@ def check_node_switch_contract(errors: list[str]) -> None:
     ctl = ctl_path.read_text(encoding="utf-8") if ctl_path.exists() else ""
     kw = (APP_SOURCES_DIR / "KernelWatchers.swift").read_text(encoding="utf-8")
     monitor = kw[kw.find("final class MihomoEventMonitor"):kw.find("final class SystemRouteWatcher")]
+    if "mihomoSelections()" not in monitor or '"/proxies"' in monitor:
+        errors.append(fail("BOUNDED_RADAR_PAYLOAD", "The radar must only import selected group names.", "Keep full node lists and latency histories off the polling FFI path."))
     if re.search(r"URLSession|URLRequest", monitor) or "mihomoRequest(" not in monitor or "mihomoAvailable()" not in monitor:
         errors.append(fail("MIHOMO_LOOPBACK_ONLY", "MihomoEventMonitor talks to mihomo on its own (misses Clash Verge service-mode Unix sockets).", "Poll /configs + /proxies via CoreWorkerClient.mihomoRequest and discover via mihomoAvailable()."))
     if re.search(r"URLSession|URLRequest", swift) or "mihomoRequest(" not in swift:

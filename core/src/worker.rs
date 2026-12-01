@@ -90,17 +90,17 @@ fn write_response_line<T: Serialize>(resp: &WorkerResponse<T>) -> bool {
 /// NDJSON responses on stdout. Keeps HTTP/2 + TLS 1.3 connection pools warm across
 /// cycles and exits cleanly when the parent process closes stdin.
 pub async fn run_worker_loop() {
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    // A slow probe applies backpressure to stdin instead of retaining the entire request backlog.
+    let (tx, mut rx) = mpsc::channel::<String>(32);
     let _reader = std::thread::spawn(move || {
         let stdin = io::stdin();
         for line in stdin.lock().lines() {
             match line {
                 Ok(text) => {
-                    let trimmed = text.trim();
-                    if trimmed.is_empty() {
+                    if text.trim().is_empty() {
                         continue;
                     }
-                    if tx.send(trimmed.to_string()).is_err() {
+                    if tx.blocking_send(text).is_err() {
                         break;
                     }
                 }
@@ -115,7 +115,7 @@ pub async fn run_worker_loop() {
     let mut last_cache_written: Option<Instant> = None;
 
     while let Some(raw_line) = rx.recv().await {
-        let req: WorkerRequest = match serde_json::from_str(&raw_line) {
+        let req: WorkerRequest = match serde_json::from_str(raw_line.trim()) {
             Ok(r) => r,
             Err(err) => {
                 let resp: WorkerResponse<serde_json::Value> = WorkerResponse {
@@ -144,15 +144,14 @@ pub async fn run_worker_loop() {
                 let payload = build_telemetry_payload(&cfg, net, defenses);
                 let sig = telemetry_cache_signature(&payload);
                 let now = Instant::now();
-                if !is_light
+                let cache_due = !is_light
                     || should_flush_telemetry_cache(
                         last_cache_sig.as_deref(),
                         &sig,
                         last_cache_written,
                         now,
-                    )
-                {
-                    cfg.write_cache_json("last_telemetry.json", &payload);
+                     );
+                if cache_due && cfg.write_config_json("last_telemetry.json", &payload).is_ok() {
                     last_cache_sig = Some(sig);
                     last_cache_written = Some(now);
                 }

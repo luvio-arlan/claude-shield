@@ -163,7 +163,7 @@ final class ShieldViewModel: ObservableObject {
         }
     }
 
-    func setDashboardVisible(_ visible: Bool) {
+    func setDashboardVisible(_ visible: Bool, checkProtection: Bool = true) {
         guard isDashboardVisible != visible else { return }
         isDashboardVisible = visible
         rescheduleTimer()
@@ -172,7 +172,7 @@ final class ShieldViewModel: ObservableObject {
             if needsLive || snapshot.api_latency.warm_rtt_ms == nil {
                 refresh(force: true, mode: .light, userInitiated: false)
             }
-            runAutopilot()
+            if checkProtection { runAutopilot() }
             refreshSystemURLRouterStatus()
         }
     }

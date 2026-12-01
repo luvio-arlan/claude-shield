@@ -61,10 +61,13 @@ impl GateRuntime {
     pub fn new_for_config(cfg: &ShieldConfig) -> Arc<Self> {
         let state_path = cfg.config_dir.join("gate_mode.state");
         let boot_uuid = crate::pf_guard::current_boot_session_uuid();
-        let (mode, reason) = fs::read_to_string(&state_path)
-            .ok()
-            .map(|raw| GateMode::from_persisted_for_boot(&raw, &boot_uuid))
-            .unwrap_or((GateMode::Open, None));
+        let (mode, reason) = match fs::read_to_string(&state_path) {
+            Ok(raw) => GateMode::from_persisted_for_boot(&raw, &boot_uuid),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (GateMode::FrozenSleep, Some("boot_unverified".to_string()))
+            }
+            Err(_) => (GateMode::TrippedDrift, Some("state_corrupt".to_string())),
+        };
         Self::new_with_state(
             cfg.gate_port,
             cfg.proxy_port,
@@ -145,7 +148,7 @@ impl GateRuntime {
         if let Some(ref path) = self.mode_state_path {
             let boot = crate::pf_guard::current_boot_session_uuid();
             let line = format_mode_state_line(&boot, mode, stored_reason.as_deref());
-            persist_mode_atomic(path, line.as_bytes());
+            let _ = persist_mode_atomic(path, line.as_bytes());
             if !mode.is_open() {
                 if let Some(dir) = path.parent() {
                     let _ = fs::remove_file(dir.join("verified_exit_lease.json"));
@@ -166,7 +169,7 @@ impl GateRuntime {
 
     /// Async mode transition for the single-threaded gate reactor: publishes CAS + broadcasts
     /// 0ms TCP RST, yields so live tunnels abort immediately, then awaits FIFO off-thread `fsync`.
-    pub async fn set_mode_async(&self, mode: GateMode, reason: Option<String>) {
+    pub async fn set_mode_async(&self, mode: GateMode, reason: Option<String>) -> std::io::Result<()> {
         let rx = {
             let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
             let prev = self.update_ctrl(|_, up, tb| (mode, up, tb));
@@ -177,7 +180,7 @@ impl GateRuntime {
             if let Ok(mut g) = self.reason.write() { g.clone_from(&stored_reason); }
             crate::shield_events::record_gate_transition(prev.is_open(), mode.is_open(), stored_reason.as_deref());
             self.event_notify.notify_one();
-            self.mode_state_path.as_ref().and_then(|path| {
+            self.mode_state_path.as_ref().map(|path| {
                 let boot = crate::pf_guard::current_boot_session_uuid();
                 let bytes = format_mode_state_line(&boot, mode, stored_reason.as_deref()).into_bytes();
                 ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, !mode.is_open())
@@ -186,7 +189,10 @@ impl GateRuntime {
         if !mode.is_open() {
             tokio::task::yield_now().await;
         }
-        if let Some(rx) = rx { let _ = rx.await; }
+        if let Some(rx) = rx {
+            rx.await.map_err(std::io::Error::other)??;
+        }
+        Ok(())
     }
 
     pub(crate) fn event_notify(&self) -> Arc<Notify> { Arc::clone(&self.event_notify) }
@@ -327,7 +333,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         head.extend_from_slice(&chunk[..n]);
     };
 
-    let head_str = String::from_utf8_lossy(&head[..header_end]).to_string();
+    let head_str = String::from_utf8_lossy(&head[..header_end]);
     let first_line = head_str.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
@@ -551,14 +557,15 @@ async fn handle_ipc_client(stream: UnixStream, rt: Arc<GateRuntime>) {
             let mut ok = true;
             let mut err = None;
             let brief = req.cmd == "status_brief";
+            let mut persisted = Ok(());
             match req.cmd.as_str() {
                 "status" | "status_brief" => {}
-                "freeze" | "freeze_sleep" => rt.set_mode_async(GateMode::FrozenSleep, Some(req.reason.unwrap_or_else(|| "system_sleep".to_string()))).await,
-                "trip" | "trip_drift" => rt.set_mode_async(GateMode::TrippedDrift, Some(req.reason.unwrap_or_else(|| "ip_drift".to_string()))).await,
-                "pause" => rt.set_mode_async(GateMode::Paused, Some(req.reason.unwrap_or_else(|| "manual_pause".to_string()))).await,
+                "freeze" | "freeze_sleep" => persisted = rt.set_mode_async(GateMode::FrozenSleep, Some(req.reason.unwrap_or_else(|| "system_sleep".to_string()))).await,
+                "trip" | "trip_drift" => persisted = rt.set_mode_async(GateMode::TrippedDrift, Some(req.reason.unwrap_or_else(|| "ip_drift".to_string()))).await,
+                "pause" => persisted = rt.set_mode_async(GateMode::Paused, Some(req.reason.unwrap_or_else(|| "manual_pause".to_string()))).await,
                 "open" | "resume" => {
                     rt.reload_policy(req.upstream_port, req.telemetry_block_enabled);
-                    rt.set_mode_async(GateMode::Open, None).await;
+                    persisted = rt.set_mode_async(GateMode::Open, None).await;
                 }
                 "reload" => {
                     let fresh = tokio::task::spawn_blocking(ShieldConfig::load).await.unwrap_or_else(|_| ShieldConfig::load());
@@ -574,6 +581,10 @@ async fn handle_ipc_client(stream: UnixStream, rt: Arc<GateRuntime>) {
                     ok = false;
                     err = Some(format!("未知控制指令: {}", other));
                 }
+            }
+            if let Err(e) = persisted {
+                ok = false;
+                err = Some(format!("断线保护状态已切换，但本地状态未完整保存：{}", e));
             }
             GateControlResponse {
                 ok,

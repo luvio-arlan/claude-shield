@@ -648,9 +648,6 @@ pub extern "C" fn claude_shield_phone_check_stop() {
     ffi_catch_unit(crate::phone_check::stop);
 }
 
-/// One whitelisted request (GET/PUT, /proxies & /connections only) to the user's own mihomo
-/// controller over its per-user Unix socket or loopback TCP. Never dials anything else.
-///
 /// # Safety
 /// All pointers must be null or valid NUL-terminated UTF-8 C strings.
 #[no_mangle]
@@ -667,7 +664,11 @@ pub unsafe extern "C" fn claude_shield_mihomo_request_json(method: *const c_char
     })
 }
 
-/// Whether the user's own mihomo controller answers (discovers + caches it).
+#[no_mangle]
+pub extern "C" fn claude_shield_mihomo_selections_json() -> *mut c_char {
+    ffi_catch_ptr(|| into_raw_c_string(crate::mihomo_ctl::selected_nodes(&ShieldConfig::load_cached()).and_then(|nodes| serde_json::to_string(&nodes).ok())))
+}
+
 #[no_mangle]
 pub extern "C" fn claude_shield_mihomo_available() -> bool {
     ffi_catch_bool(|| crate::mihomo_ctl::discover(&ShieldConfig::load_cached()).is_some())

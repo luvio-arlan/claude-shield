@@ -2,7 +2,7 @@
 # Deploy site/ to the claudeshield.cn production server (static files only).
 # Usage: ./scripts/deploy-site.sh [--dry-run]
 # Needs the `talent-ecs` alias in ~/.ssh/config (key-only login; password login is disabled).
-# First-time server setup (nginx vhost + Let's Encrypt via acme.sh) is described in docs/DEPLOY-SITE.md.
+# First-time server setup (nginx vhost + Let's Encrypt via acme.sh) is described in docs/OPS.md.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

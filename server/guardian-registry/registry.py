@@ -63,9 +63,9 @@ class EphemeralRateLimiter:
         self._global: collections.deque[float] = collections.deque()
 
     def allow_new(self, raw_key: str) -> bool:
-        now = time.monotonic()
         bucket = hmac.new(self._secret, raw_key.encode("utf-8", errors="ignore"), hashlib.sha256).hexdigest()[:16]
         with self._lock:
+            now = time.monotonic()
             while self._global and now - self._global[0] > 60.0:
                 self._global.popleft()
             if len(self._global) >= self._global_per_min:
@@ -108,79 +108,88 @@ class GuardianStore:
             )
             """
         )
-        # Permanently reserve NO.0001 for the founder.
+        # Preserve existing serials and migrate the counter in one writer transaction.
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._initialize_registry()
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.close()  # rolls back pending changes
+            raise
+
+    def _initialize_registry(self) -> None:
         self._conn.execute(
             "INSERT OR IGNORE INTO guardians(serial, hash, created_at) VALUES (1, ?, ?)",
             (FOUNDER_SENTINEL, int(time.time())),
         )
         # Advance AUTOINCREMENT sequence past legacy_baseline so v4.5.2+ IDs never collide with legacy downloads.
-        if self.legacy_baseline > 1:
-            seq_row = self._conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'guardians'").fetchone()
-            cur_seq = int(seq_row[0]) if seq_row else 1
-            if cur_seq < self.legacy_baseline:
-                self._conn.execute(
-                    "UPDATE sqlite_sequence SET seq = ? WHERE name = 'guardians'",
-                    (self.legacy_baseline,),
-                )
-        self._live_devices = self._query_live_devices_unlocked()
-        self._total = self._compute_total_unlocked()
+        self._conn.execute("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'guardians'",
+                           (self.legacy_baseline,))
+        self._conn.execute("""CREATE TABLE IF NOT EXISTS registry_count (
+                                  id INTEGER PRIMARY KEY CHECK(id = 1), live INTEGER NOT NULL
+                              )""")
+        if not self._conn.execute("SELECT 1 FROM registry_count WHERE id = 1").fetchone():
+            self._conn.execute("INSERT INTO registry_count SELECT 1, COUNT(*) FROM guardians WHERE hash != ?",
+                               (FOUNDER_SENTINEL,))
+        self._conn.execute("""CREATE TRIGGER IF NOT EXISTS count_new_guardian AFTER INSERT ON guardians
+                              WHEN NEW.serial != 1 BEGIN UPDATE registry_count SET live = live + 1 WHERE id = 1; END""")
 
-    def _query_live_devices_unlocked(self) -> int:
-        row = self._conn.execute("SELECT COUNT(*) FROM guardians WHERE hash != ?", (FOUNDER_SENTINEL,)).fetchone()
-        return int(row[0]) if row else 0
-
-    def _compute_total_unlocked(self) -> int:
-        if self.legacy_baseline > 0:
-            return self.legacy_baseline + self._live_devices
-        return 1 + self._live_devices
+    def _total(self, live: int) -> int:
+        return max(1, self.legacy_baseline) + live
 
     def stats(self) -> dict[str, int]:
         with self._lock:
+            live, seq = self._conn.execute(
+                "SELECT live, seq FROM registry_count, sqlite_sequence WHERE name = 'guardians'"
+            ).fetchone()
             return {
-                "total": self._total,
-                "next_serial": self._total + 1,
+                "total": self._total(live),
+                "next_serial": seq + 1,
                 "legacy_baseline": self.legacy_baseline,
-                "live_devices": self._live_devices,
+                "live_devices": live,
             }
 
     def total(self) -> int:
         with self._lock:
-            return self._total
+            return self._total(self._conn.execute("SELECT live FROM registry_count").fetchone()[0])
+
+    def _lookup_unlocked(self, device_hash: str) -> tuple[int, int] | None:
+        row = self._conn.execute(
+            "SELECT serial, live FROM guardians, registry_count WHERE hash = ?", (device_hash,)
+        ).fetchone()
+        return (row[0], self._total(row[1])) if row else None
 
     def lookup(self, device_hash: str) -> tuple[int, int] | None:
         with self._lock:
-            row = self._conn.execute("SELECT serial FROM guardians WHERE hash = ?", (device_hash,)).fetchone()
-            if row is None:
-                return None
-            return int(row[0]), self._total
+            return self._lookup_unlocked(device_hash)
 
     def claim(self, device_hash: str, allow_insert_cb=None) -> tuple[int, int, bool] | None:
         """Returns `(serial, total, created)` or `None` if rate-limited on a new insert."""
         with self._lock:
-            row = self._conn.execute("SELECT serial FROM guardians WHERE hash = ?", (device_hash,)).fetchone()
+            row = self._lookup_unlocked(device_hash)
             if row is not None:
-                return int(row[0]), self._total, False
-
-            if allow_insert_cb is not None and not allow_insert_cb():
-                return None
+                return row[0], row[1], False
 
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                row = self._conn.execute("SELECT serial FROM guardians WHERE hash = ?", (device_hash,)).fetchone()
+                row = self._lookup_unlocked(device_hash)
                 if row is not None:
                     self._conn.execute("COMMIT")
-                    return int(row[0]), self._total, False
+                    return row[0], row[1], False
+                if allow_insert_cb is not None and not allow_insert_cb():
+                    self._conn.execute("ROLLBACK")
+                    return None
                 cur = self._conn.execute(
                     "INSERT INTO guardians(hash, created_at) VALUES (?, ?)",
                     (device_hash, int(time.time())),
                 )
                 serial = int(cur.lastrowid)
-                self._live_devices = self._query_live_devices_unlocked()
-                self._total = self._compute_total_unlocked()
+                live = self._conn.execute("SELECT live FROM registry_count").fetchone()[0]
                 self._conn.execute("COMMIT")
-                return serial, self._total, True
+                return serial, self._total(live), True
             except Exception:
-                self._conn.execute("ROLLBACK")
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
                 raise
 
     def close(self) -> None:
@@ -191,14 +200,23 @@ class GuardianStore:
 def make_handler(store: GuardianStore, limiter: EphemeralRateLimiter, pow_zero_bytes: int = POW_ZERO_BYTES):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 5  # idle socket read/write timeout, including incomplete request bodies
 
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             # Intentionally silent: never write client IPs to logs.
             return
 
+        def handle(self) -> None:
+            try:
+                super().handle()
+            except ConnectionError:
+                pass  # the peer left before receiving the response
+
         def _send_json(self, code: int, payload: dict, cache_control: str = "no-store") -> None:
             raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             self.send_response(code)
+            if code >= 400:
+                self.send_header("Connection", "close")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", cache_control)
@@ -212,7 +230,12 @@ def make_handler(store: GuardianStore, limiter: EphemeralRateLimiter, pow_zero_b
                 self._send_json(200, {"ok": True})
                 return
             if path == "/api/guardian/count":
-                self._send_json(200, store.stats(), cache_control="public, max-age=5")
+                try:
+                    stats = store.stats()
+                except sqlite3.Error:
+                    self._send_json(503, {"error": "registry_unavailable"})
+                    return
+                self._send_json(200, stats, cache_control="public, max-age=5")
                 return
             self._send_json(404, {"error": "not_found"})
 
@@ -241,7 +264,7 @@ def make_handler(store: GuardianStore, limiter: EphemeralRateLimiter, pow_zero_b
 
             device_hash = body.get("h")
             nonce = body.get("n")
-            if not isinstance(device_hash, str) or not HASH_RE.match(device_hash):
+            if not isinstance(device_hash, str) or not HASH_RE.fullmatch(device_hash):
                 self._send_json(400, {"error": "invalid_hash"})
                 return
             if not verify_pow(device_hash, nonce, pow_zero_bytes):
@@ -250,7 +273,11 @@ def make_handler(store: GuardianStore, limiter: EphemeralRateLimiter, pow_zero_b
 
             # Transient rate-limit key exists only in RAM (boot-salted HMAC) for NEW inserts.
             rate_key = self.headers.get("X-Real-IP") or (self.client_address[0] if self.client_address else "local")
-            result = store.claim(device_hash, allow_insert_cb=lambda: limiter.allow_new(rate_key))
+            try:
+                result = store.claim(device_hash, allow_insert_cb=lambda: limiter.allow_new(rate_key))
+            except sqlite3.Error:
+                self._send_json(503, {"error": "registry_unavailable"})
+                return
             if result is None:
                 self._send_json(429, {"error": "rate_limited"})
                 return
@@ -262,8 +289,12 @@ def make_handler(store: GuardianStore, limiter: EphemeralRateLimiter, pow_zero_b
 
 class RegistryHTTPServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
-    daemon_threads = True
+    daemon_threads = False  # server_close joins handlers before closing SQLite
     request_queue_size = 128
+
+    def handle_error(self, request, client_address) -> None:
+        # socketserver's default traceback includes the client's address.
+        print("Guardian Registry: request handler failed", file=sys.stderr, flush=True)
 
 
 def main() -> int:

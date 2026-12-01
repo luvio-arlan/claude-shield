@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
-import http.server
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -104,6 +105,7 @@ class GuardianRegistryTests(unittest.TestCase):
 
         serials = {body["serial"] for code, body in results if code == 200}
         created_count = sum(1 for _, body in results if body.get("created"))
+        self.assertTrue(all(code == 200 for code, _ in results))
         self.assertEqual(serials, {2})
         self.assertEqual(created_count, 1)
         _, count = self._get("/api/guardian/count")
@@ -114,6 +116,7 @@ class GuardianRegistryTests(unittest.TestCase):
         self.assertEqual(code, 400)
 
         h = hashlib.sha256(b"mac-bad-pow").hexdigest()
+        self.assertEqual(self._post("/api/guardian/claim", {"h": h + "\n", "n": 0})[0], 400)
         bad_n = 0
         while registry.verify_pow(h, bad_n):
             bad_n += 1
@@ -133,6 +136,32 @@ class GuardianRegistryTests(unittest.TestCase):
             self.assertEqual(s.stats(), {"total": 98, "next_serial": 99, "legacy_baseline": 96, "live_devices": 2})
         finally:
             s.close()
+
+    def test_upgrade_preserves_serials_and_shares_committed_counts(self) -> None:
+        db = Path(self.tmp.name) / "old.sqlite3"
+        conn = sqlite3.connect(db)
+        with conn:
+            conn.execute("CREATE TABLE guardians(serial INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL)")
+            conn.executemany("INSERT INTO guardians VALUES (?, ?, 0)", [(1, registry.FOUNDER_SENTINEL), (97, 'a' * 64)])
+        conn.close()
+        first = registry.GuardianStore(db, legacy_baseline=96)
+        self.addCleanup(first.close)
+        second = registry.GuardianStore(db, legacy_baseline=96)
+        self.addCleanup(second.close)
+        self.assertEqual(first.claim('a' * 64, lambda: False), (97, 97, False))
+        self.assertIsNone(second.claim('b' * 64, lambda: False))
+        self.assertEqual(first.stats()['next_serial'], 98)
+        self.assertEqual(second.claim('b' * 64), (98, 98, True))
+        self.assertEqual(first.stats()['live_devices'], 2)
+        self.assertEqual(first.lookup('a' * 64), (97, 98))
+
+    def test_storage_error_returns_retryable_response(self) -> None:
+        with patch.object(self.store, 'stats', side_effect=sqlite3.OperationalError):
+            with self.assertRaises(urllib.error.HTTPError) as failure:
+                self._get('/api/guardian/count')
+            with failure.exception as response:
+                self.assertEqual(response.code, 503)
+                self.assertEqual(json.load(response), {'error': 'registry_unavailable'})
 
 
 if __name__ == "__main__":

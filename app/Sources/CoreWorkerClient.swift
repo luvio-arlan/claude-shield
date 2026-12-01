@@ -218,6 +218,10 @@ final class CoreWorkerClient: @unchecked Sendable {
         claude_shield_mihomo_available()
     }
 
+    func mihomoSelections() -> [String: String]? {
+        decodeFFI(claude_shield_mihomo_selections_json(), as: [String: String].self)
+    }
+
     func mihomoRequest(method: String, path: String, body: String?) -> MihomoResponseModel? {
         method.withCString { m in path.withCString { p in
             if let body { return body.withCString { b in decodeFFI(claude_shield_mihomo_request_json(m, p, b), as: MihomoResponseModel.self) } }

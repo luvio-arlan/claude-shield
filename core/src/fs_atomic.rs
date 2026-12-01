@@ -13,8 +13,7 @@ static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Create `dir` (and parents) and lock its leaf permissions to `0o700`.
 pub(crate) fn ensure_dir_private(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
-    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-    Ok(())
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
 /// Write `bytes` atomically to `path` via a unique same-directory `create_new` temp file + rename.
@@ -29,31 +28,26 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("file");
-    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{}.{}.{}.tmp", file_name, std::process::id(), seq));
+    let (tmp, mut file) = loop {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{}.{}.{}.tmp", file_name, std::process::id(), seq));
+        match OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
 
-    let write_res = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp)
-        .and_then(|mut f| {
-            f.write_all(bytes)?;
-            // Data must be durable before the rename publishes it, or a power loss can leave a
-            // zero-length destination (lost profiles / settings).
-            f.sync_all()
-        });
-
-    if let Err(e) = write_res {
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err(e);
     }
-    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    result
 }
 
 /// Returns `true` only for globally routable unicast IPv4 / IPv6 addresses (blocks loopback,

@@ -20,7 +20,7 @@ pub(crate) fn is_safe_to_probe_anthropic_api(
     if !claude_edge.reachable || !tun.reachable {
         return false;
     }
-    if cfg.is_ip_configured() && (claude_edge.ip != cfg.expected_ip || tun.ip != cfg.expected_ip) {
+    if !cfg.is_ip_configured() || claude_edge.ip != cfg.expected_ip || tun.ip != cfg.expected_ip {
         return false;
     }
     if claude_edge.loc.is_none() && tun.loc.is_none() {
@@ -332,6 +332,10 @@ mod tests {
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &hk, &good));
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &good, &hk));
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &good, &down));
+        cfg.expected_ip.clear();
+        assert!(!is_safe_to_probe_anthropic_api(&cfg, &good, &good));
+        cfg.expected_ip = "未配置".to_string();
+        assert!(!is_safe_to_probe_anthropic_api(&cfg, &good, &good));
     }
 
     #[test]

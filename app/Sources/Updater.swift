@@ -11,7 +11,7 @@ enum AppReleaseConfig {
            !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return v.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return "4.5.4"
+        return "4.5.5"
     }
 
     static var shortDisplayVersion: String {
@@ -369,6 +369,18 @@ enum GitHubUpdater {
         )
     }
 
+    private static func archiveDigest(_ url: URL) throws -> String {
+        let archive = try FileHandle(forReadingFrom: url)
+        defer { try? archive.close() }
+        var hasher = SHA256()
+        while try autoreleasepool(invoking: {
+            guard let chunk = try archive.read(upToCount: 256 * 1024), !chunk.isEmpty else { return false }
+            hasher.update(data: chunk)
+            return true
+        }) { }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
     static func downloadAndInstall(
         info: AppUpdateInfo,
         proxyPort: Int,
@@ -437,9 +449,7 @@ enum GitHubUpdater {
         guard let expected = expectedHash else {
             throw UpdateError.checksumVerificationFailed
         }
-        let fileData = try Data(contentsOf: zipPath)
-        let digest = SHA256.hash(data: fileData).map { String(format: "%02x", $0) }.joined()
-        guard digest == expected else {
+        guard try archiveDigest(zipPath) == expected else {
             throw UpdateError.checksumMismatch
         }
 

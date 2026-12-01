@@ -5,6 +5,7 @@ dist/
 
 # Local workspace, promo media & private licensed BGM
 .claude/
+**/.claude/
 promo/
 site/assets/bgm.mp3
 

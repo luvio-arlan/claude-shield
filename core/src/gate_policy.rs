@@ -4,6 +4,7 @@
 use crate::gate_ipc::GateAuditEntry;
 use chrono::{Local, TimeZone};
 use std::collections::VecDeque;
+#[cfg(test)]
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::io::AsRawFd;
@@ -116,10 +117,12 @@ impl GateMode {
             let Some((saved_boot, after)) = rest.split_once('|') else {
                 return (GateMode::TrippedDrift, Some("state_corrupt".to_string()));
             };
-            if !current_boot.is_empty() && saved_boot != current_boot {
+            if current_boot.is_empty() || saved_boot != current_boot {
                 return (GateMode::FrozenSleep, Some("boot_unverified".to_string()));
             }
             after.trim()
+        } else if Self::from_persisted(trimmed).0.is_open() {
+            return (GateMode::FrozenSleep, Some("boot_unverified".to_string()));
         } else {
             trimmed
         };
@@ -137,7 +140,7 @@ impl GateMode {
             .map(|(k, r)| (k, (!r.is_empty()).then(|| r.to_string())))
             .unwrap_or((trimmed, None));
         let (mode, reason) = match kind {
-            "open" => (GateMode::Open, None),
+            "open" if trimmed == "open" => (GateMode::Open, None),
             "frozen_sleep" => (GateMode::FrozenSleep, reason),
             "tripped_drift" => (GateMode::TrippedDrift, reason),
             "paused" => (GateMode::Paused, reason),
@@ -164,29 +167,8 @@ pub(crate) fn unpack_ctrl(packed: u64) -> (GateMode, u16, bool) {
 
 /// Crash-safe persistence of `gate_mode.state` (unique PID+seq tmp + fsync + rename, 0600). The
 /// fsync keeps a power loss from publishing a zero-length file (which would boot as `state_corrupt`).
-pub(crate) fn persist_mode_atomic(path: &Path, bytes: &[u8]) {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let Some(dir) = path.parent() else { return };
-    let tmp = dir.join(format!(
-        ".gate_mode.state.{}.{}.tmp",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut f| {
-            f.write_all(bytes)?;
-            f.sync_all()
-        });
-    if written.is_err() || fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+pub(crate) fn persist_mode_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    crate::fs_atomic::write_atomic(path, bytes, 0o600)
 }
 
 
@@ -700,7 +682,9 @@ mod tests {
         cfg.config_dir = dir.clone();
         let _ = fs::create_dir_all(&dir);
         let rt1 = GateRuntime::new_for_config(&cfg);
-        assert!(rt1.fast_control().0.is_open());
+        assert_eq!(rt1.fast_control().0, GateMode::FrozenSleep);
+        fs::write(dir.join("gate_mode.state"), [0xff]).unwrap();
+        assert_eq!(GateRuntime::new_for_config(&cfg).fast_control().0, GateMode::TrippedDrift);
         rt1.set_mode(GateMode::TrippedDrift, Some("ip_drift".to_string()));
         drop(rt1);
         let rt2 = GateRuntime::new_for_config(&cfg);
@@ -728,6 +712,10 @@ mod tests {
 
         assert_eq!(GateMode::from_persisted("").0, GateMode::TrippedDrift);
         assert_eq!(GateMode::from_persisted("open\n").0, GateMode::Open);
+        assert_eq!(GateMode::from_persisted_for_boot("open", "NEW").0, GateMode::FrozenSleep);
+        assert_eq!(GateMode::from_persisted_for_boot("boot=A|open", "").0, GateMode::FrozenSleep);
+        assert_eq!(GateMode::from_persisted_for_boot("boot=A|open", "A").0, GateMode::Open);
+        assert_eq!(GateMode::from_persisted_for_boot("boot=A|open:unexpected", "A").0, GateMode::TrippedDrift);
         assert_eq!(
             GateMode::from_persisted_for_boot("boot=OLD-BOOT|open\n", "NEW-BOOT"),
             (GateMode::FrozenSleep, Some("boot_unverified".to_string()))

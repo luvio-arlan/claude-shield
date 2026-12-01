@@ -2,7 +2,7 @@ name: Deploy site (claudeshield.cn)
 
 # Rsyncs site/ to the production ECS. The key in DEPLOY_SSH_KEY is a dedicated deploy key,
 # locked on the server to `rrsync /var/www/claudeshield` (rsync only, that directory only).
-# Secrets: DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS (pinned host key), DEPLOY_HOST. See docs/DEPLOY-SITE.md.
+# Secrets: DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS (pinned host key), DEPLOY_HOST. See docs/OPS.md.
 on:
   push:
     branches: [main]
