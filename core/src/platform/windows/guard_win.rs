@@ -1,0 +1,222 @@
+use super::{app_data, detect_win::find_claude_desktop_exe, proc_win, registry};
+use crate::{
+    config::ShieldConfig,
+    gate_ipc,
+    guard::{LaunchDesktopOutcome, LocalDefenseAudit},
+    profiles,
+};
+use std::{fs, io, path::PathBuf, process::Command};
+pub const DESKTOP_LOCALE_PINNED_ACTION: &str = "已将 Claude 桌面版语言设为美国英语";
+fn shortcuts(cfg: &ShieldConfig) -> [(PathBuf, PathBuf); 2] {
+    let vault = cfg.config_dir.join("vault/shortcuts");
+    [
+        (
+            cfg.home_dir.join("Desktop/Claude.lnk"),
+            vault.join("Desktop/Claude.lnk"),
+        ),
+        (
+            app_data(&cfg.home_dir, false).join("Microsoft/Windows/Start Menu/Programs/Claude.lnk"),
+            vault.join("Programs/Claude.lnk"),
+        ),
+    ]
+}
+pub fn move_shortcuts(cfg: &ShieldConfig, restore: bool) -> io::Result<Vec<String>> {
+    let mut changed = Vec::new();
+    if !crate::aegis_install::is_real_home(cfg) {
+        return Ok(changed);
+    }
+    for (a, b) in shortcuts(cfg) {
+        let (src, dst) = if restore { (b, a) } else { (a, b) };
+        if src.try_exists()? {
+            if dst.try_exists()? {
+                return Err(io::Error::other("快捷方式目标已存在"));
+            }
+            if let Some(dir) = dst.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            fs::rename(&src, &dst)?;
+            changed.push(dst.display().to_string());
+        }
+    }
+    Ok(changed)
+}
+pub(crate) fn shortcuts_hidden(cfg: &ShieldConfig) -> bool {
+    let paths = shortcuts(cfg);
+    paths.iter().all(|(p, _)| !p.exists()) && paths.iter().any(|(_, p)| p.is_file())
+}
+pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
+    move_shortcuts(cfg, false).unwrap_or_else(|e| vec![format!("快捷方式未能收起：{e}")])
+}
+fn locale(cfg: &ShieldConfig, restore: bool) -> Result<bool, String> {
+    if !crate::aegis_install::is_real_home(cfg) {
+        return Ok(false);
+    }
+    let path = app_data(&cfg.home_dir, false).join("Claude/Preferences");
+    let backup = cfg.config_dir.join("backup/desktop-locale.json");
+    let mut pref: serde_json::Value = match fs::read(&path) {
+        Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string())?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(e.to_string()),
+    };
+    let obj = pref.as_object_mut().ok_or("桌面版偏好设置格式无效")?;
+    if restore {
+        if !backup.exists() {
+            return Ok(false);
+        }
+        if obj.get("locale").and_then(|v| v.as_str()) != Some("en-US") {
+            return Err("桌面版语言已被修改，已保留当前设置和备份".into());
+        }
+        let old: Option<serde_json::Value> =
+            serde_json::from_slice(&fs::read(&backup).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        if let Some(v) = old {
+            obj.insert("locale".into(), v);
+        } else {
+            obj.remove("locale");
+        }
+    } else {
+        if obj.get("locale").and_then(|v| v.as_str()) == Some("en-US") {
+            return Ok(false);
+        }
+        if !backup.exists() {
+            crate::fs_atomic::write_atomic(
+                &backup,
+                &serde_json::to_vec(&obj.get("locale")).map_err(|e| e.to_string())?,
+                0o600,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        obj.insert("locale".into(), "en-US".into());
+    }
+    crate::fs_atomic::write_atomic(
+        &path,
+        &serde_json::to_vec(&pref).map_err(|e| e.to_string())?,
+        0o600,
+    )
+    .map_err(|e| e.to_string())?;
+    if restore {
+        fs::remove_file(backup).map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
+pub fn ensure_desktop_locale_pin(cfg: &ShieldConfig) -> Result<bool, String> {
+    locale(cfg, false)
+}
+pub fn restore_desktop_locale(cfg: &ShieldConfig) -> Result<bool, String> {
+    locale(cfg, true)
+}
+pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
+    let gate = gate_ipc::query_gate_status_brief(cfg);
+    let p = proc_win::inspect_claude_processes_ports(&[cfg.client_proxy_port()]);
+    let shortcuts = shortcuts(cfg);
+    let exposed = shortcuts.iter().any(|(a, _)| a.is_file());
+    let bin = cfg.home_dir.join(".local/bin");
+    let cli_ready = ["claude.cmd", "claude.ps1"]
+        .iter()
+        .all(|s| crate::detect::is_shield_managed_wrapper(&bin.join(s)))
+        && std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .find(|d| {
+                ["claude.exe", "claude.cmd", "claude.bat"]
+                    .iter()
+                    .any(|n| d.join(n).is_file())
+            })
+            .is_some_and(|d| {
+                crate::platform::normalize_path_key(&d) == crate::platform::normalize_path_key(&bin)
+            })
+        && !bin.join("claude.exe").exists();
+    let settings = profiles::active_profile(cfg)
+        .cli_config_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cfg.home_dir.join(".claude"))
+        .join("settings.json");
+    let (sandbox_enabled, telemetry_disabled) = crate::guard::read_settings_flags_cached(&settings);
+    LocalDefenseAudit {
+        oauth_locked: super::aegis_win::oauth_registered(cfg),
+        original_hidden: !exposed && shortcuts.iter().any(|(_, b)| b.exists()),
+        original_app_exposed: exposed,
+        hide_original_enabled: cfg.hide_original,
+        sandbox_enabled,
+        telemetry_disabled,
+        desktop_pid: p.desktop_pid,
+        desktop_pids: p.desktop_pids,
+        desktop_proxy_bound: p.desktop_proxy_bound,
+        desktop_bypass_locked: p.desktop_bypass_locked,
+        desktop_quic_disabled: p.desktop_quic_disabled,
+        desktop_webrtc_locked: p.desktop_webrtc_locked,
+        active_cli_pids: p.active_cli_pids,
+        unprotected_cli_pids: p.unprotected_cli_pids,
+        unprotected_cli_details: p.unprotected_cli_details,
+        cli_ready,
+        login_item_enabled: crate::aegis_install::is_real_home(cfg)
+            && (registry::read(super::ipc_win::RUN, super::ipc_win::RUN_APP)
+                .ok()
+                .flatten()
+                .is_some()
+                || registry::read(super::ipc_win::RUN, super::ipc_win::RUN_GATE)
+                    .ok()
+                    .flatten()
+                    .is_some()),
+        daily_patrol_enabled: fs::read_to_string(cfg.config_dir.join("daily_patrol_enabled"))
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false),
+        gate_running: gate.running,
+        gate_mode: gate.mode,
+        pf_guard_configured: crate::aegis_install::is_real_home(cfg)
+            && super::wfp_client::is_pf_kernel_verified(),
+    }
+}
+pub fn spawn_hardened_claude_desktop(
+    cfg: &ShieldConfig,
+    verified_ip: Option<&str>,
+) -> LaunchDesktopOutcome {
+    let launch = || -> Result<u32, String> {
+        if !cfg.is_ip_configured() || !cfg.gate_enabled || !crate::aegis_install::is_real_home(cfg)
+        {
+            return Err("当前配置无法安全启动桌面版".into());
+        }
+        let gate = gate_ipc::ensure_gate_daemon_started(cfg)?;
+        if gate.mode != "open"
+            || gate.upstream_port != cfg.proxy_port
+            || verified_ip.is_some_and(|ip| ip != cfg.expected_ip)
+            || (verified_ip.is_none()
+                && crate::exit_lease::check_verified_exit_lease(cfg).is_none())
+        {
+            return Err("保护通道尚未核验".into());
+        }
+        let exe = find_claude_desktop_exe(&cfg.home_dir).ok_or("未检测到 Claude 桌面版")?;
+        if !proc_win::find_all_claude_desktop_bundle_pids().is_empty() {
+            return Err("请先关闭正在运行的桌面版，再通过保护通道启动".into());
+        }
+        ensure_desktop_locale_pin(cfg)?;
+        let mut cmd = Command::new(exe);
+        crate::guard::apply_hardened_env(&mut cmd, cfg);
+        cmd.arg(format!(
+            "--proxy-server=http://127.0.0.1:{}",
+            gate.gate_port
+        ))
+        .args([
+            "--proxy-bypass-list=localhost;127.0.0.1;[::1]",
+            "--disable-quic",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--lang=en-US",
+        ]);
+        if let Some(dir) = profiles::desktop_user_data_dir(cfg, &profiles::active_profile(cfg)) {
+            cmd.arg(format!("--user-data-dir={}", dir.display()));
+        }
+        cmd.spawn().map(|c| c.id()).map_err(|e| e.to_string())
+    };
+    match launch() {
+        Ok(pid) => LaunchDesktopOutcome {
+            ok: true,
+            already_running: false,
+            pid: Some(pid),
+            message: "已启动受保护的桌面版".into(),
+        },
+        Err(message) => LaunchDesktopOutcome {
+            ok: false,
+            already_running: false,
+            pid: None,
+            message,
+        },
+    }
+}

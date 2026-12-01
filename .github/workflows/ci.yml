@@ -2,12 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
   workflow_dispatch:
 
 jobs:
-  verify:
+  verify-macos:
+    name: macOS Quality Gate
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -23,5 +24,47 @@ jobs:
         with:
           workspaces: core
 
-      - name: Run Single Quality Gate
+      - name: Run Single Quality Gate (macOS)
         run: ./scripts/check.sh
+
+  verify-windows:
+    name: Windows Quality Gate
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: windows/app/pnpm-lock.yaml
+
+      - name: Install Windows frontend dependencies
+        if: hashFiles('windows/app/package.json') != ''
+        working-directory: windows/app
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            windows/firewall-svc
+            windows/aegis
+            windows/app/src-tauri
+
+      - name: Run Single Quality Gate (Windows)
+        shell: pwsh
+        run: ./scripts/check.ps1

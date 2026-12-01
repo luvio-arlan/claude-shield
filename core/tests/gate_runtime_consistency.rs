@@ -73,7 +73,7 @@ async fn persistence_failure_reports_error_without_undoing_trip() {
 }
 
 #[test]
-fn shell_rc_symlink_and_mode_survive_setup_and_uninstall_blocks() {
+#[cfg(unix)] fn shell_rc_symlink_and_mode_survive_setup_and_uninstall_blocks() {
     use std::os::unix::fs::{symlink, PermissionsExt};
     let (_, dir) = temp_cfg("rc");
     let real = dir.join("dotfiles-zshrc");
@@ -97,7 +97,9 @@ async fn pipelined_second_http_request_never_reaches_upstream() {
     use claude_shield_core::proxy_gate::run_gate_daemon_with_listeners;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream, UnixListener};
+    use tokio::net::{TcpListener, TcpStream};
+    #[cfg(unix)] use tokio::net::UnixListener;
+    #[cfg(windows)] use claude_shield_core::platform::windows::ipc_win::ControlListener as UnixListener;
 
     let seen: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let up = TcpListener::bind("127.0.0.1:0").await.unwrap();

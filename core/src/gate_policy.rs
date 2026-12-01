@@ -7,11 +7,14 @@ use std::collections::VecDeque;
 #[cfg(test)]
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::TcpStream;
+#[cfg(unix)]
+use tokio::net::UnixStream;
 use tokio::sync::watch;
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -172,12 +175,14 @@ pub(crate) fn persist_mode_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<
 }
 
 
+#[cfg(unix)]
 #[repr(C)]
 struct LingerOpt {
     l_onoff: i32,
     l_linger: i32,
 }
 
+#[cfg(unix)]
 extern "C" {
     fn setsockopt(socket: i32, level: i32, option_name: i32, option_value: *const core::ffi::c_void, option_len: u32) -> i32;
     fn getpeereid(fd: i32, euid: *mut u32, egid: *mut u32) -> i32;
@@ -186,6 +191,9 @@ extern "C" {
 
 /// Immediately tear down a TCP stream with TCP RST (`SO_LINGER(1, 0)`) so zero buffered
 /// bytes can drain after a 0ms fail-closed cut.
+#[cfg(windows)]
+pub use crate::platform::windows::ipc_win::abort_tcp_stream;
+#[cfg(unix)]
 pub fn abort_tcp_stream(stream: TcpStream) {
     #[cfg(target_os = "macos")]
     const SOL_SOCKET: i32 = 0xffff;
@@ -203,6 +211,7 @@ pub fn abort_tcp_stream(stream: TcpStream) {
     drop(stream);
 }
 
+#[cfg(unix)]
 pub fn verify_ipc_peer_uid(stream: &UnixStream) -> bool {
     let (mut euid, mut egid) = (u32::MAX, u32::MAX);
     if unsafe { getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) } != 0 {

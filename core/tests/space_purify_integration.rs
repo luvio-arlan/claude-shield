@@ -1,13 +1,14 @@
 use claude_shield_core::config::ShieldConfig;
 use claude_shield_core::profiles::{load_profiles, upsert_profile, ProfileUpsertInput};
-use claude_shield_core::space_purify::{load_pending_webkit_purges, PurifyOptions};
-use claude_shield_core::space_purify_exec::{dispatch_ffi, execute_space_purify};
+use claude_shield_core::space_purify::PurifyOptions;
+use claude_shield_core::space_purify_exec::execute_space_purify;
+#[cfg(unix)] use claude_shield_core::{space_purify::load_pending_webkit_purges,space_purify_exec::dispatch_ffi};
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+#[cfg(unix)] use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-extern "C" {
+#[cfg(unix)] extern "C" {
     #[link_name = "geteuid"]
     fn libc_geteuid() -> u32;
 }
@@ -24,7 +25,7 @@ fn temp_cfg(tag: &str) -> ShieldConfig {
 }
 
 #[test]
-fn purify_preserves_engineering_assets_defeats_symlink_escape_and_rotates_uuid() {
+#[cfg(unix)] fn purify_preserves_engineering_assets_defeats_symlink_escape_and_rotates_uuid() {
     let cfg = temp_cfg("full");
 
     // External user repo that must NEVER be touched even if symlinked inside Desktop cache
@@ -95,7 +96,7 @@ fn purify_preserves_engineering_assets_defeats_symlink_escape_and_rotates_uuid()
 }
 
 #[test]
-fn purify_never_fakes_clean_when_deletion_fails() {
+#[cfg(unix)] fn purify_never_fakes_clean_when_deletion_fails() {
     let cfg = temp_cfg("readonly");
     let locked_dir = cfg.home_dir.join(".claude");
     fs::create_dir_all(&locked_dir).unwrap();

@@ -83,19 +83,7 @@ struct PfKernelReceipt {
     verified_at: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct PfGuardStatus {
-    pub anchor_name: String,
-    pub anchor_file_exists: bool,
-    pub pf_conf_hooked: bool,
-    pub launch_daemon_installed: bool,
-    pub kernel_verified: bool,
-    pub active_rules_count: usize,
-    pub active: bool,
-    pub loaded_rules: String,
-    pub verified_at: Option<String>,
-    pub note: String,
-}
+pub use crate::platform::PfGuardStatus;
 
 #[derive(Clone)]
 struct CachedPfStatus {

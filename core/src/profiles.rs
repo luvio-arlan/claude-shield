@@ -88,7 +88,8 @@ fn default_profile_name(tz: &str) -> String {
 /// Generate a cryptographic RFC 4122 v4 UUID using `/dev/urandom` (SplitMix64 fallback only).
 fn generate_uuid_v4() -> String {
     let mut b = [0u8; 16];
-    let got_os_rand = std::fs::File::open("/dev/urandom")
+    #[cfg(windows)] let got_os_rand=crate::platform::windows::random_bytes(&mut b);
+    #[cfg(unix)] let got_os_rand = std::fs::File::open("/dev/urandom")
         .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))
         .is_ok();
     if !got_os_rand {
@@ -209,10 +210,16 @@ fn apply_active_profile_to_disk(
 
 pub(crate) fn ensure_profile_cli_settings(dir: &Path, cfg: &ShieldConfig, profile: &IdentityProfile) {
     let settings_path = dir.join("settings.json");
-    let mut val: serde_json::Value = fs::read_to_string(&settings_path)
+    let val: serde_json::Value = fs::read_to_string(&settings_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| serde_json::json!({}));
+    if let Ok(bytes) = profile_settings_bytes(val, cfg, profile) {
+        let _ = crate::fs_atomic::write_atomic(&settings_path, &bytes, 0o600);
+    }
+}
+
+pub(crate) fn profile_settings_bytes(mut val: serde_json::Value, cfg: &ShieldConfig, profile: &IdentityProfile) -> serde_json::Result<Vec<u8>> {
     let client_port = cfg.client_proxy_port();
     let proxy_http = format!("http://127.0.0.1:{}", client_port);
     let proxy_socks = format!("socks5h://127.0.0.1:{}", client_port);
@@ -252,9 +259,9 @@ pub(crate) fn ensure_profile_cli_settings(dir: &Path, cfg: &ShieldConfig, profil
             env_obj.insert("DO_NOT_TRACK".to_string(), serde_json::json!("1"));
         }
     }
-    if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-        let _ = crate::fs_atomic::write_atomic(&settings_path, format!("{}\n", pretty).as_bytes(), 0o600);
-    }
+    let mut bytes = serde_json::to_vec_pretty(&val)?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 pub fn load_profiles(cfg: &ShieldConfig) -> ProfileStoreSnapshot {

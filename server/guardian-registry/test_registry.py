@@ -145,15 +145,17 @@ class GuardianRegistryTests(unittest.TestCase):
             conn.executemany("INSERT INTO guardians VALUES (?, ?, 0)", [(1, registry.FOUNDER_SENTINEL), (97, 'a' * 64)])
         conn.close()
         first = registry.GuardianStore(db, legacy_baseline=96)
-        self.addCleanup(first.close)
         second = registry.GuardianStore(db, legacy_baseline=96)
-        self.addCleanup(second.close)
-        self.assertEqual(first.claim('a' * 64, lambda: False), (97, 97, False))
-        self.assertIsNone(second.claim('b' * 64, lambda: False))
-        self.assertEqual(first.stats()['next_serial'], 98)
-        self.assertEqual(second.claim('b' * 64), (98, 98, True))
-        self.assertEqual(first.stats()['live_devices'], 2)
-        self.assertEqual(first.lookup('a' * 64), (97, 98))
+        try:
+            self.assertEqual(first.claim('a' * 64, lambda: False), (97, 97, False))
+            self.assertIsNone(second.claim('b' * 64, lambda: False))
+            self.assertEqual(first.stats()['next_serial'], 98)
+            self.assertEqual(second.claim('b' * 64), (98, 98, True))
+            self.assertEqual(first.stats()['live_devices'], 2)
+            self.assertEqual(first.lookup('a' * 64), (97, 98))
+        finally:
+            second.close()
+            first.close()
 
     def test_storage_error_returns_retryable_response(self) -> None:
         with patch.object(self.store, 'stats', side_effect=sqlite3.OperationalError):

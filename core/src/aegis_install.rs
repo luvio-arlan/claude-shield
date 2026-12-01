@@ -21,7 +21,7 @@ fn is_valid_bundle(path: &Path) -> bool {
 /// `/Applications` for the real user; configs rooted anywhere else (tests, previews) are
 /// hermetic and never touch system locations or real defaults.
 pub(crate) fn is_real_home(cfg: &ShieldConfig) -> bool {
-    std::env::var("HOME").map(PathBuf::from).ok().as_deref() == Some(cfg.home_dir.as_path())
+    crate::platform::is_real_home_path(&cfg.home_dir)
 }
 
 fn system_apps_dir(cfg: &ShieldConfig) -> PathBuf {

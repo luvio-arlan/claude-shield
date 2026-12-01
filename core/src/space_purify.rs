@@ -194,7 +194,8 @@ pub fn scan_headline(grade: &str, tier1: u32, tier2: u32, env_warnings: u32) -> 
 /// can never touch Space A or arbitrary user directories.
 pub fn allowed_roots_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    let aegis_profile = cfg
+    #[cfg(windows)] let aegis_profile=cfg.config_dir.join("aegis/profiles").join(&profile.id);
+    #[cfg(unix)] let aegis_profile = cfg
         .home_dir
         .join("Library/Application Support/Aegis/profiles")
         .join(&profile.id);
@@ -226,6 +227,7 @@ pub struct SafePurifyTarget {
 
 impl SafePurifyTarget {
     pub fn resolve(allowed_roots: &[PathBuf], candidate: PathBuf) -> Result<Self, String> {
+        #[cfg(windows)] if candidate.ancestors().any(crate::platform::windows::fs_win::is_reparse_point){return Err("拒绝清理含有重解析点的路径".into());}
         if candidate.as_os_str().is_empty() {
             return Err("目标路径为空".to_string());
         }
@@ -267,6 +269,7 @@ impl SafePurifyTarget {
     /// If the target or any nested child is a symlink, only the symlink itself is unlinked;
     /// the linked external target is never touched.
     pub fn remove_safely(&self) -> Result<(u64, u32), String> {
+        #[cfg(windows)] if self.path.ancestors().any(crate::platform::windows::fs_win::is_reparse_point){return Err("目标路径已被重定向".into());}
         let meta = match fs::symlink_metadata(&self.path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
@@ -306,6 +309,7 @@ fn remove_dir_symlink_safe(dir: &Path, allowed_roots: &[PathBuf]) -> Result<(u64
     for entry_res in entries {
         let entry = entry_res.map_err(|e| format!("遍历目录项失败：{}", e))?;
         let child_path = entry.path();
+        #[cfg(windows)] if crate::platform::windows::fs_win::is_reparse_point(&child_path){return Err("目录包含重解析点，已停止清理".into());}
         let child_meta = fs::symlink_metadata(&child_path)
             .map_err(|e| format!("读取子项元数据失败：{}", e))?;
         if child_meta.file_type().is_symlink() || child_meta.is_file() {
@@ -327,6 +331,7 @@ fn remove_dir_symlink_safe(dir: &Path, allowed_roots: &[PathBuf]) -> Result<(u64
 
 /// Recursive symlink-safe size & entry measurement (never follows symlinks).
 pub fn measure_path_stats(path: &Path) -> (u64, u32) {
+    #[cfg(windows)] if path.ancestors().any(crate::platform::windows::fs_win::is_reparse_point){return (0,1);}
     let Ok(meta) = fs::symlink_metadata(path) else {
         return (0, 0);
     };
@@ -346,6 +351,7 @@ pub fn measure_path_stats(path: &Path) -> (u64, u32) {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
             let p = entry.path();
+            #[cfg(windows)] if crate::platform::windows::fs_win::is_reparse_point(&p){files=files.saturating_add(1);continue;}
             let Ok(m) = fs::symlink_metadata(&p) else { continue };
             if m.file_type().is_symlink() {
                 files = files.saturating_add(1);

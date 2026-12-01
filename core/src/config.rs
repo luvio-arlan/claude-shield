@@ -1,8 +1,7 @@
 use crate::fs_atomic::{ensure_dir_private, write_atomic};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
@@ -77,9 +76,7 @@ pub struct ShieldConfig {
 
 impl ShieldConfig {
     pub fn load() -> Self {
-        let home_dir = std::env::var("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("/Users/Shared"));
+        let home_dir = crate::platform::default_home_dir();
         Self::from_home(home_dir)
     }
 
@@ -87,9 +84,7 @@ impl ShieldConfig {
     /// Re-reads disk immediately whenever any of the 4 config files changes.
     pub fn load_cached() -> Self {
         static CACHE: OnceLock<Mutex<Option<CachedConfigEntry>>> = OnceLock::new();
-        let home_dir = std::env::var("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("/Users/Shared"));
+        let home_dir = crate::platform::default_home_dir();
         let stamps = ConfigStamps::capture(&home_dir);
         let cache = CACHE.get_or_init(|| Mutex::new(None));
         if let Ok(guard) = cache.lock() {
@@ -192,6 +187,9 @@ impl ShieldConfig {
     }
 
     pub fn gate_socket_path(&self) -> PathBuf {
+        #[cfg(windows)]
+        { crate::platform::windows::ipc_win::pipe_path(&self.config_dir) }
+        #[cfg(unix)]
         self.config_dir.join("gate.sock")
     }
 
@@ -222,12 +220,7 @@ impl ShieldConfig {
             return;
         };
         let lock_path = self.config_dir.join(format!(".{}.lock", name));
-        let Ok(lock) = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(&lock_path) else {
+        let Ok(lock) = crate::platform::open_private_lock(&lock_path) else {
             return;
         };
         if lock.lock().is_err() {
@@ -250,7 +243,7 @@ impl ShieldConfig {
             }
         }
 
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).mode(0o600).open(dst) {
+        if let Ok(mut f) = crate::platform::open_private_append(&dst) {
             let _ = writeln!(f, "{}", line);
         }
     }

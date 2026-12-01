@@ -61,7 +61,8 @@ fn now_ts() -> i64 {
 /// unavailable the check refuses to start rather than issuing a guessable token.
 fn csprng_token() -> Option<String> {
     let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).ok()?;
+    #[cfg(unix)] std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).ok()?;
+    #[cfg(windows)] if !crate::platform::windows::random_bytes(&mut b){return None;}
     Some(b.iter().map(|x| format!("{:02x}", x)).collect())
 }
 

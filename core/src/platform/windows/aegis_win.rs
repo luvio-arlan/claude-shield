@@ -1,0 +1,134 @@
+use crate::{config::ShieldConfig, fs_atomic::write_atomic, platform::is_real_home_path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+pub(crate) fn is_real_home(cfg: &ShieldConfig) -> bool {
+    is_real_home_path(&cfg.home_dir)
+}
+pub fn find_embedded_aegis(dir: Option<&Path>) -> Option<PathBuf> {
+    dir.map(|p| p.join("Aegis.exe"))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()?
+                .parent()
+                .map(|p| p.join("Aegis.exe"))
+                .filter(|p| p.is_file())
+        })
+}
+pub fn find_aegis_app(cfg: &ShieldConfig) -> Option<PathBuf> {
+    find_embedded_aegis(None)
+        .or_else(|| {
+            is_real_home(cfg)
+                .then(|| std::env::var_os("ProgramFiles").map(PathBuf::from))
+                .flatten()
+                .map(|p| p.join("Claude Shield/Aegis.exe"))
+                .filter(|p| p.is_file())
+        })
+        .or_else(|| {
+            Some(super::app_data(&cfg.home_dir, true).join("Programs/Claude Shield/Aegis.exe"))
+                .filter(|p| p.is_file())
+        })
+}
+pub fn sync_aegis_bundle(cfg: &ShieldConfig, src: &Path) -> Result<Option<PathBuf>, String> {
+    if src.is_file() && find_aegis_app(cfg).as_deref() == Some(src) {
+        return Ok(None);
+    }
+    Err("请通过 Windows 安装程序更新 Aegis".into())
+}
+fn pid_file(cfg: &ShieldConfig) -> PathBuf {
+    cfg.config_dir.join("aegis/aegis.pid")
+}
+pub fn running_aegis_pid(cfg: &ShieldConfig) -> Option<i32> {
+    let pid = fs::read_to_string(pid_file(cfg))
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    super::proc_win::is_aegis(pid).then_some(pid as i32)
+}
+pub fn is_aegis_running(cfg: &ShieldConfig) -> bool {
+    running_aegis_pid(cfg).is_some()
+}
+pub fn mark_aegis_running(cfg: &ShieldConfig, running: bool) -> bool {
+    let pid = if super::proc_win::is_aegis(std::process::id()) {
+        Some(std::process::id())
+    } else {
+        super::proc_win::parent_pid().filter(|p| super::proc_win::is_aegis(*p))
+    };
+    let Some(pid) = pid else {
+        return false;
+    };
+    let path = pid_file(cfg);
+    if running {
+        write_atomic(&path, pid.to_string().as_bytes(), 0o600).is_ok()
+    } else {
+        running_aegis_pid(cfg) == Some(pid as i32) && fs::remove_file(path).is_ok()
+    }
+}
+pub fn stop_running_aegis(cfg: &ShieldConfig) {
+    if is_real_home(cfg) {
+        if let Some(pid) = running_aegis_pid(cfg) {
+            super::proc_win::stop_aegis(pid as u32);
+        }
+    }
+}
+pub fn launch(cfg: &ShieldConfig, app: &Path, url: Option<&str>) -> bool {
+    if !is_real_home(cfg) {
+        return false;
+    }
+    let mut cmd = Command::new(app);
+    cmd.args(["--profile", &crate::profiles::active_profile(cfg).id]);
+    if let Some(u) = url {
+        cmd.args(["--url", u]);
+    }
+    cmd.spawn().is_ok()
+}
+pub fn profiles_root(home: &Path) -> PathBuf {
+    super::app_data(home, true).join("ClaudeShield/AegisProfiles")
+}
+
+const OAUTH: &str = r"Software\Classes\ClaudeShieldURL";
+fn command_key() -> String {
+    format!(r"{OAUTH}\shell\open\command")
+}
+fn oauth_command(cfg: &ShieldConfig) -> Option<String> {
+    super::ipc_win::resolve_core_binary_for_daemon(cfg)
+        .map(|p| format!("\"{}\" aegis open-oauth --url \"%1\"", p.display()))
+}
+pub fn oauth_registered(cfg: &ShieldConfig) -> bool {
+    is_real_home(cfg)
+        && oauth_command(cfg).is_some_and(|wanted| {
+            super::registry::read(&command_key(), "")
+                .ok()
+                .flatten()
+                .is_some_and(|v| v.text == wanted)
+        })
+}
+pub fn set_oauth(cfg: &ShieldConfig, on: bool) -> Result<(), String> {
+    if !is_real_home(cfg) {
+        return Ok(());
+    }
+    if on {
+        let cmd = oauth_command(cfg).ok_or("未找到核心程序")?;
+        for (k, n, v) in [
+            (OAUTH.to_owned(), "", "URL:Claude Shield".into()),
+            (OAUTH.to_owned(), "URL Protocol", String::new()),
+            (command_key(), "", cmd),
+        ] {
+            super::registry::update(cfg, &k, n, super::registry::Value { kind: 1, text: v })
+                .map_err(|e| e.to_string())?;
+        }
+    } else {
+        for (k, n) in [
+            (command_key(), ""),
+            (OAUTH.to_owned(), "URL Protocol"),
+            (OAUTH.to_owned(), ""),
+        ] {
+            super::registry::restore(cfg, &k, n).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}

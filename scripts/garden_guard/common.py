@@ -39,7 +39,13 @@ def browser_swift_files() -> list[pathlib.Path]:
 
 
 def rust_files() -> list[pathlib.Path]:
-    return sorted((ROOT / "core" / "src").glob("*.rs"))
+    files = sorted((ROOT / "core" / "src").rglob("*.rs"))
+    win_root = ROOT / "windows"
+    if win_root.exists():
+        for p in sorted(win_root.rglob("*.rs")):
+            if "target" not in p.parts and "node_modules" not in p.parts:
+                files.append(p)
+    return files
 
 
 def parse_rust_struct_fields(rust_src: str, struct_name: str) -> list[str]:

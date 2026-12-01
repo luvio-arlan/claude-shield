@@ -1,0 +1,458 @@
+import { useState } from "react";
+import {
+  ArrowDownCircle,
+  CheckCircle2,
+  Clock,
+  Globe,
+  Layers,
+  Loader2,
+  Minimize2,
+  Monitor,
+  Play,
+  Plus,
+  RefreshCw,
+  SearchCheck,
+  Settings,
+  Shield,
+} from "lucide-react";
+import { soundEngine } from "@/audio/soundEngine";
+import { getShieldBridge } from "@/bridge/tauri";
+import { useShield } from "@/state/useShield";
+import {
+  APP_SHORT_VERSION,
+  computeTelemetryFlags,
+  purityTone,
+  type DashboardSection,
+  type IdentityProfile,
+  type ShieldTone,
+} from "@/types/core";
+import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
+import {
+  ShieldAnnouncementBanner,
+  ShieldChip,
+  ShieldPrimaryButton,
+  ShieldSecondaryButton,
+  ShieldToastBanner,
+} from "@/components/ui/ShieldPrimitives";
+import { ShieldSpaceSwitcher } from "@/components/ui/ShieldSelectors";
+import { toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
+import { GuardianPromotionSheet } from "@/components/guardian/GuardianPromotionSheet";
+import { PhoneCheckSheet } from "@/components/modals/PhoneCheckSheet";
+import { SpaceEditorSheet } from "@/components/modals/SpaceEditorSheet";
+import { SpacePurifySheet } from "@/components/modals/SpacePurifySheet";
+import { OnboardingWizardView } from "@/components/onboarding/OnboardingWizardView";
+import { LaunchGuardView } from "@/components/modals/LaunchGuardView";
+import { DashboardBrowserSection } from "./DashboardBrowserSection";
+import { DashboardEventsSection } from "./DashboardEventsSection";
+import { DashboardProfilesSection } from "./DashboardProfilesSection";
+import { DashboardPuritySection } from "./DashboardPuritySection";
+import { DashboardRadarSection } from "./DashboardRadarSection";
+import { DashboardSettingsSection } from "./DashboardSettingsSection";
+
+const PRIMARY_SECTIONS: ReadonlyArray<{ id: DashboardSection; title: string; icon: typeof Shield }> = [
+  { id: "radar", title: "实时雷达", icon: Shield },
+  { id: "spaces", title: "身份空间", icon: Layers },
+  { id: "browser", title: "Aegis 浏览器", icon: Globe },
+];
+
+const UTILITY_SECTIONS: ReadonlyArray<{ id: DashboardSection; title: string; icon: typeof Shield }> = [
+  { id: "purity", title: "纯净度体检", icon: SearchCheck },
+  { id: "events", title: "防护记录", icon: Clock },
+  { id: "settings", title: "系统设置", icon: Settings },
+];
+
+const ALL_SECTIONS = [...PRIMARY_SECTIONS, ...UTILITY_SECTIONS];
+
+export function DashboardConsoleView() {
+  const shield = useShield();
+  const bridge = getShieldBridge();
+
+  const [phoneCheckOpen, setPhoneCheckOpen] = useState(false);
+  const [promotionLevel, setPromotionLevel] = useState<number | null>(null);
+  const [spaceEditorMode, setSpaceEditorMode] = useState<{ open: true; editing: IdentityProfile | null } | null>(null);
+  const [purifyingProfile, setPurifyingProfile] = useState<IdentityProfile | null>(null);
+
+  if (shield.showOnboarding) {
+    return (
+      <OnboardingWizardView
+        onFinishToConsole={shield.completeOnboarding}
+        onLaunchClaude={() => void shield.launchClaudeSafe()}
+      />
+    );
+  }
+
+  const flags = computeTelemetryFlags(shield.snapshot);
+  const activeProfile =
+    shield.profileStore?.profiles.find((p) => p.id === shield.profileStore?.active_profile_id) ??
+    shield.profileStore?.profiles[0] ??
+    null;
+
+  const accentTone: ShieldTone = flags.isSafe
+    ? "good"
+    : flags.regionBanned || flags.desktopUnprotected || flags.hasUnprotectedCLI || (flags.isConfirmedIPDrift && flags.anyClaudeRunning)
+      ? "danger"
+      : "warn";
+
+  const currentSectionTitle = ALL_SECTIONS.find((s) => s.id === shield.section)?.title ?? "实时雷达";
+  const fw = shield.firewallStatus;
+  const fwHasArtifact = Boolean(fw && (fw.anchor_file_exists || fw.pf_conf_hooked || fw.launch_daemon_installed || fw.active));
+
+  const toastTone: ShieldTone =
+    shield.toastMessage &&
+    ["失败", "异常", "取消", "仍为", "暂未"].some((k) => shield.toastMessage?.includes(k))
+      ? "warn"
+      : "good";
+
+  const renderNavButton = (item: { id: DashboardSection; title: string; icon: typeof Shield }) => {
+    const active = shield.section === item.id;
+    const Icon = item.icon;
+    const score = item.id === "purity" ? shield.purity?.purity_score ?? null : null;
+    const scoreTone = score !== null ? purityTone(score) : null;
+    const aegisRunning = item.id === "browser" && shield.aegisStatus?.running === true;
+    const profileCount = item.id === "spaces" ? (shield.profileStore?.profiles.length ?? 0) : 0;
+    const settingsDot =
+      item.id === "settings"
+        ? shield.availableUpdate
+          ? "var(--titanium-accent)"
+          : fw && !fw.active
+            ? "var(--warn-amber)"
+            : null
+        : null;
+
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => {
+          if (!active) soundEngine.play("softTap");
+          shield.setSection(item.id);
+        }}
+        className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] border py-2.5 pr-3 pl-2 text-left transition-all"
+        style={{
+          background: active ? "var(--card-surface)" : "transparent",
+          borderColor: active ? "var(--card-border)" : "transparent",
+          boxShadow: active ? "var(--card-shadow)" : "none",
+        }}
+      >
+        <span
+          className="h-4.5 w-[3px] shrink-0 rounded-full"
+          style={{ background: active ? "var(--safe-green)" : "transparent" }}
+        />
+        <Icon
+          className="h-4 w-4 shrink-0"
+          style={{ color: active ? "var(--ink-primary)" : "var(--label-color)" }}
+        />
+        <span
+          className="truncate text-[13.5px]"
+          style={{
+            fontWeight: active ? 600 : 500,
+            color: active ? "var(--ink-primary)" : "var(--label-color)",
+          }}
+        >
+          {item.title}
+        </span>
+
+        <div className="ml-auto flex items-center">
+          {score !== null && scoreTone && (
+            <span
+              className="font-mono-num rounded-full px-2 py-0.5 text-[11.5px] font-bold"
+              style={{ color: toneColorVar(scoreTone), background: toneSoftBgVar(scoreTone) }}
+            >
+              {score}
+            </span>
+          )}
+          {aegisRunning && <span className="h-2 w-2 rounded-full" style={{ background: "var(--safe-green)" }} />}
+          {profileCount > 1 && (
+            <span
+              className="font-mono-num rounded-full px-2 py-0.5 text-[11.5px] font-semibold"
+              style={{ background: "var(--recessed-tray)", color: "var(--label-color)" }}
+            >
+              {profileCount}
+            </span>
+          )}
+          {settingsDot && <span className="h-2 w-2 rounded-full" style={{ background: settingsDot }} />}
+        </div>
+      </button>
+    );
+  };
+
+  return (
+    <div className="relative flex h-full min-h-[580px] w-full overflow-hidden" style={{ background: "var(--canvas-bg)" }}>
+      {/* 236px Sidebar */}
+      <aside
+        className="flex w-[236px] shrink-0 flex-col border-r"
+        style={{ background: "var(--sidebar-bg)", borderColor: "var(--divider-color)" }}
+      >
+        <div className="flex items-center gap-2.5 px-4 pt-6 pb-4">
+          <ShieldStatusBadge isSafe={flags.isSafe} tone={accentTone} size={36} />
+          <div className="min-w-0">
+            <div className="text-[15.5px] font-bold leading-tight" style={{ color: "var(--ink-primary)" }}>
+              Claude Shield
+            </div>
+            <div className="font-mono-num mt-0.5 text-[11px]" style={{ color: "var(--subtle-label)" }}>
+              {APP_SHORT_VERSION}
+            </div>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1 px-3" aria-label="控制台主导航">
+          {PRIMARY_SECTIONS.map(renderNavButton)}
+          <div className="mx-2 my-2 h-px" style={{ background: "var(--divider-color)" }} />
+          {UTILITY_SECTIONS.map(renderNavButton)}
+        </nav>
+
+        <div className="space-y-3 border-t px-3.5 pt-3.5 pb-4.5" style={{ borderColor: "var(--divider-color)" }}>
+          {shield.profileStore && activeProfile && (
+            <ShieldSpaceSwitcher
+              active={activeProfile}
+              profiles={shield.profileStore.profiles}
+              verifiedAt={shield.verifiedAtMap}
+              isSwitching={shield.isSwitchingSpace}
+              styleVariant="sidebar"
+              onSwitch={(target) => {
+                if (target.id !== activeProfile.id) void shield.switchProfile(target.id);
+              }}
+              onCreateSpace={() => setSpaceEditorMode({ open: true, editing: null })}
+              onManageSpaces={() => shield.setSection("spaces")}
+            />
+          )}
+
+          <div className="space-y-1 px-1">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: toneColorVar(accentTone) }}>
+                <span
+                  className="animate-pulse-soft h-2 w-2 rounded-full"
+                  style={{ background: toneColorVar(accentTone) }}
+                />
+                {flags.isSafe ? "静默守护中" : "需要关注"}
+              </span>
+              <span className="font-mono-num text-[11px] font-semibold" style={{ color: "var(--subtle-label)" }}>
+                {flags.defenseScore}/8
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono-num truncate text-[12.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                {shield.snapshot.expected_ip}
+              </span>
+              <span className="font-mono-num text-[11px] font-semibold" style={{ color: "var(--subtle-label)" }}>
+                {shield.snapshot.region_short}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={shield.isCheckingLaunch}
+            onClick={() => void shield.launchClaudeSafe()}
+            className="flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border text-[13px] font-semibold transition-colors disabled:opacity-50"
+            style={{
+              background: "var(--card-surface)",
+              borderColor: "var(--card-border)",
+              color: "var(--ink-primary)",
+              boxShadow: "var(--card-shadow)",
+            }}
+          >
+            {shield.isCheckingLaunch ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: toneColorVar(accentTone) }} />
+            ) : flags.desktopRunning ? (
+              <Monitor className="h-3.5 w-3.5" style={{ color: toneColorVar(accentTone) }} />
+            ) : (
+              <Play className="h-3.5 w-3.5" style={{ color: toneColorVar(accentTone) }} />
+            )}
+            <span>
+              {shield.isCheckingLaunch
+                ? "正在检测出口…"
+                : flags.desktopRunning
+                  ? "切回 Claude 桌面版"
+                  : "安全启动 Claude"}
+            </span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Canvas */}
+      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 h-40"
+          style={{ background: flags.isSafe ? "var(--glow-safe)" : "var(--glow-warn)" }}
+        />
+
+        {/* Top Bar Header */}
+        <header className="relative flex items-center justify-between gap-3 px-6 pt-6 pb-4">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-[20px] font-bold" style={{ color: "var(--ink-primary)" }}>
+              {currentSectionTitle}
+            </h1>
+            {!flags.isSafe && (
+              <ShieldChip
+                text={flags.regionBanned ? "地区受限" : "出口异常"}
+                tone={accentTone}
+              />
+            )}
+            {shield.section === "settings" && (
+              <button
+                type="button"
+                disabled={shield.updatePhase.kind === "checking"}
+                onClick={() => {
+                  if (shield.availableUpdate) void shield.installUpdate(shield.availableUpdate);
+                  else void shield.checkForUpdates();
+                }}
+                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold"
+                style={{
+                  background:
+                    shield.updatePhase.kind === "upToDate"
+                      ? "var(--safe-green-soft)"
+                      : shield.availableUpdate
+                        ? "var(--titanium-accent-soft)"
+                        : "var(--recessed-tray)",
+                  color:
+                    shield.updatePhase.kind === "upToDate"
+                      ? "var(--safe-green)"
+                      : shield.availableUpdate
+                        ? "var(--titanium-accent)"
+                        : "var(--label-color)",
+                }}
+              >
+                {shield.updatePhase.kind === "checking" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : shield.updatePhase.kind === "upToDate" ? (
+                  <CheckCircle2 className="h-3 w-3" />
+                ) : shield.availableUpdate ? (
+                  <ArrowDownCircle className="h-3 w-3" />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                <span>
+                  {shield.updatePhase.kind === "checking"
+                    ? "检查中"
+                    : shield.updatePhase.kind === "upToDate"
+                      ? "已是最新"
+                      : shield.availableUpdate
+                        ? `升级 ${shield.availableUpdate.tag_name}`
+                        : "检查更新"}
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {shield.section === "radar" && (
+              <ShieldSecondaryButton
+                title={shield.isRefreshing ? "测速中" : "重新测速"}
+                icon={<RefreshCw className="h-3.5 w-3.5" />}
+                isLoading={shield.isRefreshing}
+                height={32}
+                onClick={() => void shield.refreshAll({ full: true, userInitiated: true })}
+              />
+            )}
+            {shield.section === "spaces" && (
+              <ShieldPrimaryButton
+                title="新建空间"
+                icon={<Plus className="h-3.5 w-3.5" />}
+                height={32}
+                onClick={() => setSpaceEditorMode({ open: true, editing: null })}
+              />
+            )}
+            <ShieldSecondaryButton
+              title="收至系统托盘"
+              icon={<Minimize2 className="h-3.5 w-3.5" />}
+              height={32}
+              titleAttr="隐藏控制台至系统托盘继续后台守护"
+              onClick={() => void bridge.window_hide()}
+            />
+          </div>
+        </header>
+
+        {/* Scrollable Content */}
+        <div className="relative flex-1 overflow-y-auto px-6 pb-6">
+          <div className="mx-auto max-w-[1020px] space-y-4">
+            {fw && !fw.active && !shield.dismissedFirewallReminder && shield.section !== "settings" && (
+              <ShieldAnnouncementBanner
+                icon={<Shield className="h-4 w-4" />}
+                title={fwHasArtifact ? "WFP 系统级防泄露本次开机未生效" : "建议开启 WFP 系统级防泄露"}
+                detail={
+                  fwHasArtifact
+                    ? "规则配置存在但内核未验证，点击一键重新激活"
+                    : "在 Windows 防火墙层阻断 IPv6 / QUIC / WebRTC 旁路"
+                }
+                tone="warn"
+                actionTitle={fwHasArtifact ? "重新激活" : "一键开启"}
+                isBusy={shield.isTogglingFirewall}
+                onAction={() => void shield.toggleFirewall(true)}
+                onDismiss={shield.dismissFirewallReminder}
+              />
+            )}
+
+            {shield.section === "radar" && (
+              <DashboardRadarSection
+                onCreateSpace={() => setSpaceEditorMode({ open: true, editing: null })}
+              />
+            )}
+            {shield.section === "spaces" && (
+              <DashboardProfilesSection
+                onCreateSpace={() => setSpaceEditorMode({ open: true, editing: null })}
+                onEditSpace={(prof) => setSpaceEditorMode({ open: true, editing: prof })}
+                onPurifySpace={(prof) => setPurifyingProfile(prof)}
+              />
+            )}
+            {shield.section === "browser" && <DashboardBrowserSection />}
+            {shield.section === "purity" && (
+              <DashboardPuritySection onOpenPhoneCheck={() => setPhoneCheckOpen(true)} />
+            )}
+            {shield.section === "events" && (
+              <DashboardEventsSection onOpenPromotionRoad={(lv) => setPromotionLevel(lv)} />
+            )}
+            {shield.section === "settings" && <DashboardSettingsSection />}
+          </div>
+        </div>
+
+        {/* Toast */}
+        {shield.toastMessage && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
+            <div className="pointer-events-auto">
+              <ShieldToastBanner message={shield.toastMessage} tone={toastTone} />
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Modals */}
+      {phoneCheckOpen && <PhoneCheckSheet onClose={() => setPhoneCheckOpen(false)} />}
+      {spaceEditorMode && (
+        <SpaceEditorSheet
+          editing={spaceEditorMode.editing}
+          onClose={() => setSpaceEditorMode(null)}
+        />
+      )}
+      {promotionLevel !== null && (
+        <GuardianPromotionSheet
+          snapshot={shield.boardSnapshot}
+          serialText={shield.serialFormatted}
+          holderLabel={activeProfile?.name ?? "主力身份"}
+          initialLevel={promotionLevel}
+          equippedCardLevel={shield.equippedCardLevel}
+          onEquipLevel={shield.equipCardLevel}
+          onClose={() => setPromotionLevel(null)}
+        />
+      )}
+      {purifyingProfile && (
+        <SpacePurifySheet
+          profile={purifyingProfile}
+          onClose={() => setPurifyingProfile(null)}
+        />
+      )}
+      {shield.launchGuardContext && (
+        <div
+          className="fixed inset-0 flex items-center justify-center p-4"
+          style={{ zIndex: "var(--z-overlay)", background: "var(--backdrop-scrim)" }}
+        >
+          <LaunchGuardView
+            context={shield.launchGuardContext}
+            onCancel={() => shield.setLaunchGuardContext(null)}
+            onForceLaunch={() => void shield.forceLaunchClaude()}
+          />
+        </div>
+      )}
+    </div>
+  );
+}

@@ -160,48 +160,75 @@ def check_version_parity(errors: list[str]) -> None:
             )
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    if f"Claude-Shield-v{ver}-macOS-arm64.dmg" not in readme:
-        errors.append(
-            fail(
-                "VERSION_PARITY",
-                f"README.md download filename does not reference `Claude-Shield-v{ver}-macOS-arm64.dmg`.",
-                f"Update README.md release references to v{ver} / v{major_minor}.",
+    for fname in (f"Claude-Shield-v{ver}-macOS-arm64.dmg", f"Claude-Shield-v{ver}-Windows-x64-Setup.exe"):
+        if fname not in readme:
+            errors.append(
+                fail(
+                    "VERSION_PARITY",
+                    f"README.md download filename does not reference `{fname}`.",
+                    f"Update README.md release references to v{ver} / v{major_minor}.",
+                )
             )
-        )
 
     skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-    if f"v{major_minor}" not in skill or f"Claude-Shield-v{ver}-macOS-arm64.dmg" not in skill:
+    if (
+        f"v{major_minor}" not in skill
+        or f"Claude-Shield-v{ver}-macOS-arm64.dmg" not in skill
+        or f"Claude-Shield-v{ver}-Windows-x64-Setup.exe" not in skill
+    ):
         errors.append(
             fail(
                 "VERSION_PARITY",
-                f"SKILL.md does not reference `v{major_minor}` and `Claude-Shield-v{ver}-macOS-arm64.dmg`.",
-                f"Update SKILL.md version header and download filename to v{ver} / v{major_minor}.",
+                f"SKILL.md does not reference `v{major_minor}`, `Claude-Shield-v{ver}-macOS-arm64.dmg`, and `Claude-Shield-v{ver}-Windows-x64-Setup.exe`.",
+                f"Update SKILL.md version header and dual-OS download filenames to v{ver} / v{major_minor}.",
             )
         )
 
     site_html = ROOT / "site" / "index.html"
     if site_html.exists():
         html_text = site_html.read_text(encoding="utf-8")
-        for ext in ("dmg", "zip"):
-            expected_url = f"releases/download/v{ver}/Claude-Shield-v{ver}-macOS-arm64.{ext}"
+        for expected_url in (
+            f"releases/download/v{ver}/Claude-Shield-v{ver}-macOS-arm64.dmg",
+            f"releases/download/v{ver}/Claude-Shield-v{ver}-macOS-arm64.zip",
+            f"releases/download/v{ver}/Claude-Shield-v{ver}-Windows-x64-Setup.exe",
+            f"releases/download/v{ver}/Claude-Shield-v{ver}-Windows-x64.zip",
+        ):
             if expected_url not in html_text:
                 errors.append(
                     fail(
                         "VERSION_PARITY",
                         f"site/index.html download link is missing `{expected_url}`.",
-                        f"Update site/index.html .dmg/.zip links (and SHA-256 hashes) to v{ver}.",
+                        f"Update site/index.html macOS & Windows links (and SHA-256 hashes) to v{ver}.",
                     )
                 )
 
     site_llms = ROOT / "site" / "llms.txt"
     if site_llms.exists():
         llms_text = site_llms.read_text(encoding="utf-8")
-        if f"v{ver}" not in llms_text or f"Claude-Shield-v{ver}-macOS-arm64.dmg" not in llms_text:
+        if (
+            f"v{ver}" not in llms_text
+            or f"Claude-Shield-v{ver}-macOS-arm64.dmg" not in llms_text
+            or f"Claude-Shield-v{ver}-Windows-x64-Setup.exe" not in llms_text
+        ):
             errors.append(
                 fail(
                     "VERSION_PARITY",
                     f"site/llms.txt is out of sync with v{ver}.",
-                    f"Update site/llms.txt version and download filename to v{ver}.",
+                    f"Update site/llms.txt version and dual-OS download filenames to v{ver}.",
+                )
+            )
+
+    for win_ver_file, needle in (
+        (ROOT / "windows" / "app" / "src-tauri" / "Cargo.toml", f'version = "{ver}"'),
+        (ROOT / "windows" / "app" / "src-tauri" / "tauri.conf.json", f'"version": "{ver}"'),
+        (ROOT / "windows" / "aegis" / "Cargo.toml", f'version = "{ver}"'),
+    ):
+        if win_ver_file.exists() and needle not in win_ver_file.read_text(encoding="utf-8"):
+            errors.append(
+                fail(
+                    "VERSION_PARITY",
+                    f"{win_ver_file.relative_to(ROOT)} version does not match core/Cargo.toml (`{ver}`).",
+                    f"Update {win_ver_file.relative_to(ROOT)} to `{ver}`.",
                 )
             )
 
@@ -244,8 +271,20 @@ def check_ffi_header_parity(errors: list[str]) -> None:
 
 
 def check_shell_and_single_rule_entry(errors: list[str]) -> None:
+    import os
+    import shutil
+
+    bash_bin = "bash"
+    if os.name == "nt":
+        git_bash = pathlib.Path(r"C:\Program Files\Git\bin\bash.exe")
+        if git_bash.exists():
+            bash_bin = str(git_bash)
+        else:
+            found = shutil.which("bash")
+            if found:
+                bash_bin = found
     for sh in sorted((ROOT / "scripts").glob("*.sh")):
-        proc = subprocess.run(["bash", "-n", str(sh)], capture_output=True, text=True)
+        proc = subprocess.run([bash_bin, "-n", str(sh)], capture_output=True, text=True)
         if proc.returncode != 0:
             errors.append(fail("SHELL_SYNTAX", f"Syntax error in {sh.relative_to(ROOT)}: {proc.stderr.strip()}", "Fix bash syntax errors before committing."))
         if re.search(r"\b(pkill|pgrep)\b", sh.read_text(encoding="utf-8")):

@@ -1,13 +1,21 @@
 use crate::config::ShieldConfig;
+#[cfg(unix)]
 use crate::guard::current_uid;
+#[cfg(unix)]
 use crate::setup::xml_escape;
 use serde::{Deserialize, Serialize};
 use std::fs;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+#[cfg(windows)]
+pub use crate::platform::windows::ipc_win::{install_gate_launch_agent, remove_gate_launch_agent, resolve_core_binary_for_daemon};
+#[cfg(windows)]
+pub(crate) use crate::platform::windows::ipc_win::{enable_tcp_keepalive, ipc_roundtrip};
 
 pub const GATE_AGENT_LABEL: &str = "com.local.claude.shield.gate";
 pub const GATE_AGENT_PLIST: &str = "com.local.claude.shield.gate.plist";
@@ -74,6 +82,7 @@ pub struct GateControlResponse {
     pub status: ProxyGateStatus,
 }
 
+#[cfg(unix)]
 fn exchange(mut stream: UnixStream, req: &GateControlRequest) -> Result<GateControlResponse, String> {
     let timeout = Some(Duration::from_millis(800));
     let _ = stream.set_read_timeout(timeout);
@@ -94,6 +103,7 @@ fn exchange(mut stream: UnixStream, req: &GateControlRequest) -> Result<GateCont
         .map_err(|e| format!("解析响应失败: {}", e))
 }
 
+#[cfg(unix)]
 fn ipc_roundtrip(socket_path: &Path, req: &GateControlRequest) -> Result<GateControlResponse, String> {
     // A failed connect cannot have delivered the command. After connecting, only reads
     // are safe to replay: a lost reply does not mean a transition wasn't applied.
@@ -144,6 +154,7 @@ pub fn query_gate_status_brief(cfg: &ShieldConfig) -> ProxyGateStatus {
 }
 
 /// Enable OS TCP keepalive (60s idle) so half-open tunnels after proxy restarts reclaim permits/buffers.
+#[cfg(unix)]
 pub(crate) fn enable_tcp_keepalive(stream: &tokio::net::TcpStream) {
     use std::os::unix::io::AsRawFd;
     extern "C" {
@@ -265,6 +276,7 @@ pub fn gate_plist_path(home_dir: &Path) -> PathBuf {
     home_dir.join("Library/LaunchAgents").join(GATE_AGENT_PLIST)
 }
 
+#[cfg(unix)]
 pub fn resolve_core_binary_for_daemon(cfg: &ShieldConfig) -> Option<PathBuf> {
     let installed = cfg.home_dir.join(".local/bin/claude-shield-core");
     if installed.exists() {
@@ -293,6 +305,7 @@ pub fn resolve_core_binary_for_daemon(cfg: &ShieldConfig) -> Option<PathBuf> {
     None
 }
 
+#[cfg(unix)]
 pub fn install_gate_launch_agent(cfg: &ShieldConfig, keep_alive: bool) -> bool {
     let Some(core_bin) = resolve_core_binary_for_daemon(cfg) else {
         return false;
@@ -350,6 +363,7 @@ pub fn install_gate_launch_agent(cfg: &ShieldConfig, keep_alive: bool) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(unix)]
 pub fn remove_gate_launch_agent(cfg: &ShieldConfig) -> bool {
     let _ = send_gate_control(cfg, "shutdown", Some("uninstall"));
     let plist_path = gate_plist_path(&cfg.home_dir);
@@ -384,6 +398,7 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
         return Ok(current);
     }
 
+    #[cfg(unix)]
     if cfg.gate_keep_alive && install_gate_launch_agent(cfg, true) {
         for _ in 0..24 {
             std::thread::sleep(Duration::from_millis(25));
@@ -398,7 +413,14 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
         return Err("未找到 claude-shield-core 可执行文件，无法启动本地 0ms 安全闸门".to_string());
     };
     let _ = fs::create_dir_all(&cfg.config_dir);
-    let mut child = Command::new(&core_bin)
+    let mut command = Command::new(&core_bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
+        command.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).env("USERPROFILE", &cfg.home_dir);
+    }
+    let mut child = command
         .arg("gate-daemon")
         .env("HOME", &cfg.home_dir)
         .stdin(Stdio::null())
@@ -441,6 +463,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn lost_open_reply_does_not_replay_command() {
         use std::os::unix::net::UnixListener;
         let path = std::env::temp_dir().join(format!("cs-ack-{}.sock", std::process::id()));

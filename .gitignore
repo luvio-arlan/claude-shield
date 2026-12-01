@@ -2,6 +2,9 @@
 core/target/
 **/target/
 dist/
+windows/app/dist/
+**/node_modules/
+**/__pycache__/
 
 # Local workspace, promo media & private licensed BGM
 .claude/

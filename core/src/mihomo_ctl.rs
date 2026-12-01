@@ -16,8 +16,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -28,7 +31,10 @@ const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transport {
+    #[cfg(unix)]
     Unix(PathBuf),
+    #[cfg(windows)]
+    Pipe(String),
     Tcp(SocketAddr),
 }
 
@@ -46,10 +52,12 @@ pub struct MihomoResponse {
     pub error: Option<String>,
 }
 
+#[cfg(unix)]
 extern "C" {
     fn getuid() -> u32;
 }
 
+#[cfg(unix)]
 fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { getuid() }
@@ -69,6 +77,9 @@ fn strip_scalar(raw: &str) -> String {
 
 /// Top-level `external-controller`, `external-controller-unix` and `secret` of one YAML file.
 pub fn parse_controller_yaml(text: &str) -> (Option<String>, Option<String>, Option<String>) {
+    parse_transport_yaml(text,"external-controller-unix:")
+}
+pub(crate) fn parse_transport_yaml(text: &str, transport_key: &str) -> (Option<String>, Option<String>, Option<String>) {
     let (mut tcp, mut unix, mut secret) = (None, None, None);
     for line in text.lines() {
         if line.starts_with([' ', '\t', '#']) {
@@ -83,7 +94,7 @@ pub fn parse_controller_yaml(text: &str) -> (Option<String>, Option<String>, Opt
             }
         };
         set(&mut tcp, "external-controller:");
-        set(&mut unix, "external-controller-unix:");
+        set(&mut unix, transport_key);
         set(&mut secret, "secret:");
     }
     (tcp, unix, secret)
@@ -112,12 +123,16 @@ pub fn loopback_addr(host_port: &str) -> Option<SocketAddr> {
 }
 
 /// Only a socket owned by the current user (never another account's or a planted file).
+#[cfg(unix)]
 fn owned_socket(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     std::fs::metadata(path).map(|m| m.uid() == current_uid() && m.file_type().is_socket()).unwrap_or(false)
 }
 
 /// Every place a user's mihomo controller may live, most specific first.
+#[cfg(windows)]
+use crate::platform::windows::mihomo_win::candidates;
+#[cfg(unix)]
 fn candidates(cfg: &ShieldConfig) -> Vec<Controller> {
     let home = &cfg.home_dir;
     let verge = home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev");
@@ -219,6 +234,9 @@ impl<T: Read + Write> Duplex for T {}
 
 fn connect(c: &Controller, timeout: Duration) -> std::io::Result<Box<dyn Duplex>> {
     match &c.transport {
+        #[cfg(windows)]
+        Transport::Pipe(name) => Ok(Box::new(crate::platform::windows::mihomo_win::connect(name,timeout)?)),
+        #[cfg(unix)]
         Transport::Unix(p) => {
             let s = UnixStream::connect(p)?;
             s.set_read_timeout(Some(timeout))?;
@@ -455,7 +473,12 @@ mod tests {
         assert!(super::parse_selected_nodes("{}").is_none());
     }
     use super::*;
-    use std::os::unix::net::UnixListener;
+    #[cfg(unix)] use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn windows_controller_pipe_is_distinct_from_unix_socket() {
+        assert_eq!(parse_transport_yaml("external-controller-unix: /tmp/test\nexternal-controller-pipe: '\\\\.\\pipe\\mihomo'\nsecret: token", "external-controller-pipe:"), (None,Some(r"\\.\pipe\mihomo".into()),Some("token".into())));
+    }
 
     #[test]
     fn yaml_parsing_reads_top_level_keys_and_skips_disabled_tcp() {
@@ -504,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn talks_http_over_an_owned_unix_socket() {
+    #[cfg(unix)] fn talks_http_over_an_owned_unix_socket() {
         let path = std::env::temp_dir().join(format!("cs-mihomo-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).expect("bind");

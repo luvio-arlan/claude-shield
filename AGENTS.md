@@ -21,7 +21,8 @@
 - `site/` — **claudeshield.cn** official website (static, self-contained, auto-deployed by `.github/workflows/deploy-site.yml` via rsync to ECS): `index.html` / `styles.css` / `app.js`, `assets/`, `llms.txt`, and `film/` (70s WebGL2 launch film; MP4 export: `node scripts/render-film.mjs`). Manual deploy: `./scripts/deploy-site.sh [--dry-run]`; backend & ECS ops live in `docs/OPS.md`.
 - `server/guardian-registry/` — Zero-dependency Python + SQLite WAL unique Guardian Pass serial registry (`registry.py`, `test_registry.py`, `guardian-registry.service`, `deploy-registry.sh`; zero-PII: stores only salted SHA-256 device digest + sequential IDs past the legacy download baseline, with `NO.0001` reserved for founder).
 - `scripts/toolchain.sh` — **single source** of swiftc flags, frameworks, min OS, shared sources (`AEGIS_SHARED_SOURCES`), and Info.plist templates for both apps. `scripts/stats.sh` — parallel live usage & download stats dashboard.
-- `scripts/check.sh` — **single** quality gate (local + CI). `scripts/garden-guard.py` — deterministic L2/L3 guardrails (single entry; rules live in the `scripts/garden_guard/` package).
+- `windows/` — Native Windows x64 port sharing `core/` (`core/src/platform/windows/`): `windows/firewall-svc/` (LocalSystem WFP service `claude-shield-fw.exe`), `windows/aegis/` (native Win32 + WebView2 COM `Aegis.exe`), `windows/app/` (Tauri v2 Rust backend + React 19 / Tailwind v4 BoardUI frontend), `windows/installer/` (NSIS `Setup.exe` + portable ZIP packager `build-release.ps1`).
+- `scripts/check.sh` / `scripts/check.ps1` — **single** dual-OS quality gate (local + CI). `scripts/garden-guard.py` — deterministic L2/L3 guardrails (single entry; rules live in the `scripts/garden_guard/` package, including `windows_rules.py`).
 
 ## 2. Verification Gate (Mandatory Before Finishing)
 

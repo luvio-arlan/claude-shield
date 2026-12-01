@@ -1,9 +1,12 @@
 //! Single-source crash-atomic file persistence (unique PID + sequence temp file, strict POSIX
 //! permissions, atomic rename) and global-IP validation shared across core modules.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(unix)]
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,8 +15,7 @@ static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Create `dir` (and parents) and lock its leaf permissions to `0o700`.
 pub(crate) fn ensure_dir_private(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    crate::platform::ensure_dir_private(dir)
 }
 
 /// Write `bytes` atomically to `path` via a unique same-directory `create_new` temp file + rename.
@@ -31,7 +33,11 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
     let (tmp, mut file) = loop {
         let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = parent.join(format!(".{}.{}.{}.tmp", file_name, std::process::id(), seq));
-        match OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp) {
+        #[cfg(unix)]
+        let opened = OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp);
+        #[cfg(windows)]
+        let opened = crate::platform::create_private_new(&tmp, mode);
+        match opened {
             Ok(file) => break (tmp, file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -40,9 +46,14 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
 
     let result = (|| {
         file.write_all(bytes)?;
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(mode))?;
         file.sync_all()?;
-        fs::rename(&tmp, path)
+        drop(file);
+        #[cfg(unix)]
+        { fs::rename(&tmp, path) }
+        #[cfg(windows)]
+        { crate::platform::publish_atomic(&tmp, path) }
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);

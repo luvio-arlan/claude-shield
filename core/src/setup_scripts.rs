@@ -1,6 +1,6 @@
 //! Shell wrappers and LaunchAgent plist templates rendered by `setup.rs`.
 
-use crate::setup::xml_escape;
+#[cfg(unix)] use crate::setup::xml_escape;
 
 /// OAuth interceptor placed first on PATH for Claude Code sessions (`open` / `$BROWSER`).
 /// Strictly matches Claude/Anthropic hosts or known OAuth IdPs carrying Claude redirect targets,
@@ -45,7 +45,7 @@ done
 exec /usr/bin/open "$@"
 "#;
 
-pub(crate) fn render_guard_sh(clean_ip: &str, proxy_port: u16, gate_port: u16, clean_tz: &str) -> String {
+#[cfg(unix)] pub(crate) fn render_guard_sh(clean_ip: &str, proxy_port: u16, gate_port: u16, clean_tz: &str) -> String {
     format!(
         r#"#!/usr/bin/env bash
 # Claude Shield Managed Wrapper
@@ -96,7 +96,7 @@ export_claude_env() {{
     )
 }
 
-pub(crate) fn render_cli_wrapper(real_claude: &str) -> String {
+#[cfg(unix)] pub(crate) fn render_cli_wrapper(real_claude: &str) -> String {
     format!(
         r#"#!/usr/bin/env bash
 # Claude Shield Managed Wrapper
@@ -116,7 +116,7 @@ exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
 }
 
 /// Radar LaunchAgent plist (`AbandonProcessGroup=true` keeps detached updater helper alive across app restart).
-pub(crate) fn render_radar_plist(app_bundle_path: &str) -> String {
+#[cfg(unix)] pub(crate) fn render_radar_plist(app_bundle_path: &str) -> String {
     let app_exec = format!("{}/Contents/MacOS/ClaudeShield", app_bundle_path.trim_end_matches('/'));
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -140,7 +140,7 @@ pub(crate) fn render_radar_plist(app_bundle_path: &str) -> String {
     )
 }
 
-pub(crate) fn render_patrol_plist(core_path: &str, log_path: &str) -> String {
+#[cfg(unix)] pub(crate) fn render_patrol_plist(core_path: &str, log_path: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
