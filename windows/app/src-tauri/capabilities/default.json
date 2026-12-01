@@ -1,0 +1,6 @@
+{
+  "identifier": "shield-ui",
+  "description": "Local Shield windows may receive backend events.",
+  "windows": ["console", "popover", "tray-menu", "launch-guard"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

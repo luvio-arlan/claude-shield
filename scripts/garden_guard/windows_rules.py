@@ -274,3 +274,27 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
             errors.append(fail("WIN_INSTALLER_SIZE_BUDGET", "build-release.ps1 missing 25 MiB installer size budget guard.", "Fail build if Setup.exe exceeds 25 MiB."))
         if "SHA256SUMS" not in ps1 or "signtool" not in ps1.lower():
             errors.append(fail("WIN_INSTALLER_SIGN_AND_CHECKSUM", "build-release.ps1 missing opt-in signtool hook or SHA256SUMS generation.", "Keep fail-closed optional Authenticode signing and final SHA256SUMS output."))
+
+    tauri_src = WIN_ROOT / "app" / "src-tauri" / "src"
+    if tauri_src.exists():
+        tauri_ts = _read(WIN_APP_SRC / "bridge" / "tauri.ts")
+        invoked = set(re.findall(r'invoke(?:<[^>]+>)?\(\s*"([a-z0-9_]+)"', tauri_ts))
+        main_rs = _read(tauri_src / "main.rs")
+        m_handlers = re.search(r"tauri::generate_handler!\[(.*?)\]", main_rs, re.S)
+        registered = (
+            {tok.strip().split("::")[-1] for tok in m_handlers.group(1).split(",") if tok.strip()}
+            if m_handlers
+            else set()
+        )
+        missing_cmds = sorted(invoked - registered)
+        if missing_cmds:
+            errors.append(fail("WIN_TAURI_COMMAND_PARITY", f"Tauri frontend invokes unregistered commands: {missing_cmds}.", "Register every command from windows/app/src/bridge/tauri.ts in windows/app/src-tauri/src/main.rs."))
+        serial_rs = _read(tauri_src / "serial.rs")
+        if "Sha256::digest" not in serial_rs or "struct Claim" not in serial_rs:
+            errors.append(fail("WIN_GUARDIAN_ZERO_PII", "windows/app/src-tauri/src/serial.rs must hash MachineGuid locally with SHA-256 and send only {h, n}.", "Keep zero-PII salted SHA-256 hashing in serial.rs."))
+        updater_rs = _read(tauri_src / "updater.rs")
+        if "Sha256" not in updater_rs or "https_only(true)" not in updater_rs:
+            errors.append(fail("WIN_UPDATER_SHA256_HTTPS", "windows/app/src-tauri/src/updater.rs lost HTTPS-only or SHA-256 verification.", "Keep strict HTTPS-only GitHub host allowlist and fail-closed SHA-256 digest verification."))
+        win_mgr = _read(tauri_src / "windows_mgr.rs")
+        if "window.destroy()" not in win_mgr:
+            errors.append(fail("WIN_IDLE_MEMORY_RECLAIM", "windows/app/src-tauri/src/windows_mgr.rs no longer destroys hidden WebViews to keep idle RAM <= 30 MB.", "Destroy closed/hidden WebView windows so tray idle memory stays minimal."))

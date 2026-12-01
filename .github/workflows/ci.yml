@@ -63,6 +63,7 @@ jobs:
             core
             windows/firewall-svc
             windows/aegis
+            windows/app/src-tauri
 
       - name: Run Single Quality Gate (Windows)
         shell: pwsh

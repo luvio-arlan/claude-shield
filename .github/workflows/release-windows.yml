@@ -3,6 +3,8 @@ name: Build Windows Release
 on:
   workflow_dispatch:
   push:
+    branches:
+      - "feat/windows-v1"
     tags:
       - "v*"
 
@@ -47,6 +49,17 @@ jobs:
       - name: Run Windows Quality Gate
         shell: pwsh
         run: ./scripts/check.ps1
+
+      - name: Ensure NSIS (makensis) is on PATH
+        shell: pwsh
+        run: |
+          $nsisDir = 'C:\Program Files (x86)\NSIS'
+          if (Test-Path (Join-Path $nsisDir 'makensis.exe')) {
+            Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+          } elseif (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+          }
 
       - name: Build NSIS Setup.exe & Portable ZIP
         shell: pwsh

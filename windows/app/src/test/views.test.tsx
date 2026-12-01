@@ -18,6 +18,25 @@ describe("Multi-Window Surface Routing & Core Views", () => {
       section: "purity",
       firstRun: true,
     });
+    const encoded = encodeURIComponent(
+      JSON.stringify({
+        currentIP: "203.0.113.9",
+        lastLaunchIP: "45.77.128.42",
+        expectedIP: "45.77.128.42",
+        tunIP: "45.77.128.42",
+        gateOK: false,
+        gateError: "出口飘移",
+        claudeLoc: "US",
+        purity: null,
+        ipChangedFromLast: true,
+        purityBelowThreshold: false,
+        threshold: SAFE_PURITY_THRESHOLD,
+      }),
+    );
+    const lg = parseSurfaceRoute(`?view=launch-guard&context=${encoded}`, "");
+    expect(lg.surface).toBe("launch-guard");
+    expect(lg.launchGuardContext?.currentIP).toBe("203.0.113.9");
+    expect(lg.launchGuardContext?.gateOK).toBe(false);
   });
 
   it("renders the Studio Console with all 6 navigation sections and switches tabs", async () => {

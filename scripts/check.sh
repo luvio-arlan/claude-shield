@@ -31,4 +31,21 @@ shield_swiftc -typecheck
 echo "🛡️  [6/6] Typechecking Aegis browser (browser/Sources, macOS ${AEGIS_MIN_MACOS}+)..."
 aegis_swiftc -typecheck
 
+if [[ -f "${REPO_ROOT}/windows/firewall-svc/Cargo.toml" ]]; then
+  echo "🪟 [Win-FW] Testing Windows WFP firewall planner & protocol..."
+  cargo clippy --manifest-path "${REPO_ROOT}/windows/firewall-svc/Cargo.toml" --all-targets --quiet -- -D warnings
+  cargo test --manifest-path "${REPO_ROOT}/windows/firewall-svc/Cargo.toml" --quiet
+fi
+
+if [[ -f "${REPO_ROOT}/windows/aegis/Cargo.toml" ]]; then
+  echo "🪟 [Win-Aegis] Testing Windows Aegis rules, guard & store..."
+  cargo clippy --manifest-path "${REPO_ROOT}/windows/aegis/Cargo.toml" --all-targets --quiet -- -D warnings
+  cargo test --manifest-path "${REPO_ROOT}/windows/aegis/Cargo.toml" --quiet
+fi
+
+if [[ -d "${REPO_ROOT}/windows/app/node_modules" ]]; then
+  echo "🪟 [Win-UI] Running Windows BoardUI frontend tsc, eslint & vitest..."
+  (cd "${REPO_ROOT}/windows/app" && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/eslint . && ./node_modules/.bin/vitest run)
+fi
+
 echo "✅ All Claude Shield quality gates passed."

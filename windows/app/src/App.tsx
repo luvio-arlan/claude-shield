@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { getShieldBridge } from "@/bridge/tauri";
 import { ShieldProvider } from "@/state/ShieldContext";
 import { useShield } from "@/state/useShield";
@@ -19,12 +19,36 @@ const TrayContextMenuView = lazy(() =>
   import("@/components/popover/TrayContextMenuView").then((m) => ({ default: m.TrayContextMenuView })),
 );
 
-function LaunchGuardSurfaceShell() {
+function LaunchGuardSurfaceShell({ initialContext }: { initialContext: LaunchGuardContext | null }) {
   const shield = useShield();
   const bridge = getShieldBridge();
+  const [liveContext, setLiveContext] = useState<LaunchGuardContext | null>(initialContext);
 
-  const fallbackContext: LaunchGuardContext = useMemo(
+  useEffect(() => {
+    let active = true;
+    let dispose: (() => void) | null = null;
+    void bridge
+      .subscribe<LaunchGuardContext>("launch-guard-context", (payload) => {
+        if (active) {
+          setLiveContext(payload);
+        }
+      })
+      .then((unsub) => {
+        if (active) {
+          dispose = unsub;
+        } else {
+          unsub();
+        }
+      });
+    return () => {
+      active = false;
+      dispose?.();
+    };
+  }, [bridge]);
+
+  const effectiveContext: LaunchGuardContext = useMemo(
     () =>
+      liveContext ??
       shield.launchGuardContext ?? {
         currentIP: shield.snapshot.proxy.ip === "..." ? "198.51.100.77" : shield.snapshot.proxy.ip,
         lastLaunchIP: shield.snapshot.expected_ip === "检测中..." ? "45.77.128.42" : shield.snapshot.expected_ip,
@@ -38,13 +62,13 @@ function LaunchGuardSurfaceShell() {
         purityBelowThreshold: false,
         threshold: SAFE_PURITY_THRESHOLD,
       },
-    [shield.launchGuardContext, shield.purity, shield.snapshot],
+    [liveContext, shield.launchGuardContext, shield.purity, shield.snapshot],
   );
 
   return (
     <div className="flex min-h-full w-full items-center justify-center p-4" style={{ background: "transparent" }}>
       <LaunchGuardView
-        context={fallbackContext}
+        context={effectiveContext}
         onCancel={() => void bridge.window_hide()}
         onForceLaunch={() => void shield.forceLaunchClaude()}
       />
@@ -75,7 +99,7 @@ export function App({
         ) : route.surface === "tray-menu" ? (
           <TrayContextMenuView />
         ) : route.surface === "launch-guard" ? (
-          <LaunchGuardSurfaceShell />
+          <LaunchGuardSurfaceShell initialContext={route.launchGuardContext ?? null} />
         ) : (
           <DashboardConsoleView />
         )}

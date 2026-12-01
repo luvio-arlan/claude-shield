@@ -17,18 +17,20 @@ function Invoke-Checked([string]$Tool, [string[]]$Arguments) {
 }
 
 function Build-Binary([string]$Manifest, [string]$Bin, [string[]]$ExtraArguments) {
-    $manifestPath = Join-Path $repo $Manifest
+    $manifestPath = (Resolve-Path -LiteralPath (Join-Path $repo $Manifest)).Path
     $arguments = @('build', '--manifest-path', $manifestPath, '--release', '--target',
         'x86_64-pc-windows-msvc', '--message-format=json-render-diagnostics')
     if ($Bin) { $arguments += @('--bin', $Bin) }
     if ($ExtraArguments) { $arguments += $ExtraArguments }
 
     $executables = @(& $cargo @arguments | ForEach-Object {
-        $message = ConvertFrom-Json -InputObject $_
-        if ($message.reason -eq 'compiler-artifact' -and $message.manifest_path -eq $manifestPath -and
-            $message.executable -and $message.target.kind -contains 'bin' -and
-            (!$Bin -or $message.target.name -eq $Bin)) {
-            $message.executable
+        if ($_.TrimStart().StartsWith('{')) {
+            $message = ConvertFrom-Json -InputObject $_
+            if ($message.reason -eq 'compiler-artifact' -and $message.manifest_path -eq $manifestPath -and
+                $message.executable -and $message.target.kind -contains 'bin' -and
+                (!$Bin -or $message.target.name -eq $Bin)) {
+                $message.executable
+            }
         }
     })
     if ($LASTEXITCODE -ne 0) { throw "Cargo build failed for $Manifest (exit $LASTEXITCODE)." }

@@ -1,9 +1,10 @@
-import type { DashboardSection, WindowSurface } from "@/types/core";
+import type { DashboardSection, LaunchGuardContext, WindowSurface } from "@/types/core";
 
 export interface ParsedSurfaceRoute {
   surface: WindowSurface;
   section: DashboardSection;
   firstRun: boolean;
+  launchGuardContext?: LaunchGuardContext | null;
 }
 
 const VALID_SECTIONS: ReadonlySet<string> = new Set([
@@ -14,6 +15,27 @@ const VALID_SECTIONS: ReadonlySet<string> = new Set([
   "events",
   "settings",
 ]);
+
+function parseLaunchGuardContext(raw: string | null): LaunchGuardContext | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "currentIP" in parsed &&
+      "expectedIP" in parsed &&
+      "gateOK" in parsed
+    ) {
+      return parsed as LaunchGuardContext;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 export function parseSurfaceRoute(search: string, hash: string): ParsedSurfaceRoute {
   const params = new URLSearchParams(search);
@@ -32,6 +54,9 @@ export function parseSurfaceRoute(search: string, hash: string): ParsedSurfaceRo
     : "radar";
 
   const firstRun = (params.get("firstRun") ?? hashParams.get("firstRun")) === "1";
+  const launchGuardContext = parseLaunchGuardContext(params.get("context") ?? hashParams.get("context"));
 
-  return { surface, section, firstRun };
+  return launchGuardContext
+    ? { surface, section, firstRun, launchGuardContext }
+    : { surface, section, firstRun };
 }
