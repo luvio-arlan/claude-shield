@@ -368,7 +368,8 @@ pub mod win_shell {
         let hwnd = match create_main_window(dark_mode, is_smoke) {
             Ok(h) => h,
             Err(err) => {
-                eprintln!("Aegis window creation failed: {}", err);
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stderr(), "Aegis window creation failed: {}", err);
                 unsafe { CoUninitialize() };
                 return 1;
             }

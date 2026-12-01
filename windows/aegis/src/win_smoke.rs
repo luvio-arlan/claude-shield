@@ -224,7 +224,8 @@ fn finish_smoke_test(state: Rc<RefCell<ShellState>>, out: SmokeTestOutput) {
         st.hwnd
     };
     if let Ok(line) = serde_json::to_string(&out) {
-        println!("{}", line);
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "{}", line);
     }
     unsafe { let _ = DestroyWindow(hwnd); }
 }

@@ -23,13 +23,14 @@ pub mod window;
 
 use crate::cli::{parse_args, LaunchMode};
 use crate::purge::run_headless_purge;
+use std::io::Write;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = match parse_args(args) {
         Ok(m) => m,
         Err(err) => {
-            eprintln!("Aegis CLI error: {}", err);
+            let _ = writeln!(std::io::stderr(), "Aegis CLI error: {}", err);
             std::process::exit(2);
         }
     };
@@ -38,7 +39,7 @@ fn main() {
         LaunchMode::PurgeStore { store_uuid } => {
             let result = run_headless_purge(&store_uuid);
             if let Ok(json) = serde_json::to_string(&result) {
-                println!("{}", json);
+                let _ = writeln!(std::io::stdout(), "{}", json);
             }
             std::process::exit(if result.ok { 0 } else { 1 });
         }
@@ -55,7 +56,8 @@ fn main() {
             #[cfg(not(windows))]
             {
                 let _ = (profile, url, settle_secs);
-                eprintln!(
+                let _ = writeln!(
+                    std::io::stderr(),
                     "Aegis WebView2 GUI/smoke-test runtime requires Windows (non-Windows build is for unit testing & cross-check)."
                 );
                 std::process::exit(1);
@@ -70,7 +72,8 @@ fn main() {
             #[cfg(not(windows))]
             {
                 let _ = (profile, urls);
-                eprintln!(
+                let _ = writeln!(
+                    std::io::stderr(),
                     "Aegis native Win32 + WebView2 browser runs on Windows; use `cargo test` on macOS."
                 );
                 std::process::exit(1);

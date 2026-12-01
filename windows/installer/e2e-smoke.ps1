@@ -116,18 +116,41 @@ $defRaw = & $coreExe defenses
 Assert-True ($LASTEXITCODE -eq 0) "core defenses exited $LASTEXITCODE"
 $null = $defRaw | ConvertFrom-Json
 
-$purgeRaw = & $aegisExe --purge-store 6a3e615c-ae61-4c1d-9e3a-5a1d0000a361
-Assert-True ($LASTEXITCODE -eq 0) "Aegis.exe --purge-store exited $LASTEXITCODE"
+$purgeOut = Join-Path $env:TEMP "aegis-purge-e2e-$PID.json"
+Remove-Item -LiteralPath $purgeOut -Force -ErrorAction SilentlyContinue
+try {
+    $purgeProc = Start-Process -FilePath $aegisExe `
+        -ArgumentList @('--purge-store', '6a3e615c-ae61-4c1d-9e3a-5a1d0000a361') `
+        -RedirectStandardOutput $purgeOut -Wait -PassThru
+    Assert-True ($purgeProc.ExitCode -eq 0) "Aegis.exe --purge-store exited $($purgeProc.ExitCode)"
+    $purgeRaw = Get-Content -LiteralPath $purgeOut -Raw -ErrorAction Stop
+    $purgeObj = $purgeRaw | ConvertFrom-Json
+    Assert-True ($purgeObj.ok -eq $true) "Aegis.exe --purge-store returned ok=false: $purgeRaw"
+} finally {
+    Remove-Item -LiteralPath $purgeOut -Force -ErrorAction SilentlyContinue
+}
 Write-Host "  OK: core runtime/defenses & Aegis.exe --purge-store verified"
 
 Write-Host "[E2E 7/7] Proving clean silent uninstall & zero orphaned service/binaries..."
 $uninstProc = Start-Process -FilePath $uninstExe -ArgumentList '/S' -Wait -PassThru
 Assert-True ($uninstProc.ExitCode -eq 0) "Uninstall.exe /S exited with $($uninstProc.ExitCode)"
-Start-Sleep -Seconds 2
-$svcAfter = Get-Service -Name 'ClaudeShieldFirewall' -ErrorAction SilentlyContinue
-Assert-True ($null -eq $svcAfter) "ClaudeShieldFirewall service still exists after uninstall"
-foreach ($f in @($coreExe, $fwExe, $aegisExe, $appExe)) {
-    Assert-True (-not (Test-Path -LiteralPath $f)) "Binary remained after uninstall: $f"
+
+# Without _?=, NSIS copies Uninstall.exe to %TEMP%\Au_.exe and runs asynchronously so
+# Uninstall.exe can self-delete. Poll until service and all app binaries are fully removed.
+$uninstalled = $false
+for ($i = 0; $i -lt 90; $i++) {
+    $svcNow = Get-Service -Name 'ClaudeShieldFirewall' -ErrorAction SilentlyContinue
+    $left = @($coreExe, $fwExe, $aegisExe, $appExe) | Where-Object { Test-Path -LiteralPath $_ }
+    if ($null -eq $svcNow -and $left.Count -eq 0) {
+        $uninstalled = $true
+        break
+    }
+    Start-Sleep -Milliseconds 500
+}
+if (-not $uninstalled) {
+    $svcDiag = Get-Service -Name 'ClaudeShieldFirewall' -ErrorAction SilentlyContinue
+    $leftDiag = @($coreExe, $fwExe, $aegisExe, $appExe) | Where-Object { Test-Path -LiteralPath $_ }
+    Assert-True $false "Silent uninstall did not finish within 45s (service=$($svcDiag.Status), remaining=$($leftDiag -join ', '))"
 }
 Write-Host "  OK: Silent uninstall removed service, WFP filters, and all binaries cleanly"
 Write-Host "ALL 7 LIVE WINDOWS E2E CHECKS PASSED."
