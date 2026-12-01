@@ -13,12 +13,12 @@ use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status_brief};
 use crate::profiles::active_profile;
 use crate::purity_score::is_region_supported;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(unix)] use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -114,7 +114,9 @@ pub fn host_macos_major() -> u32 {
 }
 
 pub fn is_aegis_supported() -> bool {
-    host_macos_major() >= AEGIS_MIN_MACOS_MAJOR
+    #[cfg(windows)] { true }
+    #[cfg(unix)]
+    { host_macos_major() >= AEGIS_MIN_MACOS_MAJOR }
 }
 
 /// Minimal XML plist `<key>K</key><string>V</string>` reader (no external deps, no fork).
@@ -141,8 +143,10 @@ pub fn aegis_identity(cfg: &ShieldConfig) -> AegisIdentity {
         timezone: cfg.target_tz.clone(),
         language: AEGIS_LANGUAGE.to_string(),
         accept_language: AEGIS_ACCEPT_LANGUAGE.to_string(),
-        platform: format!("macOS {}", host_macos_version()),
-        webrtc: "disabled".to_string(),
+        #[cfg(unix)] platform: format!("macOS {}", host_macos_version()),
+        #[cfg(windows)] platform: "Windows".into(),
+        #[cfg(unix)] webrtc: "disabled".to_string(),
+        #[cfg(windows)] webrtc: "disable_non_proxied_udp".into(),
     }
 }
 
@@ -343,7 +347,7 @@ pub fn enqueue_url(cfg: &ShieldConfig, url: &str) -> Result<PathBuf, String> {
     let clean = validate_launch_url(url)?;
     let dir = inbox_dir(cfg);
     fs::create_dir_all(&dir).map_err(|e| format!("无法创建 Aegis 收件箱: {}", e))?;
-    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    crate::platform::set_file_private_mode(&dir, 0o700);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -352,11 +356,7 @@ pub fn enqueue_url(cfg: &ShieldConfig, url: &str) -> Result<PathBuf, String> {
     let name = format!("{:024}-{}-{:04}.url", nanos, std::process::id(), seq);
     let tmp = dir.join(format!(".{}.tmp", name));
     let dst = dir.join(&name);
-    let write = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
+    let write = crate::platform::create_private_new(&tmp, 0o600)
         .and_then(|mut f| f.write_all(clean.as_bytes()));
     if let Err(e) = write.and_then(|_| fs::rename(&tmp, &dst)) {
         let _ = fs::remove_file(&tmp);
@@ -427,6 +427,8 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
     if let Err(e) = ensure_aegis_network(cfg) {
         return blocked(&shown, e);
     }
+    #[cfg(windows)] let launched = crate::platform::windows::aegis_win::launch(cfg,&app,url.as_deref());
+    #[cfg(unix)] let launched = {
     if let Some(ref u) = url {
         if let Err(e) = enqueue_url(cfg, u) {
             return blocked(&shown, e);
@@ -453,7 +455,7 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
             .stderr(Stdio::null())
             .status();
     }
-    let launched = Command::new("/usr/bin/open")
+    Command::new("/usr/bin/open")
         .arg("-a")
         .arg(&app)
         .stdin(Stdio::null())
@@ -461,7 +463,8 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
         .stderr(Stdio::null())
         .status()
         .map(|s| s.success())
-        .unwrap_or(false);
+        .unwrap_or(false)
+    };
     if !launched {
         return blocked(&shown, "无法启动 Aegis 浏览器");
     }
@@ -474,7 +477,9 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
 }
 
 pub fn copy_to_clipboard(text: &str) {
-    if let Ok(mut child) = Command::new("/usr/bin/pbcopy")
+    #[cfg(unix)] let program=PathBuf::from("/usr/bin/pbcopy");
+    #[cfg(windows)] let Some(program)=std::env::var_os("SystemRoot").map(|p|PathBuf::from(p).join("System32/clip.exe")) else{return;};
+    if let Ok(mut child) = Command::new(program)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -521,6 +526,7 @@ pub fn handle_oauth_url(cfg: &ShieldConfig, raw: &str) -> AegisLaunchOutcome {
 }
 
 pub fn set_oauth_takeover(cfg: &ShieldConfig, enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)] crate::platform::windows::aegis_win::set_oauth(cfg,enabled)?;
     let body: &[u8] = if enabled { b"aegis\n" } else { b"clipboard\n" };
     crate::fs_atomic::write_atomic(&cfg.config_dir.join("oauth_browser_mode"), body, 0o600)
         .map_err(|e| format!("写入登录接管设置失败: {}", e))?;
@@ -559,8 +565,8 @@ mod tests {
         assert_eq!(id.timezone, "Asia/Tokyo");
         assert_eq!(id.language, "en-US");
         assert_eq!(id.accept_language, "en-US,en;q=0.9");
-        assert_eq!(id.webrtc, "disabled");
-        assert!(id.platform.starts_with("macOS "));
+        #[cfg(unix)] { assert_eq!(id.webrtc, "disabled"); assert!(id.platform.starts_with("macOS ")); }
+        #[cfg(windows)] { assert_eq!(id.webrtc,"disable_non_proxied_udp"); assert!(id.platform.starts_with("Windows")); }
     }
 
     #[test]

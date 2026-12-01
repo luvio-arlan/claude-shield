@@ -1,0 +1,380 @@
+/* ============================================================================
+ * Claude Shield Windows — BoardUI Ivory Porcelain & Brushed Titanium Tokens
+ * 1:1 semantic mapping from app/Sources/ShieldPalette.swift
+ * Zero magic colors or z-index literals anywhere outside this stylesheet.
+ * ============================================================================ */
+
+:root {
+  color-scheme: light dark;
+
+  /* ── Z-Index Semantic Layers ── */
+  --z-base: 0;
+  --z-dropdown: 20;
+  --z-modal: 40;
+  --z-toast: 60;
+  --z-overlay: 80;
+
+  /* ── BoardUI Corner Radius Scale ── */
+  --radius-sheet: 22px;
+  --radius-card: 18px;
+  --radius-subcard: 14px;
+  --radius-control: 10px;
+  --radius-small: 8px;
+  --radius-pill: 9999px;
+
+  /* ── BoardUI Motion Curves & Durations ── */
+  --motion-fast: 120ms;
+  --motion-hover: 150ms;
+  --motion-toggle: 200ms;
+  --motion-modal: 280ms;
+  --ease-modal: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-decel: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snappy: cubic-bezier(0.2, 0.85, 0.25, 1);
+
+  /* ── Font Stacks (Windows-native + Chinese clarity + Songti serif for Guardian Pass) ── */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-rounded: "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+  --font-serif-song: "Songti SC", "STSong", "SimSun", "NSimSun", "Noto Serif CJK SC", Georgia, serif;
+
+  /* ── Light Palette: Ivory Porcelain & Brushed Titanium ── */
+  --canvas-bg: rgb(247 247 245);
+  --sidebar-bg: rgb(241 241 238);
+  --popover-glass-wash: rgb(248 248 246 / 0.94);
+  --card-surface: rgb(255 255 255);
+  --card-surface-hover: rgb(252 252 251);
+  --popover-card-surface: rgb(255 255 255 / 0.96);
+  --recessed-tray: rgb(242 242 239);
+  --recessed-hover: rgb(233 233 229);
+  --active-segment-fill: rgb(255 255 255);
+
+  /* ── Borders & Elevation ── */
+  --card-border: rgb(20 23 28 / 0.085);
+  --border-hover: rgb(20 23 28 / 0.165);
+  --divider-color: rgb(0 0 0 / 0.065);
+  --card-shadow: 0 1.5px 5px rgb(0 0 0 / 0.042);
+  --card-shadow-elevated: 0 3px 10px rgb(0 0 0 / 0.065);
+  --modal-shadow: 0 14px 36px rgb(0 0 0 / 0.18);
+  --backdrop-scrim: rgb(0 0 0 / 0.28);
+
+  /* ── Typography Inks ── */
+  --ink-primary: rgb(17 19 23);
+  --label-color: rgb(93 100 109);
+  --subtle-label: rgb(116 123 132);
+
+  /* ── Input & Controls ── */
+  --input-surface: rgb(255 255 255);
+  --switch-track-off: rgb(0 0 0 / 0.15);
+  --switch-thumb: rgb(255 255 255);
+  --toast-surface: rgb(31 33 38);
+  --toast-ink: rgb(255 255 255);
+  --claude-spark: rgb(204 110 71);
+  --claude-spark-soft: rgb(204 110 71 / 0.14);
+
+  /* ── Semantic Status & Mineral Warning Palette ── */
+  --safe-green: rgb(17 150 101);
+  --safe-green-soft: rgb(17 150 101 / 0.105);
+  --safe-green-border: rgb(17 150 101 / 0.22);
+  --warn-amber: rgb(190 119 19);
+  --warn-amber-soft: rgb(190 119 19 / 0.11);
+  --warn-amber-border: rgb(190 119 19 / 0.28);
+  --danger-red: rgb(201 55 62);
+  --danger-red-soft: rgb(201 55 62 / 0.10);
+  --danger-red-border: rgb(201 55 62 / 0.28);
+  --titanium-accent: rgb(28 131 105);
+  --titanium-accent-soft: rgb(28 131 105 / 0.10);
+  --titanium-accent-border: rgb(28 131 105 / 0.24);
+  --solid-fill-fg: rgb(255 255 255);
+
+  --amber-banner-bg: rgb(253 247 234);
+  --amber-banner-border: rgb(190 119 19 / 0.28);
+  --danger-banner-bg: rgb(254 241 241);
+  --danger-banner-border: rgb(201 55 62 / 0.28);
+
+  /* ── Profile Space Accent Tokens ── */
+  --profile-jade: rgb(17 150 101);
+  --profile-amber: rgb(190 119 19);
+  --profile-indigo: rgb(79 99 209);
+  --profile-violet: rgb(125 84 209);
+  --profile-coral: rgb(209 92 66);
+  --profile-teal: rgb(18 138 148);
+  --profile-slate: rgb(92 107 128);
+
+  /* ── Primary Machined Titanium CTA ── */
+  --primary-cta-top: rgb(47 51 57);
+  --primary-cta-bottom: rgb(28 31 36);
+  --primary-cta-fg: rgb(255 255 255);
+  --primary-cta-border: rgb(255 255 255 / 0.16);
+  --primary-cta-shadow: 0 2px 6px rgb(18 23 31 / 0.22);
+
+  /* ── Atmosphere Glows ── */
+  --glow-safe: linear-gradient(180deg, rgb(17 150 101 / 0.085) 0%, rgb(17 150 101 / 0.025) 55%, transparent 100%);
+  --glow-warn: linear-gradient(180deg, rgb(190 119 19 / 0.115) 0%, rgb(190 119 19 / 0.03) 55%, transparent 100%);
+  --glow-danger: linear-gradient(180deg, rgb(201 55 62 / 0.13) 0%, rgb(201 55 62 / 0.035) 55%, transparent 100%);
+
+  /* ── Aegis Emblem Brand Gradients ── */
+  --aegis-shield-top: rgb(37 190 134);
+  --aegis-shield-mid: rgb(14 129 93);
+  --aegis-shield-bot: rgb(6 91 68);
+  --aegis-compass-ink: rgb(249 249 241);
+  --aegis-shadow: rgb(5 71 51 / 0.28);
+
+  /* ── Status Badge Tile ── */
+  --badge-tile-top: rgb(255 255 255);
+  --badge-tile-bot: rgb(238 240 237);
+  --badge-wing-ul: rgb(29 28 26);
+  --badge-wing-lr: rgb(61 58 54);
+  --badge-spark-safe: rgb(217 118 85);
+
+  /* ── Guardian Pass Seal & Card Face Tokens ── */
+  --seal-vermilion: rgb(190 48 37);
+  --seal-ink: rgb(252 242 230);
+  --card-face-ink-dark: rgb(31 28 26);
+  --card-face-muted-dark: rgb(112 102 92);
+  --card-face-ink-light: rgb(255 255 255);
+  --card-face-muted-light: rgb(255 255 255 / 0.68);
+  --card-face-scrim-light: rgb(0 0 0 / 0.055);
+  --card-face-scrim-dark: rgb(0 0 0 / 0.28);
+  --card-locked-scrim: rgb(0 0 0 / 0.30);
+  --qr-surface: rgb(255 255 255);
+
+  /* ── Guardian Nine-Rank Song Dynasty Glaze Palettes ── */
+  --rank1-bg-1: rgb(251 248 240);
+  --rank1-bg-2: rgb(243 236 221);
+  --rank1-bg-3: rgb(232 221 198);
+  --rank1-foil-1: rgb(199 115 61);
+  --rank1-foil-2: rgb(92 143 128);
+  --rank1-rim: rgb(199 168 122);
+
+  --rank2-bg-1: rgb(26 31 37);
+  --rank2-bg-2: rgb(42 50 57);
+  --rank2-bg-3: rgb(60 69 76);
+  --rank2-foil-1: rgb(224 232 232);
+  --rank2-foil-2: rgb(219 189 140);
+  --rank2-rim: rgb(163 179 184);
+
+  --rank3-bg-1: rgb(245 236 221);
+  --rank3-bg-2: rgb(235 221 198);
+  --rank3-bg-3: rgb(221 201 171);
+  --rank3-foil-1: rgb(194 51 61);
+  --rank3-foil-2: rgb(82 69 61);
+  --rank3-rim: rgb(189 153 112);
+
+  --rank4-bg-1: rgb(220 232 228);
+  --rank4-bg-2: rgb(194 216 212);
+  --rank4-bg-3: rgb(167 196 193);
+  --rank4-foil-1: rgb(43 107 112);
+  --rank4-foil-2: rgb(143 133 112);
+  --rank4-rim: rgb(133 173 173);
+
+  --rank5-bg-1: rgb(7 8 12);
+  --rank5-bg-2: rgb(17 20 29);
+  --rank5-bg-3: rgb(5 6 8);
+  --rank5-foil-1: rgb(102 189 255);
+  --rank5-foil-2: rgb(184 140 250);
+  --rank5-rim: rgb(112 158 235);
+
+  --rank6-bg-1: rgb(43 35 25);
+  --rank6-bg-2: rgb(60 49 37);
+  --rank6-bg-3: rgb(30 25 18);
+  --rank6-foil-1: rgb(235 209 158);
+  --rank6-foil-2: rgb(204 148 97);
+  --rank6-rim: rgb(194 168 122);
+
+  --rank7-bg-1: rgb(11 18 36);
+  --rank7-bg-2: rgb(24 26 49);
+  --rank7-bg-3: rgb(43 20 24);
+  --rank7-foil-1: rgb(250 235 194);
+  --rank7-foil-2: rgb(230 97 69);
+  --rank7-rim: rgb(230 153 112);
+
+  --rank8-bg-1: rgb(11 42 62);
+  --rank8-bg-2: rgb(18 72 91);
+  --rank8-bg-3: rgb(29 106 94);
+  --rank8-foil-1: rgb(122 224 189);
+  --rank8-foil-2: rgb(247 207 120);
+  --rank8-rim: rgb(133 209 191);
+
+  --rank9-bg-1: rgb(13 58 91);
+  --rank9-bg-2: rgb(31 99 136);
+  --rank9-bg-3: rgb(79 148 175);
+  --rank9-foil-1: rgb(252 217 125);
+  --rank9-foil-2: rgb(247 250 252);
+  --rank9-rim: rgb(247 212 133);
+
+  /* ── Pixel Mascot Palette Tokens ── */
+  --mascot-body-main: rgb(217 119 87);
+  --mascot-body-top: rgb(236 154 121);
+  --mascot-body-shade: rgb(186 94 63);
+  --mascot-eye-dark: rgb(20 20 20);
+  --mascot-jade-core: rgb(56 213 154);
+  --mascot-jade-deep: rgb(14 122 82);
+  --mascot-gold-main: rgb(250 201 79);
+  --mascot-gold-light: rgb(255 241 184);
+  --mascot-gold-dark: rgb(200 135 32);
+  --mascot-lantern-red: rgb(213 65 51);
+  --mascot-candle: rgb(255 209 115);
+  --mascot-wood: rgb(92 61 38);
+  --mascot-straw: rgb(213 176 112);
+  --mascot-straw-dark: rgb(158 120 66);
+  --mascot-plum-red: rgb(222 55 77);
+  --mascot-plum-pink: rgb(251 179 187);
+  --mascot-celadon: rgb(163 209 203);
+  --mascot-celadon-deep: rgb(84 139 143);
+  --mascot-star-blue: rgb(107 194 255);
+  --mascot-tenmoku: rgb(23 18 15);
+  --mascot-futou-ink: rgb(26 26 31);
+  --mascot-ivory: rgb(245 236 213);
+  --mascot-vermilion: rgb(219 69 48);
+  --mascot-rain-drop: rgb(179 209 224);
+  --mascot-shadow: rgb(0 0 0 / 0.22);
+}
+
+/* ── Dark Theme Tokens (via system preference or explicit [data-theme="dark"]) ── */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --canvas-bg: rgb(17 18 20);
+    --sidebar-bg: rgb(21 23 26);
+    --popover-glass-wash: rgb(21 23 26 / 0.92);
+    --card-surface: rgb(27 29 33);
+    --card-surface-hover: rgb(34 37 42);
+    --popover-card-surface: rgb(37 40 45 / 0.90);
+    --recessed-tray: rgb(36 39 45);
+    --recessed-hover: rgb(46 50 57);
+    --active-segment-fill: rgb(54 58 65);
+
+    --card-border: rgb(255 255 255 / 0.095);
+    --border-hover: rgb(255 255 255 / 0.18);
+    --divider-color: rgb(255 255 255 / 0.075);
+    --card-shadow: 0 2px 8px rgb(0 0 0 / 0.30);
+    --card-shadow-elevated: 0 4px 16px rgb(0 0 0 / 0.42);
+    --modal-shadow: 0 18px 44px rgb(0 0 0 / 0.56);
+    --backdrop-scrim: rgb(0 0 0 / 0.50);
+
+    --ink-primary: rgb(244 245 247);
+    --label-color: rgb(170 177 187);
+    --subtle-label: rgb(144 152 164);
+
+    --input-surface: rgb(0 0 0 / 0.28);
+    --switch-track-off: rgb(255 255 255 / 0.18);
+    --toast-surface: rgb(41 46 54);
+    --toast-ink: rgb(244 245 247);
+    --claude-spark: rgb(230 143 107);
+    --claude-spark-soft: rgb(230 143 107 / 0.18);
+
+    --safe-green: rgb(56 213 154);
+    --safe-green-soft: rgb(56 213 154 / 0.16);
+    --safe-green-border: rgb(56 213 154 / 0.32);
+    --warn-amber: rgb(241 185 78);
+    --warn-amber-soft: rgb(241 185 78 / 0.18);
+    --warn-amber-border: rgb(241 185 78 / 0.38);
+    --danger-red: rgb(241 112 113);
+    --danger-red-soft: rgb(241 112 113 / 0.16);
+    --danger-red-border: rgb(241 112 113 / 0.40);
+    --titanium-accent: rgb(82 205 163);
+    --titanium-accent-soft: rgb(82 205 163 / 0.18);
+    --titanium-accent-border: rgb(82 205 163 / 0.34);
+    --solid-fill-fg: rgb(22 25 29);
+
+    --amber-banner-bg: rgb(56 45 24 / 0.72);
+    --amber-banner-border: rgb(241 185 78 / 0.38);
+    --danger-banner-bg: rgb(61 28 31 / 0.72);
+    --danger-banner-border: rgb(241 112 113 / 0.40);
+
+    --profile-jade: rgb(56 213 154);
+    --profile-amber: rgb(241 185 78);
+    --profile-indigo: rgb(125 153 250);
+    --profile-violet: rgb(179 143 250);
+    --profile-coral: rgb(242 138 112);
+    --profile-teal: rgb(64 204 209);
+    --profile-slate: rgb(168 184 204);
+
+    --primary-cta-top: rgb(244 244 241);
+    --primary-cta-bottom: rgb(223 225 221);
+    --primary-cta-fg: rgb(22 25 29);
+    --primary-cta-border: rgb(255 255 255 / 0.65);
+    --primary-cta-shadow: 0 2px 8px rgb(0 0 0 / 0.34);
+
+    --glow-safe: linear-gradient(180deg, rgb(56 213 154 / 0.125) 0%, rgb(56 213 154 / 0.035) 55%, transparent 100%);
+    --glow-warn: linear-gradient(180deg, rgb(241 185 78 / 0.18) 0%, rgb(241 185 78 / 0.045) 55%, transparent 100%);
+    --glow-danger: linear-gradient(180deg, rgb(241 112 113 / 0.19) 0%, rgb(241 112 113 / 0.05) 55%, transparent 100%);
+
+    --badge-tile-top: rgb(47 50 56);
+    --badge-tile-bot: rgb(32 34 39);
+    --badge-wing-ul: rgb(242 237 227);
+    --badge-wing-lr: rgb(184 176 166);
+  }
+}
+
+:root[data-theme="dark"] {
+  --canvas-bg: rgb(17 18 20);
+  --sidebar-bg: rgb(21 23 26);
+  --popover-glass-wash: rgb(21 23 26 / 0.92);
+  --card-surface: rgb(27 29 33);
+  --card-surface-hover: rgb(34 37 42);
+  --popover-card-surface: rgb(37 40 45 / 0.90);
+  --recessed-tray: rgb(36 39 45);
+  --recessed-hover: rgb(46 50 57);
+  --active-segment-fill: rgb(54 58 65);
+
+  --card-border: rgb(255 255 255 / 0.095);
+  --border-hover: rgb(255 255 255 / 0.18);
+  --divider-color: rgb(255 255 255 / 0.075);
+  --card-shadow: 0 2px 8px rgb(0 0 0 / 0.30);
+  --card-shadow-elevated: 0 4px 16px rgb(0 0 0 / 0.42);
+  --modal-shadow: 0 18px 44px rgb(0 0 0 / 0.56);
+  --backdrop-scrim: rgb(0 0 0 / 0.50);
+
+  --ink-primary: rgb(244 245 247);
+  --label-color: rgb(170 177 187);
+  --subtle-label: rgb(144 152 164);
+
+  --input-surface: rgb(0 0 0 / 0.28);
+  --switch-track-off: rgb(255 255 255 / 0.18);
+  --toast-surface: rgb(41 46 54);
+  --toast-ink: rgb(244 245 247);
+  --claude-spark: rgb(230 143 107);
+  --claude-spark-soft: rgb(230 143 107 / 0.18);
+
+  --safe-green: rgb(56 213 154);
+  --safe-green-soft: rgb(56 213 154 / 0.16);
+  --safe-green-border: rgb(56 213 154 / 0.32);
+  --warn-amber: rgb(241 185 78);
+  --warn-amber-soft: rgb(241 185 78 / 0.18);
+  --warn-amber-border: rgb(241 185 78 / 0.38);
+  --danger-red: rgb(241 112 113);
+  --danger-red-soft: rgb(241 112 113 / 0.16);
+  --danger-red-border: rgb(241 112 113 / 0.40);
+  --titanium-accent: rgb(82 205 163);
+  --titanium-accent-soft: rgb(82 205 163 / 0.18);
+  --titanium-accent-border: rgb(82 205 163 / 0.34);
+  --solid-fill-fg: rgb(22 25 29);
+
+  --amber-banner-bg: rgb(56 45 24 / 0.72);
+  --amber-banner-border: rgb(241 185 78 / 0.38);
+  --danger-banner-bg: rgb(61 28 31 / 0.72);
+  --danger-banner-border: rgb(241 112 113 / 0.40);
+
+  --profile-jade: rgb(56 213 154);
+  --profile-amber: rgb(241 185 78);
+  --profile-indigo: rgb(125 153 250);
+  --profile-violet: rgb(179 143 250);
+  --profile-coral: rgb(242 138 112);
+  --profile-teal: rgb(64 204 209);
+  --profile-slate: rgb(168 184 204);
+
+  --primary-cta-top: rgb(244 244 241);
+  --primary-cta-bottom: rgb(223 225 221);
+  --primary-cta-fg: rgb(22 25 29);
+  --primary-cta-border: rgb(255 255 255 / 0.65);
+  --primary-cta-shadow: 0 2px 8px rgb(0 0 0 / 0.34);
+
+  --glow-safe: linear-gradient(180deg, rgb(56 213 154 / 0.125) 0%, rgb(56 213 154 / 0.035) 55%, transparent 100%);
+  --glow-warn: linear-gradient(180deg, rgb(241 185 78 / 0.18) 0%, rgb(241 185 78 / 0.045) 55%, transparent 100%);
+  --glow-danger: linear-gradient(180deg, rgb(241 112 113 / 0.19) 0%, rgb(241 112 113 / 0.05) 55%, transparent 100%);
+
+  --badge-tile-top: rgb(47 50 56);
+  --badge-tile-bot: rgb(32 34 39);
+  --badge-wing-ul: rgb(242 237 227);
+  --badge-wing-lr: rgb(184 176 166);
+}

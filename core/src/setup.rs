@@ -1,19 +1,24 @@
-use crate::aegis_install::{find_embedded_aegis, sync_aegis_bundle};
-use crate::config::ShieldConfig;
-use crate::desktop_locale::{ensure_desktop_locale_pin, DesktopLocaleBackup, DESKTOP_LOCALE_PINNED_ACTION};
+#[cfg(unix)] use crate::aegis_install::{find_embedded_aegis, sync_aegis_bundle};
+#[cfg(unix)] use crate::config::ShieldConfig;
+#[cfg(unix)] use crate::desktop_locale::{ensure_desktop_locale_pin, DesktopLocaleBackup, DESKTOP_LOCALE_PINNED_ACTION};
+#[cfg(unix)]
 use crate::detect::{find_real_claude_cli, is_shield_managed_wrapper};
+#[cfg(unix)]
 use crate::gate_ipc::{install_gate_launch_agent, remove_gate_launch_agent};
+#[cfg(unix)]
 use crate::guard::{current_uid, hide_original_claude_app};
+#[cfg(unix)]
 use crate::profiles::sync_primary_on_setup;
 pub(crate) use crate::setup_scripts::OAUTH_INTERCEPTOR_SCRIPT;
-use crate::setup_scripts::{render_cli_wrapper, render_guard_sh, render_patrol_plist, render_radar_plist};
+#[cfg(unix)] use crate::setup_scripts::{render_cli_wrapper, render_guard_sh, render_patrol_plist, render_radar_plist};
+#[cfg(unix)]
 use crate::uninstall::remove_launch_agent;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::IpAddr;
-use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)] use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+#[cfg(unix)] use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone)]
 pub struct SetupOptions {
@@ -44,6 +49,7 @@ pub struct SetupReport {
     pub target_tz: String,
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub(crate) struct BackupMeta {
     pub had_settings_file: bool,
@@ -83,7 +89,7 @@ pub fn validate_tz_input(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-pub(crate) fn xml_escape(s: &str) -> String {
+#[cfg(unix)] pub(crate) fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -133,7 +139,7 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     }
 }
 
-fn install_launch_agent(cfg: &ShieldConfig, plist_path: &Path, content: &str) -> bool {
+#[cfg(unix)] fn install_launch_agent(cfg: &ShieldConfig, plist_path: &Path, content: &str) -> bool {
     if crate::fs_atomic::write_atomic(plist_path, content.as_bytes(), 0o644).is_err() {
         return false;
     }
@@ -159,7 +165,8 @@ fn install_launch_agent(cfg: &ShieldConfig, plist_path: &Path, content: &str) ->
         .unwrap_or(false)
 }
 
-pub fn run_setup(cfg: &ShieldConfig, opts: &SetupOptions) -> SetupReport {
+#[cfg(windows)] pub use crate::platform::windows::setup_win::run_setup;
+#[cfg(unix)] pub fn run_setup(cfg: &ShieldConfig, opts: &SetupOptions) -> SetupReport {
     let mut actions = Vec::new();
     let mut warnings = Vec::new();
 
@@ -501,6 +508,7 @@ pub fn run_setup(cfg: &ShieldConfig, opts: &SetupOptions) -> SetupReport {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::uninstall::{remove_shell_path_block, run_uninstall};

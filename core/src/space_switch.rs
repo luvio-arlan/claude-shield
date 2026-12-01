@@ -120,7 +120,8 @@ fn bound_selection(p: &IdentityProfile) -> Option<(String, String)> {
 
 /// Close the apps that still carry the previous space's login: Aegis, Claude Desktop (SIGTERM then
 /// hard sweep), and active Claude Code CLI sessions so no old-identity session talks over the new IP.
-pub(crate) fn close_space_apps(cfg: &ShieldConfig) {
+#[cfg(windows)] pub(crate) fn close_space_apps(cfg:&ShieldConfig){ if crate::aegis_install::is_real_home(cfg){crate::aegis_install::stop_running_aegis(cfg);crate::guard::kill_claude_sessions(cfg,true);} }
+#[cfg(unix)] pub(crate) fn close_space_apps(cfg: &ShieldConfig) {
     if !crate::aegis_install::is_real_home(cfg) {
         return;
     }
@@ -197,12 +198,7 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
     let inflight_path = cfg.config_dir.join(INFLIGHT_FILE);
     let created_lock = {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&inflight_path)
+        crate::platform::create_private_new(&inflight_path, 0o600)
             .and_then(|mut f| f.write_all(marker_json.as_bytes()))
     };
     if let Err(e) = created_lock {

@@ -13,9 +13,8 @@ use crate::config::ShieldConfig;
 use chrono::{Datelike, Duration as ChronoDuration, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -218,7 +217,7 @@ pub fn record_now(cfg: &ShieldConfig, kind: &str, detail: &str) {
 
 fn append_batch(cfg: &ShieldConfig, batch: &[ShieldEvent], max_lines: usize) {
     let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
-    let Ok(lock) = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(cfg.config_dir.join(LOCK_FILE)) else {
+    let Ok(lock) = crate::platform::open_private_lock(&cfg.config_dir.join(LOCK_FILE)) else {
         return;
     };
     if lock.lock().is_err() {
@@ -229,7 +228,7 @@ fn append_batch(cfg: &ShieldConfig, batch: &[ShieldEvent], max_lines: usize) {
     let existing = fs::read_to_string(&dst).unwrap_or_default();
     let mut lines: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
     if lines.len() + new_lines.len() <= max_lines {
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).mode(0o600).open(&dst) {
+        if let Ok(mut f) = crate::platform::open_private_append(&dst) {
             let _ = f.write_all(new_lines.iter().map(|l| format!("{}\n", l)).collect::<String>().as_bytes());
         }
     } else {

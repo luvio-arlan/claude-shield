@@ -1,0 +1,276 @@
+"""Windows v1 deterministic L2/L3 guardrails (DTO 3-way parity, WFP zero-fake, Aegis WebView2, BoardUI tokens)."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+
+from .common import *  # noqa: F401,F403
+
+WIN_ROOT = ROOT / "windows"
+WIN_FW_DIR = WIN_ROOT / "firewall-svc" / "src"
+WIN_AEGIS_DIR = WIN_ROOT / "aegis" / "src"
+WIN_APP_SRC = WIN_ROOT / "app" / "src"
+WIN_INSTALLER_DIR = WIN_ROOT / "installer"
+
+TS_DTO_NAMES: tuple[str, ...] = (
+    "ChannelProbe",
+    "ApiLatencyMetrics",
+    "LocalDefenseAudit",
+    "LaunchDesktopOutcome",
+    "KillOutcome",
+    "TelemetryJson",
+    "RiskFactor",
+    "DnsProbeInfo",
+    "PurityReport",
+    "PatrolReport",
+    "DetectResult",
+    "SetupReport",
+    "UninstallReport",
+    "GateJson",
+    "GateAuditEntry",
+    "ProxyGateStatus",
+    "PfGuardStatus",
+    "AegisIdentity",
+    "AegisStatus",
+    "AegisLaunchOutcome",
+    "ProtectionReport",
+    "IdentityProfile",
+    "ProfileStoreSnapshot",
+    "ProfileActionOutcome",
+    "SpaceSwitchOutcome",
+    "SpaceSwitchInflight",
+    "SpaceExitMeasurement",
+    "ShieldEvent",
+    "ShieldEventsWeeklySummary",
+    "PhoneCheckSession",
+    "PhoneCheckResult",
+    "PhoneCheckItem",
+    "RiskLevel",
+    "NodeSwitchPlan",
+    "NodeSwitchOutcome",
+    "NodeSwitchInflight",
+    "MihomoResponse",
+    "PurifyItem",
+    "PurifyCategoryReport",
+    "EnvSecretWarning",
+    "PurifyScanReport",
+    "PurifyStepResult",
+    "PurifyResidual",
+    "PurifyExecutionReport",
+)
+
+
+def _read(path: pathlib.Path) -> str:
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def _parse_ts_interface_fields(ts_src: str, name: str) -> list[str]:
+    m = re.search(rf"export\s+interface\s+{re.escape(name)}\b[^{{]*\{{(.*?)\n\}}", ts_src, re.S)
+    if not m:
+        return []
+    return re.findall(r"^\s*([a-zA-Z_][a-zA-Z0-9_]*)\??\s*:", m.group(1), re.M)
+
+
+def check_rust_ts_dto_and_scale_parity(errors: list[str]) -> None:
+    core_ts = WIN_APP_SRC / "types" / "core.ts"
+    if not core_ts.exists():
+        return
+    ts_text = _read(core_ts)
+    all_rust = "\n".join(_read(p) for p in sorted((ROOT / "core" / "src").rglob("*.rs")))
+
+    for name in TS_DTO_NAMES:
+        r_fields = set(parse_rust_struct_fields(all_rust, name))
+        t_fields = set(_parse_ts_interface_fields(ts_text, name))
+        if not r_fields or not t_fields:
+            errors.append(
+                fail(
+                    "RUST_TS_DTO_PARITY",
+                    f"Missing DTO pair Rust `{name}` ({len(r_fields)}) / TS `{name}` ({len(t_fields)}).",
+                    "Keep all 44 core DTO interfaces declared in windows/app/src/types/core.ts.",
+                )
+            )
+            continue
+        missing = sorted(r_fields - t_fields)
+        extra = sorted(t_fields - r_fields)
+        if missing or extra:
+            errors.append(
+                fail(
+                    "RUST_TS_DTO_PARITY",
+                    f"DTO drift between Rust `{name}` and TS `{name}`: missing_in_ts={missing}, extra_in_ts={extra}.",
+                    "Sync Rust Serialize structs and windows/app/src/types/core.ts fields 1:1.",
+                )
+            )
+
+    consts_ts = _read(WIN_APP_SRC / "types" / "constants.ts")
+    helpers_ts = _read(WIN_APP_SRC / "types" / "helpers.ts")
+    rust_regions_m = re.search(r"BLOCKED_CLAUDE_REGIONS\s*:\s*&\[&str\]\s*=\s*&\[([^\]]+)\]", all_rust, re.S)
+    ts_regions_m = re.search(r"BLOCKED_CLAUDE_REGIONS\s*=\s*\[([^\]]+)\]", consts_ts, re.S)
+    if rust_regions_m and ts_regions_m:
+        r_regs = set(re.findall(r'"([A-Z]{2})"', rust_regions_m.group(1)))
+        t_regs = set(re.findall(r'"([A-Z]{2})"', ts_regions_m.group(1)))
+        if r_regs != t_regs:
+            errors.append(
+                fail(
+                    "WIN_BLOCKED_REGIONS_PARITY",
+                    f"Blocked regions drift: Rust={sorted(r_regs)} vs TS={sorted(t_regs)}.",
+                    "Keep BLOCKED_CLAUDE_REGIONS identical in core/src/purity_score.rs and windows/app/src/types/constants.ts.",
+                )
+            )
+
+    rl_rs = _read(ROOT / "core" / "src" / "risk_level.rs")
+    for grade in ("S", "A", "B", "C"):
+        r_m = re.search(rf"GRADE_{grade}_MIN:\s*u8\s*=\s*(\d+)", rl_rs)
+        t_m = re.search(rf"\b{grade}\s*:\s*(\d+)", consts_ts)
+        if not r_m or not t_m or r_m.group(1) != t_m.group(1):
+            errors.append(
+                fail(
+                    "WIN_RISK_SCALE_PARITY",
+                    f"Risk grade {grade} threshold differs between core/src/risk_level.rs and windows/app/src/types/constants.ts.",
+                    "Match RISK_GRADE_THRESHOLDS in windows/app/src/types/constants.ts to Rust GRADE_*_MIN.",
+                )
+            )
+
+    if "dns_proxy?.geo" not in helpers_ts or "dns_tun?.geo" not in helpers_ts:
+        errors.append(
+            fail(
+                "WIN_DNS_VERIFIED_BOTH_CHANNELS",
+                "windows/app/src/types/helpers.ts::isDnsVerified must require BOTH dns_proxy.geo and dns_tun.geo.",
+                "Require both Proxy and TUN resolver geo before reporting DNS verified.",
+            )
+        )
+    if "report.ip_timezone != null && report.timezone_aligned" not in helpers_ts:
+        errors.append(
+            fail(
+                "WIN_TZ_UNKNOWN_NOT_GREEN",
+                "windows/app/src/types/helpers.ts::isTimezoneVerified does not reject null ip_timezone.",
+                "Require `report.ip_timezone != null && report.timezone_aligned` so unknown timezone is never green.",
+            )
+        )
+
+
+def check_windows_wfp_and_aegis_invariants(errors: list[str]) -> None:
+    if WIN_FW_DIR.exists():
+        proto = _read(WIN_FW_DIR / "protocol.rs")
+        engine = _read(WIN_FW_DIR / "wfp_engine.rs")
+        rules = _read(WIN_FW_DIR / "wfp_rules.rs")
+        checks = [
+            (
+                "WIN_WFP_STRICT_PROTOCOL",
+                "deny_unknown_fields" in proto and "expected == matched && matched == enumerated" in proto,
+                "Keep #[serde(deny_unknown_fields)] and strict live-enumeration proof in windows/firewall-svc/src/protocol.rs.",
+            ),
+            (
+                "WIN_WFP_TRANSACTIONAL_LIVE_ENUM",
+                "FwpmTransactionBegin0" in engine and "FwpmTransactionAbort0" in engine and "FwpmFilterEnum0" in engine,
+                "Keep atomic WFP transactions and live BFE filter enumeration in windows/firewall-svc/src/wfp_engine.rs.",
+            ),
+            (
+                "WIN_WFP_BLOCK_BEFORE_TUN",
+                "add(13, false, true" in rules and "add(10, false, false" in rules and "add(8, true, false" in rules,
+                "Keep IPv6 (weight 13) and QUIC/WebRTC (weight 10) blocks strictly above TUN permit (weight 8) in wfp_rules.rs.",
+            ),
+        ]
+        for code, ok, fix in checks:
+            if not ok:
+                errors.append(fail(code, f"Windows WFP invariant `{code}` violated.", fix))
+
+    if WIN_AEGIS_DIR.exists():
+        eng = _read(WIN_AEGIS_DIR / "engine.rs")
+        self_t = _read(WIN_AEGIS_DIR / "self_test.rs")
+        store = _read(WIN_AEGIS_DIR / "store.rs")
+        purge = _read(WIN_AEGIS_DIR / "purge.rs")
+        prod_all = "\n".join(_read(p).split("#[cfg(test)]", 1)[0] for p in sorted(WIN_AEGIS_DIR.glob("*.rs")))
+
+        for forbidden_shim in ("delete window.RTCPeerConnection", "Object.defineProperty(Date", "Intl.DateTimeFormat.prototype"):
+            if forbidden_shim in prod_all:
+                errors.append(
+                    fail(
+                        "WIN_AEGIS_NO_JS_SHIMS",
+                        f"Found forbidden JS anti-detect shim `{forbidden_shim}` in windows/aegis/src/.",
+                        "Use native WebView2 CDP Emulation.setTimezoneOverride and --force-webrtc-ip-handling-policy=disable_non_proxied_udp only.",
+                    )
+                )
+        checks = [
+            (
+                "WIN_AEGIS_NATIVE_PINS",
+                "Emulation.setTimezoneOverride" in eng
+                and "Target.setAutoAttach" in eng
+                and "disable_non_proxied_udp" in eng
+                and "--disable-quic" in eng
+                and "SetLanguage" in eng,
+                "Keep native CDP timezone, auto-attach, language pin, disable-quic, and WebRTC policy in windows/aegis/src/engine.rs.",
+            ),
+            (
+                "WIN_AEGIS_HONEST_SELF_TEST",
+                "webrtc_verified_safe" in self_t and "timezone_verified" in self_t and "local_port_scan_verified" in self_t,
+                "Derive active_shield_count strictly from completed observational self-test results in windows/aegis/src/self_test.rs.",
+            ),
+            (
+                "WIN_AEGIS_LOAD_BEFORE_SAVE",
+                "loaded_profile_id" in store,
+                "Guard store persistence with loaded_profile_id == profile_id in windows/aegis/src/store.rs.",
+            ),
+            (
+                "WIN_AEGIS_SAFE_PURGE",
+                "is_canonical_uuid" in purge and "ParentDir" in purge and "REPARSE_POINT" in purge,
+                "Enforce canonical UUID, ParentDir rejection, and NTFS reparse-point safety in windows/aegis/src/purge.rs.",
+            ),
+        ]
+        for code, ok, fix in checks:
+            if not ok:
+                errors.append(fail(code, f"Windows Aegis invariant `{code}` violated.", fix))
+
+
+def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
+    if WIN_APP_SRC.exists():
+        markers = re.compile(r"\b(TODO|FIXME|HACK|XXX)\b")
+        any_re = re.compile(r":\s*any\b|\bas\s+any\b|@ts-ignore|@ts-expect-error")
+        raw_color_re = re.compile(r"#[0-9a-fA-F]{3,8}\b|rgba?\s*\(")
+        raw_z_re = re.compile(r"\bz-index\s*:\s*\d+\b|\bz-\[\d+\]")
+        banned_copy = ("永不封号", "100% 防封", "保证不封", "彻底绕过风控", "不会封号", "绝不封号", "99% 安全", "100% 安全")
+
+        dir_counts: dict[pathlib.Path, int] = {}
+        for path in sorted(WIN_APP_SRC.rglob("*")):
+            if not path.is_file() or path.suffix not in {".ts", ".tsx", ".css"}:
+                continue
+            dir_counts[path.parent] = dir_counts.get(path.parent, 0) + 1
+            rel = path.relative_to(ROOT).as_posix()
+            text = _read(path)
+            lines = text.splitlines()
+            if len(lines) > DEFAULT_MAX_LINES:
+                errors.append(fail("WIN_FILE_LINE_RATCHET", f"{rel} has {len(lines)} lines (ceiling: {DEFAULT_MAX_LINES}).", "Split into cohesive modules <= 800 lines."))
+            is_test = "/test/" in rel or rel.endswith((".test.ts", ".test.tsx"))
+            is_tokens = rel.endswith("src/styles/tokens.css")
+            for idx, line in enumerate(lines, start=1):
+                if markers.search(line):
+                    errors.append(fail("WIN_NO_STALE_MARKER", f"Stale marker at {rel}:{idx}: {line.strip()}", "Resolve and remove stale marker."))
+                if not is_test and any_re.search(line):
+                    errors.append(fail("WIN_STRICT_TS", f"Forbidden TS escape hatch at {rel}:{idx}: {line.strip()}", "Use strict TypeScript types without `any` or `@ts-ignore`."))
+                if not is_test and not is_tokens and raw_color_re.search(line):
+                    errors.append(fail("WIN_SEMANTIC_COLORS", f"Raw color literal at {rel}:{idx}: {line.strip()}", "Use semantic CSS variables from windows/app/src/styles/tokens.css."))
+                if not is_test and not is_tokens and raw_z_re.search(line):
+                    errors.append(fail("WIN_SEMANTIC_Z_INDEX", f"Raw z-index at {rel}:{idx}: {line.strip()}", "Use semantic --z-* variables from windows/app/src/styles/tokens.css."))
+                if not is_test:
+                    for phrase in banned_copy:
+                        if phrase in line:
+                            errors.append(fail("WIN_HONEST_COPY", f"Over-promising claim `{phrase}` at {rel}:{idx}.", "Judge only the network/runtime layer; never promise ban immunity."))
+
+        for d, count in sorted(dir_counts.items()):
+            if count > 20:
+                errors.append(fail("WIN_DIR_BUDGET", f"{d.relative_to(ROOT)} has {count} files (ceiling: 20).", "Group modules into cohesive subdirectories (<= 20 files/dir)."))
+
+        purify_vis = _read(WIN_APP_SRC / "components" / "modals" / "SpacePurifyVisuals.tsx")
+        for must in ("出口 IP", "付款卡", "手机号", "邮箱"):
+            if must not in purify_vis:
+                errors.append(fail("WIN_PURIFY_HONEST_BOUNDARY", f"SpacePurifyVisuals.tsx missing external risk reminder `{must}`.", "Keep all 4 user-owned risk factors visible."))
+
+    if WIN_INSTALLER_DIR.exists():
+        nsi = _read(WIN_INSTALLER_DIR / "claude-shield.nsi")
+        ps1 = _read(WIN_INSTALLER_DIR / "build-release.ps1")
+        if "--uninstall-service" not in nsi:
+            errors.append(fail("WIN_INSTALLER_CLEAN_UNINSTALL", "claude-shield.nsi missing `--uninstall-service` cleanup.", "Remove WFP filters and ClaudeShieldFirewall service before deleting binaries."))
+        if "26214400" not in ps1 and "25" not in ps1:
+            errors.append(fail("WIN_INSTALLER_SIZE_BUDGET", "build-release.ps1 missing 25 MiB installer size budget guard.", "Fail build if Setup.exe exceeds 25 MiB."))
+        if "SHA256SUMS" not in ps1 or "signtool" not in ps1.lower():
+            errors.append(fail("WIN_INSTALLER_SIGN_AND_CHECKSUM", "build-release.ps1 missing opt-in signtool hook or SHA256SUMS generation.", "Keep fail-closed optional Authenticode signing and final SHA256SUMS output."))

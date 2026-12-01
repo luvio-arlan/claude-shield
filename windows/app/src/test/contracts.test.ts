@@ -1,0 +1,168 @@
+import { describe, expect, it } from "vitest";
+import {
+  BLOCKED_CLAUDE_REGIONS,
+  EXTRA_UNSUPPORTED_REGIONS,
+  FRAUD_SOURCE_WEIGHTS,
+  RISK_GRADE_THRESHOLDS,
+  SAFE_PURITY_THRESHOLD,
+  getDnsAuditStatus,
+  isDnsVerified,
+  isRegionBlocked,
+  isTimezoneVerified,
+  riskLevelForScore,
+  type PurityReport,
+} from "@/types/core";
+import { GUARDIAN_RANK_EDITIONS, realmForLevel } from "@/state/guardianCatalog";
+import { buildGuardianBoardSnapshot, resolveGuardianTier } from "@/state/eventsAnalytics";
+
+function makePurity(overrides: Partial<PurityReport> = {}): PurityReport {
+  return {
+    checked_at: "12:00:00",
+    exit_ip: "45.77.128.42",
+    expected_ip: "45.77.128.42",
+    claude_edge_ip: "45.77.128.42",
+    tun_ip: "45.77.128.42",
+    dual_channel_match: true,
+    claude_edge_match: true,
+    country_code: "US",
+    country: "United States",
+    region: "California",
+    city: "Los Angeles",
+    isp: "AT&T",
+    asn: "AS7018",
+    ip_type: "原生静态 ISP",
+    is_residential: true,
+    is_hosting: false,
+    is_proxy_or_vpn: false,
+    is_tor: false,
+    is_broadcast: false,
+    is_anycast: false,
+    is_blacklisted: false,
+    region_supported: true,
+    ip_timezone: "America/Los_Angeles",
+    target_timezone: "America/Los_Angeles",
+    timezone_aligned: true,
+    claude_colo: "LAX",
+    claude_tls: "TLSv1.3",
+    claude_warp: "off",
+    scamalytics_score: 4,
+    ippure_fraud_score: 8,
+    proxycheck_risk: 0,
+    ipquery_risk: 2,
+    combined_fraud_score: 3,
+    dns_proxy: { ip: "1.1.1.1", geo: "US", leaked: false },
+    dns_tun: { ip: "1.1.1.2", geo: "US", leaked: false },
+    dns_leak: false,
+    dns_ecs_leak: false,
+    ipv6_leak: false,
+    ipv6_exposed_ip: null,
+    purity_score: 96,
+    grade: "S",
+    verdict: "原生住宅级高纯净出口",
+    risk_headline: null,
+    factors: [],
+    ...overrides,
+  };
+}
+
+describe("DTO Parity & Honesty Contracts", () => {
+  it("matches Rust BLOCKED_CLAUDE_REGIONS and EXTRA_UNSUPPORTED_REGIONS exactly", () => {
+    expect(BLOCKED_CLAUDE_REGIONS).toEqual([
+      "CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "VE", "AF", "MM", "YE",
+    ]);
+    expect(EXTRA_UNSUPPORTED_REGIONS).toEqual(["T1", "XX", "A1", "A2", "O1"]);
+    for (const code of BLOCKED_CLAUDE_REGIONS) {
+      expect(isRegionBlocked(code)).toBe(true);
+    }
+    for (const code of EXTRA_UNSUPPORTED_REGIONS) {
+      expect(isRegionBlocked(code)).toBe(true);
+    }
+    expect(isRegionBlocked("US")).toBe(false);
+    expect(isRegionBlocked("JP")).toBe(false);
+    expect(isRegionBlocked(null)).toBe(false);
+  });
+
+  it("matches core/src/risk_level.rs thresholds (S=90, A=78, B=60, C=40) and never promises no-ban", () => {
+    expect(RISK_GRADE_THRESHOLDS).toEqual({ S: 90, A: 78, B: 60, C: 40 });
+    expect(SAFE_PURITY_THRESHOLD).toBe(78);
+
+    const sampleScores = [100, 90, 89, 78, 77, 60, 59, 40, 39, 0];
+    const grades = sampleScores.map((s) => riskLevelForScore(s).grade);
+    expect(grades).toEqual(["S", "S", "A", "A", "B", "B", "C", "C", "F", "F"]);
+
+    expect(riskLevelForScore(78).tone).toBe("good");
+    expect(riskLevelForScore(77).tone).toBe("warn");
+    expect(riskLevelForScore(59).tone).toBe("danger");
+    expect(riskLevelForScore(null).grade).toBe("?");
+
+    for (const s of sampleScores) {
+      const level = riskLevelForScore(s);
+      for (const banned of ["永不封号", "100% 防封", "保证不封", "不会封号", "绝不封号", "100% 安全", "99% 安全"]) {
+        expect(level.headline).not.toContain(banned);
+        expect(level.short).not.toContain(banned);
+      }
+    }
+  });
+
+  it("requires BOTH dns_proxy.geo and dns_tun.geo for isDnsVerified", () => {
+    const both = makePurity();
+    expect(isDnsVerified(both)).toBe(true);
+    expect(getDnsAuditStatus(both)).toBe("clean");
+
+    const proxyOnly = makePurity({ dns_tun: { ip: null, geo: null, leaked: false } });
+    expect(isDnsVerified(proxyOnly)).toBe(false);
+    expect(getDnsAuditStatus(proxyOnly)).toBe("unverified");
+
+    const tunOnly = makePurity({ dns_proxy: { ip: null, geo: null, leaked: false } });
+    expect(isDnsVerified(tunOnly)).toBe(false);
+    expect(getDnsAuditStatus(tunOnly)).toBe("unverified");
+
+    const ecsLeaked = makePurity({ dns_ecs_leak: true });
+    expect(getDnsAuditStatus(ecsLeaked)).toBe("leaked");
+  });
+
+  it("never defaults unknown timezone to green", () => {
+    expect(isTimezoneVerified(null)).toBe(false);
+    expect(isTimezoneVerified(makePurity({ ip_timezone: null, timezone_aligned: true }))).toBe(false);
+    expect(isTimezoneVerified(makePurity({ ip_timezone: "Asia/Tokyo", timezone_aligned: false }))).toBe(false);
+    expect(isTimezoneVerified(makePurity({ ip_timezone: "America/Los_Angeles", timezone_aligned: true }))).toBe(true);
+  });
+
+  it("uses exact fraud source weights from core/src/purity_intel.rs::fuse_fraud_scores", () => {
+    expect(FRAUD_SOURCE_WEIGHTS.map((w) => [w.id, w.weightPct, w.weightLabel])).toEqual([
+      ["scamalytics", 34, "权重 34%"],
+      ["proxycheck", 30, "权重 30%"],
+      ["ipquery", 21, "权重 21%"],
+      ["ippure", 15, "权重 15%"],
+    ]);
+    const total = FRAUD_SOURCE_WEIGHTS.reduce((acc, w) => acc + w.weightPct, 0);
+    expect(total).toBe(100);
+  });
+
+  it("preserves the 三境九品 Guardian Rank Catalog and power progression", () => {
+    expect(GUARDIAN_RANK_EDITIONS).toHaveLength(9);
+    expect(GUARDIAN_RANK_EDITIONS.map((e) => e.sealGlyph)).toEqual([
+      "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖",
+    ]);
+    expect(realmForLevel(1).name).toBe("初境 · 守一隅");
+    expect(realmForLevel(5).name).toBe("中境 · 御八方");
+    expect(realmForLevel(9).name).toBe("上境 · 镇山河");
+
+    expect(resolveGuardianTier(0).level).toBe(1);
+    expect(resolveGuardianTier(40).level).toBe(2);
+    expect(resolveGuardianTier(1800).level).toBe(9);
+    expect(resolveGuardianTier(1800).remaining).toBeNull();
+
+    const snap = buildGuardianBoardSnapshot(
+      [
+        { ts: 1_700_000_000, kind: "gate_trip", profile_id: "primary", detail: "drift", count: 1 },
+        { ts: 1_700_000_010, kind: "leak_blocked", profile_id: "primary", detail: "", count: 20 },
+        { ts: 1_700_000_020, kind: "gate_restore", profile_id: "primary", detail: "", count: 1 },
+      ],
+      null,
+    );
+    expect(snap.monthMetrics.gateTrips).toBe(1);
+    expect(snap.monthMetrics.leaksBlocked).toBe(20);
+    expect(snap.tier.power).toBeGreaterThanOrEqual(47);
+  });
+});

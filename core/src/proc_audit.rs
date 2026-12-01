@@ -1,4 +1,4 @@
-use crate::guard::{is_candidate_cli_comm, is_genuine_claude_cli_args};
+#[cfg(target_os="macos")] use crate::guard::{is_candidate_cli_comm, is_genuine_claude_cli_args};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeProcessInspection {
@@ -29,13 +29,13 @@ impl Default for ClaudeProcessInspection {
     }
 }
 
-pub(crate) fn is_claude_desktop_exec(exec_path: &str) -> bool {
+#[cfg(any(unix,test))] pub(crate) fn is_claude_desktop_exec(exec_path: &str) -> bool {
     let base = exec_path.rsplit('/').next().unwrap_or(exec_path);
     base == "Claude"
         && (exec_path == "Claude" || exec_path.ends_with("/Contents/MacOS/Claude"))
 }
 
-fn is_dangerous_no_proxy_value(val: &str) -> bool {
+#[cfg(any(unix,test))] fn is_dangerous_no_proxy_value(val: &str) -> bool {
     val.split([',', ';', ' ', '\t']).any(|raw| {
         let mut token = raw.trim().to_ascii_lowercase();
         if token.is_empty() {
@@ -84,7 +84,7 @@ fn is_dangerous_no_proxy_value(val: &str) -> bool {
     })
 }
 
-fn is_expected_local_proxy_url_ports(raw: &str, allowed_ports: &[u16]) -> bool {
+#[cfg(any(unix,test))] fn is_expected_local_proxy_url_ports(raw: &str, allowed_ports: &[u16]) -> bool {
     let trimmed = raw.trim().trim_end_matches('/');
     let Some((scheme, authority)) = trimmed.split_once("://") else {
         return false;
@@ -106,7 +106,7 @@ fn is_expected_local_proxy_url_ports(raw: &str, allowed_ports: &[u16]) -> bool {
     })
 }
 
-pub(crate) fn has_dangerous_no_proxy_env(envp: &[String]) -> bool {
+#[cfg(any(unix,test))] pub(crate) fn has_dangerous_no_proxy_env(envp: &[String]) -> bool {
     envp.iter().any(|entry| {
         entry
             .strip_prefix("NO_PROXY=")
@@ -116,7 +116,7 @@ pub(crate) fn has_dangerous_no_proxy_env(envp: &[String]) -> bool {
     })
 }
 
-pub(crate) fn audit_proxy_env_entries_ports(
+#[cfg(any(unix,test))] pub(crate) fn audit_proxy_env_entries_ports(
     envp: &[String],
     allowed_ports: &[u16],
 ) -> Result<(), &'static str> {
@@ -205,7 +205,7 @@ pub(crate) fn has_expected_proxy_env_entries(envp: &[String], proxy_port: u16) -
     audit_proxy_env_entries(envp, proxy_port).is_ok()
 }
 
-fn raw_procargs_contains_ascii(haystack: &[u8], needle: &[u8]) -> bool {
+#[cfg(unix)] fn raw_procargs_contains_ascii(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;
     }
@@ -214,7 +214,7 @@ fn raw_procargs_contains_ascii(haystack: &[u8], needle: &[u8]) -> bool {
 
 /// Zero-allocation slice covering only `exec_path` + `argv[0..argc]` inside a `KERN_PROCARGS2`
 /// buffer (excluding `envp` so environment variables never cause false pre-filter hits).
-pub(crate) fn raw_procargs_argv_slice(buf: &[u8]) -> &[u8] {
+#[cfg(unix)] pub(crate) fn raw_procargs_argv_slice(buf: &[u8]) -> &[u8] {
     if buf.len() < 4 {
         return &[];
     }
@@ -242,7 +242,7 @@ pub(crate) fn raw_procargs_argv_slice(buf: &[u8]) -> &[u8] {
 
 /// Parse Darwin `KERN_PROCARGS2` buffer layout:
 /// `[argc: i32][exec_path\0][\0 padding...][argv[0]\0 ... argv[argc-1]\0][envp[0]\0 ... \0]`
-pub(crate) fn parse_procargs2(buf: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
+#[cfg(any(unix,test))] pub(crate) fn parse_procargs2(buf: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
     if buf.len() < 4 {
         return None;
     }
@@ -623,22 +623,23 @@ pub use macos::{
     inspect_claude_processes_ports,
 };
 
+#[cfg(windows)] pub use crate::platform::windows::proc_win::{find_all_claude_desktop_bundle_pids,inspect_claude_processes,inspect_claude_processes_ports};
 #[cfg(not(target_os = "macos"))]
 pub fn desktop_pid_matches_space(_pid: i32, _expected_data_dir: Option<&std::path::Path>, _expected_tz: &str) -> bool {
     false
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn find_all_claude_desktop_bundle_pids() -> Vec<String> {
     Vec::new()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn inspect_claude_processes_ports(_allowed_ports: &[u16]) -> ClaudeProcessInspection {
     ClaudeProcessInspection::default()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn inspect_claude_processes(_proxy_port: u16) -> ClaudeProcessInspection {
     ClaudeProcessInspection::default()
 }

@@ -24,11 +24,12 @@ use crate::space_purify::{
     PRESERVABLE_CLI_FILES, PURIFY_INFLIGHT_FILE,
 };
 use crate::space_purify_scan::{
-    cli_dir_for_profile, desktop_dir_for_profile, keychain_service_exists,
-    keychain_services_for_profile, primary_desktop_aux_paths, resolve_target_profile,
+    cli_dir_for_profile, desktop_dir_for_profile,
+    primary_desktop_aux_paths, resolve_target_profile,
     scan_space_traces, short_uuid,
 };
 use std::fs;
+#[cfg(unix)] use crate::space_purify_scan::{keychain_service_exists,keychain_services_for_profile};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -289,7 +290,8 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
     }
 }
 
-fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
+#[cfg(windows)] fn quiesce_claude_processes(cfg:&ShieldConfig)->u32{let live=is_aegis_running(cfg);crate::aegis_install::stop_running_aegis(cfg);let killed=crate::guard::kill_claude_sessions(cfg,true);(killed.killed_cli+killed.killed_desktop) as u32+u32::from(live&&!is_aegis_running(cfg))}
+#[cfg(unix)] fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
     let mut signaled = 0u32;
     let desktop_pids = crate::proc_audit::find_all_claude_desktop_bundle_pids();
     let cli_pids = crate::proc_audit::inspect_claude_processes(cfg.client_proxy_port()).active_cli_pids;
@@ -397,6 +399,10 @@ fn purify_cli_and_keychain(
 
     // 1. Stage preservable engineering assets (strictly non-identity files/dirs)
     let staging_dir = cfg.config_dir.join(format!("purify-staging-{}", now_ts()));
+    #[cfg(windows)] let staging_dir = staging_dir.with_extension(format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
+    #[cfg(windows)] if cli_dir.ancestors().chain(staging_dir.ancestors()).any(crate::platform::windows::fs_win::is_reparse_point){
+        residuals.push(PurifyResidual{category:"cli".into(),label:"命令行资产目录".into(),reason:"目标路径包含重解析点".into(),hint:"请检查目录指向后重试".into()});return (0,0,preserved,false);
+    }
     let mut staged_any = false;
     if preserve_assets && cli_dir.is_dir() {
         for f in PRESERVABLE_CLI_FILES {
@@ -422,6 +428,10 @@ fn purify_cli_and_keychain(
     }
 
     // 2. Remove .claude.json & cli_dir through SafePurifyTarget jail
+    #[cfg(windows)] if preserve_assets && PRESERVABLE_CLI_FILES.iter().chain(PRESERVABLE_CLI_DIRS.iter()).any(|n| {
+        let source=cli_dir.join(n);
+        match fs::symlink_metadata(&source){Ok(_)=>!preserved.iter().any(|p|p.trim_end_matches('/')==*n),Err(e)=>e.kind()!=std::io::ErrorKind::NotFound}
+    }){residuals.push(PurifyResidual{category:"cli".into(),label:"命令行资产备份".into(),reason:"未能完整保存工程资产，已保留原目录".into(),hint:"检查文件访问权限后重试".into()});return (0,0,preserved,false);}
     let mut cli_targets = Vec::new();
     if profile.is_primary {
         cli_targets.push(cfg.home_dir.join(".claude.json"));
@@ -451,20 +461,26 @@ fn purify_cli_and_keychain(
     }
 
     // 3. Restore clean engineering assets & drop staging folder
+    #[cfg(windows)] if !ok{return (freed,removed,preserved,false);}
     if staged_any {
         let _ = fs::create_dir_all(&cli_dir);
         for f in PRESERVABLE_CLI_FILES {
             let src = staging_dir.join(f);
             if src.is_file() {
-                let _ = fs::copy(&src, cli_dir.join(f));
+                let copied = fs::copy(&src, cli_dir.join(f));
+                #[cfg(windows)] if copied.is_err(){ok=false;}
+                #[cfg(unix)] let _=copied;
             }
         }
         for d in PRESERVABLE_CLI_DIRS {
             let src = staging_dir.join(d);
             if src.is_dir() {
-                let _ = copy_dir_non_symlink(&src, &cli_dir.join(d));
+                let copied = copy_dir_non_symlink(&src, &cli_dir.join(d));
+                #[cfg(windows)] if copied.is_err(){ok=false;}
+                #[cfg(unix)] let _=copied;
             }
         }
+        #[cfg(windows)] if !ok{residuals.push(PurifyResidual{category:"cli".into(),label:"命令行资产还原".into(),reason:"未能完整还原，备份仍保留".into(),hint:staging_dir.display().to_string()});return (freed,removed,preserved,false);}
         if let Ok(t) = SafePurifyTarget::resolve(std::slice::from_ref(&cfg.config_dir), staging_dir) {
             let _ = t.remove_safely();
         }
@@ -478,6 +494,8 @@ fn purify_cli_and_keychain(
     }
 
     // 4. Delete scoped macOS Keychain credentials (hermetic guard: real home only)
+    #[cfg(windows)] match crate::platform::windows::purify_win::remove_credentials(cfg,profile){Ok(n)=>removed=removed.saturating_add(n),Err(e)=>{ok=false;residuals.push(PurifyResidual{category:"keychain".into(),label:"Windows 凭据".into(),reason:e.to_string(),hint:"检查凭据管理器访问权限".into()});}}
+    #[cfg(unix)]
     if is_real_home(cfg) {
         for (service, label) in keychain_services_for_profile(cfg, profile) {
             if !keychain_service_exists(&service) {
@@ -543,6 +561,7 @@ fn purify_aegis_container(
     };
 
     // 2. Enqueue old store_uuid for WebKit reclamation and try immediate headless Aegis purge
+    #[cfg(windows)] if !ok{return (freed,removed,new_uuid,false,false);}
     enqueue_pending_webkit_purge(cfg, &profile.store_uuid);
     let webkit_purged_immediately = if is_real_home(cfg) {
         run_aegis_headless_purge(cfg, &profile.store_uuid)
@@ -555,7 +574,8 @@ fn purify_aegis_container(
     }
 
     // 3. Remove Aegis session tabs & scrub history (optionally preserving bookmarks)
-    let prof_dir = cfg
+    #[cfg(windows)] let prof_dir=cfg.config_dir.join("aegis/profiles").join(&profile.id);
+    #[cfg(unix)] let prof_dir = cfg
         .home_dir
         .join("Library/Application Support/Aegis/profiles")
         .join(&profile.id);
@@ -608,7 +628,8 @@ fn run_aegis_headless_purge(cfg: &ShieldConfig, old_uuid: &str) -> bool {
     let Some(app_path) = find_aegis_app(cfg) else {
         return false;
     };
-    let bin = app_path.join("Contents/MacOS/Aegis");
+    #[cfg(unix)] let bin = app_path.join("Contents/MacOS/Aegis");
+    #[cfg(windows)] let bin=app_path;
     if !bin.is_file() {
         return false;
     }
@@ -634,11 +655,13 @@ fn run_aegis_headless_purge(cfg: &ShieldConfig, old_uuid: &str) -> bool {
 }
 
 fn copy_dir_non_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)] if src.ancestors().chain(dst.ancestors()).any(crate::platform::windows::fs_win::is_reparse_point){return Err(std::io::Error::other("资产目录包含重解析点"));}
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let p = entry.path();
         let meta = fs::symlink_metadata(&p)?;
+        #[cfg(windows)] if crate::platform::windows::fs_win::is_reparse_point(&p){return Err(std::io::Error::other("工程资产包含重解析点"));}
         if meta.file_type().is_symlink() {
             continue;
         }

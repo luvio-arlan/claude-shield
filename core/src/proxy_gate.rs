@@ -10,18 +10,19 @@ use crate::gate_policy::{
     format_recent_audit, is_blocked_telemetry_host, is_self_loop_target, is_valid_proxy_host,
     pack_ctrl, parse_socks5_connect_request, persist_mode_atomic,
     sanitize_header_value, send_socks5_reply, unpack_ctrl,
-    verify_ipc_peer_uid, write_all_or_cut, RawAuditEntry,
+    write_all_or_cut, RawAuditEntry,
 };
 use std::collections::VecDeque;
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::net::{TcpListener, TcpStream};
+#[cfg(unix)] use tokio::net::{UnixListener as ControlListener, UnixStream as ControlStream};
+#[cfg(windows)] use crate::platform::windows::ipc_win::{ControlListener, ControlStream};
 use tokio::sync::{watch, Notify, Semaphore};
 
 const MAX_HTTP_HEAD_BYTES: usize = 16 * 1024;
@@ -539,11 +540,12 @@ async fn dispatch_client(mut client: TcpStream, rt: Arc<GateRuntime>) {
     }
 }
 
-async fn handle_ipc_client(stream: UnixStream, rt: Arc<GateRuntime>) {
-    if !verify_ipc_peer_uid(&stream) {
+async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
+    #[cfg(unix)]
+    if !crate::gate_policy::verify_ipc_peer_uid(&stream) {
         return;
     }
-    let (read_half, mut write_half) = stream.into_split();
+    let (read_half, mut write_half) = tokio::io::split(stream);
     let mut limited = read_half.take(MAX_IPC_LINE_BYTES as u64);
     let mut reader = BufReader::new(&mut limited);
     let mut line = String::new();
@@ -607,11 +609,11 @@ async fn handle_ipc_client(stream: UnixStream, rt: Arc<GateRuntime>) {
 
 pub async fn run_gate_daemon_with_listeners(
     tcp_listener: TcpListener,
-    ipc_listener: UnixListener,
+    ipc_listener: ControlListener,
     socket_path: &Path,
     rt: Arc<GateRuntime>,
 ) {
-    let sock_ino = {
+    #[cfg(unix)] let sock_ino = {
         use std::os::unix::fs::MetadataExt;
         fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino()))
     };
@@ -656,7 +658,8 @@ pub async fn run_gate_daemon_with_listeners(
             }
         }
     }
-    if let Some(bound_id) = sock_ino {
+    #[cfg(windows)] let _ = socket_path;
+    #[cfg(unix)] if let Some(bound_id) = sock_ino {
         use std::os::unix::fs::MetadataExt;
         let cur_id = fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino()));
         if cur_id == Some(bound_id) {
@@ -667,19 +670,19 @@ pub async fn run_gate_daemon_with_listeners(
 
 pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
     let _ = fs::create_dir_all(&cfg.config_dir);
-    let _ = fs::set_permissions(&cfg.config_dir, fs::Permissions::from_mode(0o700));
+    crate::platform::set_file_private_mode(&cfg.config_dir, 0o700);
     let bind_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cfg.gate_port));
     let tcp_listener = TcpListener::bind(bind_addr)
         .await
         .map_err(|e| format!("无法绑定本地保护端口 127.0.0.1:{}: {}", cfg.gate_port, e))?;
 
     let sock_path = cfg.gate_socket_path();
-    if sock_path.exists() {
+    #[cfg(unix)] if sock_path.exists() {
         let _ = fs::remove_file(&sock_path);
     }
-    let ipc_listener = UnixListener::bind(&sock_path)
+    let ipc_listener = ControlListener::bind(&sock_path)
         .map_err(|e| format!("无法创建控制套接字 {}: {}", sock_path.display(), e))?;
-    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
+    #[cfg(unix)] crate::platform::set_file_private_mode(&sock_path, 0o600);
 
     let rt = GateRuntime::new_for_config(cfg);
     crate::shield_events::spawn_gate_flusher(cfg.clone(), Arc::clone(&rt));
@@ -721,7 +724,7 @@ mod tests {
         let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gate_port = tcp_listener.local_addr().unwrap().port();
         let sock_path = unique_sock(tag);
-        let ipc_listener = UnixListener::bind(&sock_path).unwrap();
+        let ipc_listener = ControlListener::bind(&sock_path).unwrap();
         let rt = GateRuntime::new(gate_port, upstream_port, true);
         let rt_srv = Arc::clone(&rt);
         let srv = tokio::spawn(async move {

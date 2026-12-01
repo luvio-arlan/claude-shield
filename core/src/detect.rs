@@ -3,7 +3,6 @@ use crate::probe::{build_direct_v4_client, build_proxy_client, probe_trace_chann
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -32,6 +31,9 @@ async fn is_port_open_async(port: u16) -> bool {
     )
 }
 
+#[cfg(windows)]
+pub use crate::platform::windows::detect_win::find_real_claude_cli;
+#[cfg(unix)]
 pub fn find_real_claude_cli(home: &Path) -> Option<String> {
     let self_wrapper = home.join(".local/bin/claude");
     let guard_bin_dir = home.join(".local/lib/claude-guard-bin");
@@ -95,7 +97,8 @@ pub fn find_real_claude_cli(home: &Path) -> Option<String> {
 }
 
 pub fn is_shield_managed_wrapper(path: &Path) -> bool {
-    if let Ok(bytes) = fs::read(path) {
+    if fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() < 8192) {
+        let Ok(bytes) = fs::read(path) else { return false };
         if bytes.len() < 8192 {
             let text = String::from_utf8_lossy(&bytes);
             if text.contains("claude-shield-core")
@@ -109,10 +112,9 @@ pub fn is_shield_managed_wrapper(path: &Path) -> bool {
     false
 }
 
+#[cfg(unix)]
 fn is_exec_and_not_shield(path: &Path) -> bool {
-    let is_exec = fs::metadata(path)
-        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-        .unwrap_or(false);
+    let is_exec = crate::platform::is_executable(path);
     if !is_exec {
         return false;
     }
@@ -274,10 +276,12 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
         isp = g_isp;
     }
 
-    let orig_in_apps = Path::new("/Applications/Claude.app").exists();
-    let orig_in_vault = cfg.home_dir.join(".local/apps/Claude.app").exists();
-    let claude_app_installed = orig_in_apps || orig_in_vault;
-    let claude_app_hidden = !orig_in_apps && orig_in_vault;
+    #[cfg(unix)] let orig_in_apps = Path::new("/Applications/Claude.app").exists();
+    #[cfg(windows)] let orig_in_apps = crate::platform::windows::detect_win::find_claude_desktop_exe(&cfg.home_dir).is_some();
+    #[cfg(unix)] let orig_in_vault = cfg.home_dir.join(".local/apps/Claude.app").exists();
+    #[cfg(unix)] let claude_app_installed = orig_in_apps || orig_in_vault;
+    #[cfg(unix)] let claude_app_hidden = !orig_in_apps && orig_in_vault;
+    #[cfg(windows)] let (claude_app_installed,claude_app_hidden)=(orig_in_apps,crate::platform::windows::guard_win::shortcuts_hidden(cfg));
 
     DetectResult {
         proxy_port: chosen_port,

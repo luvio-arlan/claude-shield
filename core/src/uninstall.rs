@@ -1,3 +1,5 @@
+#[cfg(unix)] mod macos {
+use super::UninstallReport;
 use crate::aegis_install::{is_real_home, remove_aegis};
 use crate::config::ShieldConfig;
 use crate::desktop_locale::restore_desktop_locale;
@@ -5,17 +7,9 @@ use crate::gate_ipc::remove_gate_launch_agent;
 use crate::guard::current_uid;
 use crate::pf_guard::{disable_pf_guard, PF_ANCHOR_PATH, PF_DAEMON_PLIST};
 use crate::setup::BackupMeta;
-use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UninstallReport {
-    pub ok: bool,
-    pub restored: Vec<String>,
-    pub warnings: Vec<String>,
-}
 
 pub(crate) fn remove_launch_agent(cfg: &ShieldConfig, plist_path: &Path) -> bool {
     if !plist_path.exists() {
@@ -347,4 +341,14 @@ if args.count >= 2 {
         restored,
         warnings,
     }
+}
+}
+
+#[cfg(unix)] pub use macos::*;
+#[cfg(windows)] pub use crate::platform::windows::setup_win::run_uninstall;
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct UninstallReport {
+    pub ok: bool,
+    pub restored: Vec<String>,
+    pub warnings: Vec<String>,
 }

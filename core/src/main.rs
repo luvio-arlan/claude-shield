@@ -28,7 +28,6 @@ use claude_shield_core::uninstall::run_uninstall;
 use claude_shield_core::worker;
 use claude_shield_core::{build_telemetry_payload, evaluate_gate_with_probes, GateJson};
 use std::env;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -324,6 +323,13 @@ fn print_aegis_outcome(out: &AegisLaunchOutcome, json_mode: bool) {
 
 fn cmd_aegis(cfg: &ShieldConfig, action: &str, args: &[String], json_mode: bool) {
     match action {
+        #[cfg(windows)] "runtime" => {
+            let rt=claude_shield_core::aegis::aegis_runtime(cfg);
+            if arg_value(args,"--profile").is_some_and(|id|id!=rt.identity.profile_id){eprintln!("请求的空间不是当前活跃空间");std::process::exit(1);}
+            println!("{}",serde_json::to_string(&rt).unwrap_or_default());
+        }
+        #[cfg(windows)] "mark-running" => { if !claude_shield_core::aegis_install::mark_aegis_running(cfg,args.get(3).is_some_and(|v|v=="true")){std::process::exit(1);} }
+        #[cfg(windows)] "drain-inbox" => println!("{}",serde_json::json!(claude_shield_core::aegis::drain_inbox(cfg))),
         "open" => {
             let url = arg_value(args, "--url");
             print_aegis_outcome(&open_in_aegis(cfg, url.as_deref()), json_mode);
@@ -605,6 +611,7 @@ fn print_patrol_human(report: &patrol::PatrolReport) {
 }
 
 fn resolve_cli_target_bin(cfg: &ShieldConfig, real_bin: &str) -> String {
+    #[cfg(windows)] if real_bin=="--discover" {return claude_shield_core::platform::windows::setup_win::original_cli(cfg).or_else(||find_real_claude_cli(&cfg.home_dir)).unwrap_or_else(||{eprintln!("找不到原始 Claude 命令");std::process::exit(127)});}
     let wrapper_self = cfg.home_dir.join(".local/bin/claude");
     let target_path = Path::new(real_bin);
     let points_to_self = is_shield_managed_wrapper(target_path)
@@ -625,6 +632,13 @@ fn resolve_cli_target_bin(cfg: &ShieldConfig, real_bin: &str) -> String {
     }
 }
 
+fn exec_cli(cmd: &mut Command) -> std::io::Error {
+    #[cfg(unix)]
+    { std::os::unix::process::CommandExt::exec(cmd) }
+    #[cfg(windows)]
+    { match cmd.status() { Ok(s) => std::process::exit(s.code().unwrap_or(1)), Err(e) => e } }
+}
+
 async fn cmd_exec_cli(cfg: &ShieldConfig, real_bin: &str, pass_args: &[String]) {
     let resolved_bin = resolve_cli_target_bin(cfg, real_bin);
 
@@ -635,7 +649,7 @@ async fn cmd_exec_cli(cfg: &ShieldConfig, real_bin: &str, pass_args: &[String]) 
         let mut cmd = Command::new(&resolved_bin);
         cmd.args(pass_args);
         apply_hardened_env(&mut cmd, cfg);
-        let err = cmd.exec();
+        let err = exec_cli(&mut cmd);
         eprintln!("\x1b[1;31m[Claude Shield]\x1b[0m 无法执行 {}: {}", resolved_bin, err);
         std::process::exit(127);
     }
@@ -704,7 +718,7 @@ async fn cmd_exec_cli(cfg: &ShieldConfig, real_bin: &str, pass_args: &[String]) 
     cmd.args(pass_args);
     apply_hardened_env(&mut cmd, cfg);
 
-    let err = cmd.exec();
+    let err = exec_cli(&mut cmd);
     eprintln!("\x1b[1;31m[Claude Shield]\x1b[0m 无法执行 {}: {}", resolved_bin, err);
     std::process::exit(127);
 }

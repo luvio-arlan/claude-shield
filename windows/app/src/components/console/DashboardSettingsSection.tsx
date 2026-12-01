@@ -1,0 +1,396 @@
+import { useState } from "react";
+import {
+  AlertTriangle,
+  ArrowDownCircle,
+  ArrowLeftRight,
+  ChevronUp,
+  Clock,
+  EyeOff,
+  FileText,
+  Loader2,
+  Monitor,
+  Moon,
+  RotateCcw,
+  SearchCheck,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Terminal,
+  Volume2,
+  Zap,
+} from "lucide-react";
+import { useShield } from "@/state/useShield";
+import { APP_SHORT_VERSION, type ThemePreference } from "@/types/core";
+import {
+  ShieldAnnouncementBanner,
+  ShieldCard,
+  ShieldGhostButton,
+  ShieldMeterBar,
+  ShieldPrimaryButton,
+  ShieldSecondaryButton,
+  ShieldSegmentedControl,
+  ShieldStatusLine,
+  ShieldSwitch,
+} from "@/components/ui/ShieldPrimitives";
+import { ShieldPolicyGroupPicker } from "@/components/ui/ShieldSelectors";
+import { FirewallRulesInspector } from "@/components/modals/FirewallRulesInspector";
+
+export function DashboardSettingsSection() {
+  const shield = useShield();
+  const [showRules, setShowRules] = useState(false);
+
+  const fw = shield.firewallStatus;
+  const fwOn = fw?.active ?? false;
+  const hasArtifact = Boolean(fw && (fw.anchor_file_exists || fw.pf_conf_hooked || fw.launch_daemon_installed || fw.active));
+  const ruleCount = fw?.active_rules_count ?? 0;
+
+  return (
+    <div className="space-y-4.5">
+      {/* Update Banner when available / failed */}
+      {shield.updatePhase.kind === "available" ||
+      shield.updatePhase.kind === "downloading" ||
+      shield.updatePhase.kind === "installing" ? (
+        <ShieldCard padding="p-4.5" tintBorder="var(--titanium-accent-border)">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <span
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
+                style={{ background: "var(--recessed-tray)", color: "var(--titanium-accent)" }}
+              >
+                <ArrowDownCircle className="h-4.5 w-4.5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                    发现新版本 {shield.updatePhase.info.tag_name}
+                  </span>
+                  <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                    当前 {APP_SHORT_VERSION}
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--label-color)" }}>
+                  {shield.updatePhase.kind === "downloading"
+                    ? `正在下载安装包… ${Math.round(shield.updatePhase.progress * 100)}%`
+                    : shield.updatePhase.kind === "installing"
+                      ? shield.updatePhase.stage
+                      : shield.updatePhase.info.notes_summary}
+                </p>
+              </div>
+              {shield.updatePhase.kind === "available" && (
+                <ShieldPrimaryButton
+                  title="立即更新"
+                  height={34}
+                  onClick={() => {
+                    if (shield.updatePhase.kind === "available") {
+                      void shield.installUpdate(shield.updatePhase.info);
+                    }
+                  }}
+                />
+              )}
+            </div>
+            {shield.updatePhase.kind === "downloading" && (
+              <ShieldMeterBar value={shield.updatePhase.progress} color="var(--titanium-accent)" height={5} />
+            )}
+          </div>
+        </ShieldCard>
+      ) : shield.updatePhase.kind === "failed" ? (
+        <ShieldAnnouncementBanner
+          icon={<AlertTriangle className="h-4 w-4" />}
+          title="检查更新失败"
+          detail={shield.updatePhase.message}
+          tone="warn"
+          actionTitle="重试"
+          onAction={() => void shield.checkForUpdates()}
+        />
+      ) : null}
+
+      {/* Core Protection & Appearance Options */}
+      <ShieldCard padding="p-0">
+        <div className="divide-y" style={{ borderColor: "var(--divider-color)" }}>
+          {[
+            {
+              icon: EyeOff,
+              title: "隐藏原版 Claude 快捷方式",
+              subtitle: "防止误点原版应用导致直连，卸载时自动恢复",
+              checked: shield.hideOriginal,
+              onToggle: () => void shield.toggleHideOriginal(),
+            },
+            {
+              icon: Zap,
+              title: "开机自动启动系统托盘雷达",
+              subtitle: "登录后在后台静默守护休眠唤醒与网络变动",
+              checked: shield.loginAutoStart,
+              onToggle: () => void shield.toggleLoginAutoStart(),
+            },
+            {
+              icon: SearchCheck,
+              title: "每日 09:30 自动巡检",
+              subtitle: "检测出口纯净度与本地防线，异常时发送系统通知",
+              checked: shield.dailyPatrol,
+              onToggle: () => void shield.toggleDailyPatrol(),
+            },
+            {
+              icon: Clock,
+              title: "每周一防护周报",
+              subtitle: "每周一首次唤醒时汇总上周自动拦截次数",
+              checked: shield.weeklyDigest,
+              onToggle: shield.toggleWeeklyDigest,
+            },
+            {
+              icon: Volume2,
+              title: "界面交互与卡册音效",
+              subtitle: "微动触感与九品宋韵卡册专属声景，闲置自动释放零内存",
+              checked: shield.soundEnabled,
+              onToggle: shield.toggleSoundEnabled,
+            },
+          ].map((row) => (
+            <div key={row.title} className="flex items-center gap-3.5 px-5.5 py-3.5">
+              <span
+                className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-[9px]"
+                style={{
+                  background: "var(--recessed-tray)",
+                  color: row.checked ? "var(--safe-green)" : "var(--subtle-label)",
+                }}
+              >
+                <row.icon className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                  {row.title}
+                </div>
+                <div className="mt-0.5 truncate text-[12px]" style={{ color: "var(--label-color)" }}>
+                  {row.subtitle}
+                </div>
+              </div>
+              <ShieldSwitch checked={row.checked} onChange={row.onToggle} ariaLabel={row.title} />
+            </div>
+          ))}
+
+          {/* Theme Switcher Row */}
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5.5 py-3.5">
+            <div className="flex items-center gap-3.5">
+              <span
+                className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-[9px]"
+                style={{ background: "var(--recessed-tray)", color: "var(--titanium-accent)" }}
+              >
+                {shield.theme === "dark" ? (
+                  <Moon className="h-4 w-4" />
+                ) : shield.theme === "light" ? (
+                  <Sun className="h-4 w-4" />
+                ) : (
+                  <Monitor className="h-4 w-4" />
+                )}
+              </span>
+              <div>
+                <div className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                  界面外观主题
+                </div>
+                <div className="mt-0.5 text-[12px]" style={{ color: "var(--label-color)" }}>
+                  支持跟随 Windows 深浅模式，或手动锁定象牙瓷白 / 石墨钛黑
+                </div>
+              </div>
+            </div>
+            <ShieldSegmentedControl<ThemePreference>
+              items={[
+                { id: "system", title: "跟随系统" },
+                { id: "light", title: "浅色" },
+                { id: "dark", title: "深色" },
+              ]}
+              value={shield.theme}
+              onChange={shield.setTheme}
+              height={28}
+            />
+          </div>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-t px-5.5 py-3"
+          style={{ background: "var(--recessed-tray)", borderColor: "var(--divider-color)" }}
+        >
+          <span className="inline-flex items-center gap-2 text-[12px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+            <span className="h-2 w-2 rounded-full" style={{ background: "var(--safe-green)" }} />
+            默认防线自动开启
+          </span>
+          <span className="text-[12px]" style={{ color: "var(--subtle-label)" }}>
+            断线保护 · 登录接管 · 终端门禁 · 系统沙盒 · 隐私静音
+          </span>
+        </div>
+      </ShieldCard>
+
+      {/* Same-Country Node Failover */}
+      <ShieldCard padding="p-0">
+        <div className="divide-y" style={{ borderColor: "var(--divider-color)" }}>
+          <div className="flex items-center gap-3.5 px-5.5 py-3.5">
+            <span
+              className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-[9px]"
+              style={{
+                background: "var(--recessed-tray)",
+                color: shield.autoNodeSwitch ? "var(--safe-green)" : "var(--subtle-label)",
+              }}
+            >
+              <ArrowLeftRight className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                同地区自动换节点
+              </div>
+              <div className="mt-0.5 truncate text-[12px]" style={{ color: "var(--label-color)" }}>
+                节点变差时自动切换到同地区更好节点，不跨国；关闭时仅提醒
+              </div>
+            </div>
+            <ShieldSwitch
+              checked={shield.autoNodeSwitch}
+              onChange={shield.toggleAutoNodeSwitch}
+              ariaLabel="同地区自动换节点"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 px-5.5 py-3 pl-[70px]">
+            <span className="text-[12px] font-semibold" style={{ color: "var(--label-color)" }}>
+              策略组
+            </span>
+            <ShieldPolicyGroupPicker
+              selectedGroup={shield.preferredGroup}
+              detectedGroup={shield.selectorGroups[0] ?? null}
+              groups={shield.selectorGroups}
+              groupNodes={shield.groupNodes}
+              groupCurrentNode={shield.groupCurrentNode}
+              onSelect={shield.setPreferredGroup}
+              onRefresh={() => void shield.refreshSelectorGroups()}
+            />
+          </div>
+        </div>
+      </ShieldCard>
+
+      {/* Windows WFP Kernel Firewall Card */}
+      <ShieldCard padding="p-5.5">
+        <div className="space-y-4">
+          <div className="flex items-center gap-3.5">
+            <span
+              className="flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-[10px] border"
+              style={{
+                background: "var(--recessed-tray)",
+                borderColor: "var(--card-border)",
+                color: fwOn ? "var(--safe-green)" : hasArtifact ? "var(--warn-amber)" : "var(--subtle-label)",
+              }}
+            >
+              {fwOn ? <ShieldCheck className="h-4.5 w-4.5" /> : <Shield className="h-4.5 w-4.5" />}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                  WFP 内核防泄露
+                </span>
+                <ShieldStatusLine
+                  tone={fwOn ? "good" : "warn"}
+                  text={fwOn ? `实时生效 · ${ruleCount} 条规则` : hasArtifact ? "本次开机未激活" : "未开启"}
+                />
+              </div>
+              <p className="mt-1 text-[13px]" style={{ color: "var(--label-color)" }}>
+                在 Windows WFP 防火墙层阻断 IPv6、QUIC、WebRTC 与直连 DNS 泄露
+              </p>
+            </div>
+            {shield.isTogglingFirewall ? (
+              <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--label-color)" }} />
+            ) : (
+              <ShieldSwitch
+                checked={fwOn}
+                onChange={() => void shield.toggleFirewall(!fwOn)}
+                ariaLabel="WFP 内核防泄露"
+              />
+            )}
+          </div>
+
+          {((fw && fw.loaded_rules.length > 0) || hasArtifact) && (
+            <>
+              <div className="h-px" style={{ background: "var(--divider-color)" }} />
+              <div className="flex flex-wrap items-center gap-2.5">
+                {fw && fw.loaded_rules.length > 0 && (
+                  <ShieldSecondaryButton
+                    title={showRules ? "收起防火墙规则" : "查看防火墙规则"}
+                    icon={showRules ? <ChevronUp className="h-3.5 w-3.5" /> : <FileText className="h-3.5 w-3.5" />}
+                    onClick={() => setShowRules((v) => !v)}
+                  />
+                )}
+                {hasArtifact && (
+                  <ShieldGhostButton
+                    title="还原系统防火墙"
+                    icon={<RotateCcw className="h-3.5 w-3.5" />}
+                    tone="warn"
+                    disabled={shield.isTogglingFirewall}
+                    onClick={() => void shield.toggleFirewall(false)}
+                  />
+                )}
+                {fwOn && fw?.verified_at && (
+                  <span className="font-mono-num ml-auto text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                    本次开机校验 · {fw.verified_at.slice(11, 16) || fw.verified_at}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
+
+          {showRules && fw && fw.loaded_rules.length > 0 && (
+            <FirewallRulesInspector status={fw} onCopied={shield.showToast} />
+          )}
+        </div>
+      </ShieldCard>
+
+      {/* Windows WSL2 Bridge Status */}
+      {shield.wslStatus?.wsl_detected && (
+        <ShieldCard padding="p-4.5">
+          <div className="flex items-center gap-3.5">
+            <span
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
+              style={{ background: "var(--recessed-tray)", color: "var(--safe-green)" }}
+            >
+              <Terminal className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                  WSL2 终端代理桥接
+                </span>
+                <ShieldStatusLine
+                  tone={shield.wslStatus.bridge_configured ? "good" : "warn"}
+                  text={shield.wslStatus.bridge_configured ? "已同步 0ms 门禁" : "待同步"}
+                />
+              </div>
+              <p className="mt-0.5 text-[12px]" style={{ color: "var(--label-color)" }}>
+                已识别发行版：{shield.wslStatus.distros.join("、")}（端口 :{shield.wslStatus.proxy_port}）
+              </p>
+            </div>
+          </div>
+        </ShieldCard>
+      )}
+
+      {/* Wizard & Uninstall */}
+      <ShieldCard padding="p-4.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
+              向导与卸载
+            </div>
+            <div className="mt-0.5 text-[12px]" style={{ color: "var(--label-color)" }}>
+              重新运行初始化向导，或一键还原全部系统改动
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <ShieldSecondaryButton
+              title="重新运行向导"
+              icon={<Sparkles className="h-3.5 w-3.5" />}
+              onClick={() => shield.setShowOnboarding(true)}
+            />
+            <ShieldGhostButton
+              title="卸载并还原"
+              icon={<RotateCcw className="h-3.5 w-3.5" />}
+              tone="danger"
+              onClick={() => void shield.runUninstall()}
+            />
+          </div>
+        </div>
+      </ShieldCard>
+    </div>
+  );
+}

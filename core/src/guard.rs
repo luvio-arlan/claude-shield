@@ -1,14 +1,13 @@
 use crate::config::ShieldConfig;
-use crate::desktop_locale::ensure_desktop_locale_pin_fresh;
-use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status_brief};
-use crate::pf_guard::is_pf_kernel_verified;
-use crate::proc_audit::{desktop_pid_matches_space, inspect_claude_processes, inspect_claude_processes_ports};
+#[cfg(unix)] use crate::{desktop_locale::ensure_desktop_locale_pin_fresh, gate_ipc::{ensure_gate_daemon_started, query_gate_status_brief}, pf_guard::is_pf_kernel_verified, proc_audit::{desktop_pid_matches_space, inspect_claude_processes_ports}};
+use crate::proc_audit::inspect_claude_processes;
+#[cfg(windows)] pub use crate::platform::windows::{guard_win::{audit_local_defenses,spawn_hardened_claude_desktop,hide_original_claude_app},proc_win::kill_pids};
 use crate::profiles::active_profile;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(unix)] use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -20,7 +19,7 @@ struct CachedSettingsFlags {
     telemetry_disabled: bool,
 }
 
-fn read_settings_flags_cached(settings_path: &Path) -> (bool, bool) {
+pub(crate) fn read_settings_flags_cached(settings_path: &Path) -> (bool, bool) {
     static CACHE: OnceLock<Mutex<Option<CachedSettingsFlags>>> = OnceLock::new();
     let meta = fs::metadata(settings_path).ok();
     let mtime = meta.as_ref().and_then(|m| m.modified().ok());
@@ -120,13 +119,9 @@ pub struct KillOutcome {
     pub killed_cli: usize,
 }
 
-fn is_executable(path: &Path) -> bool {
-    fs::metadata(path)
-        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-        .unwrap_or(false)
-}
+#[cfg(unix)] use crate::platform::is_executable;
 
-pub fn current_uid() -> u32 {
+#[cfg(unix)] pub fn current_uid() -> u32 {
     extern "C" {
         fn getuid() -> u32;
     }
@@ -369,12 +364,13 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
     let guard_bin = cfg.home_dir.join(".local/lib/claude-guard-bin");
     let guard_bin_str = guard_bin.to_string_lossy().to_string();
     let orig_path = std::env::var("PATH").unwrap_or_default();
-    let new_path = if orig_path.split(':').next() == Some(guard_bin_str.as_str()) {
+    let sep = crate::platform::path_list_separator();
+    let new_path = if orig_path.split(sep).next() == Some(guard_bin_str.as_str()) {
         orig_path
     } else if orig_path.is_empty() {
         guard_bin_str
     } else {
-        format!("{}:{}", guard_bin_str, orig_path)
+        format!("{guard_bin_str}{sep}{orig_path}")
     };
 
     let existing_node_opts = std::env::var("NODE_OPTIONS").unwrap_or_default();
@@ -423,7 +419,7 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
     }
 }
 
-pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
+#[cfg(unix)] pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
     let oauth_path = cfg.home_dir.join(".local/lib/claude-guard-bin/open");
     let oauth_locked = is_executable(&oauth_path);
 
@@ -487,9 +483,9 @@ pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
     }
 }
 
-pub use crate::app_vault::hide_original_claude_app;
+#[cfg(unix)] pub use crate::app_vault::hide_original_claude_app;
 
-fn posix_sigkill(pid: i32) -> bool {
+#[cfg(unix)] fn posix_sigkill(pid: i32) -> bool {
     if pid <= 1 || pid == std::process::id() as i32 {
         return false;
     }
@@ -500,7 +496,7 @@ fn posix_sigkill(pid: i32) -> bool {
     unsafe { kill(pid, SIGKILL) == 0 }
 }
 
-pub fn kill_pids(pids: &[String]) -> usize {
+#[cfg(unix)] pub fn kill_pids(pids: &[String]) -> usize {
     let mut killed = 0usize;
     for pid_str in pids {
         if let Ok(pid) = pid_str.trim().parse::<i32>() {
@@ -542,7 +538,7 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
 
 /// Spawn or focus hardened Claude Desktop in-process (zero CLI subprocess fork).
 /// Caller is responsible for running gate verification unless `verified_ip` is already approved.
-pub fn spawn_hardened_claude_desktop(
+#[cfg(unix)] pub fn spawn_hardened_claude_desktop(
     cfg: &ShieldConfig,
     verified_ip: Option<&str>,
 ) -> LaunchDesktopOutcome {

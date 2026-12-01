@@ -1,0 +1,179 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: var(--canvas-bg);
+    color: var(--ink-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    user-select: none;
+  }
+
+  button,
+  input,
+  select {
+    font-family: inherit;
+  }
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.font-song {
+  font-family: var(--font-serif-song);
+}
+
+.tabular-nums-only {
+  font-variant-numeric: tabular-nums;
+}
+
+.selectable {
+  user-select: text;
+}
+
+/* ── BoardUI Surface Classes ── */
+.shield-card {
+  background: var(--card-surface);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--card-shadow);
+}
+
+.shield-subcard {
+  background: var(--recessed-tray);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-subcard);
+}
+
+.shield-primary-btn {
+  background: linear-gradient(180deg, var(--primary-cta-top), var(--primary-cta-bottom));
+  color: var(--primary-cta-fg);
+  border: 1px solid var(--primary-cta-border);
+  box-shadow: var(--primary-cta-shadow);
+  border-radius: var(--radius-control);
+  transition: filter var(--motion-hover) ease-out, box-shadow var(--motion-hover) ease-out, opacity var(--motion-fast) ease-out;
+}
+
+.shield-primary-btn:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.shield-primary-btn:active:not(:disabled) {
+  filter: brightness(0.95);
+}
+
+.shield-secondary-btn {
+  background: var(--card-surface);
+  color: var(--ink-primary);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+  border-radius: var(--radius-control);
+  transition: background var(--motion-hover) ease-out, border-color var(--motion-hover) ease-out, color var(--motion-hover) ease-out;
+}
+
+.shield-secondary-btn:hover:not(:disabled) {
+  background: var(--recessed-tray);
+  border-color: var(--border-hover);
+}
+
+.shield-ghost-btn {
+  background: transparent;
+  color: var(--label-color);
+  border-radius: var(--radius-control);
+  transition: background var(--motion-hover) ease-out, color var(--motion-hover) ease-out;
+}
+
+.shield-ghost-btn:hover:not(:disabled) {
+  background: var(--recessed-tray);
+  color: var(--ink-primary);
+}
+
+/* ── BoardUI Signature Animations ── */
+@keyframes shield-condense-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+    filter: blur(2.5px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes shield-pulse-soft {
+  0%, 100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes shield-skeleton-breath {
+  0%, 100% {
+    opacity: 0.48;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+.animate-condense-in {
+  animation: shield-condense-in var(--motion-modal) var(--ease-modal) both;
+}
+
+.animate-pulse-soft {
+  animation: shield-pulse-soft 2.2s ease-in-out infinite;
+}
+
+.animate-skeleton {
+  animation: shield-skeleton-breath 1.1s ease-in-out infinite;
+}
+
+/* ── Subtle Scrollbars ── */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--card-border);
+  border-radius: var(--radius-pill);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-hover);
+}
+
+/* ── Reduced Motion Safety ── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,9 +1,11 @@
 pub mod aegis;
-pub mod aegis_install;
-pub mod app_vault;
+#[cfg(unix)] pub mod aegis_install;
+#[cfg(windows)] pub use platform::windows::aegis_win as aegis_install;
+#[cfg(unix)] pub mod app_vault;
 pub mod autopilot;
 pub mod config;
-pub mod desktop_locale;
+#[cfg(unix)] pub mod desktop_locale;
+#[cfg(windows)] pub use platform::windows::guard_win as desktop_locale;
 pub mod detect;
 pub mod dns_leak;
 pub mod exit_lease;
@@ -15,7 +17,12 @@ pub mod guard;
 pub mod http_single;
 pub mod latency;
 pub mod patrol;
+pub mod platform;
+#[cfg(unix)]
 pub mod pf_guard;
+#[cfg(windows)]
+pub use platform::windows::wfp_client as pf_guard;
+#[cfg(unix)]
 pub mod pf_rules;
 pub mod pf_sign_verify;
 pub mod mihomo_ctl;

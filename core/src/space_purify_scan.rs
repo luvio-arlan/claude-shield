@@ -7,7 +7,7 @@
 //! 4. macOS Keychain metadata (non-secret `find-generic-password` without `-w`, gated by `is_real_home`)
 //! 5. Read-only shell rc audit (reports ONLY file label, variable name & line number — never values)
 
-use crate::aegis_install::is_real_home;
+#[cfg(unix)] use crate::aegis_install::is_real_home;
 use crate::config::ShieldConfig;
 use crate::profiles::{active_profile, desktop_user_data_dir, load_profiles, IdentityProfile};
 use crate::space_purify::{
@@ -17,10 +17,12 @@ use crate::space_purify::{
 };
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(unix)] use std::process::{Command, Stdio};
+#[cfg(windows)] pub use crate::platform::windows::purify_win::{find_aegis_webkit_store_dir,primary_desktop_aux_paths};
+#[cfg(windows)] use crate::platform::windows::purify_win::scan_keychain_category;
 
-const CLAUDE_DESKTOP_BUNDLE_PREFIX: &str = "com.anthropic.claudefordesktop";
-const AEGIS_BUNDLE_ID: &str = "com.local.claude.shield.aegis";
+#[cfg(unix)] const CLAUDE_DESKTOP_BUNDLE_PREFIX: &str = "com.anthropic.claudefordesktop";
+#[cfg(unix)] const AEGIS_BUNDLE_ID: &str = "com.local.claude.shield.aegis";
 
 /// Identity-bearing JSON keys inside `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`).
 const CLI_JSON_IDENTITY_KEYS: &[&str] = &[
@@ -63,8 +65,10 @@ pub fn cli_dir_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) -> Pat
 }
 
 pub fn desktop_dir_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) -> PathBuf {
-    desktop_user_data_dir(cfg, profile)
-        .unwrap_or_else(|| cfg.home_dir.join("Library/Application Support/Claude"))
+    desktop_user_data_dir(cfg, profile).unwrap_or_else(||{
+        #[cfg(unix)] { cfg.home_dir.join("Library/Application Support/Claude") }
+        #[cfg(windows)] {crate::platform::windows::app_data(&cfg.home_dir,false).join("Claude")}
+    })
 }
 
 /// Exact macOS Keychain generic-password service names owned by this space.
@@ -150,7 +154,8 @@ fn scan_aegis_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (Purify
     }
 
     // 2. Per-profile session tabs (may hold Claude/OAuth callback URLs)
-    let prof_dir = cfg
+    #[cfg(windows)] let prof_dir=cfg.config_dir.join("aegis/profiles").join(&profile.id);
+    #[cfg(unix)] let prof_dir = cfg
         .home_dir
         .join("Library/Application Support/Aegis/profiles")
         .join(&profile.id);
@@ -232,7 +237,7 @@ fn scan_aegis_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (Purify
     (build_category("aegis", "Aegis 浏览器容器", summary, items), bookmark_count)
 }
 
-pub fn find_aegis_webkit_store_dir(home: &Path, store_uuid: &str) -> Option<PathBuf> {
+#[cfg(unix)] pub fn find_aegis_webkit_store_dir(home: &Path, store_uuid: &str) -> Option<PathBuf> {
     let base = home
         .join("Library/WebKit")
         .join(AEGIS_BUNDLE_ID)
@@ -327,7 +332,7 @@ fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Purif
     build_category("desktop", "Claude 桌面版", summary, items)
 }
 
-pub fn primary_desktop_aux_paths(home: &Path) -> Vec<PathBuf> {
+#[cfg(unix)] pub fn primary_desktop_aux_paths(home: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let parents = [
         home.join("Library/Caches"),
@@ -495,7 +500,7 @@ fn inspect_claude_json_identity_keys(path: &Path) -> Option<u32> {
     }
 }
 
-fn scan_keychain_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> PurifyCategoryReport {
+#[cfg(unix)] fn scan_keychain_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> PurifyCategoryReport {
     let mut items = Vec::new();
     // Hermetic guard: never query real macOS Keychain when tests use a synthetic temp HOME.
     if is_real_home(cfg) {
@@ -521,7 +526,7 @@ fn scan_keychain_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Puri
 }
 
 /// Metadata-only Keychain probe (NO `-w` flag => never reads secrets, never triggers password dialog).
-pub(crate) fn keychain_service_exists(service: &str) -> bool {
+#[cfg(unix)] pub(crate) fn keychain_service_exists(service: &str) -> bool {
     Command::new("/usr/bin/security")
         .args(["find-generic-password", "-s", service])
         .stdin(Stdio::null())
@@ -535,7 +540,8 @@ pub(crate) fn keychain_service_exists(service: &str) -> bool {
 /// Read-only static audit of shell rc files. Strictly captures ONLY (file_label, var_name, line_number)
 /// and NEVER extracts, stores, or returns the value after `=`.
 pub fn scan_shell_env_warnings(home: &Path) -> Vec<EnvSecretWarning> {
-    let files = [".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".zshenv"];
+    #[cfg(unix)] let files = [".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".zshenv"];
+    #[cfg(windows)] let files=[".zshrc",".bashrc","Documents/PowerShell/Microsoft.PowerShell_profile.ps1","Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1","Documents/PowerShell/profile.ps1","Documents/WindowsPowerShell/profile.ps1"];
     let mut warnings = Vec::new();
     for name in files {
         let path = home.join(name);
@@ -552,6 +558,7 @@ pub fn scan_shell_env_warnings(home: &Path) -> Vec<EnvSecretWarning> {
             let Some(var_part) = stripped.split('=').next().map(str::trim) else {
                 continue;
             };
+            #[cfg(windows)] let var_part=var_part.strip_prefix("$env:").unwrap_or(var_part);
             if AUDITED_ENV_VARS.contains(&var_part) && stripped.contains('=') {
                 warnings.push(EnvSecretWarning {
                     file_label: format!("~/{}", name),
@@ -627,7 +634,7 @@ mod tests {
     #[test]
     fn scanner_detects_desktop_cli_aegis_and_preservable_assets() {
         let cfg = temp_cfg("dirty");
-        let desk = cfg.home_dir.join("Library/Application Support/Claude/Network");
+        let desk = desktop_dir_for_profile(&cfg,&active_profile(&cfg)).join("Network");
         fs::create_dir_all(&desk).unwrap();
         fs::write(desk.join("Cookies"), vec![1u8; 4096]).unwrap();
 
@@ -643,7 +650,8 @@ mod tests {
         fs::write(cli_dir.join("skills/my-skill/SKILL.md"), "# skill").unwrap();
         fs::write(cli_dir.join("statsig/cache.json"), "{}").unwrap();
 
-        let webkit = cfg
+        #[cfg(windows)] let webkit=crate::platform::windows::aegis_win::profiles_root(&cfg.home_dir).join(DEFAULT_PRIMARY_STORE_UUID);
+        #[cfg(unix)] let webkit = cfg
             .home_dir
             .join("Library/WebKit/com.local.claude.shield.aegis/WebsiteData/DataStores")
             .join(DEFAULT_PRIMARY_STORE_UUID);
