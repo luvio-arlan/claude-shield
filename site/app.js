@@ -165,22 +165,25 @@ $$('.cell').forEach((c) => c.addEventListener('pointermove', (e) => { const r = 
     lvs.forEach((L) => {
       const b = document.createElement('button'); b.className = 'thumb'; b.dataset.lv = L; b.setAttribute('aria-pressed', String(L === cur)); b.setAttribute('aria-label', `LV.${L} ${EDITIONS[L - 1][1]}`);
       const c = document.createElement('canvas'); c.width = 147 * DPR * 1.2; c.height = 92 * DPR * 1.2; b.appendChild(c); draw(c, L);
-      b.addEventListener('click', () => select(L));
+      b.addEventListener('click', () => select(L, true));
       $('.thumbs', r).appendChild(b);
     });
     wrap.appendChild(r);
   });
-  function select(L) {
+  function select(L, withSound = false) {
     cur = L; draw(hero, L);
     $$('.thumb').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.lv === L)));
     const [, title, edition] = EDITIONS[L - 1], [light, quote] = INFO[L];
     $('#ciLv').textContent = `LV.${L} · ${REALMS[Math.floor((L - 1) / 3)][0].split(' · ')[0]}`;
     $('#ciTitle').textContent = title; $('#ciEd').textContent = `${edition} · ${light}`; $('#ciQuote').textContent = quote;
+    if (withSound && window.ShieldSiteAudio) window.ShieldSiteAudio.playCard(L);
     if (!RM) $('#card3d').animate([{ opacity: 0.4, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 450, easing: 'cubic-bezier(.2,.7,.1,1)' });
   }
-  select(9);
+  select(9, false);
   // GuardianIdCardView hover: scale 1.022, rotateX −ny·6.5°, rotateY nx·8.5°, foil shadow, live light
   const card = $('#card3d');
+  card.addEventListener('click', () => { if (window.ShieldSiteAudio) window.ShieldSiteAudio.playCard(cur); });
+  $('#cardSoundBtn')?.addEventListener('click', () => { if (window.ShieldSiteAudio) window.ShieldSiteAudio.playCard(cur); });
   let hover = false, nx = 0, ny = 0, raf = 0;
   const frame = (t) => { draw(hero, cur, { hover, nx, ny, t: t / 1000 }); if (hover) raf = requestAnimationFrame(frame); };
   card.addEventListener('pointerenter', () => { if (RM) return; hover = true; cancelAnimationFrame(raf); raf = requestAnimationFrame(frame); });
@@ -223,7 +226,7 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
 // live deduplicated guardian odometer (same-origin /api/guardian/count; hides cleanly if unreachable)
 (() => {
   const heroLive = $('#heroLive'), heroNext = $('#heroNextSerial'), heroOdo = $('[data-odo="hero"]');
-  const passStat = $('#passSerialStat'), passLabel = $('#passSerialLabel');
+  const passStat = $('#passSerialStat'), passLabel = $('#passSerialLabel'), passNextBadge = $('#passNextBadge');
   if (!heroLive || !heroOdo) return;
 
   const DIGITS = '<span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span>';
@@ -274,11 +277,12 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
     if (heroNext && nextSerial) heroNext.textContent = `下一编号 ${fmtSerial(nextSerial)}`;
     if (passStat) {
       if (!passOdo) {
-        passStat.innerHTML = '<span class="odo" data-odo="pass"></span>';
+        passStat.innerHTML = '<span class="odo" data-odo="pass"></span><em class="pf-unit">位</em>';
         passOdo = passStat.firstElementChild;
       }
       renderOdometer(passOdo, total, first);
-      if (passLabel && nextSerial) passLabel.textContent = `位守护者已领唯一编号 · 下一枚 ${fmtSerial(nextSerial)}`;
+      if (passLabel) passLabel.textContent = '已领唯一硬件编号';
+      if (passNextBadge && nextSerial) passNextBadge.textContent = `下一枚 ${fmtSerial(nextSerial)}`;
     }
   }
 
@@ -299,11 +303,23 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshCount(); });
 })();
 
-// film modal (iframe mounted on demand so audio stops on close)
+// background music (prefers authorized assets/bgm.mp3, else original WebAudio hillside ambient)
+if (window.ShieldSiteAudio) {
+  window.ShieldSiteAudio.initBGM($('#bgmBtn'));
+}
+
+// film modal (iframe mounted on demand so audio stops on close; ducks BGM while open)
 (() => {
   const m = $('#filmModal'), fr = $('#filmFrame');
-  const open = () => { fr.innerHTML = '<iframe src="film/index.html" title="Claude Shield 1.0 发布影片" allow="autoplay; fullscreen" allowfullscreen></iframe>'; m.hidden = false; document.body.style.overflow = 'hidden'; $('#filmClose').focus(); };
-  const close = () => { m.hidden = true; fr.innerHTML = ''; document.body.style.overflow = ''; };
+  const open = () => {
+    if (window.ShieldSiteAudio) window.ShieldSiteAudio.setFilmDucking(true);
+    fr.innerHTML = '<iframe src="film/index.html" title="Claude Shield 1.0 发布影片" allow="autoplay; fullscreen" allowfullscreen></iframe>';
+    m.hidden = false; document.body.style.overflow = 'hidden'; $('#filmClose').focus();
+  };
+  const close = () => {
+    m.hidden = true; fr.innerHTML = ''; document.body.style.overflow = '';
+    if (window.ShieldSiteAudio) window.ShieldSiteAudio.setFilmDucking(false);
+  };
   $$('[data-film]').forEach((b) => b.addEventListener('click', open));
   $('#filmClose').addEventListener('click', close);
   m.addEventListener('click', (e) => { if (e.target === m) close(); });

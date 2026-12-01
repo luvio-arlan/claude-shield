@@ -35,6 +35,7 @@ jobs:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
         run: |
           rsync -az --delete \
+            --exclude='.claude/' --exclude='.DS_Store' --exclude='assets/bgm.mp3' \
             -e "ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
             site/ "root@${DEPLOY_HOST}:/"
       - name: Smoke check

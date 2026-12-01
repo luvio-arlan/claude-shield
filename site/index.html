@@ -21,7 +21,7 @@
 <script>
   (() => { const s = localStorage.getItem('cs-theme'); document.documentElement.dataset.theme = s || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); })();
 </script>
-<link rel="stylesheet" href="styles.css?v=1.0.10" />
+<link rel="stylesheet" href="styles.css?v=1.0.11" />
 <script type="application/ld+json">
 { "@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Claude Shield", "softwareVersion": "1.0",
   "operatingSystem": "macOS 13+", "applicationCategory": "SecurityApplication", "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
@@ -39,6 +39,9 @@
       <a href="#features">能力</a><a href="#pass">通行证</a><a href="#arch">安全</a><a href="#film">影片</a><a href="#download">下载</a>
     </nav>
     <div class="nav-cta">
+      <button class="icon-btn bgm-btn" id="bgmBtn" aria-label="播放 / 暂停背景音乐" aria-pressed="false" title="播放背景音乐">
+        <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
+      </button>
       <button class="icon-btn" id="themeBtn" aria-label="切换浅色 / 深色主题">
         <svg class="sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         <svg class="moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
@@ -61,7 +64,7 @@
         <h1 class="reveal">安稳守护，<br /><span class="grad">减少封号风险。</span></h1>
         <p class="lede reveal">macOS 原生的 Claude 网络安全层。<br />出口一变，0ms 断流。</p>
         <div class="cta reveal">
-          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.2/Claude-Shield-v4.5.2-macOS-arm64.dmg">
+          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.3/Claude-Shield-v4.5.3-macOS-arm64.dmg">
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.820-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
             下载 macOS 版
           </a>
@@ -205,16 +208,29 @@
           <h3 class="song" id="ciTitle">海晏河清</h3>
           <p class="ed" id="ciEd">瑞鹤祥云 · 瑞鹤流金</p>
           <blockquote class="song" id="ciQuote">仙禽告瑞忽来仪</blockquote>
+          <button class="card-sound-btn" id="cardSoundBtn" type="button" aria-label="试听当前卡面声景">
+            <span class="cs-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>点击卡面聆听九品专属声景</span>
+          </button>
         </div>
       </div>
       <div class="realms reveal" id="realms"></div>
       <div class="pass-facts reveal">
-        <div>
-          <b class="mono" id="passSerialStat">NO.0001</b>
-          <span id="passSerialLabel">唯一编号 · 硬件单向绑定</span>
+        <div class="pf-cell">
+          <div class="pf-num mono" id="passSerialStat">NO.0001</div>
+          <div class="pf-label" id="passSerialLabel">唯一编号 · 硬件单向绑定</div>
+          <div class="pf-sub mono" id="passNextBadge">一机一号 · 永不重复</div>
         </div>
-        <div><b>6</b><span>守护功业</span></div>
-        <div><b>100%</b><span>防护记录只存本机</span></div>
+        <div class="pf-cell">
+          <div class="pf-num">6<em class="pf-unit">项</em></div>
+          <div class="pf-label">守护功业</div>
+          <div class="pf-sub">三境九品 · 宋韵晋升</div>
+        </div>
+        <div class="pf-cell">
+          <div class="pf-num pf-jade">100<em class="pf-unit">%</em></div>
+          <div class="pf-label">防护记录只存本机</div>
+          <div class="pf-sub">零网址记录 · 开源可审计</div>
+        </div>
       </div>
     </div>
   </section>
@@ -280,8 +296,8 @@
         <h3>Claude Shield 1.0</h3>
         <p class="muted">macOS 13+ · Apple Silicon · 10 MB</p>
         <div class="dl-btns">
-          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.2/Claude-Shield-v4.5.2-macOS-arm64.dmg">下载 .dmg</a>
-          <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.2/Claude-Shield-v4.5.2-macOS-arm64.zip">.zip</a>
+          <a class="btn primary lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.3/Claude-Shield-v4.5.3-macOS-arm64.dmg">下载 .dmg</a>
+          <a class="btn ghost lg" href="https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.3/Claude-Shield-v4.5.3-macOS-arm64.zip">.zip</a>
         </div>
         <ol class="steps">
           <li><b>1</b>拖入「应用程序」</li>
@@ -336,6 +352,7 @@
 </div>
 
 <script src="film/js/guardian.js?v=1.0.3"></script>
-<script src="app.js?v=1.0.6"></script>
+<script src="sound.js?v=1.0.0"></script>
+<script src="app.js?v=1.0.7"></script>
 </body>
 </html>
