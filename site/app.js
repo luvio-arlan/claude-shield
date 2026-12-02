@@ -27,10 +27,10 @@ const onScroll = () => nav.classList.toggle('scrolled', scrollY > 12);
 addEventListener('scroll', onScroll, { passive: true }); onScroll();
 
 // reveal with sibling stagger
-const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { rootMargin: '0px 0px -8% 0px' });
+const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { rootMargin: '0px 0px -6% 0px' });
 $$('.reveal').forEach((el) => {
   const sib = [...el.parentElement.children].filter((c) => c.classList.contains('reveal'));
-  el.style.setProperty('--d', `${Math.min(sib.indexOf(el), 6) * 0.07}s`);
+  el.style.setProperty('--d', `${Math.min(sib.indexOf(el), 6) * 0.06}s`);
   io.observe(el);
 });
 
@@ -54,41 +54,44 @@ function loopWhileVisible(el, fn) {
 }
 function sizeCanvas(cv, g) { const w = cv.clientWidth, h = cv.clientHeight; cv.width = w * DPR; cv.height = h * DPR; g.setTransform(DPR, 0, 0, DPR, 0, 0); return [w, h]; }
 
-// hero light field: a few packets drifting into the product window (kept away from the headline)
+// hero light field: subtle ambient packets converging toward the centered product stage
 (() => {
   const cv = $('#field'), g = cv.getContext('2d');
   let [w, h] = sizeCanvas(cv, g);
   addEventListener('resize', () => { [w, h] = sizeCanvas(cv, g); });
-  const P = Array.from({ length: 38 }, () => ({ s: Math.random(), lane: Math.random() * 2 - 1, v: 0.03 + Math.random() * 0.05, bad: Math.random() < 0.1 }));
+  const P = Array.from({ length: 30 }, (_, i) => ({ s: Math.random(), side: i % 2 ? 1 : -1, lane: Math.random() * 2 - 1, v: 0.026 + Math.random() * 0.04, bad: Math.random() < 0.1 }));
   loopWhileVisible(cv, (t) => {
     g.clearRect(0, 0, w, h);
-    const wide = w > 1040, cx = wide ? w * 0.7 : w * 0.5, cy = wide ? h * 0.5 : h * 0.72, x0 = w * 1.08, F = THEME.field, tt = t / 1000;
+    const cx = w * 0.5, cy = h * 0.66, F = THEME.field, tt = t / 1000;
     for (const p of P) {
       const k = (p.s + tt * p.v) % 1, e = k * k * (3 - 2 * k), u = 1 - e;
-      const x = u * u * x0 + 2 * u * e * (cx + w * 0.2) + e * e * cx, y = u * u * (cy + p.lane * h * 0.45) + 2 * u * e * (cy + p.lane * h * 0.2) + e * e * cy;
-      const a = Math.sin(k * Math.PI) * (p.bad && k > 0.8 ? 0 : 1) * 0.55, col = p.bad ? '245,165,36' : F;
-      g.fillStyle = `rgba(${col},${a})`; g.beginPath(); g.arc(x, y, 1.5, 0, 7); g.fill();
-      g.fillStyle = `rgba(${col},${a * 0.15})`; g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill();
+      const x0 = p.side > 0 ? w * 1.04 : -w * 0.04;
+      const ctrlX = cx + p.side * w * 0.24;
+      const x = u * u * x0 + 2 * u * e * ctrlX + e * e * cx;
+      const y = u * u * (cy + p.lane * h * 0.36) + 2 * u * e * (cy + p.lane * h * 0.14) + e * e * cy;
+      const a = Math.sin(k * Math.PI) * (p.bad && k > 0.78 ? 0 : 1) * 0.42, col = p.bad ? '245,165,36' : F;
+      g.fillStyle = `rgba(${col},${a})`; g.beginPath(); g.arc(x, y, 1.4, 0, 7); g.fill();
+      g.fillStyle = `rgba(${col},${a * 0.14})`; g.beginPath(); g.arc(x, y, 4.8, 0, 7); g.fill();
     }
   });
 })();
 
-// smooth scroll-linked motion: hero window tilts with the pointer and settles flat as you scroll;
-// the product showcase rises into place; the film poster gently zooms out
+// smooth scroll-linked motion: centered hero stage settles flat on scroll
 (() => {
   if (RM) return;
-  const tilt = $('#hvTilt'), hv = $('#heroVisual'), scaleEls = $$('[data-sl="scale"]'), zoomEls = $$('[data-sl="zoom"]');
+  const tilt = $('#hvTilt'), scaleEls = $$('[data-sl="scale"]'), zoomEls = $$('[data-sl="zoom"]');
   const clamp01 = (x) => Math.max(0, Math.min(1, x)), E3 = (t) => 1 - Math.pow(1 - t, 3);
   const prog = (el, from = 1, to = 0.35) => { const r = el.getBoundingClientRect(), vh = innerHeight; return clamp01((vh * from - r.top) / (vh * (from - to))); };
   let mx = 0, my = 0, cx = 0, cy = 0, sy = scrollY;
   addEventListener('pointermove', (e) => { mx = e.clientX / innerWidth - 0.5; my = e.clientY / innerHeight - 0.5; }, { passive: true });
   const tick = () => {
-    cx += (mx - cx) * 0.07; cy += (my - cy) * 0.07; sy += (scrollY - sy) * 0.14;
-    const k = clamp01(sy / 700);
-    tilt.style.transform = `rotateY(${-9 + 9 * k + cx * 5}deg) rotateX(${4 - 4 * k - cy * 4}deg) translate3d(0, ${-k * 40}px, 0)`;
-    hv.style.opacity = String(1 - k * 0.35);
-    for (const el of scaleEls) { const p = E3(prog(el)); el.style.transform = `translate3d(0, ${(1 - p) * 60}px, 0) scale(${0.9 + 0.1 * p})`; }
-    for (const el of zoomEls) { const p = E3(prog(el.parentElement, 1, 0.2)); el.style.transform = `scale(${1.14 - 0.14 * p})`; }
+    cx += (mx - cx) * 0.06; cy += (my - cy) * 0.06; sy += (scrollY - sy) * 0.14;
+    const k = clamp01(sy / 480);
+    if (tilt) {
+      tilt.style.transform = `rotateX(${(4.5 * (1 - k) - cy * 2.2).toFixed(2)}deg) rotateY(${(cx * 2.4).toFixed(2)}deg) translate3d(0, ${(-k * 16).toFixed(1)}px, 0)`;
+    }
+    for (const el of scaleEls) { const p = E3(prog(el)); el.style.transform = `translate3d(0, ${(1 - p) * 48}px, 0) scale(${0.92 + 0.08 * p})`; }
+    for (const el of zoomEls) { const p = E3(prog(el.parentElement, 1, 0.2)); el.style.transform = `scale(${1.12 - 0.12 * p})`; }
     requestAnimationFrame(tick);
   };
   tick();
@@ -149,7 +152,7 @@ $$('.cell, .dl-stage').forEach((c) => c.addEventListener('pointermove', (e) => {
   }));
 })();
 
-// Guardian Pass — exactly the app's card (painter shared with the film) and its hover
+// Guardian Pass — app's card painter shared with the film
 (() => {
   const INFO = { 1: ['烛影摇红', '一灯如豆，长夜可守'], 2: ['雨丝流光', '小楼一夜听春雨'], 3: ['暗香浮动', '疏影横斜水清浅'], 4: ['云破天光', '雨过天青云破处'], 5: ['曜变虹彩', '人间有味是清欢'],
     6: ['山岚出岫', '千仞壁立，风雨不移'], 7: ['月涌大江', '惟江上之清风，与山间之明月'], 8: ['泥金闪烁', '江山如画，一时多少豪杰'], 9: ['瑞鹤流金', '仙禽告瑞忽来仪'] };
@@ -180,7 +183,6 @@ $$('.cell, .dl-stage').forEach((c) => c.addEventListener('pointermove', (e) => {
     if (!RM) $('#card3d').animate([{ opacity: 0.4, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 450, easing: 'cubic-bezier(.2,.7,.1,1)' });
   }
   select(9, false);
-  // GuardianIdCardView hover: scale 1.022, rotateX −ny·6.5°, rotateY nx·8.5°, foil shadow, live light
   const card = $('#card3d');
   card.addEventListener('click', () => { if (window.ShieldSiteAudio) window.ShieldSiteAudio.playCard(cur); });
   $('#cardSoundBtn')?.addEventListener('click', () => { if (window.ShieldSiteAudio) window.ShieldSiteAudio.playCard(cur); });
@@ -224,7 +226,7 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
   setTimeout(() => { b.textContent = prev; b.classList.remove('done'); }, 1600);
 }));
 
-// 4-OS detection: Hero primary adaptation + unified switchable Download stage (with mobile QR) + SHA drawer
+// 4-OS detection: single smart Hero primary CTA + unified switchable Download stage + SHA drawer
 (() => {
   const ua = String(navigator.userAgent || '').toLowerCase();
   const plat = String((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ua).toLowerCase();
@@ -232,25 +234,40 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
   const isIos = /iphone|ipad|ipod/.test(ua) || (plat.includes('mac') && navigator.maxTouchPoints > 1);
   const detectedOs = isAndroid ? 'android' : isIos ? 'ios' : plat.includes('win') ? 'win' : 'mac';
 
-  const heroCta = $('#heroCta');
-  const heroMac = $('#heroMacBtn'), heroWin = $('#heroWinBtn'), heroMobile = $('#heroMobileBtn');
-  if (heroCta && heroMac && heroWin) {
-    if (detectedOs === 'win') {
-      heroCta.insertBefore(heroWin, heroMac);
-      heroWin.classList.replace('surface', 'primary');
-      heroMac.classList.replace('primary', 'surface');
-    } else if ((detectedOs === 'android' || detectedOs === 'ios') && heroMobile) {
-      heroMobile.dataset.jumpOs = detectedOs;
-      heroMobile.href = detectedOs === 'android'
-        ? 'https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.8/Claude-Shield-v4.5.8-Android.apk'
-        : 'https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.8/Claude-Shield-v4.5.8-iOS-unsigned.ipa';
-      heroMobile.lastChild.textContent = detectedOs === 'android' ? ' 下载 Android (.apk)' : ' 下载 iOS (.ipa)';
-      heroCta.insertBefore(heroMobile, heroMac);
-      heroMobile.classList.replace('surface', 'primary');
-      heroMac.classList.replace('primary', 'surface');
-    }
+  const HERO_OS = {
+    mac: {
+      label: '下载 macOS 版',
+      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.8/Claude-Shield-v4.5.8-macOS-arm64.dmg',
+      icon: '<svg viewBox="0 0 24 24" width="17" height="17"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>',
+    },
+    win: {
+      label: '下载 Windows 版',
+      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.8/Claude-Shield-v4.5.8-Windows-x64-Setup.exe',
+      icon: '<svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M3 5.55 10.95 4.4v7.15H3V5.55zm8.9-1.28L21 3v8.55h-9.1V4.27zM3 12.45h7.95v7.15L3 18.45v-6zm8.9 0H21V21l-9.1-1.27v-7.28z"/></svg>',
+    },
+    android: {
+      label: '下载 Android (.apk)',
+      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.8/Claude-Shield-v4.5.8-Android.apk',
+      icon: '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M17.6 9.48 19.44 6.3a.45.45 0 0 0-.78-.45l-1.87 3.24a11.3 11.3 0 0 0-9.58 0L5.34 5.85a.45.45 0 1 0-.78.45L6.4 9.48A10.6 10.6 0 0 0 1 18.5h22a10.6 10.6 0 0 0-5.4-9.02zM7 15.25a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5zm10 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5z"/></svg>',
+    },
+    ios: {
+      label: '下载 iOS (.ipa)',
+      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.8/Claude-Shield-v4.5.8-iOS-unsigned.ipa',
+      icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.4"/><path d="M10.5 18.2h3"/></svg>',
+    },
+  };
+
+  const heroBtn = $('#heroPrimaryBtn'), heroLabel = $('#heroPrimaryLabel'), heroIcon = $('#heroPrimaryIcon');
+  const spec = HERO_OS[detectedOs];
+  if (heroBtn && spec) {
+    heroBtn.href = spec.href;
+    if (heroLabel) heroLabel.textContent = spec.label;
+    if (heroIcon) heroIcon.innerHTML = spec.icon;
   }
 
+  $$('.hero-platforms [data-jump-os]').forEach((a) => {
+    a.classList.toggle('is-current', a.dataset.jumpOs === detectedOs);
+  });
   $$('[data-dl-badge]').forEach((b) => { b.hidden = b.dataset.dlBadge !== detectedOs; });
 
   const sw = $('#dlSwitch');
@@ -270,7 +287,7 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
   $$('[data-jump-os]').forEach((el) => el.addEventListener('click', (e) => {
     if (el.getAttribute('href') === '#download') {
       e.preventDefault();
-      setOs(el.dataset.jumpOs || 'android');
+      setOs(el.dataset.jumpOs || detectedOs);
       $('#download')?.scrollIntoView({ behavior: RM ? 'auto' : 'smooth' });
     }
   }));
@@ -337,7 +354,7 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
     currentTotal = total;
     heroLive.hidden = false;
     renderOdometer(heroOdo, total, first);
-    if (heroNext && nextSerial) heroNext.textContent = `下一编号 ${fmtSerial(nextSerial)}`;
+    if (heroNext && nextSerial) heroNext.textContent = `· ${fmtSerial(nextSerial)}`;
     if (passStat) {
       if (!passOdo) {
         passStat.innerHTML = '<span class="odo" data-odo="pass"></span><em class="pf-unit">位</em>';
@@ -366,7 +383,7 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshCount(); });
 })();
 
-// background music (prefers authorized assets/bgm.mp3, else original WebAudio hillside ambient)
+// background music
 if (window.ShieldSiteAudio) {
   window.ShieldSiteAudio.initBGM($('#bgmBtn'));
 }
