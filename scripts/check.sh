@@ -49,6 +49,8 @@ fi
 if [[ -d "${REPO_ROOT}/windows/app/node_modules" ]]; then
   echo "🪟 [Win-UI] Running Windows BoardUI frontend tsc, eslint & vitest..."
   (cd "${REPO_ROOT}/windows/app" && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/eslint . && ./node_modules/.bin/vitest run)
+else
+  echo "⚠️  [Win-UI] SKIPPED (no windows/app/node_modules): run 'pnpm install' in windows/app to enable; scripts/check.ps1 always enforces it in Windows CI."
 fi
 
 if [[ -f "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" ]]; then

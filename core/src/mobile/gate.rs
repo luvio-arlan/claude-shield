@@ -9,12 +9,12 @@
 
 use crate::gate_ipc::{enable_tcp_keepalive, GateAuditEntry};
 use crate::gate_policy::{
-    abort_tcp_stream, accept_error_backoff, extract_http_target_host_port, format_recent_audit,
+    abort_tcp_stream, accept_error_backoff, extract_http_target_host_port, format_recent_audit, push_audit,
     is_blocked_telemetry_host, is_self_loop_target, is_valid_proxy_host,
     parse_socks5_connect_request, sanitize_header_value, send_socks5_reply, write_all_or_cut,
     GateMode, RawAuditEntry,
 };
-use crate::http_single::{http_request_body_len, relay_single_http_request, single_request_payload};
+use crate::http_single::{http_request_body_len, read_http_head, relay_until_cut, single_request_payload, HttpHead};
 use crate::mobile::upstream::{
     dial_mobile_upstream, is_private_or_local_destination, MobileUpstream,
 };
@@ -25,7 +25,7 @@ use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
@@ -398,22 +398,7 @@ impl MobileProxyGate {
     }
 
     fn record_audit(&self, host: &str, port: u16, proto: &'static str, action: &'static str) {
-        let unix_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        if let Ok(mut q) = self.audit_log.lock() {
-            if q.len() >= MAX_AUDIT_ENTRIES {
-                q.pop_front();
-            }
-            q.push_back(RawAuditEntry {
-                unix_secs,
-                host: host.to_string(),
-                port,
-                proto,
-                action,
-            });
-        }
+        push_audit(&self.audit_log, MAX_AUDIT_ENTRIES, host, port, proto, action);
     }
 
     fn finish_write_err(&self, cut: bool, client: TcpStream, upstream: TcpStream) {
@@ -473,9 +458,9 @@ async fn dispatch_client(mut client: TcpStream, gate: Arc<MobileProxyGate>) {
 
 async fn relay_with_zero_ms_cut(
     gate: Arc<MobileProxyGate>,
-    mut client: TcpStream,
-    mut upstream: TcpStream,
-    mut cut_rx: watch::Receiver<u64>,
+    client: TcpStream,
+    upstream: TcpStream,
+    cut_rx: watch::Receiver<u64>,
     single_request_body: Option<u64>,
 ) {
     if !gate.current_mode().is_open() {
@@ -483,59 +468,17 @@ async fn relay_with_zero_ms_cut(
         abort_tcp_stream(upstream);
         return;
     }
-    gate.active_tunnels.fetch_add(1, Ordering::Relaxed);
-    let was_cut = if let Some(body) = single_request_body {
-        relay_single_http_request(&mut client, &mut upstream, body, &mut cut_rx, COPY_BUF_SIZE).await
-    } else {
-        tokio::select! {
-            biased;
-            _ = cut_rx.changed() => true,
-            _ = tokio::io::copy_bidirectional_with_sizes(&mut client, &mut upstream, COPY_BUF_SIZE, COPY_BUF_SIZE) => false,
-        }
-    };
-    gate.active_tunnels.fetch_sub(1, Ordering::Relaxed);
-    if was_cut {
-        abort_tcp_stream(client);
-        abort_tcp_stream(upstream);
-    }
+    relay_until_cut(client, upstream, cut_rx, single_request_body, &gate.active_tunnels, COPY_BUF_SIZE).await;
 }
 
 async fn handle_http_proxy(mut client: TcpStream, gate: Arc<MobileProxyGate>, first_bytes: &[u8]) {
-    let mut head = Vec::with_capacity(first_bytes.len().max(512));
-    head.extend_from_slice(first_bytes);
-    let deadline = Instant::now() + HTTP_HEAD_DEADLINE;
-    let mut chunk = [0u8; 1024];
-    let mut scan_from = 0usize;
-    let header_end = loop {
-        if let Some(pos) = head[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
-            break scan_from + pos + 4;
-        }
-        scan_from = head.len().saturating_sub(3);
-        if head.len() >= MAX_HTTP_HEAD_BYTES {
-            let _ = client.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n").await;
-            return;
-        }
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
-            return;
-        }
-        let n = match tokio::time::timeout(rem, client.read(&mut chunk)).await {
-            Ok(Ok(n)) if n > 0 => n,
-            _ => return,
-        };
-        head.extend_from_slice(&chunk[..n]);
-    };
-
-    let head_str = String::from_utf8_lossy(&head[..header_end]);
-    let first_line = head_str.lines().next().unwrap_or("");
-    let mut parts = first_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let target = parts.next().unwrap_or("");
-    if method.is_empty() || target.is_empty() {
-        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n").await;
+    let Some(HttpHead { bytes: head, end: header_end, method, target }) =
+        read_http_head(&mut client, first_bytes, MAX_HTTP_HEAD_BYTES, HTTP_HEAD_DEADLINE).await
+    else {
         return;
-    }
-    let (host, port) = extract_http_target_host_port(method, target, &head_str);
+    };
+    let head_str = String::from_utf8_lossy(&head[..header_end]);
+    let (host, port) = extract_http_target_host_port(&method, &target, &head_str);
     let proto: &'static str = if method.eq_ignore_ascii_case("CONNECT") { "CONNECT" } else { "HTTP" };
 
     if !is_valid_proxy_host(&host)

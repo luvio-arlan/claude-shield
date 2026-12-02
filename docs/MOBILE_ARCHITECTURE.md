@@ -1,76 +1,44 @@
-# Claude Shield Mobile Architecture (Android & iOS)
+# Claude Shield 手机端（Android & iOS）
 
-> **Status**: Implemented (`v4.5.8`, Monorepo sharing `core/` Rust engine, guarded by `scripts/garden_guard/mobile_rules.py` & `.github/workflows/build-mobile.yml`)  
-> **Scope**: Android (API 28+, direct GitHub Releases APK) · iOS (iOS 17.0+, direct GitHub Releases unsigned IPA for sideloading)
+> Android 9+（API 28，GitHub Releases 直装 APK）· iOS 17+（未签名 IPA 自签侧载）。共享 `core/` Rust 内核，由 `scripts/garden_guard/mobile_rules.py` 与 `.github/workflows/build-mobile.yml` 守护。
 
-## 1. Core Positioning & OS Honesty Boundary
+## 1. 定位：不抢 VPN，诚实标注系统边界
 
-Mobile operating systems enforce two hard sandbox laws that no non-root/non-jailbreak app can bypass:
+手机系统只允许一个 VPN 在线，且第三方应用无法隐藏、关闭或修改官方 Claude App。因此手机端**不占用 VPN 槽位**，与 Shadowrocket / Clash / Surge / Loon / Sing-box 共存，分两条线：
 
-1. **Single Active VPN Slot**: Both Android (`VpnService`) and iOS (`NEPacketTunnelProvider`) permit only one active VPN tunnel at a time. Claiming the VPN slot conflicts with users' existing Shadowrocket, Clash (Mihomo), Surge, Loon, or Sing-box clients.
-2. **Strict App Sandbox**: Third-party apps cannot hide, terminate, modify environment variables (`TZ` / locale), or purge private sandboxes of the official Claude mobile app.
+- **伴侣雷达**：4 源纯净度、DNS / IPv6 泄露（区分「已暴露 / 不可达 / 无法判断」）、API 延迟、防护记录、守护者通行证、5 款客户端防泄露规则一键导出；Android 前台低功耗切网雷达；iOS 快捷指令「先检后开」与桌面小组件。
+- **Aegis 隔离浏览器**：每个空间独立数据容器（iOS 17 `WKWebsiteDataStore(forIdentifier:)`，Android `ProfileStore`），流量只经进程内 Rust 0ms 断流闸门。
 
-Therefore, Claude Shield Mobile adopts **Route B — Dual-Track Companion + Isolated Aegis Browser** without hijacking the VPN slot:
+红线：零 JS 伪装注入；系统 WebView 不支持 `ProfileStore` 时明确标注「多容器隔离不可用」；风险等级与桌面共用 `core/src/risk_level.rs`；不上传个人信息或网址。
 
-- **Track 1 (Official Claude App Co-op & Radar)**: 4-source IP purity audit, EDNS/IPv6 leak checks (distinguishing `exposed` / `unreachable` / `inconclusive`), API latency radar, local shield events, zero-PII Guardian Pass, one-click anti-leak rule generation for 5 major proxy clients (Shadowrocket / Clash-Mihomo / Surge / Loon / Sing-box), Android low-power foreground network-change radar, and iOS `App Intents` (Shortcuts check-then-open launcher & advisory app-open alert targeting the system network route) + `WidgetKit` status widgets (honestly surfacing App Group availability on unsigned sideloads).
-- **Track 2 (Built-in Aegis Multi-Space Browser with 0ms Local Gate)**: Native `WKWebView` (iOS 17+) / AndroidX `WebView` with physical per-space storage isolation, Space Purify, and an **in-process Rust `127.0.0.1` 0ms Fail-Closed Proxy Gate**.
-
-### Non-Negotiable Red Lines
-
-- **Zero JS Anti-Detect Shims**: Never inject JS hooks (`Object.defineProperty(Date`, `Intl.DateTimeFormat.prototype`, `delete window.RTCPeerConnection`) that anti-bot challenges (Cloudflare Turnstile) detect as tampering. Align `Accept-Language: en-US`, strip QUIC/UDP by routing Aegis traffic through the local TCP proxy gate, block Anthropic telemetry hosts in Rust, and **honestly report** mobile system timezone mismatches in audits.
-- **Zero Fake Multi-Container Claims**: On iOS 17+, every space binds a dedicated `WKWebsiteDataStore(forIdentifier: UUID)`. On Android, multi-space container isolation requires AndroidX WebKit `ProfileStore` (System WebView Chromium ≥ 119); if the device's system WebView lacks `ProfileStore`, the UI must explicitly mark multi-container isolation unavailable instead of pretending containers are isolated.
-- **Network Layer Only**: Shares `core/src/risk_level.rs` S/A/B/C/F thresholds verbatim. Never promises an account will not be banned; never uploads PII or browsing URLs.
-
----
-
-## 2. In-Process 0ms Fail-Closed Proxy Gate Dataflow
+## 2. 进程内 0ms 断流闸门
 
 ```text
-[Aegis WebView (per-space physical container)]
-        │  iOS 17+: WKWebsiteDataStore.proxyConfigurations
-        │  Android: androidx.webkit.ProxyController (atomic rebind + RST on space switch)
-        ▼
-[In-Process Rust MobileProxyGate (127.0.0.1:ephemeral)]
-        ├─ Gate != Open / VPN dropped / Exit IP drifted ──▶ 0ms TCP RST (SO_LINGER 1,0)
-        ├─ Blocked telemetry host / self-loop / QUIC    ──▶ Dropped before dial
-        └─ Verified Open ──▶ Mode A: SystemTunDirect (TCP enters active OS VPN TUN)
-                         └─▶ Mode B: Per-space authenticated Remote HTTP CONNECT / SOCKS5
+Aegis WebView ──(系统代理配置)──▶ Rust MobileProxyGate 127.0.0.1:随机端口
+   ├─ 未验证 / VPN 断开 / 出口漂移 ──▶ 立即 TCP RST
+   ├─ 遥测域名 / 自环 / QUIC        ──▶ 拨号前丢弃
+   └─ 已验证 ──▶ 走系统 VPN（TUN）或空间专属 HTTP / SOCKS5 上游
 ```
 
-- **Fail-Closed Default & Generation Guard**: Starts in `GateMode::FrozenSleep("mobile_unverified")` with a monotonic generation counter incremented on every start, freeze, trip, or rebind. Verification-driven opens require a matching `(space_id, generation)` tuple so delayed probes can never reopen a newly tripped or rebound gate.
-- **Anti-Local-Scan & Transport Protection**: `MobileProxyGate` blocks literal loopback, RFC1918, CGNAT, link-local, and ULA destinations even when open; in `SystemTunDirect` mode it also resolves hostnames and rejects any private/local DNS answer before dialing (while remote HTTP/SOCKS5 modes delegate domain resolution to the remote proxy to prevent local DNS leaks, relying on the remote proxy for remote-side private-IP filtering). Android `ProxyConfig.Builder` calls `removeImplicitRules()`. Authenticated non-loopback remote proxies require an active encrypted system VPN (`transport_protected: true`) so credentials never cross public Wi-Fi in plaintext.
-- **Atomic Space Switching**: Switching spaces freezes the gate, sends TCP `RST` to all live tunnels, rebinds the upstream slot, bumps the generation counter, and stays closed until re-verified.
-- **Hardware-Backed Credentials**: Optional per-space upstream SOCKS5/HTTP credentials are stored exclusively in **Android Keystore (`EncryptedSharedPreferences`)** and **iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`)** via staged alias commits (rollback on `ok: false`) — never persisted in plaintext config files or logged.
+- 默认关闭，每次启动、冻结、熔断、换绑都递增代号；只有 `(空间, 代号)` 匹配的验证结果才能放行，迟到的探测无法重新打开闸门。
+- 即使放行也拦截回环、内网、CGNAT、链路本地地址；带凭据的远程上游必须在系统 VPN 加密保护下才可使用。
+- 切换空间：冻结 → 断开全部连接 → 换绑 → 重新验证。
+- 上游凭据只存 Android Keystore / iOS Keychain（仅本机、首次解锁后），绝不明文落盘或写日志。
 
----
+## 3. 代码布局
 
-## 3. Monorepo Layout & Shared Code Strategy
+| 路径 | 内容 |
+|---|---|
+| `core/src/mobile/` | 闸门、上游、规则生成、扫码协同、手机探测（复用桌面 `purity` / `purity_score` / `gate_policy`） |
+| `mobile/core-ffi/` + `mobile/shared/ClaudeShieldMobileCore.h` | 防 panic 的 C ABI 与 Android JNI，头文件与 `lib.rs` 一一对应 |
+| `mobile/android/` | Kotlin + Jetpack Compose + AndroidX WebKit |
+| `mobile/ios/` | SwiftUI + WKWebView + App Intents + WidgetKit（XcodeGen `project.yml`） |
 
-```text
-core/src/mobile/                 # Pure Rust mobile engine (shared across unit tests, Android & iOS)
-  mod.rs                         # Exports, mobile config init, unified MobileRuntime
-  upstream.rs                    # MobileUpstream (SystemTunDirect / RemoteHttpConnect / RemoteSocks5) + redacted Debug
-  gate.rs                        # In-process 0ms MobileProxyGate (reuses gate_policy CAS + TCP RST + http_single)
-  rules.rs                       # 5-client anti-leak rule generator (Shadowrocket/Clash/Surge/Loon/Sing-box)
-  coop.rs                        # LAN QR desktop co-op payload codec (space benchmark import + phone-check URL parser)
-  probe_mobile.rs                # Direct-over-VPN 4-source purity, EDNS/IPv6 leak, latency & exit verification
+构建：推送 `v*` 标签后 CI 自动产出 APK 与未签名 IPA；本地见 `mobile/android/scripts/build-rust-android.sh`、`mobile/ios/scripts/build-rust-ios.sh`。
 
-mobile/
-  core-ffi/                      # Separate Rust crate (`staticlib` + `cdylib`) wrapping `claude-shield-core::mobile`
-    Cargo.toml                   # Keeps `core/Cargo.toml` macOS staticlib untouched; adds `jni` only on Android
-    src/lib.rs                   # Panic-safe `extern "C"` (`claude_shield_mobile_*`) + Android JNI exports
-  shared/
-    ClaudeShieldMobileCore.h     # Single C ABI header mirrored 1:1 with `mobile/core-ffi/src/lib.rs`
-  android/                       # Native Kotlin + Jetpack Compose + AndroidX WebKit (Gradle, API 28+)
-  ios/                           # Native SwiftUI (reusing macOS BoardUI tokens) + WKWebView + App Intents + WidgetKit (iOS 17+, XcodeGen `project.yml`)
-```
+## 4. iOS 侧载指南
 
----
-
-## 4. Phased Delivery & Verification Gates
-
-| Phase | Deliverable | Blocking Verification |
-| :--- | :--- | :--- |
-| **Phase 0** | `core/src/mobile/*`, `mobile/core-ffi/`, `mobile/shared/ClaudeShieldMobileCore.h`, `scripts/garden_guard/mobile_rules.py` | `./scripts/check.sh` (Rust clippy `-D warnings`, T0/T1/T2 tests, mobile FFI/risk/rule/zero-JS guardrails) + `cargo check` for `aarch64-linux-android` & `aarch64-apple-ios` |
-| **Phase 1** | `mobile/android/` (Compose BoardUI console, 5-client rules export, foreground `NetworkRadarService`, Aegis `ProfileStore` + `ProxyController` + Space Purify, LAN QR co-op) | Kotlin unit tests + GitHub Actions `ubuntu-latest` builds Rust `.so` (`arm64-v8a`, `x86_64`) + Gradle lint/test + Release `.apk` |
-| **Phase 2** | `mobile/ios/` (SwiftUI BoardUI console, iOS 17+ Aegis `WKWebsiteDataStore` + `ProxyConfiguration`, Space Purify, `App Intents` auto-gate shortcut, `WidgetKit` widget, LAN QR co-op) | GitHub Actions `macos-15` compiles `aarch64-apple-ios` staticlib + XcodeGen + builds unsigned `.ipa` |
+1. 从 Releases 下载 `Claude-Shield-v<版本>-iOS-unsigned.ipa`。
+2. 用 **AltStore / SideStore**（Apple ID 自签，免费账号需定期续签）或 **TrollStore**（仅支持的 iOS 版本，永久安装）打开 IPA 安装。
+3. 自签包没有 App Group 时，小组件会如实显示「不可用」而不是假数据。
+4. 不想侧载？直接用电脑端「扫码给手机体检」，无需安装任何应用。

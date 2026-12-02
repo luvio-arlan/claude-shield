@@ -6,8 +6,9 @@ use crate::probe::{
 use crate::purity_intel::{
     classify_ip_profile, fetch_scamalytics, fuse_fraud_scores, get_cached_phase2_intel,
     is_phase2_cacheable, is_provider_circuit_open, put_cached_phase2_intel, trip_provider_circuit,
-    CachedPhase2Intel, IpClassificationInput,
+    CachedPhase2Intel,
 };
+use crate::purity_fields::{IntelView, IpGeo};
 use crate::purity_score::{
     evaluate_purity_score, is_dns_verified, is_region_supported, timezones_match,
     PuritySignals,
@@ -288,236 +289,23 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     }
     let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipquery_val) =
         (phase2.scamalytics, phase2.proxycheck, phase2.ipapi, phase2.ipinfo, phase2.ipquery);
-
-    let ipapi_val = raw_ipapi_val
-        .filter(|v| v.get("status").and_then(|s| s.as_str()) == Some("success"));
+    let ipapi_val = raw_ipapi_val.filter(|v| v.get("status").and_then(|s| s.as_str()) == Some("success"));
     let pc_entry = proxycheck_val.as_ref().and_then(|v| v.get(&exit_ip));
-    let info_data = ipinfo_val.as_ref().and_then(|v| v.get("data"));
-
-    let country_code = claude_trace
-        .loc
-        .clone()
-        .or_else(|| ipapi_val.as_ref().and_then(|v| v.get("countryCode")).and_then(|x| x.as_str()).map(String::from))
-        .or_else(|| ippure_val.as_ref().and_then(|v| v.get("countryCode")).and_then(|x| x.as_str()).map(String::from))
-        .or_else(|| pc_entry.and_then(|v| v.get("isocode")).and_then(|x| x.as_str()).map(String::from))
-        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/location/country_code")).and_then(|x| x.as_str()).map(String::from))
-        .or_else(|| info_data.and_then(|v| v.get("country")).and_then(|x| x.as_str()).map(String::from))
-        .unwrap_or_else(|| "??".to_string())
-        .to_uppercase();
-
-    let country = ipapi_val
-        .as_ref()
-        .and_then(|v| v.get("country"))
-        .and_then(|x| x.as_str())
-        .or_else(|| ippure_val.as_ref().and_then(|v| v.get("country")).and_then(|x| x.as_str()))
-        .or_else(|| pc_entry.and_then(|v| v.get("country")).and_then(|x| x.as_str()))
-        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/location/country")).and_then(|x| x.as_str()))
-        .unwrap_or("Unknown")
-        .to_string();
-
-    let region = ipapi_val
-        .as_ref()
-        .and_then(|v| v.get("regionName"))
-        .and_then(|x| x.as_str())
-        .or_else(|| ippure_val.as_ref().and_then(|v| v.get("region")).and_then(|x| x.as_str()))
-        .or_else(|| info_data.and_then(|v| v.get("region")).and_then(|x| x.as_str()))
-        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/location/state")).and_then(|x| x.as_str()))
-        .unwrap_or("")
-        .to_string();
-
-    let city = ipapi_val
-        .as_ref()
-        .and_then(|v| v.get("city"))
-        .and_then(|x| x.as_str())
-        .or_else(|| ippure_val.as_ref().and_then(|v| v.get("city")).and_then(|x| x.as_str()))
-        .or_else(|| info_data.and_then(|v| v.get("city")).and_then(|x| x.as_str()))
-        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/location/city")).and_then(|x| x.as_str()))
-        .unwrap_or("Unknown")
-        .to_string();
-
-    let isp = ipapi_val
-        .as_ref()
-        .and_then(|v| v.get("isp"))
-        .and_then(|x| x.as_str())
-        .or_else(|| ippure_val.as_ref().and_then(|v| v.get("asOrganization")).and_then(|x| x.as_str()))
-        .or_else(|| pc_entry.and_then(|v| v.get("provider")).and_then(|x| x.as_str()))
-        .or_else(|| info_data.and_then(|v| v.pointer("/asn/name")).and_then(|x| x.as_str()))
-        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/isp/isp")).and_then(|x| x.as_str()))
-        .or_else(|| info_data.and_then(|v| v.get("org")).and_then(|x| x.as_str()))
-        .unwrap_or("Unknown ISP")
-        .to_string();
-
-    let asn = pc_entry
-        .and_then(|v| v.get("asn"))
-        .and_then(|x| x.as_str())
-        .map(String::from)
-        .or_else(|| {
-            info_data
-                .and_then(|v| v.pointer("/asn/asn"))
-                .and_then(|x| x.as_str())
-                .map(String::from)
-        })
-        .or_else(|| {
-            ipquery_val
-                .as_ref()
-                .and_then(|v| v.pointer("/isp/asn"))
-                .and_then(|x| x.as_str())
-                .map(String::from)
-        })
-        .or_else(|| {
-            ippure_val
-                .as_ref()
-                .and_then(|v| v.get("asn"))
-                .and_then(|x| x.as_u64())
-                .map(|n| format!("AS{}", n))
-        })
-        .unwrap_or_else(|| "Unknown".to_string());
-
-    let ip_timezone = ipapi_val
-        .as_ref()
-        .and_then(|v| v.get("timezone"))
-        .and_then(|x| x.as_str())
-        .or_else(|| ippure_val.as_ref().and_then(|v| v.get("timezone")).and_then(|x| x.as_str()))
-        .or_else(|| pc_entry.and_then(|v| v.get("timezone")).and_then(|x| x.as_str()))
-        .or_else(|| info_data.and_then(|v| v.get("timezone")).and_then(|x| x.as_str()))
-        .or_else(|| ipquery_val.as_ref().and_then(|v| v.pointer("/location/timezone")).and_then(|x| x.as_str()))
-        .map(String::from);
-
-    let scamalytics_score = scamalytics_info.as_ref().and_then(|s| s.score);
-    let is_blacklisted = scamalytics_info
-        .as_ref()
-        .map(|s| s.is_blacklisted_external)
-        .unwrap_or(false);
-
-    let ippure_fraud_score = ippure_val
-        .as_ref()
-        .and_then(|v| v.get("fraudScore"))
-        .and_then(|x| x.as_u64());
-    let ippure_res = ippure_val
-        .as_ref()
-        .and_then(|v| v.get("isResidential"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let is_broadcast = ippure_val
-        .as_ref()
-        .and_then(|v| v.get("isBroadcast"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-
-    let proxycheck_risk = pc_entry.and_then(|v| v.get("risk")).and_then(|x| x.as_u64());
-    let pc_proxy = pc_entry
-        .and_then(|v| v.get("proxy"))
-        .and_then(|x| x.as_str())
-        .map(|s| s.eq_ignore_ascii_case("yes"))
-        .unwrap_or(false);
-    let pc_type = pc_entry
-        .and_then(|v| v.get("type"))
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
-
-    let ipapi_hosting = ipapi_val
-        .as_ref()
-        .and_then(|v| v.get("hosting"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let ipapi_proxy = ipapi_val
-        .as_ref()
-        .and_then(|v| v.get("proxy"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let ipapi_mobile = ipapi_val
-        .as_ref()
-        .and_then(|v| v.get("mobile"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-
-    let info_asn_type = info_data
-        .and_then(|v| v.pointer("/asn/type"))
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
-    let info_company_type = info_data
-        .and_then(|v| v.pointer("/company/type"))
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
-    let info_vpn = info_data
-        .and_then(|v| v.pointer("/privacy/vpn"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let info_proxy = info_data
-        .and_then(|v| v.pointer("/privacy/proxy"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let info_relay = info_data
-        .and_then(|v| v.pointer("/privacy/relay"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let info_tor = info_data
-        .and_then(|v| v.pointer("/privacy/tor"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let info_hosting = info_data
-        .and_then(|v| v.pointer("/privacy/hosting"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let is_anycast = info_data
-        .and_then(|v| v.get("is_anycast"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-
-    let ipquery_risk = ipquery_val
-        .as_ref()
-        .and_then(|v| v.pointer("/risk/risk_score"))
-        .and_then(|x| x.as_u64());
-    let ipquery_vpn = ipquery_val
-        .as_ref()
-        .and_then(|v| v.pointer("/risk/is_vpn"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let ipquery_proxy = ipquery_val
-        .as_ref()
-        .and_then(|v| v.pointer("/risk/is_proxy"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let ipquery_tor = ipquery_val
-        .as_ref()
-        .and_then(|v| v.pointer("/risk/is_tor"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let ipquery_datacenter = ipquery_val
-        .as_ref()
-        .and_then(|v| v.pointer("/risk/is_datacenter"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let ipquery_mobile = ipquery_val
-        .as_ref()
-        .and_then(|v| v.pointer("/risk/is_mobile"))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-
-    let profile = classify_ip_profile(&IpClassificationInput {
-        ippure_res,
-        pc_proxy,
-        pc_type,
-        ipapi_hosting,
-        ipapi_proxy,
-        ipapi_mobile,
-        info_asn_type,
-        info_company_type,
-        info_vpn,
-        info_proxy,
-        info_relay,
-        info_tor,
-        info_hosting,
-        ipquery_vpn,
-        ipquery_proxy,
-        ipquery_tor,
-        ipquery_datacenter,
-        ipquery_mobile,
-        scamalytics_vpn: scamalytics_info.as_ref().map(|s| s.is_vpn).unwrap_or(false),
-        scamalytics_proxy: scamalytics_info.as_ref().map(|s| s.is_proxy).unwrap_or(false),
-        scamalytics_tor: scamalytics_info.as_ref().map(|s| s.is_tor).unwrap_or(false),
-        scamalytics_server: scamalytics_info.as_ref().map(|s| s.is_server).unwrap_or(false),
-    });
+    let intel = IntelView {
+        trace_loc: claude_trace.loc.as_deref(),
+        ipapi: ipapi_val.as_ref(),
+        ippure: ippure_val.as_ref(),
+        pc: pc_entry,
+        info: ipinfo_val.as_ref().and_then(|v| v.get("data")),
+        ipquery: ipquery_val.as_ref(),
+        scam: scamalytics_info.as_ref(),
+    };
+    let IpGeo { country_code, country, region, city, isp, asn, ip_timezone } = intel.geo();
+    let (scamalytics_score, is_blacklisted) = (intel.scamalytics_score(), intel.is_blacklisted());
+    let (ippure_fraud_score, proxycheck_risk, ipquery_risk) =
+        (intel.ippure_fraud_score(), intel.proxycheck_risk(), intel.ipquery_risk());
+    let (is_broadcast, is_anycast) = (intel.is_broadcast(), intel.is_anycast());
+    let profile = classify_ip_profile(&intel.classification());
 
     let combined_fraud_score = fuse_fraud_scores(
         scamalytics_score,

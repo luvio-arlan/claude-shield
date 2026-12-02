@@ -179,6 +179,45 @@ pub(crate) struct PuritySignals<'a> {
     pub geo_mismatch_detail: Option<&'a str>,
 }
 
+/// Number of third-party fraud engines that actually answered.
+pub(crate) fn count_fraud_sources(scores: [Option<u64>; 4]) -> usize {
+    scores.into_iter().flatten().count()
+}
+
+/// The ONE fraud-score penalty curve shared by desktop and mobile (capped at 35). An external
+/// blacklist hit is already worth -25, so the fused score adds at most 12 on top of it.
+pub(crate) fn fraud_penalty(fraud: u64, blacklisted: bool) -> i32 {
+    let pen = match fraud {
+        0..=15 => 0,
+        16..=35 => (((fraud - 15) as f64) * 0.35).ceil() as i32,
+        36..=60 => 7 + (((fraud - 35) as f64) * 0.55).round() as i32,
+        _ => (21 + (((fraud - 60) as f64) * 0.35).round() as i32).min(35),
+    };
+    if blacklisted { pen.min(12) } else { pen }
+}
+
+pub(crate) fn fraud_severity(fraud: u64) -> &'static str {
+    match fraud {
+        0..=15 => "good",
+        16..=60 => "warn",
+        _ => "critical",
+    }
+}
+
+/// Zero-fake coverage cap: with no fraud engine answering the grade is capped at B, with one at A.
+pub(crate) fn apply_intel_coverage(score: &mut i32, factors: &mut Vec<RiskFactor>, sources: usize, blacklisted: bool, sources_note: &str) {
+    if blacklisted || sources > 1 {
+        return;
+    }
+    let (pen, cap, title, detail) = if sources == 0 {
+        (12, 77, "风险情报源暂不可达", "四家第三方风控数据库均未返回结果，已限制评级上限以防误判".to_string())
+    } else {
+        (5, 85, "风险情报源覆盖偏低", if sources_note.is_empty() { "仅 1 家风控源返回结果，暂无法评为 S 级".to_string() } else { format!("仅 1 家风控源返回结果（{}），暂无法评为 S 级", sources_note) })
+    };
+    *score = (*score - pen).min(cap);
+    factors.push(RiskFactor { severity: "warn".to_string(), title: title.to_string(), detail, penalty: -pen });
+}
+
 fn format_fraud_sources(s: &PuritySignals<'_>) -> String {
     let mut parts = Vec::with_capacity(4);
     if let Some(v) = s.scamalytics_score {
@@ -398,67 +437,19 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
         });
     }
 
-    let fraud_sources_count = [
-        s.scamalytics_score,
-        s.proxycheck_risk,
-        s.ipquery_risk,
-        s.ippure_fraud_score,
-    ]
-    .into_iter()
-    .flatten()
-    .count();
-
+    let fraud_sources_count = count_fraud_sources([s.scamalytics_score, s.proxycheck_risk, s.ipquery_risk, s.ippure_fraud_score]);
     if let Some(fraud) = s.combined_fraud_score {
-        let mut pen = if fraud <= 15 {
-            0
-        } else if fraud <= 35 {
-            (((fraud - 15) as f64) * 0.35).ceil() as i32
-        } else if fraud <= 60 {
-            7 + (((fraud - 35) as f64) * 0.55).round() as i32
-        } else {
-            (21 + (((fraud - 60) as f64) * 0.35).round() as i32).min(35)
+        let pen = fraud_penalty(fraud, s.is_blacklisted);
+        let title = match fraud {
+            0..=15 => format!("多源欺诈风险极低: {}/100", fraud),
+            16..=35 => format!("多源欺诈风险偏低: {}/100", fraud),
+            36..=60 => format!("多源欺诈风险偏高: {}/100", fraud),
+            _ => format!("多源欺诈高危预警: {}/100", fraud),
         };
-        // Avoid double-penalizing external blacklist (already deducted -25 above).
-        if s.is_blacklisted {
-            pen = pen.min(12);
-        }
-        let (sev, title) = if fraud <= 15 {
-            ("good", format!("多源欺诈风险极低: {}/100", fraud))
-        } else if fraud <= 35 {
-            ("warn", format!("多源欺诈风险偏低: {}/100", fraud))
-        } else if fraud <= 60 {
-            ("warn", format!("多源欺诈风险偏高: {}/100", fraud))
-        } else {
-            ("critical", format!("多源欺诈高危预警: {}/100", fraud))
-        };
-        if pen > 0 {
-            score -= pen;
-        }
-        factors.push(RiskFactor {
-            severity: sev.to_string(),
-            title,
-            detail: format_fraud_sources(s),
-            penalty: -pen,
-        });
+        score -= pen;
+        factors.push(RiskFactor { severity: fraud_severity(fraud).to_string(), title, detail: format_fraud_sources(s), penalty: -pen });
     }
-
-    if fraud_sources_count == 0 && !s.is_blacklisted {
-        score = (score - 12).min(77);
-        factors.push(RiskFactor {
-            severity: "warn".to_string(),
-            title: "风险情报源暂不可达".to_string(),
-            detail: "四家第三方风控数据库均未返回结果，已限制评级上限以防误判".to_string(),
-            penalty: -12,
-        });
-    } else if fraud_sources_count == 1 && !s.is_blacklisted {
-        score = (score - 5).min(85);
-        factors.push(RiskFactor {
-            severity: "warn".to_string(),
-            title: "风险情报源覆盖偏低".to_string(),
-            detail: format!("仅 1 家风控源返回结果（{}），暂无法评为 S 级", format_fraud_sources(s)),
-            penalty: -5,
-        });
-    }
+    apply_intel_coverage(&mut score, &mut factors, fraud_sources_count, s.is_blacklisted, &format_fraud_sources(s));
 
     if s.ip_timezone.is_none() {
         factors.push(RiskFactor {
@@ -509,6 +500,21 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_fraud_curve_and_coverage_cap_are_monotonic_and_honest() {
+        let pens: Vec<i32> = [0, 15, 16, 35, 36, 60, 61, 100].iter().map(|&f| fraud_penalty(f, false)).collect();
+        assert_eq!(pens, vec![0, 0, 1, 7, 8, 21, 21, 35]);
+        assert!(pens.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(fraud_penalty(100, true), 12);
+        assert_eq!((fraud_severity(15), fraud_severity(60), fraud_severity(61)), ("good", "warn", "critical"));
+        let (mut score, mut f) = (100, Vec::new());
+        apply_intel_coverage(&mut score, &mut f, 0, false, "");
+        assert_eq!((score, f.len()), (77, 1));
+        let (mut score, mut f) = (100, Vec::new());
+        apply_intel_coverage(&mut score, &mut f, 2, false, "");
+        assert_eq!((score, f.len()), (100, 0));
+    }
 
     fn base_signals<'a>(dns: &'a DnsProbeInfo) -> PuritySignals<'a> {
         PuritySignals {

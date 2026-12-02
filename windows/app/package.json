@@ -1,7 +1,7 @@
 {
   "name": "claude-shield-windows",
   "private": true,
-  "version": "4.5.8",
+  "version": "5.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

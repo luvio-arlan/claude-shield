@@ -1,6 +1,6 @@
 [package]
 name = "claude-shield"
-version = "4.5.8"
+version = "5.0.0"
 edition = "2021"
 
 [[bin]]

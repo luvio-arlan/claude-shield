@@ -2,10 +2,84 @@
 //! request per connection, so a keep-alive client can never pipeline a second request (for
 //! example to a telemetry host) past the host/telemetry policy.
 
-use crate::gate_policy::rewrite_http_head_connection_close;
-use tokio::io::AsyncReadExt;
+use crate::gate_policy::{abort_tcp_stream, rewrite_http_head_connection_close};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
+
+/// A fully read HTTP/1.x request head: `bytes[..end]` is the head, `bytes[end..]` already-read body.
+pub(crate) struct HttpHead {
+    pub bytes: Vec<u8>,
+    pub end: usize,
+    pub method: String,
+    pub target: String,
+}
+
+/// Reads one request head within `deadline` and `max` bytes (shared by desktop and mobile gates).
+/// Answers 431 / 400 itself and returns `None` on oversize, timeout, EOF or a malformed request line.
+pub(crate) async fn read_http_head(client: &mut TcpStream, first: &[u8], max: usize, deadline: Duration) -> Option<HttpHead> {
+    let mut bytes = Vec::with_capacity(first.len().max(512));
+    bytes.extend_from_slice(first);
+    let until = Instant::now() + deadline;
+    let mut chunk = [0u8; 1024];
+    let mut scan_from = 0usize;
+    let end = loop {
+        // Incremental scan: only re-check the new tail (+3 overlap bytes), never O(n^2) rescans.
+        if let Some(pos) = bytes[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            break scan_from + pos + 4;
+        }
+        scan_from = bytes.len().saturating_sub(3);
+        if bytes.len() >= max {
+            let _ = client.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n").await;
+            return None;
+        }
+        let rem = until.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return None;
+        }
+        match tokio::time::timeout(rem, client.read(&mut chunk)).await {
+            Ok(Ok(n)) if n > 0 => bytes.extend_from_slice(&chunk[..n]),
+            _ => return None,
+        }
+    };
+    let line = String::from_utf8_lossy(&bytes[..end]).lines().next().unwrap_or("").to_string();
+    let mut parts = line.split_whitespace();
+    let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
+    if method.is_empty() || target.is_empty() {
+        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n").await;
+        return None;
+    }
+    Some(HttpHead { bytes, end, method, target })
+}
+
+/// The shared tunnel body of both gates: relay until done or until the 0ms cut fires, then RST
+/// both sockets on a cut. `single_request_body` bounds plain HTTP to exactly one request.
+pub(crate) async fn relay_until_cut(
+    mut client: TcpStream,
+    mut upstream: TcpStream,
+    mut cut_rx: watch::Receiver<u64>,
+    single_request_body: Option<u64>,
+    active: &AtomicUsize,
+    buf: usize,
+) {
+    active.fetch_add(1, Ordering::Relaxed);
+    let was_cut = if let Some(body) = single_request_body {
+        relay_single_http_request(&mut client, &mut upstream, body, &mut cut_rx, buf).await
+    } else {
+        tokio::select! {
+            biased;
+            _ = cut_rx.changed() => true,
+            _ = tokio::io::copy_bidirectional_with_sizes(&mut client, &mut upstream, buf, buf) => false,
+        }
+    };
+    active.fetch_sub(1, Ordering::Relaxed);
+    if was_cut {
+        abort_tcp_stream(client);
+        abort_tcp_stream(upstream);
+    }
+}
 
 /// Body length of a plain-HTTP request head (`Content-Length`, else 0). `None` for framings the
 /// gate cannot bound (`Transfer-Encoding`, repeated/invalid/conflicting `Content-Length`).

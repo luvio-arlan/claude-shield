@@ -39,6 +39,7 @@ pub mod proc_audit;
 pub mod profiles;
 pub mod proxy_gate;
 pub mod purity;
+pub mod purity_fields;
 pub mod purity_intel;
 pub mod purity_score;
 pub mod risk_level;

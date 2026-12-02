@@ -2,6 +2,7 @@
 //! Uses `crate::risk_level::level_for` and `unknown_level()` verbatim — zero fake green.
 
 use crate::purity::{DnsProbeInfo, RiskFactor};
+use crate::purity_score::{apply_intel_coverage, count_fraud_sources, fraud_penalty, fraud_severity};
 use crate::risk_level::level_for;
 
 pub(crate) struct MobileScoreSignals<'a> {
@@ -175,54 +176,19 @@ pub(crate) fn evaluate_mobile_score(
         });
     }
 
-    let fraud_sources = [
-        s.scamalytics_score,
-        s.proxycheck_risk,
-        s.ipquery_risk,
-        s.ippure_fraud_score,
-    ]
-    .into_iter()
-    .flatten()
-    .count();
+    let fraud_sources = count_fraud_sources([s.scamalytics_score, s.proxycheck_risk, s.ipquery_risk, s.ippure_fraud_score]);
     if let Some(fraud) = s.combined_fraud_score {
-        let mut pen = if fraud <= 15 {
-            0
-        } else if fraud <= 35 {
-            (((fraud - 15) as f64) * 0.35).ceil() as i32
-        } else if fraud <= 60 {
-            7 + (((fraud - 35) as f64) * 0.55).round() as i32
-        } else {
-            (21 + (((fraud - 60) as f64) * 0.35).round() as i32).min(35)
-        };
-        if s.is_blacklisted {
-            pen = pen.min(12);
-        }
+        let pen = fraud_penalty(fraud, s.is_blacklisted);
         score -= pen;
-        let sev = if fraud <= 15 {
-            "good"
-        } else if fraud <= 60 {
-            "warn"
-        } else {
-            "critical"
-        };
         factors.push(RiskFactor {
-            severity: sev.into(),
+            severity: fraud_severity(fraud).into(),
             title: format!("多源欺诈风险评估: {}/100", fraud),
             detail: format!("已汇聚 {} 个风控情报源", fraud_sources),
             penalty: -pen,
         });
     }
-    if fraud_sources == 0 && !s.is_blacklisted {
-        score = (score - 12).min(77);
-        factors.push(RiskFactor {
-            severity: "warn".into(),
-            title: "风险情报源暂不可达".into(),
-            detail: "第三方风控库未返回结果，已限制评级上限以防误判".into(),
-            penalty: -12,
-        });
-    } else if fraud_sources == 1 && !s.is_blacklisted {
-        score = (score - 5).min(85);
-    }
+    apply_intel_coverage(&mut score, &mut factors, fraud_sources, s.is_blacklisted, "");
+
 
     match (
         s.ip_timezone,

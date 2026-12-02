@@ -34,6 +34,17 @@ pub(crate) struct RawAuditEntry {
     pub(crate) action: &'static str,
 }
 
+/// Bounded audit ring shared by the desktop and mobile gates (oldest entry evicted at `cap`).
+pub(crate) fn push_audit(log: &std::sync::Mutex<VecDeque<RawAuditEntry>>, cap: usize, host: &str, port: u16, proto: &'static str, action: &'static str) {
+    let unix_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    if let Ok(mut q) = log.lock() {
+        if q.len() >= cap {
+            q.pop_front();
+        }
+        q.push_back(RawAuditEntry { unix_secs, host: host.to_string(), port, proto, action });
+    }
+}
+
 pub(crate) fn format_recent_audit(q: &VecDeque<RawAuditEntry>, limit: usize) -> Vec<GateAuditEntry> {
     q.iter()
         .rev()
