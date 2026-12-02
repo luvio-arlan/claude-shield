@@ -9,8 +9,14 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
     var onBeforeClose: ((AegisWindowController) -> Void)?
     var onClose: ((AegisWindowController) -> Void)?
 
-    init(guardian: AegisGuard, urls: [URL?], cascadeFrom previous: NSWindow?, deferBackgroundTabs: Bool = false) {
-        model = AegisWindowModel(guardian: guardian, urls: urls, deferBackgroundTabs: deferBackgroundTabs)
+    init(
+        guardian: AegisGuard,
+        urls: [URL?],
+        cascadeFrom previous: NSWindow?,
+        deferBackgroundTabs: Bool = false,
+        isPrivate: Bool = false
+    ) {
+        model = AegisWindowModel(guardian: guardian, urls: urls, deferBackgroundTabs: deferBackgroundTabs, isPrivate: isPrivate)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -28,7 +34,7 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 720, height: 480)
         window.collectionBehavior = [.fullScreenPrimary, .managed]
-        window.title = "Aegis"
+        window.title = isPrivate ? "无痕 · Aegis" : "Aegis"
         let host = NSHostingController(rootView: AegisBrowserView(model: model, guardian: guardian))
         host.sizingOptions = []
         host.safeAreaRegions = []
@@ -37,27 +43,29 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         model.window = window
         model.onEmpty = { [weak window] in window?.close() }
-        placeWindow(window, cascadeFrom: previous)
+        placeWindow(window, cascadeFrom: previous, persistFrame: !isPrivate)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    private func placeWindow(_ window: NSWindow, cascadeFrom previous: NSWindow?) {
+    private func placeWindow(_ window: NSWindow, cascadeFrom previous: NSWindow?, persistFrame: Bool) {
         if let previous {
             let origin = NSPoint(x: previous.frame.minX + 28, y: previous.frame.maxY - 28)
             window.setFrame(NSRect(origin: .zero, size: previous.frame.size), display: false)
             window.setFrameTopLeftPoint(origin)
             return
         }
-        if !window.setFrameUsingName("AegisMainWindow"),
+        if !(persistFrame && window.setFrameUsingName("AegisMainWindow")),
            let screen = NSScreen.main ?? NSScreen.screens.first {
             let vf = screen.visibleFrame
             let w = min(1280, vf.width - 80)
             let h = min(840, vf.height - 60)
             window.setFrame(NSRect(x: vf.midX - w / 2, y: vf.midY - h / 2, width: w, height: h), display: false)
         }
-        window.setFrameAutosaveName("AegisMainWindow")
+        if persistFrame {
+            window.setFrameAutosaveName("AegisMainWindow")
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

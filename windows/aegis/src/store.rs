@@ -123,6 +123,7 @@ pub struct AegisStore {
     profile_id: String,
     loaded_profile_id: Option<String>,
     changed_before_load: bool,
+    read_only: bool,
     pub search_engine: SearchEngine,
     pub favorites: Vec<AegisFavorite>,
     pub bookmarks: Vec<AegisBookmark>,
@@ -182,6 +183,7 @@ impl AegisStore {
             profile_id: "primary".to_string(),
             loaded_profile_id: None,
             changed_before_load: false,
+            read_only: false,
             search_engine: SearchEngine::Google,
             favorites: Self::default_favorites(),
             bookmarks: Vec::new(),
@@ -196,6 +198,15 @@ impl AegisStore {
 
     pub fn is_loaded(&self) -> bool {
         self.loaded_profile_id.as_deref() == Some(self.profile_id.as_str())
+    }
+
+    /// Private-window invariant: loads shortcuts read-only and refuses every visit/disk write.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     pub fn store_file_path(&self, pid: &str) -> PathBuf {
@@ -287,7 +298,11 @@ impl AegisStore {
     }
 
     /// LOAD-BEFORE-SAVE INVARIANT: refuses to write to disk until `loaded_profile_id == profile_id`.
+    /// Also refuses all writes in `read_only` mode (Private Windows never mutate `store.json`).
     pub fn save_if_loaded(&mut self) -> Result<bool, String> {
+        if self.read_only {
+            return Ok(false);
+        }
         if self.loaded_profile_id.as_deref() != Some(self.profile_id.as_str()) {
             self.changed_before_load = true;
             return Ok(false);
@@ -311,6 +326,9 @@ impl AegisStore {
     }
 
     pub fn record_visit(&mut self, raw_url: &str, title: &str) {
+        if self.read_only {
+            return;
+        }
         let Some(parsed) = parse_url(raw_url) else {
             return;
         };
@@ -615,6 +633,28 @@ mod tests {
             resolve_omnibox_input("aegis browser", SearchEngine::GitHub),
             Some("https://github.com/search?q=aegis+browser".to_string())
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_only_private_store_never_records_visits_or_writes_disk() {
+        let dir = temp_store_dir("readonly");
+        let mut normal = AegisStore::new_in_dir(dir.clone());
+        normal.load_profile("primary");
+        normal.toggle_bookmark("https://claude.ai/", "Claude");
+        let disk_before = fs::read_to_string(normal.store_file_path("primary")).expect("disk before");
+
+        let mut priv_store = AegisStore::new_in_dir(dir.clone());
+        priv_store.set_read_only(true);
+        priv_store.load_profile("primary");
+        assert!(priv_store.is_read_only());
+        assert!(priv_store.is_bookmarked("https://claude.ai/"));
+        priv_store.record_visit("https://secret.example.com/", "Secret");
+        assert!(priv_store.history.is_empty());
+        assert_eq!(priv_store.save_if_loaded(), Ok(false));
+
+        let disk_after = fs::read_to_string(normal.store_file_path("primary")).expect("disk after");
+        assert_eq!(disk_before, disk_after);
         let _ = fs::remove_dir_all(&dir);
     }
 }

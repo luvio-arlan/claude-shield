@@ -2,10 +2,11 @@
 //! path containment inside `%LocalAppData%\ClaudeShield\AegisProfiles\<store_uuid>`.
 
 use crate::cli::is_canonical_uuid;
-use crate::core_client::aegis_profiles_root;
+use crate::core_client::{aegis_ephemeral_root, aegis_profiles_root};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PurgeResult {
@@ -216,6 +217,128 @@ pub fn run_headless_purge(store_uuid: &str) -> PurgeResult {
     purge_store_under(&root, store_uuid)
 }
 
+/// Validates ephemeral Private Window folder tags (`private-<ascii lowercase alnum/dash>`, len 10..=64).
+pub fn is_safe_ephemeral_tag(tag: &str) -> bool {
+    let t = tag.trim();
+    t.starts_with("private-")
+        && (10..=64).contains(&t.len())
+        && t.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+/// Generate a unique process-scoped ephemeral session tag for a Private Window.
+pub fn make_ephemeral_session_tag() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("private-{}-{:x}", std::process::id(), nanos)
+}
+
+/// Strictly jail `<root>/<ephemeral_tag>` with zero `..`, symlinks, or NTFS reparse points.
+pub fn resolve_jailed_ephemeral_dir(root: &Path, tag: &str) -> Result<PathBuf, String> {
+    let clean = tag.trim();
+    if !is_safe_ephemeral_tag(clean) {
+        return Err(format!("rejected unsafe ephemeral tag: {}", clean));
+    }
+    if let Ok(meta) = fs::symlink_metadata(root) {
+        if is_symlink_or_reparse(&meta) {
+            return Err(format!(
+                "refused ephemeral root symlink/reparse point: {}",
+                root.display()
+            ));
+        }
+    }
+    let candidate = root.join(clean);
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("path traversal detected in ephemeral target".to_string());
+    }
+    let leaf = candidate
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "missing ephemeral leaf".to_string())?;
+    if leaf != clean {
+        return Err("ephemeral leaf name mismatch".to_string());
+    }
+    if root.exists() {
+        let canon_root = fs::canonicalize(root)
+            .map_err(|e| format!("failed to canonicalize ephemeral root: {}", e))?;
+        let parent = candidate
+            .parent()
+            .ok_or_else(|| "ephemeral target has no parent".to_string())?;
+        let canon_parent = fs::canonicalize(parent)
+            .map_err(|e| format!("failed to canonicalize ephemeral parent: {}", e))?;
+        if canon_parent != canon_root {
+            return Err("ephemeral target escaped root".to_string());
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(&candidate) {
+        if is_symlink_or_reparse(&meta) {
+            return Err(format!(
+                "refused to follow ephemeral symlink/reparse point: {}",
+                candidate.display()
+            ));
+        }
+    }
+    Ok(candidate)
+}
+
+/// Remove one ephemeral Private Window directory safely (no symlink/reparse traversal).
+pub fn purge_ephemeral_under(root: &Path, tag: &str) -> bool {
+    let Ok(target) = resolve_jailed_ephemeral_dir(root, tag) else {
+        return false;
+    };
+    if fs::symlink_metadata(&target).is_err() {
+        return true;
+    }
+    remove_dir_safe_recursive(&target).is_ok() && fs::symlink_metadata(&target).is_err()
+}
+
+/// Sweep stale orphaned `private-*` ephemeral folders under `root` (skipping `active_tag`).
+/// Locked folders held by sibling running private windows fail gracefully and are left intact.
+pub fn sweep_stale_ephemeral_under(root: &Path, active_tag: Option<&str>) -> usize {
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return 0;
+    };
+    if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(tag) = name.to_str() else {
+            continue;
+        };
+        if active_tag == Some(tag) || !is_safe_ephemeral_tag(tag) {
+            continue;
+        }
+        if purge_ephemeral_under(root, tag) {
+            removed = removed.saturating_add(1);
+        }
+    }
+    removed
+}
+
+pub fn cleanup_ephemeral_session(tag: &str) -> bool {
+    let Some(root) = aegis_ephemeral_root() else {
+        return false;
+    };
+    purge_ephemeral_under(&root, tag)
+}
+
+pub fn sweep_stale_ephemeral_sessions(active_tag: Option<&str>) -> usize {
+    let Some(root) = aegis_ephemeral_root() else {
+        return 0;
+    };
+    sweep_stale_ephemeral_under(&root, active_tag)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +409,27 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&victim);
+    }
+
+    #[test]
+    fn ephemeral_private_purge_and_stale_sweep_are_jailed_and_preserve_active() {
+        let root = temp_root("ephemeral");
+        assert!(resolve_jailed_ephemeral_dir(&root, "../escape").is_err());
+        assert!(resolve_jailed_ephemeral_dir(&root, "primary").is_err());
+        assert!(resolve_jailed_ephemeral_dir(&root, "private-bad/slash").is_err());
+
+        let stale = "private-1001-deadbeef";
+        let active = "private-2002-cafebabe";
+        fs::create_dir_all(root.join(stale).join("EBWebView")).expect("mkdir stale");
+        fs::write(root.join(stale).join("EBWebView/lock"), b"x").expect("write stale");
+        fs::create_dir_all(root.join(active).join("EBWebView")).expect("mkdir active");
+
+        assert_eq!(sweep_stale_ephemeral_under(&root, Some(active)), 1);
+        assert!(!root.join(stale).exists());
+        assert!(root.join(active).exists());
+
+        assert!(purge_ephemeral_under(&root, active));
+        assert!(!root.join(active).exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

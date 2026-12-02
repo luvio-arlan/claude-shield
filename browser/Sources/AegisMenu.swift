@@ -49,6 +49,7 @@ enum AegisMenu {
         let m = NSMenu()
         m.addItem(item("新建标签页", #selector(AegisAppDelegate.newTab(_:)), "t", target: t))
         m.addItem(item("新建窗口", #selector(AegisAppDelegate.newWindow(_:)), "n", target: t))
+        m.addItem(item("新建无痕窗口", #selector(AegisAppDelegate.newPrivateWindow(_:)), "n", [.command, .shift], target: t))
         m.addItem(item("打开网址…", #selector(AegisAppDelegate.openLocation(_:)), "l", target: t))
         m.addItem(.separator())
         m.addItem(item("关闭标签页", #selector(AegisAppDelegate.closeTab(_:)), "w", target: t))

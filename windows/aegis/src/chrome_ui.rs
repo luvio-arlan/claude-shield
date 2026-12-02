@@ -47,6 +47,7 @@ pub struct ChromeStatePayload {
     pub search_engine: String,
     pub find_visible: bool,
     pub dark_mode: bool,
+    pub is_private: bool,
 }
 
 /// Commands posted from the top Chrome Strip WebView2 to the Win32 shell via `window.chrome.webview.postMessage`.
@@ -54,6 +55,7 @@ pub struct ChromeStatePayload {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ChromeCommand {
     NewTab,
+    NewPrivateWindow,
     CloseTab { id: u64 },
     SelectTab { id: u64 },
     GoBack,
@@ -102,6 +104,9 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
     --warn: #b45309;
     --danger: #b91c1c;
     --pill: #e8e3d8;
+    --private: #6d4cd1;
+    --private-soft: rgba(109, 76, 209, 0.12);
+    --private-strip: rgba(109, 76, 209, 0.06);
   }}
   [data-theme="dark"] {{
     --bg: #17181b;
@@ -115,7 +120,13 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
     --warn: #fbbf24;
     --danger: #f87171;
     --pill: #2c2f36;
+    --private: #a78bfa;
+    --private-soft: rgba(167, 139, 250, 0.18);
+    --private-strip: rgba(167, 139, 250, 0.09);
   }}
+  [data-private="true"] .tabs-bar {{ background: var(--private-strip); }}
+  .private-badge {{ display: none; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--private-soft); border: 1px solid var(--private); color: var(--private); font-size: 11px; font-weight: 600; margin-right: 4px; white-space: nowrap; }}
+  [data-private="true"] .private-badge {{ display: inline-flex; }}
   * {{ box-sizing: border-box; user-select: none; margin: 0; padding: 0; }}
   body {{
     font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
@@ -267,6 +278,7 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
 </head>
 <body>
   <div class="tabs-bar" id="tabs-bar">
+    <span class="private-badge" id="private-badge" title="无痕模式：本地仅存内存、关窗即毁（共用当前空间出口 IP）">无痕</span>
     <button class="icon-btn" id="new-tab-btn" title="新建标签页 (Ctrl+T)">＋</button>
   </div>
   <div class="toolbar">
@@ -284,6 +296,9 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
     </button>
     <button class="pill" id="space-pill" title="当前身份空间">
       <span id="space-text">主力空间</span>
+    </button>
+    <button class="icon-btn" id="btn-private" title="新建无痕窗口 (Ctrl+Shift+N)">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
     </button>
     <button class="icon-btn" id="btn-downloads" title="下载记录">⬇</button>
   </div>
@@ -308,6 +323,7 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
   document.getElementById('btn-fwd').onclick = () => send({{ cmd: 'go_forward' }});
   document.getElementById('btn-reload').onclick = () => send({{ cmd: 'reload' }});
   document.getElementById('btn-bookmark').onclick = () => send({{ cmd: 'toggle_bookmark' }});
+  document.getElementById('btn-private').onclick = () => send({{ cmd: 'new_private_window' }});
   document.getElementById('btn-downloads').onclick = () => send({{ cmd: 'show_downloads' }});
   document.getElementById('shield-badge').onclick = () => send({{ cmd: 'recheck_exit' }});
   document.getElementById('space-pill').onclick = () => send({{ cmd: 'open_console' }});
@@ -333,6 +349,7 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
   window.__aegisFocusFind = () => {{ findBar.classList.add('visible'); findInput.focus(); findInput.select(); }};
   window.__aegisUpdate = state => {{
     document.documentElement.setAttribute('data-theme', state.dark_mode ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-private', state.is_private ? 'true' : 'false');
     const bar = document.getElementById('tabs-bar');
     const newBtn = document.getElementById('new-tab-btn');
     Array.from(bar.querySelectorAll('.tab')).forEach(el => el.remove());
@@ -507,8 +524,34 @@ pub fn render_start_page_html(
     engine: SearchEngine,
     favorites: &[AegisFavorite],
     dark_mode: bool,
+    is_private: bool,
+    exit_ip: &str,
 ) -> String {
     let theme_attr = if dark_mode { "dark" } else { "light" };
+    let heading = if is_private { "Aegis 无痕模式" } else { "Aegis" };
+    let safe_ip = if exit_ip.trim().is_empty() { "当前空间出口" } else { exit_ip.trim() };
+    let meta_text = if is_private {
+        format!(
+            "无痕内存容器（关窗即毁）· 共用「{}」出口（{}）· 隔离护盾 {}/6",
+            escape_html(space_name),
+            escape_html(safe_ip),
+            shield_count
+        )
+    } else {
+        format!(
+            "当前空间：{} · 隔离护盾 {}/6 · 零云端联想",
+            escape_html(space_name),
+            shield_count
+        )
+    };
+    let private_banner = if is_private {
+        format!(
+            r#"<div class="notice"><strong>与当前空间共用出口 IP（{}）</strong>：无痕窗口已继承全套 6 项防泄露护盾且不触碰主力号登录态，本地 Cookie、缓存与历史关窗即毁，但不会更换出口 IP。适合临时使用其他正常账号，如需隔离高危账号请新建独立身份空间。</div>"#,
+            escape_html(safe_ip)
+        )
+    } else {
+        String::new()
+    };
     let mut fav_html = String::new();
     for fav in favorites {
         fav_html.push_str(&format!(
@@ -624,13 +667,15 @@ pub fn render_start_page_html(
   .tile:hover {{ border-color: var(--accent); }}
   .tile-title {{ font-size: 13.5px; font-weight: 600; margin-bottom: 4px; }}
   .tile-sub {{ font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+  .notice {{ width: 100%; max-width: 580px; margin-bottom: 20px; padding: 12px 14px; border-radius: 12px; background: rgba(196, 107, 45, 0.10); border: 1px solid rgba(196, 107, 45, 0.28); font-size: 12px; line-height: 1.6; color: var(--text); }}
 </style>
 </head>
 <body>
   <div class="brand">
-    <h1>Aegis</h1>
-    <div class="meta">当前空间：{space} · 隔离护盾 {shields}/6 · 零云端联想</div>
+    <h1>{heading}</h1>
+    <div class="meta">{meta_text}</div>
   </div>
+  {private_banner}
   <div class="search-box">
     <select id="engine-sel">{engines}</select>
     <input id="q" type="text" autofocus placeholder="输入网址或本地搜索…" />
@@ -652,8 +697,9 @@ pub fn render_start_page_html(
 </body>
 </html>"#,
         theme = theme_attr,
-        space = escape_html(space_name),
-        shields = shield_count,
+        heading = heading,
+        meta_text = meta_text,
+        private_banner = private_banner,
         engines = engine_opts,
         favs = fav_html
     )
@@ -686,6 +732,8 @@ mod tests {
             SearchEngine::Google,
             &AegisStore::default_favorites(),
             false,
+            false,
+            "198.51.100.7",
         );
         assert!(start.contains("Claude.ai"));
         assert!(start.contains("Console"));
@@ -693,6 +741,19 @@ mod tests {
         assert!(start.contains("Billing"));
         assert!(start.contains("Status"));
         assert!(!start.contains("<script src"));
+
+        let private_start = render_start_page_html(
+            "主力空间",
+            6,
+            SearchEngine::Google,
+            &AegisStore::default_favorites(),
+            true,
+            true,
+            "198.51.100.7",
+        );
+        assert!(private_start.contains("Aegis 无痕模式"));
+        assert!(private_start.contains("共用出口 IP（198.51.100.7）"));
+        assert!(!private_start.contains("<script src"));
     }
 
     #[test]
@@ -700,6 +761,9 @@ mod tests {
         let parsed: ChromeCommand =
             serde_json::from_str(r#"{"cmd":"navigate","input":"https://claude.ai"}"#).expect("nav");
         assert!(matches!(parsed, ChromeCommand::Navigate { .. }));
+        let priv_cmd: ChromeCommand =
+            serde_json::from_str(r#"{"cmd":"new_private_window"}"#).expect("private");
+        assert!(matches!(priv_cmd, ChromeCommand::NewPrivateWindow));
         let find: ChromeCommand =
             serde_json::from_str(r#"{"cmd":"find","query":"claude","backwards":false}"#)
                 .expect("find");

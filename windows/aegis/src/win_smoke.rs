@@ -32,7 +32,7 @@ pub struct SmokeRuntime {
 /// Run read-only observational self-test inside WebView2 to verify main+worker TZ, language,
 /// ICE zero local IP leak, and local-port scan block before counting shields green.
 pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
-    let (env, hwnd, tz) = {
+    let (env, hwnd, tz, is_private) = {
         let mut st = state.borrow_mut();
         if st.self_test_started {
             return;
@@ -43,11 +43,11 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
             return;
         }
         st.self_test_started = true;
-        (env, st.hwnd, tz)
+        (env, st.hwnd, tz, st.is_private)
     };
     let env_cb = env.clone();
     let st_cb = state.clone();
-    let _ = win_webview::create_controller(&env, hwnd, move |res| {
+    let _ = win_webview::create_controller_for_mode(&env, hwnd, is_private, move |res| {
         let Ok(ctrl) = res else { return };
         let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else { return };
         unsafe { let _ = ctrl.SetIsVisible(false); }

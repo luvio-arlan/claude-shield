@@ -342,6 +342,14 @@ def check_aegis_invariants(errors: list[str]) -> None:
          and "localTopWhitelist" in engine
          and "saveTask?.cancel()" in store,
          "Keep Aegis `.profileChanged` terminal, exclude loopback from CONNECT proxy, anchor `localTopWhitelist`, and reset AegisStore synchronously on profile switch."),
+        ("AEGIS_PRIVATE_WINDOW_FAIL_CLOSED",
+         "func makePrivateDataStore()" in engine
+         and "WKWebsiteDataStore.nonPersistent()" in engine
+         and "ephemeral.proxyConfigurations = proxies" in engine
+         and "host?.isPrivate != true" in texts.get("AegisTabDelegates.swift", "")
+         and "controllers.filter { !$0.model.isPrivate }" in texts.get("AegisAppDelegate.swift", "")
+         and "共用出口 IP" in texts.get("AegisStartPage.swift", ""),
+         "Keep macOS Aegis Private Window fail-closed (proxy-bound nonPersistent store, zero history/session leakage, honest shared-IP notice)."),
     ]
     pin_idx = main.find("AegisIdentityPin.pinLanguage()")
     app_idx = main.find("NSApplication.shared")

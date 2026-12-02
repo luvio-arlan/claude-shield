@@ -30,8 +30,13 @@ struct AegisStartPage: View {
                     favoritesDock
                         .padding(.top, 30)
 
+                    if model.isPrivate {
+                        privateSharedIPNotice
+                            .padding(.top, 26)
+                    }
+
                     AegisProtectionCard(model: model, guardian: guardian, palette: palette)
-                        .padding(.top, 34)
+                        .padding(.top, model.isPrivate ? 16 : 34)
 
                     Spacer(minLength: 56)
                 }
@@ -43,9 +48,19 @@ struct AegisStartPage: View {
         .background(
             ZStack(alignment: .top) {
                 palette.canvasBg
-                palette.topAtmosphereGlow(isSafe: guardian.isReady)
+                if model.isPrivate && guardian.isReady {
+                    LinearGradient(
+                        colors: [palette.profileColor("violet").opacity(palette.isDark ? 0.16 : 0.10), Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                     .frame(height: 220)
                     .allowsHitTesting(false)
+                } else {
+                    palette.topAtmosphereGlow(isSafe: guardian.isReady)
+                        .frame(height: 220)
+                        .allowsHitTesting(false)
+                }
             }
         )
     }
@@ -54,17 +69,45 @@ struct AegisStartPage: View {
         VStack(spacing: 0) {
             AegisEmblem(size: 62)
 
-            Text(AegisBrand.name)
-                .font(.system(size: 34, weight: .bold, design: .rounded))
-                .tracking(-0.5)
-                .foregroundColor(palette.inkPrimary)
-                .padding(.top, 14)
+            HStack(spacing: 10) {
+                Text(model.isPrivate ? "\(AegisBrand.name) 无痕模式" : AegisBrand.name)
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .tracking(-0.5)
+                    .foregroundColor(palette.inkPrimary)
+            }
+            .padding(.top, 14)
 
-            Text(AegisBrand.slogan)
+            Text(model.isPrivate ? "本地 Cookie、缓存与浏览历史仅存于内存，关闭窗口即彻底清除" : AegisBrand.slogan)
                 .font(ShieldType.bodyMedium)
                 .foregroundColor(palette.labelColor)
                 .padding(.top, 6)
         }
+    }
+
+    private var privateSharedIPNotice: some View {
+        let exitIP = guardian.exit?.proxy_ip ?? guardian.runtime?.expected_ip ?? "当前空间出口"
+        return HStack(alignment: .top, spacing: 11) {
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(palette.warnAmber)
+                .padding(.top, 1.5)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("与当前空间共用出口 IP（\(exitIP)）")
+                    .font(ShieldType.body2Semibold)
+                    .foregroundColor(palette.inkPrimary)
+                Text("已继承全套 6 项防泄露护盾且不触碰主力号登录态，但无痕窗口不会更换出口 IP。适合临时使用其他正常账号，如需隔离高危账号请新建独立身份空间。")
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(palette.labelColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineSpacing(2.5)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(maxWidth: 660, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.amberBannerBg))
+        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.9))
     }
 
     private var searchSurface: some View {
@@ -382,9 +425,9 @@ struct AegisProtectionCard: View {
                     .fill(palette.dividerColor)
                     .frame(width: 1, height: 13)
 
-                Text(profName)
+                Text(model.isPrivate ? "无痕临时会话 · \(profName)" : profName)
                     .font(ShieldType.body2Medium)
-                    .foregroundColor(palette.labelColor)
+                    .foregroundColor(model.isPrivate ? palette.profileColor("violet") : palette.labelColor)
                     .lineLimit(1)
 
                 Spacer(minLength: 12)

@@ -50,6 +50,13 @@ struct AegisToolbarView: View {
                 .help("恢复 100% 缩放 (⌘0)")
             }
 
+            if model.isPrivate {
+                AegisPrivateModePill(model: model, guardian: guardian, palette: palette)
+            } else {
+                navButton("eye.slash", enabled: true, help: "新建无痕窗口 (⇧⌘N)") {
+                    (NSApp.delegate as? AegisAppDelegate)?.newPrivateWindow(nil)
+                }
+            }
             AegisDownloadsToolbarButton(model: model, palette: palette)
             AegisShieldPill(model: model, guardian: guardian, palette: palette)
         }
@@ -387,6 +394,38 @@ private struct AegisSuggestionRow: View {
     }
 }
 
+private struct AegisPrivateModePill: View {
+    let model: AegisWindowModel
+    let guardian: AegisGuard
+    let palette: ShieldPalette
+    @StateObject private var hover = AegisLocal(false)
+
+    var body: some View {
+        let tint = palette.profileColor("violet")
+        Button(action: {
+            guardian.reloadProfiles()
+            model.identityPanelVisible.toggle()
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: "eye.slash.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text("无痕")
+                    .font(ShieldType.captionSemibold)
+                    .lineLimit(1)
+            }
+            .foregroundColor(tint)
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(Capsule().fill(tint.opacity(hover.value ? (palette.isDark ? 0.26 : 0.17) : (palette.isDark ? 0.18 : 0.11))))
+            .overlay(Capsule().strokeBorder(tint.opacity(hover.value ? 0.45 : 0.30), lineWidth: 0.75))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(ShieldTonalPressStyle())
+        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
+        .help("无痕模式：本地数据仅存内存、关窗即毁（共用当前出口 IP）")
+    }
+}
+
 // MARK: Identity Shield Pill + Inspector + Profile Switcher
 
 struct AegisShieldPill: View {
@@ -459,9 +498,19 @@ struct AegisIdentityPanel: View {
             HStack(spacing: 12) {
                 AegisEmblem(size: 36)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(id?.profile_name ?? "Aegis 身份")
-                        .font(ShieldType.headline)
-                        .foregroundColor(palette.inkPrimary)
+                    HStack(spacing: 6) {
+                        Text(id?.profile_name ?? "Aegis 身份")
+                            .font(ShieldType.headline)
+                            .foregroundColor(palette.inkPrimary)
+                        if model.isPrivate {
+                            Text("无痕模式")
+                                .font(ShieldType.caption2Semibold)
+                                .foregroundColor(palette.profileColor("violet"))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(palette.profileColor("violet").opacity(palette.isDark ? 0.22 : 0.12)))
+                        }
+                    }
                     HStack(spacing: 6) {
                         Circle()
                             .fill(guardian.isReady ? palette.safeGreen : palette.warnAmber)
@@ -475,6 +524,9 @@ struct AegisIdentityPanel: View {
             }
 
             VStack(spacing: 0) {
+                if model.isPrivate {
+                    row("会话容器", "无痕内存（关窗即毁）", valueColor: palette.profileColor("violet"))
+                }
                 row("出口节点", guardian.isReady ? guardian.statusDetail : "—")
                 if let modeLabel = guardian.proxyModeLabel {
                     row("代理模式", modeLabel, valueColor: guardian.isGlobalProxyMode ? palette.safeGreen : palette.warnAmber)
@@ -489,6 +541,26 @@ struct AegisIdentityPanel: View {
             }
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.recessedTray))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
+
+            if model.isPrivate {
+                let sharedIP = guardian.exit?.proxy_ip ?? guardian.runtime?.expected_ip ?? "当前空间出口"
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(palette.warnAmber)
+                        .padding(.top, 1.5)
+                    Text("与主力空间共用出口 IP（\(sharedIP)）：仅隔离本地 Cookie、缓存与历史，不会更换出口 IP。如需隔离高危号请新建独立空间。")
+                        .font(.system(size: 11))
+                        .foregroundColor(palette.inkPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(2)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.amberBannerBg))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.8))
+            }
 
             if guardian.isNonGlobalProxyMode {
                 let isDirect = guardian.normalizedProxyMode == "direct"
@@ -531,6 +603,19 @@ struct AegisIdentityPanel: View {
                     } else {
                         profileOptionList(activeID: id?.profile_id)
                     }
+                }
+            }
+
+            if model.isPrivate {
+                ShieldSecondaryButton(
+                    title: "关闭并销毁无痕窗口",
+                    icon: "trash",
+                    fullWidth: true,
+                    height: 34,
+                    palette: palette
+                ) {
+                    model.identityPanelVisible = false
+                    model.window?.performClose(nil)
                 }
             }
 

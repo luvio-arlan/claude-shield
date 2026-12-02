@@ -5,7 +5,10 @@
 //! Win32/COM WebView2 creation compiles cleanly on `#[cfg(windows)]`.
 
 use crate::cli::is_canonical_uuid;
-use crate::core_client::{aegis_profiles_root, DEFAULT_PRIMARY_STORE_UUID};
+use crate::core_client::{
+    aegis_ephemeral_root, aegis_profiles_root, DEFAULT_PRIMARY_STORE_UUID,
+};
+use crate::purge::resolve_jailed_ephemeral_dir;
 use crate::self_test::PINNED_LANGUAGE;
 use std::path::PathBuf;
 
@@ -18,6 +21,8 @@ pub struct WebView2LaunchConfig {
     pub language: String,
     pub proxy_port: u16,
     pub browser_args: String,
+    pub is_private: bool,
+    pub ephemeral_tag: Option<String>,
 }
 
 impl WebView2LaunchConfig {
@@ -55,6 +60,39 @@ impl WebView2LaunchConfig {
             language: PINNED_LANGUAGE.to_string(),
             proxy_port,
             browser_args,
+            is_private: false,
+            ephemeral_tag: None,
+        })
+    }
+
+    /// Build a fail-closed Private Window WebView2 config backed by a jailed ephemeral UDF
+    /// physically separate from `AegisProfiles` plus native `SetIsInPrivateModeEnabled(true)`.
+    pub fn build_private(
+        timezone: &str,
+        proxy_port: u16,
+        session_tag: &str,
+    ) -> Result<Self, String> {
+        if proxy_port == 0 {
+            return Err("proxy_port must be > 0 (fail-closed)".to_string());
+        }
+        let tz = timezone.trim();
+        if tz.is_empty() || tz.len() > 64 || !is_safe_timezone_id(tz) {
+            return Err(format!("invalid timezone identifier: {}", tz));
+        }
+        let root = aegis_ephemeral_root()
+            .ok_or_else(|| "cannot resolve LocalAppData ephemeral directory".to_string())?;
+        let user_data_folder = resolve_jailed_ephemeral_dir(&root, session_tag)?;
+        let browser_args = build_browser_args(proxy_port, PINNED_LANGUAGE);
+
+        Ok(Self {
+            user_data_folder,
+            store_uuid: session_tag.trim().to_string(),
+            timezone: tz.to_string(),
+            language: PINNED_LANGUAGE.to_string(),
+            proxy_port,
+            browser_args,
+            is_private: true,
+            ephemeral_tag: Some(session_tag.trim().to_string()),
         })
     }
 }
@@ -139,9 +177,9 @@ pub mod win_webview {
     use std::rc::Rc;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-        ICoreWebView2Environment, ICoreWebView2EnvironmentOptions, ICoreWebView2Settings4,
-        ICoreWebView2WebResourceRequestedEventArgs, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+        ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
+        ICoreWebView2Settings4, ICoreWebView2WebResourceRequestedEventArgs,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
     };
     use webview2_com::{
         CallDevToolsProtocolMethodCompletedHandler, CoreWebView2EnvironmentOptions,
@@ -201,6 +239,60 @@ pub mod win_webview {
                 &handler,
             )
             .map_err(|e| format!("CreateCoreWebView2EnvironmentWithOptions failed: {}", e))
+        }
+    }
+
+    pub const PRIVATE_PROFILE_NAME: &str = "aegis-private";
+
+    /// Spawn a new isolated `ICoreWebView2Controller` bound to `parent_hwnd` (standard or native InPrivate).
+    /// When `is_private == true`, fails closed if `ICoreWebView2Environment10` / `SetIsInPrivateModeEnabled`
+    /// is unavailable — never silently degrades to a persistent WebView2 profile.
+    pub fn create_controller_for_mode<F>(
+        env: &ICoreWebView2Environment,
+        parent_hwnd: HWND,
+        is_private: bool,
+        on_ready: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(Result<ICoreWebView2Controller, String>) + 'static,
+    {
+        if !is_private {
+            return create_controller(env, parent_hwnd, on_ready);
+        }
+        let env10: ICoreWebView2Environment10 = env
+            .cast()
+            .map_err(|e| format!("WebView2 Environment10 unavailable for InPrivate mode: {}", e))?;
+        let opts = unsafe { env10.CreateCoreWebView2ControllerOptions() }
+            .map_err(|e| format!("CreateCoreWebView2ControllerOptions failed: {}", e))?;
+        let prof_h = HSTRING::from(PRIVATE_PROFILE_NAME);
+        unsafe {
+            opts.SetProfileName(PCWSTR(prof_h.as_ptr()))
+                .map_err(|e| format!("SetProfileName failed: {}", e))?;
+            opts.SetIsInPrivateModeEnabled(true)
+                .map_err(|e| format!("SetIsInPrivateModeEnabled failed: {}", e))?;
+        }
+        let cb = RefCell::new(Some(on_ready));
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |hr, ctrl_opt| {
+                if let Some(f) = cb.borrow_mut().take() {
+                    if let Err(e) = hr {
+                        f(Err(format!(
+                            "CreateCoreWebView2ControllerWithOptions failed: {}",
+                            e
+                        )));
+                    } else if let Some(ctrl) = ctrl_opt {
+                        f(Ok(ctrl));
+                    } else {
+                        f(Err("WebView2 returned null InPrivate controller".to_string()));
+                    }
+                }
+                Ok(())
+            },
+        ));
+        unsafe {
+            env10
+                .CreateCoreWebView2ControllerWithOptions(parent_hwnd, &opts, &handler)
+                .map_err(|e| format!("CreateCoreWebView2ControllerWithOptions call failed: {}", e))
         }
     }
 
@@ -416,5 +508,15 @@ mod tests {
         let cfg = WebView2LaunchConfig::build("invalid-uuid", "America/New_York", 17897).expect("ok");
         assert_eq!(cfg.store_uuid, DEFAULT_PRIMARY_STORE_UUID);
         assert!(cfg.user_data_folder.ends_with(DEFAULT_PRIMARY_STORE_UUID));
+        assert!(!cfg.is_private);
+
+        assert!(WebView2LaunchConfig::build_private("Asia/Tokyo", 0, "private-1234-abcd").is_err());
+        assert!(WebView2LaunchConfig::build_private("Asia/Tokyo", 17897, "../escape").is_err());
+        let pcfg = WebView2LaunchConfig::build_private("Asia/Tokyo", 17897, "private-1234-abcd").expect("private ok");
+        assert!(pcfg.is_private);
+        assert_eq!(pcfg.ephemeral_tag.as_deref(), Some("private-1234-abcd"));
+        assert!(pcfg.user_data_folder.ends_with("private-1234-abcd"));
+        assert!(pcfg.browser_args.contains("--proxy-server=http://127.0.0.1:17897"));
+        assert!(pcfg.browser_args.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
     }
 }

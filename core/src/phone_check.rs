@@ -44,12 +44,23 @@ struct Shared {
     deadline: Option<Instant>,
     error: Option<String>,
     result: Option<PhoneCheckResult>,
+    relay_cleanup: Option<crate::phone_check_relay::RelayCleanup>,
 }
 
 fn state() -> &'static Mutex<Shared> {
     static S: OnceLock<Mutex<Shared>> = OnceLock::new();
     S.get_or_init(|| {
-        Mutex::new(Shared { generation: 0, token: None, phase: "idle", url: None, expires_at: 0, deadline: None, error: None, result: None })
+        Mutex::new(Shared {
+            generation: 0,
+            token: None,
+            phase: "idle",
+            url: None,
+            expires_at: 0,
+            deadline: None,
+            error: None,
+            result: None,
+            relay_cleanup: None,
+        })
     })
 }
 
@@ -181,12 +192,81 @@ fn fail_start(msg: &str) -> PhoneCheckSession {
     snapshot()
 }
 
-/// Start (or restart) a session: new token, new random port, fresh 5-minute window.
+pub(crate) fn mint_csprng_token() -> Option<String> {
+    csprng_token()
+}
+
+pub(crate) fn register_relay_session(
+    url: String,
+    deadline: Instant,
+    cleanup: crate::phone_check_relay::RelayCleanup,
+) -> Option<u64> {
+    let mut s = state().lock().ok()?;
+    s.generation = s.generation.wrapping_add(1);
+    s.token = None;
+    s.phase = "waiting";
+    s.url = Some(url);
+    s.expires_at = now_ts() + PHONE_CHECK_TTL_SECS as i64;
+    s.deadline = Some(deadline);
+    s.error = None;
+    s.result = None;
+    s.relay_cleanup = Some(cleanup);
+    Some(s.generation)
+}
+
+pub(crate) fn is_session_current(generation: u64) -> bool {
+    is_current(generation)
+}
+
+pub(crate) fn mark_checking(generation: u64) -> bool {
+    state()
+        .lock()
+        .ok()
+        .map(|mut s| {
+            let ok = s.generation == generation && s.phase == "waiting";
+            if ok {
+                s.phase = "checking";
+            }
+            ok
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn finish_session(generation: u64, result: PhoneCheckResult) {
+    if let Ok(mut s) = state().lock() {
+        if s.generation == generation {
+            (s.phase, s.result, s.url, s.deadline, s.relay_cleanup) =
+                ("done", Some(result), None, None, None);
+            s.generation = s.generation.wrapping_add(1);
+        }
+    }
+}
+
+pub(crate) fn expire_session(generation: u64) {
+    if let Ok(mut s) = state().lock() {
+        if s.generation == generation && matches!(s.phase, "waiting" | "checking") {
+            (s.phase, s.token, s.url, s.deadline, s.relay_cleanup) =
+                ("expired", None, None, None, None);
+            s.generation = s.generation.wrapping_add(1);
+        }
+    }
+}
+
+pub(crate) fn run_check(cfg: &ShieldConfig, report: &PhoneReport) -> PhoneCheckResult {
+    check(cfg, report)
+}
+
+/// Start (or restart) a session: prefers the ephemeral HTTPS relay (works across corporate Wi‑Fi
+/// AP isolation, 4G/5G cellular, macOS & Windows) and automatically falls back to a local LAN
+/// listener when the relay is unavailable.
 pub fn start(cfg: &ShieldConfig) -> PhoneCheckSession {
     stop();
+    if let Some(session) = crate::phone_check_relay::try_start_relay(cfg) {
+        return session;
+    }
     match lan_ipv4() {
         Some(ip) => start_on(cfg, ip),
-        None => fail_start("这台 Mac 没有连接局域网（Wi‑Fi 或有线网络），手机无法访问"),
+        None => fail_start("无法连接云端体检通道，且当前没有可用的局域网地址，请检查网络后重试"),
     }
 }
 
@@ -220,14 +300,20 @@ fn start_on(cfg: &ShieldConfig, ip: Ipv4Addr) -> PhoneCheckSession {
         .unwrap_or_else(|_| fail_start("无法启动临时体检页"))
 }
 
-/// Stop immediately (sheet closed). The server thread notices within 100ms and drops the socket.
+/// Stop immediately (sheet closed). Drops the local socket or cancels the relay session.
 pub fn stop() {
-    if let Ok(mut s) = state().lock() {
+    let cleanup = if let Ok(mut s) = state().lock() {
         s.generation = s.generation.wrapping_add(1);
         (s.token, s.url, s.deadline) = (None, None, None);
         if matches!(s.phase, "waiting" | "checking") {
             s.phase = "idle";
         }
+        s.relay_cleanup.take()
+    } else {
+        None
+    };
+    if let Some(c) = cleanup {
+        c.delete_async();
     }
 }
 
@@ -356,7 +442,7 @@ fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n\
-         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self' https://api.ipify.org https://api6.ipify.org https://api64.ipify.org; base-uri 'none'; form-action 'none'\r\n\r\n",
+         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self' https://api.ipify.org https://api6.ipify.org https://api64.ipify.org https://*.edns.ip-api.com; base-uri 'none'; form-action 'none'\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
@@ -467,6 +553,12 @@ fn check(cfg: &ShieldConfig, report: &PhoneReport) -> PhoneCheckResult {
 }
 
 #[cfg(test)]
+pub(crate) fn test_lock() -> &'static Mutex<()> {
+    static L: OnceLock<Mutex<()>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(()))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -497,6 +589,7 @@ mod tests {
 
     #[test]
     fn loopback_server_serves_only_token_paths_and_is_single_use() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         let home = std::env::temp_dir().join(format!("cs-phone-{}-{}", std::process::id(), now_ts()));
         let cfg = ShieldConfig::from_home(home.clone());
         let session = start_on(&cfg, Ipv4Addr::LOCALHOST);
@@ -532,6 +625,7 @@ mod tests {
     #[test]
     fn page_never_maps_unknown_to_pass() {
         assert!(PAGE_HTML.contains("status: \"unknown\""));
+        assert!(PAGE_HTML.contains(".edns.ip-api.com/json"));
         assert!(!PAGE_HTML.contains("<script src"));
         assert!(!PAGE_HTML.contains("http://") || !PAGE_HTML.contains("cdn"));
     }

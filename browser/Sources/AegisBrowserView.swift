@@ -42,6 +42,7 @@ private struct AegisTabStrip: View {
     let palette: ShieldPalette
 
     private static let trafficLightClearance: CGFloat = 82
+    private static let privateBadgeReserve: CGFloat = 68
     private static let trailingPadding: CGFloat = 10
     private static let newTabReserve: CGFloat = 38
     private static let dragTailReserve: CGFloat = 44
@@ -50,10 +51,12 @@ private struct AegisTabStrip: View {
     private static let maxTabWidth: CGFloat = 224
 
     var body: some View {
-        GeometryReader { geo in
+        let badgeSpace: CGFloat = model.isPrivate ? Self.privateBadgeReserve : 0
+        let privateTint = palette.profileColor("violet")
+        return GeometryReader { geo in
             let avail = max(
                 Self.minTabWidth,
-                geo.size.width - Self.trafficLightClearance - Self.trailingPadding - Self.newTabReserve - Self.dragTailReserve
+                geo.size.width - Self.trafficLightClearance - badgeSpace - Self.trailingPadding - Self.newTabReserve - Self.dragTailReserve
             )
             let count = max(1, model.tabs.count)
             let totalGaps = CGFloat(max(0, count - 1)) * Self.tabSpacing
@@ -70,6 +73,23 @@ private struct AegisTabStrip: View {
                     Color.clear
                         .frame(width: Self.trafficLightClearance)
                         .allowsHitTesting(false)
+
+                    if model.isPrivate {
+                        HStack(spacing: 4) {
+                            Image(systemName: "eye.slash.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("无痕")
+                                .font(ShieldType.caption2Semibold)
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(privateTint)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(Capsule().fill(privateTint.opacity(palette.isDark ? 0.22 : 0.13)))
+                        .overlay(Capsule().strokeBorder(privateTint.opacity(0.32), lineWidth: 0.75))
+                        .fixedSize()
+                        .help("无痕模式：本地数据仅存内存，关窗即毁（共用当前空间出口 IP）")
+                    }
 
                     if needsScroll {
                         ScrollViewReader { proxy in
@@ -118,7 +138,14 @@ private struct AegisTabStrip: View {
                 .padding(.trailing, Self.trailingPadding)
             }
         }
-        .background(palette.sidebarBg)
+        .background(
+            ZStack {
+                palette.sidebarBg
+                if model.isPrivate {
+                    palette.profileColor("violet").opacity(palette.isDark ? 0.09 : 0.055)
+                }
+            }
+        )
         .overlay(alignment: .bottom) { Rectangle().fill(palette.dividerColor).frame(height: 1) }
     }
 
@@ -133,6 +160,7 @@ private struct AegisTabStrip: View {
                     tab: tab,
                     width: tabWidth,
                     isActive: active,
+                    isPrivate: model.isPrivate,
                     showTrailingDivider: showTrailingDivider,
                     canCloseOthers: tabs.count > 1,
                     palette: palette,
@@ -187,6 +215,7 @@ private struct AegisTabItem: View {
     @ObservedObject var tab: AegisTab
     let width: CGFloat
     let isActive: Bool
+    let isPrivate: Bool
     let showTrailingDivider: Bool
     let canCloseOthers: Bool
     let palette: ShieldPalette
@@ -203,7 +232,7 @@ private struct AegisTabItem: View {
         HStack(spacing: 4) {
             Button(action: onSelect) {
                 HStack(spacing: 7) {
-                    AegisFavicon(tab: tab, palette: palette)
+                    AegisFavicon(tab: tab, isPrivate: isPrivate, palette: palette)
                         .fixedSize()
                     Text(tab.title)
                         .font(isActive ? ShieldType.captionSemibold : ShieldType.captionMedium)
@@ -273,6 +302,7 @@ private struct AegisTabItem: View {
 
 struct AegisFavicon: View {
     @ObservedObject var tab: AegisTab
+    var isPrivate: Bool = false
     let palette: ShieldPalette
 
     private func hostTint(_ host: String) -> Color {
@@ -291,9 +321,9 @@ struct AegisFavicon: View {
             if tab.isLoading {
                 ProgressView().controlSize(.mini).scaleEffect(0.7)
             } else if tab.isStartPage {
-                Image(systemName: "checkmark.shield.fill")
+                Image(systemName: isPrivate ? "eye.slash.fill" : "checkmark.shield.fill")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(palette.safeGreen)
+                    .foregroundColor(isPrivate ? palette.profileColor("violet") : palette.safeGreen)
             } else {
                 let cleanHost = tab.displayHost.replacingOccurrences(of: "www.", with: "")
                 let letter = cleanHost.prefix(1).uppercased()

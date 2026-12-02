@@ -11,8 +11,11 @@ cd "${REPO_ROOT}"
 echo "🌱 [1/6] Running AI-Native Garden guardrails..."
 python3 "${REPO_ROOT}/scripts/garden-guard.py"
 
-echo "[2/6] Testing Guardian Registry against a temporary SQLite database..."
+echo "[2/6] Testing Guardian Registry & Phone Check Relay..."
 python3 -B -m unittest discover -s server/guardian-registry -p 'test_*.py'
+if command -v node >/dev/null 2>&1; then
+  node --test "${REPO_ROOT}/server/phone-check-relay/test_relay.mjs"
+fi
 
 echo "🦀 [3/6] Running Rust clippy (-D warnings)..."
 cargo clippy --manifest-path "${REPO_ROOT}/core/Cargo.toml" --all-targets --quiet -- -D warnings

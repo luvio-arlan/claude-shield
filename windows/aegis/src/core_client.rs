@@ -312,6 +312,24 @@ pub fn aegis_profiles_root() -> Option<PathBuf> {
     }
 }
 
+/// Dedicated root for ephemeral Private Window WebView2 data folders (physically separate from
+/// `aegis_profiles_root()` so a private session can never touch or lock persistent profile data).
+pub fn aegis_ephemeral_root() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| user_home_dir().map(|h| h.join("AppData").join("Local")))
+            .map(|base| base.join("ClaudeShield").join("AegisEphemeral"))
+    } else {
+        user_home_dir().map(|h| {
+            h.join(".config")
+                .join("claude-guard")
+                .join("aegis")
+                .join("ephemeral_data")
+        })
+    }
+}
+
 /// Per-profile store config directory (`%USERPROFILE%\.config\claude-guard\aegis`).
 pub fn aegis_config_dir() -> Option<PathBuf> {
     user_home_dir().map(|h| h.join(".config").join("claude-guard").join("aegis"))

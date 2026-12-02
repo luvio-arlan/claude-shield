@@ -47,15 +47,16 @@ fn main() {
             profile,
             url,
             settle_secs,
+            private,
         } => {
             #[cfg(windows)]
             {
-                let code = window::win_shell::run_smoke_test(profile, url, settle_secs);
+                let code = window::win_shell::run_smoke_test(profile, url, settle_secs, private);
                 std::process::exit(code);
             }
             #[cfg(not(windows))]
             {
-                let _ = (profile, url, settle_secs);
+                let _ = (profile, url, settle_secs, private);
                 let _ = writeln!(
                     std::io::stderr(),
                     "Aegis WebView2 GUI/smoke-test runtime requires Windows (non-Windows build is for unit testing & cross-check)."
@@ -63,15 +64,19 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        LaunchMode::Normal { profile, urls } => {
+        LaunchMode::Normal {
+            profile,
+            urls,
+            private,
+        } => {
             #[cfg(windows)]
             {
-                let code = window::win_shell::run_browser(profile, urls);
+                let code = window::win_shell::run_browser(profile, urls, private);
                 std::process::exit(code);
             }
             #[cfg(not(windows))]
             {
-                let _ = (profile, urls);
+                let _ = (profile, urls, private);
                 let _ = writeln!(
                     std::io::stderr(),
                     "Aegis native Win32 + WebView2 browser runs on Windows; use `cargo test` on macOS."

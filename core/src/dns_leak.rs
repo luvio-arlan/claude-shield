@@ -41,18 +41,16 @@ pub(crate) fn fresh_edns_url() -> String {
     format!("http://{hi:016x}{lo:016x}.edns.ip-api.com/json")
 }
 
-/// Parse BOTH `/dns` (recursive resolver) and `/edns` (EDNS Client Subnet) payloads from
-/// `edns.ip-api.com` so resolvers forwarding a blocked-region ECS subnet are caught too.
-pub(crate) fn parse_edns_response(v: &Value) -> Option<(DnsProbeInfo, bool)> {
-    let field = |ptr: &str| {
-        v.pointer(ptr)
-            .and_then(|x| x.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    };
-    let ip = field("/dns/ip").map(String::from);
-    let geo = field("/dns/geo").map(String::from);
-    let ecs_geo = field("/edns/geo");
+/// Classify resolver IP, resolver geography, and optional EDNS Client Subnet (ECS) geography
+/// using the shared `is_dns_leaked` rules. Shared by Mac/Windows probes and phone check verdicts.
+pub(crate) fn classify_edns(
+    ip: Option<String>,
+    geo: Option<String>,
+    ecs_geo: Option<&str>,
+) -> Option<(DnsProbeInfo, bool)> {
+    let ip = ip.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let geo = geo.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let ecs_geo = ecs_geo.map(str::trim).filter(|s| !s.is_empty());
     if ip.is_none() && geo.is_none() && ecs_geo.is_none() {
         return None;
     }
@@ -67,6 +65,21 @@ pub(crate) fn parse_edns_response(v: &Value) -> Option<(DnsProbeInfo, bool)> {
         (None, _) => None,
     };
     Some((DnsProbeInfo { ip, geo: display_geo, leaked: dns_leaked || ecs_leaked }, ecs_leaked))
+}
+
+/// Parse BOTH `/dns` (recursive resolver) and `/edns` (EDNS Client Subnet) payloads from
+/// `edns.ip-api.com` so resolvers forwarding a blocked-region ECS subnet are caught too.
+pub(crate) fn parse_edns_response(v: &Value) -> Option<(DnsProbeInfo, bool)> {
+    let field = |ptr: &str| {
+        v.pointer(ptr)
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let ip = field("/dns/ip").map(String::from);
+    let geo = field("/dns/geo").map(String::from);
+    let ecs_geo = field("/edns/geo");
+    classify_edns(ip, geo, ecs_geo)
 }
 
 fn unverified() -> (DnsProbeInfo, bool) {

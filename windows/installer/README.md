@@ -16,7 +16,7 @@ From the repository root:
 ```powershell
 .\windows\installer\build-release.ps1
 # Optional release version override:
-.\windows\installer\build-release.ps1 -Version 4.5.7
+.\windows\installer\build-release.ps1 -Version 4.5.8
 ```
 
 The default version comes from `core/Cargo.toml`. `dist/` receives

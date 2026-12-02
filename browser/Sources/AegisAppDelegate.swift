@@ -26,19 +26,20 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         installGracefulTermination()
 
         if AegisSmokeTest.isActive {
-            let controller = openWindow(urls: [nil])
+            let controller = openWindow(urls: [nil], isPrivate: AegisSmokeTest.isPrivate)
             guardian.start()
             AegisSmokeTest.run(model: controller.model, guardian: guardian)
             return
         }
 
+        let launchPrivate = CommandLine.arguments.contains("--private")
         Task.detached(priority: .utility) { AegisCore.markRunning(true) }
         // Start runtime + verified-exit lease hydration BEFORE opening the window so the first frame
         // renders "已受保护" immediately with zero spinner when Shield's radar has a fresh lease.
         guardian.start()
         // Open an empty start page immediately; hydrate per-profile session ONLY after runtime resolves profile_id
         // so Account A's URLs never load under Account B's isolated container/IP.
-        openWindow(urls: [nil])
+        openWindow(urls: [nil], isPrivate: launchPrivate)
 
         guardian.$runtime
             .compactMap { $0 }
@@ -50,8 +51,10 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
                 }
                 if !self.sessionRestored {
                     self.sessionRestored = true
-                    self.restoreProfileSession(profileID: rt.identity.profile_id)
-                    self.openInboxURLs()
+                    if !launchPrivate {
+                        self.restoreProfileSession(profileID: rt.identity.profile_id)
+                        self.openInboxURLs()
+                    }
                     AegisPurge.drainPendingQueue(excluding: rt.identity.store_uuid)
                 }
             }
@@ -68,6 +71,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
             await MainActor.run {
                 if self.controllers.count == 1,
                    let first = self.controllers.first,
+                   !first.model.isPrivate,
                    first.model.tabs.count == 1,
                    first.model.tabs[0].isStartPage,
                    first.model.tabs[0].sessionURL == nil,
@@ -133,17 +137,19 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Windows
 
     @discardableResult
-    func openWindow(urls: [URL?], deferBackgroundTabs: Bool = false) -> AegisWindowController {
+    func openWindow(urls: [URL?], deferBackgroundTabs: Bool = false, isPrivate: Bool = false) -> AegisWindowController {
         let controller = AegisWindowController(
             guardian: guardian,
             urls: urls,
             cascadeFrom: currentController?.window,
-            deferBackgroundTabs: deferBackgroundTabs
+            deferBackgroundTabs: deferBackgroundTabs,
+            isPrivate: isPrivate
         )
         controller.onBeforeClose = { [weak self] closing in
             guard let self else { return }
-            // Preserve the last window's tabs if the user closes the window before quitting.
-            if self.controllers.count == 1 && self.controllers.first === closing {
+            // Preserve the last NORMAL window's tabs if closed before quitting; never clobber from a private window.
+            let normal = self.controllers.filter { !$0.model.isPrivate }
+            if !closing.model.isPrivate && normal.count == 1 && normal.first === closing {
                 self.saveSessionNow()
             }
         }
@@ -152,11 +158,13 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
             self.controllers.removeAll { $0 === closed }
             if self.controllers.isEmpty {
                 AegisEngine.shared.releaseStandbyWebView()
-            } else {
+            } else if !closed.model.isPrivate {
                 self.scheduleSessionSave()
             }
         }
-        controller.model.onChange = { [weak self] in self?.scheduleSessionSave() }
+        if !isPrivate {
+            controller.model.onChange = { [weak self] in self?.scheduleSessionSave() }
+        }
         controllers.append(controller)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
@@ -177,7 +185,10 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
             let urls = AegisCore.drainInbox()
             guard !urls.isEmpty else { return }
             await MainActor.run {
-                let controller = self.currentController ?? self.openWindow(urls: [])
+                // Never route Shield / CLI OAuth inbox links into an ephemeral private window.
+                let preferredNormal = (self.currentController?.model.isPrivate == false ? self.currentController : nil)
+                    ?? self.controllers.last(where: { !$0.model.isPrivate })
+                let controller = preferredNormal ?? self.openWindow(urls: [])
                 for url in urls {
                     if let blank = controller.model.selected, blank.isStartPage, blank.sessionURL == nil {
                         blank.load(url)
@@ -233,9 +244,10 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func saveSessionNow(sync: Bool = false) {
-        guard !AegisSmokeTest.isActive, sessionRestored, !controllers.isEmpty,
+        let normalControllers = controllers.filter { !$0.model.isPrivate }
+        guard !AegisSmokeTest.isActive, sessionRestored, !normalControllers.isEmpty,
               let pid = guardian.identity?.profile_id else { return }
-        AegisSession.save(controllers.map { $0.model.sessionURLs }, profileID: pid, sync: sync)
+        AegisSession.save(normalControllers.map { $0.model.sessionURLs }, profileID: pid, sync: sync)
     }
 
     // MARK: Menu actions (forwarded to the key window)
@@ -244,6 +256,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         if let model = currentModel { model.openTab(url: nil) } else { openWindow(urls: [nil]) }
     }
     @objc func newWindow(_ sender: Any?) { openWindow(urls: [nil]) }
+    @objc func newPrivateWindow(_ sender: Any?) { openWindow(urls: [nil], isPrivate: true) }
     @objc func openLocation(_ sender: Any?) {
         if currentModel == nil { openWindow(urls: [nil]) }
         currentModel?.focusAddressBar()

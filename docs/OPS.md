@@ -54,3 +54,12 @@ Claude Shield 有两个独立运行的后端：
 - 自动发布：推送 `main` 且改动 `site/**` 时，`.github/workflows/deploy-site.yml` 通过专用受限密钥（`rrsync /var/www/claudeshield`）自动同步。
 - 手动发布：`./scripts/deploy-site.sh --dry-run` 预览后执行 `./scripts/deploy-site.sh`。
 - 禁止重新加回 GitHub Pages 工作流或 `site/CNAME`；禁止改动服务器上其他站点的 nginx 配置；改 nginx 前必须 `nginx -t` 再 `nginx -s reload`；禁止重复申请证书。
+
+---
+
+## 4. 手机体检一次性中转（Cloudflare Workers）
+
+- **源码目录**：`server/phone-check-relay/`（零外部依赖 ES Module + Durable Object `PhoneCheckRoom`）
+- **绑定域名**：`https://check.claudeshield.cn`（Cloudflare Custom Domain，绕开阿里云国内 ECS 未备案拦截，公司 Wi‑Fi AP 隔离与 4G/5G 蜂窝网络均可扫码；不可达时桌面端自动回退局域网直连）
+- **隐私与安全约束**：100% 易失内存（绝不调用 `storage.put` / SQLite / KV）、零日志、128-bit CSPRNG 令牌 + 独立桌面密钥、最长 300s 自动销毁、单次提交即清空内存。所有 IP 纯净度打分与 Mac 出口比对仍在桌面本地完成。
+- **本地验证与部署**：`node --test server/phone-check-relay/test_relay.mjs`；将 `claudeshield.cn` DNS 托管至 Cloudflare 后运行 `./server/phone-check-relay/deploy.sh`。可通过环境变量 `CLAUDE_SHIELD_PHONE_CHECK_RELAY` 覆盖地址或设为 `local` 强制走局域网。

@@ -111,11 +111,11 @@ Claude Shield 以 **共享原生 Rust 安全内核** 分别搭配 **macOS（Swif
 前往 **[GitHub Releases 最新版本](https://github.com/luvio-arlan/claude-shield/releases/latest)** 按系统下载：
 
 - **macOS (Apple Silicon, macOS 13+)**：
-  - **`Claude-Shield-v4.5.7-macOS-arm64.dmg`**（双击拖入 `Applications`，内置 Aegis 浏览器会自动同步安装）
+  - **`Claude-Shield-v4.5.8-macOS-arm64.dmg`**（双击拖入 `Applications`，内置 Aegis 浏览器会自动同步安装）
   - 首次未公证提示放行一次即可：`xattr -cr "/Applications/Claude Shield.app"`
 - **Windows (Win10 2004+ / Win11 x64)**：
-  - **`Claude-Shield-v4.5.7-Windows-x64-Setup.exe`**（推荐：完整安装应用、Aegis 与 `ClaudeShieldFirewall` WFP 内核防泄露服务）
-  - 或 **`Claude-Shield-v4.5.7-Windows-x64.zip`**（便携压缩包）
+  - **`Claude-Shield-v4.5.8-Windows-x64-Setup.exe`**（推荐：完整安装应用、Aegis 与 `ClaudeShieldFirewall` WFP 内核防泄露服务）
+  - 或 **`Claude-Shield-v4.5.8-Windows-x64.zip`**（便携压缩包）
   - 首次运行如遇 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
 
 ### 2. 五步引导向导
@@ -171,7 +171,7 @@ cd claude-shield
 ./scripts/check.sh                 # 统一质量门禁（Guardrails + 注册服务单测 + Clippy + Rust 单测 + 双 App 类型检查）
 ./scripts/dev-reload.sh            # 本地编译并热重载到 /Applications
 ./scripts/stats.sh                 # 查看去重设备数与 Release 下载统计
-bash scripts/build-release.sh 4.5.7 # 打包 macOS .app / .dmg / .zip 与 SHA256SUMS.txt
+bash scripts/build-release.sh 4.5.8 # 打包 macOS .app / .dmg / .zip 与 SHA256SUMS.txt
 
 # Windows (PowerShell)
 ./scripts/check.ps1                         # Windows 统一质量门禁（Guardrails + Rust + WFP + Aegis + Tauri + 前端）
@@ -183,7 +183,7 @@ bash scripts/build-release.sh 4.5.7 # 打包 macOS .app / .dmg / .zip 与 SHA256
 > xcrun notarytool store-credentials claude-shield-notary
 > SHIELD_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 > SHIELD_NOTARY_PROFILE=claude-shield-notary \
-> bash scripts/build-release.sh 4.5.7
+> bash scripts/build-release.sh 4.5.8
 > ```
 >
 > AI Agent Skill：同步根目录 [SKILL.md](./SKILL.md) 至 `~/.claude/skills/claude-shield/SKILL.md` 即可。

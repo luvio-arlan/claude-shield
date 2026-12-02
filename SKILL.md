@@ -26,8 +26,8 @@ description: >-
 
 ### 方式 A：安装包（推荐）
 
-- **macOS**：从 GitHub Releases 下载 **`Claude-Shield-v4.5.7-macOS-arm64.dmg`** 拖入 `/Applications`（首次未公证提示执行 `xattr -cr "/Applications/Claude Shield.app"`），按 **5 步引导向导** 完成前置净尘、代理端口/出口探测与一键部署。
-- **Windows x64**：从 GitHub Releases 下载 **`Claude-Shield-v4.5.7-Windows-x64-Setup.exe`** 运行安装（自动安装应用、Aegis 与 `ClaudeShieldFirewall` WFP 系统服务），通过 **5 步引导向导** 一键部署。
+- **macOS**：从 GitHub Releases 下载 **`Claude-Shield-v4.5.8-macOS-arm64.dmg`** 拖入 `/Applications`（首次未公证提示执行 `xattr -cr "/Applications/Claude Shield.app"`），按 **5 步引导向导** 完成前置净尘、代理端口/出口探测与一键部署。
+- **Windows x64**：从 GitHub Releases 下载 **`Claude-Shield-v4.5.8-Windows-x64-Setup.exe`** 运行安装（自动安装应用、Aegis 与 `ClaudeShieldFirewall` WFP 系统服务），通过 **5 步引导向导** 一键部署。
 
 ### 方式 B：源码部署或命令行
 

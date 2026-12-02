@@ -12,10 +12,12 @@ struct AegisPageFailure: Equatable {
 @MainActor
 protocol AegisTabHost: AnyObject {
     var guardReady: Bool { get }
+    var isPrivate: Bool { get }
     var contentFrame: NSRect { get }
+    func resolvePrivateDataStore() -> WKWebsiteDataStore?
     @discardableResult
     func openTab(url: URL?, select: Bool, after opener: AegisTab?) -> AegisTab
-    func adoptPopup(configuration: WKWebViewConfiguration, opener: AegisTab) -> WKWebView
+    func adoptPopup(configuration: WKWebViewConfiguration, opener: AegisTab) -> WKWebView?
     func closeTab(_ tab: AegisTab)
     func tabDidChange(_ tab: AegisTab)
     func tabSessionDidChange(_ tab: AegisTab)
@@ -154,10 +156,17 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         webView = view
     }
 
-    private func ensureWebView() -> WKWebView {
+    private func ensureWebView() -> WKWebView? {
         if let webView { return webView }
         let frame = host?.contentFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 760)
-        let view = AegisEngine.shared.takeWebView(frame: frame)
+        let storeOverride: WKWebsiteDataStore?
+        if host?.isPrivate == true {
+            guard let ephemeral = host?.resolvePrivateDataStore() else { return nil }
+            storeOverride = ephemeral
+        } else {
+            storeOverride = nil
+        }
+        let view = AegisEngine.shared.takeWebView(frame: frame, dataStoreOverride: storeOverride)
         attach(view)
         return view
     }
@@ -214,7 +223,12 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
             return
         }
         pendingURL = nil
-        ensureWebView().load(URLRequest(url: target))
+        guard let view = ensureWebView() else {
+            pendingURL = target
+            notifyHost()
+            return
+        }
+        view.load(URLRequest(url: target))
         notifyHost()
         notifySessionChanged()
     }
@@ -232,7 +246,11 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         pendingURL = nil
         failure = nil
         explicitUserLoadHost = target.host?.lowercased()
-        ensureWebView().load(URLRequest(url: target))
+        guard let view = ensureWebView() else {
+            pendingURL = target
+            return
+        }
+        view.load(URLRequest(url: target))
     }
 
     /// Release WebContent memory for long-idle background tabs when >8 live tabs are open.

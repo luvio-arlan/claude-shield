@@ -10,6 +10,7 @@ use crate::guard::AegisGuardState;
 use crate::store::AegisStore;
 
 pub const WINDOW_CLASS_NAME: &str = "ClaudeShieldAegisWindowClass";
+pub const WINDOW_CLASS_NAME_PRIVATE: &str = "ClaudeShieldAegisPrivateWindowClass";
 pub const COPYDATA_OPEN_URL_MAGIC: usize = 0x4145_4749; // "AEGI"
 pub const CHROME_BAR_HEIGHT_PX: i32 = 84;
 pub const TIMER_HEARTBEAT_ID: usize = 1001;
@@ -70,6 +71,7 @@ pub struct TabDeck {
     pub active_id: Option<u64>,
     pub find_visible: bool,
     pub dark_mode: bool,
+    pub is_private: bool,
 }
 
 impl Default for TabDeck {
@@ -86,6 +88,7 @@ impl TabDeck {
             active_id: None,
             find_visible: false,
             dark_mode: false,
+            is_private: false,
         }
     }
 
@@ -209,6 +212,7 @@ impl TabDeck {
             search_engine: store.search_engine.id().to_string(),
             find_visible: self.find_visible,
             dark_mode: self.dark_mode,
+            is_private: self.is_private,
         }
     }
 }
@@ -241,7 +245,7 @@ pub mod win_shell {
         GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_CONTROL, VK_F, VK_L, VK_R, VK_SHIFT, VK_T, VK_TAB, VK_W,
+        GetKeyState, VK_CONTROL, VK_F, VK_L, VK_N, VK_R, VK_SHIFT, VK_T, VK_TAB, VK_W,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
@@ -325,16 +329,22 @@ pub mod win_shell {
         (CHROME_BAR_HEIGHT_PX * scale as i32) / 96
     }
 
-    /// Run normal interactive Aegis browser window.
-    pub fn run_browser(profile: Option<String>, initial_urls: Vec<String>) -> i32 {
-        if !initial_urls.is_empty() && try_forward_to_existing_instance(&initial_urls) {
+    /// Run normal interactive Aegis browser window (or isolated `--private` window).
+    pub fn run_browser(profile: Option<String>, initial_urls: Vec<String>, is_private: bool) -> i32 {
+        if !is_private && !initial_urls.is_empty() && try_forward_to_existing_instance(&initial_urls)
+        {
             return 0;
         }
-        run_shell_loop(profile, initial_urls, None)
+        run_shell_loop(profile, initial_urls, None, is_private)
     }
 
     /// Run automated `--smoke-test <url> [--smoke-settle <secs>]` verification loop.
-    pub fn run_smoke_test(profile: Option<String>, url: String, settle_secs: f64) -> i32 {
+    pub fn run_smoke_test(
+        profile: Option<String>,
+        url: String,
+        settle_secs: f64,
+        is_private: bool,
+    ) -> i32 {
         let now = Instant::now();
         let smoke = SmokeRuntime {
             target_url: url.clone(),
@@ -345,13 +355,14 @@ pub mod win_shell {
             finished: false,
             exit_code: 1,
         };
-        run_shell_loop(profile, vec![url], Some(smoke))
+        run_shell_loop(profile, vec![url], Some(smoke), is_private)
     }
 
     fn run_shell_loop(
         profile: Option<String>,
         initial_urls: Vec<String>,
         smoke: Option<SmokeRuntime>,
+        is_private: bool,
     ) -> i32 {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -359,13 +370,17 @@ pub mod win_shell {
         }
 
         let is_smoke = smoke.is_some();
+        let ephemeral_tag = is_private.then(crate::purge::make_ephemeral_session_tag);
+        // Sweep orphaned ephemeral folders from any previously crashed private windows.
+        let _ = crate::purge::sweep_stale_ephemeral_sessions(ephemeral_tag.as_deref());
+
         let dark_mode = detect_windows_dark_mode();
         let client = CoreClient::discover();
-        if !is_smoke {
+        if !is_smoke && !is_private {
             let _ = client.mark_running(true);
         }
 
-        let hwnd = match create_main_window(dark_mode, is_smoke) {
+        let hwnd = match create_main_window(dark_mode, is_smoke, is_private) {
             Ok(h) => h,
             Err(err) => {
                 use std::io::Write as _;
@@ -377,6 +392,7 @@ pub mod win_shell {
 
         let mut deck = TabDeck::new();
         deck.dark_mode = dark_mode;
+        deck.is_private = is_private;
         if initial_urls.is_empty() {
             deck.open_tab(None, true);
         } else {
@@ -385,12 +401,16 @@ pub mod win_shell {
             }
         }
 
+        let mut store = AegisStore::new_default();
+        store.set_read_only(is_private);
         let state = Rc::new(RefCell::new(ShellState {
             hwnd,
             client,
             profile_override: profile,
+            is_private,
+            ephemeral_tag: ephemeral_tag.clone(),
             guard: AegisGuardState::new(),
-            store: AegisStore::new_default(),
+            store,
             deck,
             env: None,
             chrome_ctrl: None,
@@ -413,9 +433,9 @@ pub mod win_shell {
                 HEARTBEAT_INTERVAL.as_millis() as u32,
                 None,
             );
-            if !is_smoke {
+            if !is_smoke && !is_private {
                 let _ = SetTimer(Some(hwnd), TIMER_INBOX_POLL_ID, 2_000, None);
-            } else {
+            } else if is_smoke {
                 let _ = SetTimer(Some(hwnd), TIMER_SMOKE_POLL_ID, 300, None);
             }
         }
@@ -438,21 +458,53 @@ pub mod win_shell {
             .map(|s| s.exit_code)
             .unwrap_or(0);
 
-        if !is_smoke {
+        // Close WebView2 controllers & environment before removing ephemeral private UDF.
+        {
+            let mut st = state.borrow_mut();
+            for (_, live) in st.live_tabs.drain() {
+                unsafe { let _ = live.controller.Close(); }
+            }
+            if let Some(ctrl) = st.chrome_ctrl.take() {
+                unsafe { let _ = ctrl.Close(); }
+            }
+            if let Some(ctrl) = st.overlay_ctrl.take() {
+                unsafe { let _ = ctrl.Close(); }
+            }
+            st.chrome_wv = None;
+            st.overlay_wv = None;
+            st.env = None;
+        }
+        if !is_smoke && !is_private {
             let _ = state.borrow().client.mark_running(false);
             let _ = state.borrow_mut().store.save_if_loaded();
+        }
+        if let Some(tag) = ephemeral_tag {
+            for _ in 0..4 {
+                if crate::purge::cleanup_ephemeral_session(&tag) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
         }
         SHELL.with(|slot| *slot.borrow_mut() = None);
         unsafe { CoUninitialize() };
         exit_code
     }
 
-    fn create_main_window(dark_mode: bool, hidden: bool) -> Result<HWND, String> {
+    fn create_main_window(dark_mode: bool, hidden: bool, is_private: bool) -> Result<HWND, String> {
         let hinstance = unsafe {
             GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {}", e))?
         };
-        let cls_name = HSTRING::from(WINDOW_CLASS_NAME);
-        let title = HSTRING::from("Aegis — Claude Shield 独立浏览器");
+        let cls_name = HSTRING::from(if is_private {
+            WINDOW_CLASS_NAME_PRIVATE
+        } else {
+            WINDOW_CLASS_NAME
+        });
+        let title = HSTRING::from(if is_private {
+            "无痕 — Aegis — Claude Shield 独立浏览器"
+        } else {
+            "Aegis — Claude Shield 独立浏览器"
+        });
         let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
 
         let wc = WNDCLASSW {
@@ -508,6 +560,10 @@ pub mod win_shell {
             };
             if vk == VK_T.0 {
                 win_tabs::dispatch_chrome_command(state, ChromeCommand::NewTab);
+                return true;
+            }
+            if vk == VK_N.0 && shift_down {
+                win_tabs::dispatch_chrome_command(state, ChromeCommand::NewPrivateWindow);
                 return true;
             }
             if vk == VK_W.0 {

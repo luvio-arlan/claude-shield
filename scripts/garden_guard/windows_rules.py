@@ -219,6 +219,15 @@ def check_windows_wfp_and_aegis_invariants(errors: list[str]) -> None:
                 "is_canonical_uuid" in purge and "ParentDir" in purge and "REPARSE_POINT" in purge,
                 "Enforce canonical UUID, ParentDir rejection, and NTFS reparse-point safety in windows/aegis/src/purge.rs.",
             ),
+            (
+                "WIN_AEGIS_PRIVATE_FAIL_CLOSED",
+                "SetIsInPrivateModeEnabled(true)" in eng
+                and "build_private(" in eng
+                and "is_safe_ephemeral_tag" in purge
+                and "set_read_only" in store
+                and "共用出口 IP" in _read(WIN_AEGIS_DIR / "chrome_ui.rs"),
+                "Keep Windows Aegis Private Window fail-closed (WebView2 InPrivate + jailed ephemeral UDF + read-only store + honest shared-IP notice).",
+            ),
         ]
         for code, ok, fix in checks:
             if not ok:

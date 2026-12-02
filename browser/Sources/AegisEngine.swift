@@ -397,11 +397,32 @@ final class AegisEngine {
         }
     }
 
-    /// Take the pre-warmed WebView for instant tab load and asynchronously replenish 1 standby process.
-    func takeWebView(frame initialFrame: NSRect = NSRect(x: 0, y: 0, width: 1200, height: 760)) -> WKWebView {
+    /// Create a fail-closed, memory-only `WKWebsiteDataStore` bound to the exact same 0ms proxy gate.
+    /// Returns nil if the engine is not yet configured with a live proxy, so a private tab can never
+    /// leak traffic directly or fall back to the persistent profile container.
+    func makePrivateDataStore() -> WKWebsiteDataStore? {
+        guard isConfigured, let proxies = dataStore?.proxyConfigurations, !proxies.isEmpty else {
+            return nil
+        }
+        let ephemeral = WKWebsiteDataStore.nonPersistent()
+        ephemeral.proxyConfigurations = proxies
+        return ephemeral
+    }
+
+    /// Take the pre-warmed WebView for instant tab load (normal windows) or build a fresh WebView
+    /// backed by `dataStoreOverride` (private windows never consume the persistent standby WebView).
+    func takeWebView(
+        frame initialFrame: NSRect = NSRect(x: 0, y: 0, width: 1200, height: 760),
+        dataStoreOverride: WKWebsiteDataStore? = nil
+    ) -> WKWebView {
         let targetFrame = (initialFrame.width > 100 && initialFrame.height > 100)
             ? initialFrame
             : NSRect(x: 0, y: 0, width: 1200, height: 760)
+        if let overrideStore = dataStoreOverride {
+            let view = WKWebView(frame: targetFrame, configuration: makeConfiguration(dataStoreOverride: overrideStore))
+            trackedWebViews.add(view)
+            return view
+        }
         let view: WKWebView
         if let warm = warmWebView {
             let hadRules = warmHasRules
@@ -456,10 +477,10 @@ final class AegisEngine {
         return prefs
     }
 
-    func makeConfiguration() -> WKWebViewConfiguration {
+    func makeConfiguration(dataStoreOverride: WKWebsiteDataStore? = nil) -> WKWebViewConfiguration {
         let cfg = WKWebViewConfiguration()
         if let processPool { cfg.setValue(processPool, forKey: "processPool") }
-        cfg.websiteDataStore = dataStore ?? WKWebsiteDataStore(forIdentifier: activeStoreUUID)
+        cfg.websiteDataStore = dataStoreOverride ?? dataStore ?? WKWebsiteDataStore(forIdentifier: activeStoreUUID)
         cfg.applicationNameForUserAgent = userAgentSuffix
         cfg.preferences = makePreferences()
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true

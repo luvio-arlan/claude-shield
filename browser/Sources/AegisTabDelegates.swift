@@ -180,7 +180,7 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         failure = nil
         httpsUpgradeFallbackURL = nil
-        if let u = webView.url, !isStartPage {
+        if let u = webView.url, !isStartPage, host?.isPrivate != true {
             AegisStore.shared.recordVisit(url: u, title: webView.title ?? title)
         }
     }
@@ -369,6 +369,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     private var destinations: [ObjectIdentifier: URL] = [:]
     private var recordIDs: [ObjectIdentifier: UUID] = [:]
     private var activeDownloads: [UUID: WKDownload] = [:]
+    private var privateDownloadIDs: Set<UUID> = []
     private var progressObservers: [UUID: [NSKeyValueObservation]] = [:]
     private var retryWebView: WKWebView?
     private static let byteFormatter: ByteCountFormatter = {
@@ -522,7 +523,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         guard saveTask != nil else { return }
         saveTask?.cancel()
         saveTask = nil
-        let snap = Array(items.prefix(100))
+        let snap = Array(items.filter { !privateDownloadIDs.contains($0.id) }.prefix(100))
         let dst = fileURL(for: profileID)
         if let data = try? JSONEncoder().encode(snap) {
             try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -537,7 +538,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
             saveTask = nil
             return
         }
-        let snap = Array(items.prefix(100))
+        let snap = Array(items.filter { !privateDownloadIDs.contains($0.id) }.prefix(100))
         let dst = fileURL(for: profileID)
         saveTask = Task.detached(priority: .utility) {
             try? await Task.sleep(nanoseconds: 400_000_000)
@@ -690,6 +691,9 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         let id = UUID()
         recordIDs[key] = id
         activeDownloads[id] = download
+        if hosts[key]?.value?.isPrivate == true {
+            privateDownloadIDs.insert(id)
+        }
         let expected = response.expectedContentLength > 0 ? response.expectedContentLength : 0
         let reqURL = download.originalRequest?.url ?? response.url
         let srcString: String? = {

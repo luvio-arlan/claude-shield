@@ -51,7 +51,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
         url: null,
         expires_at: 0,
         remaining_secs: 0,
-        error: "无法启动手机体检，请确认本机已连接局域网 Wi-Fi 后重试",
+        error: "无法启动手机体检，请检查网络连接后重试",
         result: null,
       });
     }
@@ -200,7 +200,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
           {unknown.length > 0 && (
             <div className="space-y-2">
               <div className="text-[12px] font-semibold" style={{ color: "var(--label-color)" }}>
-                浏览器无法检测 ({unknown.length})
+                未能检测 ({unknown.length})
               </div>
               {unknown.map((it) => (
                 <div
@@ -241,6 +241,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
   };
 
   const phase = session?.phase ?? "starting";
+  const isRelay = Boolean(session?.url?.startsWith("https://"));
 
   return (
     <div
@@ -292,7 +293,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
             </div>
             <div className="flex flex-1 flex-col justify-center space-y-3">
               {[
-                "让手机连上与这台电脑相同的 Wi-Fi",
+                isRelay ? "手机可直接用公司 Wi-Fi 或 4G/5G 扫码（无需同一局域网）" : "让手机连上与这台电脑相同的 Wi-Fi",
                 "用手机相机扫描左侧二维码",
                 "在打开的页面停留约 10 秒，结果会同时显示在这里",
               ].map((step, i) => (
@@ -318,7 +319,9 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
                 />
               </div>
               <p className="text-[11.5px]" style={{ color: "var(--subtle-label)" }}>
-                如果 Windows 防火墙询问是否允许 Claude Shield 接受局域网传入连接，请选择“允许”。
+                {isRelay
+                  ? "通过一次性加密通道中转，不记录 IP 或日志，5 分钟后自动销毁。"
+                  : "当前为局域网直连模式：若公司 Wi-Fi 开启设备隔离或代理未放行局域网，手机可能打不开；Windows 防火墙询问时请选择“允许”。"}
               </p>
             </div>
           </div>
@@ -354,7 +357,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
           <ShieldEmptyState
             icon={<WifiOff className="h-5 w-5" />}
             title="暂时无法开始"
-            detail={session?.error ?? "请确认这台电脑已连接 Wi-Fi 后重试"}
+            detail={session?.error ?? "请检查网络连接后重试"}
             actionTitle="重新生成二维码"
             onAction={() => void startSession()}
           />
@@ -368,7 +371,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
                 正在准备体检页…
               </div>
               <div className="text-[12px]" style={{ color: "var(--label-color)" }}>
-                只在你的局域网内临时开放
+                正在创建一次性加密体检通道，5 分钟后自动销毁
               </div>
             </div>
           </div>

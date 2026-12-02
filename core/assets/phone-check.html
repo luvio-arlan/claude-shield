@@ -85,11 +85,11 @@
     <li>关闭“自动设置时区”，手动设为出口所在城市。</li>
     <li>让 Claude App 走代理规则，与 Mac 使用同一地区的节点。</li>
     <li>在代理软件里关闭 IPv6。</li>
-    <li>在代理软件里开启远程 DNS（DNS 走代理解析）。</li>
+    <li>在代理软件里切换为全局模式，或开启 Fake-IP / 远程 DNS（避免用国内 DNS 解析海外域名）。</li>
   </ol>
 </div>
 
-<p class="foot">分数只评估网络与设备环境这一层，不代表账号本身的状态。<br>此页面由你的 Mac 在局域网内临时提供，5 分钟后自动失效；结果只发回你的 Mac。</p>
+<p class="foot">分数只评估网络与设备环境这一层，不代表账号本身的状态。<br>此一次性体检页 5 分钟后自动销毁，不保存日志或记录；结果仅发回你的电脑。</p>
 
 <script>
 "use strict";
@@ -132,6 +132,64 @@ function webrtcProbe() {
       pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => finish("error"));
     } catch (e) { finish("error"); }
     setTimeout(() => finish("timeout"), 6000);
+  });
+}
+
+function randomHex32() {
+  const b = new Uint8Array(16);
+  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  let out = "";
+  for (let i = 0; i < 16; i++) out += b[i].toString(16).padStart(2, "0");
+  return out;
+}
+
+async function ednsOnce(signal) {
+  try {
+    const r = await fetch("https://" + randomHex32() + ".edns.ip-api.com/json", {
+      cache: "no-store", referrerPolicy: "no-referrer", signal
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+    const ip = str(j && j.dns && j.dns.ip);
+    const geo = str(j && j.dns && j.dns.geo);
+    const ecsGeo = str(j && j.edns && j.edns.geo);
+    if (!geo && !ecsGeo) return null;
+    return { status: "ok", ip: ip && IP_RE.test(ip) ? ip : null, geo, ecs_geo: ecsGeo };
+  } catch (e) { return null; }
+}
+
+function dnsProbe() {
+  return new Promise((resolve) => {
+    const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const signal = ac ? ac.signal : undefined;
+    let done = false, hedged = false, pending = 0, hedgeTimer = null, budgetTimer = null;
+    const finish = (res) => {
+      if (done) return; done = true;
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+      if (budgetTimer) clearTimeout(budgetTimer);
+      try { ac && ac.abort(); } catch (e) {}
+      resolve(res);
+    };
+    const launch = () => {
+      pending++;
+      ednsOnce(signal).then((ans) => {
+        pending--;
+        if (done) return;
+        if (ans) { finish(ans); return; }
+        if (!hedged) {
+          hedged = true;
+          if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
+          launch();
+        } else if (pending === 0) {
+          finish({ status: "error", ip: null, geo: null, ecs_geo: null });
+        }
+      });
+    };
+    budgetTimer = setTimeout(() => finish({ status: "timeout", ip: null, geo: null, ecs_geo: null }), 7500);
+    hedgeTimer = setTimeout(() => { if (!done && !hedged) { hedged = true; launch(); } }, 2200);
+    launch();
   });
 }
 
@@ -182,7 +240,7 @@ function render(result) {
       el("div", { cls: "link", style: "color:" + linkColor + ";background:color-mix(in srgb," + linkColor + " 14%,transparent)" }, linkText), side("Mac", result.mac_ip, result.mac_country)),
     lost > 0 ? el("div", { cls: "lost" }, "共扣 " + lost + " 分，每一项扣分都标在下方") : ""
   );
-  // Problem-first: what needs fixing, then compact passed tiles, then what a browser cannot measure.
+  // Problem-first: what needs fixing, then compact passed tiles, then unverified items.
   const items = result.items || [];
   const issues = items.filter((i) => i.status === "warn" || i.status === "fail")
     .sort((a, b) => (b.status === "fail") - (a.status === "fail") || (b.penalty || 0) - (a.penalty || 0));
@@ -213,17 +271,18 @@ function render(result) {
     box.append(grid);
   }
   if (unknown.length) {
-    box.append(title("浏览器无法检测", unknown.length));
+    box.append(title("未能检测", unknown.length));
     for (const it of unknown) box.append(el("div", { cls: "note" }, ico("unknown"), el("div", { cls: "grow" }, el("div", { cls: "t" }, it.title), el("div", { cls: "d" }, it.detail))));
   }
 }
 
 async function run() {
-  const [ip, ip6Only, ip64, rtc] = await Promise.all([
+  const [ip, ip6Only, ip64, rtc, dns] = await Promise.all([
     echoIp("https://api.ipify.org?format=json"),
     echoIp("https://api6.ipify.org?format=json"),
     echoIp("https://api64.ipify.org?format=json"),
-    webrtcProbe()
+    webrtcProbe(),
+    dnsProbe()
   ]);
   const v6Found = (ip6Only && ip6Only.includes(":")) ? ip6Only : (ip64 && ip64.includes(":") ? ip64 : null);
   const ipv6Status = v6Found ? "ok" : (ip || ip64 ? "ok" : "failed");
@@ -232,6 +291,7 @@ async function run() {
   const report = {
     ip, ipv6: v6Found || ip64, ipv6_status: ipv6Status,
     webrtc_ips: rtc.ips, webrtc_status: rtc.status,
+    dns_ip: dns.ip, dns_geo: dns.geo, dns_ecs_geo: dns.ecs_geo, dns_status: dns.status,
     timezone: tz, languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean).slice(0, 5)
   };
   try {
@@ -244,9 +304,9 @@ async function run() {
     // The Mac could not be reached or the link expired: NOTHING is shown as passed.
     render({
       score: null,
-      level: { grade: "?", label: "无法评分", tone: "unknown", headline: "没能把结果发回 Mac，请在 Mac 上重新生成二维码后再扫。" },
+      level: { grade: "?", label: "无法评分", tone: "unknown", headline: "没能把结果发回电脑，请在电脑上重新生成二维码后再扫。" },
       phone_ip: ip,
-      items: [{ group: "exit", title: "检测结果", status: "unknown", penalty: 0, detail: "链接可能已过期，或手机与 Mac 不在同一个 Wi‑Fi" }]
+      items: [{ group: "exit", title: "检测结果", status: "unknown", penalty: 0, detail: "链接可能已过期、电脑端已关闭弹窗，或网络暂时中断" }]
     });
   }
 }

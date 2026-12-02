@@ -53,6 +53,8 @@ pub struct ShellState {
     pub hwnd: HWND,
     pub client: CoreClient,
     pub profile_override: Option<String>,
+    pub is_private: bool,
+    pub ephemeral_tag: Option<String>,
     pub guard: AegisGuardState,
     pub store: AegisStore,
     pub deck: TabDeck,
@@ -76,7 +78,7 @@ pub fn take_pwstr(raw: PWSTR) -> String {
 }
 
 pub fn bootstrap_guard_and_webview(state: Rc<RefCell<ShellState>>) {
-    let (rt, profile_id, store_uuid, tz, proxy_port) = {
+    let (rt, profile_id, store_uuid, tz, proxy_port, is_private, ephemeral_tag) = {
         let st = state.borrow();
         let rt = st.client.aegis_runtime(st.profile_override.as_deref());
         let pid = rt
@@ -92,12 +94,18 @@ pub fn bootstrap_guard_and_webview(state: Rc<RefCell<ShellState>>) {
             .map(|r| r.identity.timezone.clone())
             .unwrap_or_default();
         let port = rt.as_ref().map(|r| r.proxy_port).unwrap_or(0);
-        (rt, pid, uuid, tz, port)
+        (rt, pid, uuid, tz, port, st.is_private, st.ephemeral_tag.clone())
     };
 
     state.borrow_mut().store.load_profile(&profile_id);
 
-    let cfg = match WebView2LaunchConfig::build(&store_uuid, &tz, proxy_port) {
+    let cfg = if is_private {
+        let tag = ephemeral_tag.as_deref().unwrap_or("");
+        WebView2LaunchConfig::build_private(&tz, proxy_port, tag)
+    } else {
+        WebView2LaunchConfig::build(&store_uuid, &tz, proxy_port)
+    };
+    let cfg = match cfg {
         Ok(c) => c,
         Err(_) => {
             state.borrow_mut().guard.apply_runtime(rt, false, false, false);
@@ -150,6 +158,8 @@ fn mount_chrome_and_overlay(state: Rc<RefCell<ShellState>>) {
         (env, st.hwnd, st.deck.dark_mode)
     };
 
+    // Chrome strip & interception overlay render local HTML inside the isolated UDF and MUST stay
+    // available even if WebView2 InPrivate controller creation fails so the fail-closed notice renders.
     let st_chrome = state.clone();
     let _ = win_webview::create_controller(&env, hwnd, move |res| {
         let Ok(ctrl) = res else { return };
@@ -207,6 +217,16 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
         ChromeCommand::NewTab => {
             state.borrow_mut().deck.open_tab(None, true);
             materialize_active_tab(state.clone());
+        }
+        ChromeCommand::NewPrivateWindow => {
+            if let Ok(exe) = std::env::current_exe() {
+                let mut cmd = std::process::Command::new(exe);
+                cmd.arg("--private");
+                if let Some(ref pid) = state.borrow().profile_override {
+                    cmd.args(["--profile", pid]);
+                }
+                let _ = cmd.spawn();
+            }
         }
         ChromeCommand::CloseTab { id } => {
             let empty = {
@@ -281,9 +301,16 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             }
         }
         ChromeCommand::RelaunchForSpace => {
-            let _ = state.borrow_mut().store.save_if_loaded();
+            let is_priv = state.borrow().is_private;
+            if !is_priv {
+                let _ = state.borrow_mut().store.save_if_loaded();
+            }
             if let Ok(exe) = std::env::current_exe() {
-                let _ = std::process::Command::new(exe).spawn();
+                let mut cmd = std::process::Command::new(exe);
+                if is_priv {
+                    cmd.arg("--private");
+                }
+                let _ = cmd.spawn();
             }
             let hwnd = state.borrow().hwnd;
             unsafe { let _ = DestroyWindow(hwnd); }
@@ -342,7 +369,7 @@ pub fn navigate_active_tab(state: Rc<RefCell<ShellState>>, url: String) {
 }
 
 pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
-    let (env, hwnd, aid, tz, is_start) = {
+    let (env, hwnd, aid, tz, is_start, is_private) = {
         let st = state.borrow();
         let Some(env) = st.env.clone() else { return };
         let Some(aid) = st.deck.active_id else { return };
@@ -353,13 +380,19 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
         }
         let tz = st.guard.active_timezone.clone().unwrap_or_default();
         let is_start = st.deck.active_tab().map(|t| t.is_start_page).unwrap_or(true);
-        (env, st.hwnd, aid, tz, is_start)
+        (env, st.hwnd, aid, tz, is_start, st.is_private)
     };
 
     let st_cb = state.clone();
     let env_cb = env.clone();
-    let _ = win_webview::create_controller(&env, hwnd, move |res| {
-        let Ok(ctrl) = res else { return };
+    if let Err(err) = win_webview::create_controller_for_mode(&env, hwnd, is_private, move |res| {
+        let Ok(ctrl) = res else {
+            if is_private {
+                st_cb.borrow_mut().guard.pause("无痕容器初始化失败（WebView2 InPrivate 不可用），已阻止联网");
+                refresh_overlay_visibility(&st_cb.borrow());
+            }
+            return;
+        };
         let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else { return };
         let _ = win_webview::apply_hardened_settings(&wv);
 
@@ -406,12 +439,21 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
                         .unwrap_or_else(|| "主力空间".to_string());
                     let expected_tz = st.guard.active_timezone.as_deref().unwrap_or("");
                     let shields = st.guard.integrity.active_shield_count(expected_tz);
+                    let exit_ip = st
+                        .guard
+                        .exit
+                        .as_ref()
+                        .map(|e| e.proxy_ip.clone())
+                        .or_else(|| st.guard.runtime.as_ref().map(|r| r.expected_ip.clone()))
+                        .unwrap_or_default();
                     let html = render_start_page_html(
                         &space,
                         shields,
                         st.store.search_engine,
                         &st.store.favorites,
                         st.deck.dark_mode,
+                        st.is_private,
+                        &exit_ip,
                     );
                     let h = HSTRING::from(html);
                     unsafe { let _ = wv_tz.NavigateToString(PCWSTR(h.as_ptr())); }
@@ -428,7 +470,12 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
             }
             push_chrome_state(&st_tz.borrow());
         });
-    });
+    }) {
+        if is_private {
+            state.borrow_mut().guard.pause(&format!("无痕容器初始化失败（{}），已阻止联网", err));
+            refresh_overlay_visibility(&state.borrow());
+        }
+    }
 }
 
 fn attach_tab_events(
@@ -551,7 +598,8 @@ fn attach_tab_events(
                 }
             }
             if st.deck.active_id == Some(tab_id) {
-                let win_title = HSTRING::from(format!("{} — Aegis", doc_title));
+                let prefix = if st.is_private { "[无痕] " } else { "" };
+                let win_title = HSTRING::from(format!("{}{} — Aegis", prefix, doc_title));
                 unsafe { let _ = SetWindowTextW(st.hwnd, PCWSTR(win_title.as_ptr())); }
             }
             push_chrome_state(&st);

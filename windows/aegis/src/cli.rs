@@ -2,6 +2,7 @@
 //!
 //! Supported flags:
 //! - `--profile <profile_id>`
+//! - `--private` (ephemeral InPrivate session sharing current exit IP, wiped on close)
 //! - `--url <https://...>` (repeatable)
 //! - `--purge-store <store_uuid>` (headless store reclamation)
 //! - `--smoke-test <url> [--smoke-settle <secs>]` (automated E2E verification)
@@ -16,6 +17,7 @@ pub enum LaunchMode {
     Normal {
         profile: Option<String>,
         urls: Vec<String>,
+        private: bool,
     },
     PurgeStore {
         store_uuid: String,
@@ -24,6 +26,7 @@ pub enum LaunchMode {
         profile: Option<String>,
         url: String,
         settle_secs: f64,
+        private: bool,
     },
 }
 
@@ -87,6 +90,7 @@ where
     let args: Vec<String> = iter.into_iter().map(Into::into).collect();
     let mut profile: Option<String> = None;
     let mut urls: Vec<String> = Vec::new();
+    let mut private = false;
     let mut purge_uuid: Option<String> = None;
     let mut smoke_url: Option<String> = None;
     let mut smoke_settle: f64 = 0.0;
@@ -95,6 +99,10 @@ where
     while i < args.len() {
         let arg = args[i].as_str();
         match arg {
+            "--private" => {
+                private = true;
+                i += 1;
+            }
             "--profile" => {
                 let val = args
                     .get(i + 1)
@@ -166,9 +174,9 @@ where
     }
 
     if let Some(store_uuid) = purge_uuid {
-        if smoke_url.is_some() {
+        if smoke_url.is_some() || private {
             return Err(CliError::new(
-                "--purge-store and --smoke-test cannot be combined",
+                "--purge-store cannot be combined with --smoke-test or --private",
             ));
         }
         return Ok(LaunchMode::PurgeStore { store_uuid });
@@ -179,10 +187,15 @@ where
             profile,
             url,
             settle_secs: smoke_settle,
+            private,
         });
     }
 
-    Ok(LaunchMode::Normal { profile, urls })
+    Ok(LaunchMode::Normal {
+        profile,
+        urls,
+        private,
+    })
 }
 
 #[cfg(test)]
@@ -208,6 +221,7 @@ mod tests {
                     "https://claude.ai/login".to_string(),
                     "https://console.anthropic.com/".to_string(),
                 ],
+                private: false,
             }
         );
     }
@@ -220,8 +234,29 @@ mod tests {
             LaunchMode::Normal {
                 profile: None,
                 urls: Vec::new(),
+                private: false,
             }
         );
+    }
+
+    #[test]
+    fn parses_private_flag_and_rejects_with_purge_store() {
+        let mode = parse_args(["--private", "--profile", "primary", "--url", "https://claude.ai/"])
+            .expect("parse private");
+        assert_eq!(
+            mode,
+            LaunchMode::Normal {
+                profile: Some("primary".to_string()),
+                urls: vec!["https://claude.ai/".to_string()],
+                private: true,
+            }
+        );
+        assert!(parse_args([
+            "--private",
+            "--purge-store",
+            "6a3e615c-ae61-4c1d-9e3a-5a1d0000a361"
+        ])
+        .is_err());
     }
 
     #[test]
@@ -260,6 +295,7 @@ mod tests {
                 profile: Some("primary".to_string()),
                 url: "https://claude.ai/cdn-cgi/trace".to_string(),
                 settle_secs: MAX_SMOKE_SETTLE_SECS,
+                private: false,
             }
         );
     }

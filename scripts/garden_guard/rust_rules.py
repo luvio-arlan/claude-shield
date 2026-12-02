@@ -329,8 +329,34 @@ def check_phone_check_contract(errors: list[str]) -> None:
     v = verdict.read_text(encoding="utf-8")
     if 'status: "unknown"' not in html or re.search(r"unknown[\"']?\s*[:=?]\s*[\"']pass", html) or "<script src" in html:
         errors.append(fail("PHONE_CHECK_NO_FAKE_GREEN", "phone-check.html maps an undetectable branch to pass (or loads external scripts).", "Undetectable results must stay `status: \"unknown\"`; inline vanilla JS only."))
-    if '"dns", "DNS 泄露", STATUS_UNKNOWN' not in v:
-        errors.append(fail("PHONE_CHECK_NO_FAKE_GREEN", "Phone DNS leak must always be reported as unknown (a browser cannot observe its resolver).", "Keep the DNS item fixed to STATUS_UNKNOWN with the remote-DNS advice."))
+    if '"https://" + randomHex32() + ".edns.ip-api.com/json"' not in html or re.search(r"http://(?!www\.w3\.org/)", html):
+        errors.append(fail("PHONE_CHECK_DNS_PROBE", "phone-check.html lost its HTTPS 32-char nonce EDNS DNS leak probe.", "Probe `https://<32-hex>.edns.ip-api.com/json` via randomHex32() so mobile HTTPS pages avoid mixed-content blocks."))
+    if (
+        "classify_edns(" not in v
+        or '"dns", "DNS 泄露", STATUS_FAIL' not in v
+        or '"dns", "DNS 泄露", STATUS_UNKNOWN' not in v
+        or '("dns", STATUS_FAIL)' not in v
+    ):
+        errors.append(fail("PHONE_CHECK_NO_FAKE_GREEN", "Phone DNS leak verdict must use shared classify_edns with explicit FAIL and UNKNOWN branches.", "Never fake green when DNS resolver geography is missing; keep classify_edns, STATUS_FAIL red-line cap, and STATUS_UNKNOWN fallback."))
+    if "https://*.edns.ip-api.com" not in src:
+        errors.append(fail("PHONE_CHECK_DNS_CSP", "core/src/phone_check.rs CSP connect-src does not allow https://*.edns.ip-api.com.", "Allow `https://*.edns.ip-api.com` in connect-src so LAN-mode mobile DNS probes are not blocked by CSP."))
+    relay_rs = ROOT / "core" / "src" / "phone_check_relay.rs"
+    relay_js = ROOT / "server" / "phone-check-relay" / "src" / "relay.mjs"
+    relay_page = ROOT / "server" / "phone-check-relay" / "src" / "page.html"
+    if not (relay_rs.exists() and relay_js.exists() and relay_page.exists()):
+        errors.append(fail("PHONE_CHECK_RELAY_CONTRACT", "phone_check_relay.rs or server/phone-check-relay/src/{relay.mjs,page.html} missing.", "Keep the ephemeral HTTPS relay client, Worker runtime, and mirrored page together."))
+        return
+    rrs = relay_rs.read_text(encoding="utf-8")
+    if 'DEFAULT_RELAY_BASE: &str = "https://' not in rrs or "is_real_home_path" not in rrs or "mint_csprng_token()" not in rrs:
+        errors.append(fail("PHONE_CHECK_RELAY_CONTRACT", "phone_check_relay.rs lost its HTTPS default, hermetic real-home guard, or OS CSPRNG token minting.", "Keep DEFAULT_RELAY_BASE over https://, check is_real_home_path, and mint tokens via mint_csprng_token()."))
+    rjs = relay_js.read_text(encoding="utf-8")
+    rttl = re.search(r"MAX_TTL_SECS\s*=\s*(\d+)", rjs)
+    if not rttl or int(rttl.group(1)) > 300 or "constantTimeEqual" not in rjs or re.search(r"\.storage\b|sql\.exec|console\.log", rjs):
+        errors.append(fail("PHONE_CHECK_RELAY_PRIVACY", "Phone check relay violates RAM-only / zero-log / <=300s TTL / constant-time secret contract.", "Never write to ctx.storage/SQLite or log requests; keep MAX_TTL_SECS <= 300 and constantTimeEqual."))
+    if "https://*.edns.ip-api.com" not in rjs:
+        errors.append(fail("PHONE_CHECK_DNS_CSP", "server/phone-check-relay/src/relay.mjs PAGE_CSP connect-src does not allow https://*.edns.ip-api.com.", "Allow `https://*.edns.ip-api.com` in PAGE_CSP so relay-mode mobile DNS probes are not blocked by CSP."))
+    if relay_page.read_bytes() != page.read_bytes():
+        errors.append(fail("PHONE_CHECK_PAGE_PARITY", "server/phone-check-relay/src/page.html drifted from core/assets/phone-check.html.", "Run `cp core/assets/phone-check.html server/phone-check-relay/src/page.html`."))
 
 
 def check_node_switch_contract(errors: list[str]) -> None:

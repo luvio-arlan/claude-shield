@@ -153,13 +153,14 @@ struct PhoneCheckSheet: View {
         case "checking": progressView(title: "手机已连接，正在分析…", detail: "正在查询手机出口的纯净度，通常不超过 15 秒")
         case "done": resultView(listMaxHeight: listMaxHeight)
         case "expired": retryView(icon: "clock.badge.exclamationmark", title: "二维码已过期", detail: "为了安全，体检页只开放 5 分钟。重新生成一个即可。")
-        case "error": retryView(icon: "wifi.exclamationmark", title: "暂时无法开始", detail: model.session?.error ?? "请确认这台 Mac 已连接 Wi‑Fi 后重试")
-        default: progressView(title: "正在准备体检页…", detail: "只在你的局域网内临时开放")
+        case "error": retryView(icon: "wifi.exclamationmark", title: "暂时无法开始", detail: model.session?.error ?? "请检查网络连接后重试")
+        default: progressView(title: "正在准备体检页…", detail: "正在创建一次性加密体检通道，5 分钟后自动销毁")
         }
     }
 
     private var waitingView: some View {
-        HStack(alignment: .top, spacing: 22) {
+        let isRelay = model.session?.url?.hasPrefix("https://") == true
+        return HStack(alignment: .top, spacing: 22) {
             ZStack {
                 RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white)
                 if let qr = model.qrImage {
@@ -170,7 +171,7 @@ struct PhoneCheckSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.9))
 
             VStack(alignment: .leading, spacing: 12) {
-                step(1, "让手机连上与这台 Mac 相同的 Wi‑Fi")
+                step(1, isRelay ? "手机可直接用公司 Wi‑Fi 或 4G/5G 扫码（无需同一局域网）" : "让手机连上与这台 Mac 相同的 Wi‑Fi")
                 step(2, "用手机相机扫描左侧二维码")
                 step(3, "在打开的页面停留约 10 秒，结果会同时显示在这里")
                 HStack(spacing: 8) {
@@ -181,7 +182,11 @@ struct PhoneCheckSheet: View {
                     ShieldChip(text: "\(Self.mmss(model.remainingSeconds)) 后失效", icon: "clock", tone: model.remainingSeconds < 60 ? .warn : .neutral, palette: palette)
                 }
                 .padding(.top, 4)
-                Text("如果 macOS 询问是否允许 Claude Shield 接受传入连接，请选择“允许”。")
+                Text(
+                    isRelay
+                        ? "通过一次性加密通道中转，不记录 IP 或日志，5 分钟后自动销毁。"
+                        : "当前为局域网直连模式：若公司 Wi‑Fi 开启设备隔离或代理未放行局域网，手机可能打不开；macOS 询问传入连接时请选择“允许”。"
+                )
                     .font(ShieldType.caption2Medium)
                     .foregroundColor(palette.subtleLabelColor)
                     .fixedSize(horizontal: false, vertical: true)
@@ -223,7 +228,7 @@ struct PhoneCheckSheet: View {
     }
 
     /// Problem-first layout: one overview band, then only what needs fixing (prominent),
-    /// then everything that passed as compact tiles, then what a browser cannot measure.
+    /// then everything that passed as compact tiles, then any items that could not be measured.
     @ViewBuilder
     private func resultView(listMaxHeight: CGFloat) -> some View {
         if let r = model.session?.result {
@@ -328,7 +333,7 @@ struct PhoneCheckSheet: View {
             }
             if !unknown.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    sectionTitle("浏览器无法检测", count: unknown.count)
+                    sectionTitle("未能检测", count: unknown.count)
                     ForEach(unknown, id: \.key) { unknownRow($0) }
                 }
             }

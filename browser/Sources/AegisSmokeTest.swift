@@ -16,6 +16,7 @@ enum AegisSmokeTest {
     }
 
     static var isActive: Bool { targetURL != nil }
+    static var isPrivate: Bool { CommandLine.arguments.contains("--private") }
 
     /// `--smoke-settle <seconds>`: keep waiting while an interstitial (e.g. Cloudflare) clears.
     static var settleSeconds: Double {
@@ -40,6 +41,7 @@ enum AegisSmokeTest {
         if (finished) return; finished = true;
         resolve(JSON.stringify({
           url: location.href,
+          is_private: Boolean(isPrivate),
           tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
           locale: Intl.DateTimeFormat().resolvedOptions().locale,
           lang: navigator.language,
@@ -112,7 +114,8 @@ enum AegisSmokeTest {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { poll() }
                 return
             }
-            web.callAsyncJavaScript(probeJS, arguments: [:], in: nil, in: .page) { result in
+            let storeIsPrivate = !web.configuration.websiteDataStore.isPersistent
+            web.callAsyncJavaScript(probeJS, arguments: ["isPrivate": storeIsPrivate], in: nil, in: .page) { result in
                 switch result {
                 case .success(let value):
                     let text = (value as? String) ?? "{\"ok\":false,\"error\":\"no-result\"}"

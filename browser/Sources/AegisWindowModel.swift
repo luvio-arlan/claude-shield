@@ -92,17 +92,20 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     }
 
     var isAddressFocused = false
+    let isPrivate: Bool
     let guardian: AegisGuard
     weak var window: NSWindow?
     var onEmpty: (() -> Void)?
     var onChange: (() -> Void)?
+    private var privateDataStore: WKWebsiteDataStore?
     private var closedURLs: [URL] = []
     private var cancellables: Set<AnyCancellable> = []
     private var toastTask: Task<Void, Never>?
     private var hibernationTask: Task<Void, Never>?
 
-    init(guardian: AegisGuard, urls: [URL?], deferBackgroundTabs: Bool = false) {
+    init(guardian: AegisGuard, urls: [URL?], deferBackgroundTabs: Bool = false, isPrivate: Bool = false) {
         self.guardian = guardian
+        self.isPrivate = isPrivate
         let initial = urls.isEmpty ? [nil] : urls
         tabs = initial.enumerated().map { idx, url in
             AegisTab(url: url, host: nil, deferred: deferBackgroundTabs && idx > 0)
@@ -129,6 +132,18 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     var contentFrame: NSRect {
         let rect = window?.contentLayoutRect ?? NSRect(x: 0, y: 0, width: 1280, height: 820)
         return NSRect(x: 0, y: 0, width: max(720, rect.width), height: max(390, rect.height - 90))
+    }
+
+    func resolvePrivateDataStore() -> WKWebsiteDataStore? {
+        guard isPrivate else { return nil }
+        if let existing = privateDataStore { return existing }
+        let created = AegisEngine.shared.makePrivateDataStore()
+        privateDataStore = created
+        return created
+    }
+
+    func windowTitle(for tabTitle: String) -> String {
+        isPrivate ? "无痕 · \(tabTitle)" : tabTitle
     }
 
     // MARK: AegisTabHost
@@ -178,12 +193,16 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         }
     }
 
-    func adoptPopup(configuration: WKWebViewConfiguration, opener: AegisTab) -> WKWebView {
+    func adoptPopup(configuration: WKWebViewConfiguration, opener: AegisTab) -> WKWebView? {
+        // Fail-closed: a private window must never adopt a popup backed by a persistent store.
+        if isPrivate && configuration.websiteDataStore.isPersistent {
+            return nil
+        }
         let tab = AegisTab(popupConfiguration: configuration, host: self, opener: opener)
         insert(tab, after: opener)
         selectTab(tab.id)
         onChange?()
-        return tab.webView ?? WKWebView(frame: .zero, configuration: configuration)
+        return tab.webView
     }
 
     private func insert(_ tab: AegisTab, after anchor: AegisTab?) {
@@ -220,7 +239,8 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func tabDidChange(_ tab: AegisTab) {
         if tab.id == selectedID && !isAddressFocused { syncAddress() }
-        if tab.id == selectedID, window?.title != tab.title { window?.title = tab.title }
+        let nextTitle = windowTitle(for: tab.title)
+        if tab.id == selectedID, window?.title != nextTitle { window?.title = nextTitle }
     }
 
     func tabSessionDidChange(_ tab: AegisTab) {
@@ -268,7 +288,8 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         if selectedID != id { selectedID = id }
         if let tab = selected {
             tab.activateIfSelected()
-            if window?.title != tab.title { window?.title = tab.title }
+            let nextTitle = windowTitle(for: tab.title)
+            if window?.title != nextTitle { window?.title = nextTitle }
         }
         syncAddress()
         hibernateIdleTabsIfNeeded()
@@ -398,6 +419,11 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         hibernationTask = nil
         tabs.forEach { $0.tearDown() }
         tabs.removeAll()
+        closedURLs.removeAll()
         cancellables.removeAll()
+        if let store = privateDataStore {
+            privateDataStore = nil
+            store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        }
     }
 }

@@ -1,10 +1,11 @@
 //! Phone check verdicts (扫码给手机体检): turn what the phone's browser observed into plain-Chinese
-//! check items. ZERO-FAKE: anything the phone could not measure is `unknown` ("无法检测"), never a
-//! pass — and DNS leaks are always `unknown` because a browser cannot observe its resolver.
+//! check items. ZERO-FAKE: anything the phone could not measure (including an incomplete DNS/EDNS
+//! probe or an ECS-only clean answer without resolver geography) stays `unknown`, never a pass.
 
 use crate::config::ShieldConfig;
+use crate::dns_leak::classify_edns;
 use crate::purity_intel::fuse_fraud_scores;
-use crate::purity_score::{is_region_supported, timezones_match};
+use crate::purity_score::{is_dns_leaked, is_region_supported, timezones_match};
 use crate::risk_level::{level_for, unknown_level, RiskLevel};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,6 +29,15 @@ pub struct PhoneReport {
     /// `complete` | `timeout` | `error` | `unsupported`
     #[serde(default)]
     pub webrtc_status: String,
+    #[serde(default)]
+    pub dns_ip: Option<String>,
+    #[serde(default)]
+    pub dns_geo: Option<String>,
+    #[serde(default)]
+    pub dns_ecs_geo: Option<String>,
+    /// `ok` | `timeout` | `error` | `` (legacy page without DNS probe)
+    #[serde(default)]
+    pub dns_status: String,
     #[serde(default)]
     pub timezone: Option<String>,
     #[serde(default)]
@@ -88,6 +98,17 @@ fn item(key: &str, title: &str, status: &str, detail: impl Into<String>) -> Phon
 
 fn valid_ip(s: &str) -> bool {
     s.parse::<std::net::IpAddr>().is_ok()
+}
+
+fn clean_report_text(raw: Option<&str>, max_chars: usize) -> Option<String> {
+    let cleaned: String = raw?
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max_chars)
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 pub fn mac_exit(cfg: &ShieldConfig) -> MacExit {
@@ -231,8 +252,29 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
         _ => item("language", "系统语言", STATUS_UNKNOWN, "无法检测：浏览器没有提供语言信息"),
     });
 
-    // A browser cannot see which resolver it uses — say so plainly instead of guessing.
-    items.push(item("dns", "DNS 泄露", STATUS_UNKNOWN, "手机浏览器无法检测，请在代理软件里开启远程 DNS"));
+    let dns_ip = clean_report_text(report.dns_ip.as_deref(), 64).filter(|ip| valid_ip(ip));
+    let dns_geo = clean_report_text(report.dns_geo.as_deref(), 120);
+    let dns_ecs_geo = clean_report_text(report.dns_ecs_geo.as_deref(), 120);
+    let resolver_leaked = dns_geo.as_deref().map(is_dns_leaked).unwrap_or(false);
+    items.push(match classify_edns(dns_ip, dns_geo, dns_ecs_geo.as_deref()) {
+        Some((info, ecs_leaked)) if info.leaked => {
+            let where_ = info.geo.as_deref().unwrap_or("受限地区");
+            let msg = if ecs_leaked && !resolver_leaked {
+                format!("DNS 解析器转发了受限地区子网（{}），请切换为全局代理，或在代理软件里开启 Fake-IP / 远程 DNS", where_)
+            } else {
+                format!("检测到受限地区 DNS 解析（{}），请切换为全局代理，或在代理软件里开启 Fake-IP / 远程 DNS", where_)
+            };
+            item("dns", "DNS 泄露", STATUS_FAIL, msg)
+        }
+        Some((info, false)) if report.dns_status == "ok" => match info.geo {
+            Some(geo) => item("dns", "DNS 泄露", STATUS_PASS, format!("未发现泄露（{}）", geo)),
+            None => item("dns", "DNS 泄露", STATUS_UNKNOWN, "无法检测：未获取到 DNS 解析器归属地，可切换为全局代理，或在代理软件里开启 Fake-IP / 远程 DNS"),
+        },
+        _ if report.dns_status == "timeout" => {
+            item("dns", "DNS 泄露", STATUS_UNKNOWN, "无法检测：DNS 检测超时未返回，可切换为全局代理，或在代理软件里开启 Fake-IP / 远程 DNS")
+        }
+        _ => item("dns", "DNS 泄露", STATUS_UNKNOWN, "无法检测：暂时没有拿到 DNS 解析位置，可切换为全局代理，或在代理软件里开启 Fake-IP / 远程 DNS"),
+    });
 
     let same_ip = phone_ip.is_some() && phone_ip == mac.ip;
     let score = apply_score(&mut items, intel.fraud_score, same_ip);
@@ -253,10 +295,10 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
 /// 1. Start at 100 and subtract each finding's weight (stored on the item so the UI shows it).
 /// 2. Red lines CAP the score no matter how clean the rest is: unsupported region ≤ 20,
 ///    cross-country with the Mac ≤ 35, WebRTC exposing another public address ≤ 35,
-///    fraud risk ≥ 75 ≤ 45.
+///    confirmed DNS / ECS leak ≤ 35, fraud risk ≥ 75 ≤ 45.
 /// 3. Zero-fake coverage: if the region, the Mac match or the IP intel could not be measured,
 ///    the score is capped at 77 (never "低风险"); without the phone's exit IP there is no score.
-/// 4. DNS is never scored: a browser cannot observe its resolver (always shown as 无法检测).
+/// 4. Unverified DNS probe stays `STATUS_UNKNOWN` with a small transparent penalty (−3), never pass.
 pub fn apply_score(items: &mut [PhoneCheckItem], fraud: Option<u64>, same_ip: bool) -> Option<u8> {
     const COVERAGE_CAP: i32 = 77;
     if items.iter().any(|i| i.key == "exit_ip" && i.status == STATUS_UNKNOWN) {
@@ -278,6 +320,8 @@ pub fn apply_score(items: &mut [PhoneCheckItem], fraud: Option<u64>, same_ip: bo
             }
             ("webrtc", STATUS_FAIL) => (0, 35),
             ("webrtc", STATUS_UNKNOWN) => (3, 100),
+            ("dns", STATUS_FAIL) => (0, 35),
+            ("dns", STATUS_UNKNOWN) => (3, 100),
             ("ipv6", STATUS_WARN) => (10, 100),
             ("ipv6", STATUS_UNKNOWN) => (2, 100),
             ("timezone", STATUS_WARN) => (10, 100),
@@ -308,6 +352,10 @@ mod tests {
             ipv6_status: "ok".into(),
             webrtc_ips: vec!["203.0.113.7".into()],
             webrtc_status: "complete".into(),
+            dns_ip: Some("162.158.185.74".into()),
+            dns_geo: Some("United States - Cloudflare, Inc.".into()),
+            dns_ecs_geo: None,
+            dns_status: "ok".into(),
             timezone: Some("America/Los_Angeles".into()),
             languages: vec!["en-US".into()],
         }
@@ -322,11 +370,41 @@ mod tests {
     }
 
     #[test]
-    fn clean_phone_matching_mac_is_good_but_dns_stays_unknown() {
+    fn clean_phone_matching_mac_passes_dns_and_scores_s() {
         let r = evaluate(&clean_report(), &mac(), &intel(Some(12), "US"), 1);
         assert_eq!((r.score, r.level.grade.as_str()), (Some(94), "S"));
-        assert_eq!(status_of(&r, "dns"), STATUS_UNKNOWN);
+        assert_eq!(status_of(&r, "dns"), STATUS_PASS);
         assert_eq!(status_of(&r, "same_exit"), STATUS_PASS);
+    }
+
+    #[test]
+    fn dns_and_ecs_leaks_are_red_line_and_unverified_never_passes() {
+        let mut leaked = clean_report();
+        leaked.dns_geo = Some("China - China Telecom".into());
+        let r = evaluate(&leaked, &mac(), &intel(Some(0), "US"), 1);
+        assert_eq!(status_of(&r, "dns"), STATUS_FAIL);
+        assert!(r.score.unwrap_or(100) <= 35 && r.level.grade == "F");
+
+        let mut ecs = clean_report();
+        ecs.dns_ecs_geo = Some("Hong\nKong - HKBN".into());
+        let r_ecs = evaluate(&ecs, &mac(), &intel(Some(0), "US"), 1);
+        assert_eq!(status_of(&r_ecs, "dns"), STATUS_FAIL);
+        assert!(r_ecs.score.unwrap_or(100) <= 35 && r_ecs.level.grade == "F");
+
+        let mut ecs_clean_only = clean_report();
+        ecs_clean_only.dns_geo = None;
+        ecs_clean_only.dns_ecs_geo = Some("United States - Example".into());
+        let r_unverified = evaluate(&ecs_clean_only, &mac(), &intel(Some(0), "US"), 1);
+        assert_eq!(status_of(&r_unverified, "dns"), STATUS_UNKNOWN);
+        assert_eq!(r_unverified.score, Some(97));
+
+        let mut timed_out = clean_report();
+        timed_out.dns_ip = None;
+        timed_out.dns_geo = None;
+        timed_out.dns_status = "timeout".into();
+        let r_to = evaluate(&timed_out, &mac(), &intel(Some(0), "US"), 1);
+        assert_eq!(status_of(&r_to, "dns"), STATUS_UNKNOWN);
+        assert_eq!(r_to.score, Some(97));
     }
 
     #[test]
