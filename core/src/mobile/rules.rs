@@ -146,7 +146,7 @@ fn gen_shadowrocket(group: &str, block_telemetry: bool, block_ipv6: bool, block_
         filename: "claude-shield.sgmodule".into(),
         mime_type: "text/plain; charset=utf-8".into(),
         content: format!("{}\n", lines.join("\n")),
-        install_hint: "shadowrocket://install?module=<本地导出或托管的 claude-shield.sgmodule 链接>".into(),
+        install_hint: "支持一键跳转导入至 Shadowrocket 模块，或导出 .sgmodule 后在「配置 → 模块」启用".into(),
         rules_count: rules.len(),
     }
 }
@@ -185,7 +185,7 @@ fn gen_clash(group: &str, block_telemetry: bool, block_ipv6: bool, block_quic: b
         filename: "claude-shield-clash.yaml".into(),
         mime_type: "application/yaml; charset=utf-8".into(),
         content: format!("{}\n", lines.join("\n")),
-        install_hint: "在 Clash Meta / FlClash / Mihomo 覆写（Override）中粘贴或导入此 YAML 规则片段".into(),
+        install_hint: "支持一键导入至 FlClash / Clash Meta，或在「覆写 (Override)」中粘贴此 YAML 片段".into(),
         rules_count: rules.len(),
     }
 }
@@ -223,7 +223,7 @@ fn gen_surge(group: &str, block_telemetry: bool, block_ipv6: bool, block_quic: b
         filename: "claude-shield-surge.sgmodule".into(),
         mime_type: "text/plain; charset=utf-8".into(),
         content: format!("{}\n", lines.join("\n")),
-        install_hint: "在 Surge → 模块（Module）中导入 claude-shield-surge.sgmodule 并启用".into(),
+        install_hint: "支持一键跳转导入至 Surge 模块，或导出 .sgmodule 后在「模块」中启用".into(),
         rules_count: rules.len(),
     }
 }
@@ -257,7 +257,7 @@ fn gen_loon(group: &str, block_telemetry: bool, block_ipv6: bool, block_quic: bo
         filename: "claude-shield.plugin".into(),
         mime_type: "text/plain; charset=utf-8".into(),
         content: format!("{}\n", lines.join("\n")),
-        install_hint: "在 Loon → 插件（Plugin）中导入 claude-shield.plugin 并确保策略组名称一致".into(),
+        install_hint: "支持一键跳转导入至 Loon 插件，或导出 .plugin 后在「插件」中导入并对齐策略组".into(),
         rules_count: rules.len(),
     }
 }
@@ -308,7 +308,7 @@ fn gen_singbox(group: &str, block_telemetry: bool, block_ipv6: bool, block_quic:
         filename: "claude-shield-singbox.json".into(),
         mime_type: "application/json; charset=utf-8".into(),
         content: format!("{}\n", content),
-        install_hint: "合并到 Sing-box 配置的 dns 与 route.rules 顶部（无 direct 回退）".into(),
+        install_hint: "支持一键跳转导入至 sing-box，或合并到配置的 dns 与 route.rules 顶部（无 direct 回退）".into(),
         rules_count,
     }
 }

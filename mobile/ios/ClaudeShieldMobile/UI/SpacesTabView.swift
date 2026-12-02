@@ -23,25 +23,31 @@ public struct SpacesTabView: View {
                         spaceCard(space)
                     }
 
-                    ShieldCard(palette: palette, padding: 14) {
+                    // Scan Desktop Space Benchmark Card
+                    ShieldCard(palette: palette, padding: 16) {
                         HStack(spacing: 12) {
-                            Image(systemName: "qrcode.viewfinder")
-                                .font(.system(size: 20))
-                                .foregroundColor(palette.claudeCoral)
-                            VStack(alignment: .leading, spacing: 2) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(palette.accentPillBg)
+                                    .frame(width: 42, height: 42)
+                                Image(systemName: "qrcode.viewfinder")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundColor(palette.claudeCoral)
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
                                 Text("扫码导入桌面端空间基准")
                                     .font(ShieldMobileType.subheadSemibold)
                                     .foregroundColor(palette.inkPrimary)
-                                Text("仅同步出口 IP、时区与最低纯净度阈值，绝不传输任何密钥或 Cookie。")
+                                Text("仅同步出口 IP、时区与门槛，绝不传密钥或 Cookie。")
                                     .font(ShieldMobileType.captionRegular)
                                     .foregroundColor(palette.labelColor)
+                                    .lineSpacing(1.5)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            Spacer()
-                            Button("扫码") {
+                            Spacer(minLength: 6)
+                            ShieldPillButton(title: "扫码", icon: "camera.viewfinder", filled: true, palette: palette) {
                                 viewModel.isPresentingQRScanner = true
                             }
-                            .font(ShieldMobileType.captionSemibold)
-                            .foregroundColor(palette.claudeCoral)
                         }
                     }
                 }
@@ -56,8 +62,11 @@ public struct SpacesTabView: View {
                     Button {
                         isPresentingNewSpace = true
                     } label: {
-                        Label("新建空间", systemImage: "plus")
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(palette.inkPrimary)
                     }
+                    .accessibilityLabel("新建身份空间")
                 }
             }
             .sheet(isPresented: $isPresentingNewSpace) {
@@ -95,14 +104,16 @@ public struct SpacesTabView: View {
         let accent = palette.spaceColor(space.color)
 
         return ShieldCard(palette: palette, padding: 16, tintBorder: isActive ? accent.opacity(0.55) : nil) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 13) {
+                // Header
+                HStack(spacing: 9) {
                     Circle()
                         .fill(accent)
-                        .frame(width: 12, height: 12)
+                        .frame(width: 11, height: 11)
                     Text(space.name)
                         .font(ShieldMobileType.title3)
                         .foregroundColor(palette.inkPrimary)
+                        .lineLimit(1)
                     if space.is_primary {
                         ShieldChip(text: "主力", tone: .good, palette: palette)
                     }
@@ -112,57 +123,75 @@ public struct SpacesTabView: View {
                     Spacer()
                 }
 
-                VStack(alignment: .leading, spacing: 5) {
+                // Key-value Recessed Metadata Tray
+                VStack(spacing: 7) {
                     infoLine("绑定出口 IP", value: space.expected_ip.isEmpty ? "不限（跟随当前代理）" : space.expected_ip)
+                    Divider().background(palette.dividerColor)
                     infoLine("目标时区 / 地区", value: "\(space.target_tz) · \(space.country_code)")
-                    infoLine("完整体检准入门槛", value: "≥ \(space.min_purity_score) 分（同时作为导出基准）")
-                    infoLine("上游通道", value: upstreamSummary(space))
+                    Divider().background(palette.dividerColor)
+                    infoLine("完整体检门槛", value: "≥ \(space.min_purity_score) 分")
+                    Divider().background(palette.dividerColor)
+                    infoLine("上游出口通道", value: upstreamSummary(space))
+                    Divider().background(palette.dividerColor)
                     infoLine("物理容器 UUID", value: String(space.container_uuid.prefix(13)) + "…")
                 }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
+                        .fill(palette.recessedTray)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+                )
 
-                HStack(spacing: 8) {
-                    if !isActive {
-                        Button("切换到此空间") {
+                // Equal-width single-line Primary Action Row
+                HStack(spacing: 10) {
+                    if isActive {
+                        ShieldPrimaryButton(
+                            title: "用 Aegis 打开",
+                            icon: "safari.fill",
+                            height: 44,
+                            palette: palette
+                        ) {
+                            Task { await viewModel.openAegisBrowser() }
+                        }
+                    } else {
+                        ShieldPrimaryButton(
+                            title: "切换至此空间",
+                            icon: "arrow.left.arrow.right",
+                            height: 44,
+                            palette: palette
+                        ) {
                             Task { await viewModel.switchSpace(to: space) }
                         }
-                        .font(ShieldMobileType.captionSemibold)
-                        .foregroundColor(palette.primaryCTAForeground)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Capsule().fill(palette.primaryCTAFill))
                     }
 
-                    Button("编辑") {
-                        editingSpace = space
-                    }
-                    .font(ShieldMobileType.captionSemibold)
-                    .foregroundColor(palette.inkPrimary)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(palette.recessedTray))
-
-                    Button("净尘") {
+                    ShieldSecondaryButton(
+                        title: "空间净尘",
+                        icon: "sparkles",
+                        height: 44,
+                        tint: palette.claudeCoral,
+                        borderColor: palette.accentPillBorder,
+                        palette: palette
+                    ) {
                         purifyTarget = space
                     }
-                    .font(ShieldMobileType.captionSemibold)
-                    .foregroundColor(palette.claudeCoral)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(palette.claudeCoral.opacity(0.12)))
+                }
+
+                // Secondary Management Pill Row
+                HStack(spacing: 8) {
+                    ShieldPillButton(title: "编辑配置", icon: "slider.horizontal.3", palette: palette) {
+                        editingSpace = space
+                    }
 
                     if !space.expected_ip.isEmpty {
-                        Button {
+                        ShieldPillButton(title: "空间基准码", icon: "qrcode", palette: palette) {
                             Task {
                                 if let uri = await viewModel.exportSpaceQRURI(spaceId: space.id) {
                                     exportedQR = ExportedQRDisplay(spaceName: space.name, uri: uri)
                                 }
                             }
-                        } label: {
-                            Image(systemName: "qrcode")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(palette.inkPrimary)
-                                .padding(7)
-                                .background(Circle().fill(palette.recessedTray))
                         }
                     }
 
@@ -173,9 +202,13 @@ public struct SpacesTabView: View {
                             Task { await viewModel.deleteSpace(space) }
                         } label: {
                             Image(systemName: "trash")
-                                .font(.system(size: 13))
+                                .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundColor(palette.dangerRed)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(palette.dangerRed.opacity(palette.isDark ? 0.16 : 0.10)))
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("删除空间")
                     }
                 }
             }
@@ -183,15 +216,17 @@ public struct SpacesTabView: View {
     }
 
     private func infoLine(_ label: String, value: String) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             Text(label)
                 .font(ShieldMobileType.captionRegular)
                 .foregroundColor(palette.subtleLabelColor)
-            Spacer()
+                .lineLimit(1)
+            Spacer(minLength: 6)
             Text(value)
                 .font(ShieldMobileType.monoCaption)
                 .foregroundColor(palette.inkPrimary)
                 .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 
@@ -223,31 +258,57 @@ private struct SpaceQRExportSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 18) {
-                Text("空间基准码 · \(item.spaceName)")
-                    .font(ShieldMobileType.title3)
-                    .foregroundColor(palette.inkPrimary)
+                VStack(spacing: 4) {
+                    Text("空间基准码 · \(item.spaceName)")
+                        .font(ShieldMobileType.title3)
+                        .foregroundColor(palette.inkPrimary)
+                    Text("桌面端或其他手机扫码即可同步此空间出口基准")
+                        .font(ShieldMobileType.captionRegular)
+                        .foregroundColor(palette.subtleLabelColor)
+                }
 
+                #if canImport(UIKit)
                 if let image = LocalQRGenerator.makeImage(from: item.uri, scale: 9) {
                     Image(uiImage: image)
                         .interpolation(.none)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 230, height: 230)
-                        .padding(16)
+                        .frame(width: 220, height: 220)
+                        .padding(18)
                         .background(Color.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .strokeBorder(palette.cardBorderStrong, lineWidth: 1)
+                        )
                 }
+                #endif
 
                 Text("仅包含空间名称、预期出口 IP、目标时区与最低纯净度阈值；不包含任何代理密码或 Cookie。")
                     .font(ShieldMobileType.captionRegular)
                     .foregroundColor(palette.labelColor)
                     .multilineTextAlignment(.center)
+                    .lineSpacing(2)
                     .padding(.horizontal, 24)
 
                 ShareLink(item: item.uri) {
-                    Label("分享空间导入链接", systemImage: "square.and.arrow.up")
-                        .font(ShieldMobileType.subheadSemibold)
+                    HStack(spacing: 7) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("分享空间导入链接")
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(palette.primaryCTAForeground)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(
+                        RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
+                            .fill(palette.primaryCTAFill)
+                    )
                 }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 24)
 
                 Spacer()
             }
@@ -260,7 +321,7 @@ private struct SpaceQRExportSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -268,6 +329,9 @@ private struct SpaceFormSheet: View {
     @ObservedObject var viewModel: ShieldMobileViewModel
     let existing: MobileSpaceConfig?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: ShieldMobilePalette { ShieldMobilePalette(colorScheme: colorScheme) }
 
     @State private var name: String = ""
     @State private var color: String = "jade"
@@ -287,22 +351,59 @@ private struct SpaceFormSheet: View {
             Form {
                 Section {
                     TextField("空间名称（如：主力 · 美西住宅）", text: $name)
-                    Picker("标签颜色", selection: $color) {
-                        ForEach(ShieldMobilePalette.spaceColorTokens, id: \.id) { token in
-                            Text(token.label).tag(token.id)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("空间标识色")
+                            .font(ShieldMobileType.captionSemibold)
+                            .foregroundColor(palette.labelColor)
+                        HStack(spacing: 12) {
+                            ForEach(ShieldMobilePalette.spaceColorTokens, id: \.id) { token in
+                                let selected = color == token.id
+                                Button {
+                                    withAnimation(ShieldMobileMotion.easeOut) { color = token.id }
+                                } label: {
+                                    ZStack {
+                                        Circle()
+                                            .fill(palette.spaceColor(token.id))
+                                            .frame(width: 28, height: 28)
+                                        if selected {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundColor(.white)
+                                        }
+                                    }
+                                    .padding(3)
+                                    .overlay(
+                                        Circle().strokeBorder(
+                                            selected ? palette.inkPrimary : Color.clear,
+                                            lineWidth: 1.5
+                                        )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(token.label)
+                            }
                         }
                     }
+                    .padding(.vertical, 4)
+
                     TextField("固定出口 IP（留空则不锁定）", text: $expectedIP)
+                        #if canImport(UIKit)
                         .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
                         .keyboardType(.numbersAndPunctuation)
+                        #endif
+                        .autocorrectionDisabled(true)
                     TextField("目标时区（如 America/Los_Angeles）", text: $targetTZ)
+                        #if canImport(UIKit)
                         .textInputAutocapitalization(.never)
+                        #endif
                         .autocorrectionDisabled(true)
                     TextField("国家/地区码（如 US / JP / GB）", text: $countryCode)
+                        #if canImport(UIKit)
                         .textInputAutocapitalization(.characters)
+                        #endif
                         .autocorrectionDisabled(true)
-                    Stepper("完整体检准入门槛 / 导出基准：\(minPurityScore) 分", value: $minPurityScore, in: 40...95, step: 2)
+                    Stepper("完整体检准入门槛：\(minPurityScore) 分", value: $minPurityScore, in: 40...95, step: 2)
                 } header: {
                     Text("基本标识")
                 } footer: {
@@ -318,12 +419,18 @@ private struct SpaceFormSheet: View {
 
                     if upstreamKind != "system_tun_direct" {
                         TextField("代理主机地址（IP 或域名）", text: $upstreamHost)
+                            #if canImport(UIKit)
                             .textInputAutocapitalization(.never)
+                            #endif
                             .autocorrectionDisabled(true)
                         TextField("代理端口（1~65535）", text: $upstreamPortText)
+                            #if canImport(UIKit)
                             .keyboardType(.numberPad)
+                            #endif
                         TextField("认证用户名（可选，存入系统钥匙串）", text: $proxyUsername)
+                            #if canImport(UIKit)
                             .textInputAutocapitalization(.never)
+                            #endif
                             .autocorrectionDisabled(true)
                         SecureField("认证密码（可选，存入系统钥匙串）", text: $proxySecret)
                         if existing?.credential_ref != nil {

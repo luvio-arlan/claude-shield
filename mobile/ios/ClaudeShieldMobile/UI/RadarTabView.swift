@@ -15,37 +15,14 @@ public struct RadarTabView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     if let banner = viewModel.bannerMessage {
-                        HStack(spacing: 10) {
-                            Image(systemName: viewModel.bannerTone.iconName)
-                                .foregroundColor(palette.color(for: viewModel.bannerTone))
-                            Text(banner)
-                                .font(ShieldMobileType.captionRegular)
-                                .foregroundColor(palette.inkPrimary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer()
-                            Button {
-                                viewModel.bannerMessage = nil
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(palette.subtleLabelColor)
-                            }
-                        }
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous)
-                                .fill(palette.cardSurface)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous)
-                                .strokeBorder(palette.color(for: viewModel.bannerTone).opacity(0.35), lineWidth: 1)
-                        )
+                        bannerToast(banner)
                     }
 
                     heroStatusCard
-                    aegisLaunchCTA
+                    aegisActionDeck
                     quickSpaceBar
                     shortcutsGuideCard
+
                     if !SharedWidgetSnapshotStore.isAppGroupSharedAvailable {
                         NetworkOnlyNoticeCard(
                             notice: SharedWidgetSnapshot.unsignedAppGroupNotice,
@@ -87,6 +64,41 @@ public struct RadarTabView: View {
         }
     }
 
+    private func bannerToast(_ banner: String) -> some View {
+        let toneColor = palette.color(for: viewModel.bannerTone)
+        return HStack(spacing: 10) {
+            Image(systemName: viewModel.bannerTone.iconName)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(toneColor)
+            Text(banner)
+                .font(ShieldMobileType.captionRegular)
+                .foregroundColor(palette.inkPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                withAnimation(ShieldMobileMotion.easeOut) {
+                    viewModel.bannerMessage = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(palette.subtleLabelColor)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous)
+                .fill(palette.cardSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous)
+                .strokeBorder(toneColor.opacity(0.35), lineWidth: 1)
+        )
+    }
+
     private var heroStatusCard: some View {
         let report = viewModel.auditReport
         let level = report?.riskLevel ?? MobileRiskScale.unknownLevel
@@ -94,8 +106,8 @@ public struct RadarTabView: View {
 
         return ShieldCard(palette: palette, padding: 18, tintBorder: palette.color(for: level.tone).opacity(0.30)) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 14) {
-                    PurityScoreRing(score: score, level: level, size: 84, palette: palette)
+                HStack(alignment: .center, spacing: 16) {
+                    PurityScoreRing(score: score, level: level, size: 88, palette: palette)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
                             RiskGradeBadge(level: level, palette: palette)
@@ -107,7 +119,7 @@ public struct RadarTabView: View {
                             .font(ShieldMobileType.monoHero)
                             .foregroundColor(palette.inkPrimary)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.78)
                         Text(heroGeoSubtitle(report))
                             .font(ShieldMobileType.captionRegular)
                             .foregroundColor(palette.labelColor)
@@ -116,12 +128,11 @@ public struct RadarTabView: View {
                     Spacer(minLength: 0)
                 }
 
-                Divider().background(palette.dividerColor)
-
-                HStack {
+                // 0ms Local Safety Gate Strip
+                HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("0ms 本地安全闸门")
-                            .font(ShieldMobileType.captionRegular)
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundColor(palette.subtleLabelColor)
                         HStack(spacing: 6) {
                             Circle()
@@ -130,98 +141,125 @@ public struct RadarTabView: View {
                             Text(viewModel.gateStatus.displayLabel)
                                 .font(ShieldMobileType.subheadSemibold)
                                 .foregroundColor(palette.inkPrimary)
+                                .lineLimit(1)
                         }
                     }
-                    Spacer()
+                    Spacer(minLength: 6)
                     if viewModel.gateStatus.isOpen {
-                        Button("立即冻结") {
+                        ShieldPillButton(title: "立即冻结", icon: "snowflake", tone: .warn, palette: palette) {
                             Task { await viewModel.freezeGateManually() }
                         }
-                        .font(ShieldMobileType.captionSemibold)
-                        .foregroundColor(palette.warnAmber)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(palette.warnAmber.opacity(0.14)))
                     } else {
-                        Button("核验并放行") {
+                        ShieldPillButton(title: "核验放行", icon: "checkmark.shield", tone: .good, palette: palette) {
                             Task { await viewModel.runFullAudit() }
                         }
-                        .font(ShieldMobileType.captionSemibold)
-                        .foregroundColor(palette.safeGreen)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(palette.safeGreen.opacity(0.14)))
                     }
                 }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 11)
+                .background(
+                    RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
+                        .fill(palette.recessedTray)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+                )
 
+                // VPN Interface Status Row
                 HStack(spacing: 8) {
                     Image(systemName: viewModel.networkPath.hasVPNInterface ? "network.badge.shield.half.filled" : "wifi.exclamationmark")
-                        .font(.system(size: 13))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(viewModel.networkPath.hasVPNInterface ? palette.safeGreen : palette.warnAmber)
                     Text(viewModel.networkPath.summaryLabel)
                         .font(ShieldMobileType.captionRegular)
                         .foregroundColor(palette.labelColor)
+                        .lineLimit(1)
                     Spacer()
                     if !viewModel.notificationsEnabled {
-                        Button("开启切网预警") {
+                        ShieldPillButton(title: "开启预警", icon: "bell.badge", palette: palette) {
                             Task { await viewModel.requestNotificationPermission() }
                         }
-                        .font(ShieldMobileType.captionSemibold)
-                        .foregroundColor(palette.claudeCoral)
                     }
                 }
             }
         }
     }
 
-    private var aegisLaunchCTA: some View {
-        Button {
-            Task { await viewModel.openAegisBrowser() }
-        } label: {
-            HStack(spacing: 14) {
-                AegisEmblemBadge(size: 46)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("打开 Aegis 安全浏览器")
-                        .font(ShieldMobileType.title3)
-                        .foregroundColor(palette.primaryCTAForeground)
-                    Text("物理隔离多空间容器 · 强制走 0ms 本地闸门防 QUIC 泄露")
-                        .font(ShieldMobileType.captionRegular)
-                        .foregroundColor(palette.primaryCTAForeground.opacity(0.82))
-                        .lineLimit(1)
+    private var aegisActionDeck: some View {
+        VStack(spacing: 10) {
+            Button {
+                Task { await viewModel.openAegisBrowser() }
+            } label: {
+                HStack(spacing: 14) {
+                    AegisEmblemBadge(size: 46)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("打开 Aegis 安全浏览器")
+                            .font(ShieldMobileType.title3)
+                            .foregroundColor(palette.primaryCTAForeground)
+                            .lineLimit(1)
+                        Text("独立隔离容器 · 强制走 0ms 安全闸门")
+                            .font(ShieldMobileType.captionRegular)
+                            .foregroundColor(palette.primaryCTAForeground.opacity(0.80))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if viewModel.isCheckingGate {
+                        ProgressView().tint(palette.primaryCTAForeground)
+                    } else {
+                        Image(systemName: "arrow.up.right.circle.fill")
+                            .font(.system(size: 24))
+                            .foregroundColor(palette.primaryCTAForeground)
+                    }
                 }
-                Spacer()
-                if viewModel.isCheckingGate {
-                    ProgressView().tint(palette.primaryCTAForeground)
-                } else {
-                    Image(systemName: "arrow.up.right.circle.fill")
-                        .font(.system(size: 24))
-                        .foregroundColor(palette.primaryCTAForeground)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 15)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: ShieldMobileRadius.card, style: .continuous)
+                        .fill(palette.primaryCTAFill)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.isCheckingGate)
+
+            // Equal-width single-line secondary quick actions
+            HStack(spacing: 10) {
+                ShieldSecondaryButton(
+                    title: viewModel.isAuditing ? "正在体检…" : "一键体检",
+                    icon: "waveform.path.ecg",
+                    height: 44,
+                    palette: palette
+                ) {
+                    Task { await viewModel.runFullAudit() }
+                }
+                .disabled(viewModel.isAuditing)
+
+                ShieldSecondaryButton(
+                    title: "扫码体检协同",
+                    icon: "qrcode.viewfinder",
+                    height: 44,
+                    tint: palette.claudeCoral,
+                    borderColor: palette.accentPillBorder,
+                    palette: palette
+                ) {
+                    viewModel.isPresentingQRScanner = true
                 }
             }
-            .padding(16)
-            .frame(maxWidth: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: ShieldMobileRadius.card, style: .continuous)
-                    .fill(palette.primaryCTAFill)
-            )
-            .shadow(color: palette.cardShadow, radius: 10, y: 4)
         }
-        .disabled(viewModel.isCheckingGate)
     }
 
     private var quickSpaceBar: some View {
-        ShieldCard(palette: palette, padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
+        ShieldCard(palette: palette, padding: 15) {
+            VStack(alignment: .leading, spacing: 11) {
                 HStack {
                     Text("快速切换身份空间")
                         .font(ShieldMobileType.subheadSemibold)
                         .foregroundColor(palette.inkPrimary)
                     Spacer()
-                    Button("管理空间") {
+                    ShieldPillButton(title: "管理空间", trailingIcon: "chevron.right", palette: palette) {
                         viewModel.selectedTab = .spaces
                     }
-                    .font(ShieldMobileType.captionSemibold)
-                    .foregroundColor(palette.claudeCoral)
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -239,9 +277,10 @@ public struct RadarTabView: View {
                                     Text(space.name)
                                         .font(ShieldMobileType.captionSemibold)
                                         .foregroundColor(isActive ? palette.inkPrimary : palette.labelColor)
+                                        .lineLimit(1)
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
+                                .padding(.horizontal, 13)
+                                .frame(height: 34)
                                 .background(
                                     Capsule().fill(isActive ? palette.recessedTray : Color.clear)
                                 )
@@ -252,6 +291,7 @@ public struct RadarTabView: View {
                                     )
                                 )
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -273,20 +313,20 @@ public struct RadarTabView: View {
                     .font(ShieldMobileType.captionRegular)
                     .foregroundColor(palette.labelColor)
                     .lineSpacing(2.5)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("推荐用法（先检后开快捷入口）：快捷指令 App → 新建快捷指令 → 添加「Claude 出行前门禁体检」→ 添加「如果」判断检测结果为真 → 仅在通过时「打开 App：Claude」→ 添加到主屏幕。")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("推荐用法（先检后开）：快捷指令 App → 新建快捷指令 → 添加「Claude 出行前门禁体检」→ 添加「如果」判断通过 → 仅在通过时「打开 App：Claude」→ 添加到主屏幕。")
                         .font(ShieldMobileType.captionSemibold)
                         .foregroundColor(palette.inkPrimary)
                         .lineSpacing(2)
-                    Text("辅助预警（打开 App 时自动化）：自动化 → 新建个人自动化 → 「App：Claude 打开时」→ 运行「Claude 出行前门禁体检」→ 开启「立即运行」。")
+                    Text("辅助预警（打开时自动化）：自动化 → 新建个人自动化 → 「App：Claude 打开时」→ 运行「Claude 出行前门禁体检」→ 开启「立即运行」。")
                         .font(ShieldMobileType.captionRegular)
                         .foregroundColor(palette.labelColor)
                         .lineSpacing(2)
                 }
-                .padding(10)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
                         .fill(palette.recessedTray)
                 )
             }
@@ -294,7 +334,7 @@ public struct RadarTabView: View {
     }
 
     private func heroGeoSubtitle(_ report: MobileAuditReport?) -> String {
-        guard let report else { return "点击右上角刷新执行 4 源纯净度与泄露检测" }
+        guard let report else { return "点按「一键体检」执行 4 源纯净度与泄露检测" }
         if report.grade == "?" {
             return report.risk_headline
         }

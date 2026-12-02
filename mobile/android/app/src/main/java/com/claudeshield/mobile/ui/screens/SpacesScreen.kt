@@ -1,13 +1,11 @@
 package com.claudeshield.mobile.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,20 +20,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -48,10 +46,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.claudeshield.mobile.core.MobileSpaceConfig
@@ -59,6 +59,10 @@ import com.claudeshield.mobile.core.MobileSpaceUpsertInput
 import com.claudeshield.mobile.ui.components.ChipTone
 import com.claudeshield.mobile.ui.components.ShieldCard
 import com.claudeshield.mobile.ui.components.ShieldChip
+import com.claudeshield.mobile.ui.components.ShieldPillButton
+import com.claudeshield.mobile.ui.components.ShieldPrimaryButton
+import com.claudeshield.mobile.ui.components.ShieldSecondaryButton
+import com.claudeshield.mobile.ui.components.ShieldSectionHeader
 import com.claudeshield.mobile.ui.theme.LocalShieldPalette
 import com.claudeshield.mobile.ui.theme.ShieldRadius
 import com.claudeshield.mobile.ui.viewmodel.ShieldUiState
@@ -87,51 +91,42 @@ fun SpacesScreen(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "多身份隔离空间",
-                    color = palette.inkPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = if (state.webViewCaps.multiProfileSupported) {
-                        "每个空间绑定独立 WebView 物理容器与上游出口锚点"
-                    } else {
-                        "可配置独立出口锚点；升级 System WebView ≥ 119 解锁多容器隔离"
-                    },
-                    color = palette.subtleLabelColor,
-                    fontSize = 12.sp,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                IconButton(onClick = onImportSpaceQr) {
-                    Icon(
-                        imageVector = Icons.Rounded.QrCodeScanner,
-                        contentDescription = "扫码导入空间基准",
-                        tint = palette.inkPrimary,
+        ShieldSectionHeader(
+            title = "多身份隔离空间",
+            subtitle = if (state.webViewCaps.multiProfileSupported) {
+                "每个空间绑定独立 WebView 物理容器与上游出口锚点"
+            } else {
+                "可配置独立出口锚点；升级 System WebView ≥ 119 解锁多容器隔离"
+            },
+            trailing = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = onImportSpaceQr,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(palette.recessedTray)
+                            .border(1.dp, palette.cardBorder, CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCodeScanner,
+                            contentDescription = "扫码导入空间基准",
+                            tint = palette.inkPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    ShieldPillButton(
+                        text = "新建空间",
+                        icon = Icons.Rounded.Add,
+                        filled = true,
+                        onClick = { showCreateSheet = true },
                     )
                 }
-                Button(
-                    onClick = { showCreateSheet = true },
-                    shape = RoundedCornerShape(ShieldRadius.control),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.primaryCtaBg,
-                        contentColor = palette.primaryCtaFg,
-                    ),
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("新建空间", fontSize = 13.sp)
-                }
-            }
-        }
+            },
+        )
 
         state.spacesStore.spaces.forEach { space ->
             val isActive = space.id == state.spacesStore.activeSpaceId
@@ -147,6 +142,53 @@ fun SpacesScreen(
             )
         }
 
+        // Quick QR Co-op Import Card
+        ShieldCard(
+            containerColor = palette.recessedTray,
+            borderColor = palette.cardBorder,
+            padding = 14.dp,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(palette.cardSurface),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        tint = palette.claudeTerracotta,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "扫码导入桌面端空间基准",
+                        color = palette.inkPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "仅同步出口 IP、时区与最低纯净分，绝不含代理密码或 Cookie",
+                        color = palette.subtleLabelColor,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+                ShieldPillButton(
+                    text = "扫码导入",
+                    tone = ChipTone.ACCENT,
+                    onClick = onImportSpaceQr,
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
     }
 
@@ -155,6 +197,7 @@ fun SpacesScreen(
         AlertDialog(
             onDismissRequest = { purifyTarget = null },
             containerColor = palette.cardSurface,
+            shape = RoundedCornerShape(ShieldRadius.card),
             title = {
                 Text(
                     text = if (sharedMode) "确认清空共享默认 WebView 存储" else "确认净尘「${target.name}」",
@@ -176,23 +219,21 @@ fun SpacesScreen(
                 )
             },
             dismissButton = {
-                OutlinedButton(onClick = { purifyTarget = null }) {
-                    Text("取消")
-                }
+                ShieldSecondaryButton(
+                    text = "取消",
+                    onClick = { purifyTarget = null },
+                    height = 40.dp,
+                )
             },
             confirmButton = {
-                Button(
+                ShieldPrimaryButton(
+                    text = if (sharedMode) "确认清空" else "确认净尘",
                     onClick = {
                         purifyTarget = null
                         onPurifySpace(target, sharedMode)
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.primaryCtaBg,
-                        contentColor = palette.primaryCtaFg,
-                    ),
-                ) {
-                    Text(if (sharedMode) "确认清空共享存储" else "确认净尘")
-                }
+                    height = 40.dp,
+                )
             },
         )
     }
@@ -257,7 +298,7 @@ private fun SpaceItemCard(
                         .clip(CircleShape)
                         .background(accent),
                 )
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -267,6 +308,8 @@ private fun SpaceItemCard(
                             color = palette.inkPrimary,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         if (isActive) {
                             ShieldChip(text = "当前活跃", tone = ChipTone.GOOD)
@@ -282,102 +325,113 @@ private fun SpaceItemCard(
                 }
             }
 
-            Row {
-                IconButton(onClick = onExportQr, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.QrCode2, contentDescription = "导出二维码", tint = palette.labelColor, modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "编辑", tint = palette.labelColor, modifier = Modifier.size(18.dp))
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SpaceCardIconAction(Icons.Rounded.QrCode2, "导出二维码", palette.labelColor, onExportQr)
+                SpaceCardIconAction(Icons.Rounded.Edit, "编辑", palette.labelColor, onEdit)
                 if (!space.isPrimary && !isActive) {
-                    IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = palette.dangerCrimson, modifier = Modifier.size(18.dp))
-                    }
+                    SpaceCardIconAction(Icons.Rounded.DeleteOutline, "删除", palette.dangerCrimson, onDelete)
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(ShieldRadius.control))
                 .background(palette.recessedTray)
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .border(1.dp, palette.cardBorder, RoundedCornerShape(ShieldRadius.control))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            val anchor = space.expectedIp.ifBlank { "未锁定（跟随当前合规出口）" }
+            val anchor = space.expectedIp.ifBlank { "自动跟随当前合规出口" }
             val upstream = when (space.upstreamKind) {
-                "remote_socks5" -> "独立 SOCKS5 · ${space.upstreamHost}:${space.upstreamPort}"
-                "remote_http_connect" -> "独立 HTTP 代理 · ${space.upstreamHost}:${space.upstreamPort}"
+                "remote_socks5" -> "SOCKS5 · ${space.upstreamHost}:${space.upstreamPort}"
+                "remote_http_connect" -> "HTTP · ${space.upstreamHost}:${space.upstreamPort}"
                 else -> "跟随系统 VPN 出口"
             }
-            Text(
-                text = "出口锚点：$anchor",
-                color = palette.inkPrimary,
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            Text(
-                text = "上游通道：$upstream${if (!space.credentialRef.isNullOrBlank()) " · Keystore 已加密凭据" else ""}",
-                color = palette.labelColor,
-                fontSize = 11.5.sp,
-            )
-            Text(
-                text = "容器标识：${space.containerUuid.take(18)}…",
-                color = palette.subtleLabelColor,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            Text(
-                text = "完整体检准入 / 桌面基准导出最低纯净分：${space.minPurityScore} 分",
-                color = palette.subtleLabelColor,
-                fontSize = 11.sp,
-            )
+            SpaceMetaRow("出口锚点", anchor, mono = true)
+            HorizontalDivider(color = palette.dividerColor)
+            SpaceMetaRow("上游通道", upstream + if (!space.credentialRef.isNullOrBlank()) " · 已加密" else "")
+            HorizontalDivider(color = palette.dividerColor)
+            SpaceMetaRow("容器 UUID", "${space.containerUuid.take(18)}…", mono = true)
+            HorizontalDivider(color = palette.dividerColor)
+            SpaceMetaRow("体检准入门槛", "≥ ${space.minPurityScore} 分")
         }
 
         Spacer(modifier = Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (!isActive) {
-                OutlinedButton(
+                ShieldSecondaryButton(
+                    text = "切换至此空间",
                     onClick = onActivate,
+                    height = 42.dp,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(ShieldRadius.control),
-                ) {
-                    Text("切换至此空间", fontSize = 12.5.sp)
-                }
+                )
             } else {
-                Button(
+                ShieldPrimaryButton(
+                    text = "用 Aegis 打开",
+                    icon = Icons.Rounded.Public,
                     onClick = onLaunchAegis,
+                    height = 42.dp,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(ShieldRadius.control),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.primaryCtaBg,
-                        contentColor = palette.primaryCtaFg,
-                    ),
-                ) {
-                    Text("用 Aegis 打开", fontSize = 12.5.sp)
-                }
+                )
             }
 
-            OutlinedButton(
+            ShieldSecondaryButton(
+                text = "空间净尘",
+                icon = Icons.Rounded.CleaningServices,
+                tint = palette.warnAmber,
+                borderColor = palette.amberBannerBorder,
+                containerColor = palette.amberBannerBg,
                 onClick = onPurify,
-                shape = RoundedCornerShape(ShieldRadius.control),
-                border = BorderStroke(1.dp, palette.amberBannerBorder),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CleaningServices,
-                    contentDescription = null,
-                    tint = palette.warnAmber,
-                    modifier = Modifier.size(15.dp),
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text("空间净尘", color = palette.warnAmber, fontSize = 12.5.sp)
-            }
+                height = 42.dp,
+            )
         }
+    }
+}
+
+@Composable
+private fun SpaceCardIconAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    val palette = LocalShieldPalette.current
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(palette.recessedTray),
+    ) {
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(16.dp))
+    }
+}
+
+@Composable
+private fun SpaceMetaRow(label: String, value: String, mono: Boolean = false) {
+    val palette = LocalShieldPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = label, color = palette.subtleLabelColor, fontSize = 11.5.sp)
+        Text(
+            text = value,
+            color = palette.inkPrimary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 12.dp),
+        )
     }
 }
 
@@ -413,7 +467,7 @@ private fun SpaceEditorSheetContent(
         Text(
             text = if (existing == null) "新建身份空间" else "编辑身份空间",
             color = palette.inkPrimary,
-            fontSize = 18.sp,
+            fontSize = 19.sp,
             fontWeight = FontWeight.Bold,
         )
 
@@ -423,6 +477,7 @@ private fun SpaceEditorSheetContent(
             label = { Text("空间名称") },
             placeholder = { Text("例如：工作主力 · 美西") },
             singleLine = true,
+            shape = RoundedCornerShape(ShieldRadius.control),
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -435,7 +490,7 @@ private fun SpaceEditorSheetContent(
                 val selected = color == tok
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
                         .background(c)
                         .border(
@@ -444,7 +499,17 @@ private fun SpaceEditorSheetContent(
                             shape = CircleShape,
                         )
                         .clickable { color = tok },
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -454,6 +519,7 @@ private fun SpaceEditorSheetContent(
             label = { Text("锁定出口 IP（选填）") },
             placeholder = { Text("留空则跟随当前合规出口，如 45.77.12.34") },
             singleLine = true,
+            shape = RoundedCornerShape(ShieldRadius.control),
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -463,6 +529,7 @@ private fun SpaceEditorSheetContent(
                 onValueChange = { countryCode = it.uppercase().take(2) },
                 label = { Text("地区码") },
                 singleLine = true,
+                shape = RoundedCornerShape(ShieldRadius.control),
                 modifier = Modifier.weight(0.35f),
             )
             OutlinedTextField(
@@ -470,6 +537,7 @@ private fun SpaceEditorSheetContent(
                 onValueChange = { targetTz = it },
                 label = { Text("目标 IANA 时区") },
                 singleLine = true,
+                shape = RoundedCornerShape(ShieldRadius.control),
                 modifier = Modifier.weight(0.65f),
             )
         }
@@ -477,9 +545,10 @@ private fun SpaceEditorSheetContent(
         OutlinedTextField(
             value = minPurityText,
             onValueChange = { minPurityText = it.filter(Char::isDigit).take(3) },
-            label = { Text("完整体检准入与桌面基准导出最低纯净分 (0-100)") },
+            label = { Text("完整体检准入最低纯净分 (0-100)") },
             placeholder = { Text("默认 78（A 级门槛）") },
             singleLine = true,
+            shape = RoundedCornerShape(ShieldRadius.control),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -496,10 +565,15 @@ private fun SpaceEditorSheetContent(
                 "remote_socks5" to "独立 SOCKS5",
                 "remote_http_connect" to "独立 HTTP",
             ).forEach { (kind, label) ->
+                val sel = upstreamKind == kind
                 FilterChip(
-                    selected = upstreamKind == kind,
+                    selected = sel,
                     onClick = { upstreamKind = kind },
-                    label = { Text(label, fontSize = 12.sp) },
+                    label = { Text(label, fontSize = 12.sp, maxLines = 1) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = palette.accentPillBg,
+                        selectedLabelColor = palette.claudeTerracotta,
+                    ),
                 )
             }
         }
@@ -511,6 +585,7 @@ private fun SpaceEditorSheetContent(
                     onValueChange = { upstreamHost = it },
                     label = { Text("代理主机") },
                     singleLine = true,
+                    shape = RoundedCornerShape(ShieldRadius.control),
                     modifier = Modifier.weight(0.68f),
                 )
                 OutlinedTextField(
@@ -518,6 +593,7 @@ private fun SpaceEditorSheetContent(
                     onValueChange = { upstreamPortText = it.filter(Char::isDigit).take(5) },
                     label = { Text("端口") },
                     singleLine = true,
+                    shape = RoundedCornerShape(ShieldRadius.control),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(0.32f),
                 )
@@ -528,6 +604,7 @@ private fun SpaceEditorSheetContent(
                 label = { Text("代理用户名（Keystore 硬件加密存储）") },
                 placeholder = { Text(if (!existing?.credentialRef.isNullOrBlank()) "留空保持已保存凭据" else "选填") },
                 singleLine = true,
+                shape = RoundedCornerShape(ShieldRadius.control),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -536,16 +613,17 @@ private fun SpaceEditorSheetContent(
                 label = { Text("代理认证密钥（绝不落明文）") },
                 placeholder = { Text(if (!existing?.credentialRef.isNullOrBlank()) "留空保持已保存凭据" else "选填") },
                 singleLine = true,
+                shape = RoundedCornerShape(ShieldRadius.control),
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
             )
             if (!existing?.credentialRef.isNullOrBlank()) {
-                OutlinedButton(
+                ShieldSecondaryButton(
+                    text = if (clearCreds) "已标记保存时清除旧凭据" else "清除当前空间已存加密凭据",
                     onClick = { clearCreds = !clearCreds },
-                    shape = RoundedCornerShape(ShieldRadius.control),
-                ) {
-                    Text(if (clearCreds) "已标记保存时清除旧凭据" else "清除当前空间已存加密凭据", fontSize = 12.sp)
-                }
+                    height = 40.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
             Text(
                 text = "安全提示：带账密认证的远端 HTTP/SOCKS5 代理仅允许在已开启系统加密 VPN 隧道时连接，防止明文凭据在公共 Wi-Fi 上暴露。",
@@ -558,17 +636,17 @@ private fun SpaceEditorSheetContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp, bottom = 18.dp),
+                .padding(top = 8.dp, bottom = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedButton(
+            ShieldSecondaryButton(
+                text = "取消",
                 onClick = onCancel,
+                height = 46.dp,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(ShieldRadius.control),
-            ) {
-                Text("取消")
-            }
-            Button(
+            )
+            ShieldPrimaryButton(
+                text = "保存空间",
                 onClick = {
                     val port = upstreamPortText.toIntOrNull()
                     val parsedMinPurity = (minPurityText.toIntOrNull() ?: existing?.minPurityScore ?: 78).coerceIn(0, 100)
@@ -591,15 +669,9 @@ private fun SpaceEditorSheetContent(
                         clearCreds,
                     )
                 },
+                height = 46.dp,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(ShieldRadius.control),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.primaryCtaBg,
-                    contentColor = palette.primaryCtaFg,
-                ),
-            ) {
-                Text("保存空间")
-            }
+            )
         }
     }
 }

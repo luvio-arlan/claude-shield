@@ -40,6 +40,7 @@ public final class ShieldMobileViewModel: ObservableObject {
     @Published public var quickCheck: MobileQuickGateCheck?
     @Published public var networkPath: NetworkPathSnapshot = .unknown
     @Published public var ruleClients: [MobileRuleSummary] = []
+    @Published public var installedProxyApps: [InstalledIOSProxyApp] = []
     @Published public var selectedRuleClientId: String = "shadowrocket"
     @Published public var ruleProxyGroup: String = "Claude"
     @Published public var ruleBlockTelemetry = true
@@ -48,12 +49,16 @@ public final class ShieldMobileViewModel: ObservableObject {
     @Published public var currentRuleBundle: MobileRuleBundle?
     @Published public var events: [ShieldEventModel] = []
     @Published public var eventsSummary: ShieldEventsWeeklySummaryModel = .empty
+    @Published public var guardianSerial: String = MobileGuardianSerialStore.placeholderSerial
+    @Published public var guardianSerialSyncing = false
+    @Published public var equippedGuardianLevel: Int? = nil
 
     @Published public var isAuditing = false
     @Published public var isCheckingGate = false
     @Published public var isPresentingAegis = false
     @Published public var isPresentingQRScanner = false
     @Published public var pendingUntrustedPhoneCheck: DesktopPhoneCheckQrModel?
+    @Published public var phoneCheckLive: MobilePhoneCheckLiveState?
     @Published public var notificationsEnabled = false
     @Published public var bannerMessage: String?
     @Published public var bannerTone: MobileRiskTone = .good
@@ -75,6 +80,26 @@ public final class ShieldMobileViewModel: ObservableObject {
         self.keychain = keychain
         self.aegisSession = AegisSpaceSession(bridge: bridge)
         self.networkWatcher = NetworkPathWatcher(bridge: bridge)
+        self.guardianSerial = MobileGuardianSerialStore.shared.loadCachedFormattedSerial()
+        self.equippedGuardianLevel = MobileGuardianSerialStore.shared.loadEquippedLevel()
+    }
+
+    public var resolvedGuardianRank: (rank: MobileGuardianRank, power: Int, next: MobileGuardianRank?) {
+        MobileGuardianRank.resolve(
+            guardedDays: eventsSummary.guarded_days,
+            protections: eventsSummary.protections,
+            telemetryBlocked: eventsSummary.telemetry_blocked,
+            totalEvents: events.count
+        )
+    }
+
+    public var displayedGuardianEdition: MobileGuardianRank {
+        let current = resolvedGuardianRank.rank
+        if let eq = equippedGuardianLevel, eq <= current.level,
+           let ed = MobileGuardianRank.all.first(where: { $0.level == eq }) {
+            return ed
+        }
+        return current
     }
 
     public var activeSpace: MobileSpaceConfig? {
@@ -127,9 +152,14 @@ public final class ShieldMobileViewModel: ObservableObject {
         networkPath = await NetworkPathWatcher.sampleCurrentPath(timeoutNanoseconds: 250_000_000)
         await aegisSession.ensureContentBlockerCompiled()
         await refreshSpaces()
+        refreshInstalledProxyApps()
+        if let firstInstalled = installedProxyApps.first {
+            selectedRuleClientId = firstInstalled.ruleClientId
+        }
         await refreshRuleClients()
         await regenerateRules()
         await refreshEvents()
+        await refreshGuardianSerial()
         await ensureGateStarted()
         await runFullAudit()
     }

@@ -299,48 +299,27 @@ public struct AegisBrowserView: View {
             }
 
             HStack(spacing: 10) {
-                Button {
+                ShieldPrimaryButton(
+                    title: viewModel.isCheckingGate ? "正在复核…" : "重新复核出口",
+                    icon: "arrow.clockwise",
+                    height: 44,
+                    loading: viewModel.isCheckingGate,
+                    palette: palette
+                ) {
                     Task {
                         _ = await viewModel.verifyAndOpenGateForAegis()
                         await prepareConfiguration()
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        if viewModel.isCheckingGate {
-                            ProgressView().tint(palette.primaryCTAForeground)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        Text("重新复核出口")
-                            .font(ShieldMobileType.subheadSemibold)
-                    }
-                    .foregroundColor(palette.primaryCTAForeground)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                            .fill(palette.primaryCTAFill)
-                    )
                 }
-                .disabled(viewModel.isCheckingGate)
 
-                Button {
+                ShieldSecondaryButton(
+                    title: "返回雷达",
+                    height: 44,
+                    palette: palette
+                ) {
                     dismiss()
-                } label: {
-                    Text("返回雷达")
-                        .font(ShieldMobileType.subheadSemibold)
-                        .foregroundColor(palette.inkPrimary)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .background(
-                            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                                .fill(palette.cardSurface)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                                .strokeBorder(palette.cardBorder, lineWidth: 0.9)
-                        )
                 }
+                .frame(width: 112)
             }
         }
         .padding(18)

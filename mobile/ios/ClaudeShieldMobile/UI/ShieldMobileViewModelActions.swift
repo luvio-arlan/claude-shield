@@ -187,6 +187,49 @@ extension ShieldMobileViewModel {
         if let summary = try? await bridge.loadEventsSummary() {
             eventsSummary = summary
         }
+        if !MobileGuardianSerialStore.shared.isSerialBound() && !guardianSerialSyncing {
+            await refreshGuardianSerial()
+        }
+    }
+
+    public func refreshGuardianSerial() async {
+        guard !guardianSerialSyncing else { return }
+        guardianSerialSyncing = true
+        defer { guardianSerialSyncing = false }
+        guardianSerial = await MobileGuardianSerialStore.shared.ensureSerialFormatted()
+    }
+
+    public func equipGuardianCard(_ level: Int?) {
+        let maxLevel = resolvedGuardianRank.rank.level
+        if let level, level > maxLevel { return }
+        MobileGuardianSerialStore.shared.saveEquippedLevel(level)
+        equippedGuardianLevel = level
+        if let level, let ed = MobileGuardianRank.all.first(where: { $0.level == level }) {
+            showBanner("已佩戴「\(ed.title) · \(ed.editionName)」卡面。", tone: .good)
+        } else {
+            showBanner("已切换为自动跟随守护等级。", tone: .good)
+        }
+    }
+
+    public func refreshInstalledProxyApps() {
+        #if canImport(UIKit)
+        installedProxyApps = LocalIOSProxyDetector.detectInstalled()
+        #endif
+    }
+
+    public func importRulesToInstalledProxy(_ target: InstalledIOSProxyApp) async {
+        #if canImport(UIKit)
+        if selectedRuleClientId != target.ruleClientId {
+            selectedRuleClientId = target.ruleClientId
+            await regenerateRules()
+        }
+        guard let bundle = currentRuleBundle else {
+            showBanner("规则尚未就绪，请稍后再试。", tone: .warn)
+            return
+        }
+        let res = await LocalIOSProxyDetector.launchDirectImport(app: target, bundle: bundle)
+        showBanner(res.message, tone: res.launched ? .good : .warn)
+        #endif
     }
 
     public func handleScannedQRCode(_ qrText: String) async {
@@ -264,14 +307,34 @@ extension ShieldMobileViewModel {
         _ target: DesktopPhoneCheckQrModel,
         allowUntrusted: Bool
     ) async {
-        showBanner("正在采集本机实时网络体检数据并回传至 \(target.recipient_host)…", tone: .warn)
+        phoneCheckLive = MobilePhoneCheckLiveState(
+            recipientHost: target.recipient_host,
+            stage: .probing,
+            message: "正在并行探测出口 IP、4 源欺诈分、EDNS/IPv6 泄露与系统时区…"
+        )
         guard let report = await fetchFreshAuditForQr(space: activeSpace) else {
+            phoneCheckLive = MobilePhoneCheckLiveState(
+                recipientHost: target.recipient_host,
+                stage: .failed,
+                message: "采集本机实时网络体检数据失败，请检查网络或代理状态后重试。"
+            )
             return
         }
+        phoneCheckLive = MobilePhoneCheckLiveState(
+            recipientHost: target.recipient_host,
+            stage: .submitting,
+            report: report,
+            message: "实测评级 \(report.grade) 级（\(report.purity_score) 分），正在加密回传至 \(target.recipient_host)…"
+        )
         do {
             let reportData = try JSONEncoder().encode(report)
             guard let reportJson = String(data: reportData, encoding: .utf8) else {
-                showBanner("编码本机网络体检报告失败。", tone: .danger)
+                phoneCheckLive = MobilePhoneCheckLiveState(
+                    recipientHost: target.recipient_host,
+                    stage: .failed,
+                    report: report,
+                    message: "编码本机网络体检报告失败。"
+                )
                 return
             }
             let languagesCsv = Locale.preferredLanguages.prefix(5).joined(separator: ",")
@@ -281,9 +344,20 @@ extension ShieldMobileViewModel {
                 languagesCsv: languagesCsv,
                 allowUntrusted: allowUntrusted
             )
-            showBanner(outcome.message, tone: outcome.ok ? .good : .warn)
+            phoneCheckLive = MobilePhoneCheckLiveState(
+                recipientHost: target.recipient_host,
+                stage: outcome.ok ? .done : .failed,
+                report: report,
+                message: outcome.message.isEmpty ? "已将本机体检结果同步至 \(target.recipient_host)" : outcome.message
+            )
+            await refreshEvents()
         } catch {
-            showBanner(error.localizedDescription, tone: .danger)
+            phoneCheckLive = MobilePhoneCheckLiveState(
+                recipientHost: target.recipient_host,
+                stage: .failed,
+                report: report,
+                message: error.localizedDescription
+            )
         }
     }
 }

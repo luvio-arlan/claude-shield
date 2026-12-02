@@ -14,6 +14,9 @@ import com.claudeshield.mobile.core.CoopExportQrResult
 import com.claudeshield.mobile.core.CoopQrParseResult
 import com.claudeshield.mobile.core.FailClosedGatePolicy
 import com.claudeshield.mobile.core.GuardianRankEdition
+import com.claudeshield.mobile.core.InstalledProxyApp
+import com.claudeshield.mobile.core.LocalProxyAppDetector
+import com.claudeshield.mobile.core.LocalRuleHandoffServer
 import com.claudeshield.mobile.core.MobileAuditReport
 import com.claudeshield.mobile.core.MobileGateStatus
 import com.claudeshield.mobile.core.MobileRuleBundle
@@ -25,6 +28,8 @@ import com.claudeshield.mobile.core.ShieldEvent
 import com.claudeshield.mobile.core.ShieldEventsWeeklySummary
 import com.claudeshield.mobile.service.NetworkRadarService
 import com.claudeshield.mobile.service.RadarServiceSnapshot
+import com.claudeshield.mobile.ui.components.PhoneCheckLiveState
+import com.claudeshield.mobile.ui.components.PhoneCheckStage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +52,7 @@ data class ShieldUiState(
         webViewVersion = "未知",
     ),
     val ruleClients: List<MobileRuleSummary> = emptyList(),
+    val installedProxyApps: List<InstalledProxyApp> = emptyList(),
     val selectedRuleClientId: String = "clash",
     val ruleProxyGroup: String = "Claude",
     val ruleBlockTelemetry: Boolean = true,
@@ -56,16 +62,28 @@ data class ShieldUiState(
     val events: List<ShieldEvent> = emptyList(),
     val eventsSummary: ShieldEventsWeeklySummary = ShieldEventsWeeklySummary(),
     val guardianSerial: String = "NO.····",
+    val guardianSerialSyncing: Boolean = false,
     val guardianPower: Int = 0,
     val guardianRank: GuardianRankEdition = GuardianRankEdition.all.first(),
+    val equippedGuardianLevel: Int? = null,
     val exportedSpaceQr: CoopExportQrResult? = null,
     val pendingImportedBenchmark: CoopQrParseResult.SpaceBenchmark? = null,
     val pendingUntrustedPhoneCheck: CoopQrParseResult.DesktopPhoneCheck? = null,
+    val phoneCheckLive: PhoneCheckLiveState? = null,
     val errorMessage: String? = null,
     val toastMessage: String? = null,
 ) {
     val activeSpace: MobileSpaceConfig?
         get() = spacesStore.activeSpace
+
+    val displayedGuardianEdition: GuardianRankEdition
+        get() {
+            val worn = equippedGuardianLevel
+            if (worn != null && worn <= guardianRank.level) {
+                return GuardianRankEdition.all.firstOrNull { it.level == worn } ?: guardianRank
+            }
+            return guardianRank
+        }
 }
 
 class ShieldViewModel(application: Application) : AndroidViewModel(application) {
@@ -79,8 +97,10 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
             coreReady = repo.ensureInitialized(),
             vpnActive = NetworkRadarService.isSystemVpnActive(application),
             webViewCaps = AegisProxyController.inspectCapabilities(application),
+            installedProxyApps = LocalProxyAppDetector.detectInstalled(application),
             guardianSerial = serialStore.loadCachedFormattedSerial(),
-        )
+            equippedGuardianLevel = serialStore.loadEquippedLevel(),
+        ),
     )
     val uiState: StateFlow<ShieldUiState> = _uiState.asStateFlow()
 
@@ -102,21 +122,19 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * Sequential startup bootstrap (`#019`):
-     * Loads spaces FIRST inside this single coroutine, captures the loaded active space, and THEN
-     * runs `runFullAudit(loadedSpace)` so the first audit always uses the real persisted space
-     * (never racing ahead of `loadSpaces()` with a null/stale space).
-     */
     private fun bootstrap() {
         viewModelScope.launch {
             val ready = repo.ensureInitialized()
+            val detected = LocalProxyAppDetector.detectInstalled(app)
+            val preferredClient = detected.firstOrNull()?.ruleClientId ?: _uiState.value.selectedRuleClientId
             _uiState.update {
                 it.copy(
                     coreReady = ready,
                     coreVersion = repo.coreVersion(),
                     vpnActive = NetworkRadarService.isSystemVpnActive(app),
                     webViewCaps = AegisProxyController.inspectCapabilities(app),
+                    installedProxyApps = detected,
+                    selectedRuleClientId = preferredClient,
                 )
             }
             if (!ready) {
@@ -127,8 +145,6 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
             }
             val loadedStore = refreshSpacesSync()
             if (loadedStore == null) {
-                // #019: Stop bootstrap immediately on space-load failure; NEVER fall through to
-                // an unanchored direct-route executeFullAuditFor(null).
                 val msg = "读取身份空间配置失败，已停止自动体检，请检查核心引擎状态后重试"
                 _uiState.update { it.copy(errorMessage = msg) }
                 showToast(msg)
@@ -150,16 +166,15 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun refreshInstalledProxyApps() {
+        val detected = LocalProxyAppDetector.detectInstalled(app)
+        _uiState.update { it.copy(installedProxyApps = detected) }
+    }
+
     private suspend fun refreshSpacesSync(): MobileSpaceStoreSnapshot? {
         val store = repo.loadSpaces().getOrNull() ?: return null
         _uiState.update { it.copy(spacesStore = store) }
         return store
-    }
-
-    fun refreshSpaces() {
-        viewModelScope.launch {
-            refreshSpacesSync()
-        }
     }
 
     fun refreshGateStatus() {
@@ -177,10 +192,6 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * Runs a full audit against [targetSpace] and publishes the result ONLY if the active space
-     * ID has not changed while the audit was in flight (`#019`).
-     */
     private suspend fun executeFullAuditFor(targetSpace: MobileSpaceConfig?) {
         if (_uiState.value.auditLoading) return
         val targetId = targetSpace?.id
@@ -271,8 +282,6 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 } else {
-                    // #017: Reload or keep the last committed snapshot from Rust on write failure
-                    // so UI never retains a rolled-back credential alias.
                     val committed = repo.loadSpaces().getOrNull() ?: repo.lastCommittedSpacesSnapshot()
                     if (committed != null) {
                         _uiState.update { it.copy(spacesStore = committed, errorMessage = outcome.message) }
@@ -325,27 +334,22 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
                 val message = if (caps.multiProfileSupported) {
                     val oldProfile = AegisProxyController.profileNameForUuid(res.oldUuid)
                     if (AegisProxyController.activeAttachedSpaceId == space.id) {
-                        // #005: Defer reclamation while Aegis has a live WebView attached to this space.
                         AegisProxyController.enqueuePendingReclaim(app, oldProfile)
-                        "空间「${space.name}」已轮换 UUID，但 Aegis 浏览器当前正在使用旧容器，已加入待回收队列；请关闭或刷新 Aegis 后自动清理"
+                        "空间「${space.name}」已轮换 UUID，关闭或刷新 Aegis 后自动回收旧容器"
                     } else {
                         when (AegisProxyController.deleteProfile(oldProfile)) {
-                            ProfileDeleteResult.DELETED ->
-                                "空间「${space.name}」已完成净尘并销毁旧 WebView 容器"
-                            ProfileDeleteResult.ABSENT ->
-                                "空间「${space.name}」已完成净尘并轮换全新隔离 UUID"
+                            ProfileDeleteResult.DELETED -> "空间「${space.name}」已完成净尘并销毁旧 WebView 容器"
+                            ProfileDeleteResult.ABSENT -> "空间「${space.name}」已完成净尘并轮换全新隔离 UUID"
                             ProfileDeleteResult.FAILED -> {
                                 AegisProxyController.enqueuePendingReclaim(app, oldProfile)
-                                "空间「${space.name}」已轮换 UUID，但旧容器正在占用中，将在下次启动自动回收"
+                                "空间「${space.name}」已轮换 UUID，旧容器将在下次启动自动回收"
                             }
                         }
                     }
                 } else {
-                    val wiped = AegisProxyController.wipeSharedDefaultWebViewStore(
-                        explicitUserConsent = sharedStoreConsent,
-                    )
+                    val wiped = AegisProxyController.wipeSharedDefaultWebViewStore(explicitUserConsent = sharedStoreConsent)
                     if (wiped) {
-                        "空间「${space.name}」已按确认清空共享默认存储并轮换 UUID"
+                        "空间「${space.name}」已清空共享默认存储并轮换 UUID"
                     } else {
                         "空间「${space.name}」已轮换 UUID，但共享默认存储清理失败，请重启后重试"
                     }
@@ -407,17 +411,40 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun importRulesToInstalledProxy(context: Context, targetApp: InstalledProxyApp) {
+        viewModelScope.launch {
+            val st = _uiState.value
+            val bundle = if (st.currentRuleBundle?.clientId == targetApp.ruleClientId) {
+                st.currentRuleBundle
+            } else {
+                _uiState.update { it.copy(selectedRuleClientId = targetApp.ruleClientId) }
+                repo.generateRules(
+                    clientId = targetApp.ruleClientId,
+                    proxyGroup = st.ruleProxyGroup,
+                    blockTelemetry = st.ruleBlockTelemetry,
+                    blockIpv6 = st.ruleBlockIpv6,
+                    blockQuic = st.ruleBlockQuic,
+                ).getOrNull()?.also { generated ->
+                    _uiState.update { it.copy(currentRuleBundle = generated) }
+                }
+            }
+            if (bundle == null) {
+                showToast("规则尚未就绪，请稍后再试")
+                return@launch
+            }
+            val result = LocalProxyAppDetector.launchDirectImport(context, targetApp, bundle)
+            showToast(result.message)
+        }
+    }
+
     fun buildRuleShareIntent(context: Context): Intent? {
         val bundle = _uiState.value.currentRuleBundle ?: return null
         return runCatching {
             val dir = File(context.cacheDir, "rules").apply { mkdirs() }
-            val outFile = File(dir, bundle.filename)
+            val safeName = LocalRuleHandoffServer.sanitizeFilename(bundle.filename)
+            val outFile = File(dir, safeName)
             outFile.writeText(bundle.content, Charsets.UTF_8)
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                outFile,
-            )
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
             Intent(Intent.ACTION_SEND).apply {
                 type = bundle.mimeType.substringBefore(';').ifBlank { "text/plain" }
                 putExtra(Intent.EXTRA_STREAM, uri)
@@ -426,6 +453,11 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }.getOrNull()
+    }
+
+    fun buildRuleOpenWithIntent(context: Context): Intent? {
+        val bundle = _uiState.value.currentRuleBundle ?: return null
+        return LocalProxyAppDetector.buildOpenWithAppIntent(context, bundle)
     }
 
     fun refreshEvents() {
@@ -444,14 +476,37 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
                     guardianRank = rank,
                 )
             }
+            if (!serialStore.isSerialBound() && !_uiState.value.guardianSerialSyncing) {
+                refreshGuardianSerial()
+            }
         }
     }
 
-    private fun refreshGuardianSerial() {
+    fun refreshGuardianSerial() {
+        if (_uiState.value.guardianSerialSyncing) return
         viewModelScope.launch {
+            _uiState.update { it.copy(guardianSerialSyncing = true) }
             val formatted = serialStore.ensureSerialFormatted()
-            _uiState.update { it.copy(guardianSerial = formatted) }
+            _uiState.update {
+                it.copy(
+                    guardianSerial = formatted,
+                    guardianSerialSyncing = false,
+                )
+            }
         }
+    }
+
+    fun equipGuardianCard(level: Int?) {
+        val currentLevel = _uiState.value.guardianRank.level
+        if (level != null && level > currentLevel) return
+        serialStore.saveEquippedLevel(level)
+        _uiState.update { it.copy(equippedGuardianLevel = level) }
+        val ed = if (level != null) {
+            GuardianRankEdition.all.firstOrNull { it.level == level }
+        } else {
+            null
+        }
+        showToast(if (ed != null) "已佩戴「${ed.title} · ${ed.editionName}」卡面" else "已切换为自动跟随守护等级")
     }
 
     fun exportSpaceQr(spaceId: String) {
@@ -475,9 +530,7 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
                     is CoopQrParseResult.SpaceBenchmark -> {
                         _uiState.update { it.copy(pendingImportedBenchmark = parsed) }
                     }
-
                     is CoopQrParseResult.DesktopPhoneCheck -> {
-                        // #007: Never auto-submit to an untrusted HTTPS origin!
                         if (!parsed.trustedOrigin) {
                             _uiState.update { it.copy(pendingUntrustedPhoneCheck = parsed) }
                         } else {
@@ -503,27 +556,78 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(pendingUntrustedPhoneCheck = null) }
     }
 
+    fun dismissPhoneCheckLive() {
+        _uiState.update { it.copy(phoneCheckLive = null) }
+    }
+
     private suspend fun submitPhoneCheckNow(
         target: CoopQrParseResult.DesktopPhoneCheck,
         allowUntrusted: Boolean,
     ) {
         val hostLabel = target.recipientHost.ifBlank { target.host }
-        showToast("已识别体检码（$hostLabel），正在执行本机纯净度实测并回传…")
+        _uiState.update {
+            it.copy(
+                phoneCheckLive = PhoneCheckLiveState(
+                    recipientHost = hostLabel,
+                    stage = PhoneCheckStage.PROBING,
+                    message = "正在并行检测本机出口 IP、4 源欺诈分、DNS/IPv6 泄露与系统时区…",
+                ),
+            )
+        }
         val space = _uiState.value.activeSpace
         val reportResult = repo.runFullAudit(space)
         val report = reportResult.getOrNull()
         if (report == null) {
-            showToast(reportResult.exceptionOrNull()?.message ?: "本机实测失败，无法回传至桌面端")
+            val msg = reportResult.exceptionOrNull()?.message ?: "本机实测失败，无法回传至桌面端"
+            _uiState.update {
+                it.copy(
+                    phoneCheckLive = PhoneCheckLiveState(
+                        recipientHost = hostLabel,
+                        stage = PhoneCheckStage.FAILED,
+                        message = msg,
+                    ),
+                )
+            }
             return
         }
         if (space != null) {
             app.recordAuditReport(space.id, report)
         }
-        _uiState.update { it.copy(auditReport = report) }
+        _uiState.update {
+            it.copy(
+                auditReport = report,
+                phoneCheckLive = PhoneCheckLiveState(
+                    recipientHost = hostLabel,
+                    stage = PhoneCheckStage.SUBMITTING,
+                    report = report,
+                    message = "实测评级 ${report.grade} 级（${report.purityScore} 分），正在加密回传至 $hostLabel…",
+                ),
+            )
+        }
         repo.submitDesktopPhoneCheck(target, report, allowUntrusted = allowUntrusted).onSuccess { outcome ->
-            showToast(outcome.message.ifBlank { "已将本机体检结果发送至 $hostLabel" })
+            val msg = outcome.message.ifBlank { "已将本机体检结果发送至 $hostLabel" }
+            _uiState.update {
+                it.copy(
+                    phoneCheckLive = PhoneCheckLiveState(
+                        recipientHost = hostLabel,
+                        stage = if (outcome.ok) PhoneCheckStage.DONE else PhoneCheckStage.FAILED,
+                        report = report,
+                        message = msg,
+                    ),
+                )
+            }
+            refreshEvents()
         }.onFailure { err ->
-            showToast(err.message ?: "回传桌面端失败")
+            _uiState.update {
+                it.copy(
+                    phoneCheckLive = PhoneCheckLiveState(
+                        recipientHost = hostLabel,
+                        stage = PhoneCheckStage.FAILED,
+                        report = report,
+                        message = err.message ?: "回传桌面端失败",
+                    ),
+                )
+            }
         }
     }
 

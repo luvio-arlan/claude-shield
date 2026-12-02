@@ -529,4 +529,94 @@ final class MobileCoreContractTests: XCTestCase {
         XCTAssertEqual(decoded.quickReachable, true)
         XCTAssertEqual(decoded.lastQuickCheckAt, "10:20:00")
     }
+
+    func testLocalRuleHandoffLoopbackAndFilenameSanitization() async throws {
+        XCTAssertEqual(
+            LocalRuleHandoffServer.sanitizeFilename("claude-shield-shadowrocket.sgmodule"),
+            "claude-shield-shadowrocket.sgmodule"
+        )
+        XCTAssertEqual(LocalRuleHandoffServer.sanitizeFilename("../evil.yaml"), "claude-shield-rules.txt")
+        XCTAssertEqual(LocalRuleHandoffServer.sanitizeFilename("bad name.yaml"), "claude-shield-rules.txt")
+
+        let sample = "#!name=Claude Shield\nDOMAIN-SUFFIX,claude.ai,Claude\n"
+        let published = try XCTUnwrap(
+            LocalRuleHandoffServer.shared.publish(
+                filename: "claude-shield-shadowrocket.sgmodule",
+                mimeType: "text/plain; charset=utf-8",
+                content: sample,
+                ttlSeconds: 30
+            )
+        )
+        defer { LocalRuleHandoffServer.shared.stopActive() }
+
+        XCTAssertTrue(published.hasPrefix("http://127.0.0.1:"))
+        XCTAssertTrue(published.hasSuffix("/claude-shield-shadowrocket.sgmodule"))
+
+        let validURL = try XCTUnwrap(URL(string: published))
+        let (data, resp) = try await URLSession.shared.data(from: validURL)
+        let http = try XCTUnwrap(resp as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 200)
+        XCTAssertEqual(String(data: data, encoding: .utf8), sample)
+
+        let wrongTokenURL = try XCTUnwrap(URL(string: published.replacingOccurrences(of: "/r/", with: "/r/wrong")))
+        let (_, badResp) = try await URLSession.shared.data(from: wrongTokenURL)
+        let badHttp = try XCTUnwrap(badResp as? HTTPURLResponse)
+        XCTAssertEqual(badHttp.statusCode, 404)
+    }
+
+    func testLocalIOSProxyDeepLinksCoverAllSupportedClients() {
+        let localURL = "http://127.0.0.1:49152/r/abcdef01/claude-shield.sgmodule"
+        XCTAssertTrue(
+            LocalIOSProxyDetector.buildDeepLinkURL(appId: "shadowrocket", localHttpURL: localURL)?
+                .absoluteString.hasPrefix("shadowrocket://install?module=") == true
+        )
+        XCTAssertTrue(
+            LocalIOSProxyDetector.buildDeepLinkURL(appId: "surge", localHttpURL: localURL)?
+                .absoluteString.hasPrefix("surge:///install-module?url=") == true
+        )
+        XCTAssertTrue(
+            LocalIOSProxyDetector.buildDeepLinkURL(appId: "loon", localHttpURL: localURL)?
+                .absoluteString.hasPrefix("loon://import?plugin=") == true
+        )
+        XCTAssertTrue(
+            LocalIOSProxyDetector.buildDeepLinkURL(appId: "stash", localHttpURL: localURL)?
+                .absoluteString.hasPrefix("stash://install-override?url=") == true
+        )
+        XCTAssertTrue(
+            LocalIOSProxyDetector.buildDeepLinkURL(appId: "singbox", localHttpURL: localURL)?
+                .absoluteString.hasPrefix("sing-box://import-remote-profile?url=") == true
+        )
+        XCTAssertTrue(
+            LocalIOSProxyDetector.buildDeepLinkURL(appId: "clash", localHttpURL: localURL)?
+                .absoluteString.hasPrefix("clash://install-config?url=") == true
+        )
+    }
+
+    func testGuardianRankAndSerialPoWAndWardrobePersistence() throws {
+        XCTAssertEqual(MobileGuardianRank.all.count, 9)
+        let r0 = MobileGuardianRank.resolve(guardedDays: 0, protections: 0, telemetryBlocked: 0, totalEvents: 0)
+        XCTAssertEqual(r0.rank.level, 1)
+        XCTAssertEqual(r0.rank.title, "秉烛巡夜")
+
+        let r9 = MobileGuardianRank.resolve(guardedDays: 200, protections: 10, telemetryBlocked: 400, totalEvents: 20)
+        XCTAssertEqual(r9.rank.level, 9)
+        XCTAssertEqual(r9.rank.title, "海晏河清")
+
+        XCTAssertEqual(MobileGuardianSerialStore.formatSerial(7), "NO.0007")
+        XCTAssertEqual(MobileGuardianSerialStore.formatSerial(0), "NO.····")
+
+        let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let nonce = MobileGuardianSerialStore.solvePoW(deviceHash: hash)
+        let powHex = MobileGuardianSerialStore.sha256Hex("\(hash):\(nonce)")
+        XCTAssertTrue(powHex.hasPrefix("0000"))
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("cs-wardrobe-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = MobileGuardianSerialStore(baseDir: tmpDir)
+        XCTAssertNil(store.loadEquippedLevel())
+        store.saveEquippedLevel(4)
+        XCTAssertEqual(store.loadEquippedLevel(), 4)
+        store.saveEquippedLevel(nil)
+        XCTAssertNil(store.loadEquippedLevel())
+    }
 }

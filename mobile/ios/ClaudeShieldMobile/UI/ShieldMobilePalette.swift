@@ -1,32 +1,49 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
-// MARK: - BoardUI Warm Mineral Palette & Typography (iOS 17+ Light & Dark Tokens)
-// Aligned with macOS `app/Sources/ShieldPalette.swift` (#FBF9F5 / #141210, coral #D97655,
-// jade #1E8E5A, amber #C47B1B, crimson #C93B3B).
+// MARK: - BoardUI Warm Mineral Palette, Typography & Motion (iOS 17+ Light & Dark Tokens)
+// Aligned with macOS `app/Sources/ShieldPalette.swift` & BoardUI motion language.
 
 public enum ShieldMobileRadius {
     public static let sheet: CGFloat = 24
-    public static let card: CGFloat = 18
+    public static let card: CGFloat = 20
     public static let subcard: CGFloat = 14
     public static let control: CGFloat = 12
     public static let small: CGFloat = 8
+}
+
+/// Lightweight local state box matching macOS `ShieldLocal` so pure-SwiftUI mobile views
+/// compile identically on both iOS Xcode and macOS CommandLineTools toolchains.
+public final class ShieldMobileLocal<Value>: ObservableObject {
+    @Published public var value: Value
+    public init(_ initial: Value) { self.value = initial }
+}
+
+public enum ShieldMobileMotion {
+    /// BoardUI signature ease-out: `cubic-bezier(0.22, 1, 0.36, 1)`
+    public static let easeOut = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)
+    /// BoardUI modal condense ease: `cubic-bezier(0.32, 0.72, 0, 1)`
+    public static let modalEase = Animation.timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.30)
+    /// Tight non-bouncy layout spring
+    public static let snappySpring = Animation.spring(response: 0.28, dampingFraction: 0.84)
 }
 
 public enum ShieldMobileType {
     public static let kpiLarge = Font.system(size: 28, weight: .bold, design: .rounded)
     public static let kpiMedium = Font.system(size: 20, weight: .bold, design: .rounded)
     public static let title1 = Font.system(size: 24, weight: .bold, design: .rounded)
-    public static let title2 = Font.system(size: 19, weight: .bold, design: .rounded)
+    public static let title2 = Font.system(size: 20, weight: .bold, design: .rounded)
     public static let title3 = Font.system(size: 16.5, weight: .semibold, design: .rounded)
     public static let headline = Font.system(size: 15.5, weight: .semibold)
     public static let bodyMedium = Font.system(size: 14.5, weight: .medium)
     public static let bodyRegular = Font.system(size: 14.5, weight: .regular)
-    public static let subheadSemibold = Font.system(size: 13, weight: .semibold)
-    public static let subheadRegular = Font.system(size: 13, weight: .regular)
+    public static let subheadSemibold = Font.system(size: 13.5, weight: .semibold)
+    public static let subheadRegular = Font.system(size: 13.5, weight: .regular)
     public static let captionSemibold = Font.system(size: 12, weight: .semibold)
     public static let captionRegular = Font.system(size: 12, weight: .regular)
-    public static let monoHero = Font.system(size: 18, weight: .bold, design: .monospaced)
+    public static let monoHero = Font.system(size: 19, weight: .bold, design: .monospaced)
     public static let monoBody = Font.system(size: 13.5, weight: .semibold, design: .monospaced)
     public static let monoCaption = Font.system(size: 11.5, weight: .medium, design: .monospaced)
 }
@@ -42,40 +59,56 @@ public struct ShieldMobilePalette: Sendable {
         self.isDark = isDark
     }
 
-    // MARK: - Dynamic UIColor-backed Surfaces
-
+    #if canImport(UIKit)
     public static let dynamicCanvasBg = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.078, green: 0.071, blue: 0.063, alpha: 1) // #141210
-            : UIColor(red: 0.984, green: 0.976, blue: 0.961, alpha: 1) // #FBF9F5
+            ? UIColor(red: 0.078, green: 0.071, blue: 0.063, alpha: 1)
+            : UIColor(red: 0.984, green: 0.976, blue: 0.961, alpha: 1)
     })
 
     public static let dynamicCardSurface = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.118, green: 0.110, blue: 0.102, alpha: 1) // #1E1C1A
+            ? UIColor(red: 0.118, green: 0.110, blue: 0.102, alpha: 1)
             : UIColor.white
     })
 
     public static let dynamicRecessedTray = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.161, green: 0.149, blue: 0.137, alpha: 1)
-            : UIColor(red: 0.953, green: 0.945, blue: 0.925, alpha: 1)
+            : UIColor(red: 0.957, green: 0.937, blue: 0.906, alpha: 1)
     })
+    #endif
 
     public var canvasBg: Color {
         isDark ? Color(red: 0.078, green: 0.071, blue: 0.063) : Color(red: 0.984, green: 0.976, blue: 0.961)
     }
 
     public var cardSurface: Color {
-        isDark ? Color(red: 0.118, green: 0.110, blue: 0.102) : Color.white
+        isDark ? Color(red: 0.114, green: 0.106, blue: 0.094) : Color.white
     }
 
     public var recessedTray: Color {
-        isDark ? Color(red: 0.161, green: 0.149, blue: 0.137) : Color(red: 0.953, green: 0.945, blue: 0.925)
+        isDark ? Color(red: 0.153, green: 0.141, blue: 0.125) : Color(red: 0.957, green: 0.937, blue: 0.906)
+    }
+
+    public var codeSurface: Color {
+        isDark ? Color(red: 0.094, green: 0.086, blue: 0.078) : Color(red: 0.965, green: 0.949, blue: 0.918)
+    }
+
+    public var codeHeaderSurface: Color {
+        isDark ? Color(red: 0.137, green: 0.125, blue: 0.110) : Color(red: 0.929, green: 0.906, blue: 0.863)
+    }
+
+    public var progressTrack: Color {
+        isDark ? Color(red: 0.200, green: 0.184, blue: 0.165) : Color(red: 0.898, green: 0.867, blue: 0.816)
     }
 
     public var cardBorder: Color {
         isDark ? Color.white.opacity(0.095) : Color(red: 0.12, green: 0.10, blue: 0.08).opacity(0.085)
+    }
+
+    public var cardBorderStrong: Color {
+        isDark ? Color.white.opacity(0.16) : Color(red: 0.12, green: 0.10, blue: 0.08).opacity(0.14)
     }
 
     public var dividerColor: Color {
@@ -83,49 +116,47 @@ public struct ShieldMobilePalette: Sendable {
     }
 
     public var cardShadow: Color {
-        isDark ? Color.black.opacity(0.32) : Color(red: 0.12, green: 0.10, blue: 0.08).opacity(0.05)
+        isDark ? Color.black.opacity(0.24) : Color(red: 0.12, green: 0.10, blue: 0.08).opacity(0.035)
     }
-
-    // MARK: - Inks
 
     public var inkPrimary: Color {
         isDark ? Color(red: 0.965, green: 0.957, blue: 0.945) : Color(red: 0.086, green: 0.078, blue: 0.071)
     }
 
     public var labelColor: Color {
-        isDark ? Color(red: 0.690, green: 0.675, blue: 0.655) : Color(red: 0.388, green: 0.369, blue: 0.349)
+        isDark ? Color(red: 0.690, green: 0.675, blue: 0.655) : Color(red: 0.357, green: 0.337, blue: 0.314)
     }
 
     public var subtleLabelColor: Color {
         isDark ? Color(red: 0.560, green: 0.545, blue: 0.525) : Color(red: 0.490, green: 0.471, blue: 0.447)
     }
 
-    // MARK: - Brand & Semantic Mineral Tones
-
-    /// Warm Claude Coral (`#D97655`)
     public var claudeCoral: Color {
         isDark ? Color(red: 0.902, green: 0.557, blue: 0.420) : Color(red: 0.851, green: 0.463, blue: 0.333)
     }
 
-    /// Jade Safe Green (`#1E8E5A`)
     public var safeGreen: Color {
         isDark ? Color(red: 0.220, green: 0.835, blue: 0.604) : Color(red: 0.118, green: 0.557, blue: 0.353)
     }
 
-    /// Mineral Amber Warning (`#C47B1B`)
     public var warnAmber: Color {
         isDark ? Color(red: 0.945, green: 0.725, blue: 0.305) : Color(red: 0.769, green: 0.482, blue: 0.106)
     }
 
-    /// Coral Crimson Danger (`#C93B3B`)
     public var dangerRed: Color {
         isDark ? Color(red: 0.945, green: 0.440, blue: 0.445) : Color(red: 0.788, green: 0.231, blue: 0.231)
     }
 
+    public var accentPillBg: Color {
+        claudeCoral.opacity(isDark ? 0.18 : 0.11)
+    }
+
+    public var accentPillBorder: Color {
+        claudeCoral.opacity(isDark ? 0.38 : 0.28)
+    }
+
     public var amberBannerBg: Color {
-        isDark
-            ? Color(red: 0.23, green: 0.175, blue: 0.095).opacity(0.72)
-            : Color(red: 0.992, green: 0.965, blue: 0.910)
+        isDark ? Color(red: 0.23, green: 0.175, blue: 0.095).opacity(0.72) : Color(red: 0.992, green: 0.965, blue: 0.910)
     }
 
     public var amberBannerBorder: Color {
@@ -133,9 +164,7 @@ public struct ShieldMobilePalette: Sendable {
     }
 
     public var dangerBannerBg: Color {
-        isDark
-            ? Color(red: 0.25, green: 0.11, blue: 0.12).opacity(0.72)
-            : Color(red: 0.996, green: 0.945, blue: 0.945)
+        isDark ? Color(red: 0.25, green: 0.11, blue: 0.12).opacity(0.72) : Color(red: 0.996, green: 0.945, blue: 0.945)
     }
 
     public var dangerBannerBorder: Color {
@@ -146,14 +175,14 @@ public struct ShieldMobilePalette: Sendable {
         LinearGradient(
             colors: isDark
                 ? [Color(red: 0.955, green: 0.945, blue: 0.928), Color(red: 0.880, green: 0.868, blue: 0.845)]
-                : [Color(red: 0.165, green: 0.155, blue: 0.145), Color(red: 0.102, green: 0.094, blue: 0.086)],
+                : [Color(red: 0.145, green: 0.137, blue: 0.129), Color(red: 0.094, green: 0.088, blue: 0.082)],
             startPoint: .top,
             endPoint: .bottom
         )
     }
 
     public var primaryCTAForeground: Color {
-        isDark ? Color(red: 0.09, green: 0.08, blue: 0.07) : Color.white
+        isDark ? Color(red: 0.09, green: 0.08, blue: 0.07) : Color(red: 0.992, green: 0.984, blue: 0.969)
     }
 
     public func color(for tone: MobileRiskTone) -> Color {

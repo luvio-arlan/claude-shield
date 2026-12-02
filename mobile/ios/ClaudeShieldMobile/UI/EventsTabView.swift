@@ -4,6 +4,9 @@ public struct EventsTabView: View {
     @ObservedObject var viewModel: ShieldMobileViewModel
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var showGallery = false
+    @State private var galleryInitialLevel: Int = 1
+
     private var palette: ShieldMobilePalette { ShieldMobilePalette(colorScheme: colorScheme) }
 
     public init(viewModel: ShieldMobileViewModel) {
@@ -11,12 +14,92 @@ public struct EventsTabView: View {
     }
 
     public var body: some View {
+        let resolved = viewModel.resolvedGuardianRank
+        let displayed = viewModel.displayedGuardianEdition
+        let serialBound = viewModel.guardianSerial != MobileGuardianSerialStore.placeholderSerial
+
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    GuardianPassCard(summary: viewModel.eventsSummary, palette: palette)
+                    // 1. Floating 3D Song Dynasty Collector Guardian Pass Card
+                    VStack(spacing: 10) {
+                        MobileGuardianIdCardView(
+                            edition: displayed,
+                            serialText: viewModel.guardianSerial,
+                            holderLabel: "累计守护 \(viewModel.eventsSummary.guarded_days) 天",
+                            holderLevel: resolved.rank.level,
+                            isLocked: false,
+                            interactiveTilt: true,
+                            onTap: {
+                                galleryInitialLevel = displayed.level
+                                showGallery = true
+                            }
+                        )
+
+                        HStack(spacing: 8) {
+                            Button {
+                                galleryInitialLevel = displayed.level
+                                showGallery = true
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(palette.claudeCoral)
+                                    Text(
+                                        viewModel.equippedGuardianLevel != nil
+                                            ? "已佩戴「\(displayed.editionName)」· 打开九品卡册"
+                                            : "\(displayed.lightName) · 点击打开九品卡册"
+                                    )
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(palette.labelColor)
+                                    .lineLimit(1)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(palette.subtleLabelColor)
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(height: 30)
+                                .background(Capsule().fill(palette.cardSurface))
+                                .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 0.85))
+                            }
+                            .buttonStyle(.plain)
+
+                            if !serialBound {
+                                ShieldPillButton(
+                                    title: viewModel.guardianSerialSyncing ? "同步中…" : "获取编号",
+                                    icon: "arrow.triangle.2.circlepath",
+                                    tone: .warn,
+                                    palette: palette
+                                ) {
+                                    Task { await viewModel.refreshGuardianSerial() }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Interactive 9-Node Promotion Road
+                    ShieldCard(palette: palette, padding: 16) {
+                        MobileGuardianPromotionRoadView(
+                            currentRank: resolved.rank,
+                            power: resolved.power,
+                            palette: palette,
+                            onSelectRank: { level in
+                                galleryInitialLevel = level
+                                showGallery = true
+                            },
+                            onOpenGallery: {
+                                galleryInitialLevel = displayed.level
+                                showGallery = true
+                            }
+                        )
+                    }
+
+                    // 3. Weekly Local Protection Metrics
                     weeklyMetricsCard
+
+                    // 4. Local Event Timeline
                     timelineCard
+
                     if !SharedWidgetSnapshotStore.isAppGroupSharedAvailable {
                         NetworkOnlyNoticeCard(
                             notice: SharedWidgetSnapshot.unsignedAppGroupNotice,
@@ -35,13 +118,37 @@ public struct EventsTabView: View {
             .navigationTitle("防护记录")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        galleryInitialLevel = displayed.level
+                        showGallery = true
+                    } label: {
+                        Image(systemName: "rectangle.stack")
+                            .foregroundColor(palette.inkPrimary)
+                    }
+                    .accessibilityLabel("打开九品卡册")
+
                     Button {
                         Task { await viewModel.refreshEvents() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
+                            .foregroundColor(palette.inkPrimary)
                     }
+                    .accessibilityLabel("刷新记录")
                 }
+            }
+            .sheet(isPresented: $showGallery) {
+                MobileGuardianGallerySheet(
+                    currentRank: resolved.rank,
+                    power: resolved.power,
+                    serialText: viewModel.guardianSerial,
+                    guardedDays: viewModel.eventsSummary.guarded_days,
+                    equippedLevel: viewModel.equippedGuardianLevel,
+                    initialLevel: galleryInitialLevel,
+                    onEquipLevel: { level in
+                        viewModel.equipGuardianCard(level)
+                    }
+                )
             }
         }
     }
@@ -50,63 +157,80 @@ public struct EventsTabView: View {
         let s = viewModel.eventsSummary
         return ShieldCard(palette: palette, padding: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("本周本地防护统计")
-                    .font(ShieldMobileType.headline)
-                    .foregroundColor(palette.inkPrimary)
+                HStack {
+                    Text("本周本地防护统计")
+                        .font(ShieldMobileType.headline)
+                        .foregroundColor(palette.inkPrimary)
+                    Spacer()
+                    ShieldChip(text: "近 7 天", tone: .unknown, palette: palette)
+                }
 
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    metricCell(title: "本周主动拦截", value: "\(s.protections)", tone: .good)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    metricCell(title: "主动守护拦截", value: "\(s.protections)", tone: .good)
                     metricCell(title: "0ms 闸门熔断", value: "\(s.gate_trips)", tone: s.gate_trips > 0 ? .warn : .good)
-                    metricCell(title: "阻断遥测请求", value: "\(s.telemetry_blocked)", tone: .good)
-                    metricCell(title: "泄露拦截次数", value: "\(s.leaks_blocked)", tone: s.leaks_blocked > 0 ? .warn : .good)
+                    metricCell(title: "屏蔽遥测请求", value: "\(s.telemetry_blocked)", tone: .good)
+                    metricCell(title: "泄露风险阻断", value: "\(s.leaks_blocked)", tone: s.leaks_blocked > 0 ? .warn : .good)
                 }
             }
         }
     }
 
     private func metricCell(title: String, value: String, tone: MobileRiskTone) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(title)
                 .font(ShieldMobileType.captionRegular)
                 .foregroundColor(palette.labelColor)
+                .lineLimit(1)
             Text(value)
                 .font(ShieldMobileType.kpiMedium)
                 .foregroundColor(palette.color(for: tone))
                 .monospacedDigit()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 12)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
                 .fill(palette.recessedTray)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
+                .strokeBorder(palette.cardBorder, lineWidth: 0.75)
         )
     }
 
     private var timelineCard: some View {
         ShieldCard(palette: palette, padding: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("近期事件时间线")
+                HStack(spacing: 8) {
+                    Text("近期本地事件")
                         .font(ShieldMobileType.headline)
                         .foregroundColor(palette.inkPrimary)
+                    ShieldChip(text: "\(viewModel.events.count) 条", tone: .unknown, palette: palette)
                     Spacer()
-                    Text("核心 v\(viewModel.coreVersion)")
+                    Text("v\(viewModel.coreVersion)")
                         .font(ShieldMobileType.monoCaption)
                         .foregroundColor(palette.subtleLabelColor)
                 }
 
                 if viewModel.events.isEmpty {
                     VStack(spacing: 8) {
-                        Image(systemName: "checkmark.shield")
-                            .font(.system(size: 26))
-                            .foregroundColor(palette.safeGreen)
-                        Text("暂无风险拦截记录")
+                        ZStack {
+                            Circle()
+                                .fill(palette.safeGreen.opacity(palette.isDark ? 0.16 : 0.10))
+                                .frame(width: 44, height: 44)
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(palette.safeGreen)
+                        }
+                        Text("暂无异常拦截记录")
                             .font(ShieldMobileType.subheadSemibold)
                             .foregroundColor(palette.inkPrimary)
-                        Text("执行纯净度体检、切换身份空间或触发 0ms 闸门保护后，记录会自动出现在这里。")
+                        Text("执行纯净度体检、切换身份空间、触发 0ms 闸门或空间净尘后，防护事件会按时间沉淀于此。")
                             .font(ShieldMobileType.captionRegular)
                             .foregroundColor(palette.labelColor)
                             .multilineTextAlignment(.center)
+                            .lineSpacing(2)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 18)
@@ -124,29 +248,35 @@ public struct EventsTabView: View {
 
     private func eventRow(_ event: ShieldEventModel) -> some View {
         let info = describeEvent(event)
-        return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: info.icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(palette.color(for: info.tone))
-                .frame(width: 24, height: 24)
-                .background(Circle().fill(palette.color(for: info.tone).opacity(0.14)))
+        return HStack(alignment: .top, spacing: 11) {
+            ZStack {
+                Circle()
+                    .fill(palette.color(for: info.tone).opacity(palette.isDark ? 0.18 : 0.12))
+                    .frame(width: 28, height: 28)
+                Image(systemName: info.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(palette.color(for: info.tone))
+            }
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack {
+                HStack(spacing: 6) {
                     Text(info.title)
                         .font(ShieldMobileType.subheadSemibold)
                         .foregroundColor(palette.inkPrimary)
+                        .lineLimit(1)
                     Spacer()
                     Text(formatTimestamp(event.ts))
                         .font(ShieldMobileType.monoCaption)
                         .foregroundColor(palette.subtleLabelColor)
+                        .monospacedDigit()
                 }
                 Text(info.subtitle)
                     .font(ShieldMobileType.captionRegular)
                     .foregroundColor(palette.labelColor)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 4)
     }
 
     private func describeEvent(_ event: ShieldEventModel) -> (title: String, subtitle: String, icon: String, tone: MobileRiskTone) {

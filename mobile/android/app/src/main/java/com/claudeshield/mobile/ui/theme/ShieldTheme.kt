@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.sp
 
 /**
  * BoardUI Warm Mineral Palette mirrored from `app/Sources/ShieldPalette.swift`.
- * Light canvas `#FBF9F5` / Dark obsidian `#141210`, warm terracotta `#D97655`, jade `#1E8E5A`,
- * mineral amber `#C47B1B`, coral crimson `#C93B3B`.
+ * Light porcelain `#FBF9F5` / Dark obsidian `#141210`, warm terracotta `#D97655`,
+ * jade `#1E8E5A`, mineral amber `#C47B1B`, coral crimson `#C93B3B`.
  */
 @Immutable
 data class ShieldPaletteTokens(
@@ -27,7 +27,11 @@ data class ShieldPaletteTokens(
     val canvasBg: Color,
     val cardSurface: Color,
     val recessedTray: Color,
+    val codeSurface: Color,
+    val codeHeaderSurface: Color,
+    val progressTrack: Color,
     val cardBorder: Color,
+    val cardBorderStrong: Color,
     val dividerColor: Color,
     val inkPrimary: Color,
     val labelColor: Color,
@@ -42,6 +46,8 @@ data class ShieldPaletteTokens(
     val dangerBannerBorder: Color,
     val jadePillBg: Color,
     val jadePillBorder: Color,
+    val accentPillBg: Color,
+    val accentPillBorder: Color,
     val primaryCtaBg: Color,
     val primaryCtaFg: Color,
 ) {
@@ -60,24 +66,30 @@ val LightShieldPalette = ShieldPaletteTokens(
     isDark = false,
     canvasBg = Color(0xFFFBF9F5),
     cardSurface = Color(0xFFFFFFFF),
-    recessedTray = Color(0xFFF3EFE8),
+    recessedTray = Color(0xFFF4EFE7),
+    codeSurface = Color(0xFFF6F2EA),
+    codeHeaderSurface = Color(0xFFEDE7DC),
+    progressTrack = Color(0xFFE5DDD0),
     cardBorder = Color(0x16141210),
+    cardBorderStrong = Color(0x26141210),
     dividerColor = Color(0x12141210),
     inkPrimary = Color(0xFF161513),
-    labelColor = Color(0xFF5C5852),
-    subtleLabelColor = Color(0xFF7C776F),
+    labelColor = Color(0xFF59544D),
+    subtleLabelColor = Color(0xFF7D776E),
     claudeTerracotta = Color(0xFFD97655),
     safeJade = Color(0xFF1E8E5A),
     warnAmber = Color(0xFFC47B1B),
     dangerCrimson = Color(0xFFC93B3B),
-    amberBannerBg = Color(0xFFFDF5E6),
+    amberBannerBg = Color(0xFFFDF6E8),
     amberBannerBorder = Color(0x47C47B1B),
     dangerBannerBg = Color(0xFFFDF0F0),
     dangerBannerBorder = Color(0x47C93B3B),
-    jadePillBg = Color(0x1B1E8E5A),
+    jadePillBg = Color(0x1A1E8E5A),
     jadePillBorder = Color(0x381E8E5A),
-    primaryCtaBg = Color(0xFF202226),
-    primaryCtaFg = Color(0xFFFFFFFF),
+    accentPillBg = Color(0x1AD97655),
+    accentPillBorder = Color(0x3DD97655),
+    primaryCtaBg = Color(0xFF1B1A18),
+    primaryCtaFg = Color(0xFFFDFBF7),
 )
 
 val DarkShieldPalette = ShieldPaletteTokens(
@@ -85,7 +97,11 @@ val DarkShieldPalette = ShieldPaletteTokens(
     canvasBg = Color(0xFF141210),
     cardSurface = Color(0xFF1D1B18),
     recessedTray = Color(0xFF26231F),
+    codeSurface = Color(0xFF181614),
+    codeHeaderSurface = Color(0xFF23201C),
+    progressTrack = Color(0xFF332F2A),
     cardBorder = Color(0x1AFBF9F5),
+    cardBorderStrong = Color(0x2EFBF9F5),
     dividerColor = Color(0x14FBF9F5),
     inkPrimary = Color(0xFFF5F3EE),
     labelColor = Color(0xFFB3ADA3),
@@ -100,15 +116,17 @@ val DarkShieldPalette = ShieldPaletteTokens(
     dangerBannerBorder = Color(0x66F17071),
     jadePillBg = Color(0x2938D59A),
     jadePillBorder = Color(0x4D38D59A),
+    accentPillBg = Color(0x2AE58C6D),
+    accentPillBorder = Color(0x52E58C6D),
     primaryCtaBg = Color(0xFFF2EFE9),
     primaryCtaFg = Color(0xFF161513),
 )
 
 object ShieldRadius {
-    val sheet = 22.dp
-    val card = 18.dp
+    val sheet = 24.dp
+    val card = 20.dp
     val subcard = 14.dp
-    val control = 10.dp
+    val control = 12.dp
     val small = 8.dp
 }
 
@@ -119,12 +137,14 @@ private val ShieldTypography = Typography(
         fontWeight = FontWeight.Bold,
         fontSize = 24.sp,
         lineHeight = 30.sp,
+        letterSpacing = (-0.3).sp,
         fontFeatureSettings = "tnum",
     ),
     titleLarge = TextStyle(
         fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
+        fontSize = 21.sp,
+        lineHeight = 27.sp,
+        letterSpacing = (-0.25).sp,
         fontFeatureSettings = "tnum",
     ),
     titleMedium = TextStyle(

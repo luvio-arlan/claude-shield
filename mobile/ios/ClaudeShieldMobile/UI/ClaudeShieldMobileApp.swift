@@ -42,7 +42,7 @@ struct ClaudeShieldMobileApp: App {
 
                 RulesTabView(viewModel: viewModel)
                     .tabItem {
-                        Label("防泄露规则", systemImage: "slider.horizontal.3")
+                        Label("规则", systemImage: "slider.horizontal.3")
                     }
                     .tag(MobileTab.rules)
 
@@ -54,7 +54,7 @@ struct ClaudeShieldMobileApp: App {
 
                 EventsTabView(viewModel: viewModel)
                     .tabItem {
-                        Label("防护记录", systemImage: "clock.arrow.circlepath")
+                        Label("记录", systemImage: "shield.lefthalf.filled")
                     }
                     .tag(MobileTab.events)
             }
@@ -68,9 +68,14 @@ struct ClaudeShieldMobileApp: App {
             .fullScreenCover(isPresented: $viewModel.isPresentingAegis) {
                 AegisBrowserView(viewModel: viewModel)
             }
-            .sheet(isPresented: $viewModel.isPresentingQRScanner) {
+            .fullScreenCover(isPresented: $viewModel.isPresentingQRScanner) {
                 QRScannerSheet { scanned in
                     Task { await viewModel.handleScannedQRCode(scanned) }
+                }
+            }
+            .sheet(item: $viewModel.phoneCheckLive) { live in
+                PhoneCheckLiveSheet(liveState: live) {
+                    viewModel.phoneCheckLive = nil
                 }
             }
             .alert(

@@ -1,12 +1,13 @@
 import SwiftUI
 
-// MARK: - BoardUI Shared Primitives, Aegis Emblem & Guardian Pass (三境九品)
+// MARK: - BoardUI Shared Primitives & Aegis Emblem (Pure SwiftUI, Zero Button Clipping)
 
 public struct ShieldCard<Content: View>: View {
     let palette: ShieldMobilePalette
     var padding: CGFloat = 18
     var radius: CGFloat = ShieldMobileRadius.card
     var tintBorder: Color? = nil
+    var containerColor: Color? = nil
     @ViewBuilder let content: () -> Content
 
     public init(
@@ -14,12 +15,14 @@ public struct ShieldCard<Content: View>: View {
         padding: CGFloat = 18,
         radius: CGFloat = ShieldMobileRadius.card,
         tintBorder: Color? = nil,
+        containerColor: Color? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.palette = palette
         self.padding = padding
         self.radius = radius
         self.tintBorder = tintBorder
+        self.containerColor = containerColor
         self.content = content
     }
 
@@ -29,13 +32,234 @@ public struct ShieldCard<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(palette.cardSurface)
+                    .fill(containerColor ?? palette.cardSurface)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(tintBorder ?? palette.cardBorder, lineWidth: 0.9)
             )
-            .shadow(color: palette.cardShadow, radius: 6, y: 2)
+            .shadow(color: palette.cardShadow, radius: 4, y: 1)
+    }
+}
+
+public struct ShieldPrimaryButton: View {
+    let title: String
+    var icon: String? = nil
+    var trailingIcon: String? = nil
+    var height: CGFloat = 46
+    var accentFill: Color? = nil
+    var foregroundOverride: Color? = nil
+    var loading: Bool = false
+    let palette: ShieldMobilePalette
+    let action: () -> Void
+
+    public init(
+        title: String,
+        icon: String? = nil,
+        trailingIcon: String? = nil,
+        height: CGFloat = 46,
+        accentFill: Color? = nil,
+        foregroundOverride: Color? = nil,
+        loading: Bool = false,
+        palette: ShieldMobilePalette,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.icon = icon
+        self.trailingIcon = trailingIcon
+        self.height = height
+        self.accentFill = accentFill
+        self.foregroundOverride = foregroundOverride
+        self.loading = loading
+        self.palette = palette
+        self.action = action
+    }
+
+    public var body: some View {
+        let fg = foregroundOverride ?? (accentFill != nil ? .white : palette.primaryCTAForeground)
+        Button(action: action) {
+            HStack(spacing: 7) {
+                if loading {
+                    ProgressView().tint(fg)
+                } else if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                if let trailingIcon, !loading {
+                    Image(systemName: trailingIcon)
+                        .font(.system(size: 13, weight: .semibold))
+                }
+            }
+            .foregroundColor(fg)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .background(
+                RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
+                    .fill(accentFill.map { AnyShapeStyle($0) } ?? AnyShapeStyle(palette.primaryCTAFill))
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(loading)
+    }
+}
+
+public struct ShieldSecondaryButton: View {
+    let title: String
+    var icon: String? = nil
+    var height: CGFloat = 46
+    var tint: Color? = nil
+    var fillColor: Color? = nil
+    var borderColor: Color? = nil
+    let palette: ShieldMobilePalette
+    let action: () -> Void
+
+    public init(
+        title: String,
+        icon: String? = nil,
+        height: CGFloat = 46,
+        tint: Color? = nil,
+        fillColor: Color? = nil,
+        borderColor: Color? = nil,
+        palette: ShieldMobilePalette,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.icon = icon
+        self.height = height
+        self.tint = tint
+        self.fillColor = fillColor
+        self.borderColor = borderColor
+        self.palette = palette
+        self.action = action
+    }
+
+    public var body: some View {
+        let fg = tint ?? palette.inkPrimary
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 13.5, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .foregroundColor(fg)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .background(
+                RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
+                    .fill(fillColor ?? palette.cardSurface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
+                    .strokeBorder(borderColor ?? palette.cardBorderStrong, lineWidth: 0.9)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+public struct ShieldPillButton: View {
+    let title: String
+    var icon: String? = nil
+    var trailingIcon: String? = nil
+    var filled: Bool = false
+    var tone: MobileRiskTone = .unknown
+    let palette: ShieldMobilePalette
+    let action: () -> Void
+
+    public init(
+        title: String,
+        icon: String? = nil,
+        trailingIcon: String? = nil,
+        filled: Bool = false,
+        tone: MobileRiskTone = .unknown,
+        palette: ShieldMobilePalette,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.icon = icon
+        self.trailingIcon = trailingIcon
+        self.filled = filled
+        self.tone = tone
+        self.palette = palette
+        self.action = action
+    }
+
+    public var body: some View {
+        let fg = filled ? palette.primaryCTAForeground : (tone == .unknown ? palette.inkPrimary : palette.color(for: tone))
+        Button(action: action) {
+            HStack(spacing: 4.5) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                if let trailingIcon {
+                    Image(systemName: trailingIcon)
+                        .font(.system(size: 10.5, weight: .bold))
+                }
+            }
+            .foregroundColor(fg)
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background(
+                Capsule().fill(
+                    filled ? AnyShapeStyle(palette.primaryCTAFill) :
+                        AnyShapeStyle(tone == .unknown ? palette.recessedTray : palette.color(for: tone).opacity(palette.isDark ? 0.18 : 0.12))
+                )
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    filled ? Color.clear : palette.cardBorder,
+                    lineWidth: 0.75
+                )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+public struct ShieldProgressBar: View {
+    let progress: Double
+    var height: CGFloat = 6
+    var tint: Color? = nil
+    let palette: ShieldMobilePalette
+
+    public init(progress: Double, height: CGFloat = 6, tint: Color? = nil, palette: ShieldMobilePalette) {
+        self.progress = progress
+        self.height = height
+        self.tint = tint
+        self.palette = palette
+    }
+
+    public var body: some View {
+        let clamped = max(0.0, min(1.0, progress))
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(palette.progressTrack)
+                if clamped > 0 {
+                    Capsule()
+                        .fill(
+                            tint.map { AnyShapeStyle($0) }
+                                ?? AnyShapeStyle(LinearGradient(colors: [palette.claudeCoral, palette.safeGreen], startPoint: .leading, endPoint: .trailing))
+                        )
+                        .frame(width: max(height, geo.size.width * CGFloat(clamped)))
+                }
+            }
+        }
+        .frame(height: height)
     }
 }
 
@@ -110,10 +334,10 @@ public struct RiskGradeBadge: View {
 public struct PurityScoreRing: View {
     let score: Int?
     let level: MobileRiskLevel
-    var size: CGFloat = 94
+    var size: CGFloat = 92
     let palette: ShieldMobilePalette
 
-    public init(score: Int?, level: MobileRiskLevel, size: CGFloat = 94, palette: ShieldMobilePalette) {
+    public init(score: Int?, level: MobileRiskLevel, size: CGFloat = 92, palette: ShieldMobilePalette) {
         self.score = score
         self.level = level
         self.size = size
@@ -126,20 +350,23 @@ public struct PurityScoreRing: View {
         let progress = CGFloat(max(0, min(100, score ?? 0))) / 100.0
         ZStack {
             Circle()
-                .stroke(tint.opacity(0.16), lineWidth: strokeWidth)
+                .fill(tint.opacity(palette.isDark ? 0.09 : 0.055))
+                .padding(strokeWidth * 0.9)
+            Circle()
+                .stroke(palette.progressTrack, lineWidth: strokeWidth)
             Circle()
                 .trim(from: 0, to: progress)
                 .stroke(tint, style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.spring(response: 0.45, dampingFraction: 0.84), value: score)
+                .animation(ShieldMobileMotion.easeOut, value: score)
             VStack(spacing: 1) {
                 Text(score.map(String.init) ?? "—")
-                    .font(.system(size: size * 0.31, weight: .bold, design: .rounded))
-                    .foregroundColor(tint)
+                    .font(.system(size: size * 0.30, weight: .bold, design: .monospaced))
+                    .foregroundColor(palette.inkPrimary)
                     .monospacedDigit()
-                Text(level.grade == "?" ? "未评分" : "\(level.grade) 级")
-                    .font(.system(size: max(11, size * 0.125), weight: .semibold))
-                    .foregroundColor(palette.labelColor)
+                Text(level.grade == "?" ? "待检测" : "\(level.grade) 级")
+                    .font(.system(size: max(10.5, size * 0.125), weight: .semibold))
+                    .foregroundColor(tint)
             }
         }
         .frame(width: size, height: size)
@@ -160,35 +387,19 @@ public struct AegisEmblemShape: Shape {
         let y = r.midY - h / 2
         var p = Path()
         p.move(to: CGPoint(x: x + w * 0.50, y: y))
-        p.addCurve(
-            to: CGPoint(x: x + w * 0.98, y: y + h * 0.14),
-            control1: CGPoint(x: x + w * 0.72, y: y + h * 0.02),
-            control2: CGPoint(x: x + w * 0.90, y: y + h * 0.06)
-        )
-        p.addCurve(
-            to: CGPoint(x: x + w * 0.50, y: y + h),
-            control1: CGPoint(x: x + w * 1.00, y: y + h * 0.60),
-            control2: CGPoint(x: x + w * 0.78, y: y + h * 0.87)
-        )
-        p.addCurve(
-            to: CGPoint(x: x + w * 0.02, y: y + h * 0.14),
-            control1: CGPoint(x: x + w * 0.22, y: y + h * 0.87),
-            control2: CGPoint(x: x + w * 0.00, y: y + h * 0.60)
-        )
-        p.addCurve(
-            to: CGPoint(x: x + w * 0.50, y: y),
-            control1: CGPoint(x: x + w * 0.10, y: y + h * 0.06),
-            control2: CGPoint(x: x + w * 0.28, y: y + h * 0.02)
-        )
+        p.addCurve(to: CGPoint(x: x + w * 0.98, y: y + h * 0.14), control1: CGPoint(x: x + w * 0.72, y: y + h * 0.02), control2: CGPoint(x: x + w * 0.90, y: y + h * 0.06))
+        p.addCurve(to: CGPoint(x: x + w * 0.50, y: y + h), control1: CGPoint(x: x + w * 1.00, y: y + h * 0.60), control2: CGPoint(x: x + w * 0.78, y: y + h * 0.87))
+        p.addCurve(to: CGPoint(x: x + w * 0.02, y: y + h * 0.14), control1: CGPoint(x: x + w * 0.22, y: y + h * 0.87), control2: CGPoint(x: x + w * 0.00, y: y + h * 0.60))
+        p.addCurve(to: CGPoint(x: x + w * 0.50, y: y), control1: CGPoint(x: x + w * 0.10, y: y + h * 0.06), control2: CGPoint(x: x + w * 0.28, y: y + h * 0.02))
         p.closeSubpath()
         return p
     }
 }
 
 public struct AegisEmblemBadge: View {
-    var size: CGFloat = 44
+    var size: CGFloat = 42
 
-    public init(size: CGFloat = 44) {
+    public init(size: CGFloat = 42) {
         self.size = size
     }
 
@@ -208,12 +419,12 @@ public struct AegisEmblemBadge: View {
                 )
             AegisEmblemShape(insetFactor: 0.89)
                 .stroke(Color.white.opacity(0.28), lineWidth: max(0.8, size * 0.02))
-            Image(systemName: "safari.fill")
-                .font(.system(size: size * 0.38, weight: .semibold))
+            Image(systemName: "checkmark")
+                .font(.system(size: size * 0.36, weight: .bold))
                 .foregroundColor(Color(red: 0.985, green: 0.985, blue: 0.960))
         }
         .frame(width: size * 0.88, height: size)
-        .shadow(color: Color(red: 0.02, green: 0.28, blue: 0.20).opacity(0.24), radius: 5, y: 2)
+        .shadow(color: Color(red: 0.02, green: 0.28, blue: 0.20).opacity(0.22), radius: 5, y: 2)
     }
 }
 
@@ -248,123 +459,5 @@ public struct NetworkOnlyNoticeCard: View {
             RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous)
                 .strokeBorder(palette.cardBorder, lineWidth: 0.75)
         )
-    }
-}
-
-// MARK: - 三境九品 Guardian Pass Catalog (Aligned with app/Sources/GuardianRankCatalog.swift)
-
-public struct MobileGuardianRank: Identifiable, Sendable, Equatable {
-    public let level: Int
-    public let title: String
-    public let editionName: String
-    public let realmName: String
-    public let inscription: String
-    public let sealGlyph: String
-    public let minPower: Int
-
-    public var id: Int { level }
-
-    public static let all: [MobileGuardianRank] = [
-        MobileGuardianRank(level: 1, title: "秉烛巡夜", editionName: "定窑月白", realmName: "初境 · 守一隅", inscription: "一灯如豆，长夜可守", sealGlyph: "壹", minPower: 0),
-        MobileGuardianRank(level: 2, title: "听雨司更", editionName: "米家烟雨", realmName: "初境 · 守一隅", inscription: "小楼一夜听春雨", sealGlyph: "贰", minPower: 40),
-        MobileGuardianRank(level: 3, title: "寒梅守岁", editionName: "孤山疏影", realmName: "初境 · 守一隅", inscription: "疏影横斜水清浅", sealGlyph: "叁", minPower: 100),
-        MobileGuardianRank(level: 4, title: "天青执盾", editionName: "汝窑天青", realmName: "中境 · 御八方", inscription: "雨过天青云破处", sealGlyph: "肆", minPower: 200),
-        MobileGuardianRank(level: 5, title: "曜变观星", editionName: "建窑曜变", realmName: "中境 · 御八方", inscription: "人间有味是清欢", sealGlyph: "伍", minPower: 350),
-        MobileGuardianRank(level: 6, title: "千仞镇岳", editionName: "溪山行旅", realmName: "中境 · 御八方", inscription: "千仞壁立，风雨不移", sealGlyph: "陆", minPower: 550),
-        MobileGuardianRank(level: 7, title: "赤壁横江", editionName: "赤壁夜游", realmName: "上境 · 镇山河", inscription: "惟江上之清风，与山间之明月", sealGlyph: "柒", minPower: 800),
-        MobileGuardianRank(level: 8, title: "坐镇江山", editionName: "千里青绿", realmName: "上境 · 镇山河", inscription: "江山如画，一时多少豪杰", sealGlyph: "捌", minPower: 1200),
-        MobileGuardianRank(level: 9, title: "海晏河清", editionName: "瑞鹤祥云", realmName: "上境 · 镇山河", inscription: "仙禽告瑞忽来仪", sealGlyph: "玖", minPower: 1800),
-    ]
-
-    public static func resolve(guardedDays: UInt64, protections: UInt64, telemetryBlocked: UInt64) -> (rank: MobileGuardianRank, power: Int, next: MobileGuardianRank?) {
-        let power = Int(guardedDays) * 12 + Int(protections) * 15 + Int(min(telemetryBlocked, 500))
-        let rank = all.last(where: { power >= $0.minPower }) ?? all[0]
-        let next = all.first(where: { $0.level == rank.level + 1 })
-        return (rank, power, next)
-    }
-}
-
-public struct GuardianPassCard: View {
-    let summary: ShieldEventsWeeklySummaryModel
-    let palette: ShieldMobilePalette
-
-    public init(summary: ShieldEventsWeeklySummaryModel, palette: ShieldMobilePalette) {
-        self.summary = summary
-        self.palette = palette
-    }
-
-    public var body: some View {
-        let resolved = MobileGuardianRank.resolve(
-            guardedDays: summary.guarded_days,
-            protections: summary.protections,
-            telemetryBlocked: summary.telemetry_blocked
-        )
-        let rank = resolved.rank
-        let progress: Double = {
-            guard let next = resolved.next else { return 1.0 }
-            let span = max(1, next.minPower - rank.minPower)
-            return min(1.0, max(0.0, Double(resolved.power - rank.minPower) / Double(span)))
-        }()
-
-        ShieldCard(palette: palette, padding: 18, tintBorder: palette.claudeCoral.opacity(0.32)) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [palette.claudeCoral.opacity(0.95), palette.warnAmber.opacity(0.85)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: 46, height: 46)
-                        Text(rank.sealGlyph)
-                            .font(.system(size: 22, weight: .bold, design: .serif))
-                            .foregroundColor(.white)
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text("守护者通行证 · \(rank.title)")
-                                .font(ShieldMobileType.headline)
-                                .foregroundColor(palette.inkPrimary)
-                            ShieldChip(text: rank.editionName, tone: .good, palette: palette)
-                        }
-                        Text("\(rank.realmName) · 「\(rank.inscription)」")
-                            .font(ShieldMobileType.captionRegular)
-                            .foregroundColor(palette.labelColor)
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("已护航 \(summary.guarded_days) 天 · 守护值 \(resolved.power)")
-                            .font(ShieldMobileType.captionSemibold)
-                            .foregroundColor(palette.inkPrimary)
-                        Spacer()
-                        if let next = resolved.next {
-                            Text("下一品：\(next.title)（需 \(next.minPower)）")
-                                .font(ShieldMobileType.captionRegular)
-                                .foregroundColor(palette.subtleLabelColor)
-                        } else {
-                            Text("已臻九品圆满")
-                                .font(ShieldMobileType.captionSemibold)
-                                .foregroundColor(palette.safeGreen)
-                        }
-                    }
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(palette.recessedTray)
-                            Capsule()
-                                .fill(palette.claudeCoral)
-                                .frame(width: max(8, geo.size.width * CGFloat(progress)))
-                        }
-                    }
-                    .frame(height: 6)
-                }
-            }
-        }
     }
 }

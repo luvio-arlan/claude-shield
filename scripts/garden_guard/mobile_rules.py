@@ -468,3 +468,43 @@ def check_mobile_guardrails(errors: list[str]) -> None:
             for banned in ("不会封号", "绝不封号", "99% 安全", "100% 安全", "永不封"):
                 if banned in line:
                     errors.append(fail("MOBILE_RISK_SCALE_HONEST", f"Mobile source {rel} contains banned ban-immunity promise `{banned}`.", "Judge only the network layer; never promise an account will not be banned."))
+
+    # 12. MOBILE_HANDOFF_LOOPBACK_ONLY (Android & iOS local proxy rule handoff must bind strictly to 127.0.0.1)
+    android_handoff = ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "claudeshield" / "mobile" / "core" / "LocalRuleHandoffServer.kt"
+    ios_handoff = ROOT / "mobile" / "ios" / "ClaudeShieldMobile" / "Core" / "LocalRuleHandoffServer.swift"
+    if not android_handoff.exists() or not ios_handoff.exists():
+        errors.append(fail("MOBILE_HANDOFF_LOOPBACK_ONLY", "Missing Android or iOS LocalRuleHandoffServer.", "Keep loopback-only LocalRuleHandoffServer on both Android and iOS for 1-tap local proxy rule import."))
+    else:
+        ah_text = android_handoff.read_text(encoding="utf-8")
+        ih_text = ios_handoff.read_text(encoding="utf-8")
+        if '"127.0.0.1"' not in ah_text or '"0.0.0.0"' in ah_text or "sanitizeFilename" not in ah_text:
+            errors.append(fail("MOBILE_HANDOFF_LOOPBACK_ONLY", "Android LocalRuleHandoffServer violated loopback-only 127.0.0.1 or filename sanitization invariant.", "Bind Android LocalRuleHandoffServer exclusively to 127.0.0.1 and sanitize filenames."))
+        if "INADDR_LOOPBACK" not in ih_text or "INADDR_ANY" in ih_text or "sanitizeFilename" not in ih_text:
+            errors.append(fail("MOBILE_HANDOFF_LOOPBACK_ONLY", "iOS LocalRuleHandoffServer violated INADDR_LOOPBACK or filename sanitization invariant.", "Bind iOS LocalRuleHandoffServer exclusively to INADDR_LOOPBACK and sanitize filenames."))
+
+    # 13. MOBILE_LOCAL_PROXY_QUERIES (Manifest / Info.plist query declarations for installed proxy detection)
+    android_manifest = ROOT / "mobile" / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
+    if android_manifest.exists():
+        am_text = android_manifest.read_text(encoding="utf-8")
+        if "<queries>" not in am_text or "com.follow.clash" not in am_text or "io.nekohasekai.sfa" not in am_text:
+            errors.append(fail("MOBILE_LOCAL_PROXY_QUERIES", "AndroidManifest.xml lost <queries> declarations for local proxy client detection.", "Declare proxy package/scheme queries in AndroidManifest.xml so Android 11+ can detect installed proxy clients."))
+    ios_proj = ROOT / "mobile" / "ios" / "project.yml"
+    if ios_proj.exists():
+        ip_text = ios_proj.read_text(encoding="utf-8")
+        for scheme in ("shadowrocket", "surge", "loon", "stash", "sing-box"):
+            if scheme not in ip_text:
+                errors.append(fail("MOBILE_LOCAL_PROXY_QUERIES", f"mobile/ios/project.yml lost LSApplicationQueriesSchemes entry `{scheme}`.", "Keep all supported iOS proxy client schemes in LSApplicationQueriesSchemes."))
+
+    # 14. MOBILE_GUARDIAN_PASS_AND_NO_CLIP_UI (Guard against regression of Guardian Pass art, M3 stop-dot, and clipped rule box)
+    android_events = ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "claudeshield" / "mobile" / "ui" / "screens" / "EventsScreen.kt"
+    android_rules = ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "claudeshield" / "mobile" / "ui" / "screens" / "RulesScreen.kt"
+    android_card = ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "claudeshield" / "mobile" / "ui" / "components" / "ClawdGuardianCard.kt"
+    ios_card = ROOT / "mobile" / "ios" / "ClaudeShieldMobile" / "UI" / "MobileGuardianCard.swift"
+    if not android_card.exists() or not ios_card.exists():
+        errors.append(fail("MOBILE_GUARDIAN_PASS_PARITY", "Missing Android ClawdGuardianCard.kt or iOS MobileGuardianCard.swift.", "Keep the 3D Song Dynasty Guardian Pass card on both Android and iOS."))
+    if android_events.exists() and "LinearProgressIndicator(" in android_events.read_text(encoding="utf-8"):
+        errors.append(fail("MOBILE_UI_NO_CLIP_REGRESSION", "Android EventsScreen.kt regressed to Material 3 LinearProgressIndicator (causes right-end stop-dot visual bug).", "Use custom capsule ShieldProgressBar instead of Material 3 LinearProgressIndicator."))
+    if android_rules.exists():
+        ar_text = android_rules.read_text(encoding="utf-8")
+        if "claudeusercontent.com" not in ar_text or "claude.com" not in ar_text:
+            errors.append(fail("MOBILE_UI_NO_CLIP_REGRESSION", "Android RulesScreen.kt syntax highlighter missed claudeusercontent.com or claude.com.", "Highlight all Claude/Anthropic rule domains consistently in RulesScreen.kt."))

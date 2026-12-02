@@ -86,9 +86,15 @@ targets:
         LSApplicationQueriesSchemes:
           - shadowrocket
           - surge
+          - surge3
           - loon
           - clash
+          - clashmeta
+          - flclash
+          - stash
           - sing-box
+          - egern
+          - quantumult-x
     dependencies:
       - target: ClaudeShieldWidget
         embed: true

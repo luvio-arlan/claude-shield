@@ -12,6 +12,48 @@
         android:name="android.hardware.camera"
         android:required="false" />
 
+    <!-- Android 11+ package visibility for local proxy client auto-detection & 1-tap import -->
+    <queries>
+        <package android:name="com.follow.clash" />
+        <package android:name="com.github.metacubex.clash.meta" />
+        <package android:name="com.github.kr328.clash" />
+        <package android:name="com.github.kr328.clash.foss" />
+        <package android:name="io.nekohasekai.sfa" />
+        <package android:name="com.nebula.karing" />
+        <package android:name="com.getsurfboard" />
+        <package android:name="app.hiddify.com" />
+        <package android:name="moe.nb4a" />
+        <package android:name="com.v2ray.ang" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="clash" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="clashmeta" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="flclash" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="sing-box" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="karing" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="surfboard" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="hiddify" />
+        </intent>
+    </queries>
+
     <application
         android:name=".ClaudeShieldApp"
         android:allowBackup="false"

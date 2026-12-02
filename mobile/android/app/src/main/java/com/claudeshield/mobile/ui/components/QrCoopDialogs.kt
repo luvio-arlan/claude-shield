@@ -16,9 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -123,15 +120,11 @@ fun ExportSpaceQrDialog(
             }
         },
         confirmButton = {
-            Button(
+            ShieldPrimaryButton(
+                text = "完成",
                 onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.primaryCtaBg,
-                    contentColor = palette.primaryCtaFg,
-                ),
-            ) {
-                Text("完成")
-            }
+                height = 40.dp,
+            )
         },
     )
 }
@@ -179,20 +172,18 @@ fun ImportSpaceBenchmarkDialog(
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("取消")
-            }
+            ShieldSecondaryButton(
+                text = "取消",
+                onClick = onDismiss,
+                height = 40.dp,
+            )
         },
         confirmButton = {
-            Button(
+            ShieldPrimaryButton(
+                text = "确认导入",
                 onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.primaryCtaBg,
-                    contentColor = palette.primaryCtaFg,
-                ),
-            ) {
-                Text("确认导入")
-            }
+                height = 40.dp,
+            )
         },
     )
 }
@@ -255,20 +246,20 @@ fun UntrustedPhoneCheckConfirmDialog(
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("取消提交")
-            }
+            ShieldSecondaryButton(
+                text = "取消提交",
+                onClick = onDismiss,
+                height = 40.dp,
+            )
         },
         confirmButton = {
-            Button(
+            ShieldPrimaryButton(
+                text = "确认并发送",
                 onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.warnAmber,
-                    contentColor = Color.White,
-                ),
-            ) {
-                Text("确认并发送至该主机")
-            }
+                containerColor = palette.warnAmber,
+                contentColor = Color.White,
+                height = 40.dp,
+            )
         },
     )
 }

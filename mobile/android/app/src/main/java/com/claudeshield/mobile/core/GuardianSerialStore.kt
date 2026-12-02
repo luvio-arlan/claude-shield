@@ -22,6 +22,11 @@ private data class GuardianSerialRecord(
 )
 
 @Serializable
+private data class GuardianWardrobeRecord(
+    @SerialName("equipped_level") val equippedLevel: Int,
+)
+
+@Serializable
 internal data class GuardianClaimRequest(
     @SerialName("h") val hash: String,
     @SerialName("n") val nonce: Long,
@@ -35,7 +40,8 @@ private data class GuardianClaimResponse(
 )
 
 /**
- * Zero-PII Guardian Pass serial manager matching `server/guardian-registry/registry.py`.
+ * Zero-PII Guardian Pass serial manager + cosmetic card wardrobe matching
+ * `server/guardian-registry/registry.py` and macOS `app/Sources/GuardianSerialStore.swift`.
  * Only a salted SHA-256 device digest + 16-bit PoW nonce ever leaves the device.
  */
 class GuardianSerialStore(
@@ -45,12 +51,43 @@ class GuardianSerialStore(
     private val recordFile: File
         get() = File(File(context.filesDir, "shield-core"), "guardian-serial.json")
 
+    private val wardrobeFile: File
+        get() = File(File(context.filesDir, "shield-core"), "guardian-card.json")
+
     private val localAnchorFile: File
         get() = File(File(context.filesDir, "shield-core"), "guardian-device-anchor")
 
     fun loadCachedFormattedSerial(): String {
-        val rec = loadRecord() ?: return "NO.····"
+        val rec = loadRecord() ?: return PLACEHOLDER_SERIAL
         return formatSerial(rec.serial)
+    }
+
+    fun isSerialBound(): Boolean {
+        val rec = loadRecord() ?: return false
+        return rec.serial == 1 || rec.source == SOURCE_REGISTRY
+    }
+
+    fun loadEquippedLevel(): Int? = runCatching {
+        if (!wardrobeFile.exists()) return null
+        val rec = json.decodeFromString<GuardianWardrobeRecord>(wardrobeFile.readText(Charsets.UTF_8))
+        rec.equippedLevel.takeIf { it in 1..GuardianRankEdition.all.size }
+    }.getOrNull()
+
+    fun saveEquippedLevel(level: Int?) {
+        runCatching {
+            if (level == null) {
+                if (wardrobeFile.exists()) wardrobeFile.delete()
+                return
+            }
+            if (level !in 1..GuardianRankEdition.all.size) return
+            wardrobeFile.parentFile?.mkdirs()
+            val tmp = File(wardrobeFile.parentFile, "${wardrobeFile.name}.tmp")
+            tmp.writeText(
+                json.encodeToString(GuardianWardrobeRecord.serializer(), GuardianWardrobeRecord(level)),
+                Charsets.UTF_8,
+            )
+            tmp.renameTo(wardrobeFile)
+        }
     }
 
     suspend fun ensureSerialFormatted(): String = withContext(Dispatchers.IO) {
@@ -58,14 +95,15 @@ class GuardianSerialStore(
         if (cached != null && (cached.serial == 1 || cached.source == SOURCE_REGISTRY)) {
             return@withContext formatSerial(cached.serial)
         }
-        val digest = computeDeviceDigest() ?: return@withContext cached?.let { formatSerial(it.serial) } ?: "NO.····"
+        val digest = computeDeviceDigest()
+            ?: return@withContext cached?.let { formatSerial(it.serial) } ?: PLACEHOLDER_SERIAL
         val claimed = claimFromRegistry(digest)
         if (claimed != null && claimed.serial >= 1) {
             val serial = claimed.serial.coerceAtLeast(2)
             saveRecord(GuardianSerialRecord(serial, SOURCE_REGISTRY, System.currentTimeMillis() / 1000))
             return@withContext formatSerial(serial)
         }
-        cached?.let { formatSerial(it.serial) } ?: "NO.····"
+        cached?.let { formatSerial(it.serial) } ?: PLACEHOLDER_SERIAL
     }
 
     private fun loadRecord(): GuardianSerialRecord? = runCatching {
@@ -118,11 +156,12 @@ class GuardianSerialStore(
         )
         val conn = (URL(REGISTRY_CLAIM_URL).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 5_000
-            readTimeout = 5_000
+            connectTimeout = 8_000
+            readTimeout = 8_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "Claude-Shield/4.5.8 (Android)")
         }
         try {
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -138,12 +177,13 @@ class GuardianSerialStore(
     }.getOrNull()
 
     companion object {
+        const val PLACEHOLDER_SERIAL = "NO.····"
         private const val REGISTRY_CLAIM_URL = "https://claudeshield.cn/api/guardian/claim"
         private const val DIGEST_SALT = "claude-shield:guardian:v1:"
         private const val SOURCE_REGISTRY = "guardian_registry"
 
         fun formatSerial(serial: Int): String =
-            if (serial > 0) String.format("NO.%04d", serial) else "NO.····"
+            if (serial > 0) String.format("NO.%04d", serial) else PLACEHOLDER_SERIAL
 
         internal fun sha256Hex(input: String): String {
             val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))

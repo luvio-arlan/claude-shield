@@ -76,6 +76,8 @@ import com.claudeshield.mobile.core.MobileSpaceConfig
 import com.claudeshield.mobile.ui.components.ChipTone
 import com.claudeshield.mobile.ui.components.ShieldCard
 import com.claudeshield.mobile.ui.components.ShieldChip
+import com.claudeshield.mobile.ui.components.ShieldPrimaryButton
+import com.claudeshield.mobile.ui.components.ShieldSecondaryButton
 import com.claudeshield.mobile.ui.theme.LocalShieldPalette
 import com.claudeshield.mobile.ui.theme.ShieldRadius
 
@@ -364,6 +366,8 @@ private fun AegisToolbar(
                     color = palette.warnAmber,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -596,24 +600,18 @@ private fun LaunchGuardInterceptionView(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedButton(
+                ShieldSecondaryButton(
+                    text = "返回控制台",
                     onClick = onClose,
+                    height = 44.dp,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(ShieldRadius.control),
-                ) {
-                    Text("返回控制台")
-                }
-                Button(
+                )
+                ShieldPrimaryButton(
+                    text = "重新核验放行",
                     onClick = onRetry,
+                    height = 44.dp,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(ShieldRadius.control),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.primaryCtaBg,
-                        contentColor = palette.primaryCtaFg,
-                    ),
-                ) {
-                    Text("重新核验放行")
-                }
+                )
             }
         }
     }
