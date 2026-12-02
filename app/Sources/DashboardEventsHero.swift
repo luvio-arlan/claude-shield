@@ -16,6 +16,7 @@ struct GuardianHeroBanner: View {
 
     @StateObject private var roadHover = LocalState(false)
     @StateObject private var cardHover = LocalState(false)
+    @StateObject private var tenureHover = LocalState(false)
     @ObservedObject private var wardrobe = GuardianCardWardrobe.shared
 
     private var metrics: GuardianScopedMetrics { snapshot.metrics(for: scope) }
@@ -136,36 +137,17 @@ struct GuardianHeroBanner: View {
 
     private var summaryStage: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Quiet status + Time Scope toggle
-            HStack(alignment: .center, spacing: 10) {
-                HStack(spacing: 6) {
-                    let (dot, statusText, shouldPulse): (Color, String, Bool) = {
-                        switch gateState {
-                        case .open: return (palette.safeGreen, "静默守护中", true)
-                        case .paused: return (palette.warnAmber, "闸门拦截中", true)
-                        case .stopped: return (palette.warnAmber, "闸门未运行", false)
-                        case .unknown: return (palette.subtleLabelColor, "检测闸门中", false)
-                        }
-                    }()
-                    PulsingOpacityView(isActive: isVisible && shouldPulse, duration: 2.2, minOpacity: 0.4, maxOpacity: 1.0) {
-                        Circle().fill(dot)
-                    }
-                    .frame(width: 7, height: 7)
-                    Text(statusText)
-                        .font(ShieldType.captionSemibold)
-                        .foregroundColor(dot)
+            // Unified Living Status + Guarded-Days Porcelain-Inlay Capsule + Time Scope toggle
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 10) {
+                    statusAndTenureBadge
+                    Spacer(minLength: 8)
+                    scopeToggle
                 }
-
-                Spacer(minLength: 8)
-
-                ShieldSegmentedControl(
-                    items: EventsTimeScope.allCases.map { .init(id: $0, title: $0.title) },
-                    selection: scope,
-                    fullWidth: false,
-                    height: 26,
-                    palette: palette
-                ) { scope = $0 }
-                .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 8) {
+                    statusAndTenureBadge
+                    scopeToggle
+                }
             }
 
             // Hero Big Number + Single Crisp Sentence
@@ -253,6 +235,137 @@ struct GuardianHeroBanner: View {
             .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var scopeToggle: some View {
+        ShieldSegmentedControl(
+            items: EventsTimeScope.allCases.map { .init(id: $0, title: $0.title) },
+            selection: scope,
+            fullWidth: false,
+            height: 26,
+            palette: palette
+        ) { scope = $0 }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var statusAndTenureBadge: some View {
+        let (dot, statusText, shouldPulse): (Color, String, Bool) = {
+            switch gateState {
+            case .open: return (palette.safeGreen, "静默守护中", true)
+            case .paused: return (palette.warnAmber, "闸门拦截中", true)
+            case .stopped: return (palette.warnAmber, "闸门未运行", false)
+            case .unknown: return (palette.subtleLabelColor, "检测闸门中", false)
+            }
+        }()
+        let hasTenure = snapshot.guardedDays > 0
+        let hovered = tenureHover.value
+        let helpText: String = {
+            guard hasTenure else { return statusText }
+            if let since = snapshot.guardSinceDateLabel {
+                return "自 \(since)起持续守护 · 已累计守护 \(snapshot.guardedDays) 天"
+            }
+            return "已累计持续守护 \(snapshot.guardedDays) 天"
+        }()
+
+        return HStack(spacing: 0) {
+            // Left chamber: live gate state with soft concentric radar beacon
+            HStack(spacing: 6) {
+                ZStack {
+                    if shouldPulse {
+                        PulsingOpacityView(isActive: isVisible, duration: 2.2, minOpacity: 0.14, maxOpacity: 0.55) {
+                            Circle().fill(dot.opacity(0.45))
+                        }
+                        .frame(width: 12, height: 12)
+                    }
+                    Circle()
+                        .fill(dot)
+                        .frame(width: 6.5, height: 6.5)
+                }
+                .frame(width: 12, height: 12)
+
+                Text(statusText)
+                    .font(ShieldType.captionSemibold)
+                    .foregroundColor(dot)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.leading, 9.5)
+            .padding(.trailing, hasTenure ? 9 : 11)
+
+            // Right chamber: elevated porcelain inlay displaying honest cumulative guarded days
+            if hasTenure {
+                HStack(spacing: 4.5) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(surfaceAccent)
+
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text("已守护")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(palette.labelColor)
+                        Text("\(snapshot.guardedDays)")
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .foregroundColor(palette.inkPrimary)
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(ShieldMotion.decelEase, value: snapshot.guardedDays)
+                        Text("天")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(palette.labelColor)
+                    }
+                }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 9.5)
+                .frame(height: 24)
+                .background(
+                    Capsule()
+                        .fill(palette.activeSegmentFill)
+                        .shadow(color: palette.cardShadow, radius: hovered ? 4 : 2.5, y: 1)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            hovered
+                                ? surfaceAccent.opacity(palette.isDark ? 0.44 : 0.34)
+                                : palette.cardBorder.opacity(palette.isDark ? 1.0 : 0.85),
+                            lineWidth: 0.75
+                        )
+                )
+                .padding(.trailing, 3)
+            }
+        }
+        .frame(height: 30)
+        .background(
+            Capsule().fill(
+                LinearGradient(
+                    colors: [
+                        dot.opacity(palette.isDark ? 0.16 : 0.095),
+                        hasTenure
+                            ? palette.recessedTray.opacity(palette.isDark ? 0.82 : 0.88)
+                            : dot.opacity(palette.isDark ? 0.10 : 0.055)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+        )
+        .overlay(
+            Capsule().strokeBorder(
+                LinearGradient(
+                    colors: [
+                        dot.opacity(palette.isDark ? 0.30 : 0.22),
+                        hovered ? surfaceAccent.opacity(0.36) : palette.cardBorder
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                ),
+                lineWidth: 0.75
+            )
+        )
+        .animation(ShieldMotion.hoverEase, value: hovered)
+        .onHover { h in tenureHover.value = h }
+        .help(helpText)
     }
 
     private var conciseStoryline: String {

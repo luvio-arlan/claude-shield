@@ -662,6 +662,8 @@ struct ShieldEventsWeeklySummaryModel: Codable, Sendable, Equatable {
     let last_week_protections: UInt64
     let last_node_switch_ts: Int64?
     let last_node_switch_to: String?
+    let guard_since_ts: Int64?
+    let guarded_days: UInt64
 }
 
 // MARK: - 扫码给手机体检 — mirrors core/src/phone_check.rs + phone_check_verdict.rs

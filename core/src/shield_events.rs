@@ -10,7 +10,7 @@
 //!   file lock, and rotation keeps the newest `MAX_EVENTS` lines (tmp + rename).
 
 use crate::config::ShieldConfig;
-use chrono::{Datelike, Duration as ChronoDuration, Local, TimeZone};
+use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDateTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
@@ -20,7 +20,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const EVENTS_FILE: &str = "shield-events.jsonl";
+const GUARD_SINCE_FILE: &str = "guard_since";
 const LOCK_FILE: &str = "shield-events.lock";
+const MIN_VALID_GUARD_TS: i64 = 1_577_836_800; // 2020-01-01T00:00:00Z
 pub const MAX_EVENTS: usize = 2000;
 const RING_CAPACITY: usize = 512;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
@@ -70,6 +72,12 @@ pub struct ShieldEventsWeeklySummary {
     pub last_node_switch_ts: Option<i64>,
     #[serde(default)]
     pub last_node_switch_to: Option<String>,
+    /// Persistent Unix timestamp when Claude Shield first began guarding this machine.
+    #[serde(default)]
+    pub guard_since_ts: Option<i64>,
+    /// Inclusive local calendar days guarded since `guard_since_ts` (0 when not yet deployed).
+    #[serde(default)]
+    pub guarded_days: u64,
 }
 
 pub fn now_ts() -> i64 {
@@ -293,12 +301,115 @@ pub fn summarize(events: &[ShieldEvent], now: i64) -> ShieldEventsWeeklySummary 
         }
     }
     s.protections = s.gate_trips + s.leaks_blocked;
+    s.guard_since_ts = events.iter().filter(|e| e.ts >= MIN_VALID_GUARD_TS).map(|e| e.ts).min();
+    s.guarded_days = s.guard_since_ts.map(|ts| guarded_days_since(ts, now)).unwrap_or(0);
     s
+}
+
+/// Inclusive local calendar days between `since_ts` and `now_ts` (day 1 on the start date; 0 if invalid).
+pub fn guarded_days_since(since_ts: i64, now_ts: i64) -> u64 {
+    if since_ts < MIN_VALID_GUARD_TS {
+        return 0;
+    }
+    if let (Some(start), Some(end)) = (
+        Local.timestamp_opt(since_ts, 0).single(),
+        Local.timestamp_opt(now_ts, 0).single(),
+    ) {
+        let delta = (end.date_naive() - start.date_naive()).num_days().max(0) as u64;
+        return delta + 1;
+    }
+    ((now_ts - since_ts).max(0) as u64 / 86_400) + 1
+}
+
+fn valid_guard_ts(ts: i64, now: i64) -> Option<i64> {
+    (ts >= MIN_VALID_GUARD_TS && ts <= now.saturating_add(60)).then_some(ts)
+}
+
+fn file_earliest_ts(path: &std::path::Path, now: i64) -> Option<i64> {
+    let meta = fs::metadata(path).ok()?;
+    let to_ts = |st: SystemTime| st.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
+    let created = meta.created().ok().and_then(to_ts).and_then(|t| valid_guard_ts(t, now));
+    let modified = meta.modified().ok().and_then(to_ts).and_then(|t| valid_guard_ts(t, now));
+    match (created, modified) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+fn earliest_event_line_ts(path: &std::path::Path, now: i64) -> Option<i64> {
+    let text = fs::read_to_string(path).ok()?;
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<ShieldEvent>(l).ok())
+        .filter_map(|e| valid_guard_ts(e.ts, now))
+        .min()
+}
+
+fn earliest_patrol_line_ts(path: &std::path::Path, now: i64) -> Option<i64> {
+    let text = fs::read_to_string(path).ok()?;
+    let first = text.lines().find(|l| !l.trim().is_empty())?;
+    let v: serde_json::Value = serde_json::from_str(first).ok()?;
+    if let Some(ts) = v.get("unix_ts").and_then(|n| n.as_i64()).and_then(|t| valid_guard_ts(t, now)) {
+        return Some(ts);
+    }
+    let wall = v.get("timestamp").and_then(|s| s.as_str())?;
+    let naive = NaiveDateTime::parse_from_str(wall, "%Y-%m-%d %H:%M:%S").ok()?;
+    let ts = Local.from_local_datetime(&naive).earliest()?.timestamp();
+    valid_guard_ts(ts, now)
+}
+
+/// Read the persisted monotonic `guard_since` anchor, or backfill it once from existing local
+/// protection artifacts (`setup_complete`, `expected_ip`, `backup`, `patrol-history.jsonl`,
+/// `shield-events.jsonl`). Returns `None` and writes nothing when Shield has not been deployed.
+pub fn resolve_guard_since(cfg: &ShieldConfig, now: i64) -> Option<i64> {
+    let anchor = cfg.config_dir.join(GUARD_SINCE_FILE);
+    if let Ok(raw) = fs::read_to_string(&anchor) {
+        if let Some(ts) = raw.trim().parse::<i64>().ok().and_then(|t| valid_guard_ts(t, now)) {
+            return Some(ts);
+        }
+    }
+    let dir = &cfg.config_dir;
+    let candidates = [
+        file_earliest_ts(&dir.join("setup_complete"), now),
+        file_earliest_ts(&dir.join("expected_ip"), now),
+        file_earliest_ts(&dir.join("backup").join("meta.json"), now),
+        file_earliest_ts(&dir.join("backup"), now),
+        file_earliest_ts(&dir.join("patrol-history.jsonl"), now),
+        earliest_patrol_line_ts(&dir.join("patrol-history.jsonl"), now),
+        file_earliest_ts(&dir.join(EVENTS_FILE), now),
+        earliest_event_line_ts(&dir.join(EVENTS_FILE), now),
+    ];
+    let earliest = candidates.into_iter().flatten().min()?;
+    let _ = crate::fs_atomic::ensure_dir_private(dir);
+    let _ = crate::fs_atomic::write_atomic(&anchor, format!("{}\n", earliest).as_bytes(), 0o600);
+    Some(earliest)
+}
+
+/// Anchor `guard_since` on setup without ever moving an existing earlier deploy date forward.
+pub fn ensure_guard_since(cfg: &ShieldConfig) -> i64 {
+    let now = now_ts();
+    if let Some(existing) = resolve_guard_since(cfg, now) {
+        return existing;
+    }
+    let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
+    let _ = crate::fs_atomic::write_atomic(
+        &cfg.config_dir.join(GUARD_SINCE_FILE),
+        format!("{}\n", now).as_bytes(),
+        0o600,
+    );
+    now
 }
 
 pub fn weekly_summary(cfg: &ShieldConfig) -> ShieldEventsWeeklySummary {
     let now = now_ts();
-    summarize(&load_events(cfg, week_start(week_start(now) - 1)), now)
+    let mut s = summarize(&load_events(cfg, week_start(week_start(now) - 1)), now);
+    if let Some(since) = resolve_guard_since(cfg, now) {
+        s.guard_since_ts = Some(since);
+        s.guarded_days = guarded_days_since(since, now);
+    } else {
+        s.guard_since_ts = None;
+        s.guarded_days = 0;
+    }
+    s
 }
 
 /// Record a purity change only for COMPLETE reports (fraud engines answered) and only when the
@@ -511,5 +622,33 @@ mod tests {
         for banned in ["host", "url", "path", "domain"] {
             assert!(!json.contains(banned), "event JSON leaked `{}`: {}", banned, json);
         }
+    }
+
+    #[test]
+    fn guard_since_is_zero_fake_monotonic_and_counts_inclusive_days() {
+        let now = now_ts();
+        assert_eq!(guarded_days_since(0, now), 0);
+        assert_eq!(guarded_days_since(now, now), 1);
+        assert_eq!(guarded_days_since(now + 3600, now), 1);
+        assert_eq!(guarded_days_since(now - 6 * 86_400, now), 7);
+
+        // Fresh unconfigured dir must stay zero-fake (0 days, no anchor file created).
+        let empty_cfg = test_cfg("guard-empty");
+        let empty_summary = weekly_summary(&empty_cfg);
+        assert_eq!(empty_summary.guard_since_ts, None);
+        assert_eq!(empty_summary.guarded_days, 0);
+        assert!(!empty_cfg.config_dir.join(GUARD_SINCE_FILE).exists());
+        let _ = fs::remove_dir_all(&empty_cfg.home_dir);
+
+        // Existing protection history backfills once and never moves forward on re-setup.
+        let cfg = test_cfg("guard-backfill");
+        let ten_days_ago = now - 9 * 86_400;
+        append_batch(&cfg, &[ev(ten_days_ago, kind::GATE_TRIP, 1)], MAX_EVENTS);
+        let s = weekly_summary(&cfg);
+        assert_eq!(s.guard_since_ts, Some(ten_days_ago));
+        assert_eq!(s.guarded_days, 10);
+        assert!(cfg.config_dir.join(GUARD_SINCE_FILE).exists());
+        assert_eq!(ensure_guard_since(&cfg), ten_days_ago);
+        let _ = fs::remove_dir_all(&cfg.home_dir);
     }
 }

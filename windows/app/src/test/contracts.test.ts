@@ -164,5 +164,11 @@ describe("DTO Parity & Honesty Contracts", () => {
     expect(snap.monthMetrics.gateTrips).toBe(1);
     expect(snap.monthMetrics.leaksBlocked).toBe(20);
     expect(snap.tier.power).toBeGreaterThanOrEqual(47);
+    expect(snap.guardedDays).toBeGreaterThanOrEqual(1);
+
+    // Zero-fake: empty events with no guard_since_ts reports 0 guarded days.
+    const emptySnap = buildGuardianBoardSnapshot([], null);
+    expect(emptySnap.guardSinceTs).toBeNull();
+    expect(emptySnap.guardedDays).toBe(0);
   });
 });

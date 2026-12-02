@@ -70,6 +70,7 @@ describe("Multi-Window Surface Routing & Core Views", () => {
       expect(screen.getByText("晋升之路")).toBeInTheDocument();
       expect(screen.getByText("拦截脉冲")).toBeInTheDocument();
       expect(screen.getByText("守护功业")).toBeInTheDocument();
+      expect(screen.getByText("已守护")).toBeInTheDocument();
     });
 
     // Navigate to Settings tab and verify Windows WFP copy

@@ -197,6 +197,7 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions) -> Result<Vec<String>, String
                 store(&cfg.config_dir.join("wsl2-proxy.sh"), helper.as_bytes())?;
             }
         }
+        let _ = crate::shield_events::ensure_guard_since(cfg);
         store(&cfg.config_dir.join("setup_complete"), b"1\n")
     };
     setup().map_err(|e| e.to_string())?;

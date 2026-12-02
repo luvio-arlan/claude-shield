@@ -382,6 +382,8 @@ export interface ShieldEventsWeeklySummary {
   last_week_protections: number;
   last_node_switch_ts: number | null;
   last_node_switch_to: string | null;
+  guard_since_ts: number | null;
+  guarded_days: number;
 }
 
 // 30. PhoneCheckItem

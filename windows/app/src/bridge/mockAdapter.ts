@@ -411,6 +411,8 @@ export function createMockBridge(): ShieldBridge {
         last_week_protections: 19,
         last_node_switch_ts: nowSec() - 86400 - 1800,
         last_node_switch_to: "🇺🇸 美国 · 洛杉矶静态住宅 01",
+        guard_since_ts: nowSec() - 6 * 86400,
+        guarded_days: 7,
       };
     },
 

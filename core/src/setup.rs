@@ -224,6 +224,9 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
         "aegis"
     };
 
+    // Anchor `guard_since` before replacing `setup_complete` so re-running setup preserves the
+    // machine's original protection start date.
+    let _ = crate::shield_events::ensure_guard_since(cfg);
     for (file, body) in [
         ("expected_ip", format!("{}\n", clean_ip)),
         ("proxy_port", format!("{}\n", opts.proxy_port)),

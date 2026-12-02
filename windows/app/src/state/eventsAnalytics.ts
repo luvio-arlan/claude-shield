@@ -114,6 +114,16 @@ export interface GuardianBoardSnapshot {
   pulse30d: GuardianPulseBucket[];
   recommendedPulse: EventsPulseGranularity;
   unlockedCount: number;
+  guardSinceTs: number | null;
+  guardedDays: number;
+}
+
+const MIN_VALID_GUARD_TS = 1_577_836_800;
+
+export function formatGuardSinceDate(ts: number | null): string | null {
+  if (ts === null || ts < MIN_VALID_GUARD_TS) return null;
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
 
 const PAUSE_SAMPLE_GRACE_SEC = 65;
@@ -606,6 +616,31 @@ export function buildGuardianBoardSnapshot(
   const todayKey = dayKeyOf(now);
   const hasOlderThanToday = [...activeDayKeys].some((k) => k < todayKey);
 
+  const summarySince =
+    summary?.guard_since_ts != null && summary.guard_since_ts >= MIN_VALID_GUARD_TS
+      ? summary.guard_since_ts
+      : null;
+  let earliestEventTs: number | null = null;
+  for (const ev of events) {
+    if (ev.ts >= MIN_VALID_GUARD_TS && (earliestEventTs === null || ev.ts < earliestEventTs)) {
+      earliestEventTs = ev.ts;
+    }
+  }
+  const guardSinceTs =
+    summarySince !== null && earliestEventTs !== null
+      ? Math.min(summarySince, earliestEventTs)
+      : summarySince ?? earliestEventTs;
+
+  const fromSummary = Math.max(0, summary?.guarded_days ?? 0);
+  let guardedDays = fromSummary;
+  if (guardSinceTs !== null) {
+    const startDate = new Date(guardSinceTs * 1000);
+    const startDay = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate()).getTime();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const computed = Math.max(0, Math.round((todayStart - startDay) / 86_400_000)) + 1;
+    guardedDays = Math.max(computed, fromSummary);
+  }
+
   return {
     allRows,
     tier,
@@ -617,6 +652,8 @@ export function buildGuardianBoardSnapshot(
     pulse30d,
     recommendedPulse: hasOlderThanToday ? "days14" : "day24h",
     unlockedCount: achievements.filter((a) => a.unlocked).length,
+    guardSinceTs,
+    guardedDays,
   };
 }
 

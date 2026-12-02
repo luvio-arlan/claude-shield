@@ -205,9 +205,16 @@ struct GuardianBoardSnapshot: Equatable {
     let pulse14d: [GuardianPulseBucket]
     let pulse30d: [GuardianPulseBucket]
     let recommendedPulse: EventsPulseGranularity
+    let guardSinceTs: Int64?
+    let guardedDays: Int
 
     var unlockedCount: Int {
         achievements.filter(\.unlocked).count
+    }
+
+    var guardSinceDateLabel: String? {
+        guard let ts = guardSinceTs, ts >= Self.minValidGuardTs else { return nil }
+        return Self.sinceDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
     }
 
     func metrics(for scope: EventsTimeScope) -> GuardianScopedMetrics {
@@ -318,6 +325,24 @@ struct GuardianBoardSnapshot: Equatable {
         let hasOlderThanToday = activeDays.contains(where: { $0 < todayStart })
         let recommended: EventsPulseGranularity = hasOlderThanToday ? .days14 : .day24h
 
+        let summarySince = summary?.guard_since_ts.flatMap { $0 >= Self.minValidGuardTs ? $0 : nil }
+        let earliestEventTs = events.map(\.ts).filter { $0 >= Self.minValidGuardTs }.min()
+        let guardSinceTs: Int64? = {
+            switch (summarySince, earliestEventTs) {
+            case let (a?, b?): return min(a, b)
+            case let (a?, nil): return a
+            case let (nil, b?): return b
+            case (nil, nil): return nil
+            }
+        }()
+        let guardedDays: Int = {
+            let fromSummary = Int(clamping: summary?.guarded_days ?? 0)
+            guard let since = guardSinceTs else { return fromSummary }
+            let startDay = cal.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(since)))
+            let computed = max(0, cal.dateComponents([.day], from: startDay, to: todayStart).day ?? 0) + 1
+            return max(computed, fromSummary)
+        }()
+
         return GuardianBoardSnapshot(
             allRows: rows,
             tier: tier,
@@ -327,7 +352,9 @@ struct GuardianBoardSnapshot: Equatable {
             pulse24h: pulse24h,
             pulse14d: pulse14d,
             pulse30d: pulse30d,
-            recommendedPulse: recommended
+            recommendedPulse: recommended,
+            guardSinceTs: guardSinceTs,
+            guardedDays: guardedDays
         )
     }
 
@@ -630,6 +657,15 @@ struct GuardianBoardSnapshot: Equatable {
     private static let shortMonthDayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "M/d"
+        return f
+    }()
+
+    private static let minValidGuardTs: Int64 = 1_577_836_800
+
+    private static let sinceDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy 年 M 月 d 日"
         return f
     }()
 

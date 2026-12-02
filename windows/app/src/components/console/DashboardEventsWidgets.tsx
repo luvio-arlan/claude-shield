@@ -6,6 +6,7 @@ import {
   Hand,
   Lock,
   MoonStar,
+  ShieldCheck,
   Sparkles,
   Users,
   Zap,
@@ -13,6 +14,7 @@ import {
 import { soundEngine } from "@/audio/soundEngine";
 import {
   formatDuration,
+  formatGuardSinceDate,
   getDisplayEditionForWardrobe,
   type EventsCategoryFilter,
   type EventsPulseGranularity,
@@ -55,12 +57,44 @@ export function GuardianHeroBanner({
 
   const gateStatusMeta =
     gateState === "open"
-      ? { color: "var(--safe-green)", text: "静默守护中", pulse: true }
+      ? {
+          color: "var(--safe-green)",
+          softBg: "var(--safe-green-soft)",
+          border: "var(--safe-green-border)",
+          text: "静默守护中",
+          pulse: true,
+        }
       : gateState === "paused"
-        ? { color: "var(--warn-amber)", text: "闸门拦截中", pulse: true }
+        ? {
+            color: "var(--warn-amber)",
+            softBg: "var(--warn-amber-soft)",
+            border: "var(--warn-amber-border)",
+            text: "闸门拦截中",
+            pulse: true,
+          }
         : gateState === "stopped"
-          ? { color: "var(--warn-amber)", text: "闸门未运行", pulse: false }
-          : { color: "var(--subtle-label)", text: "检测闸门中", pulse: false };
+          ? {
+              color: "var(--warn-amber)",
+              softBg: "var(--warn-amber-soft)",
+              border: "var(--warn-amber-border)",
+              text: "闸门未运行",
+              pulse: false,
+            }
+          : {
+              color: "var(--subtle-label)",
+              softBg: "var(--recessed-tray)",
+              border: "var(--card-border)",
+              text: "检测闸门中",
+              pulse: false,
+            };
+
+  const hasTenure = snapshot.guardedDays > 0;
+  const sinceLabel = formatGuardSinceDate(snapshot.guardSinceTs);
+  const tenureTooltip = hasTenure
+    ? sinceLabel
+      ? `自 ${sinceLabel}起持续守护 · 已累计守护 ${snapshot.guardedDays} 天`
+      : `已累计持续守护 ${snapshot.guardedDays} 天`
+    : gateStatusMeta.text;
 
   const storyline = (() => {
     if (gateState === "paused") return "出口正在核验中，本地闸门已暂停放行，待安全确认后自动恢复。";
@@ -141,14 +175,59 @@ export function GuardianHeroBanner({
           </div>
 
           <div className="min-w-0 flex-1 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: gateStatusMeta.color }}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                title={tenureTooltip}
+                className="inline-flex h-[30px] items-center rounded-full border transition-colors"
+                style={{
+                  background: hasTenure
+                    ? `linear-gradient(90deg, ${gateStatusMeta.softBg}, var(--recessed-tray))`
+                    : gateStatusMeta.softBg,
+                  borderColor: gateStatusMeta.border,
+                }}
+              >
                 <span
-                  className={`h-2 w-2 rounded-full ${gateStatusMeta.pulse ? "animate-pulse-soft" : ""}`}
-                  style={{ background: gateStatusMeta.color }}
-                />
-                {gateStatusMeta.text}
-              </span>
+                  className={`inline-flex items-center gap-1.5 pl-2.5 text-[12px] font-semibold ${hasTenure ? "pr-2.5" : "pr-3"}`}
+                  style={{ color: gateStatusMeta.color }}
+                >
+                  <span className="relative flex h-3 w-3 items-center justify-center">
+                    {gateStatusMeta.pulse && (
+                      <span
+                        className="animate-pulse-soft absolute inset-0 rounded-full opacity-35"
+                        style={{ background: gateStatusMeta.color }}
+                      />
+                    )}
+                    <span
+                      className="relative h-1.5 w-1.5 rounded-full"
+                      style={{ background: gateStatusMeta.color }}
+                    />
+                  </span>
+                  <span className="whitespace-nowrap">{gateStatusMeta.text}</span>
+                </span>
+
+                {hasTenure && (
+                  <span
+                    className="mr-[3px] inline-flex h-6 items-center gap-1 rounded-full border px-2.5 whitespace-nowrap"
+                    style={{
+                      background: "var(--active-segment-fill)",
+                      borderColor: "var(--card-border)",
+                      boxShadow: "var(--card-shadow)",
+                    }}
+                  >
+                    <ShieldCheck className="h-3 w-3 shrink-0" style={{ color: surfaceAccent }} />
+                    <span className="inline-flex items-baseline gap-0.5 text-[11.5px] font-medium" style={{ color: "var(--label-color)" }}>
+                      <span>已守护</span>
+                      <span
+                        className="font-mono-num text-[13.5px] font-bold leading-none"
+                        style={{ color: "var(--ink-primary)" }}
+                      >
+                        {snapshot.guardedDays}
+                      </span>
+                      <span>天</span>
+                    </span>
+                  </span>
+                )}
+              </div>
               <ShieldSegmentedControl<EventsTimeScope>
                 items={[
                   { id: "week", title: "本周" },
