@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Claude Shield</string>
+    <string name="aegis_browser_title">Aegis 安全浏览器</string>
+    <string name="radar_channel_status_name">网络雷达常驻状态</string>
+    <string name="radar_channel_status_desc">显示当前出口 IP、纯净度评级与 VPN 连接状态</string>
+    <string name="radar_channel_alert_name">出口异动高危预警</string>
+    <string name="radar_channel_alert_desc">检测到 VPN 断开、IP 漂移或合规地区异常时立刻提醒</string>
+</resources>

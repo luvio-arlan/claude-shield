@@ -7,6 +7,18 @@ windows/app/dist/
 **/__pycache__/
 **/.wrangler/
 
+# Mobile build artifacts (Android Gradle/NDK & iOS XcodeGen/Vendor)
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/app/src/main/jniLibs/
+mobile/android/local.properties
+mobile/ios/Vendor/
+mobile/ios/*.xcodeproj/
+mobile/ios/build/
+mobile/ios/ClaudeShieldMobile/Info.plist
+mobile/ios/ClaudeShieldWidget/Info.plist
+
 # Local workspace, promo media & private licensed BGM
 .claude/
 **/.claude/

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer warm mineral shield -->
+    <path
+        android:fillColor="#D97655"
+        android:pathData="M54,20 L80,30.5 V53 C80,69.5 68.5,82.8 54,88 C39.5,82.8 28,69.5 28,53 V30.5 Z" />
+    <!-- Inner obsidian core -->
+    <path
+        android:fillColor="#181715"
+        android:pathData="M54,27 L73.5,35 V52.5 C73.5,65.5 64.8,76 54,80.5 C43.2,76 34.5,65.5 34.5,52.5 V35 Z" />
+    <!-- Jade verification chevron -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M44.5,53.5 L51.5,60.5 L64.5,45.5"
+        android:strokeColor="#38D59A"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5" />
+</vector>

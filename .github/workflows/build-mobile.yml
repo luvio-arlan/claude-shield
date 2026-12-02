@@ -1,0 +1,197 @@
+name: Build Mobile (Android APK & iOS Unsigned IPA)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "core/src/mobile/**"
+      - "core/src/risk_level.rs"
+      - "core/src/gate_policy.rs"
+      - "core/src/gate_ipc.rs"
+      - "mobile/**"
+      - "scripts/garden_guard/mobile_rules.py"
+      - ".github/workflows/build-mobile.yml"
+
+jobs:
+  build-android:
+    name: Android APK (Kotlin Compose + Rust JNI)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Garden Guardrails
+        run: python3 scripts/garden-guard.py
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Rust & Android Targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            mobile/core-ffi
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Locate Android NDK
+        run: |
+          NDK_DIR=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+
+      - name: Build Rust Android JNI Libraries (arm64-v8a + x86_64)
+        run: bash mobile/android/scripts/build-rust-android.sh
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Run Android Unit Tests & Lint
+        working-directory: mobile/android
+        run: gradle testDebugUnitTest lintDebug --stacktrace
+
+      - name: Assemble Release APK
+        working-directory: mobile/android
+        run: gradle assembleRelease --stacktrace
+
+      - name: Package & Sign/Verify Versioned APK + SHA-256
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          VER=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"/\1/p' core/Cargo.toml | head -n 1)
+          DIST_DIR="${GITHUB_WORKSPACE}/dist"
+          mkdir -p "$DIST_DIR"
+          APK_SRC=$(find mobile/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          test -f "$APK_SRC"
+          BUILD_TOOLS=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+
+          EFFECTIVE_KEY_PASS="${ANDROID_KEY_PASS:-${ANDROID_KEYSTORE_PASS:-}}"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASS:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${EFFECTIVE_KEY_PASS:-}" ]; then
+            export EFFECTIVE_KEY_PASS
+            KS_FILE="${RUNNER_TEMP}/android-release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_FILE"
+            chmod 600 "$KS_FILE"
+            OUT_APK="${DIST_DIR}/Claude-Shield-v${VER}-Android.apk"
+            "${BUILD_TOOLS}/zipalign" -f -p 4 "$APK_SRC" "${RUNNER_TEMP}/aligned.apk"
+            "${BUILD_TOOLS}/apksigner" sign \
+              --ks "$KS_FILE" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass env:ANDROID_KEYSTORE_PASS \
+              --key-pass env:EFFECTIVE_KEY_PASS \
+              --out "$OUT_APK" \
+              "${RUNNER_TEMP}/aligned.apk"
+            "${BUILD_TOOLS}/apksigner" verify --verbose "$OUT_APK"
+            rm -f "$KS_FILE" "${RUNNER_TEMP}/aligned.apk"
+          else
+            OUT_APK="${DIST_DIR}/Claude-Shield-v${VER}-Android-unsigned.apk"
+            cp "$APK_SRC" "$OUT_APK"
+            python3 -m zipfile -t "$OUT_APK"
+            "${BUILD_TOOLS}/aapt2" dump badging "$OUT_APK" | head -n 5
+          fi
+
+          APK_BASENAME=$(basename "$OUT_APK")
+          (cd "$DIST_DIR" && sha256sum "$APK_BASENAME" > SHA256SUMS-Android.txt)
+          cat "${DIST_DIR}/SHA256SUMS-Android.txt"
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-shield-android-apk
+          path: |
+            dist/Claude-Shield-v*-Android*.apk
+            dist/SHA256SUMS-Android.txt
+          if-no-files-found: error
+
+  build-ios:
+    name: iOS Unsigned IPA (SwiftUI + iOS 17 Aegis + Rust Staticlib)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Garden Guardrails
+        run: python3 scripts/garden-guard.py
+
+      - name: Install Rust & iOS Targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            mobile/core-ffi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build Rust iOS Simulator Staticlib & Run XCTest
+        run: |
+          bash mobile/ios/scripts/build-rust-ios.sh --sim
+          cd mobile/ios
+          xcodegen generate
+          SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)["devices"]
+          for rt in sorted(data.keys(), reverse=True):
+              for d in data[rt]:
+                  if d.get("isAvailable"):
+                      print(d["udid"]); sys.exit(0)
+          sys.exit(1)')
+          xcodebuild test \
+            -project ClaudeShieldMobile.xcodeproj \
+            -scheme ClaudeShieldMobile \
+            -destination "platform=iOS Simulator,id=${SIM_ID}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Rust iOS Device Staticlib & Unsigned IPA
+        run: |
+          bash mobile/ios/scripts/build-rust-ios.sh
+          cd mobile/ios
+          xcodebuild build \
+            -project ClaudeShieldMobile.xcodeproj \
+            -scheme ClaudeShieldMobile \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Claude Shield.app"
+          test -d "$APP_PATH"
+          VER=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"/\1/p' "${GITHUB_WORKSPACE}/core/Cargo.toml" | head -n 1)
+          DIST_DIR="${GITHUB_WORKSPACE}/dist"
+          mkdir -p build/Payload "$DIST_DIR"
+          rm -rf build/Payload/*
+          cp -R "$APP_PATH" build/Payload/
+          (cd build && zip -qr "${DIST_DIR}/Claude-Shield-v${VER}-iOS-unsigned.ipa" Payload)
+          (cd "$DIST_DIR" && shasum -a 256 "Claude-Shield-v${VER}-iOS-unsigned.ipa" > SHA256SUMS-iOS.txt)
+          cat "${DIST_DIR}/SHA256SUMS-iOS.txt"
+
+      - name: Upload iOS Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-shield-ios-unsigned-ipa
+          path: |
+            dist/Claude-Shield-v*-iOS-unsigned.ipa
+            dist/SHA256SUMS-iOS.txt
+          if-no-files-found: error

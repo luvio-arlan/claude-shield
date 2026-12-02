@@ -117,6 +117,10 @@ Claude Shield 以 **共享原生 Rust 安全内核** 分别搭配 **macOS（Swif
   - **`Claude-Shield-v4.5.8-Windows-x64-Setup.exe`**（推荐：完整安装应用、Aegis 与 `ClaudeShieldFirewall` WFP 内核防泄露服务）
   - 或 **`Claude-Shield-v4.5.8-Windows-x64.zip`**（便携压缩包）
   - 首次运行如遇 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+- **移动端（Android 9+ / iOS 17+，开源直发 · 不抢占现有 VPN 槽位）**：
+  - **Android**：正式签名 Release 为 `Claude-Shield-v4.5.8-Android.apk`（需配置发布签名密钥并通过 `apksigner verify` 后方可直装；PR/未签名构建显式标注 `-unsigned.apk`；含 4 源纯净度雷达、5 大客户端防泄露规则导出、低功耗通知栏切网雷达、Aegis 多号隔离浏览器与 0ms 本地断流闸门、桌面扫码协同）
+  - **iOS 17+**：`Claude-Shield-v4.5.8-iOS-unsigned.ipa`（未签名开源包供 AltStore / SideStore / TrollStore 自签；含原生 SwiftUI 控制台、iOS 17 `WKWebsiteDataStore` 物理多容器 Aegis、Apple 快捷指令「先检后开」门禁与打开官方 Claude 即时提醒、WidgetKit 桌面小组件；普通 iOS 用户仍可继续免安装使用桌面端「扫码给手机体检」）
+  - 移动端架构与 OS 能力边界见 [docs/MOBILE_ARCHITECTURE.md](./docs/MOBILE_ARCHITECTURE.md)。
 
 ### 2. 五步引导向导
 
@@ -176,6 +180,10 @@ bash scripts/build-release.sh 4.5.8 # 打包 macOS .app / .dmg / .zip 与 SHA256
 # Windows (PowerShell)
 ./scripts/check.ps1                         # Windows 统一质量门禁（Guardrails + Rust + WFP + Aegis + Tauri + 前端）
 ./windows/installer/build-release.ps1       # 打包 Windows Setup.exe + 便携 ZIP 与 SHA256SUMS-Windows.txt
+
+# 移动端（Android & iOS — CI 自动出包：.github/workflows/build-mobile.yml）
+bash mobile/android/scripts/build-rust-android.sh   # 编译 Android JNI（需 Android NDK + cargo-ndk）
+bash mobile/ios/scripts/build-rust-ios.sh           # 编译 iOS Staticlib（需 Xcode + XcodeGen）
 ```
 
 > 可选 Developer ID 签名与公证（凭据仅存钥匙串）：

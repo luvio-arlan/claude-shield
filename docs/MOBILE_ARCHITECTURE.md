@@ -1,6 +1,6 @@
 # Claude Shield Mobile Architecture (Android & iOS)
 
-> **Status**: Active implementation blueprint (Monorepo, sharing `core/` Rust engine)  
+> **Status**: Implemented (`v4.5.8`, Monorepo sharing `core/` Rust engine, guarded by `scripts/garden_guard/mobile_rules.py` & `.github/workflows/build-mobile.yml`)  
 > **Scope**: Android (API 28+, direct GitHub Releases APK) · iOS (iOS 17.0+, direct GitHub Releases unsigned IPA for sideloading)
 
 ## 1. Core Positioning & OS Honesty Boundary
@@ -12,7 +12,7 @@ Mobile operating systems enforce two hard sandbox laws that no non-root/non-jail
 
 Therefore, Claude Shield Mobile adopts **Route B — Dual-Track Companion + Isolated Aegis Browser** without hijacking the VPN slot:
 
-- **Track 1 (Official Claude App Co-op & Radar)**: 4-source IP purity audit, EDNS/IPv6 leak checks, API latency radar, local shield events, zero-PII Guardian Pass, one-click anti-leak rule generation for 5 major proxy clients (Shadowrocket / Clash-Mihomo / Surge / Loon / Sing-box), Android low-power foreground network-change radar, and iOS `App Intents` (Shortcuts pre-launch gate before opening the official Claude app) + `WidgetKit` status widgets.
+- **Track 1 (Official Claude App Co-op & Radar)**: 4-source IP purity audit, EDNS/IPv6 leak checks (distinguishing `exposed` / `unreachable` / `inconclusive`), API latency radar, local shield events, zero-PII Guardian Pass, one-click anti-leak rule generation for 5 major proxy clients (Shadowrocket / Clash-Mihomo / Surge / Loon / Sing-box), Android low-power foreground network-change radar, and iOS `App Intents` (Shortcuts check-then-open launcher & advisory app-open alert targeting the system network route) + `WidgetKit` status widgets (honestly surfacing App Group availability on unsigned sideloads).
 - **Track 2 (Built-in Aegis Multi-Space Browser with 0ms Local Gate)**: Native `WKWebView` (iOS 17+) / AndroidX `WebView` with physical per-space storage isolation, Space Purify, and an **in-process Rust `127.0.0.1` 0ms Fail-Closed Proxy Gate**.
 
 ### Non-Negotiable Red Lines
@@ -37,9 +37,10 @@ Therefore, Claude Shield Mobile adopts **Route B — Dual-Track Companion + Isol
                          └─▶ Mode B: Per-space authenticated Remote HTTP CONNECT / SOCKS5
 ```
 
-- **Fail-Closed Default**: Starts in `GateMode::FrozenSleep("mobile_unverified")`. Traffic only flows after the Rust probe confirms a compliant, non-drifted exit matching the active space's anchor.
-- **Atomic Space Switching**: Switching spaces freezes the gate, sends TCP `RST` to all live tunnels, rebinds the upstream slot, clears stale verification if the expected exit differs, and re-verifies before opening.
-- **Hardware-Backed Credentials**: Optional per-space upstream SOCKS5/HTTP credentials are stored exclusively in **Android Keystore (`EncryptedSharedPreferences`)** and **iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`)** — never persisted in plaintext config files or logged.
+- **Fail-Closed Default & Generation Guard**: Starts in `GateMode::FrozenSleep("mobile_unverified")` with a monotonic generation counter incremented on every start, freeze, trip, or rebind. Verification-driven opens require a matching `(space_id, generation)` tuple so delayed probes can never reopen a newly tripped or rebound gate.
+- **Anti-Local-Scan & Transport Protection**: `MobileProxyGate` blocks literal loopback, RFC1918, CGNAT, link-local, and ULA destinations even when open; in `SystemTunDirect` mode it also resolves hostnames and rejects any private/local DNS answer before dialing (while remote HTTP/SOCKS5 modes delegate domain resolution to the remote proxy to prevent local DNS leaks, relying on the remote proxy for remote-side private-IP filtering). Android `ProxyConfig.Builder` calls `removeImplicitRules()`. Authenticated non-loopback remote proxies require an active encrypted system VPN (`transport_protected: true`) so credentials never cross public Wi-Fi in plaintext.
+- **Atomic Space Switching**: Switching spaces freezes the gate, sends TCP `RST` to all live tunnels, rebinds the upstream slot, bumps the generation counter, and stays closed until re-verified.
+- **Hardware-Backed Credentials**: Optional per-space upstream SOCKS5/HTTP credentials are stored exclusively in **Android Keystore (`EncryptedSharedPreferences`)** and **iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`)** via staged alias commits (rollback on `ok: false`) — never persisted in plaintext config files or logged.
 
 ---
 
