@@ -224,17 +224,31 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
   setTimeout(() => { b.textContent = prev; b.classList.remove('done'); }, 1600);
 }));
 
-// Dual-OS detection: Hero primary adaptation + unified switchable Download stage + SHA drawer
+// 4-OS detection: Hero primary adaptation + unified switchable Download stage (with mobile QR) + SHA drawer
 (() => {
-  const plat = String((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || '').toLowerCase();
-  const detectedOs = plat.includes('win') ? 'win' : 'mac';
+  const ua = String(navigator.userAgent || '').toLowerCase();
+  const plat = String((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ua).toLowerCase();
+  const isAndroid = ua.includes('android');
+  const isIos = /iphone|ipad|ipod/.test(ua) || (plat.includes('mac') && navigator.maxTouchPoints > 1);
+  const detectedOs = isAndroid ? 'android' : isIos ? 'ios' : plat.includes('win') ? 'win' : 'mac';
 
   const heroCta = $('#heroCta');
-  const heroMac = $('#heroMacBtn'), heroWin = $('#heroWinBtn');
-  if (heroCta && heroMac && heroWin && detectedOs === 'win') {
-    heroCta.insertBefore(heroWin, heroMac);
-    heroWin.classList.replace('surface', 'primary');
-    heroMac.classList.replace('primary', 'surface');
+  const heroMac = $('#heroMacBtn'), heroWin = $('#heroWinBtn'), heroMobile = $('#heroMobileBtn');
+  if (heroCta && heroMac && heroWin) {
+    if (detectedOs === 'win') {
+      heroCta.insertBefore(heroWin, heroMac);
+      heroWin.classList.replace('surface', 'primary');
+      heroMac.classList.replace('primary', 'surface');
+    } else if ((detectedOs === 'android' || detectedOs === 'ios') && heroMobile) {
+      heroMobile.dataset.jumpOs = detectedOs;
+      heroMobile.href = detectedOs === 'android'
+        ? 'https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.8/Claude-Shield-v4.5.8-Android.apk'
+        : 'https://github.com/luvio-arlan/claude-shield/releases/download/v4.5.8/Claude-Shield-v4.5.8-iOS-unsigned.ipa';
+      heroMobile.lastChild.textContent = detectedOs === 'android' ? ' 下载 Android (.apk)' : ' 下载 iOS (.ipa)';
+      heroCta.insertBefore(heroMobile, heroMac);
+      heroMobile.classList.replace('surface', 'primary');
+      heroMac.classList.replace('primary', 'surface');
+    }
   }
 
   $$('[data-dl-badge]').forEach((b) => { b.hidden = b.dataset.dlBadge !== detectedOs; });
@@ -253,6 +267,13 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
     });
   };
   tabs.forEach((t) => t.addEventListener('click', () => setOs(t.dataset.os)));
+  $$('[data-jump-os]').forEach((el) => el.addEventListener('click', (e) => {
+    if (el.getAttribute('href') === '#download') {
+      e.preventDefault();
+      setOs(el.dataset.jumpOs || 'android');
+      $('#download')?.scrollIntoView({ behavior: RM ? 'auto' : 'smooth' });
+    }
+  }));
   setOs(detectedOs);
 
   const shaToggle = $('#shaToggle'), shaDrawer = $('#shaDrawer');

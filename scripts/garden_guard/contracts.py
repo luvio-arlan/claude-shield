@@ -192,13 +192,24 @@ def check_version_parity(errors: list[str]) -> None:
             f"releases/download/v{ver}/Claude-Shield-v{ver}-macOS-arm64.zip",
             f"releases/download/v{ver}/Claude-Shield-v{ver}-Windows-x64-Setup.exe",
             f"releases/download/v{ver}/Claude-Shield-v{ver}-Windows-x64.zip",
+            f"releases/download/v{ver}/Claude-Shield-v{ver}-Android.apk",
+            f"releases/download/v{ver}/Claude-Shield-v{ver}-iOS-unsigned.ipa",
         ):
             if expected_url not in html_text:
                 errors.append(
                     fail(
                         "VERSION_PARITY",
                         f"site/index.html download link is missing `{expected_url}`.",
-                        f"Update site/index.html macOS & Windows links (and SHA-256 hashes) to v{ver}.",
+                        f"Update site/index.html macOS, Windows, Android & iOS links (and SHA-256 hashes + QR SVGs) to v{ver}.",
+                    )
+                )
+        for qr_name in ("qr-android.svg", "qr-ios.svg"):
+            if not (ROOT / "site" / "assets" / qr_name).exists():
+                errors.append(
+                    fail(
+                        "SITE_MOBILE_QR_MISSING",
+                        f"Missing offline mobile download QR SVG `site/assets/{qr_name}`.",
+                        f"Keep offline crisp SVG QR codes at site/assets/{qr_name} pointing to the current v{ver} release.",
                     )
                 )
 

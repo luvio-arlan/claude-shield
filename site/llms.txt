@@ -1,6 +1,6 @@
 # Claude Shield
 
-> Claude Shield 是免费开源（MIT）的 macOS 与 Windows 原生 Claude 网络安全套件。它只负责「网络与运行环境」这一层：让 Claude 桌面版、Claude Code CLI 与网页端的每一个请求都从干净、稳定、前后一致的出口发出，并在出口漂移、休眠唤醒或断网的瞬间自动断流。它不能也不承诺账号永远不被风控。Claude Shield 是独立开源项目，与 Anthropic 无官方关联。
+> Claude Shield 是免费开源（MIT）的 macOS、Windows、Android 与 iOS 原生 Claude 网络安全套件。它只负责「网络与运行环境」这一层：让 Claude 桌面版、Claude Code CLI、移动端与网页端的每一个请求都从干净、稳定、前后一致的出口发出，并在出口漂移、休眠唤醒或断网的瞬间自动断流。它不能也不承诺账号永远不被风控。Claude Shield 是独立开源项目，与 Anthropic 无官方关联。
 
 - 官网：https://claudeshield.cn/
 - 源码：https://github.com/luvio-arlan/claude-shield
@@ -8,6 +8,8 @@
 - 系统要求：
   - macOS：macOS 13+ · Apple Silicon（内置 Aegis 浏览器需 macOS 14+）
   - Windows：Windows 10 (2004+) / Windows 11 x64（依赖系统自带或 Evergreen Edge WebView2 运行时）
+  - Android：Android 9+（API 28+；多容器 Aegis 需系统 WebView ≥ 119），与现有 Clash / Sing-box 等 VPN 工具共存
+  - iOS：iOS 17+（未签名开源 `.ipa` 供 AltStore / SideStore / TrollStore 自签），与 Shadowrocket / Surge 等共存
 - Agent Skill：https://github.com/luvio-arlan/claude-shield/blob/main/SKILL.md
 
 ## 核心能力
@@ -40,6 +42,10 @@
 1. 下载 Claude-Shield-v4.5.8-Windows-x64-Setup.exe 运行安装（或下载便携版 Claude-Shield-v4.5.8-Windows-x64.zip）。
 2. 如遇 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」并授权安装内核级 WFP 防泄露服务。
 3. 通过 5 步引导向导一键净尘并开启防护。卸载：在 App「向导与卸载」或 Windows「设置 → 应用」中完整卸载还原（自动清理 WFP 规则与服务）。
+
+### Android / iOS 移动端
+1. Android：官网扫码或直接下载已签名校验的 Claude-Shield-v4.5.8-Android.apk 安装；保留现有代理 VPN，使用内置 5 大客户端防泄露规则导出、通知栏切网雷达与 Aegis 隔离浏览器。
+2. iOS 17+：官网扫码或直接下载开源未签名包 Claude-Shield-v4.5.8-iOS-unsigned.ipa，通过 AltStore / SideStore / TrollStore 自签安装；配合 Apple 快捷指令「先检后开」门禁与 iOS 17 物理多容器 Aegis 使用。
 
 ## 命令行
 
