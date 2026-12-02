@@ -185,7 +185,9 @@ struct LingerOpt {
 #[cfg(unix)]
 extern "C" {
     fn setsockopt(socket: i32, level: i32, option_name: i32, option_value: *const core::ffi::c_void, option_len: u32) -> i32;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn getpeereid(fd: i32, euid: *mut u32, egid: *mut u32) -> i32;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn geteuid() -> u32;
 }
 
@@ -195,13 +197,13 @@ extern "C" {
 pub use crate::platform::windows::ipc_win::abort_tcp_stream;
 #[cfg(unix)]
 pub fn abort_tcp_stream(stream: TcpStream) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const SOL_SOCKET: i32 = 0xffff;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     const SOL_SOCKET: i32 = 1;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const SO_LINGER: i32 = 0x0080;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     const SO_LINGER: i32 = 13;
 
     let linger = LingerOpt { l_onoff: 1, l_linger: 0 };
@@ -211,7 +213,7 @@ pub fn abort_tcp_stream(stream: TcpStream) {
     drop(stream);
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn verify_ipc_peer_uid(stream: &UnixStream) -> bool {
     let (mut euid, mut egid) = (u32::MAX, u32::MAX);
     if unsafe { getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) } != 0 {
@@ -219,6 +221,11 @@ pub fn verify_ipc_peer_uid(stream: &UnixStream) -> bool {
     }
     let self_uid = unsafe { geteuid() };
     euid == self_uid || euid == 0
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+pub fn verify_ipc_peer_uid(_stream: &UnixStream) -> bool {
+    false
 }
 
 pub async fn dial_upstream_connect(upstream_port: u16, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>), String> {

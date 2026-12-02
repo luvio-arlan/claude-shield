@@ -9,6 +9,7 @@ from .rust_rules import check_rust_guardrails, check_kernel_pf_and_commercial_ux
 from .honesty_rules import check_review_honesty_and_robustness, check_space_purify_contract
 from .contracts import check_rust_swift_dto_parity, check_version_parity, check_toolchain_single_source, check_ffi_header_parity, check_shell_and_single_rule_entry, check_line_ratchet_and_markers, check_readme_boundary, check_release_signing, check_risk_scale_parity, check_core_deployment_target
 from .windows_rules import check_rust_ts_dto_and_scale_parity, check_windows_wfp_and_aegis_invariants, check_windows_frontend_and_installer_guardrails
+from .mobile_rules import check_mobile_guardrails
 
 CHECKS = [
     check_swift_guardrails,
@@ -44,6 +45,7 @@ CHECKS = [
     check_rust_ts_dto_and_scale_parity,
     check_windows_wfp_and_aegis_invariants,
     check_windows_frontend_and_installer_guardrails,
+    check_mobile_guardrails,
 ]
 
 

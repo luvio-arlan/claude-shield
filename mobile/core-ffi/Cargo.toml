@@ -1,0 +1,26 @@
+[package]
+name = "claude-shield-mobile-ffi"
+version = "4.5.8"
+edition = "2021"
+description = "Panic-safe C ABI & Android JNI bridge wrapping claude-shield-core::mobile for iOS & Android"
+
+[lib]
+name = "claude_shield_mobile_ffi"
+path = "src/lib.rs"
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+claude-shield-core = { path = "../../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"

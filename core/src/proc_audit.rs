@@ -1,3 +1,4 @@
+#![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 #[cfg(target_os="macos")] use crate::guard::{is_candidate_cli_comm, is_genuine_claude_cli_args};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

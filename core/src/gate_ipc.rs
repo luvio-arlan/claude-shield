@@ -160,18 +160,18 @@ pub(crate) fn enable_tcp_keepalive(stream: &tokio::net::TcpStream) {
     extern "C" {
         fn setsockopt(socket: i32, level: i32, option_name: i32, option_value: *const core::ffi::c_void, option_len: u32) -> i32;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const SOL_SOCKET: i32 = 0xffff;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     const SOL_SOCKET: i32 = 1;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const SO_KEEPALIVE: i32 = 0x0008;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     const SO_KEEPALIVE: i32 = 9;
     const IPPROTO_TCP: i32 = 6;
-    #[cfg(target_os = "macos")]
-    const TCP_KEEPIDLE_OPT: i32 = 0x10; // TCP_KEEPALIVE on macOS
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const TCP_KEEPIDLE_OPT: i32 = 0x10; // TCP_KEEPALIVE on macOS/iOS
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     const TCP_KEEPIDLE_OPT: i32 = 4;
 
     let fd = stream.as_raw_fd();

@@ -4,6 +4,7 @@
 
 use crate::aegis::plist_string_value;
 use crate::config::ShieldConfig;
+#[cfg(target_os = "macos")]
 use std::ffi::c_void;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,6 +68,7 @@ fn pid_file(cfg: &ShieldConfig) -> PathBuf {
     cfg.config_dir.join("aegis").join("aegis.pid")
 }
 
+#[cfg(target_os = "macos")]
 fn pid_executable_path(pid: i32) -> Option<String> {
     extern "C" {
         // Same signature as `proc_audit` (avoids clashing extern declarations).
@@ -82,6 +84,11 @@ fn pid_executable_path(pid: i32) -> Option<String> {
     }
     buf.truncate(n as usize);
     String::from_utf8(buf).ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pid_executable_path(_pid: i32) -> Option<String> {
+    None
 }
 
 /// Running = pid file names a live process whose executable really is an Aegis bundle

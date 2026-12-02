@@ -26,6 +26,7 @@ pub use platform::windows::wfp_client as pf_guard;
 pub mod pf_rules;
 pub mod pf_sign_verify;
 pub mod mihomo_ctl;
+pub mod mobile;
 pub mod node_reputation;
 pub mod node_switch;
 pub mod node_switch_exec;

@@ -51,4 +51,10 @@ if [[ -d "${REPO_ROOT}/windows/app/node_modules" ]]; then
   (cd "${REPO_ROOT}/windows/app" && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/eslint . && ./node_modules/.bin/vitest run)
 fi
 
+if [[ -f "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" ]]; then
+  echo "📱 [Mobile-FFI] Clippy (-D warnings) & tests for claude-shield-mobile-ffi..."
+  cargo clippy --manifest-path "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" --all-targets --quiet -- -D warnings
+  cargo test --manifest-path "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" --quiet
+fi
+
 echo "✅ All Claude Shield quality gates passed."

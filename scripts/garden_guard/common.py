@@ -40,12 +40,27 @@ def browser_swift_files() -> list[pathlib.Path]:
 
 def rust_files() -> list[pathlib.Path]:
     files = sorted((ROOT / "core" / "src").rglob("*.rs"))
-    win_root = ROOT / "windows"
-    if win_root.exists():
-        for p in sorted(win_root.rglob("*.rs")):
-            if "target" not in p.parts and "node_modules" not in p.parts:
-                files.append(p)
+    for extra_root in (ROOT / "windows", ROOT / "mobile" / "core-ffi" / "src"):
+        if extra_root.exists():
+            for p in sorted(extra_root.rglob("*.rs")):
+                if "target" not in p.parts and "node_modules" not in p.parts:
+                    files.append(p)
     return files
+
+
+def mobile_source_files() -> list[pathlib.Path]:
+    out: list[pathlib.Path] = []
+    android_root = ROOT / "mobile" / "android"
+    if android_root.exists():
+        for p in sorted(android_root.rglob("*.kt")):
+            if "build" not in p.parts:
+                out.append(p)
+    ios_root = ROOT / "mobile" / "ios"
+    if ios_root.exists():
+        for p in sorted(ios_root.rglob("*.swift")):
+            if "build" not in p.parts and ".build" not in p.parts:
+                out.append(p)
+    return out
 
 
 def parse_rust_struct_fields(rust_src: str, struct_name: str) -> list[str]:

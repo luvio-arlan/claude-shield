@@ -27,6 +27,7 @@ const PF_CONF_PATH: &str = "/etc/pf.conf";
 
 extern "C" {
     fn geteuid() -> u32;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn sysctlbyname(
         name: *const std::ffi::c_char,
         oldp: *mut std::ffi::c_void,
@@ -42,6 +43,7 @@ fn is_root() -> bool {
 
 /// Stable kernel boot session UUID (`kern.bootsessionuuid`). Changes on every macOS reboot.
 /// Direct libc `sysctlbyname` (~3µs, zero subprocess fork).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) fn current_boot_session_uuid() -> String {
     static BOOT_UUID: OnceLock<String> = OnceLock::new();
     BOOT_UUID
@@ -70,6 +72,13 @@ pub(crate) fn current_boot_session_uuid() -> String {
             String::new()
         })
         .clone()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+pub(crate) fn current_boot_session_uuid() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -300,7 +300,7 @@ def check_shell_and_single_rule_entry(errors: list[str]) -> None:
 def check_line_ratchet_and_markers(errors: list[str]) -> None:
     markers = "|".join(m.upper() for m in ("todo", "fixme", "hack", "xxx"))
     todo_re = re.compile(rf"\b({markers})\b")
-    for path in [*swift_files(), *browser_swift_files(), *rust_files()]:
+    for path in [*swift_files(), *browser_swift_files(), *rust_files(), *mobile_source_files()]:
         rel = path.relative_to(ROOT).as_posix()
         lines = path.read_text(encoding="utf-8").splitlines()
         limit = LINE_RATCHET.get(rel, DEFAULT_MAX_LINES)

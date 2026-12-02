@@ -1,3 +1,4 @@
+#![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 use crate::config::ShieldConfig;
 #[cfg(unix)] use crate::{desktop_locale::ensure_desktop_locale_pin_fresh, gate_ipc::{ensure_gate_daemon_started, query_gate_status_brief}, pf_guard::is_pf_kernel_verified, proc_audit::{desktop_pid_matches_space, inspect_claude_processes_ports}};
 use crate::proc_audit::inspect_claude_processes;
