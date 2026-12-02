@@ -6,12 +6,17 @@
 //!    or HTTPS relay (`https://.../c/<token>`) QR URLs so the mobile app can scan and submit
 //!    native Rust check findings back.
 
+use crate::mobile::probe_mobile::MobileAuditReport;
+use crate::phone_check_verdict::PhoneReport;
 use crate::setup::{validate_ip_input, validate_tz_input};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+use std::time::Duration;
 
 pub const SPACE_IMPORT_PREFIX: &str = "claudeshield://space-import/v1?d=";
 pub const MAX_QR_URI_BYTES: usize = 2048;
+pub const OFFICIAL_PHONE_CHECK_RELAY_HOST: &str = "check.claudeshield.cn";
+const COOP_SUBMIT_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +36,22 @@ pub struct DesktopPhoneCheckQr {
     pub is_lan: bool,
     pub host: String,
     pub port: u16,
+    /// `true` ONLY for the official relay host (`check.claudeshield.cn`) or a validated private
+    /// LAN IPv4 address (`10.x`, `172.16-31.x`, `192.168.x`). Any other HTTPS host MUST display
+    /// `recipient_host` and request explicit user confirmation before submitting.
+    pub trusted_origin: bool,
+    pub recipient_host: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesktopPhoneCheckSubmitOutcome {
+    pub ok: bool,
+    pub status_code: u16,
+    pub recipient_host: String,
+    pub trusted_origin: bool,
+    pub message: String,
+    #[serde(default)]
+    pub response_json: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -192,6 +213,11 @@ pub fn parse_desktop_phone_check_qr(raw_url: &str) -> Result<DesktopPhoneCheckQr
         return Err("体检二维码主机名无效".to_string());
     }
 
+    let is_private_lan = if let Ok(IpAddr::V4(v4)) = host.parse::<IpAddr>() {
+        v4.is_private()
+    } else {
+        false
+    };
     let is_lan = if let Ok(IpAddr::V4(v4)) = host.parse::<IpAddr>() {
         v4.is_private() || v4.is_loopback()
     } else {
@@ -201,6 +227,13 @@ pub fn parse_desktop_phone_check_qr(raw_url: &str) -> Result<DesktopPhoneCheckQr
         return Err("明文 HTTP 体检二维码仅允许私有局域网 IPv4 地址".to_string());
     }
 
+    let trusted_origin = is_private_lan
+        || (is_https && port == 443 && host.eq_ignore_ascii_case(OFFICIAL_PHONE_CHECK_RELAY_HOST));
+    let recipient_host = if (is_https && port == 443) || (!is_https && port == 80) {
+        host.clone()
+    } else {
+        format!("{}:{}", host, port)
+    };
     let scheme = if is_https { "https" } else { "http" };
     let submit_url = format!("{}://{}/c/{}", scheme, authority, token);
     Ok(DesktopPhoneCheckQr {
@@ -209,6 +242,132 @@ pub fn parse_desktop_phone_check_qr(raw_url: &str) -> Result<DesktopPhoneCheckQr
         is_lan,
         host,
         port,
+        trusted_origin,
+        recipient_host,
+    })
+}
+
+/// Build the exact `PhoneReport` wire schema expected by `core/src/phone_check_verdict.rs`.
+/// - `ipv6` / `ipv6_status`: `"ok"` with exposed v6 IP when `ipv6_leak`, `"ok"` without IPv6
+///   when proven `"unreachable"`, `"timeout"` when `"inconclusive"`.
+/// - `webrtc_status`: `"unmeasured"` with empty `webrtc_ips` (native mobile does not run browser
+///   WebRTC; NEVER falsifies `"unsupported"` -> `"pass"`).
+/// - `dns_*`: honest resolver IP / geo / status (`"ok"` only when verified or leaked).
+pub fn build_desktop_phone_report(
+    report: &MobileAuditReport,
+    device_languages: &[String],
+) -> PhoneReport {
+    let valid_exit = report
+        .exit_ip
+        .trim()
+        .parse::<IpAddr>()
+        .ok()
+        .map(|ip| ip.to_string());
+
+    let (ipv6, ipv6_status) = if report.ipv6_leak || report.ipv6_status == "exposed" {
+        (report.ipv6_exposed_ip.clone(), "ok".to_string())
+    } else if report.ipv6_status == "unreachable" {
+        (None, "ok".to_string())
+    } else {
+        (None, "timeout".to_string())
+    };
+
+    let dns_status = if report.dns_verified || report.dns_leak {
+        "ok".to_string()
+    } else {
+        "timeout".to_string()
+    };
+
+    let languages = device_languages
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(5)
+        .collect();
+
+    PhoneReport {
+        ip: valid_exit,
+        ipv6,
+        ipv6_status,
+        webrtc_ips: Vec::new(),
+        webrtc_status: "unmeasured".to_string(),
+        dns_ip: report.dns_ip.clone(),
+        dns_geo: report.dns_geo.clone(),
+        dns_ecs_geo: None,
+        dns_status,
+        timezone: report.device_timezone.clone(),
+        languages,
+    }
+}
+
+/// Submit native mobile audit findings directly from Rust to the scanned desktop `phone_check`
+/// LAN (`http://<lan-ip>:<port>/c/<token>`) or HTTPS relay endpoint:
+/// - Disables HTTP redirects (`Policy::none()`) so submissions never leave the approved origin.
+/// - Rejects untrusted HTTPS origins unless `allow_untrusted_origin == true` (user confirmed host).
+/// - Works directly over LAN private IPv4 without relaxing Android's global cleartext policy.
+pub async fn submit_desktop_phone_check(
+    qr: &DesktopPhoneCheckQr,
+    audit_report: &MobileAuditReport,
+    device_languages: &[String],
+    allow_untrusted_origin: bool,
+) -> Result<DesktopPhoneCheckSubmitOutcome, String> {
+    if !qr.trusted_origin && !allow_untrusted_origin {
+        return Err(format!(
+            "目标接收主机 {} 不在官方中继或私有局域网白名单内，请先向用户确认接收方后再提交",
+            qr.recipient_host
+        ));
+    }
+
+    let payload = build_desktop_phone_report(audit_report, device_languages);
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(COOP_SUBMIT_TIMEOUT)
+        .connect_timeout(Duration::from_secs(5))
+        .user_agent("ClaudeShieldMobile/1.0")
+        .build()
+        .map_err(|e| format!("初始化桌面协同提交客户端失败: {}", e))?;
+
+    let mut resp = client
+        .post(&qr.submit_url)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("向 {} 提交体检结果失败: {}", qr.recipient_host, e))?;
+
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err(format!(
+            "目标主机 {} 试图重定向提交请求，已按安全策略拦截",
+            qr.recipient_host
+        ));
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "桌面端 {} 返回异常状态 HTTP {}",
+            qr.recipient_host,
+            status.as_u16()
+        ));
+    }
+    // Bound response read to 2 KiB so a misbehaving peer cannot force unbounded buffering.
+    const MAX_SUBMIT_RESP_BYTES: usize = 2048;
+    let mut body_bytes: Vec<u8> = Vec::with_capacity(256);
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = MAX_SUBMIT_RESP_BYTES.saturating_sub(body_bytes.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        body_bytes.extend_from_slice(&chunk[..take]);
+    }
+    let parsed_resp = serde_json::from_slice::<serde_json::Value>(&body_bytes).ok();
+    Ok(DesktopPhoneCheckSubmitOutcome {
+        ok: true,
+        status_code: status.as_u16(),
+        recipient_host: qr.recipient_host.clone(),
+        trusted_origin: qr.trusted_origin,
+        message: format!("已将移动端网络体检结果发送至 {}", qr.recipient_host),
+        response_json: parsed_resp,
     })
 }
 
@@ -268,26 +427,127 @@ mod tests {
         match lan {
             ParsedCoopQr::DesktopPhoneCheck(p) => {
                 assert!(p.is_lan);
+                assert!(p.trusted_origin);
                 assert_eq!(p.host, "192.168.1.42");
+                assert_eq!(p.recipient_host, "192.168.1.42:54321");
                 assert_eq!(p.port, 54321);
                 assert_eq!(p.token.len(), 32);
             }
             _ => panic!("expected phone check"),
         }
 
-        let relay = parse_coop_qr("https://relay.claudeshield.cn/c/abcdef0123456789abcdef0123456789")
-            .expect("relay qr");
-        match relay {
+        // Official relay is trusted_origin = true
+        let official = parse_coop_qr("https://check.claudeshield.cn/c/abcdef0123456789abcdef0123456789")
+            .expect("official relay");
+        match official {
             ParsedCoopQr::DesktopPhoneCheck(p) => {
                 assert!(!p.is_lan);
+                assert!(p.trusted_origin);
+                assert_eq!(p.recipient_host, "check.claudeshield.cn");
                 assert_eq!(p.port, 443);
             }
             _ => panic!("expected relay"),
+        }
+
+        // Non-official HTTPS host gets trusted_origin = false (#007)
+        let untrusted = parse_coop_qr("https://evil.example.com/c/abcdef0123456789abcdef0123456789")
+            .expect("untrusted https");
+        match untrusted {
+            ParsedCoopQr::DesktopPhoneCheck(p) => {
+                assert!(!p.is_lan);
+                assert!(!p.trusted_origin);
+                assert_eq!(p.recipient_host, "evil.example.com");
+            }
+            _ => panic!("expected untrusted relay"),
         }
 
         // Plaintext HTTP on public IP/host must be rejected
         assert!(parse_desktop_phone_check_qr("http://8.8.8.8:8080/c/0123456789abcdef0123456789abcdef").is_err());
         // Invalid non-hex token rejected
         assert!(parse_desktop_phone_check_qr("http://192.168.1.5:8080/c/not-a-hex-token!").is_err());
+    }
+
+    #[test]
+    fn desktop_phone_report_cross_contract_with_phone_check_verdict() {
+        use crate::mobile::probe_mobile::offline_unknown_audit_report;
+        use crate::phone_check_verdict::{
+            evaluate, IpIntel, MacExit, STATUS_PASS, STATUS_UNKNOWN, STATUS_WARN,
+        };
+
+        let mac = MacExit {
+            ip: Some("203.0.113.7".into()),
+            country: Some("US".into()),
+            target_tz: "America/Los_Angeles".into(),
+        };
+        let intel = IpIntel {
+            fraud_score: Some(5),
+            country_code: Some("US".into()),
+            timezone: Some("America/Los_Angeles".into()),
+        };
+
+        // Case 1: IPv6-leaking audit -> desktop verdict MUST mark ipv6 as STATUS_WARN (never unknown)
+        // and native WebRTC MUST stay STATUS_UNKNOWN (never falsely pass!).
+        let mut leaking = offline_unknown_audit_report(
+            Some("203.0.113.7".into()),
+            Some("America/Los_Angeles".into()),
+            "2026-12-02 10:00:00".into(),
+            "",
+        );
+        leaking.exit_ip = "203.0.113.7".into();
+        leaking.dns_ip = Some("162.158.185.74".into());
+        leaking.dns_geo = Some("United States - Cloudflare".into());
+        leaking.dns_verified = true;
+        leaking.ipv6_leak = true;
+        leaking.ipv6_exposed_ip = Some("2001:db8::99".into());
+        leaking.ipv6_status = "exposed".into();
+
+        let wire_leak = build_desktop_phone_report(&leaking, &["en-US".into()]);
+        assert_eq!(wire_leak.ipv6_status, "ok");
+        assert_eq!(wire_leak.ipv6.as_deref(), Some("2001:db8::99"));
+        assert_eq!(wire_leak.webrtc_status, "unmeasured");
+
+        let verdict_leak = evaluate(&wire_leak, &mac, &intel, 1);
+        let ipv6_item = verdict_leak.items.iter().find(|i| i.key == "ipv6").expect("ipv6");
+        let rtc_item = verdict_leak.items.iter().find(|i| i.key == "webrtc").expect("webrtc");
+        assert_eq!(ipv6_item.status, STATUS_WARN);
+        assert_eq!(rtc_item.status, STATUS_UNKNOWN);
+        assert!(rtc_item.detail.contains("原生端未测浏览器 WebRTC"));
+
+        // Case 2: Inconclusive IPv6 audit -> desktop verdict MUST mark ipv6 as STATUS_UNKNOWN (never pass!)
+        let mut inconclusive = leaking.clone();
+        inconclusive.ipv6_leak = false;
+        inconclusive.ipv6_exposed_ip = None;
+        inconclusive.ipv6_status = "inconclusive".into();
+        let wire_inc = build_desktop_phone_report(&inconclusive, &["en-US".into()]);
+        assert_eq!(wire_inc.ipv6_status, "timeout");
+        let verdict_inc = evaluate(&wire_inc, &mac, &intel, 1);
+        let ipv6_inc = verdict_inc.items.iter().find(|i| i.key == "ipv6").expect("ipv6");
+        assert_eq!(ipv6_inc.status, STATUS_UNKNOWN);
+
+        // Case 3: Unreachable IPv6 -> desktop verdict marks ipv6 as STATUS_PASS
+        let mut unreachable = leaking;
+        unreachable.ipv6_leak = false;
+        unreachable.ipv6_exposed_ip = None;
+        unreachable.ipv6_status = "unreachable".into();
+        let wire_unreach = build_desktop_phone_report(&unreachable, &["en-US".into()]);
+        let verdict_unreach = evaluate(&wire_unreach, &mac, &intel, 1);
+        let ipv6_unreach = verdict_unreach.items.iter().find(|i| i.key == "ipv6").expect("ipv6");
+        assert_eq!(ipv6_unreach.status, STATUS_PASS);
+    }
+
+    #[tokio::test]
+    async fn submit_desktop_phone_check_blocks_untrusted_origin_unless_confirmed() {
+        use crate::mobile::probe_mobile::offline_unknown_audit_report;
+
+        let qr = parse_desktop_phone_check_qr(
+            "https://untrusted.example.com/c/0123456789abcdef0123456789abcdef",
+        )
+        .expect("parse");
+        assert!(!qr.trusted_origin);
+        let rep = offline_unknown_audit_report(None, None, "2026-12-02 10:00:00".into(), "");
+        let err = submit_desktop_phone_check(&qr, &rep, &["en-US".into()], false)
+            .await
+            .expect_err("must reject untrusted origin without explicit confirmation");
+        assert!(err.contains("untrusted.example.com"));
     }
 }

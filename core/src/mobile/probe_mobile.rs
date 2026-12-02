@@ -58,6 +58,9 @@ pub struct MobileAuditReport {
     pub dns_verified: bool,
     pub ipv6_leak: bool,
     pub ipv6_exposed_ip: Option<String>,
+    /// Honest IPv6 probe outcome: `"exposed"` | `"unreachable"` | `"inconclusive"`.
+    #[serde(default = "default_ipv6_status")]
+    pub ipv6_status: String,
     pub api_latency_ms: Option<u64>,
     pub purity_score: u8,
     pub grade: String,
@@ -67,9 +70,16 @@ pub struct MobileAuditReport {
     pub network_only_notice: String,
 }
 
+fn default_ipv6_status() -> String {
+    "inconclusive".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MobileQuickGateCheck {
     pub ok: bool,
+    /// `true` when the probe actually reached Claude's edge (distinguishes offline from blocked region).
+    #[serde(default)]
+    pub reachable: bool,
     pub exit_ip: String,
     pub expected_ip: Option<String>,
     pub country_code: Option<String>,
@@ -124,7 +134,7 @@ async fn build_mobile_client(
                 .map_err(|e| format!("创建直连客户端失败: {}", e))?;
             Ok(EphemeralClientGuard { client, temp_gate: None })
         }
-        MobileUpstream::RemoteHttpConnect { host, port, username, password } => {
+        MobileUpstream::RemoteHttpConnect { host, port, username, password, .. } => {
             let authority = crate::gate_policy::format_connect_authority(host.trim(), *port);
             let url = format!("http://{}", authority);
             let auth = if username.is_some() || password.is_some() {
@@ -139,7 +149,8 @@ async fn build_mobile_client(
         MobileUpstream::RemoteSocks5 { .. } => {
             let (gate, handle) = MobileProxyGate::start("probe".into(), upstream.clone()).await?;
             gate.set_telemetry_block(false);
-            gate.set_mode(crate::gate_policy::GateMode::Open, None);
+            let g = gate.current_generation();
+            gate.open_if_generation("probe", g, None)?;
             let url = format!("http://127.0.0.1:{}", gate.port());
             let client = build_http_proxy_client(&url, None, timeout_secs)
                 .map_err(|e| format!("创建 SOCKS5 探测客户端失败: {}", e))?;
@@ -148,35 +159,107 @@ async fn build_mobile_client(
     }
 }
 
-async fn probe_ipv6_leak_mobile() -> (bool, Option<String>) {
+enum Ipv6EndpointOutcome {
+    Exposed(String),
+    Unreachable,
+    Inconclusive,
+}
+
+fn is_io_unreachable(err: &dyn std::error::Error) -> bool {
+    let msg = err.to_string().to_ascii_lowercase();
+    if msg.contains("network is unreachable")
+        || msg.contains("no route to host")
+        || msg.contains("address not available")
+        || msg.contains("host is unreachable")
+    {
+        return true;
+    }
+    if let Some(src) = err.source() {
+        let mut next: Option<&dyn std::error::Error> = Some(src);
+        while let Some(e) = next {
+            if let Some(ioe) = e.downcast_ref::<std::io::Error>() {
+                if matches!(ioe.kind(), std::io::ErrorKind::AddrNotAvailable) {
+                    return true;
+                }
+                #[cfg(unix)]
+                if let Some(code) = ioe.raw_os_error() {
+                    // Strictly route-unreachable errnos (ENETUNREACH/EHOSTUNREACH/EADDRNOTAVAIL/ENETDOWN);
+                    // endpoint ECONNREFUSED stays inconclusive so desktop never maps refusal to a pass.
+                    if matches!(code, 49 | 50 | 51 | 65 | 99 | 100 | 101 | 113) {
+                        return true;
+                    }
+                }
+            }
+            let em = e.to_string().to_ascii_lowercase();
+            if em.contains("network is unreachable")
+                || em.contains("no route to host")
+                || em.contains("host is unreachable")
+            {
+                return true;
+            }
+            next = e.source();
+        }
+    }
+    false
+}
+
+async fn probe_ipv6_endpoint(
+    client: &Client,
+    url: &str,
+    is_cf_trace: bool,
+) -> Ipv6EndpointOutcome {
+    match client.get(url).send().await {
+        Ok(resp) => {
+            if !resp.status().is_success() {
+                return Ipv6EndpointOutcome::Inconclusive;
+            }
+            match resp.text().await {
+                Ok(body) => {
+                    let ip = if is_cf_trace {
+                        parse_cf_trace(&body).ip
+                    } else {
+                        body.trim().to_string()
+                    };
+                    if ip.contains(':') && is_valid_ip_str(&ip) {
+                        Ipv6EndpointOutcome::Exposed(ip)
+                    } else {
+                        Ipv6EndpointOutcome::Inconclusive
+                    }
+                }
+                Err(_) => Ipv6EndpointOutcome::Inconclusive,
+            }
+        }
+        Err(e) => {
+            if e.is_timeout() {
+                Ipv6EndpointOutcome::Inconclusive
+            } else if e.is_connect() && is_io_unreachable(&e) {
+                Ipv6EndpointOutcome::Unreachable
+            } else {
+                Ipv6EndpointOutcome::Inconclusive
+            }
+        }
+    }
+}
+
+async fn probe_ipv6_leak_mobile() -> (bool, Option<String>, String) {
     let Ok(client) = build_direct_v6_client(2) else {
-        return (false, None);
+        return (false, None, "inconclusive".to_string());
     };
-    let cf = async {
-        let resp = client
-            .get("https://[2606:4700:4700::1111]/cdn-cgi/trace")
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let body = resp.text().await.ok()?;
-        let t = parse_cf_trace(&body);
-        (t.ip.contains(':') && is_valid_ip_str(&t.ip)).then_some(t.ip)
-    };
-    let ipify = async {
-        let resp = client.get("https://api6.ipify.org").send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let ip = resp.text().await.ok()?.trim().to_string();
-        (ip.contains(':') && is_valid_ip_str(&ip)).then_some(ip)
-    };
+    let cf = probe_ipv6_endpoint(
+        &client,
+        "https://[2606:4700:4700::1111]/cdn-cgi/trace",
+        true,
+    );
+    let ipify = probe_ipv6_endpoint(&client, "https://api6.ipify.org", false);
     let (a, b) = tokio::join!(cf, ipify);
-    match a.or(b) {
-        Some(ip) => (true, Some(ip)),
-        None => (false, None),
+    match (a, b) {
+        (Ipv6EndpointOutcome::Exposed(ip), _) | (_, Ipv6EndpointOutcome::Exposed(ip)) => {
+            (true, Some(ip), "exposed".to_string())
+        }
+        (Ipv6EndpointOutcome::Unreachable, Ipv6EndpointOutcome::Unreachable) => {
+            (false, None, "unreachable".to_string())
+        }
+        _ => (false, None, "inconclusive".to_string()),
     }
 }
 
@@ -232,6 +315,7 @@ pub fn offline_unknown_audit_report(
         dns_verified: false,
         ipv6_leak: false,
         ipv6_exposed_ip: None,
+        ipv6_status: "inconclusive".to_string(),
         api_latency_ms: None,
         purity_score: 0,
         grade: unk.grade,
@@ -298,7 +382,8 @@ pub async fn run_mobile_audit(
     let (dns_info, dns_ecs_leak) =
         edns_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
     let api_latency_ms = api_res.ok().flatten();
-    let (ipv6_leak, ipv6_exposed_ip) = ipv6_res.unwrap_or((false, None));
+    let (ipv6_leak, ipv6_exposed_ip, ipv6_status) =
+        ipv6_res.unwrap_or((false, None, "inconclusive".to_string()));
 
     let ipapi_val = phase2
         .ipapi
@@ -437,6 +522,7 @@ pub async fn run_mobile_audit(
         dns_verified,
         ipv6_leak,
         ipv6_exposed_ip: ipv6_exposed_ip.as_deref(),
+        ipv6_status: &ipv6_status,
     };
     let (purity_score, grade, verdict, risk_headline, factors) = evaluate_mobile_score(&signals);
 
@@ -472,6 +558,7 @@ pub async fn run_mobile_audit(
         dns_verified,
         ipv6_leak,
         ipv6_exposed_ip,
+        ipv6_status,
         api_latency_ms,
         purity_score,
         grade,
@@ -495,6 +582,7 @@ pub async fn mobile_quick_gate_check(
         Err(e) => {
             return MobileQuickGateCheck {
                 ok: false,
+                reachable: false,
                 exit_ip: "无法连通".into(),
                 expected_ip: expected_opt,
                 country_code: None,
@@ -510,6 +598,7 @@ pub async fn mobile_quick_gate_check(
     if !trace.reachable || !is_valid_ip_str(&trace.ip) {
         return MobileQuickGateCheck {
             ok: false,
+            reachable: false,
             exit_ip: "无法连通".into(),
             expected_ip: expected_opt,
             country_code: None,
@@ -539,6 +628,7 @@ pub async fn mobile_quick_gate_check(
     };
     MobileQuickGateCheck {
         ok: reason.is_none(),
+        reachable: true,
         exit_ip: trace.ip,
         expected_ip: expected_opt,
         country_code: cc,
@@ -605,11 +695,23 @@ mod tests {
             dns_verified: true,
             ipv6_leak: false,
             ipv6_exposed_ip: None,
+            ipv6_status: "unreachable",
         };
         let (sc, gr, _, headline, factors) = evaluate_mobile_score(&mismatched);
         assert_eq!(sc, 90);
         assert_eq!(gr, "S");
         assert!(factors.iter().any(|f| f.title.contains("系统时区与出口不一致") && f.penalty == -10));
+        assert!(factors.iter().any(|f| f.title == "未检测到 IPv6 公网连通" && f.severity == "good"));
         assert!(!headline.contains("不会封号"));
+
+        // #021: inconclusive IPv6 probe MUST NEVER emit a "good" factor claiming blocked
+        let inconclusive = MobileScoreSignals {
+            ipv6_status: "inconclusive",
+            ..mismatched
+        };
+        let (sc_inc, _, _, _, factors_inc) = evaluate_mobile_score(&inconclusive);
+        assert_eq!(sc_inc, 88);
+        assert!(factors_inc.iter().any(|f| f.title.contains("IPv6") && f.severity == "warn"));
+        assert!(!factors_inc.iter().any(|f| f.title.contains("IPv6") && f.severity == "good"));
     }
 }

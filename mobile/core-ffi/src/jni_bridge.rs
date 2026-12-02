@@ -2,9 +2,10 @@
 //! Delegates strictly to the shared internal Rust helpers with `std::panic::catch_unwind`.
 
 use crate::{
-    core_audit, core_coop_export_space_qr, core_coop_parse_qr, core_events, core_events_summary,
-    core_gate_rebind, core_gate_set_mode, core_gate_start, core_gate_status, core_gate_stop,
-    core_init, core_quick_gate_check, core_rules_generate, core_rules_list, core_space_delete,
+    core_audit, core_coop_export_space_qr, core_coop_parse_qr, core_coop_submit_phone_check,
+    core_events, core_events_summary, core_gate_open_verified, core_gate_rebind,
+    core_gate_set_mode, core_gate_start, core_gate_status, core_gate_stop, core_init,
+    core_quick_gate_check, core_rules_generate, core_rules_list, core_space_delete,
     core_space_purify_rotate, core_space_switch, core_space_upsert, core_spaces_list, core_version,
     json_err,
 };
@@ -95,6 +96,26 @@ pub extern "system" fn Java_com_claudeshield_mobile_core_NativeCoreBridge_native
         };
         let r = opt_str(e, reason);
         core_gate_set_mode(&m, r.as_deref())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_claudeshield_mobile_core_NativeCoreBridge_nativeGateOpenVerifiedJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    space_id: JString,
+    expected_generation: jlong,
+    reason: JString,
+) -> jstring {
+    guard_jstring(&mut env, |e| {
+        let Some(sp) = opt_str(e, space_id) else {
+            return json_err("空间 ID 不能为空");
+        };
+        if expected_generation <= 0 {
+            return json_err("闸门世代号无效");
+        }
+        let r = opt_str(e, reason);
+        core_gate_open_verified(&sp, expected_generation as u64, r.as_deref())
     })
 }
 
@@ -288,5 +309,26 @@ pub extern "system" fn Java_com_claudeshield_mobile_core_NativeCoreBridge_native
             return json_err("空间 ID 不能为空");
         };
         core_coop_export_space_qr(&id)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_claudeshield_mobile_core_NativeCoreBridge_nativeCoopSubmitPhoneCheckJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    qr_url: JString,
+    report_json: JString,
+    languages_csv: JString,
+    allow_untrusted: jboolean,
+) -> jstring {
+    guard_jstring(&mut env, |e| {
+        let Some(url) = opt_str(e, qr_url) else {
+            return json_err("体检二维码链接不能为空");
+        };
+        let Some(rep) = opt_str(e, report_json) else {
+            return json_err("移动端体检报告不能为空");
+        };
+        let langs = opt_str(e, languages_csv);
+        core_coop_submit_phone_check(&url, &rep, langs.as_deref(), allow_untrusted != JNI_FALSE)
     })
 }

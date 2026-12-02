@@ -15,7 +15,11 @@ use crate::gate_policy::{
     GateMode, RawAuditEntry,
 };
 use crate::http_single::{http_request_body_len, relay_single_http_request, single_request_payload};
-use crate::mobile::upstream::{dial_mobile_upstream, MobileUpstream};
+use crate::mobile::upstream::{
+    dial_mobile_upstream, is_private_or_local_destination, MobileUpstream,
+};
+#[cfg(test)]
+use crate::mobile::upstream::dial_mobile_upstream_allow_local_for_test;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -35,6 +39,15 @@ const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_HEAD_DEADLINE: Duration = Duration::from_secs(10);
 const UPSTREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// Process-wide strictly monotonic generation token across ALL gate instances, rebinds, trips,
+/// and stops so a delayed verification bound to a replaced gate can never match a new gate.
+static GLOBAL_GATE_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_gate_generation() -> u64 {
+    GLOBAL_GATE_GENERATION.fetch_add(1, Ordering::AcqRel)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MobileGateStatus {
     pub running: bool,
@@ -43,6 +56,7 @@ pub struct MobileGateStatus {
     pub reason: Option<String>,
     pub active_space_id: String,
     pub upstream_kind: String,
+    pub generation: u64,
     pub active_tunnels: usize,
     pub total_allowed: u64,
     pub blocked_telemetry: u64,
@@ -59,6 +73,7 @@ impl MobileGateStatus {
             reason: None,
             active_space_id: String::new(),
             upstream_kind: "none".to_string(),
+            generation: 0,
             active_tunnels: 0,
             total_allowed: 0,
             blocked_telemetry: 0,
@@ -71,8 +86,11 @@ impl MobileGateStatus {
 pub struct MobileProxyGate {
     gate_port: u16,
     mode: AtomicU8,
+    generation: AtomicU64,
     telemetry_block: AtomicBool,
     running: AtomicBool,
+    #[cfg(test)]
+    allow_local_dest_for_test: AtomicBool,
     reason: RwLock<Option<String>>,
     active_space_id: RwLock<String>,
     upstream: RwLock<MobileUpstream>,
@@ -88,7 +106,8 @@ pub struct MobileProxyGate {
 
 impl MobileProxyGate {
     /// Start an in-process 0ms fail-closed gate on `127.0.0.1:0` (ephemeral OS-assigned port).
-    /// Always boots in `GateMode::FrozenSleep("mobile_unverified")`.
+    /// Always boots in `GateMode::FrozenSleep("mobile_unverified")` with a unique process-wide
+    /// generation token (never reused across replacement gates).
     pub async fn start(
         space_id: String,
         upstream: MobileUpstream,
@@ -107,8 +126,11 @@ impl MobileProxyGate {
         let gate = Arc::new(Self {
             gate_port,
             mode: AtomicU8::new(GateMode::FrozenSleep as u8),
+            generation: AtomicU64::new(next_gate_generation()),
             telemetry_block: AtomicBool::new(true),
             running: AtomicBool::new(true),
+            #[cfg(test)]
+            allow_local_dest_for_test: AtomicBool::new(false),
             reason: RwLock::new(Some("mobile_unverified".to_string())),
             active_space_id: RwLock::new(space_id),
             upstream: RwLock::new(upstream),
@@ -129,6 +151,11 @@ impl MobileProxyGate {
         Ok((gate, handle))
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_allow_local_dest_for_test(&self, allow: bool) {
+        self.allow_local_dest_for_test.store(allow, Ordering::Release);
+    }
+
     pub fn port(&self) -> u16 {
         self.gate_port
     }
@@ -136,6 +163,11 @@ impl MobileProxyGate {
     #[inline]
     pub fn current_mode(&self) -> GateMode {
         GateMode::from_u8(self.mode.load(Ordering::Acquire))
+    }
+
+    #[inline]
+    pub fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     pub fn current_reason(&self) -> Option<String> {
@@ -146,14 +178,82 @@ impl MobileProxyGate {
         self.telemetry_block.store(enabled, Ordering::Release);
     }
 
-    /// Lock-free CAS mode transition + instant 0ms TCP RST broadcast on any non-open transition.
+    fn is_destination_blocked(&self, host: &str) -> bool {
+        #[cfg(test)]
+        if self.allow_local_dest_for_test.load(Ordering::Acquire) {
+            return false;
+        }
+        is_private_or_local_destination(host)
+    }
+
+    async fn dial_upstream_for_gate(
+        &self,
+        upstream_cfg: &MobileUpstream,
+        host: &str,
+        port: u16,
+    ) -> Result<(TcpStream, Vec<u8>), String> {
+        #[cfg(test)]
+        if self.allow_local_dest_for_test.load(Ordering::Acquire) {
+            return dial_mobile_upstream_allow_local_for_test(
+                upstream_cfg,
+                host,
+                port,
+                self.gate_port,
+            )
+            .await;
+        }
+        dial_mobile_upstream(upstream_cfg, host, port, self.gate_port).await
+    }
+
+    /// Close/freeze/trip transition + 0ms TCP RST broadcast + generation increment so any
+    /// in-flight probe started prior to this freeze cannot later reopen the gate.
+    /// Rejects unguarded `GateMode::Open` — use `open_if_generation` or `set_mode_guarded`.
     pub fn set_mode(&self, next: GateMode, reason: Option<String>) {
+        if next.is_open() {
+            return;
+        }
+        let _ = self.set_mode_guarded(next, reason.as_deref(), None, None);
+    }
+
+    /// Generation-guarded mode transition:
+    /// - When `mode == GateMode::Open`, REQUIRES `expected_generation` to match current generation
+    ///   (and `expected_space_id` if provided); unguarded `Open` is rejected and gate stays closed.
+    /// - Any non-open transition increments `generation` inside `mode_write` and fires 0ms TCP RST.
+    pub fn set_mode_guarded(
+        &self,
+        mode: GateMode,
+        reason: Option<&str>,
+        expected_space_id: Option<&str>,
+        expected_generation: Option<u64>,
+    ) -> Result<MobileGateStatus, String> {
         let _guard = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+        if mode.is_open() {
+            if !self.running.load(Ordering::Acquire) {
+                return Err("移动端安全闸门未运行，拒绝放行".to_string());
+            }
+            let Some(exp_gen) = expected_generation else {
+                return Err("放行闸门必须提供已绑定的世代号（请使用 open_if_generation）".to_string());
+            };
+            let cur_gen = self.generation.load(Ordering::Acquire);
+            if exp_gen == 0 || cur_gen != exp_gen {
+                return Err("闸门世代已变化，拒绝用过期校验重新放行".to_string());
+            }
+            if let Some(exp_space) = expected_space_id {
+                let cur_space = self
+                    .active_space_id
+                    .read()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                if cur_space != exp_space.trim() {
+                    return Err("闸门世代已变化，拒绝用过期校验重新放行".to_string());
+                }
+            }
+        }
         let mut cur = self.mode.load(Ordering::Acquire);
         let prev = loop {
             match self.mode.compare_exchange_weak(
                 cur,
-                next as u8,
+                mode as u8,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
@@ -161,23 +261,50 @@ impl MobileProxyGate {
                 Err(actual) => cur = actual,
             }
         };
-        if !next.is_open() {
+        if !mode.is_open() {
+            self.generation.store(next_gate_generation(), Ordering::Release);
             self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         }
-        let stored_reason = if next.is_open() { None } else { reason };
+        let stored_reason = if mode.is_open() {
+            None
+        } else {
+            reason.map(String::from)
+        };
         if let Ok(mut g) = self.reason.write() {
             g.clone_from(&stored_reason);
         }
         crate::shield_events::record_gate_transition(
             prev.is_open(),
-            next.is_open(),
+            mode.is_open(),
             stored_reason.as_deref(),
         );
+        Ok(self.status())
     }
 
-    /// Atomically freeze the gate -> fire 0ms TCP RST on every active tunnel -> replace the
-    /// upstream transport & active space id -> stay strictly frozen (`space_rebind_unverified`)
-    /// until the caller verifies the new space's exit and explicitly calls `set_mode(Open, None)`.
+    /// Atomically open the gate ONLY if it is running AND `active_space_id` and `generation`
+    /// still match the snapshot captured before the probe started. Otherwise stays closed.
+    pub fn open_if_generation(
+        &self,
+        expected_space_id: &str,
+        expected_generation: u64,
+        reason: Option<&str>,
+    ) -> Result<MobileGateStatus, String> {
+        let trimmed = expected_space_id.trim();
+        if trimmed.is_empty() {
+            return Err("空间 ID 不能为空，拒绝放行".to_string());
+        }
+        self.set_mode_guarded(
+            GateMode::Open,
+            reason,
+            Some(trimmed),
+            Some(expected_generation),
+        )
+    }
+
+    /// Atomically freeze the gate -> increment generation -> fire 0ms TCP RST on every active
+    /// tunnel -> replace the upstream transport & active space id -> stay strictly frozen
+    /// (`space_rebind_unverified`) until the caller verifies the new space's exit and explicitly
+    /// calls `open_if_generation(new_space_id, new_generation, None)`.
     pub fn rebind_upstream(
         &self,
         upstream: MobileUpstream,
@@ -197,6 +324,7 @@ impl MobileProxyGate {
                 Err(actual) => cur = actual,
             }
         };
+        self.generation.store(next_gate_generation(), Ordering::Release);
         self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         if let Ok(mut u) = self.upstream.write() {
             *u = upstream;
@@ -212,8 +340,10 @@ impl MobileProxyGate {
     }
 
     pub fn stop(&self) {
+        let _guard = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
         self.running.store(false, Ordering::Release);
         let _ = self.mode.swap(GateMode::Paused as u8, Ordering::AcqRel);
+        self.generation.store(next_gate_generation(), Ordering::Release);
         self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         let _ = self.shutdown_tx.send(true);
     }
@@ -247,6 +377,7 @@ impl MobileProxyGate {
             reason: self.current_reason(),
             active_space_id,
             upstream_kind,
+            generation: self.current_generation(),
             active_tunnels: self.active_tunnels.load(Ordering::Relaxed),
             total_allowed: self.total_allowed.load(Ordering::Relaxed),
             blocked_telemetry: self.blocked_telemetry.load(Ordering::Relaxed),
@@ -298,6 +429,9 @@ async fn run_accept_loop(listener: TcpListener, gate: Arc<MobileProxyGate>) {
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TUNNELS));
     let mut shutdown_rx = gate.shutdown_tx.subscribe();
     loop {
+        if *shutdown_rx.borrow() || !gate.running.load(Ordering::Acquire) {
+            break;
+        }
         tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
@@ -404,7 +538,10 @@ async fn handle_http_proxy(mut client: TcpStream, gate: Arc<MobileProxyGate>, fi
     let (host, port) = extract_http_target_host_port(method, target, &head_str);
     let proto: &'static str = if method.eq_ignore_ascii_case("CONNECT") { "CONNECT" } else { "HTTP" };
 
-    if !is_valid_proxy_host(&host) || is_self_loop_target(&host, port, gate.gate_port) {
+    if !is_valid_proxy_host(&host)
+        || is_self_loop_target(&host, port, gate.gate_port)
+        || gate.is_destination_blocked(&host)
+    {
         gate.record_audit(&host, port, proto, "blocked_invalid");
         let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nX-Claude-Shield: invalid-target\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
         return;
@@ -430,7 +567,7 @@ async fn handle_http_proxy(mut client: TcpStream, gate: Arc<MobileProxyGate>, fi
     let upstream_cfg = gate.current_upstream();
     if method.eq_ignore_ascii_case("CONNECT") {
         let dial_res = tokio::select! {
-            r = dial_mobile_upstream(&upstream_cfg, &host, port, gate.gate_port) => Some(r),
+            r = gate.dial_upstream_for_gate(&upstream_cfg, &host, port) => Some(r),
             _ = cut_rx.changed() => None,
         };
         match dial_res {
@@ -481,7 +618,7 @@ async fn handle_http_proxy(mut client: TcpStream, gate: Arc<MobileProxyGate>, fi
             return;
         };
         let dial_res = tokio::select! {
-            r = dial_mobile_upstream(&upstream_cfg, &host, port, gate.gate_port) => Some(r),
+            r = gate.dial_upstream_for_gate(&upstream_cfg, &host, port) => Some(r),
             _ = cut_rx.changed() => None,
         };
         let mut upstream = match dial_res {
@@ -525,7 +662,10 @@ async fn handle_socks5(mut client: TcpStream, gate: Arc<MobileProxyGate>, first_
     else {
         return;
     };
-    if !is_valid_proxy_host(&host) || is_self_loop_target(&host, port, gate.gate_port) {
+    if !is_valid_proxy_host(&host)
+        || is_self_loop_target(&host, port, gate.gate_port)
+        || gate.is_destination_blocked(&host)
+    {
         gate.record_audit(&host, port, "SOCKS5", "blocked_invalid");
         send_socks5_reply(&mut client, 0x02).await;
         return;
@@ -548,7 +688,7 @@ async fn handle_socks5(mut client: TcpStream, gate: Arc<MobileProxyGate>, first_
 
     let upstream_cfg = gate.current_upstream();
     let dial_res = tokio::select! {
-        r = dial_mobile_upstream(&upstream_cfg, &host, port, gate.gate_port) => Some(r),
+        r = gate.dial_upstream_for_gate(&upstream_cfg, &host, port) => Some(r),
         _ = cut_rx.changed() => None,
     };
     match dial_res {
@@ -589,79 +729,5 @@ async fn handle_socks5(mut client: TcpStream, gate: Arc<MobileProxyGate>, first_
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    async fn spawn_echo_server() -> u16 {
-        let ln = TcpListener::bind("127.0.0.1:0").await.expect("bind echo");
-        let port = ln.local_addr().expect("addr").port();
-        tokio::spawn(async move {
-            while let Ok((mut s, _)) = ln.accept().await {
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 256];
-                    while let Ok(n) = s.read(&mut buf).await {
-                        if n == 0 || s.write_all(&buf[..n]).await.is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
-        });
-        port
-    }
-
-    #[tokio::test]
-    async fn mobile_gate_starts_fail_closed_blocks_telemetry_self_loop_and_cuts_on_rebind() {
-        let echo_port = spawn_echo_server().await;
-        let (gate, srv) = MobileProxyGate::start("primary".into(), MobileUpstream::SystemTunDirect)
-            .await
-            .expect("start gate");
-        let port = gate.port();
-        assert_eq!(gate.current_mode(), GateMode::FrozenSleep);
-
-        // Fail-closed by default -> 503
-        let mut c0 = TcpStream::connect(("127.0.0.1", port)).await.expect("c0");
-        let req = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", echo_port, echo_port);
-        c0.write_all(req.as_bytes()).await.expect("w0");
-        let mut buf = [0u8; 256];
-        let n = c0.read(&mut buf).await.expect("r0");
-        assert!(String::from_utf8_lossy(&buf[..n]).contains("503 Service Unavailable"));
-
-        // Open gate -> telemetry and self-loop still blocked
-        gate.set_mode(GateMode::Open, None);
-        let mut tel = TcpStream::connect(("127.0.0.1", port)).await.expect("tel");
-        tel.write_all(b"CONNECT statsig.anthropic.com:443 HTTP/1.1\r\nHost: statsig.anthropic.com:443\r\n\r\n")
-            .await
-            .expect("wtel");
-        let n = tel.read(&mut buf).await.expect("rtel");
-        assert!(String::from_utf8_lossy(&buf[..n]).contains("403 Forbidden"));
-
-        let mut lp = TcpStream::connect(("127.0.0.1", port)).await.expect("lp");
-        let lreq = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", port, port);
-        lp.write_all(lreq.as_bytes()).await.expect("wlp");
-        let n = lp.read(&mut buf).await.expect("rlp");
-        assert!(String::from_utf8_lossy(&buf[..n]).contains("403 Forbidden"));
-
-        // Active tunnel succeeds, then rebind_upstream atomically freezes + RSTs live tunnel
-        let mut live = TcpStream::connect(("127.0.0.1", port)).await.expect("live");
-        live.write_all(req.as_bytes()).await.expect("wlive");
-        let n = live.read(&mut buf).await.expect("rlive");
-        assert!(String::from_utf8_lossy(&buf[..n]).contains("200 Connection Established"));
-        live.write_all(b"ping-mobile").await.expect("ping");
-        let mut echo = [0u8; 32];
-        let m = live.read(&mut echo).await.expect("pong");
-        assert_eq!(&echo[..m], b"ping-mobile");
-
-        let rebind_st = gate
-            .rebind_upstream(MobileUpstream::SystemTunDirect, "space-2".into())
-            .expect("rebind");
-        assert_eq!(rebind_st.mode, "frozen_sleep");
-        assert_eq!(rebind_st.active_space_id, "space-2");
-
-        let cut = tokio::time::timeout(Duration::from_millis(250), live.read(&mut echo)).await;
-        assert!(matches!(cut, Ok(Ok(0)) | Ok(Err(_))));
-
-        gate.stop();
-        let _ = srv.await;
-    }
-}
+#[path = "gate_tests.rs"]
+mod tests;

@@ -16,7 +16,7 @@ pub const STATUS_FAIL: &str = "fail";
 pub const STATUS_UNKNOWN: &str = "unknown";
 
 /// What the phone page POSTs back. Only measurements, never browsing data.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PhoneReport {
     #[serde(default)]
     pub ip: Option<String>,
@@ -26,7 +26,7 @@ pub struct PhoneReport {
     pub ipv6_status: String,
     #[serde(default)]
     pub webrtc_ips: Vec<String>,
-    /// `complete` | `timeout` | `error` | `unsupported`
+    /// `complete` | `timeout` | `error` | `unsupported` | `unmeasured`
     #[serde(default)]
     pub webrtc_status: String,
     #[serde(default)]
@@ -227,6 +227,7 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
         match report.webrtc_status.as_str() {
             "complete" => item("webrtc", "WebRTC 泄露", STATUS_PASS, "STUN 请求没有暴露任何公网地址"),
             "unsupported" => item("webrtc", "WebRTC 泄露", STATUS_PASS, "浏览器未启用 WebRTC，不会通过它泄露"),
+            "unmeasured" => item("webrtc", "WebRTC 泄露", STATUS_UNKNOWN, "原生端未测浏览器 WebRTC，不影响网络层判定"),
             _ => item("webrtc", "WebRTC 泄露", STATUS_UNKNOWN, "无法检测：WebRTC 检测没有在限定时间内完成"),
         }
     });

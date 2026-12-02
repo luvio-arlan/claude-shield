@@ -17,12 +17,19 @@ use crate::profiles::{DEFAULT_PRIMARY_STORE_UUID, PRIMARY_PROFILE_ID};
 use crate::setup::{validate_ip_input, validate_tz_input};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MOBILE_SPACES_FILE: &str = "mobile_spaces.json";
 static MOBILE_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+static SPACE_STORE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn space_store_lock() -> &'static Mutex<()> {
+    SPACE_STORE_LOCK.get_or_init(|| Mutex::new(()))
+}
 
 /// Non-secret persisted configuration for one mobile identity space.
 /// Note: upstream credentials (`username` / `password`) are intentionally absent here!
@@ -202,22 +209,47 @@ impl MobileDataStore {
         self.data_dir.join(MOBILE_SPACES_FILE)
     }
 
-    pub fn load_spaces(&self) -> MobileSpaceStoreSnapshot {
-        if let Ok(raw) = fs::read_to_string(self.spaces_path()) {
-            if let Ok(mut store) = serde_json::from_str::<MobileSpaceStoreSnapshot>(&raw) {
-                if !store.spaces.is_empty() {
-                    if !store.spaces.iter().any(|s| s.id == store.active_space_id) {
-                        store.active_space_id = store.spaces[0].id.clone();
-                    }
-                    return store;
-                }
-            }
-        }
+    fn default_snapshot() -> MobileSpaceStoreSnapshot {
         let primary = default_primary_space();
         MobileSpaceStoreSnapshot {
             active_space_id: primary.id.clone(),
             spaces: vec![primary],
         }
+    }
+
+    fn load_spaces_unlocked(&self) -> Result<MobileSpaceStoreSnapshot, String> {
+        let path = self.spaces_path();
+        match fs::read_to_string(&path) {
+            Ok(raw) => {
+                let mut store = serde_json::from_str::<MobileSpaceStoreSnapshot>(&raw)
+                    .map_err(|e| format!("移动空间配置文件已损坏，已阻止覆盖以防丢失数据: {}", e))?;
+                if store.spaces.is_empty() {
+                    return Err("移动空间配置文件中缺少任何空间记录，已阻止覆盖".to_string());
+                }
+                if !store.spaces.iter().any(|s| s.id == store.active_space_id) {
+                    store.active_space_id = store.spaces[0].id.clone();
+                }
+                Ok(store)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::default_snapshot()),
+            Err(e) => Err(format!("读取移动空间配置失败，已阻止覆盖: {}", e)),
+        }
+    }
+
+    /// Strict load: distinguishes `NotFound` (bootstraps default primary space) from I/O errors
+    /// or corrupt JSON (returns explicit `Err` so existing user data is never silently reset).
+    pub fn load_strict(&self) -> Result<MobileSpaceStoreSnapshot, String> {
+        let _guard = space_store_lock().lock().unwrap_or_else(|p| p.into_inner());
+        self.load_spaces_unlocked()
+    }
+
+    /// Error-aware read-only load (alias for `load_strict`).
+    pub fn load(&self) -> Result<MobileSpaceStoreSnapshot, String> {
+        self.load_strict()
+    }
+
+    pub fn load_spaces(&self) -> MobileSpaceStoreSnapshot {
+        self.load_strict().unwrap_or_else(|_| Self::default_snapshot())
     }
 
     fn save_spaces(&self, store: &MobileSpaceStoreSnapshot) -> Result<(), String> {
@@ -230,11 +262,25 @@ impl MobileDataStore {
 
     pub fn get_space(&self, space_id: &str) -> Option<MobileSpaceConfig> {
         let trimmed = space_id.trim();
-        self.load_spaces().spaces.into_iter().find(|s| s.id == trimmed)
+        self.load_strict()
+            .ok()?
+            .spaces
+            .into_iter()
+            .find(|s| s.id == trimmed)
     }
 
     pub fn upsert_space(&self, input: MobileSpaceUpsertInput) -> MobileSpaceActionOutcome {
-        let mut store = self.load_spaces();
+        let _guard = space_store_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let mut store = match self.load_spaces_unlocked() {
+            Ok(s) => s,
+            Err(e) => {
+                return MobileSpaceActionOutcome {
+                    ok: false,
+                    message: e,
+                    store: Self::default_snapshot(),
+                };
+            }
+        };
         let name = input.name.trim().to_string();
         if name.is_empty() || name.chars().count() > 40 {
             return MobileSpaceActionOutcome {
@@ -367,7 +413,17 @@ impl MobileDataStore {
     }
 
     pub fn switch_space(&self, space_id: &str) -> MobileSpaceActionOutcome {
-        let mut store = self.load_spaces();
+        let _guard = space_store_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let mut store = match self.load_spaces_unlocked() {
+            Ok(s) => s,
+            Err(e) => {
+                return MobileSpaceActionOutcome {
+                    ok: false,
+                    message: e,
+                    store: Self::default_snapshot(),
+                };
+            }
+        };
         let trimmed = space_id.trim();
         let Some(target) = store.spaces.iter().find(|s| s.id == trimmed).cloned() else {
             return MobileSpaceActionOutcome {
@@ -395,7 +451,8 @@ impl MobileDataStore {
     /// Space Purify: rotate container UUID to a fresh CSPRNG v4 UUID so iOS `WKWebsiteDataStore`
     /// or Android `ProfileStore` opens a brand-new virgin browser container.
     pub fn rotate_container_uuid(&self, space_id: &str) -> Result<(String, String, MobileSpaceStoreSnapshot), String> {
-        let mut store = self.load_spaces();
+        let _guard = space_store_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let mut store = self.load_spaces_unlocked()?;
         let trimmed = space_id.trim();
         let target = store
             .spaces
@@ -418,7 +475,17 @@ impl MobileDataStore {
     }
 
     pub fn delete_space(&self, space_id: &str) -> MobileSpaceActionOutcome {
-        let mut store = self.load_spaces();
+        let _guard = space_store_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let mut store = match self.load_spaces_unlocked() {
+            Ok(s) => s,
+            Err(e) => {
+                return MobileSpaceActionOutcome {
+                    ok: false,
+                    message: e,
+                    store: Self::default_snapshot(),
+                };
+            }
+        };
         let trimmed = space_id.trim();
         let Some(idx) = store.spaces.iter().position(|s| s.id == trimmed) else {
             return MobileSpaceActionOutcome {
@@ -446,7 +513,7 @@ impl MobileDataStore {
             return MobileSpaceActionOutcome {
                 ok: false,
                 message: e,
-                store: self.load_spaces(),
+                store: self.load_spaces_unlocked().unwrap_or_else(|_| Self::default_snapshot()),
             };
         }
         MobileSpaceActionOutcome {
@@ -514,6 +581,102 @@ mod tests {
         assert!(store.switch_space(PRIMARY_PROFILE_ID).ok);
         assert!(store.delete_space(&second.id).ok);
         assert_eq!(store.load_spaces().spaces.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_spaces_file_is_never_silently_overwritten_and_concurrent_mutations_preserve_uuid() {
+        let dir = temp_dir("corrupt-and-race");
+        let store = MobileDataStore::new(dir.clone()).expect("init store");
+        let spaces_path = dir.join(MOBILE_SPACES_FILE);
+
+        // 1. Corrupt JSON -> load_strict() returns Err AND subsequent mutations refuse to overwrite!
+        let corrupt_payload = "{corrupt-user-data-must-not-be-wiped";
+        fs::write(&spaces_path, corrupt_payload).expect("write corrupt");
+        assert!(store.load_strict().is_err());
+        assert!(store.load().is_err());
+
+        let up_res = store.upsert_space(MobileSpaceUpsertInput {
+            id: None,
+            name: "不应覆盖".into(),
+            color: "jade".into(),
+            expected_ip: String::new(),
+            target_tz: "America/Los_Angeles".into(),
+            country_code: "US".into(),
+            upstream_kind: "system_tun_direct".into(),
+            upstream_host: None,
+            upstream_port: None,
+            credential_ref: None,
+            min_purity_score: 78,
+        });
+        assert!(!up_res.ok);
+        assert!(store.rotate_container_uuid(PRIMARY_PROFILE_ID).is_err());
+        assert!(!store.switch_space(PRIMARY_PROFILE_ID).ok);
+        assert!(!store.delete_space("ms-none").ok);
+        // Verify original corrupt file bytes remain untouched on disk for recovery
+        assert_eq!(
+            fs::read_to_string(&spaces_path).expect("read back"),
+            corrupt_payload
+        );
+
+        // 2. Concurrent upsert_space + rotate_container_uuid never lose the rotated UUID
+        fs::remove_file(&spaces_path).expect("remove corrupt");
+        let _ = store.upsert_space(MobileSpaceUpsertInput {
+            id: Some(PRIMARY_PROFILE_ID.into()),
+            name: "主力初始".into(),
+            color: "jade".into(),
+            expected_ip: "45.77.12.34".into(),
+            target_tz: "America/Los_Angeles".into(),
+            country_code: "US".into(),
+            upstream_kind: "system_tun_direct".into(),
+            upstream_host: None,
+            upstream_port: None,
+            credential_ref: None,
+            min_purity_score: 78,
+        });
+
+        let s_rot = store.clone();
+        let s_up = store.clone();
+        let h1 = std::thread::spawn(move || {
+            let mut last_uuid = String::new();
+            for _ in 0..8 {
+                let (_, nu, _) = s_rot
+                    .rotate_container_uuid(PRIMARY_PROFILE_ID)
+                    .expect("rotate");
+                last_uuid = nu;
+            }
+            last_uuid
+        });
+        let h2 = std::thread::spawn(move || {
+            for i in 0..8 {
+                let out = s_up.upsert_space(MobileSpaceUpsertInput {
+                    id: Some(PRIMARY_PROFILE_ID.into()),
+                    name: format!("主力更新-{}", i),
+                    color: "teal".into(),
+                    expected_ip: "45.77.12.34".into(),
+                    target_tz: "America/Los_Angeles".into(),
+                    country_code: "US".into(),
+                    upstream_kind: "system_tun_direct".into(),
+                    upstream_host: None,
+                    upstream_port: None,
+                    credential_ref: None,
+                    min_purity_score: 80,
+                });
+                assert!(out.ok);
+            }
+        });
+        let final_rotated_uuid = h1.join().expect("join rotate");
+        h2.join().expect("join upsert");
+
+        let final_store = store.load_strict().expect("load final");
+        let primary = final_store
+            .spaces
+            .iter()
+            .find(|s| s.id == PRIMARY_PROFILE_ID)
+            .expect("primary");
+        assert_eq!(primary.container_uuid, final_rotated_uuid);
+        assert_ne!(primary.container_uuid, DEFAULT_PRIMARY_STORE_UUID);
 
         let _ = fs::remove_dir_all(&dir);
     }

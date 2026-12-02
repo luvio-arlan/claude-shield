@@ -32,6 +32,7 @@ pub(crate) struct MobileScoreSignals<'a> {
     pub dns_verified: bool,
     pub ipv6_leak: bool,
     pub ipv6_exposed_ip: Option<&'a str>,
+    pub ipv6_status: &'a str,
 }
 
 pub(crate) fn evaluate_mobile_score(
@@ -106,7 +107,7 @@ pub(crate) fn evaluate_mobile_score(
         });
     }
 
-    if s.ipv6_leak {
+    if s.ipv6_leak || s.ipv6_status == "exposed" {
         score -= 25;
         factors.push(RiskFactor {
             severity: "critical".into(),
@@ -114,12 +115,20 @@ pub(crate) fn evaluate_mobile_score(
             detail: format!("直连暴露 IPv6: {}", s.ipv6_exposed_ip.unwrap_or("unknown")),
             penalty: -25,
         });
-    } else {
+    } else if s.ipv6_status == "unreachable" {
         factors.push(RiskFactor {
             severity: "good".into(),
-            title: "没有 IPv6 泄露".into(),
-            detail: "未检测到绕过代理的直连 IPv6 出口".into(),
+            title: "未检测到 IPv6 公网连通".into(),
+            detail: "直连 IPv6 路由不可达或被拒绝，未发现公网 IPv6 暴露".into(),
             penalty: 0,
+        });
+    } else {
+        score -= 2;
+        factors.push(RiskFactor {
+            severity: "warn".into(),
+            title: "IPv6 泄露检测未完成".into(),
+            detail: "IPv6 探测超时或未返回明确结果，暂不按已拦截处理".into(),
+            penalty: -2,
         });
     }
 

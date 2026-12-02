@@ -9,6 +9,7 @@ char *claude_shield_mobile_version(void);
 char *claude_shield_mobile_gate_start(const char *space_id, const char *upstream_json);
 char *claude_shield_mobile_gate_status_json(void);
 char *claude_shield_mobile_gate_set_mode_json(const char *mode, const char *reason);
+char *claude_shield_mobile_gate_open_verified_json(const char *space_id, uint64_t expected_generation, const char *reason);
 char *claude_shield_mobile_gate_rebind_json(const char *space_id, const char *upstream_json);
 bool claude_shield_mobile_gate_stop(void);
 char *claude_shield_mobile_audit_json(const char *expected_ip, const char *device_tz, const char *upstream_json);
@@ -24,6 +25,7 @@ char *claude_shield_mobile_events_json(int64_t since_ts);
 char *claude_shield_mobile_events_summary_json(void);
 char *claude_shield_mobile_coop_parse_qr_json(const char *qr_text);
 char *claude_shield_mobile_coop_export_space_qr_json(const char *space_id);
+char *claude_shield_mobile_coop_submit_phone_check_json(const char *qr_url, const char *report_json, const char *languages_csv, bool allow_untrusted);
 void claude_shield_mobile_free_string(char *ptr);
 
 #endif

@@ -7,9 +7,13 @@
 mod jni_bridge;
 
 use claude_shield_core::gate_policy::GateMode;
-use claude_shield_core::mobile::coop::{parse_coop_qr, SpaceBenchmarkQr};
+use claude_shield_core::mobile::coop::{
+    parse_coop_qr, parse_desktop_phone_check_qr, submit_desktop_phone_check, SpaceBenchmarkQr,
+};
 use claude_shield_core::mobile::gate::{MobileGateStatus, MobileProxyGate};
-use claude_shield_core::mobile::probe_mobile::{mobile_quick_gate_check, run_mobile_audit};
+use claude_shield_core::mobile::probe_mobile::{
+    mobile_quick_gate_check, run_mobile_audit, MobileAuditReport,
+};
 use claude_shield_core::mobile::rules::{generate_mobile_rules, list_rule_clients};
 use claude_shield_core::mobile::upstream::MobileUpstream;
 use claude_shield_core::mobile::{MobileDataStore, MobileSpaceUpsertInput};
@@ -207,6 +211,9 @@ pub(crate) fn core_gate_set_mode(mode: &str, reason: Option<&str>) -> String {
         Ok(m) => m,
         Err(e) => return json_err(e),
     };
+    if parsed_mode.is_open() {
+        return json_err("禁止无校验放行闸门，请调用 gate_open_verified 并绑定 space_id 与 generation");
+    }
     let gate = engine
         .gate
         .lock()
@@ -215,11 +222,42 @@ pub(crate) fn core_gate_set_mode(mode: &str, reason: Option<&str>) -> String {
     let Some(gate) = gate else {
         return json_err("移动端安全闸门尚未启动");
     };
-    gate.set_mode(parsed_mode, reason.map(String::from));
-    if let Ok(store) = engine.store() {
-        shield_events::flush(&store.shield_config());
+    match gate.set_mode_guarded(parsed_mode, reason, None, None) {
+        Ok(st) => {
+            if let Ok(store) = engine.store() {
+                shield_events::flush(&store.shield_config());
+            }
+            json_ok(&st)
+        }
+        Err(e) => json_err(e),
     }
-    json_ok(&gate.status())
+}
+
+pub(crate) fn core_gate_open_verified(
+    space_id: &str,
+    expected_generation: u64,
+    reason: Option<&str>,
+) -> String {
+    let Some(engine) = MobileEngine::global() else {
+        return json_err("移动端运行时不可用");
+    };
+    let gate = engine
+        .gate
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|a| Arc::clone(&a.gate)));
+    let Some(gate) = gate else {
+        return json_err("移动端安全闸门尚未启动");
+    };
+    match gate.open_if_generation(space_id, expected_generation, reason) {
+        Ok(st) => {
+            if let Ok(store) = engine.store() {
+                shield_events::flush(&store.shield_config());
+            }
+            json_ok(&st)
+        }
+        Err(e) => json_err(e),
+    }
 }
 
 pub(crate) fn core_gate_rebind(space_id: &str, upstream_json: Option<&str>) -> String {
@@ -330,7 +368,10 @@ pub(crate) fn core_spaces_list() -> String {
         return json_err("移动端运行时不可用");
     };
     match engine.store() {
-        Ok(store) => json_ok(&store.load_spaces()),
+        Ok(store) => match store.load_strict() {
+            Ok(snapshot) => json_ok(&snapshot),
+            Err(e) => json_err(e),
+        },
         Err(e) => json_err(e),
     }
 }
@@ -453,6 +494,40 @@ pub(crate) fn core_coop_export_space_qr(space_id: &str) -> String {
     }
 }
 
+pub(crate) fn core_coop_submit_phone_check(
+    qr_url: &str,
+    report_json: &str,
+    languages_csv: Option<&str>,
+    allow_untrusted: bool,
+) -> String {
+    let Some(engine) = MobileEngine::global() else {
+        return json_err("移动端运行时不可用");
+    };
+    let qr = match parse_desktop_phone_check_qr(qr_url) {
+        Ok(q) => q,
+        Err(e) => return json_err(e),
+    };
+    let report = match serde_json::from_str::<MobileAuditReport>(report_json) {
+        Ok(r) => r,
+        Err(e) => return json_err(format!("解析移动端体检报告失败: {}", e)),
+    };
+    let langs: Vec<String> = languages_csv
+        .unwrap_or("")
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    match engine.rt.block_on(submit_desktop_phone_check(
+        &qr,
+        &report,
+        &langs,
+        allow_untrusted,
+    )) {
+        Ok(outcome) => json_ok(&outcome),
+        Err(e) => json_err(e),
+    }
+}
+
 // MARK: - C ABI exports (`claude_shield_mobile_*`)
 
 fn guard_c_str(f: impl FnOnce() -> String) -> *mut c_char {
@@ -506,6 +581,21 @@ pub extern "C" fn claude_shield_mobile_gate_set_mode_json(
         };
         let r = c_str_opt(reason);
         core_gate_set_mode(&m, r.as_deref())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn claude_shield_mobile_gate_open_verified_json(
+    space_id: *const c_char,
+    expected_generation: u64,
+    reason: *const c_char,
+) -> *mut c_char {
+    guard_c_str(|| {
+        let Some(sp) = c_str_opt(space_id) else {
+            return json_err("空间 ID 不能为空");
+        };
+        let r = c_str_opt(reason);
+        core_gate_open_verified(&sp, expected_generation, r.as_deref())
     })
 }
 
@@ -660,6 +750,25 @@ pub extern "C" fn claude_shield_mobile_coop_export_space_qr_json(
 }
 
 #[no_mangle]
+pub extern "C" fn claude_shield_mobile_coop_submit_phone_check_json(
+    qr_url: *const c_char,
+    report_json: *const c_char,
+    languages_csv: *const c_char,
+    allow_untrusted: bool,
+) -> *mut c_char {
+    guard_c_str(|| {
+        let Some(url) = c_str_opt(qr_url) else {
+            return json_err("体检二维码链接不能为空");
+        };
+        let Some(rep) = c_str_opt(report_json) else {
+            return json_err("移动端体检报告不能为空");
+        };
+        let langs = c_str_opt(languages_csv);
+        core_coop_submit_phone_check(&url, &rep, langs.as_deref(), allow_untrusted)
+    })
+}
+
+#[no_mangle]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn claude_shield_mobile_free_string(ptr: *mut c_char) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -672,56 +781,5 @@ pub extern "C" fn claude_shield_mobile_free_string(ptr: *mut c_char) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn take_c(ptr: *mut c_char) -> String {
-        assert!(!ptr.is_null());
-        let s = unsafe { CStr::from_ptr(ptr) }.to_str().expect("utf8").to_string();
-        claude_shield_mobile_free_string(ptr);
-        s
-    }
-
-    #[test]
-    fn ffi_end_to_end_init_gate_spaces_rules_and_coop() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("cs-mffi-{}-{}", std::process::id(), nanos));
-        let dir_c = CString::new(dir.to_string_lossy().as_ref()).expect("cstr");
-        assert!(claude_shield_mobile_init(dir_c.as_ptr()));
-
-        let ver = take_c(claude_shield_mobile_version());
-        assert_eq!(ver, env!("CARGO_PKG_VERSION"));
-
-        // Rules
-        let rules_list = take_c(claude_shield_mobile_rules_list_json());
-        assert!(rules_list.contains("shadowrocket") && rules_list.contains("singbox"));
-        let cid = CString::new("singbox").unwrap();
-        let grp = CString::new("Claude-US").unwrap();
-        let rule_json = take_c(claude_shield_mobile_rules_generate_json(cid.as_ptr(), grp.as_ptr(), true, true, true));
-        assert!(rule_json.contains("claude.ai"));
-
-        // Gate start (fail-closed) -> open -> stop
-        let sp = CString::new("primary").unwrap();
-        let started = take_c(claude_shield_mobile_gate_start(sp.as_ptr(), ptr::null()));
-        assert!(started.contains("\"mode\":\"frozen_sleep\""));
-        let mode_open = CString::new("open").unwrap();
-        let opened = take_c(claude_shield_mobile_gate_set_mode_json(mode_open.as_ptr(), ptr::null()));
-        assert!(opened.contains("\"mode\":\"open\""));
-        assert!(claude_shield_mobile_gate_stop());
-
-        // Space upsert + export QR + parse QR
-        let upsert_payload = CString::new(r#"{"id":"primary","name":"主力美西","color":"jade","expected_ip":"45.77.12.34","target_tz":"America/Los_Angeles","country_code":"US"}"#).unwrap();
-        let up_res = take_c(claude_shield_mobile_space_upsert_json(upsert_payload.as_ptr()));
-        assert!(up_res.contains("\"ok\":true"));
-
-        let exp = take_c(claude_shield_mobile_coop_export_space_qr_json(sp.as_ptr()));
-        let exp_v: serde_json::Value = serde_json::from_str(&exp).unwrap();
-        let uri = exp_v.get("uri").and_then(|s| s.as_str()).unwrap();
-        let uri_c = CString::new(uri).unwrap();
-        let parsed = take_c(claude_shield_mobile_coop_parse_qr_json(uri_c.as_ptr()));
-        assert!(parsed.contains("45.77.12.34"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "ffi_tests.rs"]
+mod tests;

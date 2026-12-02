@@ -1,15 +1,63 @@
 //! Mobile upstream definitions (`SystemTunDirect`, `RemoteHttpConnect`, `RemoteSocks5`),
 //! strict input validation, credential-redacting `Debug`, and async TCP dialers.
 
+use crate::fs_atomic::is_public_global_ip;
 use crate::gate_policy::{format_connect_authority, is_self_loop_target, is_valid_proxy_host};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 pub const MOBILE_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CRED_BYTES: usize = 255;
+
+/// Returns `true` if `raw_host` refers to a local loopback address (`localhost`, `127.0.0.0/8`,
+/// `::1`, or IPv4-mapped loopback).
+pub fn is_loopback_host(raw_host: &str) -> bool {
+    let trimmed = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().map(|v4| v4.is_loopback()).unwrap_or(false)
+            }
+        };
+    }
+    false
+}
+
+/// Returns `true` if `raw_host` is a literal loopback, private, link-local, CGNAT, ULA, or
+/// unspecified address that browser destinations must never reach through `MobileProxyGate`.
+pub fn is_private_or_local_destination(raw_host: &str) -> bool {
+    let trimmed = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.to_ascii_lowercase().ends_with(".localhost")
+    {
+        return true;
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return !is_public_global_ip(ip);
+    }
+    // Also reject numeric shorthand IPv4 literals (e.g. `2130706433` or `0x7f000001`).
+    if let Ok(num) = trimmed.parse::<u32>() {
+        return !is_public_global_ip(IpAddr::V4(std::net::Ipv4Addr::from(num)));
+    }
+    false
+}
 
 /// Upstream transport for a mobile identity space.
 ///
@@ -29,6 +77,10 @@ pub enum MobileUpstream {
         username: Option<String>,
         #[serde(default)]
         password: Option<String>,
+        /// `true` when the OS currently has an active encrypted VPN tunnel (or loopback/local
+        /// protected transport) so remote proxy credentials cannot traverse public Wi-Fi in cleartext.
+        #[serde(default)]
+        transport_protected: bool,
     },
     /// Per-space authenticated remote SOCKS5 proxy (always uses ATYP=0x03 domain so DNS resolves remotely).
     RemoteSocks5 {
@@ -38,7 +90,16 @@ pub enum MobileUpstream {
         username: Option<String>,
         #[serde(default)]
         password: Option<String>,
+        /// `true` when the OS currently has an active encrypted VPN tunnel (or loopback/local
+        /// protected transport) so remote proxy credentials cannot traverse public Wi-Fi in cleartext.
+        #[serde(default)]
+        transport_protected: bool,
     },
+}
+
+fn has_non_empty_credentials(username: &Option<String>, password: &Option<String>) -> bool {
+    username.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+        || password.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
 }
 
 impl MobileUpstream {
@@ -50,13 +111,35 @@ impl MobileUpstream {
         }
     }
 
+    /// Returns `true` when this upstream sends credentials to a non-loopback host, meaning it
+    /// must only run inside an active encrypted OS VPN tunnel (`transport_protected == true`).
+    pub fn requires_encrypted_transport(&self) -> bool {
+        match self {
+            Self::SystemTunDirect => false,
+            Self::RemoteHttpConnect { host, username, password, .. }
+            | Self::RemoteSocks5 { host, username, password, .. } => {
+                has_non_empty_credentials(username, password) && !is_loopback_host(host)
+            }
+        }
+    }
+
     /// Strict validation against empty/invalid hosts, port 0, self-loop into the local gate,
-    /// and CRLF/control-byte injection in host or credentials.
+    /// CRLF/control-byte injection, and plaintext credential transmission outside an encrypted tunnel.
     pub fn validate(&self, gate_port: u16) -> Result<(), String> {
+        let protected = match self {
+            Self::SystemTunDirect => true,
+            Self::RemoteHttpConnect { transport_protected, .. }
+            | Self::RemoteSocks5 { transport_protected, .. } => *transport_protected,
+        };
+        self.validate_for_transport(gate_port, protected)
+    }
+
+    /// Explicit transport validation allowing callers to supply `active_vpn_tunnel` directly.
+    pub fn validate_for_transport(&self, gate_port: u16, active_vpn_tunnel: bool) -> Result<(), String> {
         match self {
             Self::SystemTunDirect => Ok(()),
-            Self::RemoteHttpConnect { host, port, username, password }
-            | Self::RemoteSocks5 { host, port, username, password } => {
+            Self::RemoteHttpConnect { host, port, username, password, .. }
+            | Self::RemoteSocks5 { host, port, username, password, .. } => {
                 let h = host.trim();
                 if *port == 0 {
                     return Err("上游代理端口不能为 0".to_string());
@@ -69,6 +152,12 @@ impl MobileUpstream {
                 }
                 validate_opt_cred("用户名", username.as_deref())?;
                 validate_opt_cred("密码", password.as_deref())?;
+                if self.requires_encrypted_transport() && !active_vpn_tunnel {
+                    return Err(
+                        "带账密认证的远端代理不可在未开启系统加密 VPN 的 Wi-Fi/蜂窝网络下明文直连；请先开启系统 VPN 或改用无明文口令通道"
+                            .to_string(),
+                    );
+                }
                 Ok(())
             }
         }
@@ -81,19 +170,21 @@ impl fmt::Debug for MobileUpstream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SystemTunDirect => write!(f, "MobileUpstream::SystemTunDirect"),
-            Self::RemoteHttpConnect { host, port, username, password } => f
+            Self::RemoteHttpConnect { host, port, username, password, transport_protected } => f
                 .debug_struct("MobileUpstream::RemoteHttpConnect")
                 .field("host", host)
                 .field("port", port)
                 .field("username", &redact_opt(username.as_deref()))
                 .field("password", &redact_opt(password.as_deref()))
+                .field("transport_protected", transport_protected)
                 .finish(),
-            Self::RemoteSocks5 { host, port, username, password } => f
+            Self::RemoteSocks5 { host, port, username, password, transport_protected } => f
                 .debug_struct("MobileUpstream::RemoteSocks5")
                 .field("host", host)
                 .field("port", port)
                 .field("username", &redact_opt(username.as_deref()))
                 .field("password", &redact_opt(password.as_deref()))
+                .field("transport_protected", transport_protected)
                 .finish(),
         }
     }
@@ -140,19 +231,46 @@ pub(crate) fn base64_encode_standard(input: &[u8]) -> String {
 }
 
 /// Dial `target_host:target_port` via `upstream`, returning `(connected_stream, trailing_bytes)`.
+/// Production builds strictly reject loopback / private / link-local / CGNAT / ULA destinations
+/// (including DNS-rebinding targets resolved via `SystemTunDirect`).
 pub async fn dial_mobile_upstream(
     upstream: &MobileUpstream,
     target_host: &str,
     target_port: u16,
     gate_port: u16,
 ) -> Result<(TcpStream, Vec<u8>), String> {
+    dial_mobile_upstream_inner(upstream, target_host, target_port, gate_port, false).await
+}
+
+#[cfg(test)]
+pub(crate) async fn dial_mobile_upstream_allow_local_for_test(
+    upstream: &MobileUpstream,
+    target_host: &str,
+    target_port: u16,
+    gate_port: u16,
+) -> Result<(TcpStream, Vec<u8>), String> {
+    dial_mobile_upstream_inner(upstream, target_host, target_port, gate_port, true).await
+}
+
+async fn dial_mobile_upstream_inner(
+    upstream: &MobileUpstream,
+    target_host: &str,
+    target_port: u16,
+    gate_port: u16,
+    allow_local_test: bool,
+) -> Result<(TcpStream, Vec<u8>), String> {
     upstream.validate(gate_port)?;
     if !is_valid_proxy_host(target_host) || target_port == 0 {
         return Err("目标主机或端口无效".to_string());
     }
+    if !allow_local_test && is_private_or_local_destination(target_host) {
+        return Err("已拦截对本地回环或私有内网地址的访问".to_string());
+    }
     match upstream {
-        MobileUpstream::SystemTunDirect => dial_direct_tun(target_host, target_port).await,
-        MobileUpstream::RemoteHttpConnect { host, port, username, password } => {
+        MobileUpstream::SystemTunDirect => {
+            dial_direct_tun(target_host, target_port, allow_local_test).await
+        }
+        MobileUpstream::RemoteHttpConnect { host, port, username, password, .. } => {
             dial_remote_http_connect(
                 host.trim(),
                 *port,
@@ -163,7 +281,7 @@ pub async fn dial_mobile_upstream(
             )
             .await
         }
-        MobileUpstream::RemoteSocks5 { host, port, username, password } => {
+        MobileUpstream::RemoteSocks5 { host, port, username, password, .. } => {
             dial_remote_socks5(
                 host.trim(),
                 *port,
@@ -177,9 +295,34 @@ pub async fn dial_mobile_upstream(
     }
 }
 
-async fn dial_direct_tun(target_host: &str, target_port: u16) -> Result<(TcpStream, Vec<u8>), String> {
+async fn dial_direct_tun(
+    target_host: &str,
+    target_port: u16,
+    allow_local_test: bool,
+) -> Result<(TcpStream, Vec<u8>), String> {
     let authority = format_connect_authority(target_host, target_port);
-    let stream = tokio::time::timeout(MOBILE_DIAL_TIMEOUT, TcpStream::connect(&authority))
+    if allow_local_test {
+        let stream = tokio::time::timeout(MOBILE_DIAL_TIMEOUT, TcpStream::connect(&authority))
+            .await
+            .map_err(|_| "直连目标超时".to_string())?
+            .map_err(|e| format!("直连目标失败: {}", e))?;
+        let _ = stream.set_nodelay(true);
+        return Ok((stream, Vec::new()));
+    }
+    let resolved: Vec<SocketAddr> =
+        tokio::time::timeout(MOBILE_DIAL_TIMEOUT, tokio::net::lookup_host(&authority))
+            .await
+            .map_err(|_| "解析目标地址超时".to_string())?
+            .map_err(|e| format!("解析目标地址失败: {}", e))?
+            .collect();
+    if resolved.is_empty() {
+        return Err("未解析到可用的目标地址".to_string());
+    }
+    // Anti-DNS-rebinding: reject if ANY resolved address is loopback / RFC1918 / link-local / CGNAT / ULA.
+    if resolved.iter().any(|addr| !is_public_global_ip(addr.ip())) {
+        return Err("目标域名解析到本地回环或私有内网地址，已按安全策略拦截".to_string());
+    }
+    let stream = tokio::time::timeout(MOBILE_DIAL_TIMEOUT, TcpStream::connect(&resolved[..]))
         .await
         .map_err(|_| "直连目标超时".to_string())?
         .map_err(|e| format!("直连目标失败: {}", e))?;
@@ -388,18 +531,65 @@ mod tests {
             port: 1080,
             username: Some("alice-secret".into()),
             password: Some("s3cr3t-pass!".into()),
+            transport_protected: true,
         };
         let dbg = format!("{:?}", up);
         assert!(!dbg.contains("alice-secret"));
         assert!(!dbg.contains("s3cr3t-pass!"));
         assert!(dbg.contains("***"));
+        assert!(up.requires_encrypted_transport());
         assert!(up.validate(17897).is_ok());
+
+        // #013: authenticated remote proxy MUST be rejected when transport_protected is false
+        let unprotected = MobileUpstream::RemoteSocks5 {
+            host: "proxy.example.com".into(),
+            port: 1080,
+            username: Some("alice".into()),
+            password: Some("secret".into()),
+            transport_protected: false,
+        };
+        assert!(unprotected.requires_encrypted_transport());
+        let err = unprotected.validate(17897).expect_err("must reject unprotected creds");
+        assert!(err.contains("系统加密 VPN"));
+        assert!(unprotected.validate_for_transport(17897, true).is_ok());
+
+        let unprotected_http = MobileUpstream::RemoteHttpConnect {
+            host: "proxy.example.com".into(),
+            port: 8080,
+            username: Some("alice".into()),
+            password: Some("secret".into()),
+            transport_protected: false,
+        };
+        assert!(unprotected_http.validate(17897).is_err());
+
+        // Loopback authenticated proxy (e.g. local tunnel) does not traverse public Wi-Fi
+        let loopback_auth = MobileUpstream::RemoteHttpConnect {
+            host: "127.0.0.1".into(),
+            port: 7890,
+            username: Some("u".into()),
+            password: Some("p".into()),
+            transport_protected: false,
+        };
+        assert!(!loopback_auth.requires_encrypted_transport());
+        assert!(loopback_auth.validate(17897).is_ok());
+
+        // Unauthenticated remote proxy does not expose credentials
+        let no_auth_remote = MobileUpstream::RemoteSocks5 {
+            host: "proxy.example.com".into(),
+            port: 1080,
+            username: None,
+            password: None,
+            transport_protected: false,
+        };
+        assert!(!no_auth_remote.requires_encrypted_transport());
+        assert!(no_auth_remote.validate(17897).is_ok());
 
         let http_up = MobileUpstream::RemoteHttpConnect {
             host: "127.0.0.1".into(),
             port: 17897,
             username: Some("u".into()),
             password: Some("p".into()),
+            transport_protected: false,
         };
         assert!(http_up.validate(17897).is_err());
 
@@ -408,6 +598,7 @@ mod tests {
             port: 8080,
             username: Some("u\r\nX-Inject: 1".into()),
             password: None,
+            transport_protected: true,
         };
         assert!(crlf_up.validate(17897).is_err());
 
@@ -416,10 +607,34 @@ mod tests {
             port: 0,
             username: None,
             password: None,
+            transport_protected: false,
         };
         assert!(zero_port.validate(17897).is_err());
 
         assert_eq!(base64_encode_standard(b"user:pass"), "dXNlcjpwYXNz");
+
+        // #023: private/local destination classifier blocks loopback, RFC1918, CGNAT, link-local, ULA
+        for bad in [
+            "127.0.0.1",
+            "localhost",
+            "sub.localhost",
+            "::1",
+            "10.0.0.1",
+            "172.16.0.5",
+            "192.168.1.1",
+            "100.64.0.1",
+            "169.254.169.254",
+            "fe80::1",
+            "fc00::1",
+            "fd12::1",
+            "0.0.0.0",
+            "::",
+            "2130706433",
+        ] {
+            assert!(is_private_or_local_destination(bad), "must block {}", bad);
+        }
+        assert!(!is_private_or_local_destination("claude.ai"));
+        assert!(!is_private_or_local_destination("1.1.1.1"));
     }
 
     #[tokio::test]
@@ -444,6 +659,7 @@ mod tests {
             port: http_port,
             username: Some("user".into()),
             password: Some("pass".into()),
+            transport_protected: false,
         };
         let (mut st, _) = dial_mobile_upstream(&up_http, "claude.ai", 443, 19999).await.expect("dial http");
         st.write_all(b"hello-http").await.expect("w");
@@ -480,6 +696,7 @@ mod tests {
             port: s5_port,
             username: Some("user".into()),
             password: Some("pass".into()),
+            transport_protected: false,
         };
         let (mut st2, _) = dial_mobile_upstream(&up_s5, "api.anthropic.com", 443, 19999).await.expect("dial s5");
         st2.write_all(b"hello-s5").await.expect("w2");
