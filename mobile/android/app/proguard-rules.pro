@@ -20,9 +20,14 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Keep AndroidX Security Crypto / Tink primitives.
+# Keep AndroidX Security Crypto / Tink primitives (suppress optional unused KeysDownloader/annotation refs).
 -keep class androidx.security.crypto.** { *; }
--keep class com.google.crypto.tink.** { *; }
+-keep class com.google.crypto.tink.shaded.protobuf.** { *; }
+-keep class com.google.crypto.tink.proto.** { *; }
+-dontwarn com.google.api.client.http.**
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
+-dontwarn org.joda.time.**
 
 # Keep ZXing embedded scanner activity.
 -keep class com.journeyapps.barcodescanner.** { *; }
