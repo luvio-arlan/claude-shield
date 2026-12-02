@@ -54,29 +54,27 @@ function loopWhileVisible(el, fn) {
 }
 function sizeCanvas(cv, g) { const w = cv.clientWidth, h = cv.clientHeight; cv.width = w * DPR; cv.height = h * DPR; g.setTransform(DPR, 0, 0, DPR, 0, 0); return [w, h]; }
 
-// hero light field: subtle ambient packets converging toward the centered product stage
+// hero light field: subtle ambient packets drifting toward the right-side product stage
 (() => {
   const cv = $('#field'), g = cv.getContext('2d');
   let [w, h] = sizeCanvas(cv, g);
   addEventListener('resize', () => { [w, h] = sizeCanvas(cv, g); });
-  const P = Array.from({ length: 30 }, (_, i) => ({ s: Math.random(), side: i % 2 ? 1 : -1, lane: Math.random() * 2 - 1, v: 0.026 + Math.random() * 0.04, bad: Math.random() < 0.1 }));
+  const P = Array.from({ length: 30 }, () => ({ s: Math.random(), lane: Math.random() * 2 - 1, v: 0.028 + Math.random() * 0.042, bad: Math.random() < 0.1 }));
   loopWhileVisible(cv, (t) => {
     g.clearRect(0, 0, w, h);
-    const cx = w * 0.5, cy = h * 0.66, F = THEME.field, tt = t / 1000;
+    const wide = w > 1040, cx = wide ? w * 0.72 : w * 0.5, cy = wide ? h * 0.5 : h * 0.74, x0 = w * 1.06, F = THEME.field, tt = t / 1000;
     for (const p of P) {
       const k = (p.s + tt * p.v) % 1, e = k * k * (3 - 2 * k), u = 1 - e;
-      const x0 = p.side > 0 ? w * 1.04 : -w * 0.04;
-      const ctrlX = cx + p.side * w * 0.24;
-      const x = u * u * x0 + 2 * u * e * ctrlX + e * e * cx;
-      const y = u * u * (cy + p.lane * h * 0.36) + 2 * u * e * (cy + p.lane * h * 0.14) + e * e * cy;
-      const a = Math.sin(k * Math.PI) * (p.bad && k > 0.78 ? 0 : 1) * 0.42, col = p.bad ? '245,165,36' : F;
+      const x = u * u * x0 + 2 * u * e * (cx + w * 0.18) + e * e * cx;
+      const y = u * u * (cy + p.lane * h * 0.42) + 2 * u * e * (cy + p.lane * h * 0.18) + e * e * cy;
+      const a = Math.sin(k * Math.PI) * (p.bad && k > 0.78 ? 0 : 1) * 0.44, col = p.bad ? '245,165,36' : F;
       g.fillStyle = `rgba(${col},${a})`; g.beginPath(); g.arc(x, y, 1.4, 0, 7); g.fill();
       g.fillStyle = `rgba(${col},${a * 0.14})`; g.beginPath(); g.arc(x, y, 4.8, 0, 7); g.fill();
     }
   });
 })();
 
-// smooth scroll-linked motion: centered hero stage settles flat on scroll
+// smooth scroll-linked motion: hero window tilts subtly with pointer and settles flat as you scroll
 (() => {
   if (RM) return;
   const tilt = $('#hvTilt'), scaleEls = $$('[data-sl="scale"]'), zoomEls = $$('[data-sl="zoom"]');
@@ -86,9 +84,11 @@ function sizeCanvas(cv, g) { const w = cv.clientWidth, h = cv.clientHeight; cv.w
   addEventListener('pointermove', (e) => { mx = e.clientX / innerWidth - 0.5; my = e.clientY / innerHeight - 0.5; }, { passive: true });
   const tick = () => {
     cx += (mx - cx) * 0.06; cy += (my - cy) * 0.06; sy += (scrollY - sy) * 0.14;
-    const k = clamp01(sy / 480);
+    const k = clamp01(sy / 520), wide = innerWidth > 1040;
     if (tilt) {
-      tilt.style.transform = `rotateX(${(4.5 * (1 - k) - cy * 2.2).toFixed(2)}deg) rotateY(${(cx * 2.4).toFixed(2)}deg) translate3d(0, ${(-k * 16).toFixed(1)}px, 0)`;
+      const ry = wide ? -6 * (1 - k) + cx * 3.5 : cx * 2.5;
+      const rx = 3 * (1 - k) - cy * 2.6;
+      tilt.style.transform = `rotateY(${ry.toFixed(2)}deg) rotateX(${rx.toFixed(2)}deg) translate3d(0, ${(-k * 20).toFixed(1)}px, 0)`;
     }
     for (const el of scaleEls) { const p = E3(prog(el)); el.style.transform = `translate3d(0, ${(1 - p) * 48}px, 0) scale(${0.92 + 0.08 * p})`; }
     for (const el of zoomEls) { const p = E3(prog(el.parentElement, 1, 0.2)); el.style.transform = `scale(${1.12 - 0.12 * p})`; }
