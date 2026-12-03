@@ -123,11 +123,11 @@ val DarkShieldPalette = ShieldPaletteTokens(
 )
 
 object ShieldRadius {
-    val sheet = 24.dp
-    val card = 20.dp
-    val subcard = 14.dp
-    val control = 12.dp
-    val small = 8.dp
+    val sheet = 28.dp
+    val card = 24.dp
+    val subcard = 16.dp
+    val control = 14.dp
+    val small = 10.dp
 }
 
 val LocalShieldPalette = staticCompositionLocalOf { LightShieldPalette }

@@ -31,6 +31,40 @@ data class OneTapSetupState(
     val verifyDetail: String = "",
 )
 
+/**
+ * Pure JVM-testable validator for http(s) proxy subscription URLs.
+ * Returns the trimmed URL ONLY when it starts with `http://` or `https://`, contains no whitespace,
+ * line breaks, or quotes, and has a valid non-empty host — rejecting YAML fragments such as
+ * `# Claude Shield — Clash Meta...` cleanly.
+ */
+fun extractHttpSubscriptionUrl(raw: String?): String? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val lower = trimmed.lowercase()
+    val schemeLen = when {
+        lower.startsWith("https://") -> 8
+        lower.startsWith("http://") -> 7
+        else -> return null
+    }
+    if (trimmed.any { it.isWhitespace() || it == '"' || it == '\'' || it == '`' || it == '<' || it == '>' }) {
+        return null
+    }
+    val remainder = trimmed.substring(schemeLen)
+    if (remainder.isEmpty()) return null
+    val authority = remainder.substringBefore('/').substringBefore('?').substringBefore('#')
+    val hostPort = authority.substringAfter('@')
+    if (hostPort.isEmpty()) return null
+    val host = if (hostPort.startsWith("[")) {
+        hostPort.substringAfter('[').substringBefore(']')
+    } else {
+        hostPort.substringBefore(':')
+    }
+    if (host.isBlank()) return null
+    val isValidHost = host.contains('.') || host.equals("localhost", ignoreCase = true) || host.contains(':')
+    if (!isValidHost || host.startsWith('.') || host.endsWith('.')) return null
+    return trimmed
+}
+
 /** Host part only — the full subscription token is never rendered in UI. */
 fun subscriptionHost(url: String?): String {
     val raw = url?.trim().orEmpty()

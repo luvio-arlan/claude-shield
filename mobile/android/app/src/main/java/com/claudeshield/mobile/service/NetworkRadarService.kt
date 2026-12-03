@@ -19,6 +19,8 @@ import androidx.core.content.ContextCompat
 import com.claudeshield.mobile.ClaudeShieldApp
 import com.claudeshield.mobile.MainActivity
 import com.claudeshield.mobile.R
+import com.claudeshield.mobile.aegis.AegisNetworkTransitionGuard
+import com.claudeshield.mobile.aegis.AegisRoute
 import com.claudeshield.mobile.core.FailClosedGatePolicy
 import com.claudeshield.mobile.core.MobileQuickGateCheck
 import com.claudeshield.mobile.core.RiskScale
@@ -59,6 +61,9 @@ class NetworkRadarService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val watcherLock = Any()
+    private var transitionGuard: AegisNetworkTransitionGuard? = null
+    private val vpnHandles = mutableSetOf<Long>()
     private var verifyJob: Job? = null
     @Volatile
     private var lastAlertSignature: String = ""
@@ -142,50 +147,85 @@ class NetworkRadarService : Service() {
         super.onDestroy()
     }
 
-    private fun registerNetworkWatcher(): String? {
-        if (networkCallback != null) return null
+    private fun registerNetworkWatcher(): String? = synchronized(watcherLock) {
+        if (networkCallback != null) return@synchronized null
         val cm = connectivityManager
-            ?: return "无法获取系统 ConnectivityManager，无法启动网络异动监听，本地闸门已保持锁定。"
+            ?: return@synchronized "无法获取系统 ConnectivityManager，无法启动网络异动监听，本地闸门已保持锁定。"
+
+        fun route(network: Network? = null, caps: NetworkCapabilities? = null): AegisRoute {
+            val active = cm.activeNetwork
+            val activeCaps = if (active == network && caps != null) caps else active?.let(cm::getNetworkCapabilities)
+            val mask = WATCHED_TRANSPORTS.fold(0) { bits, transport ->
+                if (activeCaps?.hasTransport(transport) == true) bits or (1 shl transport) else bits
+            }
+            return AegisRoute(isVpnActive(cm), active?.networkHandle, mask)
+        }
+
+        try {
+            @Suppress("DEPRECATION")
+            val networks = cm.allNetworks
+            vpnHandles.clear()
+            networks.filter { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+                .mapTo(vpnHandles) { it.networkHandle }
+            transitionGuard = AegisNetworkTransitionGuard(networks.map { it.networkHandle }.toSet(), route())
+        } catch (err: Throwable) {
+            return@synchronized "读取当前网络状态失败（${err.message ?: "系统限制"}），本地安全闸门已保持冻结。"
+        }
+
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
 
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                onNetworkTransition(cm, lostVpn = false)
+            private fun observe(event: () -> AegisNetworkTransitionGuard.Trip?) {
+                val trip = synchronized(watcherLock) {
+                    if (networkCallback !== this) return@synchronized null
+                    try {
+                        event()
+                    } catch (_: RuntimeException) {
+                        AegisNetworkTransitionGuard.Trip(vpnDropped = !isVpnActive(cm))
+                    }
+                } ?: return
+                onNetworkTransition(cm, lostVpn = trip.vpnDropped)
             }
 
-            override fun onLost(network: Network) {
-                val caps = cm.getNetworkCapabilities(network)
-                val lostVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true || !isSystemVpnActive(this@NetworkRadarService)
-                onNetworkTransition(cm, lostVpn = lostVpn)
+            override fun onAvailable(network: Network) = observe {
+                transitionGuard?.onAvailable(network.networkHandle, route())
             }
 
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                val vpnNow = isSystemVpnActive(this@NetworkRadarService)
-                val wasVpn = _snapshot.value.vpnActive
-                if (wasVpn && !vpnNow) {
-                    onNetworkTransition(cm, lostVpn = true)
-                } else if (!wasVpn && vpnNow) {
-                    onNetworkTransition(cm, lostVpn = false)
+            override fun onLost(network: Network) = observe {
+                val handle = network.networkHandle
+                transitionGuard?.onLost(handle, vpnHandles.remove(handle), route())
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = observe {
+                val handle = network.networkHandle
+                if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    vpnHandles.add(handle)
+                } else {
+                    vpnHandles.remove(handle)
                 }
+                transitionGuard?.onCapabilitiesChanged(handle, route(network, networkCapabilities))
             }
         }
-        return try {
+        try {
             cm.registerNetworkCallback(request, callback)
             networkCallback = callback
             null
         } catch (err: Throwable) {
             networkCallback = null
+            transitionGuard = null
             "注册后台网络监听失败（${err.message ?: "系统限制"}），本地安全闸门已保持冻结。"
         }
     }
 
-    private fun unregisterNetworkWatcher() {
-        val cb = networkCallback ?: return
+    private fun unregisterNetworkWatcher() = synchronized(watcherLock) {
+        val cb = networkCallback ?: return@synchronized
         runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
         networkCallback = null
+        transitionGuard = null
+        vpnHandles.clear()
     }
 
     private fun onNetworkTransition(cm: ConnectivityManager, lostVpn: Boolean) {
@@ -415,6 +455,12 @@ class NetworkRadarService : Service() {
     }
 
     companion object {
+        private val WATCHED_TRANSPORTS = intArrayOf(
+            NetworkCapabilities.TRANSPORT_VPN,
+            NetworkCapabilities.TRANSPORT_WIFI,
+            NetworkCapabilities.TRANSPORT_CELLULAR,
+            NetworkCapabilities.TRANSPORT_ETHERNET,
+        )
         const val CHANNEL_STATUS = "shield_radar_status"
         const val CHANNEL_ALERT = "shield_radar_alert"
         private const val NOTIFICATION_ID_STATUS = 4501

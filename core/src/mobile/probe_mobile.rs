@@ -9,7 +9,7 @@ use crate::mobile::gate::MobileProxyGate;
 use crate::mobile::probe_mobile_score::{evaluate_mobile_score, MobileScoreSignals};
 use crate::mobile::upstream::MobileUpstream;
 use crate::probe::{
-    build_direct_v4_client, build_direct_v6_client, is_valid_ip_str, parse_cf_trace,
+    build_direct_v4_client, is_valid_ip_str, parse_cf_trace,
     probe_trace_channel,
 };
 use crate::purity::{fetch_json, fetch_phase2_intel, DnsProbeInfo, RiskFactor};
@@ -20,7 +20,8 @@ use crate::risk_level::unknown_level;
 use chrono::Local;
 use reqwest::{Client, Proxy};
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, Ipv4Addr};
+use std::io::{Error as IoError, ErrorKind};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::time::{Duration, Instant};
 
 pub const MOBILE_NETWORK_ONLY_NOTICE: &str =
@@ -163,45 +164,71 @@ async fn build_mobile_client(
 enum Ipv6EndpointOutcome {
     Exposed(String),
     Unreachable,
+    ActivelyRejected,
+    NoIpv6Dns,
     Inconclusive,
 }
 
-fn is_io_unreachable(err: &dyn std::error::Error) -> bool {
-    let msg = err.to_string().to_ascii_lowercase();
-    if msg.contains("network is unreachable")
-        || msg.contains("no route to host")
-        || msg.contains("address not available")
-        || msg.contains("host is unreachable")
-    {
+fn is_io_unreachable(error: &IoError) -> bool {
+    // EPROTONOSUPPORT and EAFNOSUPPORT do not have portable ErrorKind variants.
+    #[cfg(target_vendor = "apple")]
+    if matches!(error.raw_os_error(), Some(43 | 47)) {
         return true;
     }
-    if let Some(src) = err.source() {
-        let mut next: Option<&dyn std::error::Error> = Some(src);
-        while let Some(e) = next {
-            if let Some(ioe) = e.downcast_ref::<std::io::Error>() {
-                if matches!(ioe.kind(), std::io::ErrorKind::AddrNotAvailable) {
-                    return true;
-                }
-                #[cfg(unix)]
-                if let Some(code) = ioe.raw_os_error() {
-                    // Strictly route-unreachable errnos (ENETUNREACH/EHOSTUNREACH/EADDRNOTAVAIL/ENETDOWN);
-                    // endpoint ECONNREFUSED stays inconclusive so desktop never maps refusal to a pass.
-                    if matches!(code, 49 | 50 | 51 | 65 | 99 | 100 | 101 | 113) {
-                        return true;
-                    }
-                }
-            }
-            let em = e.to_string().to_ascii_lowercase();
-            if em.contains("network is unreachable")
-                || em.contains("no route to host")
-                || em.contains("host is unreachable")
-            {
-                return true;
-            }
-            next = e.source();
-        }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if matches!(error.raw_os_error(), Some(93 | 97)) {
+        return true;
     }
-    false
+    matches!(error.kind(), ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable
+        | ErrorKind::AddrNotAvailable | ErrorKind::NetworkDown | ErrorKind::PermissionDenied)
+}
+
+fn has_kernel_ipv6_route() -> bool {
+    // UDP connect selects a route without sending a packet. Unknown errors require live probes.
+    !UdpSocket::bind("[::]:0")
+        .and_then(|socket| socket.connect("[2606:4700:4700::1111]:443"))
+        .is_err_and(|err| is_io_unreachable(&err))
+}
+
+fn build_mobile_v6_client() -> Result<Client, reqwest::Error> {
+    Client::builder()
+        .no_proxy()
+        .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
+        .timeout(Duration::from_millis(4500))
+        .connect_timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .tcp_nodelay(true)
+        .build()
+}
+
+fn classify_connect_error(mut cause: &(dyn std::error::Error + 'static)) -> Ipv6EndpointOutcome {
+    let mut dns_failure = false;
+    loop {
+        if let Some(io) = cause.downcast_ref::<IoError>() {
+            if io.kind() == ErrorKind::TimedOut {
+                return Ipv6EndpointOutcome::Inconclusive;
+            }
+            if is_io_unreachable(io) {
+                return Ipv6EndpointOutcome::Unreachable;
+            }
+            if matches!(io.kind(), ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) {
+                return Ipv6EndpointOutcome::ActivelyRejected;
+            }
+        }
+        let message = cause.to_string().to_ascii_lowercase();
+        // Hyper reports an empty IPv6 address list this way when DNS returned only A records.
+        if cause.downcast_ref::<IoError>().is_some_and(|io| io.kind() == ErrorKind::NotConnected)
+            && message == "network unreachable"
+        {
+            return Ipv6EndpointOutcome::NoIpv6Dns;
+        }
+        dns_failure |= ["no address associated", "nodename nor servname", "name or service not known",
+            "failed to lookup address", "dns error"].iter().any(|text| message.contains(text));
+        let Some(next) = cause.source() else {
+            return if dns_failure { Ipv6EndpointOutcome::NoIpv6Dns } else { Ipv6EndpointOutcome::Inconclusive };
+        };
+        cause = next;
+    }
 }
 
 async fn probe_ipv6_endpoint(
@@ -233,8 +260,8 @@ async fn probe_ipv6_endpoint(
         Err(e) => {
             if e.is_timeout() {
                 Ipv6EndpointOutcome::Inconclusive
-            } else if e.is_connect() && is_io_unreachable(&e) {
-                Ipv6EndpointOutcome::Unreachable
+            } else if e.is_connect() {
+                classify_connect_error(&e)
             } else {
                 Ipv6EndpointOutcome::Inconclusive
             }
@@ -242,9 +269,12 @@ async fn probe_ipv6_endpoint(
     }
 }
 
-async fn probe_ipv6_leak_mobile() -> (bool, Option<String>, String) {
-    let Ok(client) = build_direct_v6_client(2) else {
-        return (false, None, "inconclusive".to_string());
+async fn probe_ipv6_leak_mobile() -> (bool, Option<String>, &'static str) {
+    if !has_kernel_ipv6_route() {
+        return (false, None, "unreachable");
+    }
+    let Ok(client) = build_mobile_v6_client() else {
+        return (false, None, "inconclusive");
     };
     let cf = probe_ipv6_endpoint(
         &client,
@@ -252,15 +282,25 @@ async fn probe_ipv6_leak_mobile() -> (bool, Option<String>, String) {
         true,
     );
     let ipify = probe_ipv6_endpoint(&client, "https://api6.ipify.org", false);
-    let (a, b) = tokio::join!(cf, ipify);
-    match (a, b) {
-        (Ipv6EndpointOutcome::Exposed(ip), _) | (_, Ipv6EndpointOutcome::Exposed(ip)) => {
-            (true, Some(ip), "exposed".to_string())
-        }
-        (Ipv6EndpointOutcome::Unreachable, Ipv6EndpointOutcome::Unreachable) => {
-            (false, None, "unreachable".to_string())
-        }
-        _ => (false, None, "inconclusive".to_string()),
+    let secondary = probe_ipv6_endpoint(&client, "https://[2606:4700:4700::1001]/cdn-cgi/trace", true);
+    let (a, b, host) = tokio::join!(cf, secondary, ipify);
+    combine_ipv6_outcomes(a, b, host)
+}
+
+fn combine_ipv6_outcomes(
+    a: Ipv6EndpointOutcome,
+    b: Ipv6EndpointOutcome,
+    host: Ipv6EndpointOutcome,
+) -> (bool, Option<String>, &'static str) {
+    use Ipv6EndpointOutcome::*;
+    match (a, b, host) {
+        (Exposed(ip), _, _) | (_, Exposed(ip), _) | (_, _, Exposed(ip)) => (true, Some(ip), "exposed"),
+        (Unreachable, Unreachable, _) | (
+            Unreachable | ActivelyRejected,
+            Unreachable | ActivelyRejected,
+            Unreachable | ActivelyRejected | NoIpv6Dns,
+        ) => (false, None, "unreachable"),
+        _ => (false, None, "inconclusive"),
     }
 }
 
@@ -384,7 +424,7 @@ pub async fn run_mobile_audit(
         edns_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
     let api_latency_ms = api_res.ok().flatten();
     let (ipv6_leak, ipv6_exposed_ip, ipv6_status) =
-        ipv6_res.unwrap_or((false, None, "inconclusive".to_string()));
+        ipv6_res.unwrap_or((false, None, "inconclusive"));
 
     let ipapi_val = phase2.ipapi.filter(|v| v.get("status").and_then(|s| s.as_str()) == Some("success"));
     let intel = IntelView {
@@ -447,7 +487,7 @@ pub async fn run_mobile_audit(
         dns_verified,
         ipv6_leak,
         ipv6_exposed_ip: ipv6_exposed_ip.as_deref(),
-        ipv6_status: &ipv6_status,
+        ipv6_status,
     };
     let (purity_score, grade, verdict, risk_headline, factors) = evaluate_mobile_score(&signals);
 
@@ -483,7 +523,7 @@ pub async fn run_mobile_audit(
         dns_verified,
         ipv6_leak,
         ipv6_exposed_ip,
-        ipv6_status,
+        ipv6_status: ipv6_status.into(),
         api_latency_ms,
         purity_score,
         grade,
@@ -568,6 +608,38 @@ pub async fn mobile_quick_gate_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipv6_socket_errors_distinguish_policy_from_transient_failures() {
+        use Ipv6EndpointOutcome::*;
+        assert!(matches!(classify_connect_error(&IoError::from(ErrorKind::PermissionDenied)), Unreachable));
+        for kind in [ErrorKind::ConnectionRefused, ErrorKind::ConnectionReset, ErrorKind::ConnectionAborted] {
+            assert!(matches!(classify_connect_error(&IoError::from(kind)), ActivelyRejected));
+        }
+        assert!(matches!(classify_connect_error(&IoError::other("no address associated with hostname")), NoIpv6Dns));
+        assert!(matches!(classify_connect_error(&IoError::new(ErrorKind::NotConnected, "Network unreachable")), NoIpv6Dns));
+        assert!(matches!(classify_connect_error(&IoError::new(ErrorKind::TimedOut, "dns error")), Inconclusive));
+        assert!(matches!(classify_connect_error(&IoError::other("invalid certificate")), Inconclusive));
+    }
+
+    #[test]
+    fn ipv6_evidence_requires_corroboration_unless_exposed() {
+        use Ipv6EndpointOutcome::*;
+        let exposed = || Exposed("2600::1".into());
+        for (a, b, c) in [(exposed(), Inconclusive, NoIpv6Dns), (ActivelyRejected, exposed(), Unreachable),
+            (Unreachable, Unreachable, exposed())] {
+            assert_eq!(combine_ipv6_outcomes(a, b, c), (true, Some("2600::1".into()), "exposed"));
+        }
+        for (a, b, c, status) in [(Unreachable, Unreachable, NoIpv6Dns, "unreachable"),
+            (Unreachable, Unreachable, Inconclusive, "unreachable"),
+            (ActivelyRejected, ActivelyRejected, NoIpv6Dns, "unreachable"),
+            (ActivelyRejected, Unreachable, ActivelyRejected, "unreachable"),
+            (ActivelyRejected, Unreachable, Inconclusive, "inconclusive"),
+            (Inconclusive, Unreachable, NoIpv6Dns, "inconclusive"),
+            (ActivelyRejected, Inconclusive, NoIpv6Dns, "inconclusive")] {
+            assert_eq!(combine_ipv6_outcomes(a, b, c), (false, None, status));
+        }
+    }
 
     #[test]
     fn offline_report_uses_honest_unknown_level_and_never_fakes_green() {

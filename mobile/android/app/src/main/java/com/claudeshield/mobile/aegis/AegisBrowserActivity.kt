@@ -26,6 +26,32 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal data class AegisRoute(val vpnActive: Boolean, val activeHandle: Long?, val transportMask: Int)
+
+internal class AegisNetworkTransitionGuard(knownNetworkIds: Set<Long>, private var last: AegisRoute) {
+    private val known = knownNetworkIds.toMutableSet()
+    data class Trip(val vpnDropped: Boolean)
+
+    fun onAvailable(handle: Long, route: AegisRoute): Trip? =
+        if (known.add(handle)) transition(route) else null
+
+    fun onCapabilitiesChanged(handle: Long, route: AegisRoute): Trip? {
+        known.add(handle)
+        return transition(route)
+    }
+
+    fun onLost(handle: Long, wasVpnNetwork: Boolean, route: AegisRoute): Trip? {
+        known.remove(handle)
+        return transition(route, force = wasVpnNetwork || !route.vpnActive || handle == last.activeHandle)
+    }
+
+    private fun transition(route: AegisRoute, force: Boolean = false): Trip? {
+        val trip = if (force || last != route) Trip(last.vpnActive && !route.vpnActive) else null
+        last = route
+        return trip
+    }
+}
+
 /**
  * Isolated Aegis Browser Activity.
  *
@@ -50,8 +76,9 @@ class AegisBrowserActivity : ComponentActivity() {
     private var verificationJob: Job? = null
     @Volatile
     private var sessionWatcherRegistered: Boolean = false
-    @Volatile
-    private var lastKnownVpnActive: Boolean = false
+    private val watcherLock = Any()
+    private lateinit var transitionGuard: AegisNetworkTransitionGuard
+    private val vpnHandles = mutableSetOf<Long>()
     @Volatile
     private var pendingWebViewDispose: CompletableDeferred<Unit>? = null
 
@@ -93,15 +120,6 @@ class AegisBrowserActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        val watcherError = ensureSessionNetworkWatcher()
-        if (watcherError != null) {
-            tripGateAndIntercept(
-                reason = "network_watcher_unavailable",
-                title = "网络监听注册失败，已拒绝放行",
-                detail = watcherError,
-            )
-            return
-        }
         verifyAndOpenGate()
     }
 
@@ -136,62 +154,78 @@ class AegisBrowserActivity : ComponentActivity() {
      * Returns `null` on success, or an honest Chinese error message if registration fails
      * (caller MUST keep gate closed).
      */
-    private fun ensureSessionNetworkWatcher(): String? {
-        if (sessionWatcherRegistered && sessionNetworkCallback != null) return null
+    private fun ensureSessionNetworkWatcher(): String? = synchronized(watcherLock) {
         val cm = connectivityManager
-            ?: return "无法获取系统网络管理器（ConnectivityManager），无法实时监听切网与 VPN 断开；为防止直连泄露，已拒绝放行。"
+            ?: return@synchronized "无法监听网络变化，已暂停浏览。"
 
-        lastKnownVpnActive = NetworkRadarService.isVpnActive(cm)
+        fun route(network: Network? = null, caps: NetworkCapabilities? = null): AegisRoute {
+            val active = cm.activeNetwork
+            val activeCaps = if (active == network && caps != null) caps else active?.let(cm::getNetworkCapabilities)
+            val mask = WATCHED_TRANSPORTS.fold(0) { bits, transport ->
+                if (activeCaps?.hasTransport(transport) == true) bits or (1 shl transport) else bits
+            }
+            return AegisRoute(NetworkRadarService.isVpnActive(cm), active?.networkHandle, mask)
+        }
+
+        // Refresh the complete baseline before every verification, including retries.
+        try {
+            @Suppress("DEPRECATION")
+            val networks = cm.allNetworks
+            vpnHandles.clear()
+            networks.filter { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+                .mapTo(vpnHandles) { it.networkHandle }
+            transitionGuard = AegisNetworkTransitionGuard(networks.map { it.networkHandle }.toSet(), route())
+        } catch (_: RuntimeException) {
+            return@synchronized "无法读取当前网络状态，已暂停浏览。请检查网络后重新核验。"
+        }
+        if (sessionWatcherRegistered && sessionNetworkCallback != null) return@synchronized null
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
 
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                // #002: ALWAYS trip gate & bump generation even while verification is in progress!
-                lastKnownVpnActive = NetworkRadarService.isVpnActive(cm)
-                onLiveSessionNetworkChanged("检测到网络切换，已 0ms 熔断本地闸门。请重新核验出口后再继续。")
+            private fun observe(event: () -> AegisNetworkTransitionGuard.Trip?) = synchronized(watcherLock) eventLock@{
+                if (sessionNetworkCallback !== this) return@eventLock
+                val trip = try { event() } catch (_: RuntimeException) {
+                    onLiveSessionNetworkChanged("无法确认当前网络状态，请重新核验通道。")
+                    return@eventLock
+                } ?: return@eventLock
+                onLiveSessionNetworkChanged(if (trip.vpnDropped) "VPN 已断开。请重新连接后核验通道。"
+                    else "网络连接已变化，请重新核验通道。")
             }
 
-            override fun onLost(network: Network) {
-                val vpnNow = NetworkRadarService.isVpnActive(cm)
-                lastKnownVpnActive = vpnNow
-                val detail = if (!vpnNow) {
-                    "检测到系统 VPN 隧道断开，已 0ms 熔断本地安全闸门以阻止真实 IP 暴露。请重连 VPN 后重新核验。"
-                } else {
-                    "检测到网络连接中断或切换，已 0ms 熔断本地安全闸门。请重新核验出口后再继续。"
-                }
-                onLiveSessionNetworkChanged(detail)
+            override fun onAvailable(network: Network) = observe {
+                transitionGuard.onAvailable(network.networkHandle, route())
             }
 
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                val vpnNow = NetworkRadarService.isVpnActive(cm)
-                val vpnDropped = lastKnownVpnActive && !vpnNow
-                lastKnownVpnActive = vpnNow
-                val detail = if (vpnDropped) {
-                    "检测到系统 VPN 能力丢失，已 0ms 熔断本地安全闸门。请重连合规 VPN 后重新核验。"
-                } else {
-                    "检测到网络能力或路由变化，已 0ms 熔断本地安全闸门。请重新核验出口后再继续。"
-                }
-                onLiveSessionNetworkChanged(detail)
+            override fun onLost(network: Network) = observe {
+                val handle = network.networkHandle
+                transitionGuard.onLost(handle, vpnHandles.remove(handle), route())
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = observe {
+                val handle = network.networkHandle
+                if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) vpnHandles.add(handle)
+                else vpnHandles.remove(handle)
+                transitionGuard.onCapabilitiesChanged(handle, route(network, networkCapabilities))
             }
         }
 
-        return try {
+        try {
             cm.registerNetworkCallback(request, callback)
             sessionNetworkCallback = callback
             sessionWatcherRegistered = true
             null
-        } catch (err: Throwable) {
+        } catch (_: RuntimeException) {
             sessionNetworkCallback = null
             sessionWatcherRegistered = false
-            "注册系统网络监听回调失败（${err.message ?: "权限或系统限制"}）；无法在切网/VPN 断连时 0ms 熔断，已保持闸门关闭。"
+            "系统未允许监听网络变化，已暂停浏览。请检查权限后重试。"
         }
     }
 
-    private fun unregisterSessionNetworkWatcher() {
-        val cb = sessionNetworkCallback ?: return
+    private fun unregisterSessionNetworkWatcher() = synchronized(watcherLock) {
+        val cb = sessionNetworkCallback ?: return@synchronized
         runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
         sessionNetworkCallback = null
         sessionWatcherRegistered = false
@@ -206,9 +240,10 @@ class AegisBrowserActivity : ComponentActivity() {
             FailClosedGatePolicy.REASON_NETWORK_CHANGED,
         )
         runOnUiThread {
+            verificationJob?.cancel()
             uiState = uiState.copy(
                 phase = AegisGatePhase.INTERCEPTED,
-                interceptTitle = "网络异动 · 已 0ms 熔断拦截",
+                interceptTitle = "网络已变化，浏览已暂停",
                 interceptDetail = detail,
                 statusNotice = null,
             )
@@ -245,6 +280,10 @@ class AegisBrowserActivity : ComponentActivity() {
     private fun verifyAndOpenGate() {
         val app = application as? ClaudeShieldApp ?: return
         val repo = app.repository
+        verificationJob?.cancel()
+        if (uiState.phase == AegisGatePhase.ALLOWED) {
+            repo.setGateModeImmediate(FailClosedGatePolicy.MODE_FROZEN_SLEEP, FailClosedGatePolicy.REASON_UNVERIFIED)
+        }
         val caps = AegisProxyController.inspectCapabilities(this)
 
         // Fail closed if mandatory session network callback is not active (`#002`).
@@ -258,8 +297,6 @@ class AegisBrowserActivity : ComponentActivity() {
             return
         }
 
-        // #002: Cancel any in-flight verification before starting a new one.
-        verificationJob?.cancel()
         verificationJob = lifecycleScope.launch {
             AegisProxyController.activeAttachedSpaceId = null
             uiState = uiState.copy(
@@ -549,6 +586,8 @@ class AegisBrowserActivity : ComponentActivity() {
     }
 
     companion object {
+        private val WATCHED_TRANSPORTS = intArrayOf(NetworkCapabilities.TRANSPORT_VPN,
+            NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_CELLULAR, NetworkCapabilities.TRANSPORT_ETHERNET)
         private const val EXTRA_SPACE_ID = "extra_space_id"
 
         fun createIntent(context: Context, spaceId: String? = null): Intent =

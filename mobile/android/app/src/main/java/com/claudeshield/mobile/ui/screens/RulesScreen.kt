@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,16 +28,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -59,11 +56,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -72,13 +66,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
 import com.claudeshield.mobile.core.InstalledProxyApp
+import com.claudeshield.mobile.ui.audio.ShieldSoundEngine
 import com.claudeshield.mobile.ui.components.ChipTone
-import com.claudeshield.mobile.ui.components.ShieldBrandMark
 import com.claudeshield.mobile.ui.components.ShieldCard
 import com.claudeshield.mobile.ui.components.ShieldChip
 import com.claudeshield.mobile.ui.components.ShieldPillButton
@@ -88,7 +80,6 @@ import com.claudeshield.mobile.ui.components.ShieldSectionHeader
 import com.claudeshield.mobile.ui.theme.LocalShieldPalette
 import com.claudeshield.mobile.ui.theme.ShieldRadius
 import com.claudeshield.mobile.ui.viewmodel.ShieldUiState
-import com.claudeshield.mobile.ui.viewmodel.subscriptionHost
 import kotlinx.coroutines.delay
 
 @Composable
@@ -102,6 +93,7 @@ fun RulesScreen(
     onRefreshDetectedApps: () -> Unit,
     onStartOneTap: (InstalledProxyApp, String) -> Unit,
     onCopyAndOpenApp: (InstalledProxyApp) -> Unit,
+    onRunVerifyAudit: () -> Unit,
     onCopied: (String) -> Unit,
     onExportFile: () -> Unit,
     onOpenWithApp: () -> Unit,
@@ -115,22 +107,31 @@ fun RulesScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         ShieldSectionHeader(
             title = "一键配置",
-            subtitle = "保留原有节点，自动加上 Claude 防护",
+            subtitle = "保留原有节点，自动加上 Claude 防泄露保护",
             trailing = {
                 ShieldPillButton(text = "重新检测", icon = Icons.Rounded.Refresh, onClick = onRefreshDetectedApps)
             },
         )
 
+        ProtectionStatusBanner(
+            state = state,
+            onVerify = onRunVerifyAudit,
+        )
+
         OneTapSetupCard(
-            apps = managedApps,
+            managedApps = managedApps,
+            allApps = state.installedProxyApps,
             savedSubscription = state.airportSubscription,
             busy = state.oneTap != null,
-            onStart = onStartOneTap,
+            onStartManaged = onStartOneTap,
+            onCopyAndOpenApp = onCopyAndOpenApp,
+            onVerify = onRunVerifyAudit,
+            onNotify = onCopied,
         )
 
         ProtectionSwitchesCard(
@@ -145,7 +146,10 @@ fun RulesScreen(
         AdvancedRulesCard(
             state = state,
             expanded = advancedOpen,
-            onToggleExpanded = { advancedOpen = !advancedOpen },
+            onToggleExpanded = {
+                ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SOFT_TAP)
+                advancedOpen = !advancedOpen
+            },
             onSelectClient = onSelectClient,
             onProxyGroupChanged = onProxyGroupChanged,
             onCopyAndOpenApp = onCopyAndOpenApp,
@@ -153,201 +157,90 @@ fun RulesScreen(
             onExportFile = onExportFile,
             onOpenWithApp = onOpenWithApp,
         )
-        Spacer(modifier = Modifier.height(8.dp))
-    }
-}
-
-/** Real launcher icon of an installed proxy client, so users recognise the target instantly. */
-@Composable
-private fun rememberAppIcon(packageName: String): ImageBitmap? {
-    val context = LocalContext.current
-    return remember(packageName) {
-        runCatching {
-            context.packageManager.getApplicationIcon(packageName).toBitmap(144, 144).asImageBitmap()
-        }.getOrNull()
+        Spacer(modifier = Modifier.height(112.dp))
     }
 }
 
 @Composable
-private fun AppIconTile(app: InstalledProxyApp?, size: Dp) {
-    val palette = LocalShieldPalette.current
-    val icon = app?.let { rememberAppIcon(it.packageName) }
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(RoundedCornerShape(size * 0.26f))
-            .background(palette.recessedTray)
-            .border(1.dp, palette.cardBorder, RoundedCornerShape(size * 0.26f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (icon != null) {
-            Image(bitmap = icon, contentDescription = app?.displayName, modifier = Modifier.size(size))
-        } else {
-            Icon(Icons.Rounded.Bolt, contentDescription = null, tint = palette.subtleLabelColor, modifier = Modifier.size(size * 0.45f))
-        }
-    }
-}
-
-@Composable
-private fun OneTapSetupCard(
-    apps: List<InstalledProxyApp>,
-    savedSubscription: String?,
-    busy: Boolean,
-    onStart: (InstalledProxyApp, String) -> Unit,
+private fun ProtectionStatusBanner(
+    state: ShieldUiState,
+    onVerify: () -> Unit,
 ) {
     val palette = LocalShieldPalette.current
-    val clipboard = LocalClipboardManager.current
-    val haptic = LocalHapticFeedback.current
-    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
-    val target = apps.firstOrNull { it.id == selectedId } ?: apps.firstOrNull()
-    var input by rememberSaveable { mutableStateOf("") }
-    var editing by rememberSaveable(savedSubscription) { mutableStateOf(savedSubscription.isNullOrBlank()) }
+    val report = state.auditReport
+    val passedAll = report != null &&
+        report.grade != "?" &&
+        report.regionSupported &&
+        report.dnsVerified &&
+        !report.dnsLeak &&
+        !report.dnsEcsLeak &&
+        !report.ipv6Leak &&
+        report.ipv6Status == "unreachable"
 
-    ShieldCard(padding = 20.dp, borderColor = palette.accentPillBorder) {
-        // Flow illustration: Claude Shield → target proxy app
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ShieldBrandMark(size = 46.dp)
-            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = palette.claudeTerracotta, modifier = Modifier.size(20.dp))
-            AppIconTile(app = target, size = 46.dp)
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = if (target != null) "写入 ${target.displayName}" else "还没有可写入的代理软件",
-            color = palette.inkPrimary,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.2).sp,
+    val hasLeak = report != null && (report.dnsLeak || report.dnsEcsLeak || report.ipv6Leak || report.ipv6Status == "exposed")
+    val bg = when {
+        passedAll -> palette.jadePillBg
+        hasLeak -> palette.dangerBannerBg
+        else -> palette.amberBannerBg
+    }
+    val border = when {
+        passedAll -> palette.jadePillBorder
+        hasLeak -> palette.dangerBannerBorder
+        else -> palette.amberBannerBorder
+    }
+    val tint = when {
+        passedAll -> palette.safeJade
+        hasLeak -> palette.dangerCrimson
+        else -> palette.warnAmber
+    }
+    val title = when {
+        passedAll -> "当前代理已开启防护 · 无泄露"
+        hasLeak -> "检测到 IPv6 或 DNS 风险，点下方一键加固"
+        report == null -> "尚未检测当前出口防护状态"
+        !report.regionSupported -> "当前出口不在 Claude 支持地区，请切换节点"
+        else -> "部分泄露项未测完，可一键加固后再检测"
+    }
+    val detail = when {
+        passedAll -> "${report?.country.orEmpty()} · 纯净度 ${report?.grade} 级，可直接使用 Aegis"
+        hasLeak -> "开启防泄露规则可屏蔽直连 DNS 与 IPv6 旁路"
+        else -> "点击右侧按钮立即核查是否已生效"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(ShieldRadius.subcard))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(ShieldRadius.subcard))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = if (passedAll) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
         )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = if (target != null) {
-                "节点照旧，Claude 走独立出口，泄露通道全部拦截"
-            } else {
-                "安装 FlClash 或 Clash Meta 后回到这里，一步完成"
-            },
-            color = palette.labelColor,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-        )
-
-        if (target == null) return@ShieldCard
-
-        if (apps.size > 1) {
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                apps.forEach { app ->
-                    val selected = app.id == target.id
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (selected) palette.primaryCtaBg else palette.recessedTray,
-                        border = BorderStroke(1.dp, if (selected) palette.primaryCtaBg else palette.cardBorder),
-                        modifier = Modifier.clickable { selectedId = app.id },
-                    ) {
-                        Text(
-                            text = app.displayName,
-                            color = if (selected) palette.primaryCtaFg else palette.inkPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-        if (!editing && !savedSubscription.isNullOrBlank()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(ShieldRadius.control))
-                    .background(palette.recessedTray)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(Icons.Rounded.Link, contentDescription = null, tint = palette.safeJade, modifier = Modifier.size(18.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("已保存的订阅", color = palette.subtleLabelColor, fontSize = 12.sp)
-                    Text(
-                        text = subscriptionHost(savedSubscription),
-                        color = palette.inkPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = "更换",
-                    color = palette.claudeTerracotta,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            input = ""
-                            editing = true
-                        }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                )
-            }
-        } else {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it.trim() },
-                label = { Text("机场订阅链接") },
-                placeholder = { Text("https://…", fontSize = 14.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(ShieldRadius.control),
-                trailingIcon = {
-                    Row(
-                        modifier = Modifier
-                            .padding(end = 6.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                clipboard.getText()?.text?.trim()?.let { input = it }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = palette.claudeTerracotta, modifier = Modifier.size(16.dp))
-                        Text("粘贴", color = palette.claudeTerracotta, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = palette.claudeTerracotta,
-                    unfocusedBorderColor = palette.cardBorderStrong,
-                    focusedLabelColor = palette.claudeTerracotta,
-                ),
-            )
-            Spacer(modifier = Modifier.height(6.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = "在机场官网或原代理软件里复制，只保存在本机",
-                color = palette.subtleLabelColor,
+                text = title,
+                color = palette.inkPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = detail,
+                color = palette.labelColor,
                 fontSize = 12.sp,
+                lineHeight = 16.5.sp,
             )
         }
-
-        Spacer(modifier = Modifier.height(18.dp))
-        val ready = !busy && (input.isNotBlank() || (!editing && !savedSubscription.isNullOrBlank()))
-        ShieldPrimaryButton(
-            text = "一键写入 ${target.displayName}",
-            icon = Icons.Rounded.Bolt,
-            enabled = ready,
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onStart(target, if (editing) input else "")
-            },
-            containerColor = palette.claudeTerracotta,
-            contentColor = Color.White,
-            height = 52.dp,
-            modifier = Modifier.fillMaxWidth(),
+        ShieldPillButton(
+            text = if (state.auditLoading) "检测中" else "检测",
+            loading = state.auditLoading,
+            tone = if (passedAll) ChipTone.GOOD else ChipTone.ACCENT,
+            onClick = onVerify,
         )
     }
 }
@@ -362,14 +255,14 @@ private fun ProtectionSwitchesCard(
     onToggleTelemetry: (Boolean) -> Unit,
 ) {
     val palette = LocalShieldPalette.current
-    ShieldCard(padding = 18.dp) {
-        Text("防护项目", color = palette.inkPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    ShieldCard(padding = 20.dp) {
+        Text("防护项目", color = palette.inkPrimary, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold)
         Spacer(modifier = Modifier.height(6.dp))
-        RuleToggleRow("拦截 QUIC", "防止 UDP 绕过代理", blockQuic, onToggleQuic)
+        RuleToggleRow("拦截 QUIC", "防止 UDP 绕过代理直连", blockQuic, onToggleQuic)
         HorizontalDivider(color = palette.dividerColor)
-        RuleToggleRow("拦截 IPv6", "防止运营商 IPv6 暴露位置", blockIpv6, onToggleIpv6)
+        RuleToggleRow("拦截 IPv6", "防止运营商 IPv6 暴露真实位置", blockIpv6, onToggleIpv6)
         HorizontalDivider(color = palette.dividerColor)
-        RuleToggleRow("拦截遥测", "屏蔽埋点与错误上报", blockTelemetry, onToggleTelemetry)
+        RuleToggleRow("拦截遥测", "屏蔽客户端埋点与错误上报", blockTelemetry, onToggleTelemetry)
     }
 }
 
@@ -381,11 +274,19 @@ private fun RuleToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val palette = LocalShieldPalette.current
+    val haptic = LocalHapticFeedback.current
+    val toggle: (Boolean) -> Unit = { next ->
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        ShieldSoundEngine.play(
+            if (next) ShieldSoundEngine.UiSound.TOGGLE_ON else ShieldSoundEngine.UiSound.TOGGLE_OFF,
+        )
+        onCheckedChange(next)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 10.dp),
+            .clickable { toggle(!checked) }
+            .padding(vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -395,7 +296,7 @@ private fun RuleToggleRow(
         Spacer(modifier = Modifier.width(12.dp))
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = toggle,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = palette.cardSurface,
                 checkedTrackColor = palette.safeJade,
@@ -435,12 +336,12 @@ private fun AdvancedRulesCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onToggleExpanded)
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("手动配置", color = palette.inkPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text("Shadowrocket、sing-box 等，复制规则自行粘贴", color = palette.subtleLabelColor, fontSize = 12.5.sp)
+                Text("手动配置与规则源码", color = palette.inkPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("Shadowrocket、sing-box、Surge、Loon 规则预览与导出", color = palette.subtleLabelColor, fontSize = 12.5.sp)
             }
             Icon(
                 Icons.Rounded.ExpandMore,
@@ -456,7 +357,7 @@ private fun AdvancedRulesCard(
             exit = shrinkVertically() + fadeOut(),
         ) {
             Column(
-                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 HorizontalDivider(color = palette.dividerColor)
@@ -475,7 +376,10 @@ private fun AdvancedRulesCard(
                             shape = RoundedCornerShape(999.dp),
                             color = if (selected) palette.primaryCtaBg else palette.recessedTray,
                             border = BorderStroke(1.dp, if (selected) palette.primaryCtaBg else palette.cardBorder),
-                            modifier = Modifier.clickable { onSelectClient(id) },
+                            modifier = Modifier.clickable {
+                                ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SOFT_TAP)
+                                onSelectClient(id)
+                            },
                         ) {
                             Text(
                                 text = label,

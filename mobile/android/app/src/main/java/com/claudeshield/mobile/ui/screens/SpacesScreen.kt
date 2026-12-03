@@ -33,7 +33,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -47,6 +46,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.claudeshield.mobile.core.MobileSpaceConfig
 import com.claudeshield.mobile.core.MobileSpaceUpsertInput
+import com.claudeshield.mobile.ui.audio.ShieldSoundEngine
 import com.claudeshield.mobile.ui.components.ChipTone
 import com.claudeshield.mobile.ui.components.ShieldCard
 import com.claudeshield.mobile.ui.components.ShieldChip
@@ -88,8 +91,8 @@ fun SpacesScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         ShieldSectionHeader(
             title = "多身份隔离空间",
@@ -100,24 +103,15 @@ fun SpacesScreen(
             },
             trailing = {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(
+                    SpaceCardIconAction(
+                        icon = Icons.Rounded.QrCodeScanner,
+                        description = "扫码导入空间基准",
+                        tint = palette.inkPrimary,
                         onClick = onImportSpaceQr,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(palette.recessedTray)
-                            .border(1.dp, palette.cardBorder, CircleShape),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCodeScanner,
-                            contentDescription = "扫码导入空间基准",
-                            tint = palette.inkPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                    )
                     ShieldPillButton(
                         text = "新建空间",
                         icon = Icons.Rounded.Add,
@@ -189,7 +183,7 @@ fun SpacesScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(112.dp))
     }
 
     purifyTarget?.let { target ->
@@ -280,7 +274,7 @@ private fun SpaceItemCard(
 
     ShieldCard(
         borderColor = if (isActive) accent.copy(alpha = 0.55f) else palette.cardBorder,
-        padding = 16.dp,
+        padding = 20.dp,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -306,7 +300,7 @@ private fun SpaceItemCard(
                         Text(
                             text = space.name,
                             color = palette.inkPrimary,
-                            fontSize = 16.sp,
+                            fontSize = 16.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -320,12 +314,12 @@ private fun SpaceItemCard(
                     Text(
                         text = "${space.countryCode.ifBlank { "US" }} · ${space.targetTz}",
                         color = palette.subtleLabelColor,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                     )
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SpaceCardIconAction(Icons.Rounded.QrCode2, "导出二维码", palette.labelColor, onExportQr)
                 SpaceCardIconAction(Icons.Rounded.Edit, "编辑", palette.labelColor, onEdit)
                 if (!space.isPrimary && !isActive) {
@@ -334,15 +328,14 @@ private fun SpaceItemCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(ShieldRadius.control))
+                .clip(RoundedCornerShape(ShieldRadius.subcard))
                 .background(palette.recessedTray)
-                .border(1.dp, palette.cardBorder, RoundedCornerShape(ShieldRadius.control))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .border(1.dp, palette.cardBorder, RoundedCornerShape(ShieldRadius.subcard))
+                .padding(horizontal = 14.dp, vertical = 6.dp),
         ) {
             val anchor = space.expectedIp.ifBlank { "自动跟随当前合规出口" }
             val upstream = when (space.upstreamKind) {
@@ -359,7 +352,7 @@ private fun SpaceItemCard(
             SpaceMetaRow("体检准入门槛", "≥ ${space.minPurityScore} 分")
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -368,7 +361,7 @@ private fun SpaceItemCard(
                 ShieldSecondaryButton(
                     text = "切换至此空间",
                     onClick = onActivate,
-                    height = 42.dp,
+                    height = 44.dp,
                     modifier = Modifier.weight(1f),
                 )
             } else {
@@ -376,7 +369,7 @@ private fun SpaceItemCard(
                     text = "用 Aegis 打开",
                     icon = Icons.Rounded.Public,
                     onClick = onLaunchAegis,
-                    height = 42.dp,
+                    height = 44.dp,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -388,7 +381,7 @@ private fun SpaceItemCard(
                 borderColor = palette.amberBannerBorder,
                 containerColor = palette.amberBannerBg,
                 onClick = onPurify,
-                height = 42.dp,
+                height = 44.dp,
             )
         }
     }
@@ -396,20 +389,27 @@ private fun SpaceItemCard(
 
 @Composable
 private fun SpaceCardIconAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     description: String,
     tint: Color,
     onClick: () -> Unit,
 ) {
     val palette = LocalShieldPalette.current
-    IconButton(
-        onClick = onClick,
+    val haptic = LocalHapticFeedback.current
+    Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(36.dp)
             .clip(CircleShape)
-            .background(palette.recessedTray),
+            .background(palette.recessedTray)
+            .border(1.dp, palette.cardBorder, CircleShape)
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SOFT_TAP)
+                onClick()
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(17.dp))
     }
 }
 
@@ -417,15 +417,17 @@ private fun SpaceCardIconAction(
 private fun SpaceMetaRow(label: String, value: String, mono: Boolean = false) {
     val palette = LocalShieldPalette.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text = label, color = palette.subtleLabelColor, fontSize = 11.5.sp)
+        Text(text = label, color = palette.subtleLabelColor, fontSize = 13.sp)
         Text(
             text = value,
             color = palette.inkPrimary,
-            fontSize = 11.5.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
             maxLines = 1,

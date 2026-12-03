@@ -1,11 +1,13 @@
 package com.claudeshield.mobile.aegis
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.net.Uri
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -123,6 +126,12 @@ fun AegisBrowserScreen(
     var canGoForward by remember { mutableStateOf(false) }
     var pageProgress by remember { mutableIntStateOf(100) }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
+    var pageError by remember(state.phase, state.space?.id, state.containerEpoch) { mutableStateOf<AegisPageError?>(null) }
+    val reload = {
+        pageError = null
+        activeWebView?.reload()
+        Unit
+    }
     var showPurifyDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
@@ -130,7 +139,8 @@ fun AegisBrowserScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvasBg)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
         AegisToolbar(
             state = state,
@@ -153,7 +163,7 @@ fun AegisBrowserScreen(
             onForward = { activeWebView?.goForward() },
             onReload = {
                 if (state.phase == AegisGatePhase.ALLOWED) {
-                    activeWebView?.reload()
+                    reload()
                 } else {
                     onRetryVerification()
                 }
@@ -246,7 +256,11 @@ fun AegisBrowserScreen(
                                     canGoForward = forward
                                 },
                                 onProgressChanged = { pageProgress = it },
+                                onPageError = { pageError = it },
                             )
+                            pageError?.let { error ->
+                                ConnectionErrorView(error, reload, onRetryVerification)
+                            }
                         }
                     }
                 }
@@ -295,13 +309,8 @@ private fun AegisToolbar(
 ) {
     val palette = LocalShieldPalette.current
     val space = state.space
-    val spaceDot = palette.spaceAccent(space?.color ?: "jade")
-    val exitText = state.quickCheck?.exitIp?.takeIf { it.isNotBlank() && it != "无法连通" }
-    val gateText = when {
-        state.phase == AegisGatePhase.ALLOWED && exitText != null -> "$exitText · ${strings.gateAllowedSuffix}"
-        state.phase == AegisGatePhase.INTERCEPTED -> strings.gateIntercepted
-        else -> strings.gateVerifying
-    }
+    val allowed = state.phase == AegisGatePhase.ALLOWED
+    val exitText = state.quickCheck?.exitIp?.takeIf { allowed && it.isNotBlank() && it != "无法连通" }
 
     Column(
         modifier = Modifier
@@ -329,13 +338,9 @@ private fun AegisToolbar(
                     )
                 }
                 ShieldChip(
-                    text = "${space?.name ?: strings.defaultSpaceName} · $gateText",
-                    tone = when (state.phase) {
-                        AegisGatePhase.ALLOWED -> ChipTone.GOOD
-                        AegisGatePhase.INTERCEPTED -> ChipTone.WARN
-                        AegisGatePhase.VERIFYING -> ChipTone.NEUTRAL
-                    },
-                    dotColor = spaceDot,
+                    text = "${space?.name ?: strings.defaultSpaceName} · ${exitText ?: "待核验"}",
+                    tone = if (allowed) ChipTone.GOOD else ChipTone.WARN,
+                    dotColor = if (allowed) palette.safeJade else palette.warnAmber,
                 )
             }
 
@@ -623,6 +628,26 @@ private fun LaunchGuardInterceptionView(
     }
 }
 
+private data class AegisPageError(val code: Int, val reason: String)
+
+@Composable
+private fun ConnectionErrorView(error: AegisPageError, onReload: () -> Unit, onVerify: () -> Unit) {
+    val palette = LocalShieldPalette.current
+    Box(Modifier.fillMaxSize().background(palette.canvasBg).padding(20.dp), contentAlignment = Alignment.Center) {
+        ShieldCard(padding = 20.dp) {
+            Text("暂时无法打开网页", color = palette.inkPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Spacer(Modifier.height(8.dp))
+            Text(error.reason, color = palette.labelColor)
+            Text("错误代码：${error.code}", color = palette.subtleLabelColor, fontSize = 12.sp)
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ShieldPrimaryButton(text = "重新加载", onClick = onReload, modifier = Modifier.weight(1f))
+                ShieldSecondaryButton(text = "重新核验通道", onClick = onVerify, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun AegisIsolatedWebView(
@@ -633,6 +658,7 @@ private fun AegisIsolatedWebView(
     onProfileAttachmentFailed: (String) -> Unit,
     onUrlChanged: (url: String, canBack: Boolean, canForward: Boolean) -> Unit,
     onProgressChanged: (Int) -> Unit,
+    onPageError: (AegisPageError?) -> Unit,
 ) {
     var createdWebView by remember { mutableStateOf<WebView?>(null) }
 
@@ -684,7 +710,7 @@ private fun AegisIsolatedWebView(
                 }
 
                 CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -711,17 +737,35 @@ private fun AegisIsolatedWebView(
                             view?.loadUrl(upgraded, AEGIS_NAV_HEADERS)
                             return true
                         }
-                        if (scheme != "https") {
-                            return true
+                        return scheme != "https"
+                    }
+
+                    private var failed = false
+
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        failed = false
+                        view?.visibility = View.VISIBLE
+                        onPageError(null)
+                    }
+
+                    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                        if (request?.isForMainFrame != true || error == null) return
+                        failed = true
+                        view?.visibility = View.INVISIBLE
+                        val reason = when (error.errorCode) {
+                            ERROR_TIMEOUT -> "网站响应超时，请稍后重试。"
+                            ERROR_HOST_LOOKUP -> "找不到网站，请检查网址和网络连接。"
+                            ERROR_FAILED_SSL_HANDSHAKE -> "无法与网站建立安全连接，请检查网址后重试。"
+                            else -> "安全通道暂时无法连通目标站点，请确认代理节点可用后重试。"
                         }
-                        if (request.isForMainFrame) {
-                            view?.loadUrl(uri.toString(), AEGIS_NAV_HEADERS)
-                            return true
-                        }
-                        return false
+                        onUrlChanged(request.url.toString(), view?.canGoBack() == true, view?.canGoForward() == true)
+                        onPageError(AegisPageError(error.errorCode, reason))
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
+                        // Chromium also finishes its built-in error document after onReceivedError.
+                        if (failed) return
+                        onPageError(null)
                         if (url != null && view != null) {
                             onUrlChanged(url, view.canGoBack(), view.canGoForward())
                         }

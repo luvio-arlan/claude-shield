@@ -1,7 +1,6 @@
 package com.claudeshield.mobile.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,8 +63,8 @@ fun PurityScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         ShieldSectionHeader(
             title = "纯净度",
@@ -82,21 +81,21 @@ fun PurityScreen(
         )
 
         if (report == null) {
-            ShieldCard(padding = 22.dp) {
+            ShieldCard(padding = 24.dp) {
                 Text(
                     text = "还没有检测过",
                     color = palette.inkPrimary,
-                    fontSize = 16.5.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "约 10 秒，检查出口地区、风控评分、DNS 与 IPv6 泄露、时区。",
+                    text = "约 10 秒，检查出口地区、风控评分、DNS 与 IPv6 泄露、时区一致性。",
                     color = palette.labelColor,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
                 )
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(18.dp))
                 ShieldPrimaryButton(
                     text = if (state.auditLoading) "正在检测…" else "开始检测",
                     icon = Icons.Rounded.Refresh,
@@ -106,17 +105,23 @@ fun PurityScreen(
                 )
             }
             NetworkOnlyBanner()
+            Spacer(modifier = Modifier.height(112.dp))
             return
         }
 
         // Hero Score Summary Card
-        ShieldCard(padding = 18.dp) {
+        ShieldCard(padding = 20.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                PurityScoreRing(score = report.purityScore, grade = report.grade, diameter = 88.dp)
+                PurityScoreRing(
+                    score = report.purityScore,
+                    grade = report.grade,
+                    diameter = 92.dp,
+                    loading = state.auditLoading,
+                )
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -124,13 +129,13 @@ fun PurityScreen(
                     Text(
                         text = report.verdict,
                         color = palette.inkPrimary,
-                        fontSize = 16.sp,
+                        fontSize = 16.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = report.exitIp,
                         color = palette.labelColor,
-                        fontSize = 13.sp,
+                        fontSize = 13.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -148,26 +153,26 @@ fun PurityScreen(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = report.riskHeadline,
                 color = palette.inkPrimary,
-                fontSize = 12.5.sp,
-                lineHeight = 18.5.sp,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(ShieldRadius.control))
                     .background(palette.recessedTray)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
             )
         }
 
         FraudIntelCard(report = report)
-        LeakCheckCard(report = report)
+        LeakCheckCard(report = report, loading = state.auditLoading, onRetest = onRunAudit)
         TimezoneAlignmentCard(report = report)
 
         if (report.factors.isNotEmpty()) {
-            ShieldCard(padding = 16.dp) {
+            ShieldCard(padding = 20.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -176,18 +181,18 @@ fun PurityScreen(
                     Text(
                         text = "评分明细",
                         color = palette.inkPrimary,
-                        fontSize = 15.5.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     ShieldChip(text = "${report.factors.size} 项", tone = ChipTone.NEUTRAL)
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 report.factors.forEachIndexed { idx, factor ->
                     RiskFactorRow(factor = factor)
                     if (idx < report.factors.lastIndex) {
                         HorizontalDivider(
                             color = palette.dividerColor,
-                            modifier = Modifier.padding(vertical = 10.dp),
+                            modifier = Modifier.padding(vertical = 11.dp),
                         )
                     }
                 }
@@ -197,18 +202,18 @@ fun PurityScreen(
         NetworkOnlyBanner(
             text = report.networkOnlyNotice.ifBlank { RiskScale.NETWORK_ONLY_DISCLAIMER },
         )
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(112.dp))
     }
 }
 
 @Composable
 private fun FraudIntelCard(report: MobileAuditReport) {
     val palette = LocalShieldPalette.current
-    ShieldCard(padding = 18.dp) {
+    ShieldCard(padding = 20.dp) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("风控评分", color = palette.inkPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("越低越干净", color = palette.subtleLabelColor, fontSize = 12.5.sp)
+                Text("分数越低代表出口越干净", color = palette.subtleLabelColor, fontSize = 12.5.sp)
             }
             val fused = report.combinedFraudScore
             ShieldChip(
@@ -221,13 +226,13 @@ private fun FraudIntelCard(report: MobileAuditReport) {
                 },
             )
         }
-        Spacer(modifier = Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Spacer(modifier = Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             IntelMetricTile("Scamalytics", report.scamalyticsScore, Modifier.weight(1f))
             IntelMetricTile("ProxyCheck", report.proxycheckRisk, Modifier.weight(1f))
         }
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             IntelMetricTile("IPQuery", report.ipqueryRisk, Modifier.weight(1f))
             IntelMetricTile("IPPure", report.ippureFraudScore, Modifier.weight(1f))
         }
@@ -247,36 +252,42 @@ private fun IntelMetricTile(label: String, score: Long?, modifier: Modifier = Mo
         modifier = modifier
             .clip(RoundedCornerShape(ShieldRadius.subcard))
             .background(palette.recessedTray)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(text = label, color = palette.labelColor, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 text = score?.toString() ?: "—",
                 color = valueColor,
-                fontSize = 26.sp,
+                fontSize = 27.sp,
                 fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
             )
             if (score != null) {
                 Text(
                     text = "/100",
                     color = palette.subtleLabelColor,
                     fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
                     modifier = Modifier.padding(start = 3.dp, bottom = 4.dp),
                 )
             }
         }
         ShieldProgressBar(
             progress = score?.let { (it.coerceIn(0L, 100L) / 100f) } ?: 0f,
-            height = 4.dp,
+            height = 5.dp,
             fillColors = listOf(valueColor, valueColor),
         )
     }
 }
 
 @Composable
-private fun LeakCheckCard(report: MobileAuditReport) {
+private fun LeakCheckCard(
+    report: MobileAuditReport,
+    loading: Boolean,
+    onRetest: () -> Unit,
+) {
     val palette = LocalShieldPalette.current
     val (dnsLabel, dnsTone) = when {
         report.dnsEcsLeak -> "有泄露" to ChipTone.DANGER
@@ -289,15 +300,30 @@ private fun LeakCheckCard(report: MobileAuditReport) {
         report.ipv6Status == "unreachable" -> "unreachable"
         else -> "inconclusive"
     }
-    ShieldCard(padding = 18.dp) {
-        Text("泄露检测", color = palette.inkPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+    ShieldCard(padding = 20.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("泄露检测", color = palette.inkPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            if (!report.dnsVerified || ipv6Status == "inconclusive") {
+                ShieldPillButton(
+                    text = if (loading) "重测中" else "重测",
+                    icon = Icons.Rounded.Refresh,
+                    loading = loading,
+                    tone = ChipTone.WARN,
+                    onClick = onRetest,
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(6.dp))
         LeakRow(
             title = "DNS 解析",
             detail = when {
                 report.dnsEcsLeak -> "解析请求带出了真实位置"
                 report.dnsLeak -> "解析走了本地网络"
-                !report.dnsVerified -> "没测完，开启代理后重试"
+                !report.dnsVerified -> "未能完成检测，请开启代理后点击重测"
                 else -> report.dnsGeo ?: report.dnsIp ?: "解析在出口所在地完成"
             },
             label = dnsLabel,
@@ -307,9 +333,9 @@ private fun LeakCheckCard(report: MobileAuditReport) {
         LeakRow(
             title = "IPv6 直连",
             detail = when (ipv6Status) {
-                "exposed" -> report.ipv6ExposedIp ?: "检测到 IPv6 直连"
-                "unreachable" -> "没有 IPv6 直连"
-                else -> "没测完，开启代理后重试"
+                "exposed" -> report.ipv6ExposedIp ?: "检测到 IPv6 直连暴露真实网络"
+                "unreachable" -> "未检测到 IPv6 直连通道"
+                else -> "当前网络下未能确认，请开启代理后点上方重测"
             },
             label = when (ipv6Status) {
                 "exposed" -> "有泄露"
@@ -331,7 +357,7 @@ private fun LeakRow(title: String, detail: String, label: String, tone: ChipTone
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
+            .padding(vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -364,7 +390,7 @@ private val TZ_CITY_CN = mapOf(
 private fun TimezoneAlignmentCard(report: MobileAuditReport) {
     val palette = LocalShieldPalette.current
     val aligned = report.timezoneAligned
-    ShieldCard(padding = 18.dp) {
+    ShieldCard(padding = 20.dp) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 imageVector = Icons.Rounded.Schedule,
@@ -373,21 +399,21 @@ private fun TimezoneAlignmentCard(report: MobileAuditReport) {
                 modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text("时区", color = palette.inkPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("时区对照", color = palette.inkPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             ShieldChip(text = if (aligned) "一致" else "不一致", tone = if (aligned) ChipTone.GOOD else ChipTone.WARN)
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(16.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(ShieldRadius.subcard))
                 .background(palette.recessedTray)
-                .padding(vertical = 14.dp),
+                .padding(vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TimezoneTile("手机", timezoneCity(report.deviceTimezone), Modifier.weight(1f))
-            Box(modifier = Modifier.width(1.dp).height(34.dp).background(palette.dividerColor))
-            TimezoneTile("出口", timezoneCity(report.ipTimezone), Modifier.weight(1f))
+            TimezoneTile("手机当前", timezoneCity(report.deviceTimezone), Modifier.weight(1f))
+            Box(modifier = Modifier.width(1.dp).height(36.dp).background(palette.dividerColor))
+            TimezoneTile("出口地区", timezoneCity(report.ipTimezone), Modifier.weight(1f))
         }
         if (!aligned) {
             Spacer(modifier = Modifier.height(12.dp))
@@ -443,21 +469,21 @@ private fun RiskFactorRow(factor: RiskFactor) {
             Text(
                 text = factor.title,
                 color = palette.inkPrimary,
-                fontSize = 13.5.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 text = factor.detail,
                 color = palette.labelColor,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
             )
         }
         if (factor.penalty != 0) {
             Text(
                 text = "${factor.penalty}",
                 color = dotColor,
-                fontSize = 12.5.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
             )

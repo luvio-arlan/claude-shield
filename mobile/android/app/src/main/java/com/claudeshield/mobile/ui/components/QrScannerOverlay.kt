@@ -2,6 +2,7 @@ package com.claudeshield.mobile.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -16,17 +17,21 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Canvas
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -68,21 +73,22 @@ import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.claudeshield.mobile.ui.audio.ShieldSoundEngine
 import com.claudeshield.mobile.ui.theme.ShieldRadius
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.ResultPoint
@@ -90,24 +96,31 @@ import com.journeyapps.barcodescanner.BarcodeCallback
 import com.journeyapps.barcodescanner.BarcodeResult
 import com.journeyapps.barcodescanner.BarcodeView
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
+import com.journeyapps.barcodescanner.camera.CenterCropStrategy
 import kotlinx.coroutines.delay
 
 private val BoardEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
- * Flagship BoardUI Full-Screen Precision QR Scanner with custom optical cutout,
- * breathing terracotta/jade corner brackets, 60fps volumetric scan curtain, torch toggle,
- * lock-on haptic celebration, and 1-tap clipboard/manual link fallback.
+ * Flagship BoardUI Full-Screen Precision QR Scanner mounted directly inside MainActivity's root Box
+ * (zero Dialog window inset quirks), with responsive 3-zone layout, CenterCropStrategy camera fit,
+ * optical cutout, Liquid Glass bottom action pill bar, haptics, and procedural lock-on acoustics.
  */
 @Composable
 fun ShieldQrScannerOverlay(
     onScanned: (String) -> Unit,
     onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    BackHandler(onBack = {
+        ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SHEET_CLOSE)
+        onDismiss()
+    })
 
     var hasPermission by remember {
         mutableStateOf(
@@ -121,6 +134,7 @@ fun ShieldQrScannerOverlay(
     }
 
     LaunchedEffect(Unit) {
+        ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SHEET_OPEN)
         if (!hasPermission) {
             permissionLauncher.launch(Manifest.permission.CAMERA)
         }
@@ -135,6 +149,7 @@ fun ShieldQrScannerOverlay(
     LaunchedEffect(lockedValue) {
         val code = lockedValue ?: return@LaunchedEffect
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SUCCESS_CHIME)
         delay(360L)
         onScanned(code)
     }
@@ -157,63 +172,67 @@ fun ShieldQrScannerOverlay(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
+    val rootInteraction = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0A0C))
+            .clickable(interactionSource = rootInteraction, indication = null, onClick = {})
+            .pointerInput(Unit) { detectHorizontalDragGestures { _, _ -> } },
     ) {
-        Box(
+        // 1. Edge-to-edge camera preview with CenterCropStrategy (zero aspect distortion)
+        if (hasPermission) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    BarcodeView(ctx).apply {
+                        previewScalingStrategy = CenterCropStrategy()
+                        decoderFactory = DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE))
+                        decodeSingle(object : BarcodeCallback {
+                            override fun barcodeResult(result: BarcodeResult?) {
+                                val text = result?.text?.trim().orEmpty()
+                                if (text.isNotEmpty() && lockedValue == null) {
+                                    lockedValue = text
+                                    pause()
+                                }
+                            }
+
+                            override fun possibleResultPoints(resultPoints: MutableList<ResultPoint>?) = Unit
+                        })
+                        barcodeViewRef = this
+                        resume()
+                    }
+                },
+                update = { view ->
+                    runCatching { view.setTorch(torchEnabled) }
+                },
+            )
+        }
+
+        // 2. Responsive 3-zone layout (Top Bar · Centered Viewfinder + Caption · Bottom Liquid Glass Dock)
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0A0A0C)),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (hasPermission) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        BarcodeView(ctx).apply {
-                            decoderFactory = DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE))
-                            decodeSingle(object : BarcodeCallback {
-                                override fun barcodeResult(result: BarcodeResult?) {
-                                    val text = result?.text?.trim().orEmpty()
-                                    if (text.isNotEmpty() && lockedValue == null) {
-                                        lockedValue = text
-                                        pause()
-                                    }
-                                }
-
-                                override fun possibleResultPoints(resultPoints: MutableList<ResultPoint>?) = Unit
-                            })
-                            barcodeViewRef = this
-                            resume()
-                        }
-                    },
-                    update = { view ->
-                        runCatching { view.setTorch(torchEnabled) }
-                    },
-                )
-            }
-
-            // Optical Aperture Cutout + Luminous Corner Brackets + Volumetric Laser Curtain
-            PrecisionViewfinderOverlay(
-                locked = lockedValue != null,
-                modifier = Modifier.fillMaxSize(),
-            )
-
-            // Top bar: close · title · torch
+            // Zone 1: Top bar (close · title · torch)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .background(Color.Black.copy(alpha = 0.62f))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 ScannerRoundButton(
                     icon = Icons.Rounded.Close,
                     label = "关闭扫码",
                     active = false,
-                    onClick = onDismiss,
+                    onClick = {
+                        ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SHEET_CLOSE)
+                        onDismiss()
+                    },
                     modifier = Modifier.align(Alignment.CenterStart),
                 )
                 Text(
@@ -227,21 +246,102 @@ fun ShieldQrScannerOverlay(
                     icon = if (torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
                     label = "手电筒",
                     active = torchEnabled,
-                    onClick = { if (hasPermission) torchEnabled = !torchEnabled },
+                    onClick = {
+                        if (hasPermission) {
+                            torchEnabled = !torchEnabled
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            ShieldSoundEngine.play(
+                                if (torchEnabled) ShieldSoundEngine.UiSound.TOGGLE_ON else ShieldSoundEngine.UiSound.TOGGLE_OFF,
+                            )
+                        }
+                    },
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
 
-            // Caption anchored right below the viewfinder (same geometry as the canvas)
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val side = minOf(maxWidth * 0.68f, 260.dp)
-                val frameTop = (maxHeight - side) / 2 - ViewfinderLift
+            // Zone 2: Flexible optical aperture stage (guarantees zero overlap with top bar or bottom dock)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                val frameSide = minOf(maxWidth * 0.68f, maxHeight * 0.56f, 256.dp).coerceAtLeast(160.dp)
+                val captionSpace = 68.dp
+                val frameTop = ((maxHeight - frameSide - captionSpace) / 2f).coerceAtLeast(16.dp)
+
+                PrecisionViewfinderOverlay(
+                    locked = lockedValue != null,
+                    frameSideDp = frameSide,
+                    frameTopDp = frameTop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                // Permission prompt or lock-on check inside the aperture center
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = frameTop)
+                        .size(frameSide),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!hasPermission) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xF0181715))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                                .padding(18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("需要相机权限", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "也可以用下方「粘贴链接」",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 12.5.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                            ShieldPrimaryButton(
+                                text = "允许使用相机",
+                                onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                                containerColor = Color(0xFFE58C6D),
+                                contentColor = Color(0xFF161513),
+                                height = 42.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = lockedValue != null,
+                        enter = fadeIn(tween(180, easing = BoardEaseOut)) + scaleIn(
+                            initialScale = 0.85f,
+                            animationSpec = tween(220, easing = BoardEaseOut),
+                        ),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF38D59A)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Check, contentDescription = "已识别", tint = Color.White, modifier = Modifier.size(40.dp))
+                        }
+                    }
+                }
+
+                // Caption anchored right below the aperture
                 Column(
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(top = (frameTop + side + 28.dp).coerceAtLeast(0.dp)),
+                        .padding(top = frameTop + frameSide + 20.dp, start = 20.dp, end = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
                         text = if (lockedValue != null) "已识别" else "对准电脑上的二维码",
@@ -250,80 +350,28 @@ fun ShieldQrScannerOverlay(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "支持手机体检码和空间码",
-                        color = Color.White.copy(alpha = 0.6f),
+                        text = "支持手机体检码和空间基准码",
+                        color = Color.White.copy(alpha = 0.65f),
                         fontSize = 13.sp,
                     )
                 }
             }
 
-            // Center: permission prompt or lock-on badge
+            // Zone 3: Bottom Liquid Glass Action Pill Dock (never clips on any OEM / gesture nav)
             Box(
-                modifier = Modifier.align(Alignment.Center),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (!hasPermission) {
-                    Column(
-                        modifier = Modifier
-                            .width(260.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xF0181715))
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("需要相机权限", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "也可以用下方「粘贴链接」",
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center,
-                        )
-                        ShieldPrimaryButton(
-                            text = "允许使用相机",
-                            onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                            containerColor = Color(0xFFE58C6D),
-                            contentColor = Color(0xFF161513),
-                            height = 44.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = lockedValue != null,
-                    enter = fadeIn(tween(180, easing = BoardEaseOut)) + scaleIn(
-                        initialScale = 0.85f,
-                        animationSpec = tween(220, easing = BoardEaseOut),
-                    ),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF38D59A)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Check, contentDescription = "已识别", tint = Color.White, modifier = Modifier.size(40.dp))
-                    }
-                }
-            }
-
-            // Bottom actions (WeChat-style round buttons) or inline manual input
-            Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 if (showManualInput) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xF0181715))
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color(0xE81C1A18))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))
                             .padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -339,7 +387,7 @@ fun ShieldQrScannerOverlay(
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,
                                 focusedBorderColor = Color(0xFFE58C6D),
-                                unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
                             ),
                         )
                         ShieldPrimaryButton(
@@ -350,23 +398,60 @@ fun ShieldQrScannerOverlay(
                             },
                             containerColor = Color(0xFFE58C6D),
                             contentColor = Color(0xFF161513),
-                            height = 52.dp,
+                            height = 50.dp,
                         )
                     }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(56.dp)) {
-                        ScannerActionButton(
+                    val pillShape = RoundedCornerShape(26.dp)
+                    Row(
+                        modifier = Modifier
+                            .clip(pillShape)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color(0xCC292521),
+                                        Color(0xD9171513),
+                                    ),
+                                ),
+                            )
+                            .border(
+                                width = 1.dp,
+                                brush = Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.30f),
+                                        Color.White.copy(alpha = 0.08f),
+                                    ),
+                                ),
+                                shape = pillShape,
+                            )
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LiquidGlassScannerAction(
                             icon = Icons.Rounded.ContentPaste,
                             label = "粘贴链接",
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SOFT_TAP)
                                 val clip = clipboard.getText()?.text?.trim().orEmpty()
                                 if (clip.isNotEmpty()) lockedValue = clip else showManualInput = true
                             },
                         )
-                        ScannerActionButton(
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(30.dp)
+                                .background(Color.White.copy(alpha = 0.16f)),
+                        )
+                        LiquidGlassScannerAction(
                             icon = Icons.Rounded.Keyboard,
                             label = "手动输入",
-                            onClick = { showManualInput = true },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SOFT_TAP)
+                                showManualInput = true
+                            },
                         )
                     }
                 }
@@ -374,8 +459,6 @@ fun ShieldQrScannerOverlay(
         }
     }
 }
-
-private val ViewfinderLift = 60.dp
 
 @Composable
 private fun ScannerRoundButton(
@@ -390,39 +473,53 @@ private fun ScannerRoundButton(
         modifier = modifier
             .size(42.dp)
             .clip(CircleShape)
-            .background(if (active) Color(0xFFE58C6D) else Color.Black.copy(alpha = 0.45f)),
+            .background(if (active) Color(0xFFE58C6D) else Color.White.copy(alpha = 0.14f))
+            .border(1.dp, Color.White.copy(alpha = if (active) 0.30f else 0.18f), CircleShape),
     ) {
         Icon(icon, contentDescription = label, tint = if (active) Color(0xFF161513) else Color.White, modifier = Modifier.size(20.dp))
     }
 }
 
 @Composable
-private fun ScannerActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Column(
+private fun LiquidGlassScannerAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
-            .padding(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .size(36.dp)
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.14f))
-                .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
         }
-        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
 @Composable
 private fun PrecisionViewfinderOverlay(
     locked: Boolean,
+    frameSideDp: androidx.compose.ui.unit.Dp,
+    frameTopDp: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
 ) {
     val infinite = rememberInfiniteTransition(label = "scannerMotion")
@@ -437,7 +534,7 @@ private fun PrecisionViewfinderOverlay(
     )
     val breathe by infinite.animateFloat(
         initialValue = 1.0f,
-        targetValue = 1.018f,
+        targetValue = 1.016f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1600, easing = BoardEaseOut),
             repeatMode = RepeatMode.Reverse,
@@ -456,10 +553,11 @@ private fun PrecisionViewfinderOverlay(
     )
 
     Canvas(modifier = modifier) {
-        val baseBox = minOf(size.width * 0.68f, 260.dp.toPx())
+        val baseBox = frameSideDp.toPx()
         val boxSide = baseBox * lockScale
+        val centerY = frameTopDp.toPx() + baseBox / 2f
         val left = (size.width - boxSide) / 2f
-        val top = (size.height - boxSide) / 2f - ViewfinderLift.toPx()
+        val top = centerY - boxSide / 2f
         val corner = 24.dp.toPx()
 
         // Dimmed vignette with sharp EvenOdd rounded cutout
@@ -515,28 +613,24 @@ private fun PrecisionViewfinderOverlay(
         val stroke = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val glowStroke = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val corners = listOf(
-            // Top-left
             Path().apply {
                 moveTo(left, top + arm)
                 lineTo(left, top + corner)
                 quadraticTo(left, top, left + corner, top)
                 lineTo(left + arm, top)
             },
-            // Top-right
             Path().apply {
                 moveTo(left + boxSide - arm, top)
                 lineTo(left + boxSide - corner, top)
                 quadraticTo(left + boxSide, top, left + boxSide, top + corner)
                 lineTo(left + boxSide, top + arm)
             },
-            // Bottom-left
             Path().apply {
                 moveTo(left, top + boxSide - arm)
                 lineTo(left, top + boxSide - corner)
                 quadraticTo(left, top + boxSide, left + corner, top + boxSide)
                 lineTo(left + arm, top + boxSide)
             },
-            // Bottom-right
             Path().apply {
                 moveTo(left + boxSide - arm, top + boxSide)
                 lineTo(left + boxSide - corner, top + boxSide)

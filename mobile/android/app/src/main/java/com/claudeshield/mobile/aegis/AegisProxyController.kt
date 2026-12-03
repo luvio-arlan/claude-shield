@@ -249,7 +249,7 @@ object AegisProxyController {
                 // #023: removeImplicitRules() removes Chromium's implicit localhost/loopback bypass
                 // so every destination (including local/private probes) must traverse MobileProxyGate.
                 val config = ProxyConfig.Builder()
-                    .addProxyRule("127.0.0.1:$gatePort")
+                    .addProxyRule("http://127.0.0.1:$gatePort")
                     .removeImplicitRules()
                     .build()
                 val directExecutor = Executor { runnable -> runnable.run() }

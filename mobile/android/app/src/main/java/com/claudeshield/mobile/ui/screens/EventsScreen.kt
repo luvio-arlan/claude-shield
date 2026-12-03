@@ -93,12 +93,12 @@ fun EventsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("守护记录", color = palette.inkPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
-            Text("所有记录只保存在这台手机上", color = palette.subtleLabelColor, fontSize = 13.5.sp)
+            Text("所有记录只保存在这台手机上 · 点击卡面聆听九品声景", color = palette.subtleLabelColor, fontSize = 13.sp)
         }
 
         GuardianIdCard(
@@ -107,7 +107,7 @@ fun EventsScreen(
             holderLabel = "已守护 ${summary.guardedDays} 天",
             holderLevel = state.guardianRank.level,
             interactiveTilt = true,
-            onClick = { openGallery(worn.level) },
+            showAudioCue = true,
         )
 
         if (state.guardianSerial == GuardianSerialStore.PLACEHOLDER_SERIAL && !state.guardianSerialSyncing) {
@@ -128,7 +128,7 @@ fun EventsScreen(
         )
 
         TimelineCard(events = state.events)
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(112.dp))
     }
 
     if (showGallery) {

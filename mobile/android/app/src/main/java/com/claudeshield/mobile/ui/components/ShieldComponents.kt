@@ -1,11 +1,23 @@
 package com.claudeshield.mobile.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +43,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,19 +57,27 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.sp
 import com.claudeshield.mobile.R
+import com.claudeshield.mobile.core.MobileGateStatus
 import com.claudeshield.mobile.core.RiskScale
 import com.claudeshield.mobile.core.RiskTone
+import com.claudeshield.mobile.ui.audio.ShieldSoundEngine
 import com.claudeshield.mobile.ui.theme.LocalShieldPalette
 import com.claudeshield.mobile.ui.theme.ShieldRadius
+
+private val BoardUiEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 enum class ChipTone {
     NEUTRAL,
@@ -60,6 +85,22 @@ enum class ChipTone {
     WARN,
     DANGER,
     ACCENT,
+}
+
+/**
+ * Pure JVM-testable mapper from raw Rust gate mode (`frozen_sleep`, `tripped_drift`, `paused`,
+ * `open`, `stopped`) to plain commercial Chinese. Never exposes internal enum strings to users.
+ */
+fun formatGateStatusHeadline(status: MobileGateStatus): String = when {
+    !status.running -> "按需待机 · 打开 Aegis 自动护航"
+    status.isOpen -> "已放行护航 · 本地端口 ${status.port}"
+    else -> when (status.mode.trim().lowercase()) {
+        "frozen_sleep" -> "安全锁定 · 等待出口核验通过"
+        "tripped_drift" -> "出口变化 · 已瞬间阻断防泄露"
+        "paused" -> "临时暂停 · 恢复后重新护航"
+        "stopped" -> "按需待机 · 打开 Aegis 自动护航"
+        else -> "安全锁定 · 正在保护当前通道"
+    }
 }
 
 @Composable
@@ -82,9 +123,9 @@ fun ShieldSectionHeader(
             Text(
                 text = title,
                 color = palette.inkPrimary,
-                fontSize = 22.sp,
+                fontSize = 23.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.3).sp,
+                letterSpacing = (-0.35).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -92,8 +133,8 @@ fun ShieldSectionHeader(
                 Text(
                     text = subtitle,
                     color = palette.subtleLabelColor,
-                    fontSize = 12.5.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
                 )
             }
         }
@@ -110,16 +151,55 @@ fun ShieldCard(
     containerColor: Color? = null,
     borderColor: Color? = null,
     radius: Dp = ShieldRadius.card,
-    padding: Dp = 18.dp,
+    padding: Dp = 20.dp,
+    animateEntrance: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalShieldPalette.current
+    var visible by remember { mutableStateOf(!animateEntrance) }
+    LaunchedEffect(animateEntrance) {
+        if (animateEntrance) visible = true
+    }
+
+    val entranceScale by animateFloatAsState(
+        targetValue = if (visible) 1f else 0.97f,
+        animationSpec = tween(durationMillis = 280, easing = BoardUiEaseOut),
+        label = "cardScale",
+    )
+    val entranceAlpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = 260, easing = BoardUiEaseOut),
+        label = "cardAlpha",
+    )
+
+    val shape = RoundedCornerShape(radius)
+    val baseBorder = borderColor ?: palette.cardBorder
+    val borderBrush = Brush.verticalGradient(
+        listOf(
+            if (palette.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.92f),
+            baseBorder,
+            baseBorder,
+        ),
+    )
+
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(radius),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (animateEntrance) {
+                    Modifier.graphicsLayer {
+                        scaleX = entranceScale
+                        scaleY = entranceScale
+                        alpha = entranceAlpha
+                    }
+                } else {
+                    Modifier
+                },
+            ),
+        shape = shape,
         color = containerColor ?: palette.cardSurface,
-        border = BorderStroke(1.dp, borderColor ?: palette.cardBorder),
-        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, borderBrush),
+        shadowElevation = if (palette.isDark) 0.dp else 2.dp,
         tonalElevation = 0.dp,
     ) {
         Column(
@@ -130,7 +210,8 @@ fun ShieldCard(
 }
 
 /**
- * Primary BoardUI CTA button: crisp single-line label, generous touch height, zero clipping.
+ * Primary BoardUI CTA button: crisp single-line label, 1-step press darkening over 120ms (no shrink bounce),
+ * tactile haptic + procedural acoustic micro-tap.
  */
 @Composable
 fun ShieldPrimaryButton(
@@ -141,28 +222,49 @@ fun ShieldPrimaryButton(
     trailingIcon: ImageVector? = null,
     enabled: Boolean = true,
     loading: Boolean = false,
-    height: Dp = 46.dp,
+    height: Dp = 48.dp,
     containerColor: Color? = null,
     contentColor: Color? = null,
+    playTapSound: Boolean = true,
 ) {
     val palette = LocalShieldPalette.current
-    val bg = containerColor ?: palette.primaryCtaBg
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val baseBg = containerColor ?: palette.primaryCtaBg
     val fg = contentColor ?: palette.primaryCtaFg
+    val pressedBg = if (palette.isDark && containerColor == null) {
+        lerp(baseBg, Color.Black, 0.12f)
+    } else {
+        lerp(baseBg, Color.Black, 0.16f)
+    }
+    val animatedBg by animateColorAsState(
+        targetValue = if (pressed) pressedBg else baseBg,
+        animationSpec = tween(durationMillis = 120, easing = BoardUiEaseOut),
+        label = "primaryBtnBg",
+    )
+
     Button(
-        onClick = onClick,
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            if (playTapSound) ShieldSoundEngine.play(ShieldSoundEngine.UiSound.PRIMARY_TAP)
+            onClick()
+        },
         enabled = enabled && !loading,
+        interactionSource = interactionSource,
         modifier = modifier.height(height),
         shape = RoundedCornerShape(ShieldRadius.control),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
         elevation = ButtonDefaults.buttonElevation(
             defaultElevation = 0.dp,
             pressedElevation = 0.dp,
             disabledElevation = 0.dp,
         ),
         colors = ButtonDefaults.buttonColors(
-            containerColor = bg,
+            containerColor = animatedBg,
             contentColor = fg,
-            disabledContainerColor = bg.copy(alpha = 0.48f),
+            disabledContainerColor = baseBg.copy(alpha = 0.45f),
             disabledContentColor = fg.copy(alpha = 0.72f),
         ),
     ) {
@@ -183,7 +285,7 @@ fun ShieldPrimaryButton(
         }
         Text(
             text = text,
-            fontSize = 14.sp,
+            fontSize = 14.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
@@ -201,7 +303,8 @@ fun ShieldPrimaryButton(
 }
 
 /**
- * Secondary porcelain outline button: single-line label, crisp hairline border, zero wrap clipping.
+ * Secondary porcelain outline button: single-line label, crisp hairline border,
+ * 1-step press color darkening over 120ms + soft acoustic micro-tap.
  */
 @Composable
 fun ShieldSecondaryButton(
@@ -215,19 +318,37 @@ fun ShieldSecondaryButton(
     tint: Color? = null,
     borderColor: Color? = null,
     containerColor: Color? = null,
+    playTapSound: Boolean = true,
 ) {
     val palette = LocalShieldPalette.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
     val fg = tint ?: palette.inkPrimary
     val border = borderColor ?: palette.cardBorderStrong
+    val baseBg = containerColor ?: palette.cardSurface
+    val pressedBg = lerp(baseBg, if (palette.isDark) Color.White else Color.Black, 0.06f)
+    val animatedBg by animateColorAsState(
+        targetValue = if (pressed) pressedBg else baseBg,
+        animationSpec = tween(durationMillis = 120, easing = BoardUiEaseOut),
+        label = "secondaryBtnBg",
+    )
+
     OutlinedButton(
-        onClick = onClick,
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            if (playTapSound) ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SOFT_TAP)
+            onClick()
+        },
         enabled = enabled && !loading,
+        interactionSource = interactionSource,
         modifier = modifier.height(height),
         shape = RoundedCornerShape(ShieldRadius.control),
         border = BorderStroke(1.dp, border),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = containerColor ?: palette.cardSurface,
+            containerColor = animatedBg,
             contentColor = fg,
             disabledContentColor = fg.copy(alpha = 0.45f),
         ),
@@ -261,7 +382,7 @@ fun ShieldSecondaryButton(
 }
 
 /**
- * Compact capsule action button for card headers and section toolbars.
+ * Compact capsule action button for card headers and section toolbars with 120ms press color-step.
  */
 @Composable
 fun ShieldPillButton(
@@ -274,8 +395,13 @@ fun ShieldPillButton(
     filled: Boolean = false,
     enabled: Boolean = true,
     loading: Boolean = false,
+    playTapSound: Boolean = true,
 ) {
     val palette = LocalShieldPalette.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
     val (bg, fg, border) = if (filled) {
         Triple(palette.primaryCtaBg, palette.primaryCtaFg, Color.Transparent)
     } else {
@@ -287,14 +413,37 @@ fun ShieldPillButton(
             ChipTone.NEUTRAL -> Triple(palette.recessedTray, palette.inkPrimary, palette.cardBorder)
         }
     }
+    val pressedBg = lerp(bg, if (palette.isDark && !filled) Color.White else Color.Black, 0.10f)
+    val animatedBg by animateColorAsState(
+        targetValue = when {
+            !enabled -> bg.copy(alpha = 0.55f)
+            pressed -> pressedBg
+            else -> bg
+        },
+        animationSpec = tween(durationMillis = 120, easing = BoardUiEaseOut),
+        label = "pillBtnBg",
+    )
 
     Row(
         modifier = modifier
             .height(34.dp)
             .clip(RoundedCornerShape(999.dp))
-            .background(if (enabled) bg else bg.copy(alpha = 0.55f))
+            .background(animatedBg)
             .border(1.dp, border, RoundedCornerShape(999.dp))
-            .clickable(enabled = enabled && !loading, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled && !loading,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (playTapSound) {
+                        ShieldSoundEngine.play(
+                            if (filled) ShieldSoundEngine.UiSound.PRIMARY_TAP else ShieldSoundEngine.UiSound.SOFT_TAP,
+                        )
+                    }
+                    onClick()
+                },
+            )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -337,7 +486,7 @@ fun ShieldPillButton(
 }
 
 /**
- * Clean capsule progress bar with visible warm track and zero Material 3 stop-indicator dots.
+ * Clean capsule progress bar with smooth BoardUI fill animation and zero Material 3 stop-indicator dots.
  */
 @Composable
 fun ShieldProgressBar(
@@ -348,7 +497,11 @@ fun ShieldProgressBar(
     fillColors: List<Color>? = null,
 ) {
     val palette = LocalShieldPalette.current
-    val clamped = progress.coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 360, easing = BoardUiEaseOut),
+        label = "shieldProgress",
+    )
     val track = trackColor ?: palette.progressTrack
     val colors = fillColors ?: listOf(palette.claudeTerracotta, palette.safeJade)
 
@@ -359,10 +512,10 @@ fun ShieldProgressBar(
             .clip(RoundedCornerShape(999.dp))
             .background(track),
     ) {
-        if (clamped > 0f) {
+        if (animatedProgress > 0.002f) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(clamped.coerceAtLeast(0.03f))
+                    .fillMaxWidth(animatedProgress.coerceAtLeast(0.03f))
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(999.dp))
                     .background(
@@ -456,6 +609,7 @@ fun PurityScoreRing(
     grade: String,
     modifier: Modifier = Modifier,
     diameter: Dp = 88.dp,
+    loading: Boolean = false,
 ) {
     val palette = LocalShieldPalette.current
     val tone = RiskScale.toneForGrade(grade)
@@ -466,7 +620,28 @@ fun PurityScoreRing(
         RiskTone.UNKNOWN -> palette.subtleLabelColor
     }
     val trackColor = palette.progressTrack
-    val sweep = if (score == null || grade == "?") 0f else (score.coerceIn(0, 100) / 100f) * 360f
+    val targetSweep = if (score == null || grade == "?") 0f else (score.coerceIn(0, 100) / 100f) * 360f
+
+    val animatedSweep by animateFloatAsState(
+        targetValue = targetSweep,
+        animationSpec = tween(durationMillis = 420, easing = BoardUiEaseOut),
+        label = "ringSweep",
+    )
+    val animatedScore by animateIntAsState(
+        targetValue = score?.coerceIn(0, 100) ?: 0,
+        animationSpec = tween(durationMillis = 420, easing = BoardUiEaseOut),
+        label = "ringScore",
+    )
+    val spinTransition = rememberInfiniteTransition(label = "ringSpin")
+    val spinAngle by spinTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "ringSpinAngle",
+    )
 
     Box(
         modifier = modifier.size(diameter),
@@ -489,11 +664,21 @@ fun PurityScoreRing(
                 size = arcSize,
                 style = Stroke(width = strokePx, cap = StrokeCap.Round),
             )
-            if (sweep > 0f) {
+            if (loading) {
+                drawArc(
+                    color = palette.claudeTerracotta,
+                    startAngle = spinAngle - 90f,
+                    sweepAngle = 92f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                )
+            } else if (animatedSweep > 0f) {
                 drawArc(
                     color = ringColor,
                     startAngle = -90f,
-                    sweepAngle = sweep,
+                    sweepAngle = animatedSweep,
                     useCenter = false,
                     topLeft = Offset(inset, inset),
                     size = arcSize,
@@ -503,15 +688,23 @@ fun PurityScoreRing(
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = if (score == null || grade == "?") "--" else score.toString(),
+                text = when {
+                    loading -> "…"
+                    score == null || grade == "?" -> "--"
+                    else -> animatedScore.toString()
+                },
                 color = palette.inkPrimary,
-                fontSize = 23.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
             )
             Text(
-                text = if (grade == "?") "待检测" else "$grade 级",
-                color = ringColor,
+                text = when {
+                    loading -> "检测中"
+                    grade == "?" -> "待检测"
+                    else -> "$grade 级"
+                },
+                color = if (loading) palette.claudeTerracotta else ringColor,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -547,8 +740,8 @@ fun NetworkOnlyBanner(
             .clip(RoundedCornerShape(ShieldRadius.subcard))
             .background(palette.recessedTray)
             .border(1.dp, palette.cardBorder, RoundedCornerShape(ShieldRadius.subcard))
-            .padding(horizontal = 13.dp, vertical = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Icon(
@@ -562,8 +755,8 @@ fun NetworkOnlyBanner(
         Text(
             text = text,
             color = palette.labelColor,
-            fontSize = 11.5.sp,
-            lineHeight = 16.5.sp,
+            fontSize = 12.sp,
+            lineHeight = 17.5.sp,
         )
     }
 }

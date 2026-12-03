@@ -31,6 +31,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.claudeshield.mobile.ui.audio.ShieldSoundEngine
 import com.claudeshield.mobile.ui.theme.LocalShieldPalette
 import com.claudeshield.mobile.ui.theme.ShieldRadius
 import com.claudeshield.mobile.ui.viewmodel.OneTapSetupState
@@ -65,6 +67,15 @@ fun OneTapSetupSheet(
         (state.stage == OneTapStage.FAILED && state.rulesCount > 0)
     val received = state.stage == OneTapStage.RECEIVED
     val verified = state.verify == OneTapVerify.PASSED
+
+    LaunchedEffect(Unit) {
+        ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SHEET_OPEN)
+    }
+    LaunchedEffect(verified, received) {
+        if (verified || received) {
+            ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SUCCESS_CHIME)
+        }
+    }
 
     val (headline, sub) = when {
         verified -> "全部完成" to "Claude 已在防护下运行"

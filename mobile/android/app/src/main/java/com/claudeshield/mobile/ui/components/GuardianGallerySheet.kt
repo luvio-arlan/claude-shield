@@ -1,5 +1,12 @@
 package com.claudeshield.mobile.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +40,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -47,12 +57,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.claudeshield.mobile.core.GuardianRankEdition
+import com.claudeshield.mobile.ui.audio.ShieldSoundEngine
 import com.claudeshield.mobile.ui.theme.LocalShieldPalette
 import com.claudeshield.mobile.ui.theme.ShieldRadius
 
+private val GalleryCondenseEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
 /**
  * 守护者卡册 ModalBottomSheet — mirrors macOS `GuardianPromotionSheet.swift`.
- * Users can inspect all 9 Song Dynasty cards with 3D touch tilt and equip any unlocked card face.
+ * Users can inspect all 9 Song Dynasty cards with 3D touch/gravity tilt, bespoke 9-rank sheen,
+ * and Song Dynasty acoustic previews, and equip any unlocked card face.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,8 +94,21 @@ fun GuardianGallerySheet(
     val isWearing = unlocked && activeWornLevel == selectedEdition.level
     val ownedCount = GuardianRankEdition.all.count { power >= it.minPower }
 
+    LaunchedEffect(Unit) {
+        ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SHEET_OPEN)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            ShieldSoundEngine.stopCardSound()
+        }
+    }
+
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SHEET_CLOSE)
+            onDismiss()
+        },
         sheetState = sheetState,
         containerColor = palette.cardSurface,
         dragHandle = null,
@@ -89,6 +116,7 @@ fun GuardianGallerySheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -114,7 +142,10 @@ fun GuardianGallerySheet(
                     )
                 }
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = {
+                        ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SHEET_CLOSE)
+                        onDismiss()
+                    },
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
@@ -129,20 +160,33 @@ fun GuardianGallerySheet(
                 }
             }
 
-            // Large Interactive 3D Card Preview
-            GuardianIdCard(
-                edition = selectedEdition,
-                serialText = serialText,
-                holderLabel = "累计守护 $guardedDays 天",
-                holderLevel = selectedEdition.level,
-                isLocked = !unlocked,
-                interactiveTilt = true,
-            )
+            // Large Interactive 3D Card Preview with BoardUI condense transition
+            AnimatedContent(
+                targetState = selectedEdition,
+                transitionSpec = {
+                    (fadeIn(tween(240, easing = GalleryCondenseEase)) + scaleIn(
+                        initialScale = 0.95f,
+                        animationSpec = tween(240, easing = GalleryCondenseEase),
+                    )) togetherWith fadeOut(tween(150))
+                },
+                label = "galleryCardSwitch",
+            ) { edition ->
+                val edUnlocked = power >= edition.minPower
+                GuardianIdCard(
+                    edition = edition,
+                    serialText = serialText,
+                    holderLabel = "累计守护 $guardedDays 天",
+                    holderLevel = edition.level,
+                    isLocked = !edUnlocked,
+                    interactiveTilt = true,
+                    showAudioCue = true,
+                )
+            }
 
             Text(
-                text = "手指在卡面滑动可体验宋韵釉面流光与 3D 视差",
+                text = "晃动手机或滑动卡面体验九品流光 · 点击卡面聆听专属宋韵声景",
                 color = palette.subtleLabelColor,
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )
 
@@ -244,7 +288,11 @@ fun GuardianGallerySheet(
                             ShieldPrimaryButton(
                                 text = "佩戴此卡面",
                                 icon = Icons.Rounded.AutoAwesome,
-                                onClick = { onEquipLevel(selectedEdition.level) },
+                                playTapSound = false,
+                                onClick = {
+                                    ShieldSoundEngine.play(ShieldSoundEngine.UiSound.EQUIP_CHIME)
+                                    onEquipLevel(selectedEdition.level)
+                                },
                                 modifier = Modifier.weight(1f),
                                 height = 44.dp,
                             )
@@ -252,7 +300,11 @@ fun GuardianGallerySheet(
                         if (equippedLevel != null) {
                             ShieldSecondaryButton(
                                 text = "跟随等级",
-                                onClick = { onEquipLevel(null) },
+                                playTapSound = false,
+                                onClick = {
+                                    ShieldSoundEngine.play(ShieldSoundEngine.UiSound.EQUIP_CHIME)
+                                    onEquipLevel(null)
+                                },
                                 height = 44.dp,
                             )
                         }
@@ -288,7 +340,7 @@ fun GuardianGallerySheet(
             // 3×3 Miniature Song Dynasty Card Gallery
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "全部九品卡面（点击切换预览）",
+                    text = "全部九品卡面（点击切换预览并试听声景）",
                     color = palette.inkPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -306,7 +358,10 @@ fun GuardianGallerySheet(
                                 unlocked = itemUnlocked,
                                 wearing = itemWearing,
                                 selected = selectedLevel == item.level,
-                                onClick = { selectedLevel = item.level },
+                                onClick = {
+                                    selectedLevel = item.level
+                                    ShieldSoundEngine.playCardSignature(item.level, unlocked = itemUnlocked)
+                                },
                                 modifier = Modifier.weight(1f),
                             )
                         }

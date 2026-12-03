@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 data class ShieldUiState(
-    val coreVersion: String = "5.0.4",
+    val coreVersion: String = "5.0.5",
     val coreReady: Boolean = false,
     val spacesStore: MobileSpaceStoreSnapshot = MobileSpaceStoreSnapshot("primary", emptyList()),
     val auditReport: MobileAuditReport? = null,
@@ -419,12 +419,25 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun copyRulesAndOpenApp(context: Context, targetApp: InstalledProxyApp) {
-        val bundle = _uiState.value.currentRuleBundle
-        if (bundle == null) {
-            showToast("规则尚未就绪，请稍后再试")
+        val st = _uiState.value
+        val cached = st.currentRuleBundle
+        if (cached != null && st.selectedRuleClientId == targetApp.ruleClientId) {
+            showToast(LocalProxyAppDetector.copyAndOpenApp(context, targetApp, cached).message)
             return
         }
-        showToast(LocalProxyAppDetector.copyAndOpenApp(context, targetApp, bundle).message)
+        viewModelScope.launch {
+            repo.generateRules(
+                clientId = targetApp.ruleClientId,
+                proxyGroup = st.ruleProxyGroup,
+                blockTelemetry = st.ruleBlockTelemetry,
+                blockIpv6 = st.ruleBlockIpv6,
+                blockQuic = st.ruleBlockQuic,
+            ).onSuccess { bundle ->
+                showToast(LocalProxyAppDetector.copyAndOpenApp(context, targetApp, bundle).message)
+            }.onFailure { err ->
+                showToast(err.message ?: "生成 ${targetApp.displayName} 防泄露规则失败")
+            }
+        }
     }
 
     /**
@@ -434,7 +447,12 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
     fun startOneTapSetup(context: Context, targetApp: InstalledProxyApp, subscriptionInput: String) {
         oneTapPollJob?.cancel()
         lastOneTapTarget = targetApp
-        val url = subscriptionInput.trim().ifBlank { _uiState.value.airportSubscription.orEmpty() }
+        val candidate = subscriptionInput.trim().ifBlank { _uiState.value.airportSubscription.orEmpty() }
+        val url = extractHttpSubscriptionUrl(candidate)
+        if (url == null) {
+            showToast("请先粘贴有效的 http(s) 订阅链接，或直接点「复制防护规则并打开」")
+            return
+        }
         val host = subscriptionHost(url)
         _uiState.update {
             it.copy(oneTap = OneTapSetupState(appName = targetApp.displayName, stage = OneTapStage.PREPARING, airportHost = host))

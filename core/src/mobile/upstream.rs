@@ -315,12 +315,12 @@ async fn dial_direct_tun(
             .map_err(|_| "解析目标地址超时".to_string())?
             .map_err(|e| format!("解析目标地址失败: {}", e))?
             .collect();
-    if resolved.is_empty() {
-        return Err("未解析到可用的目标地址".to_string());
-    }
-    // Anti-DNS-rebinding: reject if ANY resolved address is loopback / RFC1918 / link-local / CGNAT / ULA.
-    if resolved.iter().any(|addr| !is_public_global_ip(addr.ip())) {
-        return Err("目标域名解析到本地回环或私有内网地址，已按安全策略拦截".to_string());
+    let resolved = select_tun_dial_addrs(resolved)?;
+    // System resolvers also accept legacy numeric IPv4 spellings (short, octal, hex).
+    if resolved.iter().any(|addr| is_tun_fake_ip(addr.ip()))
+        && !reqwest::Url::parse(&format!("http://{authority}")).is_ok_and(|url| url.domain().is_some())
+    {
+        return Err("已拦截对保留地址的访问".into());
     }
     let stream = tokio::time::timeout(MOBILE_DIAL_TIMEOUT, TcpStream::connect(&resolved[..]))
         .await
@@ -328,6 +328,28 @@ async fn dial_direct_tun(
         .map_err(|e| format!("直连目标失败: {}", e))?;
     let _ = stream.set_nodelay(true);
     Ok((stream, Vec::new()))
+}
+
+fn is_tun_fake_ip(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if matches!(v4.octets(), [198, 18 | 19, ..]))
+}
+
+fn is_allowed_tun_resolved_ip(ip: IpAddr) -> bool {
+    is_public_global_ip(ip) || is_tun_fake_ip(ip)
+}
+
+fn select_tun_dial_addrs(mut resolved: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, String> {
+    if resolved.is_empty() {
+        return Err("未解析到可用的目标地址".to_string());
+    }
+    // Anti-DNS-rebinding: reject if ANY resolved address is loopback / RFC1918 / link-local / CGNAT / ULA.
+    if resolved.iter().any(|addr| !is_allowed_tun_resolved_ip(addr.ip())) {
+        return Err("目标网站指向本地或内网地址，已阻止连接".into());
+    }
+    if resolved.iter().any(SocketAddr::is_ipv4) {
+        resolved.retain(SocketAddr::is_ipv4);
+    }
+    Ok(resolved)
 }
 
 async fn dial_remote_http_connect(
@@ -523,6 +545,28 @@ async fn dial_remote_socks5(
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn tun_fake_ip_exception_is_only_for_resolved_ipv4() {
+        for ip in ["198.18.0.42", "198.19.255.1", "104.18.32.7", "2606:4700:4700::1111"] {
+            assert!(is_allowed_tun_resolved_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254",
+            "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fc00::1", "::ffff:127.0.0.1"] {
+            assert!(!is_allowed_tun_resolved_ip(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(is_private_or_local_destination("198.18.0.1"));
+    }
+
+    #[test]
+    fn tun_validates_all_answers_before_ipv4_preference() {
+        let v6 = "[2606:4700:4700::1111]:443".parse().unwrap();
+        let v4 = "198.18.1.1:443".parse().unwrap();
+        assert_eq!(select_tun_dial_addrs(vec![v6, v4]).unwrap(), [v4]);
+        assert_eq!(select_tun_dial_addrs(vec![v6]).unwrap(), [v6]);
+        assert!(select_tun_dial_addrs(vec![v4, "[fc00::1]:443".parse().unwrap()]).is_err());
+        assert!(select_tun_dial_addrs(vec![v6, "10.0.0.1:443".parse().unwrap()]).is_err());
+    }
 
     #[test]
     fn debug_redacts_credentials_and_validation_rejects_bad_inputs() {

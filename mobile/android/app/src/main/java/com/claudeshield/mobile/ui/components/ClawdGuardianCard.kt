@@ -1,5 +1,10 @@
 package com.claudeshield.mobile.ui.components
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -26,12 +31,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,25 +49,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.claudeshield.mobile.core.GuardianRankEdition
+import com.claudeshield.mobile.ui.audio.ShieldSoundEngine
 import com.claudeshield.mobile.ui.theme.LocalShieldPalette
 import com.claudeshield.mobile.ui.theme.ShieldRadius
 
 /**
  * Interactive 3D Floating Collector Guardian Pass Card (1.6:1 proportion, Song Dynasty art,
- * Pixel 小 C mascot with depth parallax, 朱砂品级印, touch-drag tilt + bespoke sheen reflection).
+ * Pixel 小 C mascot with depth parallax, 朱砂品级印, 9-rank bespoke light & particle sheen,
+ * live `Sensor.TYPE_GRAVITY` parallax blended with touch-drag 3D tilt, and tap-to-play acoustics).
  */
 @Composable
 fun GuardianIdCard(
@@ -71,33 +84,122 @@ fun GuardianIdCard(
     holderLevel: Int? = null,
     isLocked: Boolean = false,
     interactiveTilt: Boolean = true,
+    showAudioCue: Boolean = true,
     onClick: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val haptic = LocalHapticFeedback.current
     val finish = remember(edition.level) { GuardianCardFinish.forLevel(edition.level) }
-    var targetNx by remember { mutableFloatStateOf(-0.24f) }
-    var targetNy by remember { mutableFloatStateOf(-0.24f) }
+
+    var touchNx by remember { mutableFloatStateOf(-0.24f) }
+    var touchNy by remember { mutableFloatStateOf(-0.24f) }
     var isTouching by remember { mutableStateOf(false) }
 
+    // Live gravity sensor parallax (gracefully no-op if device has no gravity sensor)
+    var gyroNx by remember { mutableFloatStateOf(0f) }
+    var gyroNy by remember { mutableFloatStateOf(0f) }
+    var hasGyroSignal by remember { mutableStateOf(false) }
+
+    if (interactiveTilt) {
+        DisposableEffect(context, lifecycleOwner) {
+            val sensorManager = runCatching {
+                context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            }.getOrNull()
+            val gravitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            if (sensorManager == null || gravitySensor == null) {
+                onDispose { }
+            } else {
+                var registered = false
+                val listener = object : SensorEventListener {
+                    override fun onSensorChanged(event: SensorEvent?) {
+                        val vals = event?.values ?: return
+                        if (vals.size < 2) return
+                        // Normalize gentle handheld tilt (~±4.5 m/s^2) into [-1, 1] with low-pass smoothing
+                        val rawX = (-vals[0] / 4.8f).coerceIn(-1f, 1f)
+                        val rawY = ((vals[1] - 4.8f) / 4.8f).coerceIn(-1f, 1f)
+                        gyroNx += (rawX - gyroNx) * 0.16f
+                        gyroNy += (rawY - gyroNy) * 0.16f
+                        if (!hasGyroSignal) hasGyroSignal = true
+                    }
+
+                    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+                }
+
+                fun register() {
+                    if (!registered) {
+                        registered = sensorManager.registerListener(
+                            listener,
+                            gravitySensor,
+                            SensorManager.SENSOR_DELAY_UI,
+                        )
+                    }
+                }
+
+                fun unregister() {
+                    if (registered) {
+                        sensorManager.unregisterListener(listener)
+                        registered = false
+                    }
+                }
+
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> register()
+                        Lifecycle.Event.ON_PAUSE -> unregister()
+                        else -> Unit
+                    }
+                }
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    register()
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                    unregister()
+                }
+            }
+        }
+    }
+
+    val blendedTargetNx = when {
+        isTouching -> touchNx
+        interactiveTilt && hasGyroSignal -> (gyroNx * 0.72f).coerceIn(-1f, 1f)
+        else -> -0.24f
+    }
+    val blendedTargetNy = when {
+        isTouching -> touchNy
+        interactiveTilt && hasGyroSignal -> (gyroNy * 0.65f).coerceIn(-1f, 1f)
+        else -> -0.24f
+    }
+
     val nx by animateFloatAsState(
-        targetValue = if (isTouching) targetNx else -0.24f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+        targetValue = blendedTargetNx,
+        animationSpec = spring(dampingRatio = 0.76f, stiffness = 280f),
         label = "cardNx",
     )
     val ny by animateFloatAsState(
-        targetValue = if (isTouching) targetNy else -0.24f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+        targetValue = blendedTargetNy,
+        animationSpec = spring(dampingRatio = 0.76f, stiffness = 280f),
         label = "cardNy",
     )
-    val activeTilt = if (interactiveTilt && isTouching) 1f else 0f
+
+    val tiltTarget = when {
+        !interactiveTilt -> 0f
+        isTouching -> 1.0f
+        hasGyroSignal -> 0.58f
+        else -> 0f
+    }
     val tiltWeight by animateFloatAsState(
-        targetValue = activeTilt,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 280f),
+        targetValue = tiltTarget,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 260f),
         label = "tiltWeight",
     )
 
     val primaryInk = if (finish.isLightFace) Color(0xFF1F1C1A) else Color.White
-    val mutedInk = if (finish.isLightFace) Color(0xFF70665C) else Color.White.copy(alpha = 0.70f)
-    val cardShape = RoundedCornerShape(20.dp)
+    val mutedInk = if (finish.isLightFace) Color(0xFF70665C) else Color.White.copy(alpha = 0.72f)
+    val cardShape = RoundedCornerShape(22.dp)
+    val innerBevelShape = RoundedCornerShape(21.dp)
     val density = LocalDensity.current.density
 
     BoxWithConstraints(
@@ -105,17 +207,17 @@ fun GuardianIdCard(
             .fillMaxWidth()
             .aspectRatio(1.6f)
             .graphicsLayer {
-                rotationX = -ny * 7.5f * tiltWeight
-                rotationY = nx * 9.5f * tiltWeight
-                scaleX = 1f + 0.015f * tiltWeight
-                scaleY = 1f + 0.015f * tiltWeight
-                cameraDistance = 12f * density
+                rotationX = -ny * 7.8f * tiltWeight
+                rotationY = nx * 9.8f * tiltWeight
+                scaleX = 1f + if (isTouching) 0.014f else 0f
+                scaleY = 1f + if (isTouching) 0.014f else 0f
+                cameraDistance = 13f * density
             }
             .shadow(
-                elevation = if (isTouching) 14.dp else 8.dp,
+                elevation = if (isTouching) 18.dp else 11.dp,
                 shape = cardShape,
-                ambientColor = finish.foilPrimary.copy(alpha = 0.25f),
-                spotColor = Color.Black.copy(alpha = 0.22f),
+                ambientColor = finish.foilPrimary.copy(alpha = 0.28f),
+                spotColor = Color.Black.copy(alpha = 0.26f),
             )
             .clip(cardShape)
             .background(Brush.linearGradient(finish.bgGradient))
@@ -125,15 +227,15 @@ fun GuardianIdCard(
                         detectDragGestures(
                             onDragStart = { offset ->
                                 isTouching = true
-                                targetNx = ((offset.x / size.width.coerceAtLeast(1)) * 2f - 1f).coerceIn(-1f, 1f)
-                                targetNy = ((offset.y / size.height.coerceAtLeast(1)) * 2f - 1f).coerceIn(-1f, 1f)
+                                touchNx = ((offset.x / size.width.coerceAtLeast(1)) * 2f - 1f).coerceIn(-1f, 1f)
+                                touchNy = ((offset.y / size.height.coerceAtLeast(1)) * 2f - 1f).coerceIn(-1f, 1f)
                             },
                             onDragEnd = { isTouching = false },
                             onDragCancel = { isTouching = false },
                             onDrag = { change, _ ->
                                 val pos = change.position
-                                targetNx = ((pos.x / size.width.coerceAtLeast(1)) * 2f - 1f).coerceIn(-1f, 1f)
-                                targetNy = ((pos.y / size.height.coerceAtLeast(1)) * 2f - 1f).coerceIn(-1f, 1f)
+                                touchNx = ((pos.x / size.width.coerceAtLeast(1)) * 2f - 1f).coerceIn(-1f, 1f)
+                                touchNy = ((pos.y / size.height.coerceAtLeast(1)) * 2f - 1f).coerceIn(-1f, 1f)
                             },
                         )
                     }
@@ -141,7 +243,11 @@ fun GuardianIdCard(
                     Modifier
                 },
             )
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                ShieldSoundEngine.playCardSignature(edition.level, unlocked = !isLocked)
+                onClick?.invoke()
+            },
     ) {
         val compact = maxWidth < 310.dp
         val pixelSize = if (compact) 3.4.dp else 4.2.dp
@@ -151,39 +257,15 @@ fun GuardianIdCard(
             drawGuardianSceneArtwork(edition.level)
         }
 
-        // 2. Dynamic sheen light layer responding to touch / gentle resting light
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val sheenCenter = Offset(size.width * (0.5f + nx * 0.48f), size.height * (0.5f + ny * 0.45f))
-            val radius = size.height * 0.92f
-            val sheenAlpha = if (isTouching) 0.30f else 0.16f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        finish.foilPrimary.copy(alpha = sheenAlpha),
-                        finish.foilSecondary.copy(alpha = sheenAlpha * 0.35f),
-                        Color.Transparent,
-                    ),
-                    center = sheenCenter,
-                    radius = radius,
-                ),
-                radius = radius,
-                center = sheenCenter,
-            )
-            // Specular porcelain rim highlight
-            val specCenter = Offset(size.width * (0.5f - nx * 0.34f), size.height * 0.16f)
-            drawOval(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (finish.isLightFace) 0.40f else 0.18f),
-                        Color.Transparent,
-                    ),
-                    center = specCenter,
-                    radius = size.width * 0.42f,
-                ),
-                topLeft = Offset(specCenter.x - size.width * 0.42f, specCenter.y - size.height * 0.15f),
-                size = Size(size.width * 0.84f, size.height * 0.30f),
-            )
-        }
+        // 2. Bespoke 9-Rank Song Dynasty Light & Particle Sheen
+        GuardianCardSheen(
+            level = edition.level,
+            nx = nx,
+            ny = ny,
+            active = isTouching || hasGyroSignal,
+            animate = interactiveTilt,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         // 3. Editorial Collector Pass Layout
         Column(
@@ -192,7 +274,7 @@ fun GuardianIdCard(
                 .padding(horizontal = if (compact) 18.dp else 22.dp, vertical = if (compact) 15.dp else 18.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Top bar: Brand + Level Capsule
+            // Top bar: Brand + Subtle Audio Cue + Level Capsule
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -206,20 +288,51 @@ fun GuardianIdCard(
                     fontFamily = FontFamily.Monospace,
                     letterSpacing = 1.6.sp,
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (finish.isLightFace) Color.Black.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.30f))
-                        .border(0.8.dp, finish.rimAccent.copy(alpha = 0.50f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 9.dp, vertical = 2.5.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = "LV.${holderLevel ?: edition.level}",
-                        color = if (finish.isLightFace) primaryInk else finish.foilPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace,
-                    )
+                    if (showAudioCue) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (finish.isLightFace) Color.Black.copy(alpha = 0.05f)
+                                    else Color.White.copy(alpha = 0.12f),
+                                )
+                                .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = "点击聆听声景",
+                                tint = mutedInk,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = "点击聆听声景",
+                                color = mutedInk,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (finish.isLightFace) Color.Black.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.30f))
+                            .border(0.8.dp, finish.rimAccent.copy(alpha = 0.50f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 9.dp, vertical = 2.5.dp),
+                    ) {
+                        Text(
+                            text = "LV.${holderLevel ?: edition.level}",
+                            color = if (finish.isLightFace) primaryInk else finish.foilPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
                 }
             }
 
@@ -303,8 +416,8 @@ fun GuardianIdCard(
                         pixelSize = pixelSize,
                         showShadow = true,
                         modifier = Modifier.offset(
-                            x = (nx * 4.5f * tiltWeight).dp,
-                            y = (ny * 3.0f * tiltWeight).dp,
+                            x = (nx * 4.8f * tiltWeight).dp,
+                            y = (ny * 3.2f * tiltWeight).dp,
                         ),
                     )
                 }
@@ -355,17 +468,35 @@ fun GuardianIdCard(
             }
         }
 
-        // 4. Crisp luminous rim border
+        // 4. Ceramic micro-bevel inner rim highlight
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(1.dp)
+                .border(
+                    width = 0.75.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (finish.isLightFace) 0.72f else 0.24f),
+                            Color.Transparent,
+                            Color.Black.copy(alpha = if (finish.isLightFace) 0.08f else 0.30f),
+                        ),
+                    ),
+                    shape = innerBevelShape,
+                ),
+        )
+
+        // 5. Outer crisp luminous rim border
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .border(
-                    width = if (isTouching) 1.3.dp else 1.dp,
+                    width = if (isTouching) 1.35.dp else 1.dp,
                     brush = Brush.verticalGradient(
                         listOf(
-                            Color.White.copy(alpha = if (finish.isLightFace) 0.85f else 0.30f),
-                            finish.rimAccent.copy(alpha = if (isTouching) 0.65f else 0.36f),
-                            Color.White.copy(alpha = if (finish.isLightFace) 0.30f else 0.10f),
+                            Color.White.copy(alpha = if (finish.isLightFace) 0.90f else 0.34f),
+                            finish.rimAccent.copy(alpha = if (isTouching) 0.70f else 0.40f),
+                            Color.White.copy(alpha = if (finish.isLightFace) 0.32f else 0.12f),
                         ),
                     ),
                     shape = cardShape,
@@ -477,7 +608,10 @@ fun GuardianPromotionRoad(
                         .clip(RoundedCornerShape(ShieldRadius.control))
                         .background(bg)
                         .border(1.dp, borderCol, RoundedCornerShape(ShieldRadius.control))
-                        .clickable { onSelectRank(ed.level) }
+                        .clickable {
+                            ShieldSoundEngine.play(ShieldSoundEngine.UiSound.SOFT_TAP)
+                            onSelectRank(ed.level)
+                        }
                         .padding(vertical = 8.dp, horizontal = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
