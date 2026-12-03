@@ -13,8 +13,8 @@ description: >-
 
 ## 安装
 
-- **macOS**：下载 `Claude-Shield-v5.0.5-macOS-arm64.dmg` 拖入「应用程序」（未公证时 `xattr -cr "/Applications/Claude Shield.app"`），按 5 步引导部署。
-- **Windows**：运行 `Claude-Shield-v5.0.5-Windows-x64-Setup.exe`，按 5 步引导部署。
+- **macOS**：下载 `Claude-Shield-v5.0.6-macOS-arm64.dmg` 拖入「应用程序」（未公证时 `xattr -cr "/Applications/Claude Shield.app"`），按 5 步引导部署。
+- **Windows**：运行 `Claude-Shield-v5.0.6-Windows-x64-Setup.exe`，按 5 步引导部署。
 - **源码 / 命令行**：
 
 ```bash
