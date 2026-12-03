@@ -1,6 +1,6 @@
 {
   "productName": "Claude Shield",
-  "version": "5.0.3",
+  "version": "5.0.4",
   "identifier": "com.local.claude.shield",
   "build": { "frontendDist": "../dist", "devUrl": "http://localhost:1420" },
   "app": { "windows": [], "security": { "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'" } },

@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 data class ShieldUiState(
-    val coreVersion: String = "5.0.3",
+    val coreVersion: String = "5.0.4",
     val coreReady: Boolean = false,
     val spacesStore: MobileSpaceStoreSnapshot = MobileSpaceStoreSnapshot("primary", emptyList()),
     val auditReport: MobileAuditReport? = null,

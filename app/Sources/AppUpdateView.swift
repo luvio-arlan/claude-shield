@@ -82,7 +82,7 @@ final class AppUpdateOverlayState: ObservableObject {
         let parts = AppReleaseConfig.normalizedVersion(AppReleaseConfig.currentVersion)
             .split(separator: ".")
             .compactMap { Int($0) }
-        guard parts.count >= 3 else { return "v5.0.3" }
+        guard parts.count >= 3 else { return "v5.0.4" }
         return "v\(parts[0]).\(parts[1]).\(parts[2] + 1)"
     }
 }
