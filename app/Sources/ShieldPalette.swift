@@ -266,16 +266,13 @@ struct ShieldPalette {
         )
     }
 
+    /// Single ink for the primary liquid glass tint (the CTA gradient's optical midpoint).
+    var primaryCTATint: Color {
+        isDark ? Color(red: 0.915, green: 0.920, blue: 0.905) : Color(red: 0.147, green: 0.161, blue: 0.182)
+    }
+
     var primaryCTAForeground: Color {
         isDark ? Color(red: 0.086, green: 0.098, blue: 0.114) : Color.white
-    }
-
-    var primaryCTABorder: Color {
-        isDark ? Color.white.opacity(0.65) : Color.white.opacity(0.16)
-    }
-
-    var primaryCTAShadow: Color {
-        isDark ? Color.black.opacity(0.32) : Color(red: 0.07, green: 0.09, blue: 0.12).opacity(0.22)
     }
 
     var jadePillFill: Color {

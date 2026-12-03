@@ -217,10 +217,9 @@ extension ShieldDashboardView {
     private func aegisLoginTakeoverCard(_ aegis: AegisStatusModel?) -> some View {
         let isOn = aegis?.oauth_takeover ?? true
         let routerActive = vm.isSystemURLRouterActive
-        let dailyBrowser = vm.dailyBrowserName
         let subtitle: String = {
             if !isOn { return "已关闭，登录链接仅复制到剪贴板，由你手动打开" }
-            if routerActive { return "桌面版与终端登录自动进入 Aegis，其他网页仍用 \(dailyBrowser)" }
+            if routerActive { return "桌面版与终端登录自动进入 Aegis，其他网页仍在你的默认浏览器打开" }
             return "桌面版与终端发起的登录链接将自动直达 Aegis"
         }()
 
@@ -228,13 +227,13 @@ extension ShieldDashboardView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 14) {
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("Claude 登录自动在 Aegis 中打开")
                                 .font(ShieldType.bodyMedium)
                                 .foregroundColor(inkPrimary)
                                 .lineLimit(1)
                             if isOn {
-                                ShieldChip(
+                                ShieldTitleBadge(
                                     text: routerActive ? "已生效" : "待授权",
                                     tone: routerActive ? .good : .warn,
                                     palette: palette
@@ -262,7 +261,7 @@ extension ShieldDashboardView {
                         Circle()
                             .fill(warnAmber)
                             .frame(width: 6.5, height: 6.5)
-                        Text("需确认一次系统授权：弹窗点「使用 Claude Shield」，其他网页仍用 \(dailyBrowser)")
+                        Text("需确认一次系统授权：弹窗点「使用 Claude Shield」，其他网页仍在你的默认浏览器打开")
                             .font(ShieldType.captionRegular)
                             .foregroundColor(labelColor)
                             .fixedSize(horizontal: false, vertical: true)

@@ -14,7 +14,6 @@ struct DeploymentCompletionView: View {
     let pfMessage: String?
     var desktopInstalled: Bool = true
     var urlRouterActive: Bool? = nil
-    var dailyBrowserName: String = "日常浏览器"
     var onAuthorizeURLRouter: (() -> Void)? = nil
     let palette: ShieldPalette
     let onOpenAegis: () -> Void
@@ -123,7 +122,7 @@ struct DeploymentCompletionView: View {
                                     Text("待系统授权接管登录")
                                         .font(ShieldType.body2Semibold)
                                         .foregroundColor(palette.inkPrimary)
-                                    Text("弹窗点「使用 Claude Shield」，其他网页仍用 \(dailyBrowserName)")
+                                    Text("弹窗点「使用 Claude Shield」，其他网页仍在你的默认浏览器打开")
                                         .font(ShieldType.captionRegular)
                                         .foregroundColor(palette.labelColor)
                                         .lineLimit(1)

@@ -117,13 +117,14 @@ struct SpacePurifySheet: View {
             SpaceGlyph(colorToken: profile.color, name: profile.name, isPrimary: profile.is_primary, size: 42)
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("空间净尘 · \(profile.name)")
                         .font(ShieldType.title3)
                         .foregroundColor(palette.inkPrimary)
-                    ShieldChip(
+                    ShieldTitleBadge(
                         text: profile.is_primary ? "主身份空间" : "独立隔离空间",
                         tone: .neutral,
+                        dot: false,
                         palette: palette
                     )
                 }

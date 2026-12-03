@@ -29,7 +29,6 @@ final class ShieldViewModel: ObservableObject {
     @Published var networkPhase: NetworkTransitionPhase = .steady
     @Published var mihomoProxyState: MihomoProxyState = .unknown
     @Published var isSystemURLRouterActive: Bool = SystemURLRouter.isDefaultForHTTPS()
-    @Published var dailyBrowserName: String = SystemURLRouter.dailyBrowserDisplayName()
     /// True only when both CLI OAuth shim and macOS default http(s) routing (when Aegis takeover is ON) are live.
     var isDesktopLoginTakeoverVerified: Bool {
         guard snapshot.defenses.oauth_locked else { return false }

@@ -5,7 +5,7 @@
 | Path | What lives there |
 |---|---|
 | `core/src/` | Rust engine (`claude_shield_core` staticlib + `claude-shield-core` CLI). Network truth (`probe*`, `purity*`, `dns_leak`, `latency`), fail-closed path (`proxy_gate`, `gate_policy`, `pf_*`, `exit_lease`), spaces & purify (`profiles`, `space_*`), the ONE risk scale (`risk_level`), mihomo transport (`mihomo_ctl`), C ABI (`ffi.rs` ↔ `app/Sources/ClaudeShieldCore.h`). `core/src/mobile/` reuses desktop scoring/gate primitives; `core/src/platform/windows/` holds Windows adapters. |
-| `app/Sources/` | macOS 13+ SwiftUI/AppKit menu-bar radar, onboarding wizard, Studio console. `ShieldPalette`/`ShieldPrimitives`/`AegisEmblem` are shared verbatim with Aegis. |
+| `app/Sources/` | macOS 13+ SwiftUI/AppKit menu-bar radar, onboarding wizard, Studio console. `ShieldPalette`/`ShieldPrimitives`/`ShieldButtons`/`AegisEmblem` are shared verbatim with Aegis; their rules (title badges, liquid glass buttons, copy) live in `docs/DESIGN_SYSTEM.md`. |
 | `browser/Sources/` | Aegis — macOS 14+ WebKit browser, the sole browser engine. |
 | `windows/` | `firewall-svc/` (WFP service), `aegis/` (Win32 + WebView2), `app/` (Tauri v2 + React), `installer/` (NSIS). |
 | `mobile/` | `core-ffi/` (C/JNI crate), `android/` (Compose), `ios/` (SwiftUI, XcodeGen). Design: `docs/MOBILE_ARCHITECTURE.md`. |

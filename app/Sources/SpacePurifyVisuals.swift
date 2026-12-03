@@ -155,11 +155,11 @@ struct PurifyPreserveOptionsBar: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(preserveCLIAssets ? palette.safeGreen : palette.subtleLabelColor)
                 VStack(alignment: .leading, spacing: 2.5) {
-                    HStack(spacing: 7) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("无损保留我的终端工程资产")
                             .font(ShieldType.body2Semibold)
                             .foregroundColor(palette.inkPrimary)
-                        ShieldChip(text: "不含账号指纹", tone: .good, palette: palette)
+                        ShieldTitleBadge(text: "不含账号指纹", tone: .good, dot: false, palette: palette)
                     }
                     Text(
                         preservableAssets.isEmpty

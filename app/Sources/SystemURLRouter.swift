@@ -152,19 +152,6 @@ enum SystemURLRouter {
         try? (bid + "\n").write(to: previousBrowserFile, atomically: true, encoding: .utf8)
     }
 
-    static func dailyBrowserDisplayName() -> String {
-        guard let url = resolveDailyBrowserURL() else { return "日常浏览器" }
-        if let bundle = Bundle(url: url),
-           let display = (bundle.localizedInfoDictionary?["CFBundleDisplayName"] as? String)
-            ?? (bundle.infoDictionary?["CFBundleDisplayName"] as? String)
-            ?? (bundle.infoDictionary?["CFBundleName"] as? String),
-           !display.isEmpty {
-            return display
-        }
-        let name = FileManager.default.displayName(atPath: url.path)
-        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
-    }
-
     static func openDefaultBrowserSettings() {
         let candidates = [
             "x-apple.systempreferences:com.apple.Desktop-Settings.extension",

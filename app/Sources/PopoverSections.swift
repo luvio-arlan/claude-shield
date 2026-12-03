@@ -105,7 +105,7 @@ extension ShieldPopoverView {
                         loginTile
                     }
                     .buttonStyle(ShieldTonalPressStyle())
-                    .help("点击授权 Claude Shield 接管桌面版 Google 登录（其他网页仍用 \(vm.dailyBrowserName)）")
+                    .help("点击授权 Claude Shield 接管桌面版 Google 登录，其他网页仍在你的默认浏览器打开")
                 } else {
                     loginTile
                 }

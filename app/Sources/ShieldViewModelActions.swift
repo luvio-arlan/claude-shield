@@ -703,31 +703,26 @@ extension ShieldViewModel {
         if !active {
             SystemURLRouter.snapshotCurrentDailyBrowserIfNeeded()
         }
-        let browser = SystemURLRouter.dailyBrowserDisplayName()
         if isSystemURLRouterActive != active {
             isSystemURLRouterActive = active
-        }
-        if dailyBrowserName != browser {
-            dailyBrowserName = browser
         }
     }
 
     func enableSystemURLRouter(showAlreadyActiveToast: Bool = true) {
         SystemURLRouter.snapshotCurrentDailyBrowserIfNeeded()
         refreshSystemURLRouterStatus()
-        let browser = dailyBrowserName
         if isSystemURLRouterActive {
             if showAlreadyActiveToast {
-                showToast("桌面版登录接管已生效（其他网页照常用 \(browser)）")
+                showToast("桌面版登录接管已生效，其他网页照常在你的默认浏览器打开")
             }
             return
         }
-        showToast("弹窗点「使用 Claude Shield」即可，其他网页仍用 \(browser)")
+        showToast("弹窗点「使用 Claude Shield」即可，其他网页仍在你的默认浏览器打开")
         SystemURLRouter.registerAsDefaultRouterIfNeeded(activateApp: true) { [weak self] ok in
             guard let self else { return }
             self.refreshSystemURLRouterStatus()
             if ok {
-                self.showToast("已开启 Claude 登录接管，日常网页仍用 \(self.dailyBrowserName)")
+                self.showToast("已开启 Claude 登录接管，其他网页仍在你的默认浏览器打开")
                 return
             }
             // macOS may settle LaunchServices slightly after the user confirms the alert.
@@ -739,7 +734,7 @@ extension ShieldViewModel {
                     let wasActive = self.isSystemURLRouterActive
                     self.refreshSystemURLRouterStatus()
                     if !wasActive && self.isSystemURLRouterActive {
-                        self.showToast("已开启 Claude 登录接管，日常网页仍用 \(self.dailyBrowserName)")
+                        self.showToast("已开启 Claude 登录接管，其他网页仍在你的默认浏览器打开")
                         return
                     }
                 }

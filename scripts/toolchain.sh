@@ -19,7 +19,7 @@ AEGIS_MIN_MACOS="14.0"
 SHIELD_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework Network -framework QuartzCore -framework Security -framework SystemConfiguration -framework IOKit)
 AEGIS_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework WebKit -framework Network)
 # SwiftUI-only files compiled verbatim into BOTH apps.
-AEGIS_SHARED_SOURCES=("app/Sources/ShieldPalette.swift" "app/Sources/ShieldPrimitives.swift" "app/Sources/AegisEmblem.swift")
+AEGIS_SHARED_SOURCES=("app/Sources/ShieldPalette.swift" "app/Sources/ShieldPrimitives.swift" "app/Sources/ShieldButtons.swift" "app/Sources/AegisEmblem.swift")
 AEGIS_BUNDLE_ID="com.local.claude.shield.aegis"
 
 # shield_swiftc -typecheck | shield_swiftc -O -o <out>   (links the Rust staticlib when -o is given)

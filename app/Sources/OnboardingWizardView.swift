@@ -244,11 +244,11 @@ struct OnboardingWizardView: View {
                     HStack(alignment: .center, spacing: 16) {
                         PurifyClarityGauge(score: scan.risk_score, grade: scan.risk_grade, palette: palette)
                         VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 8) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text("先帮这台 Mac 拂去旧号痕迹")
                                     .font(ShieldType.title2)
                                     .foregroundColor(palette.inkPrimary)
-                                ShieldChip(text: "按需可选", tone: .neutral, palette: palette)
+                                ShieldTitleBadge(text: "按需可选", tone: .neutral, dot: false, palette: palette)
                             }
                             Text("如果你之前的账号曾被封禁或准备启用新账号，建议先净化本机空间再配置出口；若当前账号正常，可直接跳过。")
                                 .font(ShieldType.body2Regular)
@@ -442,11 +442,11 @@ struct OnboardingWizardView: View {
                                 .foregroundColor(state.enableSystemPfGuard ? palette.safeGreen : palette.subtleLabelColor)
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 8) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text("系统级防泄露")
                                     .font(ShieldType.bodyMedium)
                                     .foregroundColor(palette.inkPrimary)
-                                ShieldChip(text: "推荐开启", tone: .good, palette: palette)
+                                ShieldTitleBadge(text: "推荐开启", tone: .good, dot: false, palette: palette)
                                 Text("需触控 ID / 密码")
                                     .font(ShieldType.captionMedium)
                                     .foregroundColor(palette.subtleLabelColor)
@@ -604,7 +604,6 @@ struct OnboardingWizardView: View {
                 pfMessage: state.pfActivationMessage,
                 desktopInstalled: hasDesktop,
                 urlRouterActive: (vm.aegisStatus?.oauth_takeover ?? true) ? vm.isSystemURLRouterActive : true,
-                dailyBrowserName: vm.dailyBrowserName,
                 onAuthorizeURLRouter: { vm.enableSystemURLRouter() },
                 palette: palette,
                 onOpenAegis: {

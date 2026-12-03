@@ -92,6 +92,31 @@ struct ShieldChip: View {
     }
 }
 
+/// Inline status badge that sits on a title's baseline (docs/DESIGN_SYSTEM.md · 状态徽标).
+/// 20pt capsule, 12pt semibold, 5pt dot for live states (`dot: false` for static labels such as 推荐开启);
+/// place it in `HStack(alignment: .firstTextBaseline, spacing: 8)` right after the title.
+/// `ShieldChip` (25pt) is for standalone tag rows and counters, never beside a title.
+struct ShieldTitleBadge: View {
+    let text: String
+    var tone: ShieldTone = .good
+    var dot: Bool = true
+    let palette: ShieldPalette
+
+    var body: some View {
+        let color = tone == .neutral ? palette.labelColor : palette.color(for: tone)
+        HStack(spacing: 5) {
+            if dot { Circle().fill(color).frame(width: 5, height: 5) }
+            Text(text).font(ShieldType.captionSemibold).lineLimit(1)
+        }
+        .foregroundColor(color)
+        .padding(.leading, dot ? 7 : 8).padding(.trailing, 8).frame(height: 20)
+        .background(Capsule().fill(tone == .neutral ? palette.recessedTray : color.opacity(palette.isDark ? 0.16 : 0.09)))
+        .overlay(Capsule().strokeBorder(color.opacity(palette.isDark ? 0.26 : 0.18), lineWidth: 0.6))
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct ShieldKbd: View {
     let text: String
     let palette: ShieldPalette
@@ -152,9 +177,9 @@ struct ShieldSwitchRow: View {
     var body: some View {
         HStack(spacing: compact ? 10 : 14) {
             VStack(alignment: .leading, spacing: compact ? 2 : 3) {
-                HStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title).font(compact ? ShieldType.body2Semibold : ShieldType.bodyMedium).foregroundColor(palette.inkPrimary)
-                    if let badge { ShieldChip(text: badge.text, tone: badge.tone, palette: palette) }
+                    if let badge { ShieldTitleBadge(text: badge.text, tone: badge.tone, palette: palette) }
                 }
                 Text(subtitle)
                     .font(compact ? ShieldType.caption2Medium : ShieldType.captionRegular)
@@ -170,190 +195,6 @@ struct ShieldSwitchRow: View {
             }
         }
         .padding(.vertical, compact ? 10 : 13)
-    }
-}
-
-// MARK: - Buttons
-
-struct ShieldPrimaryButton: View {
-    let title: String
-    var icon: String? = nil
-    var isLoading = false
-    var isEnabled = true
-    var fullWidth = false
-    var height: CGFloat = 38
-    let palette: ShieldPalette
-    let action: () -> Void
-
-    @StateObject private var hover = ShieldLocal(false)
-
-    var body: some View {
-        Button {
-            ShieldHapticSound.play?(.primaryTap)
-            action()
-        } label: {
-            HStack(spacing: 7) {
-                if isLoading {
-                    ProgressView()
-                        .controlSize(.small)
-                        .colorScheme(palette.isDark ? .light : .dark)
-                        .scaleEffect(0.75)
-                        .frame(width: 14, height: 14)
-                } else if let icon {
-                    Image(systemName: icon).font(.system(size: 12.5, weight: .semibold))
-                }
-                Text(title).font(ShieldType.bodyMedium).lineLimit(1)
-            }
-            .foregroundColor(palette.primaryCTAForeground)
-            .padding(.horizontal, 18)
-            .frame(maxWidth: fullWidth ? .infinity : nil)
-            .frame(height: height)
-            .background(
-                RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous)
-                    .fill(palette.primaryCTAGradient)
-                    .brightness(hover.value && isEnabled ? (palette.isDark ? -0.04 : 0.06) : 0)
-                    .opacity(isEnabled ? 1 : 0.45)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous)
-                    .strokeBorder(palette.primaryCTABorder, lineWidth: 0.75)
-            )
-            .shadow(color: isEnabled ? palette.primaryCTAShadow : .clear, radius: hover.value ? 6 : 3, y: 1.5)
-            .contentShape(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous))
-        }
-        .buttonStyle(ShieldTonalPressStyle())
-        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
-        .disabled(isLoading || !isEnabled)
-    }
-}
-
-/// BoardUI restrained secondary button: neutral surface at rest, semantic tint on hover.
-struct ShieldSecondaryButton: View {
-    let title: String
-    var icon: String? = nil
-    var tone: ShieldTone = .neutral
-    var isLoading = false
-    var fullWidth = false
-    var isEnabled = true
-    var height: CGFloat = 36
-    let palette: ShieldPalette
-    let action: () -> Void
-
-    @StateObject private var hover = ShieldLocal(false)
-
-    var body: some View {
-        let isDanger = tone == .danger
-        let isWarn = tone == .warn
-        let isGood = tone == .good
-        let fg: Color = isDanger ? (hover.value ? palette.dangerRed : palette.labelColor)
-            : (isWarn ? (hover.value ? palette.warnAmber : palette.inkPrimary) : (isGood ? palette.safeGreen : palette.inkPrimary))
-        let bg: Color = {
-            if isDanger && hover.value { return palette.dangerRed.opacity(palette.isDark ? 0.16 : 0.08) }
-            if isWarn && hover.value { return palette.warnAmber.opacity(palette.isDark ? 0.16 : 0.08) }
-            if isGood { return palette.safeGreen.opacity(hover.value ? (palette.isDark ? 0.22 : 0.14) : (palette.isDark ? 0.14 : 0.08)) }
-            if hover.value { return palette.isDark ? palette.recessedHover : palette.recessedTray }
-            return palette.isDark ? palette.recessedTray : palette.cardSurface
-        }()
-        let border: Color = {
-            if isDanger && hover.value { return palette.dangerRed.opacity(0.36) }
-            if isWarn && hover.value { return palette.warnAmber.opacity(0.36) }
-            if isGood { return palette.safeGreen.opacity(hover.value ? 0.52 : 0.34) }
-            return hover.value ? palette.borderHover : palette.cardBorder
-        }()
-
-        Button {
-            ShieldHapticSound.play?(.softTap)
-            action()
-        } label: {
-            HStack(spacing: 6) {
-                if isLoading {
-                    ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 13, height: 13)
-                } else if let icon {
-                    Image(systemName: icon).font(.system(size: 12, weight: .semibold))
-                }
-                Text(title).font(ShieldType.body2Semibold).lineLimit(1)
-            }
-            .foregroundColor(fg.opacity(isEnabled ? 1 : 0.45))
-            .padding(.horizontal, 14).frame(maxWidth: fullWidth ? .infinity : nil).frame(height: height)
-            .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(bg))
-            .overlay(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).strokeBorder(border, lineWidth: 0.85))
-            .shadow(color: palette.isDark ? .clear : palette.cardShadow, radius: 2, y: 1)
-            .contentShape(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous))
-        }
-        .buttonStyle(ShieldTonalPressStyle())
-        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
-        .disabled(isLoading || !isEnabled)
-    }
-}
-
-/// Quiet BoardUI ghost button for low-emphasis or destructive actions.
-struct ShieldGhostButton: View {
-    let title: String
-    var icon: String? = nil
-    var tone: ShieldTone = .neutral
-    var isEnabled = true
-    let palette: ShieldPalette
-    let action: () -> Void
-
-    @StateObject private var hover = ShieldLocal(false)
-
-    var body: some View {
-        let fg: Color = {
-            switch tone {
-            case .danger: return hover.value ? palette.dangerRed : palette.subtleLabelColor
-            case .warn: return hover.value ? palette.warnAmber : palette.labelColor
-            default: return hover.value ? palette.inkPrimary : palette.labelColor
-            }
-        }()
-        let bg: Color = {
-            guard hover.value else { return .clear }
-            switch tone {
-            case .danger: return palette.dangerRed.opacity(palette.isDark ? 0.14 : 0.08)
-            case .warn: return palette.warnAmber.opacity(palette.isDark ? 0.14 : 0.08)
-            default: return palette.recessedTray
-            }
-        }()
-
-        Button(action: action) {
-            HStack(spacing: 5.5) {
-                if let icon { Image(systemName: icon).font(.system(size: 12, weight: .medium)) }
-                Text(title).font(ShieldType.body2Medium).lineLimit(1)
-            }
-            .foregroundColor(fg.opacity(isEnabled ? 1 : 0.45))
-            .padding(.horizontal, 11)
-            .frame(height: 34)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(bg))
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
-        .buttonStyle(ShieldTonalPressStyle())
-        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
-        .disabled(!isEnabled)
-    }
-}
-
-struct ShieldCloseButton: View {
-    var size: CGFloat = 26
-    var helpText: String = "关闭"
-    let palette: ShieldPalette
-    let action: () -> Void
-
-    @StateObject private var hover = ShieldLocal(false)
-
-    var body: some View {
-        Button {
-            ShieldHapticSound.play?(.softTap)
-            action()
-        } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: max(10, size * 0.40), weight: .semibold))
-                .foregroundColor(hover.value ? palette.inkPrimary : palette.subtleLabelColor)
-                .frame(width: size, height: size)
-                .background(Circle().fill(hover.value ? palette.recessedHover : palette.recessedTray))
-                .contentShape(Circle())
-        }
-        .buttonStyle(ShieldTonalPressStyle())
-        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
-        .help(helpText)
     }
 }
 
