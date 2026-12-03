@@ -286,6 +286,27 @@ struct ShieldPalette {
         safeGreen.opacity(isDark ? 0.30 : 0.20)
     }
 
+    // MARK: App Update & Shimmer Semantics
+    var updateProgressStart: Color {
+        isDark ? Color(red: 0.220, green: 0.596, blue: 1.0) : Color(red: 0.086, green: 0.486, blue: 0.996)
+    }
+
+    var updateProgressEnd: Color {
+        isDark ? Color(red: 0.410, green: 0.755, blue: 1.0) : Color(red: 0.240, green: 0.625, blue: 1.0)
+    }
+
+    var updateProgressGlow: Color {
+        isDark ? Color(red: 0.48, green: 0.80, blue: 1.0).opacity(0.62) : Color(red: 0.14, green: 0.56, blue: 1.0).opacity(0.42)
+    }
+
+    var updateRingTrack: Color {
+        isDark ? Color.white.opacity(0.115) : Color.black.opacity(0.085)
+    }
+
+    var updateShimmerHighlight: Color {
+        isDark ? Color.white.opacity(0.92) : Color.white.opacity(0.82)
+    }
+
     func topAtmosphereGlow(isSafe: Bool) -> LinearGradient {
         let tint = isSafe ? safeGreen : warnAmber
         return LinearGradient(

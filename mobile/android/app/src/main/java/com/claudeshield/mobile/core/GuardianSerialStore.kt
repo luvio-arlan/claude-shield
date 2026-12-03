@@ -161,7 +161,7 @@ class GuardianSerialStore(
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "Claude-Shield/5.0.0 (Android)")
+            setRequestProperty("User-Agent", "Claude-Shield/5.0.1 (Android)")
         }
         try {
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }

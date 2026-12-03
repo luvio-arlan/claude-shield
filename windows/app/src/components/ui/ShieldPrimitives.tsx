@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { Loader2, X } from "lucide-react";
+import { useId, type ReactNode } from "react";
+import { AlertTriangle, Check, Loader2, X } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import type { ShieldTone } from "@/types/core";
 import { toneBorderVar, toneChipStyle, toneColorVar, toneSoftBgVar } from "./toneStyles";
@@ -427,22 +427,205 @@ export function ShieldMeterBar({
   value,
   color = "var(--safe-green)",
   height = 6,
+  shimmer = false,
+  indeterminate = false,
+  gradient,
+  glow,
 }: {
   value: number;
   color?: string;
   height?: number;
+  shimmer?: boolean;
+  indeterminate?: boolean;
+  gradient?: readonly [string, string];
+  glow?: string;
 }) {
-  const pct = Math.max(4, Math.min(100, Math.round(value * 100)));
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+  const pct = clamped === 0 ? 0 : Math.max(4, Math.min(100, Math.round(clamped * 100)));
+  const fillBg = gradient ? `linear-gradient(90deg, ${gradient[0]}, ${gradient[1]})` : color;
+
   return (
     <div
-      className="w-full overflow-hidden rounded-full"
+      className="relative w-full overflow-hidden rounded-full"
       style={{ height, background: "var(--recessed-tray)" }}
     >
-      <div
-        className="h-full rounded-full transition-all duration-300"
-        style={{ width: `${pct}%`, background: color }}
-      />
+      {indeterminate ? (
+        <div
+          className={`shield-meter-indeterminate h-full rounded-full ${shimmer ? "shield-meter-shimmer" : ""}`}
+          style={{
+            background: fillBg,
+            boxShadow: glow,
+          }}
+        />
+      ) : (
+        <div
+          className={`relative h-full rounded-full transition-all duration-300 ${shimmer && pct > 0 ? "shield-meter-shimmer" : ""}`}
+          style={{
+            width: `${pct}%`,
+            background: fillBg,
+            boxShadow: pct > 0 ? glow : undefined,
+          }}
+        >
+          {glow && pct > 0 && pct < 100 && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 right-0 h-full w-3 -translate-y-1/2 rounded-full"
+              style={{
+                background: gradient ? gradient[1] : color,
+                boxShadow: glow,
+              }}
+            />
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+export type OrbitalSpinnerStatus = "running" | "verifying" | "complete" | "failed";
+
+export function ShieldOrbitalSpinner({
+  size = 56,
+  status = "running",
+}: {
+  size?: number;
+  status?: OrbitalSpinnerStatus;
+}) {
+  const uid = useId();
+  const isSpinning = status === "running" || status === "verifying";
+  const headColor =
+    status === "complete"
+      ? "var(--safe-green)"
+      : status === "failed"
+        ? "var(--danger-red)"
+        : "var(--update-ring-head)";
+  const trackColor =
+    status === "complete"
+      ? "var(--safe-green-soft)"
+      : status === "failed"
+        ? "var(--danger-red-soft)"
+        : "var(--update-ring-track)";
+  const auraSize = Math.round(size * 1.85);
+
+  return (
+    <div
+      className="relative inline-flex shrink-0 items-center justify-center"
+      style={{ width: size, height: size }}
+      data-orbital-status={status}
+    >
+      {/* Subtle breathing aura */}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute rounded-full ${isSpinning ? "shield-orbital-aura" : ""}`}
+        style={{
+          width: auraSize,
+          height: auraSize,
+          background:
+            status === "complete"
+              ? "var(--safe-green-soft)"
+              : status === "failed"
+                ? "var(--danger-red-soft)"
+                : "var(--update-aura-glow)",
+          filter: status === "complete" || status === "failed" ? "blur(14px)" : undefined,
+          opacity: status === "complete" || status === "failed" ? 0.55 : 1,
+        }}
+      />
+
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 56 56"
+        fill="none"
+        aria-hidden="true"
+        className="relative overflow-visible"
+      >
+        <defs>
+          <linearGradient id={`${uid}-arc`} x1="28" y1="4" x2="28" y2="52" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor={headColor} stopOpacity="1" />
+            <stop offset="68%" stopColor={headColor} stopOpacity="0.88" />
+            <stop offset="100%" stopColor={headColor} stopOpacity="0.08" />
+          </linearGradient>
+        </defs>
+
+        {/* Base orbital ring */}
+        <circle
+          cx="28"
+          cy="28"
+          r="23"
+          stroke={trackColor}
+          strokeWidth="2.1"
+        />
+
+        {/* Rotating comet-tail orbital arc */}
+        {isSpinning ? (
+          <g className="shield-orbital-arc">
+            <circle
+              cx="28"
+              cy="28"
+              r="23"
+              stroke={`url(#${uid}-arc)`}
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeDasharray="66 80"
+              strokeDashoffset="14"
+            />
+          </g>
+        ) : (
+          <circle
+            cx="28"
+            cy="28"
+            r="23"
+            stroke={headColor}
+            strokeWidth="2.2"
+          />
+        )}
+
+        {/* Center breathing core dot when spinning */}
+        {isSpinning && (
+          <circle
+            cx="28"
+            cy="28"
+            r={status === "verifying" ? 7.2 : 6.6}
+            fill={headColor}
+            className="shield-orbital-core"
+          />
+        )}
+      </svg>
+
+      {status === "complete" && (
+        <Check
+          className="absolute"
+          style={{ width: size * 0.38, height: size * 0.38, color: "var(--safe-green)" }}
+          strokeWidth={2.5}
+        />
+      )}
+      {status === "failed" && (
+        <AlertTriangle
+          className="absolute"
+          style={{ width: size * 0.36, height: size * 0.36, color: "var(--danger-red)" }}
+          strokeWidth={2.2}
+        />
+      )}
+    </div>
+  );
+}
+
+export function ShieldShimmerText({
+  children,
+  active = true,
+  className = "",
+}: {
+  children: ReactNode;
+  active?: boolean;
+  className?: string;
+}) {
+  return (
+    <span
+      className={`${active ? "shield-shimmer-text" : ""} ${className}`.trim()}
+      style={active ? undefined : { color: "var(--ink-primary)" }}
+    >
+      {children}
+    </span>
   );
 }
 

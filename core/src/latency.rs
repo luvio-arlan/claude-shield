@@ -251,10 +251,10 @@ impl ChannelRttTracker {
 
     #[inline]
     fn spike_vs(base: u64, sample_ms: u64) -> bool {
-        let ratio_limit = base.saturating_mul(16) / 10;
+        let ratio_limit = base.saturating_mul(14) / 10;
         let abs_floor = base.saturating_add(120);
         (sample_ms >= RECONNECT_SUSPECT_FLOOR_MS && sample_ms >= abs_floor)
-            || (sample_ms >= ratio_limit && sample_ms >= base.saturating_add(100))
+            || (sample_ms >= ratio_limit && sample_ms >= base.saturating_add(85))
     }
 
     #[inline]
@@ -278,6 +278,14 @@ impl ChannelRttTracker {
         }
         self.prev_sample = Some(val);
         self.ewma_rtt = Some(match self.ewma_rtt {
+            Some(cur) if self.samples.len() >= 4 => {
+                // Winsorize isolated stutters before updating EWMA so one Hampel-rejected spike
+                // never drags the blended baseline upward; confirmed step shifts still snap via
+                // `reset_window_for_step()`.
+                let max_dev = (cur * 0.25).max(50.0).max(self.rfc3550_jitter * 2.5);
+                let clamped = (val as f64).clamp(cur - max_dev, cur + max_dev);
+                cur * 0.75 + clamped * 0.25
+            }
             Some(cur) => cur * 0.75 + (val as f64) * 0.25,
             None => val as f64,
         });
@@ -344,7 +352,12 @@ impl ChannelRttTracker {
         let mut filtered: Vec<u64> = cleaned
             .iter()
             .copied()
-            .filter(|&ms| !(ms >= RECONNECT_SUSPECT_FLOOR_MS && ms >= min_ms.saturating_mul(2)))
+            .filter(|&ms| {
+                let severe_reconnect = ms >= RECONNECT_SUSPECT_FLOOR_MS && ms >= min_ms.saturating_mul(2);
+                let slow_start_outlier =
+                    ms.saturating_mul(100) >= min_ms.saturating_mul(155) && ms >= min_ms.saturating_add(110);
+                !(severe_reconnect || slow_start_outlier)
+            })
             .collect();
         if filtered.is_empty() {
             filtered = cleaned;
@@ -445,7 +458,24 @@ mod tests {
         t.sync_identity("198.51.100.42|LAX|7897");
         t.record_bootstrap_samples(t0, &[1276, 238]);
         assert_eq!(t.baseline_rtt(), Some(238));
+        t.record_bootstrap_samples(t0 + Duration::from_secs(1), &[460, 260]);
+        assert_eq!(t.baseline_rtt(), Some(260));
         t.sync_identity("45.77.12.34|NRT|7897");
         assert!(t.is_empty());
+    }
+
+    #[test]
+    fn winsorized_ewma_and_tighter_spike_guard_resist_moderate_stutter() {
+        let mut t = ChannelRttTracker::new();
+        let t0 = Instant::now();
+        t.sync_identity("192.220.27.106|7897");
+        t.record_bootstrap_samples(t0, &[280, 282, 279, 281]);
+        assert_eq!(t.baseline_rtt(), Some(280));
+        // +115ms stutter on a 280ms line now triggers instant 1-RTT confirmation
+        assert!(t.needs_confirmation(395));
+        // Even an unconfirmed +100ms stutter stays tightly damped by Winsorized EWMA + Hampel-MAD
+        t.record_sample(t0 + Duration::from_secs(3), 380);
+        let after = t.baseline_rtt().unwrap();
+        assert!(after <= 286, "expected <= 286ms after single stutter, got {after}");
     }
 }

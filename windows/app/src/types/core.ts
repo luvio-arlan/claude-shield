@@ -571,12 +571,18 @@ export interface AppUpdateInfo {
   download_url: string | null;
 }
 
+export interface AppUpdateProgressEvent {
+  phase: "downloading" | "installing" | string;
+  progress: number;
+  stage: string;
+}
+
 export type UpdatePhase =
   | { kind: "idle" }
   | { kind: "checking" }
   | { kind: "upToDate" }
   | { kind: "available"; info: AppUpdateInfo }
-  | { kind: "downloading"; info: AppUpdateInfo; progress: number }
+  | { kind: "downloading"; info: AppUpdateInfo; progress: number; stage?: string }
   | { kind: "installing"; info: AppUpdateInfo; stage: string }
   | { kind: "failed"; message: string };
 

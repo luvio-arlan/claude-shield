@@ -168,6 +168,7 @@ pub fn start(app: AppHandle) {
         let mut grace = None;
         let mut last_alert = None;
         let mut nodes = None;
+        let mut last_api_probe: Option<std::time::Instant> = None;
         loop {
             let cfg = config();
             let current_route = route();
@@ -204,11 +205,16 @@ pub fn start(app: AppHandle) {
                 let _ = blocking(|| gate_ipc::ensure_gate_daemon_started(&config())).await;
             }
             if visible || cfg.is_ip_configured() {
+                let api_due = last_api_probe.is_none_or(|t| t.elapsed() >= Duration::from_secs(55));
+                let skip_api = !visible && !api_due;
                 if let Ok(t) = app
                     .state::<Engine>()
-                    .telemetry(true, transition, !visible)
+                    .telemetry(true, transition, skip_api)
                     .await
                 {
+                    if !skip_api && t.api_latency.warm_rtt_ms.is_some() {
+                        last_api_probe = Some(std::time::Instant::now());
+                    }
                     let settling = grace.is_some_and(|deadline| SystemTime::now() < deadline);
                     if let Ok((t, Ok((status, incident)))) = blocking(move || {
                         let result = enforce(&config(), &t, settling);

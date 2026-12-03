@@ -37,6 +37,7 @@ import {
 import { ShieldSpaceSwitcher } from "@/components/ui/ShieldSelectors";
 import { toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
 import { GuardianPromotionSheet } from "@/components/guardian/GuardianPromotionSheet";
+import { AppUpdateView } from "@/components/modals/AppUpdateView";
 import { PhoneCheckSheet } from "@/components/modals/PhoneCheckSheet";
 import { SpaceEditorSheet } from "@/components/modals/SpaceEditorSheet";
 import { SpacePurifySheet } from "@/components/modals/SpacePurifySheet";
@@ -289,31 +290,49 @@ export function DashboardConsoleView() {
                 tone={accentTone}
               />
             )}
-            {shield.section === "settings" && (
+            {(shield.section === "settings" ||
+              shield.updatePhase.kind === "downloading" ||
+              shield.updatePhase.kind === "installing") && (
               <button
                 type="button"
                 disabled={shield.updatePhase.kind === "checking"}
                 onClick={() => {
-                  if (shield.availableUpdate) void shield.installUpdate(shield.availableUpdate);
-                  else void shield.checkForUpdates();
+                  if (
+                    shield.updatePhase.kind === "downloading" ||
+                    shield.updatePhase.kind === "installing"
+                  ) {
+                    shield.setUpdateOverlayOpen(true);
+                  } else if (shield.availableUpdate) {
+                    void shield.installUpdate(shield.availableUpdate);
+                  } else {
+                    void shield.checkForUpdates();
+                  }
                 }}
-                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold"
+                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-opacity hover:opacity-90"
                 style={{
                   background:
-                    shield.updatePhase.kind === "upToDate"
-                      ? "var(--safe-green-soft)"
-                      : shield.availableUpdate
-                        ? "var(--titanium-accent-soft)"
-                        : "var(--recessed-tray)",
+                    shield.updatePhase.kind === "downloading" ||
+                    shield.updatePhase.kind === "installing"
+                      ? "var(--titanium-accent-soft)"
+                      : shield.updatePhase.kind === "upToDate"
+                        ? "var(--safe-green-soft)"
+                        : shield.availableUpdate
+                          ? "var(--titanium-accent-soft)"
+                          : "var(--recessed-tray)",
                   color:
-                    shield.updatePhase.kind === "upToDate"
-                      ? "var(--safe-green)"
-                      : shield.availableUpdate
-                        ? "var(--titanium-accent)"
-                        : "var(--label-color)",
+                    shield.updatePhase.kind === "downloading" ||
+                    shield.updatePhase.kind === "installing"
+                      ? "var(--update-progress-start)"
+                      : shield.updatePhase.kind === "upToDate"
+                        ? "var(--safe-green)"
+                        : shield.availableUpdate
+                          ? "var(--titanium-accent)"
+                          : "var(--label-color)",
                 }}
               >
-                {shield.updatePhase.kind === "checking" ? (
+                {shield.updatePhase.kind === "checking" ||
+                shield.updatePhase.kind === "downloading" ||
+                shield.updatePhase.kind === "installing" ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
                 ) : shield.updatePhase.kind === "upToDate" ? (
                   <CheckCircle2 className="h-3 w-3" />
@@ -322,14 +341,18 @@ export function DashboardConsoleView() {
                 ) : (
                   <RefreshCw className="h-3 w-3" />
                 )}
-                <span>
+                <span className={shield.updatePhase.kind === "downloading" ? "font-mono-num" : undefined}>
                   {shield.updatePhase.kind === "checking"
                     ? "检查中"
-                    : shield.updatePhase.kind === "upToDate"
-                      ? "已是最新"
-                      : shield.availableUpdate
-                        ? `升级 ${shield.availableUpdate.tag_name}`
-                        : "检查更新"}
+                    : shield.updatePhase.kind === "downloading"
+                      ? `更新中 ${Math.round(shield.updatePhase.progress * 100)}%`
+                      : shield.updatePhase.kind === "installing"
+                        ? "安全安装中"
+                        : shield.updatePhase.kind === "upToDate"
+                          ? "已是最新"
+                          : shield.availableUpdate
+                            ? `升级 ${shield.availableUpdate.tag_name}`
+                            : "检查更新"}
                 </span>
               </button>
             )}
@@ -452,6 +475,21 @@ export function DashboardConsoleView() {
             onForceLaunch={() => void shield.forceLaunchClaude()}
           />
         </div>
+      )}
+      {shield.updateOverlayOpen && (
+        <AppUpdateView
+          phase={shield.updatePhase}
+          info={shield.availableUpdate}
+          previewMode={shield.updatePreviewMode}
+          onMinimize={() => shield.setUpdateOverlayOpen(false)}
+          onRetry={() => {
+            if (shield.availableUpdate) {
+              void shield.installUpdate(shield.availableUpdate);
+            } else {
+              void shield.checkForUpdates();
+            }
+          }}
+        />
       )}
     </div>
   );

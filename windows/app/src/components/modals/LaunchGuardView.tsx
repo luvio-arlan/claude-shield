@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowLeftRight,
+  BadgeCheck,
   CheckCircle2,
+  Globe,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -12,8 +14,12 @@ import {
 import { getShieldBridge } from "@/bridge/tauri";
 import {
   SAFE_PURITY_THRESHOLD,
+  getDnsAuditStatus,
+  isDnsVerified,
+  isTimezoneVerified,
   launchGuardMeta,
   purityTone,
+  riskLevelForScore,
   type LaunchGuardContext,
   type PurityReport,
   type ShieldTone,
@@ -25,7 +31,24 @@ import {
   ShieldPrimaryButton,
   ShieldSecondaryButton,
 } from "@/components/ui/ShieldPrimitives";
+import { ShieldScoreRing } from "@/components/ui/RiskScaleViews";
 import { toneBorderVar, toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
+
+interface ChannelLedgerEntry {
+  id: string;
+  label: string;
+  ip: string;
+  badge: string;
+  tone: ShieldTone;
+  highlightAnomaly: boolean;
+}
+
+interface VerifiedSignalEntry {
+  id: string;
+  label: string;
+  value: string;
+  tone: ShieldTone;
+}
 
 export function LaunchGuardView({
   context: initialContext,
@@ -45,6 +68,40 @@ export function LaunchGuardView({
   const accentTone: ShieldTone = passedAndLaunching ? "good" : meta.isCritical ? "danger" : "warn";
   const accentColor = toneColorVar(accentTone);
 
+  const expectedValid = Boolean(
+    ctx.expectedIP && ctx.expectedIP !== "未配置" && ctx.expectedIP !== "检测中...",
+  );
+  const proxyOK = expectedValid && ctx.currentIP === ctx.expectedIP;
+  const tunOK = expectedValid && ctx.tunIP === ctx.expectedIP;
+  const anomalyCount = (expectedValid ? 0 : 1) + (proxyOK ? 0 : 1) + (tunOK ? 0 : 1);
+
+  const channels: ChannelLedgerEntry[] = [
+    {
+      id: "expected",
+      label: "绑定节点",
+      ip: ctx.expectedIP,
+      badge: expectedValid ? "基准" : "未配置",
+      tone: expectedValid ? "neutral" : "danger",
+      highlightAnomaly: !expectedValid,
+    },
+    {
+      id: "proxy",
+      label: "代理出口",
+      ip: ctx.currentIP,
+      badge: proxyOK ? "一致" : "偏离",
+      tone: proxyOK ? "good" : "danger",
+      highlightAnomaly: !proxyOK,
+    },
+    {
+      id: "tun",
+      label: "全局出口",
+      ip: ctx.tunIP,
+      badge: tunOK ? "一致" : "偏离",
+      tone: tunOK ? "good" : "danger",
+      highlightAnomaly: !tunOK,
+    },
+  ];
+
   const handleRecheck = async () => {
     if (isRechecking || passedAndLaunching) return;
     setIsRechecking(true);
@@ -63,13 +120,20 @@ export function LaunchGuardView({
         gateError: gate.error,
         claudeLoc: gate.claude_loc,
         purity,
-        ipChangedFromLast: Boolean(gate.proxy_ip && ctx.lastLaunchIP && gate.proxy_ip !== ctx.lastLaunchIP),
+        ipChangedFromLast: Boolean(
+          gate.proxy_ip && ctx.lastLaunchIP && gate.proxy_ip !== ctx.lastLaunchIP,
+        ),
         purityBelowThreshold: below,
         threshold: ctx.threshold || SAFE_PURITY_THRESHOLD,
       };
       setCtx(fresh);
       const freshMeta = launchGuardMeta(fresh);
-      if (fresh.gateOK && !fresh.ipChangedFromLast && !fresh.purityBelowThreshold && !freshMeta.isCritical) {
+      if (
+        fresh.gateOK &&
+        !fresh.ipChangedFromLast &&
+        !fresh.purityBelowThreshold &&
+        !freshMeta.isCritical
+      ) {
         setPassedAndLaunching(true);
         window.setTimeout(async () => {
           await bridge.launch_desktop({ skip_gate: false, verified_ip: fresh.currentIP });
@@ -84,140 +148,238 @@ export function LaunchGuardView({
   const renderPurityCard = (p: PurityReport) => {
     const pTone = purityTone(p.purity_score);
     const pc = toneColorVar(pTone);
+    const meetsFloor = p.purity_score >= ctx.threshold;
+    const floorTone: ShieldTone = meetsFloor ? "good" : pTone;
+    const riskLevel = riskLevelForScore(p.purity_score, p.risk_headline);
     const riskFactors = p.factors
       .filter((f) => f.severity !== "good")
       .sort((a, b) => a.penalty - b.penalty)
       .slice(0, 3);
 
-    const size = 58;
-    const stroke = 5.5;
-    const r = (size - stroke) / 2;
-    const circ = 2 * Math.PI * r;
-    const offset = circ * (1 - Math.max(0, Math.min(100, p.purity_score)) / 100);
+    const locationParts = [p.country_code, p.city]
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0 && part !== "Unknown" && part !== "-");
+    const locationLine = locationParts.join(" · ");
+
+    const dnsStatus = getDnsAuditStatus(p);
+    const dnsVerified = isDnsVerified(p);
+    const tzVerified = isTimezoneVerified(p);
+
+    const verifiedSignals: VerifiedSignalEntry[] = [
+      {
+        id: "dns",
+        label: "DNS",
+        value:
+          dnsStatus === "leaked"
+            ? "存在泄露"
+            : dnsVerified
+              ? "零泄露"
+              : "待复测",
+        tone: dnsStatus === "leaked" ? "danger" : dnsVerified ? "good" : "warn",
+      },
+      {
+        id: "ipv6",
+        label: "IPv6",
+        value: p.ipv6_leak ? "存在泄露" : "已封闭",
+        tone: p.ipv6_leak ? "danger" : "good",
+      },
+      {
+        id: "tz",
+        label: "时区",
+        value:
+          p.ip_timezone == null
+            ? "待确认"
+            : tzVerified
+              ? "已对齐"
+              : "存在偏移",
+        tone: tzVerified ? "good" : "warn",
+      },
+    ];
 
     return (
       <div
-        className="flex flex-col gap-3.5 rounded-[14px] border p-4"
-        style={{ background: "var(--card-surface)", borderColor: "var(--card-border)" }}
+        className="flex h-full flex-col gap-3 rounded-[14px] border p-4"
+        style={{
+          background: "var(--card-surface)",
+          borderColor: "var(--card-border)",
+          boxShadow: "var(--card-shadow)",
+        }}
       >
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className="inline-flex items-center gap-1.5 text-[13px] font-semibold"
+            style={{ color: "var(--ink-primary)" }}
+          >
+            {meetsFloor ? (
+              <BadgeCheck className="h-3.5 w-3.5 shrink-0" style={{ color: pc }} />
+            ) : (
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" style={{ color: pc }} />
+            )}
+            <span>纯净度评估</span>
+          </span>
+          <span
+            className="font-mono-num shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+            style={{
+              color: toneColorVar(floorTone),
+              background: toneSoftBgVar(floorTone),
+              borderColor: toneBorderVar(floorTone),
+            }}
+          >
+            安全线 ≥ {ctx.threshold}
+          </span>
+        </div>
+
         <div className="flex items-center gap-3.5">
-          <div className="relative flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
-            <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90">
-              <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={pc} strokeOpacity="0.18" strokeWidth={stroke} />
-              <circle
-                cx={size / 2}
-                cy={size / 2}
-                r={r}
-                fill="none"
-                stroke={pc}
-                strokeWidth={stroke}
-                strokeLinecap="round"
-                strokeDasharray={circ}
-                strokeDashoffset={offset}
-              />
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center leading-none">
-              <span className="font-mono-num text-[17px] font-bold" style={{ color: pc }}>
-                {p.purity_score}
-              </span>
-              <span className="text-[10.5px] font-semibold" style={{ color: "var(--subtle-label)" }}>
-                {p.grade} 级
-              </span>
-            </div>
-          </div>
+          <ShieldScoreRing score={p.purity_score} level={riskLevel} size={64} />
 
           <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[13px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                纯净度评估
-              </span>
-              <span
-                className="font-mono-num rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                style={{
-                  color: p.purity_score >= ctx.threshold ? "var(--safe-green)" : pc,
-                  background: p.purity_score >= ctx.threshold ? "var(--safe-green-soft)" : toneSoftBgVar(pTone),
-                }}
-              >
-                安全线 ≥ {ctx.threshold}
-              </span>
-            </div>
-            <div className="truncate text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
+            <div
+              className="line-clamp-2 text-[13px] leading-snug font-semibold"
+              style={{ color: "var(--ink-primary)" }}
+            >
               {p.verdict}
             </div>
-            <div className="truncate text-[11.5px]" style={{ color: "var(--subtle-label)" }}>
-              {p.ip_type} · {p.country_code} · {p.city}
-            </div>
+            {p.ip_type && (
+              <div className="text-[11.5px] font-medium" style={{ color: "var(--label-color)" }}>
+                {p.ip_type}
+              </div>
+            )}
+            {locationLine && (
+              <div
+                className="flex items-start gap-1 text-[11.5px] leading-snug"
+                style={{ color: "var(--subtle-label)" }}
+              >
+                <Globe className="mt-0.5 h-3 w-3 shrink-0" />
+                <span className="break-words">{locationLine}</span>
+              </div>
+            )}
           </div>
         </div>
 
+        <div className="h-px" style={{ background: "var(--divider-color)" }} />
+
         {riskFactors.length > 0 ? (
-          <>
-            <div className="h-px" style={{ background: "var(--divider-color)" }} />
-            <div className="space-y-2">
-              {riskFactors.map((f, idx) => {
-                const fTone: ShieldTone = f.severity === "critical" ? "danger" : "warn";
-                const fc = toneColorVar(fTone);
-                return (
-                  <div key={`${f.title}-${idx}`} className="flex items-start gap-2">
-                    {f.severity === "critical" ? (
-                      <XOctagon className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: fc }} />
-                    ) : (
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: fc }} />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[12px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                        {f.title}
-                      </div>
-                      <div className="line-clamp-2 text-[11.5px]" style={{ color: "var(--label-color)" }}>
-                        {f.detail}
-                      </div>
+          <div className="flex flex-1 flex-col space-y-2">
+            {riskFactors.map((f, idx) => {
+              const fTone: ShieldTone = f.severity === "critical" ? "danger" : "warn";
+              const fc = toneColorVar(fTone);
+              return (
+                <div key={`${f.title}-${idx}`} className="flex items-start gap-2">
+                  {f.severity === "critical" ? (
+                    <XOctagon className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: fc }} />
+                  ) : (
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: fc }} />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="text-[12px] font-semibold"
+                      style={{ color: "var(--ink-primary)" }}
+                    >
+                      {f.title}
                     </div>
-                    {f.penalty < 0 && (
-                      <span
-                        className="font-mono-num rounded-[5px] px-1.5 py-0.5 text-[11px] font-bold"
-                        style={{ color: fc, background: toneSoftBgVar(fTone) }}
-                      >
-                        {f.penalty}
-                      </span>
-                    )}
+                    <div
+                      className="line-clamp-2 text-[11.5px]"
+                      style={{ color: "var(--label-color)" }}
+                    >
+                      {f.detail}
+                    </div>
                   </div>
-                );
-              })}
-            </div>
-          </>
+                  {f.penalty < 0 && (
+                    <span
+                      className="font-mono-num shrink-0 rounded-[5px] px-1.5 py-0.5 text-[11px] font-bold"
+                      style={{ color: fc, background: toneSoftBgVar(fTone) }}
+                    >
+                      {f.penalty}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         ) : (
-          <div
-            className="flex items-center gap-2 rounded-[10px] p-2.5 text-[12px] font-medium"
-            style={{ background: "var(--safe-green-soft)", color: "var(--label-color)" }}
-          >
-            <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: "var(--safe-green)" }} />
-            <span>
-              {ctx.ipChangedFromLast
-                ? "IP 纯净度表现良好，本次拦截仅因出口 IP 变动"
-                : "IP 纯净度表现良好，本次拦截因出口通道校验未通过"}
-            </span>
+          <div className="flex flex-1 flex-col gap-3">
+            <div className="grid grid-cols-3 gap-1.5">
+              {verifiedSignals.map((sig) => (
+                <div
+                  key={sig.id}
+                  data-signal={sig.id}
+                  data-tone={sig.tone}
+                  className="rounded-[9px] border px-2.5 py-2"
+                  style={{
+                    background:
+                      sig.tone === "good" ? "var(--recessed-tray)" : toneSoftBgVar(sig.tone),
+                    borderColor:
+                      sig.tone === "good" ? "var(--card-border)" : toneBorderVar(sig.tone),
+                  }}
+                >
+                  <div
+                    className="text-[11px] font-medium"
+                    style={{ color: "var(--subtle-label)" }}
+                  >
+                    {sig.label}
+                  </div>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ background: toneColorVar(sig.tone) }}
+                    />
+                    <span
+                      className="text-[11.5px] font-semibold whitespace-nowrap"
+                      style={{
+                        color:
+                          sig.tone === "good" ? "var(--ink-primary)" : toneColorVar(sig.tone),
+                      }}
+                    >
+                      {sig.value}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-auto">
+              <div
+                className="flex items-start gap-2 rounded-[10px] border px-3 py-2.5 text-[12px] leading-snug font-medium"
+                style={{
+                  background: "var(--safe-green-soft)",
+                  borderColor: "var(--safe-green-border)",
+                  color: "var(--label-color)",
+                }}
+              >
+                <CheckCircle2
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  style={{ color: "var(--safe-green)" }}
+                />
+                <span>
+                  {ctx.ipChangedFromLast
+                    ? "IP 纯净度表现良好，本次拦截仅因出口 IP 变动"
+                    : "IP 纯净度表现良好，本次拦截仅因出口通道校验未通过"}
+                </span>
+              </div>
+            </div>
           </div>
         )}
       </div>
     );
   };
 
-  const expectedValid = Boolean(ctx.expectedIP && ctx.expectedIP !== "未配置" && ctx.expectedIP !== "检测中...");
+  const summaryTone: ShieldTone = anomalyCount > 0 ? "danger" : "good";
 
   return (
     <div
       role="alertdialog"
       aria-modal="true"
       aria-label={passedAndLaunching ? "安全校验已通过" : meta.headline}
-      className="animate-condense-in relative w-full max-w-[640px] overflow-hidden rounded-[20px] border p-6"
+      className="animate-condense-in relative w-full max-w-[640px] overflow-hidden rounded-[22px] border p-6"
       style={{
         background: "var(--canvas-bg)",
-        borderColor: toneBorderVar(accentTone),
+        borderColor: "var(--card-border)",
         boxShadow: "var(--modal-shadow)",
       }}
     >
+      {/* Restrained top atmosphere wash */}
       <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-40"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[104px] opacity-65"
         style={{
           background: passedAndLaunching
             ? "var(--glow-safe)"
@@ -227,23 +389,37 @@ export function LaunchGuardView({
         }}
       />
 
+      {/* Refined 2.5px status accent trim */}
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0 h-[2.5px]"
+        style={{
+          background: `linear-gradient(90deg, transparent 0%, ${accentColor} 50%, transparent 100%)`,
+        }}
+      />
+
       <div className="relative space-y-4.5">
         {/* Header */}
         <div className="flex items-start gap-3.5">
           <div
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[14px] border"
+            className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[13px] border p-[2px]"
             style={{
               background: toneSoftBgVar(accentTone),
               borderColor: toneBorderVar(accentTone),
               color: accentColor,
             }}
           >
-            {passedAndLaunching ? (
-              <ShieldCheck className="h-6 w-6" />
-            ) : (
-              <ShieldAlert className="h-6 w-6" />
-            )}
+            <div
+              className="flex h-full w-full items-center justify-center rounded-[10.5px] border"
+              style={{ borderColor: toneBorderVar(accentTone) }}
+            >
+              {passedAndLaunching ? (
+                <ShieldCheck className="h-[21px] w-[21px]" />
+              ) : (
+                <ShieldAlert className="h-[21px] w-[21px]" />
+              )}
+            </div>
           </div>
+
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-[20px] font-bold" style={{ color: "var(--ink-primary)" }}>
@@ -260,6 +436,7 @@ export function LaunchGuardView({
                 : meta.subtitle}
             </p>
           </div>
+
           <ShieldCloseButton
             size={28}
             disabled={passedAndLaunching}
@@ -268,107 +445,194 @@ export function LaunchGuardView({
           />
         </div>
 
-        {/* Comparison Grid */}
-        <div className={`grid gap-3.5 ${ctx.purity ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"}`}>
+        {/* Equal-Height Diagnostic Cards */}
+        <div
+          className={`grid items-stretch gap-3.5 ${ctx.purity ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"}`}
+        >
+          {/* Left Card: Tabular Channel Ledger */}
           <div
-            className="space-y-3.5 rounded-[14px] border p-4"
-            style={{ background: "var(--card-surface)", borderColor: "var(--card-border)" }}
+            className="flex h-full flex-col gap-3 rounded-[14px] border p-4"
+            style={{
+              background: "var(--card-surface)",
+              borderColor: "var(--card-border)",
+              boxShadow: "var(--card-shadow)",
+            }}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                <ArrowLeftRight className="h-3.5 w-3.5" style={{ color: accentColor }} />
-                {ctx.ipChangedFromLast ? "出口 IP 变化记录" : "出口通道核对"}
-              </span>
-              {ctx.claudeLoc && (
-                <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>
-                  节点 · {ctx.claudeLoc}
+              <span
+                className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-semibold"
+                style={{ color: "var(--ink-primary)" }}
+              >
+                <ArrowLeftRight
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: anomalyCount > 0 ? accentColor : "var(--safe-green)" }}
+                />
+                <span className="truncate">
+                  {ctx.ipChangedFromLast ? "出口 IP 变化记录" : "出口通道核对"}
                 </span>
-              )}
+              </span>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {ctx.claudeLoc && (
+                  <span
+                    className="font-mono-num rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                    style={{
+                      background: "var(--recessed-tray)",
+                      color: "var(--subtle-label)",
+                    }}
+                  >
+                    {ctx.claudeLoc}
+                  </span>
+                )}
+                <span
+                  className="rounded-full border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+                  style={{
+                    color: toneColorVar(summaryTone),
+                    background: toneSoftBgVar(summaryTone),
+                    borderColor: toneBorderVar(summaryTone),
+                  }}
+                >
+                  {anomalyCount > 0 ? `${anomalyCount} 项异常` : "通道一致"}
+                </span>
+              </div>
             </div>
 
-            {ctx.ipChangedFromLast && ctx.lastLaunchIP ? (
-              <div className="space-y-2">
-                <div className="rounded-[10px] px-3 py-2.5" style={{ background: "var(--recessed-tray)" }}>
-                  <div className="text-[11.5px]" style={{ color: "var(--subtle-label)" }}>
-                    上次安全启动 IP
-                  </div>
-                  <div className="font-mono-num mt-0.5 text-[15px] font-bold" style={{ color: "var(--ink-primary)" }}>
-                    {ctx.lastLaunchIP}
-                  </div>
-                </div>
-                <div className="flex justify-center">
-                  <ArrowDown className="h-3.5 w-3.5" style={{ color: accentColor }} />
-                </div>
-                <div
-                  className="flex items-center justify-between rounded-[10px] border px-3 py-2.5"
-                  style={{ background: toneSoftBgVar(accentTone), borderColor: toneBorderVar(accentTone) }}
-                >
-                  <div>
-                    <div className="text-[11.5px]" style={{ color: "var(--subtle-label)" }}>
-                      当前实际出口 IP
-                    </div>
-                    <div className="font-mono-num mt-0.5 text-[15px] font-bold" style={{ color: accentColor }}>
-                      {ctx.currentIP}
-                    </div>
-                  </div>
-                  <AlertTriangle className="h-4 w-4" style={{ color: accentColor }} />
-                </div>
-              </div>
-            ) : (
+            {ctx.ipChangedFromLast && ctx.lastLaunchIP && (
               <div
-                className="flex items-center justify-between rounded-[10px] border px-3 py-2.5"
+                className="space-y-1.5 rounded-[11px] border px-3 py-2.5"
                 style={{
-                  background: ctx.gateOK ? "var(--recessed-tray)" : toneSoftBgVar(accentTone),
-                  borderColor: ctx.gateOK ? "transparent" : toneBorderVar(accentTone),
+                  background: toneSoftBgVar(accentTone),
+                  borderColor: toneBorderVar(accentTone),
                 }}
               >
-                <div>
-                  <div className="text-[11.5px]" style={{ color: "var(--subtle-label)" }}>
-                    当前出口 IP
-                  </div>
-                  <div
-                    className="font-mono-num mt-0.5 text-[15px] font-bold"
-                    style={{ color: ctx.gateOK ? "var(--safe-green)" : accentColor }}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-medium" style={{ color: "var(--subtle-label)" }}>
+                    上次安全启动
+                  </span>
+                  <span
+                    className="font-mono-num selectable text-[12.5px] font-semibold whitespace-nowrap"
+                    style={{ color: "var(--ink-primary)" }}
+                  >
+                    {ctx.lastLaunchIP}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="h-px flex-1" style={{ background: "var(--divider-color)" }} />
+                  <ArrowDown className="h-3 w-3 shrink-0" style={{ color: accentColor }} />
+                  <div className="h-px flex-1" style={{ background: "var(--divider-color)" }} />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-semibold" style={{ color: accentColor }}>
+                    当前实际出口
+                  </span>
+                  <span
+                    className="font-mono-num selectable text-[12.5px] font-bold whitespace-nowrap"
+                    style={{ color: accentColor }}
                   >
                     {ctx.currentIP}
-                  </div>
+                  </span>
                 </div>
-                {!ctx.gateOK && <AlertTriangle className="h-4 w-4" style={{ color: accentColor }} />}
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <div className="text-[11.5px] font-semibold" style={{ color: "var(--subtle-label)" }}>
-                三项通道对比
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  { label: "绑定节点", value: ctx.expectedIP, ok: expectedValid },
-                  { label: "代理出口", value: ctx.currentIP, ok: expectedValid && ctx.currentIP === ctx.expectedIP },
-                  { label: "全局出口", value: ctx.tunIP, ok: expectedValid && ctx.tunIP === ctx.expectedIP },
-                ].map((ch) => {
-                  const t: ShieldTone = ch.ok ? "good" : "danger";
-                  return (
-                    <div
-                      key={ch.label}
-                      className="rounded-[9px] border px-2 py-2"
-                      style={{ background: toneSoftBgVar(t), borderColor: toneBorderVar(t) }}
-                    >
-                      <div className="flex items-center gap-1 text-[11px] font-semibold" style={{ color: "var(--label-color)" }}>
-                        <span className="h-1.5 w-1.5 rounded-full" style={{ background: toneColorVar(t) }} />
-                        {ch.label}
-                      </div>
-                      <div
-                        className="font-mono-num mt-1 truncate text-[11px] font-semibold"
-                        style={{ color: ch.ok ? "var(--ink-primary)" : "var(--danger-red)" }}
+            {/* Full-Width 3-Row Tabular Channel Ledger */}
+            <div
+              className="overflow-hidden rounded-[12px] border"
+              style={{
+                background: "var(--recessed-tray)",
+                borderColor: "var(--card-border)",
+              }}
+            >
+              {channels.map((ch, idx) => (
+                <div
+                  key={ch.id}
+                  data-channel={ch.id}
+                  data-anomaly={ch.highlightAnomaly ? "true" : "false"}
+                  className="flex items-stretch"
+                  style={{
+                    borderTop: idx > 0 ? "1px solid var(--divider-color)" : undefined,
+                    background: ch.highlightAnomaly ? "var(--danger-red-soft)" : "transparent",
+                  }}
+                >
+                  <div
+                    className="w-[3px] shrink-0"
+                    style={{
+                      background: ch.highlightAnomaly ? "var(--danger-red)" : "transparent",
+                    }}
+                  />
+                  <div className="min-w-0 flex-1 px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="text-[11.5px]"
+                        style={{
+                          fontWeight: ch.highlightAnomaly ? 600 : 500,
+                          color: ch.highlightAnomaly
+                            ? "var(--ink-primary)"
+                            : "var(--label-color)",
+                        }}
                       >
-                        {ch.value}
-                      </div>
+                        {ch.label}
+                      </span>
+                      <span
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-none whitespace-nowrap"
+                        style={{
+                          color:
+                            ch.tone === "neutral"
+                              ? "var(--subtle-label)"
+                              : toneColorVar(ch.tone),
+                          background:
+                            ch.tone === "neutral"
+                              ? "var(--card-surface)"
+                              : toneSoftBgVar(ch.tone),
+                          borderColor:
+                            ch.tone === "neutral"
+                              ? "var(--card-border)"
+                              : toneBorderVar(ch.tone),
+                        }}
+                      >
+                        {ch.tone !== "neutral" && (
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ background: toneColorVar(ch.tone) }}
+                          />
+                        )}
+                        {ch.badge}
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
+                    <div
+                      className="font-mono-num selectable mt-1 text-[13.5px] whitespace-nowrap"
+                      style={{
+                        fontWeight: ch.highlightAnomaly ? 700 : 600,
+                        color: ch.highlightAnomaly ? "var(--danger-red)" : "var(--ink-primary)",
+                      }}
+                    >
+                      {ch.ip}
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
+
+            {!ctx.ipChangedFromLast && (
+              <div className="mt-auto flex items-start gap-1.5 pt-0.5 text-[11.5px] leading-snug">
+                {anomalyCount > 0 ? (
+                  <RefreshCw
+                    className="mt-0.5 h-3 w-3 shrink-0"
+                    style={{ color: "var(--subtle-label)" }}
+                  />
+                ) : (
+                  <CheckCircle2
+                    className="mt-0.5 h-3 w-3 shrink-0"
+                    style={{ color: "var(--safe-green)" }}
+                  />
+                )}
+                <span style={{ color: "var(--subtle-label)" }}>
+                  {anomalyCount > 0
+                    ? "切回已绑定节点并确认全局路由一致后，点击重新检测"
+                    : "三项出口通道校验一致，本次拦截源于 IP 纯净度评估"}
+                </span>
+              </div>
+            )}
           </div>
 
           {ctx.purity && renderPurityCard(ctx.purity)}

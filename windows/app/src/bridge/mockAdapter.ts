@@ -107,6 +107,13 @@ export function createMockBridge(): ShieldBridge {
   };
 
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
+  const emitEvent = (event: string, payload: unknown) => {
+    const bucket = listeners.get(event);
+    if (!bucket) return;
+    for (const handler of bucket) {
+      handler(payload);
+    }
+  };
 
   return {
     isTauriRuntime: () => false,
@@ -592,6 +599,27 @@ export function createMockBridge(): ShieldBridge {
     },
 
     async install_app_update(params) {
+      const steps: ReadonlyArray<{ phase: "downloading" | "installing"; progress: number; stage: string; delayMs: number }> = [
+        { phase: "downloading", progress: 0.0, stage: "正在连接下载服务器…", delayMs: 20 },
+        { phase: "downloading", progress: 0.14, stage: "正在下载安装包…", delayMs: 90 },
+        { phase: "downloading", progress: 0.32, stage: "正在下载安装包…", delayMs: 110 },
+        { phase: "downloading", progress: 0.56, stage: "正在下载安装包…", delayMs: 120 },
+        { phase: "downloading", progress: 0.78, stage: "正在下载安装包…", delayMs: 110 },
+        { phase: "downloading", progress: 0.94, stage: "正在下载安装包…", delayMs: 90 },
+        { phase: "downloading", progress: 1.0, stage: "正在下载安装包…", delayMs: 70 },
+        { phase: "installing", progress: 1.0, stage: "正在校验 SHA-256 签名…", delayMs: 110 },
+        { phase: "installing", progress: 1.0, stage: "正在启动安装程序…", delayMs: 90 },
+      ];
+      for (const step of steps) {
+        await new Promise((resolve) => {
+          globalThis.setTimeout(resolve, step.delayMs);
+        });
+        emitEvent("app-update-progress", {
+          phase: step.phase,
+          progress: step.progress,
+          stage: step.stage,
+        });
+      }
       return { ok: true, message: `正在安装 ${params.info.tag_name}（当前 ${APP_VERSION}）` };
     },
 

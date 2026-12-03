@@ -407,9 +407,25 @@ struct ShieldPopoverView: View {
                 Spacer(minLength: 4)
 
                 if vm.updatePhase.isBusy {
-                    ProgressView().controlSize(.mini).scaleEffect(0.85)
+                    Button(action: {
+                        AppUpdateOverlayState.shared.present()
+                        vm.openDashboard(section: .settings, isFirstRun: false)
+                    }) {
+                        Text("查看进度")
+                            .font(ShieldType.caption2Semibold)
+                            .foregroundColor(palette.updateProgressStart)
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(palette.updateProgressStart.opacity(isDark ? 0.18 : 0.10)))
+                    }
+                    .buttonStyle(ShieldTonalPressStyle())
                 } else {
-                    Button(action: { vm.performUpdate(info) }) {
+                    Button(action: {
+                        if info.zipDownloadURL != nil {
+                            vm.openDashboard(section: .settings, isFirstRun: false)
+                        }
+                        vm.performUpdate(info)
+                    }) {
                         Text(info.zipDownloadURL != nil ? "立即更新" : "前往下载")
                             .font(ShieldType.caption2Semibold)
                             .foregroundColor(palette.primaryCTAForeground)
@@ -426,7 +442,27 @@ struct ShieldPopoverView: View {
             }
 
             if case .downloading(_, let progress) = vm.updatePhase {
-                ShieldMeterBar(value: progress, tint: accent, palette: palette, height: 4)
+                ShieldMeterBar(
+                    value: progress,
+                    tint: palette.updateProgressStart,
+                    palette: palette,
+                    height: 4.5,
+                    trailingTint: palette.updateProgressEnd,
+                    shimmer: true,
+                    glowLeadingEdge: true,
+                    isActive: vm.isPopoverVisible
+                )
+            } else if case .installing = vm.updatePhase {
+                ShieldMeterBar(
+                    value: 1.0,
+                    tint: palette.safeGreen,
+                    palette: palette,
+                    height: 4.5,
+                    trailingTint: palette.titaniumAccent,
+                    shimmer: true,
+                    glowLeadingEdge: true,
+                    isActive: vm.isPopoverVisible
+                )
             }
         }
         .padding(.horizontal, 11)

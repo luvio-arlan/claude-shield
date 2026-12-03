@@ -74,7 +74,9 @@ extension ShieldDashboardView {
                         Spacer(minLength: 10)
 
                         if vm.updatePhase.isBusy {
-                            ProgressView().controlSize(.small)
+                            ShieldSecondaryButton(title: "查看更新进度", icon: "arrow.up.left.and.arrow.down.right", height: 32, palette: palette) {
+                                AppUpdateOverlayState.shared.present()
+                            }
                         } else {
                             HStack(spacing: 8) {
                                 ShieldSecondaryButton(title: "查看更新说明", palette: palette) {
@@ -92,7 +94,27 @@ extension ShieldDashboardView {
                     }
 
                     if case .downloading(_, let progress) = vm.updatePhase {
-                        ShieldMeterBar(value: progress, tint: titaniumAccent, palette: palette, height: 5)
+                        ShieldMeterBar(
+                            value: progress,
+                            tint: palette.updateProgressStart,
+                            palette: palette,
+                            height: 6,
+                            trailingTint: palette.updateProgressEnd,
+                            shimmer: true,
+                            glowLeadingEdge: true,
+                            isActive: vm.isDashboardVisible
+                        )
+                    } else if case .installing = vm.updatePhase {
+                        ShieldMeterBar(
+                            value: 1.0,
+                            tint: palette.safeGreen,
+                            palette: palette,
+                            height: 6,
+                            trailingTint: palette.titaniumAccent,
+                            shimmer: true,
+                            glowLeadingEdge: true,
+                            isActive: vm.isDashboardVisible
+                        )
                     }
                 }
             }

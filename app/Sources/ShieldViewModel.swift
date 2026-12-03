@@ -615,11 +615,11 @@ final class ShieldViewModel: ObservableObject {
         if userInitiated {
             isRefreshing = true
         }
+        let apiFresh = snapshot.api_latency.warm_rtt_ms != nil && (snapshot.api_latency.sample_age_secs ?? 999) < 55
         let skipApi: Bool = skipApiOverride ?? (
             resolvedMode == .light
                 && !userInitiated
-                && (!snapshot.isSafe
-                    || (!isUIVisible && !resetPool && !snapshot.anyClaudeRunning && snapshot.api_latency.warm_rtt_ms != nil))
+                && (!snapshot.isSafe || (!isUIVisible && !resetPool && !snapshot.anyClaudeRunning && apiFresh))
         )
         let priority: TaskPriority = (isUIVisible || force || userInitiated) ? .userInitiated : .utility
         Task.detached(priority: priority) {
@@ -631,7 +631,7 @@ final class ShieldViewModel: ObservableObject {
                     if !next.userInitiated {
                         self.isRefreshing = false
                     }
-                    self.applyTelemetryResult(result, startedAt: startedAt)
+                    self.applyTelemetryResult(result, startedAt: startedAt, skippedApi: skipApi)
                     self.refresh(
                         force: true,
                         mode: next.mode,
@@ -642,12 +642,12 @@ final class ShieldViewModel: ObservableObject {
                     return
                 }
                 self.isRefreshing = false
-                self.applyTelemetryResult(result, startedAt: startedAt)
+                self.applyTelemetryResult(result, startedAt: startedAt, skippedApi: skipApi)
             }
         }
     }
 
-    private func applyTelemetryResult(_ result: TelemetrySnapshot?, startedAt: Date) {
+    private func applyTelemetryResult(_ result: TelemetrySnapshot?, startedAt: Date, skippedApi: Bool = false) {
         guard let result = result else { return }
         if self.snapshot != result {
             self.snapshot = result
@@ -678,6 +678,9 @@ final class ShieldViewModel: ObservableObject {
             self.onStatusChange?(result, self.purity)
             self.rescheduleTimer()
             self.reconcileStalePurityIfNeeded(for: result)
+            if skippedApi && result.api_latency.warm_rtt_ms == nil && !self.isSystemAsleep && self.pendingRefresh == nil {
+                self.refresh(force: true, mode: .light, resetPool: false, userInitiated: false, skipApiOverride: false)
+            }
             return
         }
         // Entering a space / measuring its exit: the mismatch is expected and the gate is paused.

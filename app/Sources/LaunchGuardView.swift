@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 
-// MARK: - Launch Guard Interception Modal (640pt Wide · Refined Mineral Amber / Coral Warning)
+// MARK: - Launch Guard Interception Modal (640pt Wide · Ivory Porcelain & Brushed Titanium)
 
 @MainActor
 final class LaunchGuardState: ObservableObject {
@@ -40,25 +40,43 @@ struct LaunchGuardView: View {
         ZStack(alignment: .top) {
             palette.canvasBg
 
-            (state.passedAndLaunching
-                ? palette.topAtmosphereGlow(isSafe: true)
-                : palette.warningAtmosphereGlow(critical: ctx.isCritical))
-                .frame(height: 170)
-                .allowsHitTesting(false)
+            // Restrained top atmosphere wash (clean decay, zero muddy pink block)
+            LinearGradient(
+                colors: [
+                    accentColor.opacity(isDark ? 0.12 : 0.068),
+                    accentColor.opacity(isDark ? 0.03 : 0.016),
+                    Color.clear
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 104)
+            .allowsHitTesting(false)
+
+            // Refined 2.5pt top status accent trim
+            LinearGradient(
+                colors: [
+                    accentColor.opacity(isDark ? 0.32 : 0.22),
+                    accentColor.opacity(isDark ? 0.88 : 0.78),
+                    accentColor.opacity(isDark ? 0.32 : 0.22)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(height: 2.5)
+            .allowsHitTesting(false)
 
             VStack(alignment: .leading, spacing: 18) {
                 headerSection
 
                 if let p = ctx.purity {
                     HStack(alignment: .top, spacing: 14) {
-                        ipComparisonCard
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        ipComparisonCard(stretchHeight: true)
                         puritySummaryCard(p)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ipComparisonCard
+                    ipComparisonCard(stretchHeight: false)
                 }
 
                 Rectangle()
@@ -71,13 +89,14 @@ struct LaunchGuardView: View {
         }
         .frame(width: 640)
         .fixedSize(horizontal: false, vertical: true)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: [
-                            accentColor.opacity(isDark ? 0.50 : 0.36),
+                            accentColor.opacity(isDark ? 0.30 : 0.20),
+                            palette.cardBorder,
                             palette.cardBorder
                         ],
                         startPoint: .top,
@@ -86,8 +105,8 @@ struct LaunchGuardView: View {
                     lineWidth: 1.0
                 )
         )
-        .shadow(color: Color.black.opacity(isDark ? 0.58 : 0.24), radius: 30, y: 14)
-        .shieldBlurCondense(appeared.value, scale: 0.94, blur: 3)
+        .shadow(color: Color.black.opacity(isDark ? 0.56 : 0.20), radius: 28, y: 12)
+        .shieldBlurCondense(appeared.value, scale: 0.95, blur: 2.5)
         .onAppear { appeared.value = true }
     }
 
@@ -96,16 +115,19 @@ struct LaunchGuardView: View {
     private var headerSection: some View {
         HStack(alignment: .top, spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(accentColor.opacity(isDark ? 0.18 : 0.12))
-                    .frame(width: 48, height: 48)
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(accentColor.opacity(isDark ? 0.38 : 0.26), lineWidth: 1)
-                    .frame(width: 48, height: 48)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(accentColor.opacity(isDark ? 0.15 : 0.095))
+                    .frame(width: 46, height: 46)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(accentColor.opacity(isDark ? 0.36 : 0.24), lineWidth: 1)
+                    .frame(width: 46, height: 46)
+                RoundedRectangle(cornerRadius: 10.5, style: .continuous)
+                    .strokeBorder(accentColor.opacity(isDark ? 0.18 : 0.12), lineWidth: 0.75)
+                    .frame(width: 40, height: 40)
                 Image(systemName: state.passedAndLaunching
                       ? "checkmark.shield.fill"
                       : (ctx.isCritical ? "exclamationmark.shield.fill" : "shield.lefthalf.filled"))
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 21, weight: .semibold))
                     .foregroundColor(accentColor)
             }
 
@@ -142,173 +164,300 @@ struct LaunchGuardView: View {
         }
     }
 
-    // MARK: Left Column — IP Drift & Channel Comparison
+    // MARK: Left Column — Tabular Channel Ledger & IP Drift
 
-    private var ipComparisonCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 7) {
+    private func ipComparisonCard(stretchHeight: Bool) -> some View {
+        let expectedValid = !ctx.expectedIP.isEmpty && ctx.expectedIP != "未配置" && ctx.expectedIP != "检测中..."
+        let proxyOK = expectedValid && ctx.currentIP == ctx.expectedIP
+        let tunOK = expectedValid && ctx.tunIP == ctx.expectedIP
+        let anomalyCount = (expectedValid ? 0 : 1) + (proxyOK ? 0 : 1) + (tunOK ? 0 : 1)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
                 Image(systemName: "arrow.left.arrow.right.circle.fill")
                     .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(accentColor)
+                    .foregroundColor(anomalyCount > 0 ? accentColor : palette.safeGreen)
                 Text(ctx.ipChangedFromLast ? "出口 IP 变化记录" : "出口通道核对")
                     .font(ShieldType.body2Semibold)
                     .foregroundColor(palette.inkPrimary)
-                Spacer()
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
                 if let loc = ctx.claudeLoc, !loc.isEmpty {
-                    Text("节点 · \(loc)")
-                        .font(ShieldType.monoCaption)
+                    Text(loc)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundColor(palette.subtleLabelColor)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(palette.recessedTray))
                 }
+
+                let summaryColor = anomalyCount > 0 ? palette.dangerRed : palette.safeGreen
+                Text(anomalyCount > 0 ? "\(anomalyCount) 项异常" : "通道一致")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(summaryColor)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(summaryColor.opacity(isDark ? 0.18 : 0.10)))
+                    .overlay(Capsule().strokeBorder(summaryColor.opacity(isDark ? 0.30 : 0.20), lineWidth: 0.6))
             }
 
             if ctx.ipChangedFromLast, let lastIP = ctx.lastLaunchIP {
-                VStack(spacing: 8) {
-                    ipRowBox(label: "上次安全启动 IP", value: lastIP, tint: palette.labelColor, highlighted: false)
-                    HStack {
-                        Spacer()
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(accentColor)
-                        Spacer()
-                    }
-                    ipRowBox(label: "当前实际出口 IP", value: ctx.currentIP, tint: accentColor, highlighted: true)
-                }
-            } else {
-                ipRowBox(
-                    label: "当前出口 IP",
-                    value: ctx.currentIP,
-                    tint: ctx.gateOK ? palette.safeGreen : accentColor,
-                    highlighted: !ctx.gateOK
-                )
+                ipDriftComparisonStrip(lastIP: lastIP, currentIP: ctx.currentIP)
             }
 
-            VStack(alignment: .leading, spacing: 7) {
-                Text("三项通道对比")
-                    .font(ShieldType.captionSemibold)
-                    .foregroundColor(palette.subtleLabelColor)
+            // Full-width 3-row Tabular Channel Ledger (never truncates full 15-char IPv4)
+            VStack(spacing: 0) {
+                channelLedgerRow(
+                    label: "绑定节点",
+                    ip: ctx.expectedIP,
+                    badge: expectedValid ? "基准" : "未配置",
+                    tone: expectedValid ? .neutral : .danger,
+                    highlightAnomaly: !expectedValid
+                )
+                Rectangle()
+                    .fill(palette.dividerColor)
+                    .frame(height: 1)
+                channelLedgerRow(
+                    label: "代理出口",
+                    ip: ctx.currentIP,
+                    badge: proxyOK ? "一致" : "偏离",
+                    tone: proxyOK ? .good : .danger,
+                    highlightAnomaly: !proxyOK
+                )
+                Rectangle()
+                    .fill(palette.dividerColor)
+                    .frame(height: 1)
+                channelLedgerRow(
+                    label: "全局出口",
+                    ip: ctx.tunIP,
+                    badge: tunOK ? "一致" : "偏离",
+                    tone: tunOK ? .good : .danger,
+                    highlightAnomaly: !tunOK
+                )
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(palette.recessedTray.opacity(isDark ? 0.52 : 0.58))
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.cardBorder, lineWidth: 0.8)
+            )
 
-                HStack(spacing: 8) {
-                    let expectedValid = !ctx.expectedIP.isEmpty && ctx.expectedIP != "未配置" && ctx.expectedIP != "检测中..."
-                    channelTile(label: "绑定节点", value: ctx.expectedIP, ok: expectedValid)
-                    channelTile(label: "代理出口", value: ctx.currentIP, ok: expectedValid && ctx.currentIP == ctx.expectedIP)
-                    channelTile(label: "全局出口", value: ctx.tunIP, ok: expectedValid && ctx.tunIP == ctx.expectedIP)
+            if !ctx.ipChangedFromLast {
+                if stretchHeight {
+                    Spacer(minLength: 0)
                 }
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: anomalyCount > 0 ? "arrow.triangle.2.circlepath.circle" : "checkmark.circle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(anomalyCount > 0 ? palette.subtleLabelColor : palette.safeGreen)
+                        .padding(.top, 1)
+                    Text(anomalyCount > 0
+                         ? "切回已绑定节点并确认全局路由一致后，点击重新检测"
+                         : "三项出口通道校验一致，本次拦截源于 IP 纯净度评估")
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundColor(palette.subtleLabelColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(1.5)
+                }
+                .padding(.top, 2)
+            } else if stretchHeight {
+                Spacer(minLength: 0)
             }
         }
         .padding(16)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
+        .frame(maxWidth: .infinity, maxHeight: stretchHeight ? .infinity : nil, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
+        .shadow(color: palette.cardShadow, radius: 4, y: 1.5)
     }
 
-    private func ipRowBox(label: String, value: String, tint: Color, highlighted: Bool) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(label)
-                    .font(ShieldType.captionMedium)
+    private func ipDriftComparisonStrip(lastIP: String, currentIP: String) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Text("上次安全启动")
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundColor(palette.subtleLabelColor)
-                Text(value)
-                    .font(ShieldType.monoHeadline)
-                    .foregroundColor(highlighted ? tint : palette.inkPrimary)
+                Spacer(minLength: 6)
+                Text(lastIP)
+                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(palette.inkPrimary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .textSelection(.enabled)
             }
-            Spacer()
-            if highlighted {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 14))
-                    .foregroundColor(tint)
+
+            HStack(spacing: 6) {
+                Rectangle().fill(palette.dividerColor).frame(height: 1)
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(accentColor)
+                Rectangle().fill(palette.dividerColor).frame(height: 1)
+            }
+
+            HStack(spacing: 8) {
+                Text("当前实际出口")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(accentColor)
+                Spacer(minLength: 6)
+                Text(currentIP)
+                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    .foregroundColor(accentColor)
+                    .lineLimit(1)
+                    .textSelection(.enabled)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(highlighted ? tint.opacity(isDark ? 0.16 : 0.09) : palette.recessedTray)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(accentColor.opacity(isDark ? 0.11 : 0.055))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(highlighted ? tint.opacity(0.36) : Color.clear, lineWidth: 0.8)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(accentColor.opacity(isDark ? 0.28 : 0.20), lineWidth: 0.75)
         )
     }
 
-    private func channelTile(label: String, value: String, ok: Bool) -> some View {
-        let color = ok ? palette.safeGreen : palette.dangerRed
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4.5) {
-                Circle().fill(color).frame(width: 6, height: 6)
+    private func channelLedgerRow(
+        label: String,
+        ip: String,
+        badge: String,
+        tone: ShieldTone,
+        highlightAnomaly: Bool
+    ) -> some View {
+        let badgeColor = palette.color(for: tone)
+        return VStack(alignment: .leading, spacing: 3.5) {
+            HStack(spacing: 6) {
                 Text(label)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(palette.labelColor)
+                    .font(.system(size: 11.5, weight: highlightAnomaly ? .semibold : .medium))
+                    .foregroundColor(highlightAnomaly ? palette.inkPrimary : palette.labelColor)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                HStack(spacing: 4) {
+                    if tone != .neutral {
+                        Circle()
+                            .fill(badgeColor)
+                            .frame(width: 5, height: 5)
+                    }
+                    Text(badge)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(tone == .neutral ? palette.subtleLabelColor : badgeColor)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule().fill(
+                        tone == .neutral
+                            ? palette.cardSurface
+                            : badgeColor.opacity(isDark ? 0.18 : 0.11)
+                    )
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        tone == .neutral
+                            ? palette.cardBorder
+                            : badgeColor.opacity(isDark ? 0.30 : 0.22),
+                        lineWidth: 0.6
+                    )
+                )
             }
-            Text(value)
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                .foregroundColor(ok ? palette.inkPrimary : palette.dangerRed)
+
+            Text(ip)
+                .font(.system(size: 13.5, weight: highlightAnomaly ? .bold : .semibold, design: .monospaced))
+                .foregroundColor(highlightAnomaly ? palette.dangerRed : palette.inkPrimary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .textSelection(.enabled)
         }
+        .padding(.leading, 13)
+        .padding(.trailing, 11)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(color.opacity(isDark ? 0.11 : 0.065)))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(color.opacity(0.24), lineWidth: 0.7))
+        .background(highlightAnomaly ? palette.dangerRed.opacity(isDark ? 0.13 : 0.065) : Color.clear)
+        .overlay(alignment: .leading) {
+            if highlightAnomaly {
+                Rectangle()
+                    .fill(palette.dangerRed)
+                    .frame(width: 3)
+            }
+        }
     }
 
-    // MARK: Right Column — Purity Gauge & Risk Breakdown
+    // MARK: Right Column — Purity Gauge & Honest Verification Signals
 
     private func puritySummaryCard(_ p: PurityReport) -> some View {
         let pc = purityColor(p.purity_score)
+        let meetsFloor = p.purity_score >= ctx.threshold
+        let floorColor = meetsFloor ? palette.safeGreen : pc
         let riskFactors = p.factors
             .filter { $0.severity != "good" }
             .sorted { $0.penalty < $1.penalty }
             .prefix(3)
+        let locationLine = [p.country_code, p.city]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != "Unknown" && $0 != "-" }
+            .joined(separator: " · ")
 
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 14) {
-                ZStack {
-                    Circle()
-                        .stroke(pc.opacity(isDark ? 0.22 : 0.15), lineWidth: 5.5)
-                    Circle()
-                        .trim(from: 0, to: CGFloat(max(0, min(100, p.purity_score))) / 100.0)
-                        .stroke(pc, style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .animation(ShieldMotion.decelEase, value: p.purity_score)
-                    VStack(spacing: 0) {
-                        Text("\(p.purity_score)")
-                            .font(.system(size: 18, weight: .bold, design: .rounded))
-                            .foregroundColor(pc)
-                        Text("\(p.grade) 级")
-                            .font(ShieldType.caption2Semibold)
-                            .foregroundColor(palette.subtleLabelColor)
-                    }
-                }
-                .frame(width: 58, height: 58)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: meetsFloor ? "checkmark.seal.fill" : "exclamationmark.shield.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(pc)
+                Text("纯净度评估")
+                    .font(ShieldType.body2Semibold)
+                    .foregroundColor(palette.inkPrimary)
+                Spacer(minLength: 4)
+                Text("安全线 ≥ \(ctx.threshold)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(floorColor)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(floorColor.opacity(isDark ? 0.18 : 0.10)))
+                    .overlay(Capsule().strokeBorder(floorColor.opacity(isDark ? 0.30 : 0.20), lineWidth: 0.6))
+            }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text("纯净度评估")
-                            .font(ShieldType.body2Semibold)
-                            .foregroundColor(palette.inkPrimary)
-                        Text("安全线 ≥ \(ctx.threshold)")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(p.purity_score >= ctx.threshold ? palette.safeGreen : pc)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill((p.purity_score >= ctx.threshold ? palette.safeGreen : pc).opacity(isDark ? 0.18 : 0.10)))
-                    }
+            HStack(alignment: .center, spacing: 14) {
+                ShieldScoreRing(score: p.purity_score, level: p.riskLevel, size: 64, palette: palette)
+
+                VStack(alignment: .leading, spacing: 5) {
                     Text(p.verdict)
-                        .font(ShieldType.captionMedium)
-                        .foregroundColor(palette.inkPrimary.opacity(0.86))
-                        .lineLimit(1)
-                    Text("\(p.ip_type) · \(p.country_code) · \(p.city)")
-                        .font(ShieldType.captionRegular)
-                        .foregroundColor(palette.subtleLabelColor)
-                        .lineLimit(1)
+                        .font(ShieldType.body2Semibold)
+                        .foregroundColor(palette.inkPrimary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(1.5)
+
+                    if !p.ip_type.isEmpty {
+                        Text(p.ip_type)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(palette.labelColor)
+                            .lineLimit(1)
+                    }
+
+                    if !locationLine.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(palette.subtleLabelColor)
+                            Text(locationLine)
+                                .font(.system(size: 11.5, weight: .regular))
+                                .foregroundColor(palette.subtleLabelColor)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
                 Spacer(minLength: 0)
             }
 
+            Rectangle()
+                .fill(palette.dividerColor)
+                .frame(height: 1)
+
             if !riskFactors.isEmpty {
-                Rectangle().fill(palette.dividerColor).frame(height: 1)
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(riskFactors)) { f in
                         let fc = f.severity == "critical" ? palette.dangerRed : palette.warnAmber
@@ -329,7 +478,7 @@ struct LaunchGuardView: View {
                             Spacer(minLength: 4)
                             if f.penalty < 0 {
                                 Text("\(f.penalty)")
-                                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
                                     .foregroundColor(fc)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
@@ -338,22 +487,97 @@ struct LaunchGuardView: View {
                         }
                     }
                 }
+                Spacer(minLength: 0)
             } else {
-                HStack(spacing: 7) {
+                verifiedSignalsStrip(p)
+
+                Spacer(minLength: 2)
+
+                HStack(alignment: .top, spacing: 7) {
                     Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(palette.safeGreen)
-                    Text(ctx.ipChangedFromLast ? "IP 纯净度表现良好，本次拦截仅因出口 IP 变动" : "IP 纯净度表现良好，本次拦截因出口通道校验未通过")
+                        .padding(.top, 1)
+                    Text(ctx.ipChangedFromLast
+                         ? "IP 纯净度表现良好，本次拦截仅因出口 IP 变动"
+                         : "IP 纯净度表现良好，本次拦截仅因出口通道校验未通过")
                         .font(ShieldType.captionMedium)
                         .foregroundColor(palette.labelColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(1.8)
                 }
-                .padding(10)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9.5)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.safeGreen.opacity(isDark ? 0.12 : 0.07)))
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(palette.safeGreen.opacity(isDark ? 0.12 : 0.075))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.safeGreen.opacity(isDark ? 0.24 : 0.16), lineWidth: 0.75)
+                )
             }
         }
         .padding(16)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
+        .shadow(color: palette.cardShadow, radius: 4, y: 1.5)
+    }
+
+    private func verifiedSignalsStrip(_ p: PurityReport) -> some View {
+        let dnsInfo: (value: String, tone: ShieldTone) = {
+            switch p.dnsStatus {
+            case .clean: return ("零泄露", .good)
+            case .unverified: return ("待复测", .warn)
+            case .leaked: return ("存在泄露", .danger)
+            }
+        }()
+        let ipv6Info: (value: String, tone: ShieldTone) = p.ipv6_leak
+            ? ("存在泄露", .danger)
+            : ("已封闭", .good)
+        let tzInfo: (value: String, tone: ShieldTone) = {
+            guard p.ip_timezone != nil else { return ("待确认", .warn) }
+            return p.timezone_aligned ? ("已对齐", .good) : ("存在偏移", .warn)
+        }()
+
+        return HStack(spacing: 6) {
+            verifiedSignalCell(label: "DNS", value: dnsInfo.value, tone: dnsInfo.tone)
+            verifiedSignalCell(label: "IPv6", value: ipv6Info.value, tone: ipv6Info.tone)
+            verifiedSignalCell(label: "时区", value: tzInfo.value, tone: tzInfo.tone)
+        }
+    }
+
+    private func verifiedSignalCell(label: String, value: String, tone: ShieldTone) -> some View {
+        let color = palette.color(for: tone)
+        return VStack(alignment: .leading, spacing: 3.5) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(palette.subtleLabelColor)
+                .lineLimit(1)
+            HStack(spacing: 4.5) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 5.5, height: 5.5)
+                Text(value)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(tone == .good ? palette.inkPrimary : color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.88)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7.5)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(tone == .good ? palette.recessedTray.opacity(isDark ? 0.58 : 0.65) : color.opacity(isDark ? 0.14 : 0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(tone == .good ? palette.cardBorder : color.opacity(isDark ? 0.30 : 0.22), lineWidth: 0.7)
+        )
     }
 
     // MARK: Footer Actions
@@ -463,7 +687,7 @@ final class LaunchGuardWindowController {
 
         let hc = NSHostingController(rootView: view)
         let panel = LaunchGuardPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 390),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
             styleMask: [.borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false

@@ -86,6 +86,9 @@ export interface ShieldContextValue {
   updatePhase: UpdatePhase;
   availableUpdate: AppUpdateInfo | null;
   dismissedUpdateVersion: string | null;
+  updateOverlayOpen: boolean;
+  setUpdateOverlayOpen: (open: boolean) => void;
+  updatePreviewMode: boolean;
   checkForUpdates: () => Promise<void>;
   installUpdate: (info: AppUpdateInfo) => Promise<void>;
   dismissUpdateBanner: (version: string) => void;

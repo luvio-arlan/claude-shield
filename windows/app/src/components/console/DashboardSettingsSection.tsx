@@ -8,6 +8,7 @@ import {
   EyeOff,
   FileText,
   Loader2,
+  Maximize2,
   Monitor,
   Moon,
   RotateCcw,
@@ -77,7 +78,7 @@ export function DashboardSettingsSection() {
                       : shield.updatePhase.info.notes_summary}
                 </p>
               </div>
-              {shield.updatePhase.kind === "available" && (
+              {shield.updatePhase.kind === "available" ? (
                 <ShieldPrimaryButton
                   title="立即更新"
                   height={34}
@@ -87,10 +88,31 @@ export function DashboardSettingsSection() {
                     }
                   }}
                 />
+              ) : (
+                <ShieldSecondaryButton
+                  title="查看更新进度"
+                  icon={<Maximize2 className="h-3.5 w-3.5" />}
+                  height={32}
+                  onClick={() => shield.setUpdateOverlayOpen(true)}
+                />
               )}
             </div>
-            {shield.updatePhase.kind === "downloading" && (
-              <ShieldMeterBar value={shield.updatePhase.progress} color="var(--titanium-accent)" height={5} />
+            {(shield.updatePhase.kind === "downloading" ||
+              shield.updatePhase.kind === "installing") && (
+              <button
+                type="button"
+                onClick={() => shield.setUpdateOverlayOpen(true)}
+                className="block w-full cursor-pointer text-left"
+                aria-label="展开全屏更新视图"
+              >
+                <ShieldMeterBar
+                  value={shield.updatePhase.kind === "downloading" ? shield.updatePhase.progress : 1}
+                  height={6}
+                  shimmer
+                  gradient={["var(--update-progress-start)", "var(--update-progress-end)"]}
+                  glow="var(--update-progress-glow)"
+                />
+              </button>
             )}
           </div>
         </ShieldCard>

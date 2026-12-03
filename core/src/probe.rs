@@ -83,13 +83,13 @@ const UA: &str = "curl/8.7.1";
 const API_PROBE_URL: &str = "https://api.anthropic.com/";
 const API_FULL_WARM_SAMPLES: usize = 4;
 const API_LIVE_BOOTSTRAP_SAMPLES: usize = 2;
-const API_SAMPLE_PACING_MS: u64 = 25;
-const TRACE_SAMPLE_PACING_MS: u64 = 20;
+const API_SAMPLE_PACING_MS: u64 = 10;
+const TRACE_SAMPLE_PACING_MS: u64 = 10;
 const HTTP2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(12);
 const HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Aligned with `pool_idle_timeout = 120s` + 12s HTTP/2 PING keep-alives: sockets stay warm up
-/// to 110s so opening the popover sends 1 optimistic warm HEAD instead of a 3-RTT cold bootstrap.
-const WARM_CONN_TTL: Duration = Duration::from_secs(110);
+/// Aligned with `pool_idle_timeout = 180s` + 12s HTTP/2 PING keep-alives: sockets stay warm up
+/// to 165s so background ~60s keepalive + popover clicks reuse warm streams in 1 RTT.
+const WARM_CONN_TTL: Duration = Duration::from_secs(165);
 /// Hard total deadline for live trace fallback probing so a dead proxy fails fast (<= 4.5s)
 /// instead of head-of-line blocking `FfiEngine` for 24s.
 const LIVE_TRACE_TOTAL_BUDGET: Duration = Duration::from_millis(4500);
@@ -104,7 +104,7 @@ pub fn build_proxy_client(cfg: &ShieldConfig, timeout_secs: u64) -> Result<Clien
         .timeout(Duration::from_secs(timeout_secs))
         .connect_timeout(Duration::from_secs(timeout_secs.min(5)))
         .pool_max_idle_per_host(4)
-        .pool_idle_timeout(Duration::from_secs(120))
+        .pool_idle_timeout(Duration::from_secs(180))
         .tcp_keepalive(Some(Duration::from_secs(20)))
         .http2_keep_alive_interval(Some(HTTP2_KEEPALIVE_INTERVAL))
         .http2_keep_alive_timeout(HTTP2_KEEPALIVE_TIMEOUT)
@@ -121,7 +121,7 @@ pub fn build_direct_v4_client(timeout_secs: u64) -> Result<Client, reqwest::Erro
         .timeout(Duration::from_secs(timeout_secs))
         .connect_timeout(Duration::from_secs(timeout_secs.min(5)))
         .pool_max_idle_per_host(4)
-        .pool_idle_timeout(Duration::from_secs(120))
+        .pool_idle_timeout(Duration::from_secs(180))
         .tcp_keepalive(Some(Duration::from_secs(20)))
         .http2_keep_alive_interval(Some(HTTP2_KEEPALIVE_INTERVAL))
         .http2_keep_alive_timeout(HTTP2_KEEPALIVE_TIMEOUT)
@@ -219,9 +219,10 @@ async fn sample_warm_get_ms_bounded(client: &Client, url: &str, deadline: Instan
 async fn sample_warm_head_ms(client: &Client, url: &str) -> Option<(u64, u16)> {
     let t0 = Instant::now();
     let resp = client.head(url).send().await.ok()?;
+    let ms = t0.elapsed().as_millis().max(1) as u64;
     let status = resp.status().as_u16();
     let _ = resp.bytes().await;
-    Some((t0.elapsed().as_millis().max(1) as u64, status))
+    Some((ms, status))
 }
 
 /// Probe Cloudflare trace URLs in priority order (one-shot helper for gate/detect/purity):
@@ -327,7 +328,7 @@ async fn calibrate_live_get_rtt(
 ) {
     let now = Instant::now();
     let pacing = Duration::from_millis(TRACE_SAMPLE_PACING_MS);
-    if !opts.assume_warm || tracker.is_empty() {
+    if tracker.is_empty() || (!opts.assume_warm && opts.burst_samples > 1) {
         let count = opts.burst_samples.max(opts.bootstrap_min);
         let mut warm_samples = Vec::with_capacity(count);
         for idx in 0..count {
@@ -348,6 +349,22 @@ async fn calibrate_live_get_rtt(
             tracker.record_bootstrap_samples(Instant::now(), &warm_samples);
         } else if first_ms < RECONNECT_SUSPECT_FLOOR_MS {
             tracker.record_sample(now, first_ms);
+        }
+    } else if !opts.assume_warm {
+        // Socket was just re-warmed by the initial trace GET; keep the calibrated rolling window
+        // and update it with 1 warm GET (+1 confirm only on anomaly).
+        if let Some(warm_ms) = sample_warm_get_ms_bounded(client, url, opts.deadline).await {
+            if tracker.needs_confirmation(warm_ms) {
+                let rem = opts.deadline.saturating_duration_since(Instant::now());
+                if !rem.is_zero() {
+                    tokio::time::sleep(pacing.min(rem)).await;
+                    if let Some(confirm_ms) = sample_warm_get_ms_bounded(client, url, opts.deadline).await {
+                        tracker.record_confirmed_pair(Instant::now(), warm_ms, confirm_ms);
+                    }
+                }
+            } else {
+                tracker.record_sample(Instant::now(), warm_ms);
+            }
         }
     } else if opts.burst_samples > 1 {
         let mut warm_samples = Vec::with_capacity(opts.burst_samples);
@@ -515,8 +532,8 @@ pub(crate) async fn sample_anthropic_api_live(
         API_LIVE_BOOTSTRAP_SAMPLES
     };
 
-    if !already_warm || tracker.is_empty() {
-        // Cold socket or empty baseline: collect clean warm samples on the freshly warmed H2 stream
+    if tracker.is_empty() || (!already_warm && full_burst) {
+        // Empty baseline or explicit cold recalibration: collect clean warm samples on the H2 stream
         let mut samples = Vec::with_capacity(target_burst);
         for idx in 0..target_burst {
             if idx > 0 {

@@ -29,6 +29,7 @@ struct ShieldDashboardView: View {
     @StateObject var confirmingDeleteProfileID = LocalState<String?>(nil)
     @ObservedObject var spaceTransition = SpaceTransition.shared
     @ObservedObject var spaceLaunchers = SpaceLaunchers.shared
+    @ObservedObject var updateOverlay = AppUpdateOverlayState.shared
 
     var isDark: Bool { colorScheme == .dark }
     var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
@@ -144,6 +145,14 @@ struct ShieldDashboardView: View {
                         }
                         .transition(.opacity)
                         .zIndex(23)
+                    }
+
+                    if updateOverlay.isPresented {
+                        AppUpdateView(vm: vm, palette: palette) {
+                            updateOverlay.dismiss()
+                        }
+                        .transition(.opacity)
+                        .zIndex(25)
                     }
                 }
             }
@@ -559,8 +568,20 @@ struct ShieldDashboardView: View {
     }
 
     private var updateCheckPill: some View {
-        Button(action: {
-            if let info = vm.availableUpdate, !vm.updatePhase.isBusy {
+        let isUpdatingBusy: Bool = {
+            switch vm.updatePhase {
+            case .downloading, .installing: return true
+            default: return false
+            }
+        }()
+        let isChecking: Bool = {
+            if case .checking = vm.updatePhase { return true }
+            return false
+        }()
+        return Button(action: {
+            if isUpdatingBusy {
+                AppUpdateOverlayState.shared.present()
+            } else if let info = vm.availableUpdate, !vm.updatePhase.isBusy {
                 vm.performUpdate(info)
             } else {
                 vm.checkForUpdates(manual: true)
@@ -590,8 +611,8 @@ struct ShieldDashboardView: View {
         .buttonStyle(ShieldTonalPressStyle())
         .animation(ShieldMotion.hoverEase, value: updateHover.value)
         .onHover { updateHover.value = $0 }
-        .disabled(vm.updatePhase.isBusy)
-        .help("检查并安装最新正式版")
+        .disabled(isChecking)
+        .help(isUpdatingBusy ? "点击查看实时更新进度" : "检查并安装最新正式版")
     }
 }
 

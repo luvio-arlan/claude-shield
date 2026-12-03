@@ -48,30 +48,24 @@ extension ShieldViewModel {
     func performUpdate(_ info: AppUpdateInfo) {
         guard !updatePhase.isBusy else { return }
         if info.zipDownloadURL == nil {
-            NSWorkspace.shared.open(info.htmlURL)
-            return
+            NSWorkspace.shared.open(info.htmlURL); return
         }
         let proxyPort = snapshot.proxy_port
         updatePhase = .downloading(info, 0.0)
+        AppUpdateOverlayState.shared.present()
         Task.detached(priority: .userInitiated) {
             do {
                 try await GitHubUpdater.downloadAndInstall(
                     info: info,
                     proxyPort: proxyPort,
                     onProgress: { progress in
-                        Task { @MainActor in
-                            self.updatePhase = .downloading(info, progress)
-                        }
+                        Task { @MainActor in self.updatePhase = .downloading(info, progress) }
                     },
                     onStage: { stage in
-                        Task { @MainActor in
-                            self.updatePhase = .installing(info, stage)
-                        }
+                        Task { @MainActor in self.updatePhase = .installing(info, stage) }
                     }
                 )
-                await MainActor.run {
-                    NSApp.terminate(nil)
-                }
+                await MainActor.run { NSApp.terminate(nil) }
             } catch {
                 await MainActor.run {
                     let msg = (error as? LocalizedError)?.errorDescription ?? "更新失败：\(error.localizedDescription)"

@@ -5,7 +5,9 @@ import { App } from "@/App";
 import { parseSurfaceRoute } from "@/state/routing";
 import { PurifyHonestChecklist } from "@/components/modals/SpacePurifyVisuals";
 import { LaunchGuardView } from "@/components/modals/LaunchGuardView";
-import { SAFE_PURITY_THRESHOLD, type LaunchGuardContext } from "@/types/core";
+import { AppUpdateView } from "@/components/modals/AppUpdateView";
+import { defaultPurity } from "@/bridge/mockFixtures";
+import { SAFE_PURITY_THRESHOLD, type AppUpdateInfo, type LaunchGuardContext } from "@/types/core";
 
 describe("Multi-Window Surface Routing & Core Views", () => {
   it("parses console, popover, tray-menu and launch-guard routes cleanly", () => {
@@ -119,6 +121,73 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     expect(screen.getByRole("button", { name: /重新检测并启动/ })).toBeInTheDocument();
   });
 
+  it("highlights only the drifted channel with full IPv4 addresses and honest purity signals", () => {
+    const purity = {
+      ...defaultPurity("192.220.27.106", "America/Los_Angeles"),
+      purity_score: 100,
+      grade: "S",
+      verdict: "极低风险 · 环境几乎无懈可击",
+      ip_type: "原生静态 ISP",
+      country_code: "US",
+      city: "Los Angeles",
+      factors: [],
+      dns_proxy: { ip: "192.220.27.106", geo: "US", leaked: false },
+      dns_tun: { ip: null, geo: null, leaked: false },
+      dns_leak: false,
+      dns_ecs_leak: false,
+      ipv6_leak: false,
+      ip_timezone: null,
+      timezone_aligned: true,
+    };
+    const ctx: LaunchGuardContext = {
+      currentIP: "192.220.27.106",
+      lastLaunchIP: "192.220.27.106",
+      expectedIP: "192.220.27.106",
+      tunIP: "156.59.149.33",
+      gateOK: false,
+      gateError: "默认路由 (TUN) 出口 IP 异常 (当前: 156.59.149.33，期望: 192.220.27.106)。",
+      claudeLoc: "US",
+      purity,
+      ipChangedFromLast: false,
+      purityBelowThreshold: false,
+      threshold: SAFE_PURITY_THRESHOLD,
+    };
+
+    const { container } = render(
+      <LaunchGuardView context={ctx} onCancel={vi.fn()} onForceLaunch={vi.fn()} />,
+    );
+
+    expect(screen.getByText("1 项异常")).toBeInTheDocument();
+    expect(screen.getByText("US · Los Angeles")).toBeInTheDocument();
+
+    const expectedRow = container.querySelector('[data-channel="expected"]');
+    const proxyRow = container.querySelector('[data-channel="proxy"]');
+    const tunRow = container.querySelector('[data-channel="tun"]');
+
+    expect(expectedRow).toHaveAttribute("data-anomaly", "false");
+    expect(expectedRow?.textContent).toContain("192.220.27.106");
+    expect(expectedRow?.textContent).toContain("基准");
+
+    expect(proxyRow).toHaveAttribute("data-anomaly", "false");
+    expect(proxyRow?.textContent).toContain("192.220.27.106");
+    expect(proxyRow?.textContent).toContain("一致");
+
+    expect(tunRow).toHaveAttribute("data-anomaly", "true");
+    expect(tunRow?.textContent).toContain("156.59.149.33");
+    expect(tunRow?.textContent).toContain("偏离");
+
+    // Zero-fake signals: unverified TUN DNS & missing ip_timezone must stay warn, never green
+    const dnsSig = container.querySelector('[data-signal="dns"]');
+    const ipv6Sig = container.querySelector('[data-signal="ipv6"]');
+    const tzSig = container.querySelector('[data-signal="tz"]');
+    expect(dnsSig).toHaveAttribute("data-tone", "warn");
+    expect(dnsSig?.textContent).toContain("待复测");
+    expect(ipv6Sig).toHaveAttribute("data-tone", "good");
+    expect(ipv6Sig?.textContent).toContain("已封闭");
+    expect(tzSig).toHaveAttribute("data-tone", "warn");
+    expect(tzSig?.textContent).toContain("待确认");
+  });
+
   it("enforces Space Purify honest boundary checklist with all 4 user-owned risk factors and zero banned promises", () => {
     const { container } = render(
       <PurifyHonestChecklist
@@ -149,5 +218,75 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     ]) {
       expect(text).not.toContain(forbidden);
     }
+  });
+
+  it("renders AppUpdateView across downloading (60%), installing, and failed states with interactions", async () => {
+    const user = userEvent.setup();
+    const sampleInfo: AppUpdateInfo = {
+      version: "5.1.0",
+      tag_name: "v5.1.0",
+      notes_summary: "包含最新安全防护优化",
+      html_url: "https://github.com/luvio-arlan/claude-shield/releases/tag/v5.1.0",
+      download_url: null,
+    };
+
+    const onMinimize = vi.fn();
+    const onOpenRelease = vi.fn();
+    const { rerender } = render(
+      <AppUpdateView
+        phase={{ kind: "downloading", info: sampleInfo, progress: 0.6 }}
+        currentVersion="v5.0.0"
+        onMinimize={onMinimize}
+        onOpenReleasePage={onOpenRelease}
+      />,
+    );
+
+    expect(screen.getByText("正在更新 Claude Shield")).toBeInTheDocument();
+    expect(screen.getByText("更新期间防护网关与规则持续运行，Claude 不会中断")).toBeInTheDocument();
+    expect(screen.getByText("60%")).toBeInTheDocument();
+    expect(screen.getByText("v5.0.0 → v5.1.0")).toBeInTheDocument();
+
+    const downloadLink = screen.getByRole("button", { name: /下载最新版本/ });
+    expect(downloadLink).toBeInTheDocument();
+    await user.click(downloadLink);
+    expect(onOpenRelease).toHaveBeenCalledWith(sampleInfo.html_url);
+
+    await user.click(screen.getByRole("button", { name: /后台继续/ }));
+    expect(onMinimize).toHaveBeenCalledTimes(1);
+
+    // Installing state
+    rerender(
+      <AppUpdateView
+        phase={{ kind: "installing", info: sampleInfo, stage: "正在校验 SHA-256 签名…" }}
+        currentVersion="v5.0.0"
+        onMinimize={onMinimize}
+        onOpenReleasePage={onOpenRelease}
+      />,
+    );
+
+    expect(screen.getByText("正在安全安装 Claude Shield")).toBeInTheDocument();
+    expect(screen.getByText("正在校验 SHA-256 签名…")).toBeInTheDocument();
+    expect(screen.getByText("100%")).toBeInTheDocument();
+
+    // Failed state with retry CTA
+    const onRetry = vi.fn();
+    rerender(
+      <AppUpdateView
+        phase={{ kind: "failed", message: "安装包 SHA-256 校验失败，更新已中止" }}
+        info={sampleInfo}
+        currentVersion="v5.0.0"
+        onMinimize={onMinimize}
+        onRetry={onRetry}
+        onOpenReleasePage={onOpenRelease}
+      />,
+    );
+
+    expect(screen.getByText("更新暂未完成")).toBeInTheDocument();
+    expect(screen.getByText("安装包 SHA-256 校验失败，更新已中止")).toBeInTheDocument();
+    const retryBtn = screen.getByRole("button", { name: /重试更新/ });
+    expect(retryBtn).toBeInTheDocument();
+    await user.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: /下载最新版本/ })).toBeInTheDocument();
   });
 });

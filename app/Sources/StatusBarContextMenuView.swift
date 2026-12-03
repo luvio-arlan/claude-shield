@@ -49,8 +49,7 @@ struct StatusBarContextMenuView: View {
     }
 
     private var bestLatencyMs: Int? {
-        if let apiMs = vm.snapshot.api_latency.warm_rtt_ms, !vm.snapshot.api_latency.isStale { return apiMs }
-        return vm.snapshot.proxy.latency_ms
+        vm.snapshot.api_latency.warm_rtt_ms
     }
 
     private var activeSpace: IdentityProfileModel? {

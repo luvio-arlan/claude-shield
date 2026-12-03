@@ -2,7 +2,11 @@ use crate::commands::{config, err, Message, Reply};
 use reqwest::{redirect::Policy, Client, Response, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{io::Write, time::Duration};
+use std::{
+    io::Write,
+    time::{Duration, Instant},
+};
+use tauri::Emitter;
 
 const LATEST: &str = "https://api.github.com/repos/luvio-arlan/claude-shield/releases/latest";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -88,6 +92,22 @@ pub struct AppUpdateInfo {
     notes_summary: String,
     html_url: String,
     download_url: Option<String>,
+}
+#[derive(Clone, Serialize)]
+struct UpdateProgressPayload {
+    phase: String,
+    progress: f64,
+    stage: String,
+}
+fn emit_update_progress(app: &tauri::AppHandle, phase: &str, progress: f64, stage: &str) {
+    let _ = app.emit(
+        "app-update-progress",
+        UpdateProgressPayload {
+            phase: phase.into(),
+            progress: progress.clamp(0.0, 1.0),
+            stage: stage.into(),
+        },
+    );
 }
 fn normalized(raw: &str) -> &str {
     raw.trim()
@@ -216,17 +236,21 @@ pub async fn install_app_update(app: tauri::AppHandle, info: AppUpdateInfo) -> R
         .await
         .map_err(err)?;
     let expected = checksum(&manifest, &name)?;
+    emit_update_progress(&app, "downloading", 0.0, "正在连接下载服务器…");
     let mut response = github_get(setup, port)
         .await?
         .error_for_status()
         .map_err(err)?;
+    let total_bytes = response.content_length().filter(|&n| n > 0);
     let mut file = tempfile::Builder::new()
         .prefix("Claude-Shield-")
         .suffix("-Setup.exe")
         .tempfile()
         .map_err(err)?;
     let mut digest = Sha256::new();
-    let mut size = 0;
+    let mut size: usize = 0;
+    let mut last_emitted_pct: f64 = 0.0;
+    let mut last_emit_at = Instant::now();
     while let Some(chunk) = response.chunk().await.map_err(err)? {
         size += chunk.len();
         if size > 26214400 {
@@ -234,12 +258,26 @@ pub async fn install_app_update(app: tauri::AppHandle, info: AppUpdateInfo) -> R
         }
         digest.update(&chunk);
         file.write_all(&chunk).map_err(err)?;
+        if let Some(total) = total_bytes {
+            let ratio = (size as f64 / total as f64).clamp(0.0, 1.0);
+            let now = Instant::now();
+            if ratio - last_emitted_pct >= 0.01
+                || now.duration_since(last_emit_at) >= Duration::from_millis(80)
+                || ratio >= 1.0
+            {
+                last_emitted_pct = ratio;
+                last_emit_at = now;
+                emit_update_progress(&app, "downloading", ratio, "正在下载安装包…");
+            }
+        }
     }
     file.flush().map_err(err)?;
+    emit_update_progress(&app, "installing", 1.0, "正在校验 SHA-256 签名…");
     if hex::encode(digest.finalize()) != expected {
         return Err("安装包 SHA-256 校验失败，更新已中止".into());
     }
     let path = file.into_temp_path();
+    emit_update_progress(&app, "installing", 1.0, "正在启动安装程序…");
     launch_installer(&path, &expected)?;
     path.keep().map_err(err)?;
     app.exit(0);

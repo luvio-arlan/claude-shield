@@ -202,6 +202,24 @@
   --rank9-foil-2: rgb(247 250 252);
   --rank9-rim: rgb(247 212 133);
 
+  /* ── App Update & Shimmer Motion Tokens ── */
+  --update-progress-start: rgb(22 124 254);
+  --update-progress-end: rgb(61 159 255);
+  --update-progress-glow: 0 0 12px rgb(34 134 255 / 0.42), 0 0 4px rgb(61 159 255 / 0.32);
+  --update-progress-shimmer: linear-gradient(
+    112deg,
+    transparent 18%,
+    rgb(255 255 255 / 0.14) 38%,
+    rgb(255 255 255 / 0.56) 50%,
+    rgb(255 255 255 / 0.14) 62%,
+    transparent 82%
+  );
+  --update-ring-track: rgb(20 23 28 / 0.12);
+  --update-ring-head: rgb(17 19 23);
+  --update-shimmer-base: rgb(146 152 162);
+  --update-shimmer-peak: rgb(28 31 37);
+  --update-aura-glow: radial-gradient(circle, rgb(22 124 254 / 0.12) 0%, rgb(61 159 255 / 0.04) 48%, transparent 72%);
+
   /* ── Pixel Mascot Palette Tokens ── */
   --mascot-body-main: rgb(217 119 87);
   --mascot-body-top: rgb(236 154 121);
@@ -303,6 +321,23 @@
     --badge-tile-bot: rgb(32 34 39);
     --badge-wing-ul: rgb(242 237 227);
     --badge-wing-lr: rgb(184 176 166);
+
+    --update-progress-start: rgb(56 152 255);
+    --update-progress-end: rgb(105 193 255);
+    --update-progress-glow: 0 0 14px rgb(78 172 255 / 0.48), 0 0 5px rgb(105 193 255 / 0.36);
+    --update-progress-shimmer: linear-gradient(
+      112deg,
+      transparent 18%,
+      rgb(255 255 255 / 0.14) 38%,
+      rgb(255 255 255 / 0.52) 50%,
+      rgb(255 255 255 / 0.14) 62%,
+      transparent 82%
+    );
+    --update-ring-track: rgb(255 255 255 / 0.15);
+    --update-ring-head: rgb(244 245 247);
+    --update-shimmer-base: rgb(148 156 168);
+    --update-shimmer-peak: rgb(248 249 251);
+    --update-aura-glow: radial-gradient(circle, rgb(56 152 255 / 0.18) 0%, rgb(105 193 255 / 0.06) 48%, transparent 72%);
   }
 }
 
@@ -377,4 +412,21 @@
   --badge-tile-bot: rgb(32 34 39);
   --badge-wing-ul: rgb(242 237 227);
   --badge-wing-lr: rgb(184 176 166);
+
+  --update-progress-start: rgb(56 152 255);
+  --update-progress-end: rgb(105 193 255);
+  --update-progress-glow: 0 0 14px rgb(78 172 255 / 0.48), 0 0 5px rgb(105 193 255 / 0.36);
+  --update-progress-shimmer: linear-gradient(
+    112deg,
+    transparent 18%,
+    rgb(255 255 255 / 0.14) 38%,
+    rgb(255 255 255 / 0.52) 50%,
+    rgb(255 255 255 / 0.14) 62%,
+    transparent 82%
+  );
+  --update-ring-track: rgb(255 255 255 / 0.15);
+  --update-ring-head: rgb(244 245 247);
+  --update-shimmer-base: rgb(148 156 168);
+  --update-shimmer-peak: rgb(248 249 251);
+  --update-aura-glow: radial-gradient(circle, rgb(56 152 255 / 0.18) 0%, rgb(105 193 255 / 0.06) 48%, transparent 72%);
 }

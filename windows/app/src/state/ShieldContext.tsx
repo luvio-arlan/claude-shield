@@ -12,7 +12,6 @@ import type { SetupParams, UpsertProfileParams } from "@/bridge/types";
 import {
   SAFE_PURITY_THRESHOLD,
   type AegisStatus,
-  type AppUpdateInfo,
   type DashboardSection,
   type LaunchGuardContext,
   type NetworkPhase,
@@ -24,11 +23,11 @@ import {
   type ShieldEventsWeeklySummary,
   type TelemetryJson,
   type ThemePreference,
-  type UpdatePhase,
   type WslBridgeStatus,
 } from "@/types/core";
 import { buildGuardianBoardSnapshot } from "./eventsAnalytics";
 import { INITIAL_TELEMETRY, type MihomoNodeMeta } from "./nodeHelpers";
+import { useAppUpdater } from "./useAppUpdater";
 import { ShieldContext, type ShieldContextValue } from "./useShield";
 
 const THEME_KEY = "claude-shield.theme";
@@ -121,9 +120,6 @@ export function ShieldProvider({
   const [nodeMeta, setNodeMeta] = useState<Record<string, MihomoNodeMeta>>({});
   const [isLoadingGroups, setIsLoadingGroups] = useState(false);
 
-  const [updatePhase, setUpdatePhase] = useState<UpdatePhase>({ kind: "idle" });
-  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
-  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [dismissedFirewallReminder, setDismissedFirewallReminder] = useState(false);
   const [launchGuardContext, setLaunchGuardContext] = useState<LaunchGuardContext | null>(null);
 
@@ -137,6 +133,8 @@ export function ShieldProvider({
       toastTimerRef.current = null;
     }, 3200);
   }, []);
+
+  const updater = useAppUpdater(bridge, showToast);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -497,40 +495,6 @@ export function ShieldProvider({
     }
   }, [bridge, refreshAll, showToast]);
 
-  const checkForUpdates = useCallback(async () => {
-    setUpdatePhase({ kind: "checking" });
-    try {
-      const info = await bridge.check_app_update();
-      if (info) {
-        setAvailableUpdate(info);
-        setUpdatePhase({ kind: "available", info });
-      } else {
-        setAvailableUpdate(null);
-        setUpdatePhase({ kind: "upToDate" });
-      }
-    } catch {
-      setUpdatePhase({ kind: "failed", message: "无法连接更新服务，请检查网络" });
-    }
-  }, [bridge]);
-
-  const installUpdate = useCallback(
-    async (info: AppUpdateInfo) => {
-      setUpdatePhase({ kind: "downloading", info, progress: 0.45 });
-      try {
-        const res = await bridge.install_app_update({ info });
-        if (res.ok) {
-          setUpdatePhase({ kind: "installing", info, stage: res.message });
-          showToast(res.message);
-        } else {
-          setUpdatePhase({ kind: "failed", message: res.message });
-        }
-      } catch {
-        setUpdatePhase({ kind: "failed", message: "更新安装失败，请稍后重试" });
-      }
-    },
-    [bridge, showToast],
-  );
-
   const toggleAutoKillOnBreach = useCallback(() => {
     setAutoKillOnBreach((prev) => {
       const next = !prev;
@@ -684,12 +648,7 @@ export function ShieldProvider({
     nodeMeta,
     isLoadingGroups,
     refreshSelectorGroups,
-    updatePhase,
-    availableUpdate,
-    dismissedUpdateVersion,
-    checkForUpdates,
-    installUpdate,
-    dismissUpdateBanner: setDismissedUpdateVersion,
+    ...updater,
     dismissedFirewallReminder,
     dismissFirewallReminder: () => setDismissedFirewallReminder(true),
     launchGuardContext,

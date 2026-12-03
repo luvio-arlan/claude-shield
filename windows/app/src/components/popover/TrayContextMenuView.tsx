@@ -55,7 +55,7 @@ export function TrayContextMenuView({
             ? "已暂停保护"
             : "出口异常";
 
-  const bestLatency = snapshot.api_latency.warm_rtt_ms ?? snapshot.proxy.latency_ms;
+  const bestLatency = snapshot.api_latency.warm_rtt_ms;
   const activeSpace =
     profileStore && profileStore.profiles.length > 1
       ? profileStore.profiles.find((p) => p.id === profileStore.active_profile_id) ?? null
