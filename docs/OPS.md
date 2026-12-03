@@ -31,9 +31,9 @@
 2. 源站：写入 `/etc/claudeshield-registry/relay.env`（`REGISTRY_RELAY_KEY=…`，`root:root 0600`），`systemctl restart claudeshield-guardian-registry`。
 3. 中转：`cd server/phone-check-relay && npx wrangler secret put REGISTRY_RELAY_KEY`。
 
-任一端未配置或密钥不一致时，源站忽略 `X-Relay-Client`，退回按 `X-Real-IP` 限流——不会更松，只会回到旧行为。轮换密钥时先改源站再改中转。
+现状：两端均已配置（2026-12-03）。密钥只经管道传递，不打印、不落本机文件。任一端未配置或密钥不一致时，源站忽略 `X-Relay-Client`，退回按 `X-Real-IP` 限流——不会更松，只会回到旧行为。轮换密钥时先改源站再改中转。
 
-备份只用 `sqlite3 "$DB" ".backup '$BACKUP'"`，校验 `PRAGMA integrity_check` 且 `registry_count.live == COUNT(serial != 1)`。严禁删库、重置序列或用旧快照覆盖。
+备份只用 SQLite 在线备份（服务器未装 `sqlite3` 命令行，用 `python3` 的 `sqlite3.connect(源, 只读).backup(目标)`，目标 `0600` 放在 `/var/lib/claudeshield-registry/backup-*.sqlite3`；部署 `registry.py` 前先备份），校验 `PRAGMA integrity_check` 且 `registry_count.live == COUNT(serial != 1)`。严禁删库、重置序列或用旧快照覆盖。
 
 ## 3. claudeshield.cn 官网
 
