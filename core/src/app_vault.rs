@@ -217,19 +217,22 @@ import plistlib, os, subprocess, sys, tempfile
 p = sys.argv[1]
 if not os.path.exists(p): sys.exit(0)
 with open(p, "rb") as f: data = plistlib.load(f)
-apps = data.get("persistent-apps", [])
-new_apps = []
 removed = False
-for item in apps:
-    td = item.get("tile-data", {})
-    url = td.get("file-data", {}).get("_CFURLString", "")
-    bid = td.get("bundle-identifier", "")
-    if bid == "com.anthropic.claudefordesktop" or url.endswith("/Claude.app/") or url.endswith("/Claude.app"):
-        removed = True
+for key in ("persistent-apps", "recent-apps"):
+    apps = data.get(key, [])
+    if not isinstance(apps, list):
         continue
-    new_apps.append(item)
+    new_apps = []
+    for item in apps:
+        td = item.get("tile-data", {})
+        url = td.get("file-data", {}).get("_CFURLString", "")
+        bid = td.get("bundle-identifier", "")
+        if bid == "com.anthropic.claudefordesktop" or url.endswith("/Claude.app/") or url.endswith("/Claude.app"):
+            removed = True
+            continue
+        new_apps.append(item)
+    data[key] = new_apps
 if removed:
-    data["persistent-apps"] = new_apps
     fd, tmp = tempfile.mkstemp(prefix="cs-dock-", suffix=".plist")
     try:
         with os.fdopen(fd, "wb") as f: plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)

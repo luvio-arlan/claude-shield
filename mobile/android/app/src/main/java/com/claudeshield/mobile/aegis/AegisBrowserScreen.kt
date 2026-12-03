@@ -37,11 +37,9 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -103,11 +101,13 @@ data class AegisUiState(
     val statusNotice: String? = null,
     val containerEpoch: Int = 0,
     val purifyInProgress: Boolean = false,
+    val prefs: AegisBrowserPrefs = AegisBrowserPrefs(),
 )
 
 @Composable
 fun AegisBrowserScreen(
     state: AegisUiState,
+    onUpdatePrefs: (AegisBrowserPrefs) -> Unit = {},
     onRetryVerification: () -> Unit,
     onPurifySpace: (sharedStoreConsent: Boolean) -> Unit,
     onWebViewDisposed: () -> Unit = {},
@@ -115,13 +115,16 @@ fun AegisBrowserScreen(
     onClose: () -> Unit,
 ) {
     val palette = LocalShieldPalette.current
-    var addressInput by remember { mutableStateOf(DEFAULT_CLAUDE_URL) }
-    var currentUrl by remember { mutableStateOf(DEFAULT_CLAUDE_URL) }
+    val strings = AegisStrings.forLanguage(state.prefs.uiLanguage)
+    val initialHomeUrl = state.prefs.homePreset.url
+    var addressInput by remember { mutableStateOf(initialHomeUrl) }
+    var currentUrl by remember { mutableStateOf(initialHomeUrl) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
     var pageProgress by remember { mutableIntStateOf(100) }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
     var showPurifyDialog by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -131,10 +134,15 @@ fun AegisBrowserScreen(
     ) {
         AegisToolbar(
             state = state,
+            strings = strings,
             addressInput = addressInput,
             onAddressChange = { addressInput = it },
             onNavigate = { raw ->
-                val target = normalizeHttpsUrl(raw)
+                val target = resolveAddressOrSearch(
+                    raw = raw,
+                    engine = state.prefs.searchEngine,
+                    homeUrl = state.prefs.homePreset.url,
+                )
                 addressInput = target
                 currentUrl = target
                 activeWebView?.loadUrl(target, AEGIS_NAV_HEADERS)
@@ -150,6 +158,7 @@ fun AegisBrowserScreen(
                     onRetryVerification()
                 }
             },
+            onOpenSettings = { showSettingsSheet = true },
             onPurify = { showPurifyDialog = true },
             onClose = onClose,
         )
@@ -168,7 +177,10 @@ fun AegisBrowserScreen(
         }
 
         if (!state.capabilities.multiProfileSupported) {
-            HonestMultiProfileWarning(webViewVersion = state.capabilities.webViewVersion)
+            HonestMultiProfileWarning(
+                webViewVersion = state.capabilities.webViewVersion,
+                strings = strings,
+            )
         }
 
         if (!state.statusNotice.isNullOrBlank()) {
@@ -196,12 +208,16 @@ fun AegisBrowserScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (state.phase) {
                 AegisGatePhase.VERIFYING -> {
-                    AegisVerifyingView(spaceName = state.space?.name ?: "主力身份")
+                    AegisVerifyingView(
+                        spaceName = state.space?.name ?: strings.defaultSpaceName,
+                        strings = strings,
+                    )
                 }
 
                 AegisGatePhase.INTERCEPTED -> {
                     LaunchGuardInterceptionView(
                         state = state,
+                        strings = strings,
                         onRetry = onRetryVerification,
                         onClose = onClose,
                     )
@@ -238,49 +254,24 @@ fun AegisBrowserScreen(
         }
     }
 
+    if (showSettingsSheet) {
+        AegisSettingsSheet(
+            state = state,
+            strings = strings,
+            onUpdatePrefs = onUpdatePrefs,
+            onRequestPurify = { showPurifyDialog = true },
+            onDismiss = { showSettingsSheet = false },
+        )
+    }
+
     if (showPurifyDialog) {
-        val sharedMode = !state.capabilities.multiProfileSupported
-        AlertDialog(
-            onDismissRequest = { showPurifyDialog = false },
-            containerColor = palette.cardSurface,
-            title = {
-                Text(
-                    text = if (sharedMode) "确认清空共享默认 WebView 存储" else "确认执行空间净尘",
-                    color = palette.inkPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                )
-            },
-            text = {
-                Text(
-                    text = if (sharedMode) {
-                        "当前系统 WebView（${state.capabilities.webViewVersion}）不支持多容器物理隔离。本次净尘将清空本应用共享的默认 WebView Cookie 与本地存储（会影响所有依赖默认存储的页面），并轮换该空间 UUID。是否确认继续？"
-                    } else {
-                        "将先冻结 0ms 安全闸门、销毁当前 WebView 会话，再彻底删除该空间的独立隔离容器并轮换至全新 UUID；不会影响其他空间的登录态。"
-                    },
-                    color = palette.labelColor,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                )
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { showPurifyDialog = false }) {
-                    Text("取消")
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showPurifyDialog = false
-                        onPurifySpace(sharedMode)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.primaryCtaBg,
-                        contentColor = palette.primaryCtaFg,
-                    ),
-                ) {
-                    Text(if (sharedMode) "确认清空共享存储" else "确认净尘")
-                }
+        AegisPurifyConfirmDialog(
+            capabilities = state.capabilities,
+            strings = strings,
+            onDismiss = { showPurifyDialog = false },
+            onConfirm = { sharedMode ->
+                showPurifyDialog = false
+                onPurifySpace(sharedMode)
             },
         )
     }
@@ -289,6 +280,7 @@ fun AegisBrowserScreen(
 @Composable
 private fun AegisToolbar(
     state: AegisUiState,
+    strings: AegisStrings,
     addressInput: String,
     onAddressChange: (String) -> Unit,
     onNavigate: (String) -> Unit,
@@ -297,6 +289,7 @@ private fun AegisToolbar(
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReload: () -> Unit,
+    onOpenSettings: () -> Unit,
     onPurify: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -305,9 +298,9 @@ private fun AegisToolbar(
     val spaceDot = palette.spaceAccent(space?.color ?: "jade")
     val exitText = state.quickCheck?.exitIp?.takeIf { it.isNotBlank() && it != "无法连通" }
     val gateText = when {
-        state.phase == AegisGatePhase.ALLOWED && exitText != null -> "$exitText · 闸门放行"
-        state.phase == AegisGatePhase.INTERCEPTED -> "已拦截"
-        else -> "核验中"
+        state.phase == AegisGatePhase.ALLOWED && exitText != null -> "$exitText · ${strings.gateAllowedSuffix}"
+        state.phase == AegisGatePhase.INTERCEPTED -> strings.gateIntercepted
+        else -> strings.gateVerifying
     }
 
     Column(
@@ -330,13 +323,13 @@ private fun AegisToolbar(
                 IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭 Aegis",
+                        contentDescription = strings.closeAegisDesc,
                         tint = palette.inkPrimary,
                         modifier = Modifier.size(20.dp),
                     )
                 }
                 ShieldChip(
-                    text = "${space?.name ?: "主力身份"} · $gateText",
+                    text = "${space?.name ?: strings.defaultSpaceName} · $gateText",
                     tone = when (state.phase) {
                         AegisGatePhase.ALLOWED -> ChipTone.GOOD
                         AegisGatePhase.INTERCEPTED -> ChipTone.WARN
@@ -356,13 +349,13 @@ private fun AegisToolbar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.CleaningServices,
-                    contentDescription = "空间净尘",
+                    contentDescription = strings.purifyButton,
                     tint = palette.warnAmber,
                     modifier = Modifier.size(14.dp),
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = if (state.purifyInProgress) "净尘中" else "空间净尘",
+                    text = if (state.purifyInProgress) strings.purifyingButton else strings.purifyButton,
                     color = palette.warnAmber,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -380,7 +373,7 @@ private fun AegisToolbar(
             IconButton(onClick = onBack, enabled = canGoBack, modifier = Modifier.size(32.dp)) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "后退",
+                    contentDescription = strings.backDesc,
                     tint = if (canGoBack) palette.inkPrimary else palette.subtleLabelColor.copy(alpha = 0.4f),
                     modifier = Modifier.size(18.dp),
                 )
@@ -388,7 +381,7 @@ private fun AegisToolbar(
             IconButton(onClick = onForward, enabled = canGoForward, modifier = Modifier.size(32.dp)) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                    contentDescription = "前进",
+                    contentDescription = strings.forwardDesc,
                     tint = if (canGoForward) palette.inkPrimary else palette.subtleLabelColor.copy(alpha = 0.4f),
                     modifier = Modifier.size(18.dp),
                 )
@@ -430,7 +423,15 @@ private fun AegisToolbar(
             IconButton(onClick = onReload, modifier = Modifier.size(32.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "刷新",
+                    contentDescription = strings.reloadDesc,
+                    tint = palette.inkPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = strings.settingsDesc,
                     tint = palette.inkPrimary,
                     modifier = Modifier.size(18.dp),
                 )
@@ -440,7 +441,10 @@ private fun AegisToolbar(
 }
 
 @Composable
-private fun HonestMultiProfileWarning(webViewVersion: String) {
+private fun HonestMultiProfileWarning(
+    webViewVersion: String,
+    strings: AegisStrings,
+) {
     val palette = LocalShieldPalette.current
     Row(
         modifier = Modifier
@@ -460,7 +464,7 @@ private fun HonestMultiProfileWarning(webViewVersion: String) {
                 .size(16.dp),
         )
         Text(
-            text = "系统 WebView（$webViewVersion）低于 Chromium 119，不支持多容器物理隔离（ProfileStore）。当前仍受 0ms 安全闸门保护，但多空间共享同一浏览器存储；升级 Android System WebView 后即可启用独立容器。",
+            text = strings.formatMultiProfileWarning(webViewVersion),
             color = palette.warnAmber,
             fontSize = 11.5.sp,
             lineHeight = 16.sp,
@@ -469,7 +473,10 @@ private fun HonestMultiProfileWarning(webViewVersion: String) {
 }
 
 @Composable
-private fun AegisVerifyingView(spaceName: String) {
+private fun AegisVerifyingView(
+    spaceName: String,
+    strings: AegisStrings,
+) {
     val palette = LocalShieldPalette.current
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -486,13 +493,13 @@ private fun AegisVerifyingView(spaceName: String) {
                 modifier = Modifier.size(34.dp),
             )
             Text(
-                text = "正在核验「$spaceName」出口与 0ms 闸门…",
+                text = strings.formatVerifyingTitle(spaceName),
                 color = palette.inkPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "未确认合规且匹配锚点前，本地闸门默认保持冻结拦截",
+                text = strings.verifyingSubtitle,
                 color = palette.labelColor,
                 fontSize = 12.5.sp,
             )
@@ -503,6 +510,7 @@ private fun AegisVerifyingView(spaceName: String) {
 @Composable
 private fun LaunchGuardInterceptionView(
     state: AegisUiState,
+    strings: AegisStrings,
     onRetry: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -538,13 +546,13 @@ private fun LaunchGuardInterceptionView(
                 }
                 Column {
                     Text(
-                        text = "启动拦截 · 已阻止直连放行",
+                        text = strings.interceptionBadge,
                         color = palette.warnAmber,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = state.interceptTitle.ifBlank { "当前出口未通过安全闸门核验" },
+                        text = state.interceptTitle.ifBlank { strings.interceptionDefaultTitle },
                         color = palette.inkPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -554,9 +562,7 @@ private fun LaunchGuardInterceptionView(
 
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = state.interceptDetail.ifBlank {
-                    "请确认代理软件（Clash / Sing-box / Shadowrocket）已切换到合规节点，再重新核验放行。"
-                },
+                text = state.interceptDetail.ifBlank { strings.interceptionDefaultDetail },
                 color = palette.labelColor,
                 fontSize = 13.5.sp,
                 lineHeight = 20.sp,
@@ -576,7 +582,7 @@ private fun LaunchGuardInterceptionView(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = "实测出口：${check.exitIp} (${check.countryCode ?: "未知"})",
+                            text = "${strings.measuredExitLabel}：${check.exitIp} (${check.countryCode ?: strings.unknownLabel})",
                             color = palette.inkPrimary,
                             fontSize = 12.5.sp,
                             fontFamily = FontFamily.Monospace,
@@ -585,7 +591,7 @@ private fun LaunchGuardInterceptionView(
                         )
                         if (!check.expectedIp.isNullOrBlank()) {
                             Text(
-                                text = "空间锚点：${check.expectedIp}",
+                                text = "${strings.spaceAnchorLabel}：${check.expectedIp}",
                                 color = palette.labelColor,
                                 fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -601,13 +607,13 @@ private fun LaunchGuardInterceptionView(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 ShieldSecondaryButton(
-                    text = "返回控制台",
+                    text = strings.backToConsoleButton,
                     onClick = onClose,
                     height = 44.dp,
                     modifier = Modifier.weight(1f),
                 )
                 ShieldPrimaryButton(
-                    text = "重新核验放行",
+                    text = strings.retryVerificationButton,
                     onClick = onRetry,
                     height = 44.dp,
                     modifier = Modifier.weight(1f),

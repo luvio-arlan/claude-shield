@@ -70,6 +70,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     @Published var toast: AegisToast?
     @Published var identityPanelVisible = false
     @Published var downloadsPanelVisible = false
+    @Published var settingsPanelVisible = false
 
     let addressState = AegisAddressState()
     let findState = AegisFindState()
@@ -143,7 +144,8 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     }
 
     func windowTitle(for tabTitle: String) -> String {
-        isPrivate ? "无痕 · \(tabTitle)" : tabTitle
+        let s = AegisStrings.current
+        return isPrivate ? "\(s.privateShort) · \(tabTitle)" : tabTitle
     }
 
     // MARK: AegisTabHost
@@ -268,15 +270,15 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     func recheckExit() {
         guardian.verify(resetPool: true, silent: false) { [weak self] result in
             guard let self else { return }
+            let s = AegisStrings.current
             if let result {
                 if result.ok {
-                    let ms = result.elapsed_ms > 0 ? " · \(result.elapsed_ms)ms" : ""
-                    self.presentToast("出口检测通过 · \(result.proxy_ip)\(ms)")
+                    self.presentToast(s.toastExitCheckPassed(result.proxy_ip, elapsedMs: result.elapsed_ms))
                 } else {
-                    self.presentToast(result.error ?? "当前出口 IP 与绑定节点不一致", isWarning: true)
+                    self.presentToast(result.error ?? s.toastExitMismatch, isWarning: true)
                 }
             } else {
-                self.presentToast("暂时无法检测出口，请稍后再试", isWarning: true)
+                self.presentToast(s.toastExitUnavailable, isWarning: true)
             }
         }
     }
@@ -333,7 +335,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         guard let url = tab.sessionURL else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(url.absoluteString, forType: .string)
-        presentToast("已复制页面网址")
+        presentToast(AegisStrings.current.toastCopiedPageURL)
     }
 
     func reopenClosedTab() {
@@ -370,7 +372,8 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     func toggleBookmarkForSelected() {
         guard let tab = selected, !tab.isStartPage, let url = tab.sessionURL else { return }
         let added = AegisStore.shared.toggleBookmark(url: url, title: tab.title)
-        presentToast(added ? "已添加到本地书签" : "已从本地书签移除")
+        let s = AegisStrings.current
+        presentToast(added ? s.toastBookmarkAdded : s.toastBookmarkRemoved)
     }
 
     func reloadOrRefreshSelected() {

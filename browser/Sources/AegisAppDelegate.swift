@@ -22,7 +22,21 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        NSApp.mainMenu = AegisMenu.build(target: self)
+        NSApp.mainMenu = AegisMenu.build(target: self, language: AegisSettings.shared.uiLanguage)
+        AegisSettings.shared.$uiLanguage
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] lang in
+                guard let self else { return }
+                NSApp.mainMenu = AegisMenu.build(target: self, language: lang)
+                for ctrl in self.controllers {
+                    if let tab = ctrl.model.selected {
+                        let tabLabel = tab.isStartPage ? AegisStrings.of(lang).newTabTitle : tab.title
+                        ctrl.window?.title = ctrl.model.windowTitle(for: tabLabel)
+                    }
+                }
+            }
+            .store(in: &cancellables)
         installGracefulTermination()
 
         if AegisSmokeTest.isActive {
@@ -275,8 +289,12 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     @objc func goHome(_ sender: Any?) { currentModel?.goHomeSelected() }
     @objc func toggleBookmark(_ sender: Any?) { currentModel?.toggleBookmarkForSelected() }
     @objc func clearHistory(_ sender: Any?) {
+        guard currentModel?.isPrivate != true else {
+            currentModel?.presentToast(AegisStrings.current.settingsClearHistoryPrivateDisabled)
+            return
+        }
         AegisStore.shared.clearHistory()
-        currentModel?.presentToast("已清空本地浏览历史")
+        currentModel?.presentToast(AegisStrings.current.toastHistoryCleared)
     }
     @objc func nextTab(_ sender: Any?) { currentModel?.selectAdjacentTab(1) }
     @objc func previousTab(_ sender: Any?) { currentModel?.selectAdjacentTab(-1) }
@@ -299,6 +317,10 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     @objc func showIdentity(_ sender: Any?) {
         guardian.reloadProfiles()
         currentModel?.identityPanelVisible = true
+    }
+    @objc func showSettings(_ sender: Any?) {
+        if currentModel == nil { openWindow(urls: [nil]) }
+        currentModel?.settingsPanelVisible.toggle()
     }
     @objc func showDownloads(_ sender: Any?) {
         AegisDownloads.shared.markRead()

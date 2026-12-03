@@ -1,17 +1,7 @@
-//! BoardUI Ivory Porcelain / Brushed Titanium HTML/CSS Views for Aegis on Windows:
-//! 1. Top Chrome Strip (`render_chrome_html`) — Tab strip, Back/Forward/Reload, HTTPS Lock +
-//!    Omnibox, Shield Integrity badge (`6/6`), Active Space pill, Bookmarks/Downloads/New Tab,
-//!    and Find-in-page bar (`Ctrl+F`).
-//! 2. Inline Fail-Closed Shield Interception Page (`render_interception_html`) — displayed
-//!    whenever `expected_ip` is unconfigured, proxy port is 0, timezone pin failed, or 0ms gate
-//!    is tripped (`TrippedDrift` / `Locked`), with 1-click "重新检测" & "打开主控台".
-//! 3. Clean Start Page (`render_start_page_html`) — local-only search bar + quick shortcuts
-//!    (Claude.ai, Console, Docs, Billing, Status).
-//!
-//! Pure Rust HTML generators — 100% self-contained (zero external CDN/script tags), compiles &
-//! tests cleanly on both macOS and Windows.
+//! Self-contained BoardUI views for the Windows toolbar, fail-closed interception and start page.
 
-use crate::store::{AegisFavorite, SearchEngine};
+use crate::settings_ui::{search_engine_options, text, theme, toolbar_titles, NEW_TAB, SEARCH_PLACEHOLDER};
+use crate::store::{AegisStore, UiLanguage};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +35,8 @@ pub struct ChromeStatePayload {
     pub space_name: String,
     pub space_color: String,
     pub search_engine: String,
+    pub ui_language: String,
+    pub settings_visible: bool,
     pub find_visible: bool,
     pub dark_mode: bool,
     pub is_private: bool,
@@ -69,6 +61,10 @@ pub enum ChromeCommand {
     OpenConsole,
     RelaunchForSpace,
     SetSearchEngine { engine: String },
+    ToggleSettings,
+    SetUiLanguage { language: String },
+    ClearHistory,
+    RestoreDefaultFavorites,
     Find { query: String, backwards: bool },
     CloseFind,
 }
@@ -83,7 +79,6 @@ fn escape_html(raw: &str) -> String {
 
 /// Renders the BoardUI-styled top browser chrome strip (height: 84px at 100% DPI).
 pub fn render_chrome_html(dark_mode: bool) -> String {
-    let theme_attr = if dark_mode { "dark" } else { "light" };
     format!(
         r#"<!doctype html>
 <html lang="zh-CN" data-theme="{theme}">
@@ -301,6 +296,7 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
     </button>
     <button class="icon-btn" id="btn-downloads" title="下载记录">⬇</button>
+    <button class="icon-btn" id="btn-settings" title="设置 (Ctrl+,)" aria-pressed="false">⚙</button>
   </div>
   <div class="find-bar" id="find-bar">
     <input id="find-input" type="text" placeholder="页内查找…" />
@@ -317,6 +313,7 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
   const omnibox = document.getElementById('omnibox');
   const findBar = document.getElementById('find-bar');
   const findInput = document.getElementById('find-input');
+  const toolbarTitles = {toolbar_titles};
 
   document.getElementById('new-tab-btn').onclick = () => send({{ cmd: 'new_tab' }});
   document.getElementById('btn-back').onclick = () => send({{ cmd: 'go_back' }});
@@ -325,6 +322,7 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
   document.getElementById('btn-bookmark').onclick = () => send({{ cmd: 'toggle_bookmark' }});
   document.getElementById('btn-private').onclick = () => send({{ cmd: 'new_private_window' }});
   document.getElementById('btn-downloads').onclick = () => send({{ cmd: 'show_downloads' }});
+  document.getElementById('btn-settings').onclick = () => send({{ cmd: 'toggle_settings' }});
   document.getElementById('shield-badge').onclick = () => send({{ cmd: 'recheck_exit' }});
   document.getElementById('space-pill').onclick = () => send({{ cmd: 'open_console' }});
   document.getElementById('find-next').onclick = () => send({{ cmd: 'find', query: findInput.value, backwards: false }});
@@ -348,6 +346,16 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
   window.__aegisFocusOmnibox = () => {{ omnibox.focus(); omnibox.select(); }};
   window.__aegisFocusFind = () => {{ findBar.classList.add('visible'); findInput.focus(); findInput.select(); }};
   window.__aegisUpdate = state => {{
+    const en = state.ui_language === 'en';
+    const text = (zh, enText) => en ? enText : zh;
+    document.documentElement.lang = state.ui_language;
+    for (const [id, labels] of Object.entries(toolbarTitles)) {{
+      document.getElementById(id).title = text(...labels);
+    }}
+    document.getElementById('private-badge').textContent = text('无痕', 'Private');
+    document.getElementById('btn-settings').setAttribute('aria-pressed', state.settings_visible);
+    omnibox.placeholder = text({search_zh:?}, {search_en:?});
+    findInput.placeholder = text('页内查找…', 'Find in page…');
     document.documentElement.setAttribute('data-theme', state.dark_mode ? 'dark' : 'light');
     document.documentElement.setAttribute('data-private', state.is_private ? 'true' : 'false');
     const bar = document.getElementById('tabs-bar');
@@ -358,10 +366,11 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
       el.className = 'tab' + (t.is_active ? ' active' : '');
       const title = document.createElement('span');
       title.className = 'tab-title';
-      title.textContent = t.title || '新标签页';
+      title.textContent = t.title || text({tab_zh:?}, {tab_en:?});
       const close = document.createElement('button');
       close.className = 'tab-close';
       close.textContent = '×';
+      close.title = text('关闭标签页', 'Close tab');
       close.onclick = ev => {{ ev.stopPropagation(); send({{ cmd: 'close_tab', id: t.id }}); }};
       el.onclick = () => send({{ cmd: 'select_tab', id: t.id }});
       el.appendChild(title);
@@ -374,19 +383,23 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
     document.getElementById('btn-back').disabled = !state.can_go_back;
     document.getElementById('btn-fwd').disabled = !state.can_go_forward;
     document.getElementById('btn-reload').textContent = state.is_loading ? '✕' : '↻';
+    document.getElementById('btn-reload').title = text('刷新 (Ctrl+R)', 'Reload (Ctrl+R)');
     document.getElementById('lock-icon').textContent = state.is_secure ? '🔒' : '○';
+    document.getElementById('lock-icon').title = state.is_secure ? text('HTTPS 安全连接', 'Secure HTTPS connection') : text('无 HTTPS 连接', 'No HTTPS connection');
     document.getElementById('btn-bookmark').textContent = state.is_bookmarked ? '★' : '☆';
-    document.getElementById('shield-text').textContent = '护盾 ' + state.shield_count + '/' + state.shield_total;
+    document.getElementById('shield-text').textContent = text('护盾 ', 'Shield ') + state.shield_count + '/' + state.shield_total;
     const dot = document.getElementById('shield-dot');
     dot.className = 'dot' + (state.guard_ready && state.shield_count === state.shield_total ? '' : ' warn');
     document.getElementById('shield-badge').title = state.guard_status_title + ' · ' + state.guard_status_detail;
-    document.getElementById('space-text').textContent = state.space_name || '主力空间';
+    document.getElementById('space-text').textContent = state.space_name || text('主力空间', 'Primary space');
     findBar.classList.toggle('visible', !!state.find_visible);
   }};
 </script>
 </body>
 </html>"#,
-        theme = theme_attr
+        theme = theme(dark_mode), toolbar_titles = toolbar_titles(),
+        search_zh = SEARCH_PLACEHOLDER[0], search_en = SEARCH_PLACEHOLDER[1],
+        tab_zh = NEW_TAB[0], tab_en = NEW_TAB[1],
     )
 }
 
@@ -396,19 +409,20 @@ pub fn render_interception_html(
     detail: &str,
     profile_changed: bool,
     dark_mode: bool,
+    lang: UiLanguage,
 ) -> String {
-    let theme_attr = if dark_mode { "dark" } else { "light" };
-    let primary_btn = if profile_changed {
-        r#"<button class="btn primary" onclick="send({cmd:'relaunch_for_space'})">重启进入新空间</button>"#
+    let copy = |zh, en| text(lang, zh, en);
+    let (command, action) = if profile_changed {
+        ("relaunch_for_space", copy("重启进入新空间", "Restart into the new space"))
     } else {
-        r#"<button class="btn primary" onclick="send({cmd:'recheck_exit'})">重新检测</button>"#
+        ("recheck_exit", copy("重新检测", "Check again"))
     };
     format!(
         r#"<!doctype html>
-<html lang="zh-CN" data-theme="{theme}">
+<html lang="{lang_id}" data-theme="{theme}">
 <head>
 <meta charset="utf-8" />
-<title>Aegis 安全拦截</title>
+<title>{page_title}</title>
 <style>
   :root {{
     --bg: #f6f3ec;
@@ -490,16 +504,14 @@ pub fn render_interception_html(
 </head>
 <body>
   <div class="card">
-    <div class="badge">🛡️ Aegis 0ms 断线保护 · Fail-Closed</div>
+    <div class="badge">🛡️ {badge}</div>
     <h1>{title}</h1>
     <p>{detail}</p>
     <div class="actions">
-      {primary_btn}
-      <button class="btn" onclick="send({{cmd:'open_console'}})">打开主控台</button>
+      <button class="btn primary" onclick="send({{cmd:'{command}'}})">{action}</button>
+      <button class="btn" onclick="send({{cmd:'open_console'}})">{console}</button>
     </div>
-    <div class="note">
-      Aegis 仅保护网络出口、时区、语言与本地隔离层；出口未通过验证前不会发起任何远程联网请求。
-    </div>
+    <div class="note">{note}</div>
   </div>
 <script>
   function send(msg) {{
@@ -510,10 +522,15 @@ pub fn render_interception_html(
 </script>
 </body>
 </html>"#,
-        theme = theme_attr,
+        lang_id = lang.id(),
+        theme = theme(dark_mode),
         title = escape_html(title),
         detail = escape_html(detail),
-        primary_btn = primary_btn
+        page_title = copy("Aegis 安全拦截", "Aegis — Access paused"),
+        badge = copy("Aegis 0ms 断线保护", "Aegis 0ms connection protection"),
+        console = copy("打开主控台", "Open console"),
+        note = copy("Aegis 仅保护网络出口、时区、语言与本地隔离层；出口未通过验证前不会发起任何远程联网请求。",
+                    "Aegis protects the network exit, time zone, language and local isolation. It blocks remote requests until the exit is verified."),
     )
 }
 
@@ -521,41 +538,40 @@ pub fn render_interception_html(
 pub fn render_start_page_html(
     space_name: &str,
     shield_count: usize,
-    engine: SearchEngine,
-    favorites: &[AegisFavorite],
+    store: &AegisStore,
     dark_mode: bool,
     is_private: bool,
     exit_ip: &str,
 ) -> String {
-    let theme_attr = if dark_mode { "dark" } else { "light" };
-    let heading = if is_private { "Aegis 无痕模式" } else { "Aegis" };
-    let safe_ip = if exit_ip.trim().is_empty() { "当前空间出口" } else { exit_ip.trim() };
+    let lang = store.ui_language;
+    let copy = |zh, en| text(lang, zh, en);
+    let heading = if is_private { copy("Aegis 无痕模式", "Aegis Private Browsing") } else { "Aegis" };
+    let safe_ip = escape_html(if exit_ip.trim().is_empty() { copy("当前空间出口", "Current space’s exit") } else { exit_ip.trim() });
+    let space = escape_html(space_name);
+    let shield = copy("隔离护盾", "Isolation shield");
     let meta_text = if is_private {
-        format!(
-            "无痕内存容器（关窗即毁）· 共用「{}」出口（{}）· 隔离护盾 {}/6",
-            escape_html(space_name),
-            escape_html(safe_ip),
-            shield_count
-        )
+        let label = copy("无痕窗口 · 共用出口", "Private window · Shared exit");
+        format!("{label}: {space} ({safe_ip}) · {shield} {shield_count}/6")
     } else {
-        format!(
-            "当前空间：{} · 隔离护盾 {}/6 · 零云端联想",
-            escape_html(space_name),
-            shield_count
-        )
+        let label = copy("当前空间", "Current space");
+        let local = copy("无云端搜索建议", "No cloud search suggestions");
+        format!("{label}: {space} · {shield} {shield_count}/6 · {local}")
     };
     let private_banner = if is_private {
-        format!(
-            r#"<div class="notice"><strong>与当前空间共用出口 IP（{}）</strong>：无痕窗口已继承全套 6 项防泄露护盾且不触碰主力号登录态，本地 Cookie、缓存与历史关窗即毁，但不会更换出口 IP。适合临时使用其他正常账号，如需隔离高危账号请新建独立身份空间。</div>"#,
-            escape_html(safe_ip)
-        )
+        let shared = match lang {
+            UiLanguage::ZhCn => format!("与当前空间共用出口 IP（{safe_ip}）"),
+            UiLanguage::En => format!("Shares the current space’s exit IP ({safe_ip})"),
+        };
+        let note = copy("无痕窗口不会使用常规窗口的登录状态。关闭后清除该无痕窗口的浏览数据。",
+                        "This window uses a separate sign-in session. Its browsing data is cleared when it closes.");
+        format!(r#"<div class="notice"><strong>{shared}</strong> · {note}</div>"#)
     } else {
         String::new()
     };
     let mut fav_html = String::new();
-    for fav in favorites {
+    for fav in &store.favorites {
         fav_html.push_str(&format!(
-            r#"<button class="tile" onclick="send({{cmd:'navigate',input:'{url}'}})">
+            r#"<button class="tile" data-url="{url}" onclick="send({{cmd:'navigate',input:this.dataset.url}})">
                 <div class="tile-title">{title}</div>
                 <div class="tile-sub">{url_text}</div>
             </button>"#,
@@ -570,23 +586,12 @@ pub fn render_start_page_html(
         ));
     }
 
-    let mut engine_opts = String::new();
-    for &e in SearchEngine::ALL {
-        let selected = if e == engine { " selected" } else { "" };
-        engine_opts.push_str(&format!(
-            r#"<option value="{id}"{selected}>{title}</option>"#,
-            id = e.id(),
-            selected = selected,
-            title = e.title()
-        ));
-    }
-
     format!(
         r#"<!doctype html>
-<html lang="zh-CN" data-theme="{theme}">
+<html lang="{lang_id}" data-theme="{theme}">
 <head>
 <meta charset="utf-8" />
-<title>Aegis 新标签页</title>
+<title>Aegis — {new_tab}</title>
 <style>
   :root {{
     --bg: #f6f4ef;
@@ -677,8 +682,8 @@ pub fn render_start_page_html(
   </div>
   {private_banner}
   <div class="search-box">
-    <select id="engine-sel">{engines}</select>
-    <input id="q" type="text" autofocus placeholder="输入网址或本地搜索…" />
+    <select id="engine-sel" aria-label="{engine_label}">{engines}</select>
+    <input id="q" type="text" autofocus placeholder="{placeholder}" />
   </div>
   <div class="tiles">{favs}</div>
 <script>
@@ -696,11 +701,15 @@ pub fn render_start_page_html(
 </script>
 </body>
 </html>"#,
-        theme = theme_attr,
+        lang_id = lang.id(),
+        theme = theme(dark_mode),
+        new_tab = copy(NEW_TAB[0], NEW_TAB[1]),
         heading = heading,
         meta_text = meta_text,
         private_banner = private_banner,
-        engines = engine_opts,
+        engines = search_engine_options(store.search_engine),
+        engine_label = copy("搜索引擎", "Search engine"),
+        placeholder = copy(SEARCH_PLACEHOLDER[0], SEARCH_PLACEHOLDER[1]),
         favs = fav_html
     )
 }
@@ -708,7 +717,6 @@ pub fn render_start_page_html(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::AegisStore;
 
     #[test]
     fn renders_self_contained_chrome_interception_and_start_page_without_external_scripts() {
@@ -721,6 +729,7 @@ mod tests {
             "检测到出口 IP 漂移，已自动断网保护",
             false,
             true,
+            UiLanguage::ZhCn,
         );
         assert!(intercept.contains("重新检测"));
         assert!(intercept.contains("打开主控台"));
@@ -729,8 +738,7 @@ mod tests {
         let start = render_start_page_html(
             "主力空间",
             6,
-            SearchEngine::Google,
-            &AegisStore::default_favorites(),
+            &AegisStore::new_default(),
             false,
             false,
             "198.51.100.7",
@@ -745,8 +753,7 @@ mod tests {
         let private_start = render_start_page_html(
             "主力空间",
             6,
-            SearchEngine::Google,
-            &AegisStore::default_favorites(),
+            &AegisStore::new_default(),
             true,
             true,
             "198.51.100.7",

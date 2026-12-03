@@ -64,10 +64,17 @@ class AegisBrowserActivity : ComponentActivity() {
         // Reclaim any old profile names deferred from a previous Purify retry.
         AegisProxyController.drainPendingReclaims(this)
 
+        val savedPrefs = AegisSettingsStore.load(this)
+        uiState = uiState.copy(prefs = savedPrefs)
+
         setContent {
             ClaudeShieldTheme {
                 AegisBrowserScreen(
                     state = uiState,
+                    onUpdatePrefs = { nextPrefs ->
+                        AegisSettingsStore.save(this, nextPrefs)
+                        uiState = uiState.copy(prefs = nextPrefs)
+                    },
                     onRetryVerification = { verifyAndOpenGate() },
                     onPurifySpace = { sharedConsent -> purifyCurrentSpace(sharedConsent) },
                     onWebViewDisposed = {

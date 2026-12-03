@@ -6,9 +6,7 @@
 
 #![cfg(windows)]
 
-use crate::chrome_ui::{
-    render_chrome_html, render_interception_html, render_start_page_html, ChromeCommand,
-};
+use crate::chrome_ui::{render_chrome_html, ChromeCommand};
 use crate::core_client::{
     aegis_config_dir, drain_local_inbox_dir, CoreClient, DEFAULT_PRIMARY_STORE_UUID,
 };
@@ -20,9 +18,10 @@ use crate::rules::{
     validate_launch_url,
 };
 use crate::self_test::SelfTestReport;
-use crate::store::{resolve_omnibox_input, AegisStore, SearchEngine};
+use crate::store::{resolve_omnibox_input, AegisStore, SearchEngine, UiLanguage};
 use crate::win_smoke::{handle_smoke_probe_json, run_in_engine_self_test, SmokeRuntime};
-use crate::window::{win_shell::scaled_chrome_height, TabDeck};
+use crate::win_views::{push_chrome_state, refresh_overlay_visibility, refresh_start_pages, relayout_all_controllers, render_start_page};
+use crate::window::{win_shell::attach_settings_shortcut, TabDeck};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,9 +37,9 @@ use webview2_com::{
     WebMessageReceivedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetClientRect, SetWindowTextW};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SetWindowTextW};
 
 pub struct LiveTab {
     pub controller: ICoreWebView2Controller,
@@ -63,6 +62,7 @@ pub struct ShellState {
     pub chrome_wv: Option<ICoreWebView2>,
     pub overlay_ctrl: Option<ICoreWebView2Controller>,
     pub overlay_wv: Option<ICoreWebView2>,
+    pub overlay_html: RefCell<String>,
     pub live_tabs: HashMap<u64, LiveTab>,
     pub self_test_started: bool,
     pub smoke: Option<SmokeRuntime>,
@@ -165,7 +165,15 @@ fn mount_chrome_and_overlay(state: Rc<RefCell<ShellState>>) {
         let Ok(ctrl) = res else { return };
         let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else { return };
         let _ = win_webview::apply_hardened_settings(&wv);
+        attach_settings_shortcut(&ctrl, hwnd);
         attach_chrome_message_handler(&wv, st_chrome.clone());
+        let st_ready = st_chrome.clone();
+        let ready = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+            push_chrome_state(&st_ready.borrow());
+            Ok(())
+        }));
+        let mut token = 0;
+        unsafe { let _ = wv.add_NavigationCompleted(&ready, &mut token); }
         let html = HSTRING::from(render_chrome_html(dark_mode));
         unsafe { let _ = wv.NavigateToString(PCWSTR(html.as_ptr())); }
         {
@@ -182,6 +190,7 @@ fn mount_chrome_and_overlay(state: Rc<RefCell<ShellState>>) {
         let Ok(ctrl) = res else { return };
         let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else { return };
         let _ = win_webview::apply_hardened_settings(&wv);
+        attach_settings_shortcut(&ctrl, hwnd);
         attach_chrome_message_handler(&wv, st_ov.clone());
         {
             let mut st = st_ov.borrow_mut();
@@ -189,7 +198,6 @@ fn mount_chrome_and_overlay(state: Rc<RefCell<ShellState>>) {
             st.overlay_wv = Some(wv);
         }
         refresh_overlay_visibility(&st_ov.borrow());
-        relayout_all_controllers(&st_ov.borrow());
     });
 }
 
@@ -197,6 +205,9 @@ fn attach_chrome_message_handler(wv: &ICoreWebView2, state: Rc<RefCell<ShellStat
     let handler = WebMessageReceivedEventHandler::create(Box::new(
         move |_sender, args_opt: Option<ICoreWebView2WebMessageReceivedEventArgs>| {
             let Some(args) = args_opt else { return Ok(()) };
+            if !is_local_page_message(&args) {
+                return Ok(());
+            }
             let mut raw = PWSTR::null();
             if unsafe { args.WebMessageAsJson(&mut raw) }.is_err() {
                 return Ok(());
@@ -212,7 +223,15 @@ fn attach_chrome_message_handler(wv: &ICoreWebView2, state: Rc<RefCell<ShellStat
     unsafe { let _ = wv.add_WebMessageReceived(&handler, &mut token); }
 }
 
+fn is_local_page_message(args: &ICoreWebView2WebMessageReceivedEventArgs) -> bool {
+    let mut source = PWSTR::null();
+    unsafe { args.Source(&mut source) }.is_ok() && take_pwstr(source) == "about:blank"
+}
+
 pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeCommand) {
+    let refresh_start = matches!(cmd, ChromeCommand::SetUiLanguage { .. } | ChromeCommand::RestoreDefaultFavorites)
+        || matches!(cmd, ChromeCommand::SetSearchEngine { .. }) && state.borrow().deck.settings_visible;
+    let refresh_overlay = refresh_start || matches!(cmd, ChromeCommand::ToggleSettings);
     match cmd {
         ChromeCommand::NewTab => {
             state.borrow_mut().deck.open_tab(None, true);
@@ -319,6 +338,17 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
         ChromeCommand::SetSearchEngine { engine } => {
             state.borrow_mut().store.set_search_engine(SearchEngine::from_id(&engine));
         }
+        ChromeCommand::ToggleSettings => {
+            let mut st = state.borrow_mut();
+            if st.guard.can_load_remote() {
+                st.deck.settings_visible = !st.deck.settings_visible;
+            }
+        }
+        ChromeCommand::SetUiLanguage { language } => {
+            state.borrow_mut().store.set_ui_language(UiLanguage::from_id(&language));
+        }
+        ChromeCommand::ClearHistory => state.borrow_mut().store.clear_history(),
+        ChromeCommand::RestoreDefaultFavorites => state.borrow_mut().store.restore_default_favorites(),
         ChromeCommand::Find { query, backwards } => {
             let st = state.borrow();
             if let Some(live) = st.deck.active_id.and_then(|id| st.live_tabs.get(&id)) {
@@ -331,8 +361,16 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             state.borrow_mut().deck.find_visible = false;
         }
     }
-    relayout_all_controllers(&state.borrow());
-    push_chrome_state(&state.borrow());
+    let st = state.borrow();
+    if refresh_start {
+        refresh_start_pages(&st);
+    }
+    if refresh_overlay {
+        refresh_overlay_visibility(&st);
+    } else {
+        relayout_all_controllers(&st);
+    }
+    push_chrome_state(&st);
 }
 
 pub fn navigate_active_tab(state: Rc<RefCell<ShellState>>, url: String) {
@@ -369,7 +407,7 @@ pub fn navigate_active_tab(state: Rc<RefCell<ShellState>>, url: String) {
 }
 
 pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
-    let (env, hwnd, aid, tz, is_start, is_private) = {
+    let (env, hwnd, aid, tz, is_private) = {
         let st = state.borrow();
         let Some(env) = st.env.clone() else { return };
         let Some(aid) = st.deck.active_id else { return };
@@ -379,8 +417,7 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
             return;
         }
         let tz = st.guard.active_timezone.clone().unwrap_or_default();
-        let is_start = st.deck.active_tab().map(|t| t.is_start_page).unwrap_or(true);
-        (env, st.hwnd, aid, tz, is_start, st.is_private)
+        (env, st.hwnd, aid, tz, st.is_private)
     };
 
     let st_cb = state.clone();
@@ -395,6 +432,7 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
         };
         let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else { return };
         let _ = win_webview::apply_hardened_settings(&wv);
+        attach_settings_shortcut(&ctrl, hwnd);
 
         let top_url_cell = Rc::new(RefCell::new(String::new()));
         if win_webview::attach_content_blocker(&env_cb, &wv, top_url_cell.clone()).is_err() {
@@ -424,42 +462,17 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
                 refresh_overlay_visibility(&st_tz.borrow());
                 return;
             }
-            if let Some(live) = st_tz.borrow_mut().live_tabs.get_mut(&aid) {
-                live.tz_pinned = true;
-            }
             let pending = {
                 let mut st = st_tz.borrow_mut();
+                let Some(live) = st.live_tabs.get_mut(&aid) else { return };
+                live.tz_pinned = true;
                 let ready = st.guard.can_load_remote();
-                if is_start {
-                    let space = st
-                        .guard
-                        .runtime
-                        .as_ref()
-                        .map(|r| r.identity.profile_name.clone())
-                        .unwrap_or_else(|| "主力空间".to_string());
-                    let expected_tz = st.guard.active_timezone.as_deref().unwrap_or("");
-                    let shields = st.guard.integrity.active_shield_count(expected_tz);
-                    let exit_ip = st
-                        .guard
-                        .exit
-                        .as_ref()
-                        .map(|e| e.proxy_ip.clone())
-                        .or_else(|| st.guard.runtime.as_ref().map(|r| r.expected_ip.clone()))
-                        .unwrap_or_default();
-                    let html = render_start_page_html(
-                        &space,
-                        shields,
-                        st.store.search_engine,
-                        &st.store.favorites,
-                        st.deck.dark_mode,
-                        st.is_private,
-                        &exit_ip,
-                    );
-                    let h = HSTRING::from(html);
-                    unsafe { let _ = wv_tz.NavigateToString(PCWSTR(h.as_ptr())); }
+                let Some(tab) = st.deck.tab_mut(aid) else { return };
+                if tab.is_start_page {
+                    render_start_page(&st, &wv_tz);
                     None
                 } else if ready {
-                    st.deck.tab_mut(aid).and_then(|t| t.pending_url.take())
+                    tab.pending_url.take()
                 } else {
                     None
                 }
@@ -598,7 +611,7 @@ fn attach_tab_events(
                 }
             }
             if st.deck.active_id == Some(tab_id) {
-                let prefix = if st.is_private { "[无痕] " } else { "" };
+                let prefix = if st.is_private { crate::settings_ui::text(st.store.ui_language, "[无痕] ", "[Private] ") } else { "" };
                 let win_title = HSTRING::from(format!("{}{} — Aegis", prefix, doc_title));
                 unsafe { let _ = SetWindowTextW(st.hwnd, PCWSTR(win_title.as_ptr())); }
             }
@@ -620,7 +633,12 @@ fn attach_tab_events(
             }
             let text = take_pwstr(raw);
             if let Ok(cmd) = serde_json::from_str::<ChromeCommand>(&text) {
-                dispatch_chrome_command(st_msg.clone(), cmd);
+                if matches!(cmd, ChromeCommand::Navigate { .. } | ChromeCommand::SetSearchEngine { .. })
+                    && st_msg.borrow().deck.active_tab().is_some_and(|tab| tab.id == tab_id && tab.is_start_page)
+                    && is_local_page_message(&args)
+                {
+                    dispatch_chrome_command(st_msg.clone(), cmd);
+                }
                 return Ok(());
             }
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
@@ -693,74 +711,7 @@ pub fn apply_guard_action(state: Rc<RefCell<ShellState>>, action: GuardAction) {
         GuardAction::NeedsExitVerify | GuardAction::None => {}
     }
     refresh_overlay_visibility(&state.borrow());
-    relayout_all_controllers(&state.borrow());
     push_chrome_state(&state.borrow());
-}
-
-pub fn refresh_overlay_visibility(st: &ShellState) {
-    let Some(ref ov_ctrl) = st.overlay_ctrl else { return };
-    let Some(ref ov_wv) = st.overlay_wv else { return };
-    let show_overlay = !st.guard.can_load_remote();
-    if show_overlay {
-        let html = render_interception_html(
-            st.guard.status_title(),
-            &st.guard.status_detail(),
-            st.guard.is_profile_changed(),
-            st.deck.dark_mode,
-        );
-        let h = HSTRING::from(html);
-        unsafe {
-            let _ = ov_wv.NavigateToString(PCWSTR(h.as_ptr()));
-            let _ = ov_ctrl.SetIsVisible(true);
-        }
-        for live in st.live_tabs.values() {
-            unsafe { let _ = live.controller.SetIsVisible(false); }
-        }
-    } else {
-        unsafe { let _ = ov_ctrl.SetIsVisible(false); }
-        for (&tid, live) in &st.live_tabs {
-            let visible = Some(tid) == st.deck.active_id;
-            unsafe { let _ = live.controller.SetIsVisible(visible); }
-        }
-    }
-}
-
-pub fn relayout_all_controllers(st: &ShellState) {
-    let mut rect = RECT::default();
-    unsafe { let _ = GetClientRect(st.hwnd, &mut rect); }
-    let chrome_h = scaled_chrome_height(st.hwnd).min(rect.bottom);
-    let chrome_rect = RECT { left: 0, top: 0, right: rect.right, bottom: chrome_h };
-    let content_rect = RECT { left: 0, top: chrome_h, right: rect.right, bottom: rect.bottom };
-
-    if let Some(ref ctrl) = st.chrome_ctrl {
-        unsafe {
-            let _ = ctrl.SetBounds(chrome_rect);
-            let _ = ctrl.SetIsVisible(true);
-        }
-    }
-    let show_overlay = !st.guard.can_load_remote();
-    if let Some(ref ctrl) = st.overlay_ctrl {
-        unsafe {
-            let _ = ctrl.SetBounds(content_rect);
-            let _ = ctrl.SetIsVisible(show_overlay);
-        }
-    }
-    for (&tid, live) in &st.live_tabs {
-        let visible = !show_overlay && Some(tid) == st.deck.active_id;
-        unsafe {
-            let _ = live.controller.SetBounds(content_rect);
-            let _ = live.controller.SetIsVisible(visible);
-        }
-    }
-}
-
-pub fn push_chrome_state(st: &ShellState) {
-    let Some(ref wv) = st.chrome_wv else { return };
-    let payload = st.deck.chrome_payload(&st.guard, &st.store);
-    if let Ok(json) = serde_json::to_string(&payload) {
-        let script = HSTRING::from(format!("window.__aegisUpdate && window.__aegisUpdate({})", json));
-        unsafe { let _ = wv.ExecuteScript(PCWSTR(script.as_ptr()), None); }
-    }
 }
 
 pub fn poll_heartbeat_timer(state: Rc<RefCell<ShellState>>) {

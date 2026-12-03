@@ -43,13 +43,7 @@ final class AegisGuard: ObservableObject {
         return mode != "global"
     }
     var proxyModeLabel: String? {
-        switch normalizedProxyMode {
-        case "global": return "全局模式（全流量锁定）"
-        case "rule": return "规则模式（推荐切全局）"
-        case "direct": return "直连模式（请切全局）"
-        case "script": return "脚本模式（推荐切全局）"
-        default: return nil
-        }
+        AegisStrings.current.proxyModeLabel(normalizedProxyMode)
     }
     var isProfileChanged: Bool {
         if case .profileChanged = phase { return true }
@@ -664,27 +658,29 @@ final class AegisGuard: ObservableObject {
     }
 
     var statusTitle: String {
+        let s = AegisStrings.current
         switch phase {
-        case .preparing: return "正在建立安全通道"
-        case .verifying: return "正在检测出口"
-        case .ready: return "已受保护"
-        case .reconnecting: return "网络切换中"
-        case .paused: return "已暂停访问"
-        case .profileChanged: return "身份空间已切换"
-        case .notConfigured: return "尚未配置"
+        case .preparing: return s.statusPreparing
+        case .verifying: return s.statusVerifying
+        case .ready: return s.statusReady
+        case .reconnecting: return s.statusReconnecting
+        case .paused: return s.statusPaused
+        case .profileChanged: return s.statusProfileChanged
+        case .notConfigured: return s.statusNotConfigured
         }
     }
 
     var statusDetail: String {
+        let s = AegisStrings.current
         switch phase {
-        case .preparing: return "正在准备独立隔离环境与网络检测…"
-        case .verifying: return "核对出口节点与时区，通过后自动打开页面"
+        case .preparing: return s.statusPreparingDetail
+        case .verifying: return s.statusVerifyingDetail
         case .ready:
             if let e = exit {
                 let loc = [e.claude_loc, e.claude_colo].compactMap { $0 }.joined(separator: " · ")
                 return loc.isEmpty ? e.proxy_ip : "\(e.proxy_ip) · \(loc)"
             }
-            return "出口已确认"
+            return s.statusExitConfirmed
         case .reconnecting(let why): return why
         case .paused(let why): return why
         case .profileChanged(let why): return why

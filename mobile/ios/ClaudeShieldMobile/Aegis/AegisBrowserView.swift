@@ -8,14 +8,17 @@ public struct AegisBrowserView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
+    @ObservedObject private var settings = AegisMobileSettings.shared
     @StateObject private var webController = AegisWebController()
-    @State private var urlDraft: String = AegisSpaceSession.defaultClaudeURL.absoluteString
+    @State private var urlDraft: String = AegisMobileSettings.shared.homePreset.url.absoluteString
     @State private var webConfiguration: WKWebViewConfiguration?
     @State private var configError: String?
     @State private var showPurifyConfirm = false
     @State private var showSpacePicker = false
+    @State private var showSettings = false
 
     private var palette: ShieldMobilePalette { ShieldMobilePalette(colorScheme: colorScheme) }
+    private var strings: AegisMobileStrings { AegisMobileStrings.of(settings.uiLanguage) }
 
     public init(viewModel: ShieldMobileViewModel) {
         self.viewModel = viewModel
@@ -46,12 +49,12 @@ public struct AegisBrowserView: View {
             }
         }
         if viewModel.gateStatus.mode == "tripped_drift" {
-            return "检测到网络切换或出口漂移，0ms 本地闸门已熔断所有连接，请重新复核后再继续。"
+            return strings.guardTrippedDrift
         }
         if !viewModel.hasQualifyingFullAuditForActiveSpace {
-            return "当前空间或出口尚未通过完整纯净度体检，已阻止加载页面。请点击「重新复核」执行完整核验。"
+            return strings.guardAuditRequired
         }
-        return "出口尚未通过完整纯净度复核，已阻止加载页面。请确认代理节点已开启后点击「重新复核」。"
+        return strings.guardUnverifiedFallback
     }
 
     public var body: some View {
@@ -71,7 +74,7 @@ public struct AegisBrowserView: View {
                     ZStack(alignment: .top) {
                         AegisWebView(
                             configuration: config,
-                            initialURL: AegisSpaceSession.defaultClaudeURL,
+                            initialURL: settings.homePreset.url,
                             controller: webController,
                             isGateOpen: { viewModel.gateStatus.isOpen }
                         )
@@ -86,7 +89,7 @@ public struct AegisBrowserView: View {
                                     .foregroundColor(palette.inkPrimary)
                                     .lineLimit(2)
                                 Spacer()
-                                Button("关闭") { webController.lastNavigationError = nil }
+                                Button(strings.dismissError) { webController.lastNavigationError = nil }
                                     .font(ShieldMobileType.captionSemibold)
                                     .foregroundColor(palette.claudeCoral)
                             }
@@ -103,7 +106,7 @@ public struct AegisBrowserView: View {
                 } else {
                     VStack(spacing: 12) {
                         ProgressView()
-                        Text("正在初始化物理隔离容器与 0ms 安全闸门…")
+                        Text(strings.initializingContainer)
                             .font(ShieldMobileType.subheadRegular)
                             .foregroundColor(palette.labelColor)
                     }
@@ -129,11 +132,11 @@ public struct AegisBrowserView: View {
                 }
             }
             .confirmationDialog(
-                "确认执行空间净尘？",
+                strings.purifyConfirmTitle,
                 isPresented: $showPurifyConfirm,
                 titleVisibility: .visible
             ) {
-                Button("立即净尘并分配新容器", role: .destructive) {
+                Button(strings.purifyConfirmAction, role: .destructive) {
                     guard let space = viewModel.activeSpace else { return }
                     Task {
                         webController.stopImmediately()
@@ -141,12 +144,24 @@ public struct AegisBrowserView: View {
                         await prepareConfiguration()
                     }
                 }
-                Button("取消", role: .cancel) {}
+                Button(strings.cancel, role: .cancel) {}
             } message: {
-                Text("将彻底销毁当前空间的独立 Cookie、缓存与 IndexedDB，并轮换全新物理容器标识。其他身份空间不受影响。")
+                Text(strings.purifyConfirmMessage)
             }
             .sheet(isPresented: $showSpacePicker) {
                 spaceSwitchSheet
+            }
+            .sheet(isPresented: $showSettings) {
+                AegisSettingsSheet(
+                    settings: settings,
+                    spaceName: viewModel.activeSpace?.name ?? strings.defaultSpaceName,
+                    spaceColorToken: viewModel.activeSpace?.color ?? "jade",
+                    isGateOpen: viewModel.gateStatus.isOpen,
+                    isContentBlockerReady: viewModel.aegisSession.contentBlockerReady,
+                    onRequestPurify: {
+                        showPurifyConfirm = true
+                    }
+                )
             }
         }
     }
@@ -161,7 +176,7 @@ public struct AegisBrowserView: View {
                         Circle()
                             .fill(palette.spaceColor(viewModel.activeSpace?.color ?? "jade"))
                             .frame(width: 9, height: 9)
-                        Text(viewModel.activeSpace?.name ?? "主力身份")
+                        Text(viewModel.activeSpace?.name ?? strings.defaultSpaceName)
                             .font(ShieldMobileType.captionSemibold)
                             .foregroundColor(palette.inkPrimary)
                             .lineLimit(1)
@@ -177,11 +192,22 @@ public struct AegisBrowserView: View {
                 Spacer()
 
                 ShieldChip(
-                    text: viewModel.gateStatus.isOpen ? "0ms 闸门放行" : "闸门已拦截",
+                    text: viewModel.gateStatus.isOpen ? strings.gateOpenChip : strings.gateBlockedChip,
                     icon: viewModel.gateStatus.isOpen ? "lock.shield.fill" : "exclamationmark.shield.fill",
                     tone: viewModel.gateStatus.statusTone,
                     palette: palette
                 )
+
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(palette.labelColor)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(palette.recessedTray))
+                }
+                .accessibilityLabel(strings.openSettingsA11y)
 
                 Button {
                     dismiss()
@@ -190,14 +216,14 @@ public struct AegisBrowserView: View {
                         .font(.system(size: 22))
                         .foregroundColor(palette.subtleLabelColor)
                 }
-                .accessibilityLabel("关闭 Aegis 浏览器")
+                .accessibilityLabel(strings.closeBrowserA11y)
             }
 
             HStack(spacing: 8) {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(isSafeToBrowse ? palette.safeGreen : palette.warnAmber)
-                TextField("https://claude.ai/", text: $urlDraft)
+                TextField(strings.addressPlaceholder(for: settings.searchEngine), text: $urlDraft)
                     .font(ShieldMobileType.monoCaption)
                     .foregroundColor(palette.inkPrimary)
                     .textInputAutocapitalization(.never)
@@ -205,22 +231,28 @@ public struct AegisBrowserView: View {
                     .keyboardType(.URL)
                     .submitLabel(.go)
                     .onSubmit {
+                        let resolved = AegisAddressResolver.resolve(
+                            urlDraft,
+                            engine: settings.searchEngine,
+                            homeURL: settings.homePreset.url
+                        )
+                        urlDraft = resolved
                         if isSafeToBrowse {
-                            webController.load(urlString: urlDraft)
+                            webController.load(urlString: resolved)
                         }
                     }
-                if !urlDraft.isEmpty {
-                    Button {
-                        urlDraft = AegisSpaceSession.defaultClaudeURL.absoluteString
-                        if isSafeToBrowse {
-                            webController.load(urlString: urlDraft)
-                        }
-                    } label: {
-                        Image(systemName: "house.fill")
-                            .font(.system(size: 12))
-                            .foregroundColor(palette.subtleLabelColor)
+                Button {
+                    let home = settings.homePreset.url.absoluteString
+                    urlDraft = home
+                    if isSafeToBrowse {
+                        webController.load(urlString: home)
                     }
+                } label: {
+                    Image(systemName: "house.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(palette.subtleLabelColor)
                 }
+                .accessibilityLabel(strings.goHomeA11y)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -254,10 +286,10 @@ public struct AegisBrowserView: View {
                         .foregroundColor(palette.warnAmber)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("出行前安全拦截")
+                    Text(strings.launchGuardTitle)
                         .font(ShieldMobileType.title3)
                         .foregroundColor(palette.inkPrimary)
-                    Text("Aegis 默认安全优先 · 未复核前拒绝发出任何请求")
+                    Text(strings.launchGuardSubtitle)
                         .font(ShieldMobileType.captionRegular)
                         .foregroundColor(palette.labelColor)
                 }
@@ -271,7 +303,7 @@ public struct AegisBrowserView: View {
             if let check = viewModel.quickCheck {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("当前检测出口")
+                        Text(strings.detectedExitLabel)
                             .font(ShieldMobileType.captionRegular)
                             .foregroundColor(palette.labelColor)
                         Spacer()
@@ -281,7 +313,7 @@ public struct AegisBrowserView: View {
                     }
                     if let expected = check.expected_ip, !expected.isEmpty {
                         HStack {
-                            Text("空间绑定锚点")
+                            Text(strings.spaceAnchorLabel)
                                 .font(ShieldMobileType.captionRegular)
                                 .foregroundColor(palette.labelColor)
                             Spacer()
@@ -300,7 +332,7 @@ public struct AegisBrowserView: View {
 
             HStack(spacing: 10) {
                 ShieldPrimaryButton(
-                    title: viewModel.isCheckingGate ? "正在复核…" : "重新复核出口",
+                    title: viewModel.isCheckingGate ? strings.recheckingExit : strings.recheckExit,
                     icon: "arrow.clockwise",
                     height: 44,
                     loading: viewModel.isCheckingGate,
@@ -313,7 +345,7 @@ public struct AegisBrowserView: View {
                 }
 
                 ShieldSecondaryButton(
-                    title: "返回雷达",
+                    title: strings.backToRadar,
                     height: 44,
                     palette: palette
                 ) {
@@ -341,6 +373,7 @@ public struct AegisBrowserView: View {
                     .frame(width: 40, height: 36)
             }
             .disabled(!webController.canGoBack)
+            .accessibilityLabel(strings.backA11y)
 
             Spacer()
 
@@ -350,6 +383,7 @@ public struct AegisBrowserView: View {
                     .frame(width: 40, height: 36)
             }
             .disabled(!webController.canGoForward)
+            .accessibilityLabel(strings.forwardA11y)
 
             Spacer()
 
@@ -359,6 +393,7 @@ public struct AegisBrowserView: View {
                     .frame(width: 40, height: 36)
             }
             .disabled(!isSafeToBrowse)
+            .accessibilityLabel(webController.isLoading ? strings.stopA11y : strings.reloadA11y)
 
             Spacer()
 
@@ -368,7 +403,7 @@ public struct AegisBrowserView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "sparkles")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("空间净尘")
+                    Text(strings.spacePurifyButton)
                         .font(ShieldMobileType.captionSemibold)
                 }
                 .foregroundColor(palette.claudeCoral)
@@ -407,7 +442,7 @@ public struct AegisBrowserView: View {
                                 Text(space.name)
                                     .font(ShieldMobileType.bodyMedium)
                                     .foregroundColor(palette.inkPrimary)
-                                Text(space.expected_ip.isEmpty ? "跟随当前代理出口 · \(space.target_tz)" : "锚点 \(space.expected_ip) · \(space.target_tz)")
+                                Text(strings.spaceSubtitle(expectedIP: space.expected_ip, targetTZ: space.target_tz))
                                     .font(ShieldMobileType.captionRegular)
                                     .foregroundColor(palette.labelColor)
                             }
@@ -420,11 +455,11 @@ public struct AegisBrowserView: View {
                     }
                 }
             }
-            .navigationTitle("切换独立身份空间")
+            .navigationTitle(strings.switchSpaceTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { showSpacePicker = false }
+                    Button(strings.done) { showSpacePicker = false }
                 }
             }
         }

@@ -96,6 +96,35 @@ def check_review_honesty_and_robustness(errors: list[str]) -> None:
     if "func handleScheduledPurityTick()" not in net_sw or "isInNetworkGrace" not in net_sw[net_sw.find("func handleScheduledPurityTick()"):] or "needsRecoveryRefresh(against:" not in net_sw:
         errors.append(fail("PURITY_WAKE_GRACE_AND_RECOVERY", "ShieldNetworkState.swift lost wake-grace deferral or stale purity auto-recovery.", "Defer scheduled purity ticks while `!isPathSatisfied || isInNetworkGrace` and reconcile via `needsRecoveryRefresh(against:)` with rate limiting."))
 
+    # 12. Never invoke LaunchServices (`openApplication` / `/usr/bin/open -a`) to focus hidden vault Claude.app
+    # (triggers macOS Finder "应用程序“Claude”已不能再打开。" alert and risks cold-launching without proxy flags).
+    vm_act = _read(APP_SOURCES_DIR / "ShieldViewModelActions.swift")
+    focus_body = "\n".join(
+        line for line in vm_act[vm_act.find("func focusClaudeDesktop()"):vm_act.find("func evaluateLaunchGuardContext()")].splitlines()
+        if not line.lstrip().startswith("//")
+    )
+    guard_rs = _read(src / "guard.rs")
+    spawn_body = "\n".join(
+        line for line in guard_rs[guard_rs.find("pub fn spawn_hardened_claude_desktop"):].splitlines()
+        if not line.lstrip().startswith("//")
+    )
+    if "openApplication(" in focus_body or '"/usr/bin/open"' in spawn_body or '"recent-apps"' not in vault:
+        errors.append(fail("NO_LAUNCHSERVICES_VAULT_FOCUS", "Claude Desktop focus still calls LaunchServices on hidden vault Claude.app or app_vault.rs skips Dock recent-apps.", "Activate running Claude Desktop via NSRunningApplication PID only (never openApplication / /usr/bin/open -a) and clean both persistent-apps and recent-apps in app_vault.rs."))
+
+    # 13. Four-shell unified Aegis Settings contract (UI language independent from locked en-US web engine).
+    settings_shells = (
+        ("macOS", BROWSER_SOURCES_DIR / "AegisSettings.swift"),
+        ("Windows", ROOT / "windows" / "aegis" / "src" / "settings_ui.rs"),
+        ("Android", ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "claudeshield" / "mobile" / "aegis" / "AegisSettings.kt"),
+        ("iOS", ROOT / "mobile" / "ios" / "ClaudeShieldMobile" / "Aegis" / "AegisSettings.swift"),
+    )
+    for platform, path in settings_shells:
+        body = _read(path)
+        if not body or '"zh-CN"' not in body or '"en"' not in body or "English (US)" not in body:
+            errors.append(fail("AEGIS_FOUR_SHELL_SETTINGS_CONTRACT", f"{platform} Aegis settings ({path.relative_to(ROOT)}) missing unified zh-CN/en language contract or English (US) engine-lock notice.", "Keep all four Aegis shells aligned on zh-CN/en UI language with locked English (US) web engine notice."))
+        if re.search(r'defaults\.set\([^)]*"Apple(Languages|Locale)"', body):
+            errors.append(fail("AEGIS_SETTINGS_NEVER_UNLOCKS_ENGINE", f"{platform} Aegis settings mutates AppleLanguages/AppleLocale.", "Store UI language in a dedicated Aegis key; never touch engine locale pins."))
+
 
 def check_space_purify_contract(errors: list[str]) -> None:
     """L2 deterministic guardrails for Space Purify (hermetic, symlink-safe, zero-fake, honest boundary)."""

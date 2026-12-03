@@ -37,10 +37,12 @@ struct AegisDownloadRecord: Codable, Equatable, Identifiable {
 struct AegisDownloadsToolbarButton: View {
     @ObservedObject var model: AegisWindowModel
     @ObservedObject private var downloads = AegisDownloads.shared
+    @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
     @StateObject private var hover = AegisLocal(false)
 
     var body: some View {
+        let s = settings.strings
         let activeCount = downloads.activeCount
         let progress = downloads.aggregateProgress
         Button(action: {
@@ -101,7 +103,7 @@ struct AegisDownloadsToolbarButton: View {
         }
         .buttonStyle(ShieldTonalPressStyle())
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
-        .help(activeCount > 0 ? "正在下载 \(activeCount) 个文件 (⌥⌘L)" : "下载记录 (⌥⌘L)")
+        .help(activeCount > 0 ? s.downloadsActiveHelp(activeCount) : s.downloadsHelp)
         .popover(isPresented: $model.downloadsPanelVisible, arrowEdge: .bottom) {
             AegisDownloadsPopover(model: model, downloads: downloads, palette: palette)
         }
@@ -111,6 +113,7 @@ struct AegisDownloadsToolbarButton: View {
 struct AegisDownloadsPopover: View {
     @ObservedObject var model: AegisWindowModel
     @ObservedObject var downloads: AegisDownloads
+    @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
     @StateObject private var searchText = AegisLocal("")
     @StateObject private var folderHover = AegisLocal(false)
@@ -128,15 +131,16 @@ struct AegisDownloadsPopover: View {
     }
 
     var body: some View {
+        let s = settings.strings
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 7) {
-                        Text("下载记录")
+                        Text(s.downloadsTitle)
                             .font(ShieldType.headline)
                             .foregroundColor(palette.inkPrimary)
                         if downloads.activeCount > 0 {
-                            ShieldChip(text: "\(downloads.activeCount) 项进行中", tone: .good, palette: palette)
+                            ShieldChip(text: s.downloadsInProgressChip(downloads.activeCount), tone: .good, palette: palette)
                         } else if !downloads.items.isEmpty {
                             Text("\(downloads.items.count)")
                                 .font(ShieldType.monoCaption)
@@ -146,7 +150,7 @@ struct AegisDownloadsPopover: View {
                                 .background(Capsule().fill(palette.recessedTray))
                         }
                     }
-                    Text("当前空间独立记录 · 保存至「下载」目录")
+                    Text(s.downloadsSubtitle)
                         .font(.system(size: 11.5))
                         .foregroundColor(palette.subtleLabelColor)
                         .lineLimit(1)
@@ -168,14 +172,14 @@ struct AegisDownloadsPopover: View {
                 }
                 .buttonStyle(ShieldTonalPressStyle())
                 .onHover { h in withAnimation(ShieldMotion.hoverEase) { folderHover.value = h } }
-                .help("在访达中打开「下载」文件夹")
+                .help(s.downloadsOpenFolderHelp)
 
                 if hasFinishedHistory {
-                    ShieldGhostButton(title: "清空", palette: palette) {
+                    ShieldGhostButton(title: s.clear, palette: palette) {
                         downloads.clearHistory()
                     }
                     .fixedSize()
-                    .help("仅清空列表记录，不会删除已下载的本地文件")
+                    .help(s.downloadsClearHelp)
                 }
             }
 
@@ -184,7 +188,7 @@ struct AegisDownloadsPopover: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(palette.subtleLabelColor)
-                    TextField("搜索文件名或来源站点…", text: $searchText.value)
+                    TextField(s.downloadsSearchPlaceholder, text: $searchText.value)
                         .textFieldStyle(.plain)
                         .font(ShieldType.captionRegular)
                         .foregroundColor(palette.inkPrimary)
@@ -213,12 +217,10 @@ struct AegisDownloadsPopover: View {
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(palette.subtleLabelColor)
                     }
-                    Text(downloads.items.isEmpty ? "暂无下载记录" : "没有匹配的下载文件")
+                    Text(downloads.items.isEmpty ? s.downloadsEmptyTitle : s.downloadsNoMatchTitle)
                         .font(ShieldType.body2Semibold)
                         .foregroundColor(palette.inkPrimary)
-                    Text(downloads.items.isEmpty
-                         ? "在 Aegis 下载的安装包、文档或导出文件都会实时显示进度并留存记录"
-                         : "换个关键词试试，或清空搜索条件")
+                    Text(downloads.items.isEmpty ? s.downloadsEmptyDetail : s.downloadsNoMatchDetail)
                         .font(ShieldType.captionRegular)
                         .foregroundColor(palette.subtleLabelColor)
                         .multilineTextAlignment(.center)
@@ -233,6 +235,7 @@ struct AegisDownloadsPopover: View {
                             AegisDownloadRow(
                                 item: item,
                                 fileExists: !downloads.isFileMissing(item),
+                                strings: s,
                                 palette: palette,
                                 onOpen: {
                                     downloads.openFile(item)
@@ -275,8 +278,14 @@ private enum AegisDownloadRowCache {
     static let todayFmt: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
     }()
-    static let olderFmt: DateFormatter = {
+    static let olderZhFmt: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "M月d日 HH:mm"; return f
+    }()
+    static let olderEnFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMM d HH:mm"
+        return f
     }()
 
     static func icon(for path: String, ext: String, exists: Bool) -> NSImage {
@@ -298,6 +307,7 @@ private enum AegisDownloadRowCache {
 private struct AegisDownloadRow: View {
     let item: AegisDownloadRecord
     let fileExists: Bool
+    let strings: AegisStrings
     let palette: ShieldPalette
     let onOpen: () -> Void
     let onReveal: () -> Void
@@ -318,31 +328,32 @@ private struct AegisDownloadRow: View {
                 return "\(AegisDownloads.formatBytes(item.receivedBytes)) / \(AegisDownloads.formatBytes(item.totalBytes)) · \(pct)%"
             }
             if item.receivedBytes > 0 {
-                return "正在下载 · 已接收 \(AegisDownloads.formatBytes(item.receivedBytes))"
+                return strings.downloadsReceivedOnly(AegisDownloads.formatBytes(item.receivedBytes))
             }
-            return "正在建立下载连接…"
+            return strings.downloadsConnecting
         case .completed:
             let sizeStr = AegisDownloads.formatBytes(item.totalBytes > 0 ? item.totalBytes : item.receivedBytes)
-            let timeStr = Self.relativeTime(item.finishedAt ?? item.startedAt)
+            let timeStr = Self.relativeTime(item.finishedAt ?? item.startedAt, strings: strings)
             if !fileExists {
-                return "文件已移动或删除 · \(item.sourceHost) · \(timeStr)"
+                return strings.downloadsFileMissing(item.sourceHost, timeStr)
             }
             return "\(sizeStr) · \(item.sourceHost) · \(timeStr)"
         case .failed:
-            return "下载失败 · \(item.errorMessage ?? item.sourceHost)"
+            return strings.downloadsFailed(item.errorMessage ?? item.sourceHost)
         case .cancelled:
-            return "已取消 · \(item.sourceHost)"
+            return strings.downloadsCancelled(item.sourceHost)
         }
     }
 
-    private static func relativeTime(_ date: Date) -> String {
+    private static func relativeTime(_ date: Date, strings: AegisStrings) -> String {
         let secs = max(0, Int(Date().timeIntervalSince(date)))
-        if secs < 60 { return "刚刚" }
-        if secs < 3600 { return "\(secs / 60) 分钟前" }
+        if secs < 60 { return strings.timeJustNow }
+        if secs < 3600 { return strings.timeMinutesAgo(secs / 60) }
         if Calendar.current.isDateInToday(date) {
-            return "今天 \(AegisDownloadRowCache.todayFmt.string(from: date))"
+            return strings.timeToday(AegisDownloadRowCache.todayFmt.string(from: date))
         }
-        return AegisDownloadRowCache.olderFmt.string(from: date)
+        let fmt = strings.language == .en ? AegisDownloadRowCache.olderEnFmt : AegisDownloadRowCache.olderZhFmt
+        return fmt.string(from: date)
     }
 
     var body: some View {
@@ -366,7 +377,7 @@ private struct AegisDownloadRow: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canOpen)
-                .help(canOpen ? "点击打开文件" : item.filename)
+                .help(canOpen ? strings.downloadsOpenFileHelp : item.filename)
 
                 if item.isActive {
                     ShieldMeterBar(
@@ -388,15 +399,15 @@ private struct AegisDownloadRow: View {
 
             HStack(spacing: 4) {
                 if item.isActive {
-                    rowActionButton(icon: "xmark", tint: palette.labelColor, help: "取消下载", action: onCancel)
+                    rowActionButton(icon: "xmark", tint: palette.labelColor, help: strings.downloadsCancelHelp, action: onCancel)
                 } else {
                     if canOpen {
-                        rowActionButton(icon: "magnifyingglass", tint: palette.titaniumAccent, help: "在访达中显示", action: onReveal)
+                        rowActionButton(icon: "magnifyingglass", tint: palette.titaniumAccent, help: strings.revealInFinder, action: onReveal)
                     } else if (item.status == .failed || item.status == .cancelled), item.sourceURL != nil {
-                        rowActionButton(icon: "arrow.clockwise", tint: palette.titaniumAccent, help: "重新下载", action: onRetry)
+                        rowActionButton(icon: "arrow.clockwise", tint: palette.titaniumAccent, help: strings.downloadsRetryHelp, action: onRetry)
                     }
                     if hover.value {
-                        rowActionButton(icon: "trash", tint: palette.subtleLabelColor, help: "从记录移除", action: onRemove)
+                        rowActionButton(icon: "trash", tint: palette.subtleLabelColor, help: strings.downloadsRemoveRecordHelp, action: onRemove)
                     }
                 }
             }

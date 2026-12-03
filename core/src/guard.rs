@@ -575,10 +575,9 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
             && defenses.desktop_quic_disabled
             && defenses.desktop_webrtc_locked
         {
-            let _ = Command::new("/usr/bin/open")
-                .arg("-a")
-                .arg(&app_path)
-                .status();
+            // Never call `/usr/bin/open -a ~/.local/apps/Claude.app`: LaunchServices fails on
+            // hidden/unregistered vault bundles ("应用程序“Claude”已不能再打开。") and can
+            // cold-launch an unprotected instance without `--proxy-server`. Callers focus the PID.
             return LaunchDesktopOutcome {
                 ok: true,
                 already_running: true,

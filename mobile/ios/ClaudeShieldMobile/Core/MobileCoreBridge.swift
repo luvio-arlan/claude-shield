@@ -63,7 +63,7 @@ public final class MobileCoreBridge: @unchecked Sendable {
     }
 
     public func coreVersion() -> String {
-        takeCString(claude_shield_mobile_version()) ?? "5.0.1"
+        takeCString(claude_shield_mobile_version()) ?? "5.0.2"
     }
 
     // MARK: - 0ms Local Proxy Gate

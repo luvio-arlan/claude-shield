@@ -14,11 +14,14 @@ pub mod guard;
 pub mod purge;
 pub mod rules;
 pub mod self_test;
+mod settings_ui;
 pub mod store;
 #[cfg(windows)]
 pub mod win_smoke;
 #[cfg(windows)]
 pub mod win_tabs;
+#[cfg(windows)]
+mod win_views;
 pub mod window;
 
 use crate::cli::{parse_args, LaunchMode};

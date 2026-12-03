@@ -145,13 +145,9 @@ extension ShieldViewModel {
         } else {
             runningApp.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
         }
-
-        if let appURL = runningApp.bundleURL ?? RustCoreBridge.claudeDesktopAppURL() {
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            config.createsNewApplicationInstance = false
-            NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, _ in }
-        }
+        // Never call NSWorkspace.openApplication(at: ~/.local/apps/Claude.app):
+        // LaunchServices rejects hidden/unregistered vault bundles with Finder's
+        // "应用程序“Claude”已不能再打开。" alert and risks cold-launching without proxy flags.
         return true
     }
 

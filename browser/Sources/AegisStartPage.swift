@@ -7,6 +7,7 @@ struct AegisStartPage: View {
     @ObservedObject var model: AegisWindowModel
     @ObservedObject var guardian: AegisGuard
     @ObservedObject private var store = AegisStore.shared
+    @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
     @StateObject private var query = AegisLocal("")
     @StateObject private var addingFav = AegisLocal(false)
@@ -17,21 +18,22 @@ struct AegisStartPage: View {
     @FocusState private var searchFocused: Bool
 
     var body: some View {
+        let s = settings.strings
         GeometryReader { geo in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
                     Spacer(minLength: max(48, (geo.size.height - 540) * 0.42))
 
-                    brandHero
+                    brandHero(s)
 
-                    searchSurface
+                    searchSurface(s)
                         .padding(.top, 34)
 
-                    favoritesDock
+                    favoritesDock(s)
                         .padding(.top, 30)
 
                     if model.isPrivate {
-                        privateSharedIPNotice
+                        privateSharedIPNotice(s)
                             .padding(.top, 26)
                     }
 
@@ -65,37 +67,38 @@ struct AegisStartPage: View {
         )
     }
 
-    private var brandHero: some View {
+    private func brandHero(_ s: AegisStrings) -> some View {
         VStack(spacing: 0) {
             AegisEmblem(size: 62)
 
             HStack(spacing: 10) {
-                Text(model.isPrivate ? "\(AegisBrand.name) 无痕模式" : AegisBrand.name)
+                Text(model.isPrivate ? s.privateModeTitle : AegisBrand.name)
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .tracking(-0.5)
                     .foregroundColor(palette.inkPrimary)
             }
             .padding(.top, 14)
 
-            Text(model.isPrivate ? "本地 Cookie、缓存与浏览历史仅存于内存，关闭窗口即彻底清除" : AegisBrand.slogan)
+            Text(model.isPrivate ? s.privateModeHeroSubtitle : s.brandSlogan)
                 .font(ShieldType.bodyMedium)
                 .foregroundColor(palette.labelColor)
                 .padding(.top, 6)
         }
     }
 
-    private var privateSharedIPNotice: some View {
-        let exitIP = guardian.exit?.proxy_ip ?? guardian.runtime?.expected_ip ?? "当前空间出口"
+    private func privateSharedIPNotice(_ s: AegisStrings) -> some View {
+        let exitIP = guardian.exit?.proxy_ip ?? guardian.runtime?.expected_ip ?? s.currentSpaceExitFallback
+        // Honest shared-IP notice (共用出口 IP — enforced by garden-guard)
         return HStack(alignment: .top, spacing: 11) {
             Image(systemName: "exclamationmark.shield.fill")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(palette.warnAmber)
                 .padding(.top, 1.5)
             VStack(alignment: .leading, spacing: 3) {
-                Text("与当前空间共用出口 IP（\(exitIP)）")
+                Text(s.privateSharedIPTitle(exitIP))
                     .font(ShieldType.body2Semibold)
                     .foregroundColor(palette.inkPrimary)
-                Text("已继承全套 6 项防泄露护盾且不触碰主力号登录态，但无痕窗口不会更换出口 IP。适合临时使用其他正常账号，如需隔离高危账号请新建独立身份空间。")
+                Text(s.privateSharedIPDetail)
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
                     .fixedSize(horizontal: false, vertical: true)
@@ -110,14 +113,14 @@ struct AegisStartPage: View {
         .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.9))
     }
 
-    private var searchSurface: some View {
+    private func searchSurface(_ s: AegisStrings) -> some View {
         let hasText = !query.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(spacing: 12) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundColor(searchFocused ? palette.safeGreen : palette.subtleLabelColor)
 
-            TextField("用 \(store.searchEngine.title) 搜索，或输入网址", text: $query.value)
+            TextField(s.omniboxPlaceholder(engineTitle: store.searchEngine.title), text: $query.value)
                 .textFieldStyle(.plain)
                 .font(.system(size: 15.5, weight: .regular))
                 .foregroundColor(palette.inkPrimary)
@@ -156,7 +159,7 @@ struct AegisStartPage: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(ShieldTonalPressStyle())
-            .help("切换默认搜索引擎")
+            .help(s.toolbarSwitchEngineHelp)
             .popover(isPresented: $enginePickerOpen.value, arrowEdge: .bottom) {
                 AegisSearchEnginePopover(store: store, palette: palette) {
                     enginePickerOpen.value = false
@@ -190,12 +193,14 @@ struct AegisStartPage: View {
         query.value = ""
     }
 
-    private var favoritesDock: some View {
+    private func favoritesDock(_ s: AegisStrings) -> some View {
         let columns = [GridItem(.adaptive(minimum: 74, maximum: 82), spacing: 14)]
         return LazyVGrid(columns: columns, spacing: 16) {
             ForEach(store.favorites) { fav in
                 AegisFavoriteTile(
                     fav: fav,
+                    displayTitle: s.builtinFavoriteTitle(fav),
+                    strings: s,
                     palette: palette,
                     canRestoreDefaults: store.canRestoreDefaultFavorites,
                     onOpen: {
@@ -204,7 +209,7 @@ struct AegisStartPage: View {
                     onCopyURL: {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(fav.url, forType: .string)
-                        model.presentToast("已复制网址：\(fav.url)")
+                        model.presentToast(s.copiedURLToast(fav.url))
                     },
                     onRemove: fav.id != "claude" ? { store.removeFavorite(id: fav.id) } : nil,
                     onRestoreDefaults: { store.restoreDefaultFavorites() }
@@ -212,19 +217,19 @@ struct AegisStartPage: View {
             }
 
             if store.favorites.count < 8 {
-                AegisAddFavoriteTile(palette: palette) {
+                AegisAddFavoriteTile(label: s.add, palette: palette) {
                     favError.value = nil
                     addingFav.value = true
                 }
                 .popover(isPresented: $addingFav.value, arrowEdge: .bottom) {
-                    addFavoritePopover
+                    addFavoritePopover(s)
                 }
             }
         }
         .frame(maxWidth: 660)
     }
 
-    private func submitNewFavorite() {
+    private func submitNewFavorite(_ s: AegisStrings) {
         switch store.addFavorite(title: newFavTitle.value, rawURL: newFavURL.value) {
         case .added:
             newFavTitle.value = ""
@@ -232,22 +237,22 @@ struct AegisStartPage: View {
             favError.value = nil
             addingFav.value = false
         case .invalidInput:
-            favError.value = "请填写名称和有效网址，例如 github.com"
+            favError.value = s.addShortcutInvalidError
         case .duplicate:
-            favError.value = "该网址已在快捷方式中"
+            favError.value = s.addShortcutDuplicateError
         }
     }
 
-    private var addFavoritePopover: some View {
+    private func addFavoritePopover(_ s: AegisStrings) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("添加快捷方式")
+            Text(s.addShortcutTitle)
                 .font(ShieldType.bodyMedium)
                 .foregroundColor(palette.inkPrimary)
 
-            ShieldTextField(placeholder: "名称，例如 GitHub", text: $newFavTitle.value, isMonospaced: false, height: 34, palette: palette)
-                .onSubmit { submitNewFavorite() }
-            ShieldTextField(placeholder: "网址，例如 github.com", text: $newFavURL.value, isMonospaced: true, height: 34, palette: palette)
-                .onSubmit { submitNewFavorite() }
+            ShieldTextField(placeholder: s.addShortcutNamePlaceholder, text: $newFavTitle.value, isMonospaced: false, height: 34, palette: palette)
+                .onSubmit { submitNewFavorite(s) }
+            ShieldTextField(placeholder: s.addShortcutURLPlaceholder, text: $newFavURL.value, isMonospaced: true, height: 34, palette: palette)
+                .onSubmit { submitNewFavorite(s) }
 
             if let err = favError.value {
                 Text(err)
@@ -262,7 +267,7 @@ struct AegisStartPage: View {
                         favError.value = nil
                         addingFav.value = false
                     }) {
-                        Text("恢复默认快捷方式")
+                        Text(s.settingsRestoreShortcuts)
                             .font(ShieldType.captionMedium)
                             .foregroundColor(palette.titaniumAccent)
                             .lineLimit(1)
@@ -271,12 +276,12 @@ struct AegisStartPage: View {
                     .buttonStyle(.plain)
                 }
                 Spacer(minLength: 8)
-                ShieldGhostButton(title: "取消", palette: palette) {
+                ShieldGhostButton(title: s.cancel, palette: palette) {
                     favError.value = nil
                     addingFav.value = false
                 }
-                ShieldPrimaryButton(title: "添加", height: 34, palette: palette) {
-                    submitNewFavorite()
+                ShieldPrimaryButton(title: s.add, height: 34, palette: palette) {
+                    submitNewFavorite(s)
                 }
             }
         }
@@ -286,6 +291,7 @@ struct AegisStartPage: View {
 }
 
 private struct AegisAddFavoriteTile: View {
+    let label: String
     let palette: ShieldPalette
     let action: () -> Void
     @StateObject private var hover = AegisLocal(false)
@@ -307,7 +313,7 @@ private struct AegisAddFavoriteTile: View {
                 }
                 .frame(width: 58, height: 58)
 
-                Text("添加")
+                Text(label)
                     .font(ShieldType.captionMedium)
                     .foregroundColor(palette.subtleLabelColor)
             }
@@ -321,6 +327,8 @@ private struct AegisAddFavoriteTile: View {
 
 private struct AegisFavoriteTile: View {
     let fav: AegisFavorite
+    let displayTitle: String
+    let strings: AegisStrings
     let palette: ShieldPalette
     let canRestoreDefaults: Bool
     let onOpen: () -> Void
@@ -345,7 +353,7 @@ private struct AegisFavoriteTile: View {
                     }
                     .frame(width: 58, height: 58)
 
-                    Text(fav.title)
+                    Text(displayTitle)
                         .font(ShieldType.captionMedium)
                         .foregroundColor(hover.value ? palette.inkPrimary : palette.labelColor)
                         .lineLimit(1)
@@ -367,20 +375,20 @@ private struct AegisFavoriteTile: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: -3, y: -4)
-                .help("移除快捷方式")
+                .help(strings.removeShortcutHelp)
             }
         }
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
         .contextMenu {
-            Button("打开", action: onOpen)
-            Button("复制网址", action: onCopyURL)
+            Button(strings.open, action: onOpen)
+            Button(strings.copyURL, action: onCopyURL)
             if let onRemove {
                 Divider()
-                Button("移除快捷方式", role: .destructive, action: onRemove)
+                Button(strings.removeShortcutHelp, role: .destructive, action: onRemove)
             }
             if canRestoreDefaults {
                 Divider()
-                Button("恢复默认快捷方式", action: onRestoreDefaults)
+                Button(strings.settingsRestoreShortcuts, action: onRestoreDefaults)
             }
         }
     }
@@ -391,16 +399,18 @@ private struct AegisFavoriteTile: View {
 struct AegisProtectionCard: View {
     @ObservedObject var model: AegisWindowModel
     @ObservedObject var guardian: AegisGuard
+    @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
     @StateObject private var recheckHover = AegisLocal(false)
     @StateObject private var exitHover = AegisLocal(false)
     @StateObject private var shieldHover = AegisLocal(false)
 
     var body: some View {
+        let s = settings.strings
         let tint: Color = guardian.isReady
             ? palette.safeGreen
             : ((guardian.phase == .verifying || guardian.phase == .preparing || { if case .reconnecting = guardian.phase { return true }; return false }()) ? palette.titaniumAccent : (guardian.isCriticalBlock ? palette.dangerRed : palette.warnAmber))
-        let profName = guardian.identity?.profile_name ?? "主力身份"
+        let profName = guardian.identity?.profile_name ?? s.primaryIdentityFallback
         let city = (guardian.identity?.timezone.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") }) ?? "—"
         let exitIP = guardian.exit?.proxy_ip ?? guardian.runtime?.expected_ip ?? "—"
         let exitTag = [guardian.exit?.claude_loc, guardian.exit?.claude_colo]
@@ -416,7 +426,7 @@ struct AegisProtectionCard: View {
                     Circle().fill(tint).frame(width: 8, height: 8)
                 }
 
-                Text(guardian.isRefreshing ? "正在检测出口…" : guardian.statusTitle)
+                Text(guardian.isRefreshing ? s.checkingExit : guardian.statusTitle)
                     .font(ShieldType.bodyMedium)
                     .foregroundColor(palette.inkPrimary)
                     .lineLimit(1)
@@ -425,7 +435,7 @@ struct AegisProtectionCard: View {
                     .fill(palette.dividerColor)
                     .frame(width: 1, height: 13)
 
-                Text(model.isPrivate ? "无痕临时会话 · \(profName)" : profName)
+                Text(model.isPrivate ? s.privateTempSessionLabel(profName) : profName)
                     .font(ShieldType.body2Medium)
                     .foregroundColor(model.isPrivate ? palette.profileColor("violet") : palette.labelColor)
                     .lineLimit(1)
@@ -442,7 +452,7 @@ struct AegisProtectionCard: View {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
-                        Text(guardian.isRefreshing ? "检测中" : "重新检测")
+                        Text(guardian.isRefreshing ? s.checkingShort : s.recheck)
                             .font(ShieldType.captionSemibold)
                     }
                     .foregroundColor(palette.inkPrimary)
@@ -455,7 +465,7 @@ struct AegisProtectionCard: View {
                 .buttonStyle(ShieldTonalPressStyle())
                 .disabled(guardian.isRefreshing)
                 .onHover { h in withAnimation(ShieldMotion.hoverEase) { recheckHover.value = h } }
-                .help("重新检测出口节点与网络一致性 (⌘R)")
+                .help(s.recheckExitHelp)
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 16)
@@ -470,10 +480,10 @@ struct AegisProtectionCard: View {
                     guard exitIP != "—" else { return }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(exitIP, forType: .string)
-                    model.presentToast("已复制出口 IP：\(exitIP)")
+                    model.presentToast(s.copiedExitIPToast(exitIP))
                 }) {
                     metricCell(
-                        label: "出口节点",
+                        label: s.rowExitNode,
                         value: exitIP,
                         trailingTag: exitTag.isEmpty ? nil : exitTag,
                         monospaced: true
@@ -483,14 +493,14 @@ struct AegisProtectionCard: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { h in withAnimation(ShieldMotion.hoverEase) { exitHover.value = h } }
-                .help("点击复制当前出口 IP")
+                .help(s.copyExitIPHelp)
 
                 Rectangle()
                     .fill(palette.dividerColor)
                     .frame(width: 1, height: 34)
 
                 metricCell(
-                    label: "固定身份",
+                    label: s.fixedIdentityLabel,
                     value: "\(city) · en-US",
                     trailingTag: nil,
                     monospaced: false
@@ -505,7 +515,7 @@ struct AegisProtectionCard: View {
                     model.identityPanelVisible = true
                 }) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("隐私防线")
+                        Text(s.privacyShieldLabel)
                             .font(ShieldType.captionMedium)
                             .foregroundColor(palette.subtleLabelColor)
                         HStack(spacing: 5) {
@@ -513,7 +523,7 @@ struct AegisProtectionCard: View {
                             Image(systemName: shieldCount == 6 ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(shieldCount == 6 ? palette.safeGreen : palette.warnAmber)
-                            Text("\(shieldCount)/6 项已开启")
+                            Text(s.activeShieldsCount(shieldCount))
                                 .font(ShieldType.body2Semibold)
                                 .foregroundColor(palette.inkPrimary)
                                 .lineLimit(1)
@@ -530,7 +540,7 @@ struct AegisProtectionCard: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { h in withAnimation(ShieldMotion.hoverEase) { shieldHover.value = h } }
-                .help("查看真实 IP 防漏、本地防探测与环境自检详情")
+                .help(s.privacyShieldHelp)
             }
         }
         .frame(maxWidth: 660)
@@ -577,12 +587,14 @@ struct AegisProtectionCard: View {
 
 struct AegisSearchEnginePopover: View {
     @ObservedObject var store: AegisStore
+    @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
     let onDismiss: () -> Void
 
     var body: some View {
+        let s = settings.strings
         VStack(alignment: .leading, spacing: 4) {
-            Text("选择默认搜索引擎")
+            Text(s.selectSearchEngineTitle)
                 .font(ShieldType.captionSemibold)
                 .foregroundColor(palette.subtleLabelColor)
                 .lineLimit(1)
@@ -593,6 +605,7 @@ struct AegisSearchEnginePopover: View {
             ForEach(AegisSearchEngine.allCases) { engine in
                 AegisSearchEngineRow(
                     engine: engine,
+                    subtitle: s.searchEngineSubtitle(engine),
                     active: store.searchEngine == engine,
                     palette: palette
                 ) {
@@ -608,6 +621,7 @@ struct AegisSearchEnginePopover: View {
 
 private struct AegisSearchEngineRow: View {
     let engine: AegisSearchEngine
+    let subtitle: String
     let active: Bool
     let palette: ShieldPalette
     let action: () -> Void
@@ -636,7 +650,7 @@ private struct AegisSearchEngineRow: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
 
-                    Text(engine.subtitle)
+                    Text(subtitle)
                         .font(ShieldType.caption2Medium)
                         .foregroundColor(palette.subtleLabelColor)
                         .lineLimit(1)

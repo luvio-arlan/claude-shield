@@ -16,6 +16,32 @@ use std::path::{Path, PathBuf};
 pub const MAX_HISTORY_ENTRIES: usize = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiLanguage {
+    #[default]
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[serde(rename = "en")]
+    En,
+}
+
+impl UiLanguage {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::En => "en",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("en") {
+            Self::En
+        } else {
+            Self::ZhCn
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchEngine {
     #[default]
@@ -111,6 +137,8 @@ pub enum AddFavoriteResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoreSnapshot {
     search_engine: SearchEngine,
+    #[serde(default)]
+    ui_language: UiLanguage,
     favorites: Vec<AegisFavorite>,
     bookmarks: Vec<AegisBookmark>,
     history: Vec<AegisHistoryEntry>,
@@ -123,8 +151,10 @@ pub struct AegisStore {
     profile_id: String,
     loaded_profile_id: Option<String>,
     changed_before_load: bool,
+    language_changed_before_load: bool,
     read_only: bool,
     pub search_engine: SearchEngine,
+    pub ui_language: UiLanguage,
     pub favorites: Vec<AegisFavorite>,
     pub bookmarks: Vec<AegisBookmark>,
     bookmark_urls: HashSet<String>,
@@ -183,8 +213,10 @@ impl AegisStore {
             profile_id: "primary".to_string(),
             loaded_profile_id: None,
             changed_before_load: false,
+            language_changed_before_load: false,
             read_only: false,
             search_engine: SearchEngine::Google,
+            ui_language: UiLanguage::default(),
             favorites: Self::default_favorites(),
             bookmarks: Vec::new(),
             bookmark_urls: HashSet::new(),
@@ -241,7 +273,9 @@ impl AegisStore {
         self.profile_id = pid.to_string();
         self.loaded_profile_id = None;
         self.changed_before_load = false;
+        self.language_changed_before_load = false;
         self.search_engine = SearchEngine::Google;
+        self.ui_language = UiLanguage::default();
         self.favorites = Self::default_favorites();
         self.bookmarks.clear();
         self.bookmark_urls.clear();
@@ -254,12 +288,15 @@ impl AegisStore {
         }
         self.loaded_profile_id = Some(pid.to_string());
         let Some(snap) = snap else {
-            if self.changed_before_load {
+            if self.changed_before_load || self.language_changed_before_load {
                 let _ = self.save_if_loaded();
             }
             return;
         };
 
+        if !self.language_changed_before_load {
+            self.ui_language = snap.ui_language;
+        }
         if !self.changed_before_load {
             self.search_engine = snap.search_engine;
             self.favorites = if snap.favorites.is_empty() {
@@ -271,6 +308,9 @@ impl AegisStore {
             self.bookmark_urls = self.bookmarks.iter().map(|b| b.url.clone()).collect();
             self.history = snap.history;
             self.history.truncate(MAX_HISTORY_ENTRIES);
+            if self.language_changed_before_load {
+                let _ = self.save_if_loaded();
+            }
             return;
         }
 
@@ -309,6 +349,7 @@ impl AegisStore {
         }
         let snap = StoreSnapshot {
             search_engine: self.search_engine,
+            ui_language: self.ui_language,
             favorites: self.favorites.clone(),
             bookmarks: self.bookmarks.clone(),
             history: self.history.clone(),
@@ -322,6 +363,18 @@ impl AegisStore {
 
     pub fn set_search_engine(&mut self, engine: SearchEngine) {
         self.search_engine = engine;
+        let _ = self.save_if_loaded();
+    }
+
+    pub fn set_ui_language(&mut self, lang: UiLanguage) {
+        if self.read_only {
+            return;
+        }
+        self.ui_language = lang;
+        if !self.is_loaded() {
+            self.language_changed_before_load = true;
+            return;
+        }
         let _ = self.save_if_loaded();
     }
 
@@ -367,7 +420,18 @@ impl AegisStore {
     }
 
     pub fn clear_history(&mut self) {
+        if self.read_only || !self.is_loaded() {
+            return;
+        }
         self.history.clear();
+        let _ = self.save_if_loaded();
+    }
+
+    pub fn restore_default_favorites(&mut self) {
+        if self.read_only || !self.is_loaded() {
+            return;
+        }
+        self.favorites = Self::default_favorites();
         let _ = self.save_if_loaded();
     }
 
@@ -572,6 +636,42 @@ mod tests {
     }
 
     #[test]
+    fn ui_language_parses_supported_ids_and_defaults_to_chinese() {
+        assert_eq!(UiLanguage::from_id("zh-CN"), UiLanguage::ZhCn);
+        assert_eq!(UiLanguage::from_id(" EN ").id(), "en");
+        assert_eq!(UiLanguage::from_id("en-US").id(), "zh-CN");
+    }
+
+    #[test]
+    fn ui_language_loads_legacy_data_and_round_trips_without_losing_it() {
+        let dir = temp_store_dir("ui-language");
+        let mut store = AegisStore::new_in_dir(dir.clone());
+        let path = store.store_file_path("primary");
+        let legacy = br#"{"search_engine":"bing","favorites":[],"bookmarks":[],"history":[]}"#;
+        write_atomic(&path, legacy).expect("legacy fixture");
+        store.load_profile("primary");
+        assert_eq!(store.ui_language, UiLanguage::ZhCn);
+        assert_eq!(store.search_engine, SearchEngine::Bing);
+
+        store.begin_load("primary");
+        store.set_ui_language(UiLanguage::En);
+        assert_eq!(fs::read(&path).expect("legacy bytes"), legacy);
+        store.finish_load(
+            "primary",
+            Some(serde_json::from_slice(legacy).expect("snapshot")),
+        );
+        store.set_read_only(true);
+        store.load_profile("primary");
+        store.set_ui_language(UiLanguage::ZhCn);
+        assert_eq!(store.ui_language, UiLanguage::En);
+        assert_eq!(store.search_engine, SearchEngine::Bing);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(path).expect("saved")).expect("JSON");
+        assert_eq!(saved["ui_language"], "en");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn load_before_save_invariant_prevents_wiping_disk_history() {
         let dir = temp_store_dir("load-before-save");
 
@@ -642,6 +742,8 @@ mod tests {
         let mut normal = AegisStore::new_in_dir(dir.clone());
         normal.load_profile("primary");
         normal.toggle_bookmark("https://claude.ai/", "Claude");
+        normal.record_visit("https://claude.ai/", "Claude");
+        assert_eq!(normal.add_favorite("Example", "https://example.com/"), AddFavoriteResult::Added);
         let disk_before = fs::read_to_string(normal.store_file_path("primary")).expect("disk before");
 
         let mut priv_store = AegisStore::new_in_dir(dir.clone());
@@ -650,11 +752,20 @@ mod tests {
         assert!(priv_store.is_read_only());
         assert!(priv_store.is_bookmarked("https://claude.ai/"));
         priv_store.record_visit("https://secret.example.com/", "Secret");
-        assert!(priv_store.history.is_empty());
+        priv_store.clear_history();
+        priv_store.restore_default_favorites();
+        assert_eq!(priv_store.history, normal.history);
+        assert_eq!(priv_store.favorites, normal.favorites);
         assert_eq!(priv_store.save_if_loaded(), Ok(false));
 
         let disk_after = fs::read_to_string(normal.store_file_path("primary")).expect("disk after");
         assert_eq!(disk_before, disk_after);
+        normal.clear_history();
+        normal.restore_default_favorites();
+        normal.load_profile("primary");
+        assert!(normal.history.is_empty());
+        assert_eq!(normal.favorites, AegisStore::default_favorites());
+        assert!(normal.is_bookmarked("https://claude.ai/"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

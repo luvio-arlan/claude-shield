@@ -7,6 +7,7 @@
 
 use crate::chrome_ui::{ChromeStatePayload, ChromeTabSummary};
 use crate::guard::AegisGuardState;
+use crate::settings_ui::{guard_copy, text, NEW_TAB};
 use crate::store::AegisStore;
 
 pub const WINDOW_CLASS_NAME: &str = "ClaudeShieldAegisWindowClass";
@@ -39,7 +40,7 @@ impl TabMeta {
         let title = url
             .as_deref()
             .and_then(|u| crate::rules::parse_url(u).map(|p| p.host))
-            .unwrap_or_else(|| "新标签页".to_string());
+            .unwrap_or_default();
         Self {
             id,
             title,
@@ -70,6 +71,7 @@ pub struct TabDeck {
     pub tabs: Vec<TabMeta>,
     pub active_id: Option<u64>,
     pub find_visible: bool,
+    pub settings_visible: bool,
     pub dark_mode: bool,
     pub is_private: bool,
 }
@@ -87,6 +89,7 @@ impl TabDeck {
             tabs: Vec::new(),
             active_id: None,
             find_visible: false,
+            settings_visible: false,
             dark_mode: false,
             is_private: false,
         }
@@ -153,13 +156,23 @@ impl TabDeck {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
+    pub(crate) fn shows_settings(&self, guard: &AegisGuardState) -> bool {
+        self.settings_visible && guard.can_load_remote()
+    }
+
     pub fn chrome_payload(&self, guard: &AegisGuardState, store: &AegisStore) -> ChromeStatePayload {
         let active = self.active_tab();
         let active_url = active
             .and_then(|t| if t.is_start_page { None } else { t.url.clone() })
             .unwrap_or_default();
         let active_title = active
-            .map(|t| t.title.clone())
+            .map(|tab| {
+                if tab.title.is_empty() {
+                    text(store.ui_language, NEW_TAB[0], NEW_TAB[1]).into()
+                } else {
+                    tab.title.clone()
+                }
+            })
             .unwrap_or_else(|| "Aegis".to_string());
         let expected_tz = guard.active_timezone.as_deref().unwrap_or("");
         let shield_count = guard.integrity.active_shield_count(expected_tz);
@@ -167,7 +180,7 @@ impl TabDeck {
             .runtime
             .as_ref()
             .map(|r| r.identity.profile_name.clone())
-            .unwrap_or_else(|| "主力空间".to_string());
+            .unwrap_or_else(|| text(store.ui_language, "主力空间", "Primary space").into());
         let space_color = guard
             .runtime
             .as_ref()
@@ -193,6 +206,8 @@ impl TabDeck {
             })
             .collect();
 
+        let (guard_status_title, guard_status_detail) = guard_copy(guard, store.ui_language);
+        let guard_ready = guard.can_load_remote();
         ChromeStatePayload {
             tabs: tab_summaries,
             active_url: active_url.clone(),
@@ -204,12 +219,14 @@ impl TabDeck {
             is_loading: active.map(|t| t.is_loading).unwrap_or(false),
             shield_count,
             shield_total: 6,
-            guard_status_title: guard.status_title().to_string(),
-            guard_status_detail: guard.status_detail(),
-            guard_ready: guard.can_load_remote(),
+            guard_status_title: guard_status_title.into(),
+            guard_status_detail,
+            guard_ready,
             space_name,
             space_color,
             search_engine: store.search_engine.id().to_string(),
+            ui_language: store.ui_language.id().into(),
+            settings_visible: self.shows_settings(guard),
             find_visible: self.find_visible,
             dark_mode: self.dark_mode,
             is_private: self.is_private,
@@ -227,10 +244,15 @@ pub mod win_shell {
     use crate::rules::validate_launch_url;
     use crate::win_smoke::{self, SmokeRuntime};
     use crate::win_tabs::{self, ShellState};
+    use crate::win_views::{push_chrome_state, relayout_all_controllers};
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Controller, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    };
+    use webview2_com::AcceleratorKeyPressedEventHandler;
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
@@ -245,18 +267,45 @@ pub mod win_shell {
         GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_CONTROL, VK_F, VK_L, VK_N, VK_R, VK_SHIFT, VK_T, VK_TAB, VK_W,
+        GetKeyState, VK_CONTROL, VK_F, VK_L, VK_N, VK_OEM_COMMA, VK_R, VK_SHIFT, VK_T, VK_TAB, VK_W,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-        GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW,
+        GetMessageW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
         SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
         CW_USEDEFAULT, IDC_ARROW, MSG, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
-        WM_KEYDOWN, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        WM_APP, WM_KEYDOWN, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
     };
 
     thread_local! {
         static SHELL: RefCell<Option<Rc<RefCell<ShellState>>>> = const { RefCell::new(None) };
+    }
+
+    const WM_TOGGLE_SETTINGS: u32 = WM_APP + 1;
+
+    pub(crate) fn attach_settings_shortcut(ctrl: &ICoreWebView2Controller, hwnd: HWND) {
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut key = 0;
+            let mut kind = Default::default();
+            unsafe {
+                args.VirtualKey(&mut key)?;
+                args.KeyEventKind(&mut kind)?;
+                if key == u32::from(VK_OEM_COMMA.0) && kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    && (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0
+                {
+                    args.SetHandled(true)?;
+                    let mut status = Default::default();
+                    args.PhysicalKeyStatus(&mut status)?;
+                    if !status.WasKeyDown.as_bool() {
+                        let _ = PostMessageW(Some(hwnd), WM_TOGGLE_SETTINGS, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        unsafe { let _ = ctrl.add_AcceleratorKeyPressed(&handler, &mut token); }
     }
 
     /// Forward URLs to an already-running Aegis window via Win32 `WM_COPYDATA` (single-instance).
@@ -417,6 +466,7 @@ pub mod win_shell {
             chrome_wv: None,
             overlay_ctrl: None,
             overlay_wv: None,
+            overlay_html: RefCell::default(),
             live_tabs: HashMap::new(),
             self_test_started: false,
             smoke,
@@ -443,8 +493,11 @@ pub mod win_shell {
         let mut msg = MSG::default();
         unsafe {
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                if msg.message == WM_KEYDOWN && handle_keyboard_shortcut(msg.wParam.0 as u16) {
-                    continue;
+                if msg.message == WM_KEYDOWN {
+                    let repeated = msg.lParam.0 & (1 << 30) != 0;
+                    if handle_keyboard_shortcut(msg.wParam.0 as u16, repeated) {
+                        continue;
+                    }
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -548,7 +601,7 @@ pub mod win_shell {
         Ok(hwnd)
     }
 
-    fn handle_keyboard_shortcut(vk: u16) -> bool {
+    fn handle_keyboard_shortcut(vk: u16, repeated: bool) -> bool {
         let ctrl_down = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
         if !ctrl_down {
             return false;
@@ -558,6 +611,12 @@ pub mod win_shell {
             let Some(state) = slot.borrow().clone() else {
                 return false;
             };
+            if vk == VK_OEM_COMMA.0 {
+                if !repeated {
+                    win_tabs::dispatch_chrome_command(state, ChromeCommand::ToggleSettings);
+                }
+                return true;
+            }
             if vk == VK_T.0 {
                 win_tabs::dispatch_chrome_command(state, ChromeCommand::NewTab);
                 return true;
@@ -590,7 +649,7 @@ pub mod win_shell {
             }
             if vk == VK_F.0 {
                 state.borrow_mut().deck.find_visible = true;
-                win_tabs::push_chrome_state(&state.borrow());
+                push_chrome_state(&state.borrow());
                 if let Some(ref wv) = state.borrow().chrome_wv {
                     let s = HSTRING::from("window.__aegisFocusFind && window.__aegisFocusFind()");
                     unsafe {
@@ -618,10 +677,18 @@ pub mod win_shell {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
+            WM_TOGGLE_SETTINGS => {
+                SHELL.with(|slot| {
+                    if let Some(state) = slot.borrow().clone() {
+                        win_tabs::dispatch_chrome_command(state, ChromeCommand::ToggleSettings);
+                    }
+                });
+                LRESULT(0)
+            }
             WM_SIZE => {
                 SHELL.with(|slot| {
                     if let Some(state) = slot.borrow().clone() {
-                        win_tabs::relayout_all_controllers(&state.borrow());
+                        relayout_all_controllers(&state.borrow());
                     }
                 });
                 LRESULT(0)
@@ -685,6 +752,16 @@ pub mod win_shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unready_guard_takes_priority_over_open_settings() {
+        let mut deck = TabDeck::new();
+        deck.settings_visible = true;
+        let guard = AegisGuardState::new();
+        let payload = deck.chrome_payload(&guard, &AegisStore::new_default());
+        assert!(!payload.guard_ready);
+        assert!(!payload.settings_visible);
+    }
 
     #[test]
     fn tab_deck_handles_open_switch_cycle_and_close() {

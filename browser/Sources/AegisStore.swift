@@ -328,11 +328,12 @@ final class AegisStore: ObservableObject {
         var seenURLs = Set<String>()
 
         // 1. Direct URL or Search primary action
+        let s = AegisStrings.current
         if let direct = AegisAddress.directURLIfHostLike(q) {
             out.append(AegisSuggestion(
                 id: "direct:\(direct.absoluteString)",
                 title: direct.host ?? q,
-                subtitle: "直达网址 · \(direct.absoluteString)",
+                subtitle: s.suggestionDirectURL(direct.absoluteString),
                 icon: "arrow.up.forward.circle.fill",
                 targetURL: direct,
                 kind: .directURL
@@ -342,7 +343,7 @@ final class AegisStore: ObservableObject {
             out.append(AegisSuggestion(
                 id: "search:\(searchEngine.rawValue):\(q)",
                 title: q,
-                subtitle: "用 \(searchEngine.title) 搜索",
+                subtitle: s.suggestionSearchWith(searchEngine.title),
                 icon: "magnifyingglass",
                 targetURL: searchEngine.searchURL(for: q),
                 kind: .search(searchEngine)
@@ -356,7 +357,7 @@ final class AegisStore: ObservableObject {
                 out.append(AegisSuggestion(
                     id: "tab:\(tab.id.uuidString)",
                     title: tab.title,
-                    subtitle: "切换到已开标签 · \(url.host ?? url.absoluteString)",
+                    subtitle: s.suggestionSwitchTab(url.host ?? url.absoluteString),
                     icon: "macwindow",
                     targetURL: url,
                     kind: .openTab(tab.id)
@@ -372,7 +373,7 @@ final class AegisStore: ObservableObject {
             out.append(AegisSuggestion(
                 id: "bm:\(bm.url)",
                 title: bm.title,
-                subtitle: "本地书签 · \(u.host ?? bm.url)",
+                subtitle: s.suggestionBookmark(u.host ?? bm.url),
                 icon: "star.fill",
                 targetURL: u,
                 kind: .bookmark
@@ -386,8 +387,8 @@ final class AegisStore: ObservableObject {
             guard !seenURLs.contains(fav.url), let u = URL(string: fav.url) else { continue }
             out.append(AegisSuggestion(
                 id: "fav:\(fav.id)",
-                title: fav.title,
-                subtitle: "快捷方式 · \(u.host ?? fav.url)",
+                title: s.builtinFavoriteTitle(fav),
+                subtitle: s.suggestionFavorite(u.host ?? fav.url),
                 icon: fav.symbol,
                 targetURL: u,
                 kind: .favorite

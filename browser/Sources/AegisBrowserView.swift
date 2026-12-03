@@ -39,6 +39,7 @@ struct AegisBrowserView: View {
 
 private struct AegisTabStrip: View {
     @ObservedObject var model: AegisWindowModel
+    @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
 
     private static let trafficLightClearance: CGFloat = 82
@@ -51,6 +52,7 @@ private struct AegisTabStrip: View {
     private static let maxTabWidth: CGFloat = 224
 
     var body: some View {
+        let s = settings.strings
         let badgeSpace: CGFloat = model.isPrivate ? Self.privateBadgeReserve : 0
         let privateTint = palette.profileColor("violet")
         return GeometryReader { geo in
@@ -78,7 +80,7 @@ private struct AegisTabStrip: View {
                         HStack(spacing: 4) {
                             Image(systemName: "eye.slash.fill")
                                 .font(.system(size: 10.5, weight: .semibold))
-                            Text("无痕")
+                            Text(s.privateShort)
                                 .font(ShieldType.caption2Semibold)
                                 .lineLimit(1)
                         }
@@ -88,7 +90,7 @@ private struct AegisTabStrip: View {
                         .background(Capsule().fill(privateTint.opacity(palette.isDark ? 0.22 : 0.13)))
                         .overlay(Capsule().strokeBorder(privateTint.opacity(0.32), lineWidth: 0.75))
                         .fixedSize()
-                        .help("无痕模式：本地数据仅存内存，关窗即毁（共用当前空间出口 IP）")
+                        .help(s.privateModeHelp)
                     }
 
                     if needsScroll {
@@ -178,6 +180,7 @@ private struct AegisTabStrip: View {
 }
 
 private struct AegisNewTabButton: View {
+    @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
     let action: () -> Void
     @StateObject private var hover = AegisLocal(false)
@@ -193,7 +196,7 @@ private struct AegisNewTabButton: View {
         }
         .buttonStyle(ShieldTonalPressStyle())
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
-        .help("新建标签页 (⌘T)")
+        .help(settings.strings.newTabTooltip)
     }
 }
 
@@ -213,6 +216,7 @@ private struct AegisWindowDragArea: NSViewRepresentable {
 
 private struct AegisTabItem: View {
     @ObservedObject var tab: AegisTab
+    @ObservedObject private var settings = AegisSettings.shared
     let width: CGFloat
     let isActive: Bool
     let isPrivate: Bool
@@ -228,13 +232,15 @@ private struct AegisTabItem: View {
     @StateObject private var hovering = AegisLocal(false)
 
     var body: some View {
+        let s = settings.strings
+        let displayTitle = tab.isStartPage ? s.newTabTitle : tab.title
         let showClose = isActive || hovering.value
         HStack(spacing: 4) {
             Button(action: onSelect) {
                 HStack(spacing: 7) {
                     AegisFavicon(tab: tab, isPrivate: isPrivate, palette: palette)
                         .fixedSize()
-                    Text(tab.title)
+                    Text(displayTitle)
                         .font(isActive ? ShieldType.captionSemibold : ShieldType.captionMedium)
                         .foregroundColor(isActive ? palette.inkPrimary : palette.labelColor)
                         .lineLimit(1)
@@ -257,7 +263,7 @@ private struct AegisTabItem: View {
                 }
                 .buttonStyle(ShieldTonalPressStyle())
                 .fixedSize()
-                .help("关闭标签页 (⌘W)")
+                .help(s.closeTabTooltip)
             }
         }
         .padding(.leading, 10)
@@ -286,17 +292,17 @@ private struct AegisTabItem: View {
         .onHover { hovering.value = $0 }
         .contextMenu {
             if !tab.isStartPage {
-                Button("重新加载标签页", action: onReload)
-                Button("复制网址", action: onCopyURL)
-                Button("复制标签页", action: onDuplicate)
+                Button(s.reloadTab, action: onReload)
+                Button(s.copyURL, action: onCopyURL)
+                Button(s.duplicateTab, action: onDuplicate)
                 Divider()
             }
             if canCloseOthers {
-                Button("关闭其他标签页", action: onCloseOthers)
+                Button(s.closeOtherTabs, action: onCloseOthers)
             }
-            Button("关闭标签页", action: onClose)
+            Button(s.closeTab, action: onClose)
         }
-        .help(tab.url?.absoluteString ?? tab.title)
+        .help(tab.url?.absoluteString ?? displayTitle)
     }
 }
 
@@ -364,9 +370,11 @@ private struct AegisContentArea: View {
     @ObservedObject var model: AegisWindowModel
     @ObservedObject var tab: AegisTab
     @ObservedObject var guardian: AegisGuard
+    @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
 
     var body: some View {
+        let s = settings.strings
         let overlayBlocking = !tab.isStartPage && (!guardian.isReady || tab.failure != nil)
         ZStack(alignment: .top) {
             // Keep live WebViews mounted & hidden rather than removed on tab switch: 0ms switch, zero layer flash.
@@ -381,17 +389,17 @@ private struct AegisContentArea: View {
             } else if let failure = tab.failure, guardian.isReady {
                 AegisNoticePanel(
                     icon: "wifi.exclamationmark",
-                    badge: "加载受阻",
+                    badge: s.loadBlockedBadge,
                     tint: palette.warnAmber,
                     isCritical: false,
                     title: failure.title,
                     detail: failure.detail,
                     metrics: [
-                        ("当前页面", failure.url?.host ?? "—"),
-                        ("保护通道", guardian.statusDetail)
+                        (s.currentPageLabel, failure.url?.host ?? "—"),
+                        (s.protectedTunnelLabel, guardian.statusDetail)
                     ],
-                    primary: ("重新加载", { tab.reload() }),
-                    secondary: ("返回主页", { model.goHomeSelected() }),
+                    primary: (s.reloadAction, { tab.reload() }),
+                    secondary: (s.returnHomeAction, { model.goHomeSelected() }),
                     palette: palette
                 )
             } else if !guardian.isReady {
@@ -588,88 +596,90 @@ struct AegisNoticePanel: View {
 private struct AegisGuardPanel: View {
     @ObservedObject var model: AegisWindowModel
     @ObservedObject var guardian: AegisGuard
+    @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
 
     var body: some View {
+        let s = settings.strings
         let expected = guardian.runtime?.expected_ip ?? "—"
-        let current = guardian.exit?.proxy_ip ?? "检测中"
+        let current = guardian.exit?.proxy_ip ?? s.checkingShort
         let tz = guardian.identity?.timezone ?? "—"
 
         switch guardian.phase {
         case .preparing, .verifying, .ready:
             AegisNoticePanel(
                 icon: "checkmark.shield",
-                badge: "出口验证",
+                badge: s.exitVerifyBadge,
                 tint: palette.safeGreen,
                 isCritical: false,
                 title: guardian.statusTitle,
                 detail: guardian.statusDetail,
-                metrics: [("已绑定节点", expected), ("固定时区", tz)],
+                metrics: [(s.boundNodeLabel, expected), (s.pinnedTimezoneLabel, tz)],
                 primary: nil,
-                secondary: ("返回主页", { model.goHomeSelected() }),
+                secondary: (s.returnHomeAction, { model.goHomeSelected() }),
                 palette: palette
             )
         case .reconnecting:
             AegisNoticePanel(
                 icon: "wifi",
-                badge: "网络切换保护",
+                badge: s.networkSwitchBadge,
                 tint: palette.titaniumAccent,
                 isCritical: false,
-                title: "正在等待新网络就绪",
-                detail: "\(guardian.statusDetail)。切换期间连接已静默隔离，新网络连通后页面会自动继续。",
+                title: s.waitingForNetworkTitle,
+                detail: s.waitingForNetworkDetail(guardian.statusDetail),
                 metrics: [
-                    ("已绑定节点", expected),
-                    ("当前身份", guardian.identity?.profile_name ?? tz)
+                    (s.boundNodeLabel, expected),
+                    (s.currentIdentityLabel, guardian.identity?.profile_name ?? tz)
                 ],
-                primary: ("立即重试", { model.recheckExit() }),
-                secondary: ("返回主页", { model.goHomeSelected() }),
+                primary: (s.retryNowAction, { model.recheckExit() }),
+                secondary: (s.returnHomeAction, { model.goHomeSelected() }),
                 palette: palette
             )
         case .paused:
             let critical = guardian.isCriticalBlock
             AegisNoticePanel(
                 icon: critical ? "exclamationmark.shield.fill" : "pause.circle.fill",
-                badge: critical ? "出口变化拦截" : "断线自动保护",
+                badge: critical ? s.exitDriftBadge : s.disconnectGuardBadge,
                 tint: critical ? palette.dangerRed : palette.warnAmber,
                 isCritical: critical,
-                title: "已暂停访问，防止暴露真实 IP",
-                detail: "\(guardian.statusDetail)。切回已绑定节点并检测通过后，页面会自动继续加载。",
+                title: s.pausedAccessTitle,
+                detail: s.pausedAccessDetail(guardian.statusDetail),
                 metrics: [
-                    ("绑定节点 IP", expected),
-                    ("当前出口", current),
-                    ("当前身份", guardian.identity?.profile_name ?? tz)
+                    (s.boundNodeIPLabel, expected),
+                    (s.currentExitLabel, current),
+                    (s.currentIdentityLabel, guardian.identity?.profile_name ?? tz)
                 ],
-                primary: ("重新检测", { model.recheckExit() }),
-                secondary: ("打开控制台", { AegisShell.openShield(radarOnly: false) }),
+                primary: (s.recheck, { model.recheckExit() }),
+                secondary: (s.openConsole, { AegisShell.openShield(radarOnly: false) }),
                 palette: palette
             )
         case .profileChanged:
             AegisNoticePanel(
                 icon: "person.2.badge.key.fill",
-                badge: "隔离保护",
+                badge: s.isolationGuardBadge,
                 tint: palette.warnAmber,
                 isCritical: false,
-                title: "身份空间已切换，请重启 Aegis",
-                detail: "\(guardian.statusDetail)。为防止跨账号 Cookie 与出口 IP 关联，当前窗口已永久锁定联网。",
+                title: s.spaceChangedTitle,
+                detail: s.spaceChangedDetail(guardian.statusDetail),
                 metrics: [
-                    ("原空间", guardian.identity?.profile_name ?? "—"),
-                    ("原锁定节点", expected)
+                    (s.previousSpaceLabel, guardian.identity?.profile_name ?? "—"),
+                    (s.previousBoundNodeLabel, expected)
                 ],
-                primary: ("重启并进入新空间", { guardian.relaunchForNewSpace() }),
-                secondary: ("打开控制台", { AegisShell.openShield(radarOnly: false) }),
+                primary: (s.relaunchNewSpaceAction, { guardian.relaunchForNewSpace() }),
+                secondary: (s.openConsole, { AegisShell.openShield(radarOnly: false) }),
                 palette: palette
             )
         case .notConfigured:
             AegisNoticePanel(
                 icon: "slider.horizontal.3",
-                badge: "尚未配置",
+                badge: s.statusNotConfigured,
                 tint: palette.warnAmber,
                 isCritical: false,
-                title: "请先在 Claude Shield 完成配置",
-                detail: "绑定出口节点后，Aegis 会自动为你开启安全访问。",
+                title: s.notConfiguredTitle,
+                detail: s.notConfiguredDetail,
                 metrics: [],
-                primary: ("打开 Claude Shield", { AegisShell.openShield(radarOnly: false) }),
-                secondary: ("返回主页", { model.goHomeSelected() }),
+                primary: (s.openClaudeShield, { AegisShell.openShield(radarOnly: false) }),
+                secondary: (s.returnHomeAction, { model.goHomeSelected() }),
                 palette: palette
             )
         }
@@ -678,10 +688,12 @@ private struct AegisGuardPanel: View {
 
 private struct AegisToastView: View {
     let toast: AegisToast
+    @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
     let onDismiss: () -> Void
 
     var body: some View {
+        let s = settings.strings
         let dotColor = toast.isWarning ? palette.warnAmber : palette.safeGreen
         HStack(spacing: 10) {
             Circle()
@@ -693,7 +705,7 @@ private struct AegisToastView: View {
                 .foregroundColor(palette.isDark ? palette.inkPrimary : .white)
                 .lineLimit(1)
             if let file = toast.fileURL {
-                Button("在访达中显示") {
+                Button(s.revealInFinder) {
                     NSWorkspace.shared.activateFileViewerSelecting([file])
                     onDismiss()
                 }
