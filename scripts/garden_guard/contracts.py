@@ -204,12 +204,29 @@ def check_version_parity(errors: list[str]) -> None:
                     )
                 )
         for qr_name in ("qr-android.svg", "qr-ios.svg"):
-            if not (ROOT / "site" / "assets" / qr_name).exists():
+            qr_path = ROOT / "site" / "assets" / qr_name
+            if not qr_path.exists():
                 errors.append(
                     fail(
                         "SITE_MOBILE_QR_MISSING",
                         f"Missing offline mobile download QR SVG `site/assets/{qr_name}`.",
                         f"Keep offline crisp SVG QR codes at site/assets/{qr_name} pointing to the current v{ver} release.",
+                    )
+                )
+            elif f"v{ver}" not in qr_path.read_text(encoding="utf-8"):
+                errors.append(
+                    fail(
+                        "VERSION_PARITY",
+                        f"`site/assets/{qr_name}` does not reference `v{ver}`.",
+                        f"Regenerate site/assets/{qr_name} for v{ver} and keep its aria-label synced.",
+                    )
+                )
+            if f"assets/{qr_name}?v={ver}" not in html_text:
+                errors.append(
+                    fail(
+                        "SITE_MOBILE_QR_CACHE_BUST",
+                        f"site/index.html must cache-bust `assets/{qr_name}?v={ver}` because nginx caches `/assets/` for 30 days.",
+                        f"Update site/index.html img src to `assets/{qr_name}?v={ver}` so returning visitors never scan a stale QR code.",
                     )
                 )
 
