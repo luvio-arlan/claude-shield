@@ -24,6 +24,10 @@ Aegis WebView ──(系统代理配置)──▶ Rust MobileProxyGate 127.0.0.1
 - 即使放行也拦截回环、内网、CGNAT、链路本地地址；带凭据的远程上游必须在系统 VPN 加密保护下才可使用。
 - 切换空间：冻结 → 断开全部连接 → 换绑 → 重新验证。
 - 上游凭据只存 Android Keystore / iOS Keychain（仅本机、首次解锁后），绝不明文落盘或写日志。
+- 系统 VPN（TUN）直连时，域名解析到 Clash Fake-IP `198.18.0.0/15` 视为正常；直接填写的保留地址与其余内网地址照旧拦截，多个解析结果先全部校验再优先 IPv4。
+- 网络切换由 `AegisNetworkTransitionGuard` 去抖：Android 重复的 `onAvailable` 与 5G 信号抖动不会误触发熔断。
+
+IPv6 泄露实测：先看内核有无 IPv6 路由，再并行探测 3 个端点（4.5 秒超时），按系统错误码区分「已暴露 / 不可达 / 无法判断」；Clash `IP-CIDR6,::/0,REJECT` 或 `dns.ipv6: false` 归为不可达。
 
 ## 3. 一键配置（保留用户节点，诚实回报结果）
 
@@ -46,7 +50,7 @@ Aegis WebView ──(系统代理配置)──▶ Rust MobileProxyGate 127.0.0.1
 |---|---|
 | `core/src/mobile/` | 闸门、上游、规则生成、扫码协同、手机探测（复用桌面 `purity` / `purity_score` / `gate_policy`） |
 | `mobile/core-ffi/` + `mobile/shared/ClaudeShieldMobileCore.h` | 防 panic 的 C ABI 与 Android JNI，头文件与 `lib.rs` 一一对应 |
-| `mobile/android/` | Kotlin + Jetpack Compose + AndroidX WebKit |
+| `mobile/android/` | Kotlin + Jetpack Compose + AndroidX WebKit；`HorizontalPager` + 跟手液态玻璃底栏（`LiquidGlassBottomBar.kt`）、首次启动 4 步引导（`MobileOnboardingWizard.kt`，雷达顶栏可重开）、全屏扫码层与九品卡面光效 / 纯数学音效（`ui/audio/`） |
 | `mobile/ios/` | SwiftUI + WKWebView + App Intents + WidgetKit（XcodeGen `project.yml`） |
 
 构建：推送 `v*` 标签后 CI 自动产出 APK 与未签名 IPA；本地见 `mobile/android/scripts/build-rust-android.sh`、`mobile/ios/scripts/build-rust-ios.sh`。

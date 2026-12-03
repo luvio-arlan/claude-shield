@@ -13,8 +13,8 @@ android {
         applicationId = "com.claudeshield.mobile"
         minSdk = 28
         targetSdk = 35
-        versionCode = 50004
-        versionName = "5.0.4"
+        versionCode = 50005
+        versionName = "5.0.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
