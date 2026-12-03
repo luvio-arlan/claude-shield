@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
@@ -315,7 +314,8 @@ fun ShieldQrScannerOverlay(
                         }
                     }
 
-                    AnimatedVisibility(
+                    // Fully qualified: inside this Box the outer Column's ColumnScope.AnimatedVisibility is not callable.
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = lockedValue != null,
                         enter = fadeIn(tween(180, easing = BoardEaseOut)) + scaleIn(
                             initialScale = 0.85f,
