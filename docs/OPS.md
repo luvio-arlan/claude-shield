@@ -46,6 +46,8 @@
 
 发布：推送 `main` 且改动 `site/**` 时 `deploy-site.yml` 经受限密钥（`rrsync`）自动同步；手动用 `./scripts/deploy-site.sh [--dry-run]`。禁止恢复 GitHub Pages 或 `site/CNAME`、禁止改其他站点 nginx、改 nginx 前必须 `nginx -t`、禁止重复申请证书。
 
+手机下载二维码只编码不带版本号的 `releases/latest/download/Claude-Shield-Android.apk` 与 `…/Claude-Shield-iOS-unsigned.ipa`：旧页面扫出来也永远指向最新版，发版后无需再生成。前提是每次发版都附带这两个同名副本——只用 `scripts/publish-release.sh` 发版；`deploy-site.yml` 部署前会先验证二维码目标可下载，否则拒绝部署。门禁 `SITE_MOBILE_QR_STABLE_URL` / `SITE_MOBILE_QR_CACHE_BUST` 守护。
+
 ## 4. 手机体检中转（Cloudflare Workers，`server/phone-check-relay/`）
 
 `https://check.claudeshield.cn`，Durable Object `PhoneCheckRoom`，绕开未备案拦截，蜂窝网络与隔离 Wi‑Fi 均可扫码；不可达时桌面自动回退局域网。纯内存（禁止 `storage.put` / KV / SQLite）、零日志、128-bit 令牌、最长 300s、提交即销毁；打分仍在桌面本地完成。测试 `node --test server/phone-check-relay/test_relay.mjs`，部署 `./server/phone-check-relay/deploy.sh`；环境变量 `CLAUDE_SHIELD_PHONE_CHECK_RELAY` 可改地址或设为 `local`。

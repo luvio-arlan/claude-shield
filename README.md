@@ -95,6 +95,7 @@ claude-shield profile list            # 身份空间管理
 ./scripts/check.sh              # 统一质量门禁（Windows：./scripts/check.ps1）
 ./scripts/dev-reload.sh         # 本机编译并热重载
 bash scripts/build-release.sh 5.0.4
+bash scripts/publish-release.sh 5.0.4   # 标签 CI 通过后：发布六个安装包 + 校验文件，并验证下载
 ```
 
 贡献者与 AI Agent 请先读 [AGENTS.md](./AGENTS.md)；运维见 [docs/OPS.md](./docs/OPS.md)；Agent Skill 见 [SKILL.md](./SKILL.md)。

@@ -21,6 +21,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: QR download targets exist
+        # Fail closed: never publish a QR code that scans to a 404 (assets come from publish-release.sh).
+        run: |
+          for svg in site/assets/qr-android.svg site/assets/qr-ios.svg; do
+            url=$(grep -o 'data-url="[^"]*"' "$svg" | cut -d'"' -f2)
+            code=$(curl -sL -m 30 -r 0-0 -o /dev/null -w '%{http_code}' "$url")
+            echo "$svg -> $url -> HTTP $code"
+            case "$code" in 200|206) ;; *) exit 1 ;; esac
+          done
       - name: Prepare SSH
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}

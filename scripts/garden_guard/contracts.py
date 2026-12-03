@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 
 from .common import *  # noqa: F401,F403
+
+LATEST_DOWNLOAD_BASE = "https://github.com/luvio-arlan/claude-shield/releases/latest/download/"
+STABLE_ANDROID_ASSET = "Claude-Shield-Android.apk"
+STABLE_IOS_ASSET = "Claude-Shield-iOS-unsigned.ipa"
 
 
 def check_rust_swift_dto_parity(errors: list[str]) -> None:
@@ -203,30 +208,38 @@ def check_version_parity(errors: list[str]) -> None:
                         f"Update site/index.html macOS, Windows, Android & iOS links (and SHA-256 hashes + QR SVGs) to v{ver}.",
                     )
                 )
-        for qr_name in ("qr-android.svg", "qr-ios.svg"):
+        # Mobile QR codes encode version-less `releases/latest/download/` URLs, so a page cached
+        # from an older release can never scan to a 404 (v5.0.2 shipped Mac assets only).
+        # Every release must therefore also upload these stable asset names (publish-release.sh).
+        for qr_name, stable_asset in (("qr-android.svg", STABLE_ANDROID_ASSET), ("qr-ios.svg", STABLE_IOS_ASSET)):
             qr_path = ROOT / "site" / "assets" / qr_name
+            stable_url = f"{LATEST_DOWNLOAD_BASE}{stable_asset}"
             if not qr_path.exists():
                 errors.append(
                     fail(
                         "SITE_MOBILE_QR_MISSING",
                         f"Missing offline mobile download QR SVG `site/assets/{qr_name}`.",
-                        f"Keep offline crisp SVG QR codes at site/assets/{qr_name} pointing to the current v{ver} release.",
+                        f"Keep a crisp SVG QR code at site/assets/{qr_name} encoding `{stable_url}`.",
                     )
                 )
-            elif f"v{ver}" not in qr_path.read_text(encoding="utf-8"):
+                continue
+            qr_bytes = qr_path.read_bytes()
+            qr_text = qr_bytes.decode("utf-8")
+            if f'data-url="{stable_url}"' not in qr_text or "releases/download/v" in qr_text:
                 errors.append(
                     fail(
-                        "VERSION_PARITY",
-                        f"`site/assets/{qr_name}` does not reference `v{ver}`.",
-                        f"Regenerate site/assets/{qr_name} for v{ver} and keep its aria-label synced.",
+                        "SITE_MOBILE_QR_STABLE_URL",
+                        f"`site/assets/{qr_name}` must encode the version-less `{stable_url}` (declared in `data-url`).",
+                        "Regenerate the QR from the stable latest/download URL and decode it before committing; never encode a versioned URL.",
                     )
                 )
-            if f"assets/{qr_name}?v={ver}" not in html_text:
+            digest = hashlib.sha256(qr_bytes).hexdigest()[:8]
+            if f"assets/{qr_name}?v={digest}" not in html_text:
                 errors.append(
                     fail(
                         "SITE_MOBILE_QR_CACHE_BUST",
-                        f"site/index.html must cache-bust `assets/{qr_name}?v={ver}` because nginx caches `/assets/` for 30 days.",
-                        f"Update site/index.html img src to `assets/{qr_name}?v={ver}` so returning visitors never scan a stale QR code.",
+                        f"site/index.html must load `assets/{qr_name}?v={digest}` (first 8 hex of the SVG's SHA-256) because nginx caches `/assets/` for 30 days.",
+                        f"Update the img src to `assets/{qr_name}?v={digest}` so returning visitors never scan a stale QR code.",
                     )
                 )
 
