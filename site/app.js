@@ -237,22 +237,22 @@ $$('.copy').forEach((b) => b.addEventListener('click', async () => {
   const HERO_OS = {
     mac: {
       label: '下载 macOS 版',
-      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v5.0.6/Claude-Shield-v5.0.6-macOS-arm64.dmg',
+      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v5.0.7/Claude-Shield-v5.0.7-macOS-arm64.dmg',
       icon: '<svg viewBox="0 0 24 24" width="17" height="17"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.45-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.97.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.15.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74s1.78.74 3 .72c1.24-.02 2.02-1.12 2.78-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.41-3.69zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>',
     },
     win: {
       label: '下载 Windows 版',
-      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v5.0.6/Claude-Shield-v5.0.6-Windows-x64-Setup.exe',
+      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v5.0.7/Claude-Shield-v5.0.7-Windows-x64-Setup.exe',
       icon: '<svg viewBox="0 0 24 24" width="15" height="15"><path fill="currentColor" d="M3 5.55 10.95 4.4v7.15H3V5.55zm8.9-1.28L21 3v8.55h-9.1V4.27zM3 12.45h7.95v7.15L3 18.45v-6zm8.9 0H21V21l-9.1-1.27v-7.28z"/></svg>',
     },
     android: {
       label: '下载 Android (.apk)',
-      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v5.0.6/Claude-Shield-v5.0.6-Android.apk',
+      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v5.0.7/Claude-Shield-v5.0.7-Android.apk',
       icon: '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M17.6 9.48 19.44 6.3a.45.45 0 0 0-.78-.45l-1.87 3.24a11.3 11.3 0 0 0-9.58 0L5.34 5.85a.45.45 0 1 0-.78.45L6.4 9.48A10.6 10.6 0 0 0 1 18.5h22a10.6 10.6 0 0 0-5.4-9.02zM7 15.25a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5zm10 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5z"/></svg>',
     },
     ios: {
       label: '下载 iOS (.ipa)',
-      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v5.0.6/Claude-Shield-v5.0.6-iOS-unsigned.ipa',
+      href: 'https://github.com/luvio-arlan/claude-shield/releases/download/v5.0.7/Claude-Shield-v5.0.7-iOS-unsigned.ipa',
       icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.4"/><path d="M10.5 18.2h3"/></svg>',
     },
   };

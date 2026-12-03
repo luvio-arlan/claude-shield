@@ -174,7 +174,7 @@ class ShieldRepository(
     }
 
     fun coreVersion(): String =
-        if (NativeCoreBridge.isLoaded) NativeCoreBridge.nativeVersion() else "5.0.6"
+        if (NativeCoreBridge.isLoaded) NativeCoreBridge.nativeVersion() else "5.0.7"
 
     fun buildUpstreamSpec(
         space: MobileSpaceConfig?,
