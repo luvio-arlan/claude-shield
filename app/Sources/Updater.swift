@@ -349,8 +349,13 @@ enum GitHubUpdater {
         let zipAssets = release.assets.filter { $0.name.lowercased().hasSuffix(".zip") }
         let matchedZip = zipAssets.first(where: { $0.name.lowercased().contains(arch) })
             ?? zipAssets.first(where: { $0.name.lowercased().contains("universal") || $0.name.lowercased().contains("macos") })
-            ?? zipAssets.first
-        let checksumAsset = release.assets.first(where: { $0.name.uppercased().contains("SHA256") })
+            ?? zipAssets.first(where: { !$0.name.lowercased().contains("windows") })
+        let checksumAsset = release.assets.first(where: { $0.name.caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame })
+            ?? release.assets.first(where: {
+                let upper = $0.name.uppercased()
+                return upper.contains("SHA256") && (upper.contains("MAC") || upper.contains("DARWIN"))
+            })
+            ?? release.assets.first(where: { $0.name.uppercased().contains("SHA256") })
 
         guard let htmlURL = URL(string: release.html_url) else {
             throw UpdateError.invalidURL

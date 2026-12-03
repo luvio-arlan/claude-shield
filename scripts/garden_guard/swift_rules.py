@@ -178,6 +178,14 @@ def check_swift_guardrails(errors: list[str]) -> None:
                     "Verify `codesign --verify --deep --strict` before bundle swap and validate HTTP redirects via `willPerformHTTPRedirection`.",
                 )
             )
+        if 'caseInsensitiveCompare("SHA256SUMS.txt")' not in updater_text:
+            errors.append(
+                fail(
+                    "UPDATER_EXACT_CHECKSUM_MATCH",
+                    "app/Sources/Updater.swift does not prioritize exact `SHA256SUMS.txt` ahead of platform-suffixed checksum files.",
+                    'Prefer `caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame` so multi-OS releases (e.g. SHA256SUMS-Android.txt) never shadow macOS checksums.',
+                )
+            )
 
     hero_path = APP_SOURCES_DIR / "DashboardEventsHero.swift"
     if hero_path.exists():
