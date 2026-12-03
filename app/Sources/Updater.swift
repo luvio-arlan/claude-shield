@@ -11,7 +11,7 @@ enum AppReleaseConfig {
            !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return v.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return "5.0.4"
+        return "5.0.5"
     }
 
     static var shortDisplayVersion: String {
@@ -223,13 +223,13 @@ enum GitHubUpdater {
             case .untrustedDownloadHost: return "更新下载地址不在受信任的 GitHub 域名白名单中，已中止更新"
             case .httpStatus(let code): return "GitHub 接口返回异常（HTTP \(code)）"
             case .noZipAsset: return "该版本未附带 macOS ZIP 安装包，请前往 GitHub 手动下载"
-            case .missingChecksumAsset: return "该版本未附带 SHA256SUMS.txt 校验文件，为保障安全已中止自动更新"
-            case .checksumVerificationFailed: return "无法获取或匹配 SHA-256 校验文件，已中止更新"
-            case .checksumMismatch: return "安装包 SHA-256 校验失败，已中止更新以保障安全"
+            case .missingChecksumAsset: return "该版本缺少安装包校验清单，为保障安全已暂停自动更新，可前往 GitHub 手动下载"
+            case .checksumVerificationFailed: return "暂时无法核对安装包完整性，已中止更新，稍后重试即可"
+            case .checksumMismatch: return "安装包完整性核对未通过，已中止更新以保障安全"
             case .extractFailed: return "解压更新包失败，请重试或前往 GitHub 手动下载"
             case .appNotFoundInArchive: return "更新包中未找到 Claude Shield.app"
             case .bundleIdentifierMismatch: return "更新包 Bundle ID 校验不匹配，已中止替换"
-            case .signatureVerificationFailed: return "更新包代码签名校验未通过，已中止替换以保障安全"
+            case .signatureVerificationFailed: return "新版本应用签名核对未通过，已中止替换以保障安全"
             }
         }
     }
@@ -347,15 +347,17 @@ enum GitHubUpdater {
 
         let arch = AppReleaseConfig.currentArch.lowercased()
         let zipAssets = release.assets.filter { $0.name.lowercased().hasSuffix(".zip") }
+        // Only a build for this CPU (or a universal one) may be installed: an arm64 bundle on an Intel
+        // Mac passes every check and then never launches. No match → the release page opens instead.
         let matchedZip = zipAssets.first(where: { $0.name.lowercased().contains(arch) })
-            ?? zipAssets.first(where: { $0.name.lowercased().contains("universal") || $0.name.lowercased().contains("macos") })
-            ?? zipAssets.first(where: { !$0.name.lowercased().contains("windows") })
+            ?? zipAssets.first(where: { $0.name.lowercased().contains("universal") })
+        // Never fall back to another platform's list (SHA256SUMS-Android.txt has no macOS rows):
+        // that fallback is exactly what made every ≤ v4.5.8 client fail on multi-OS releases.
         let checksumAsset = release.assets.first(where: { $0.name.caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame })
             ?? release.assets.first(where: {
                 let upper = $0.name.uppercased()
                 return upper.contains("SHA256") && (upper.contains("MAC") || upper.contains("DARWIN"))
             })
-            ?? release.assets.first(where: { $0.name.uppercased().contains("SHA256") })
 
         guard let htmlURL = URL(string: release.html_url) else {
             throw UpdateError.invalidURL
@@ -372,6 +374,54 @@ enum GitHubUpdater {
             zipSize: matchedZip?.size ?? 0,
             checksumURL: checksumAsset.flatMap { URL(string: $0.browser_download_url) }
         )
+    }
+
+    /// Exact combined list first, then the canonical tag URL (survives a stale or re-uploaded asset).
+    static func checksumCandidates(primary: URL, tagName: String) -> [URL] {
+        let canonical = URL(string: "https://github.com/\(AppReleaseConfig.githubRepo)/releases/download/\(tagName)/SHA256SUMS.txt")
+        return [primary] + [canonical].compactMap { $0 }.filter { $0 != primary }
+    }
+
+    /// `<sha256>  <name>` rows (shasum / sha256sum, optional `*` binary marker and `./` prefix).
+    static func expectedDigest(for assetName: String, in manifest: String) -> String? {
+        for line in manifest.components(separatedBy: .newlines) {
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
+            guard parts.count >= 2 else { continue }
+            var name = String(parts[1])
+            if name.hasPrefix("*") { name.removeFirst() }
+            if name.hasPrefix("./") { name.removeFirst(2) }
+            let hash = String(parts[0]).lowercased()
+            if name == assetName, hash.count == 64, hash.allSatisfy(\.isHexDigit) { return hash }
+        }
+        return nil
+    }
+
+    private static func resolveExpectedDigest(assetName: String, candidates: [URL], proxyPort: Int) async throws -> String {
+        for url in candidates where isTrustedGitHubURL(url) {
+            do {
+                let (data, http) = try await fetchDataWithFallback(url: url, accept: nil, proxyPort: proxyPort)
+                if (200...299).contains(http.statusCode),
+                   let text = String(data: data, encoding: .utf8),
+                   let hash = expectedDigest(for: assetName, in: text) {
+                    return hash
+                }
+                logUpdate("checksum list \(url.lastPathComponent) HTTP \(http.statusCode) has no row for \(assetName)")
+            } catch {
+                logUpdate("checksum list \(url.lastPathComponent) fetch failed: \(error.localizedDescription)")
+            }
+        }
+        throw UpdateError.checksumVerificationFailed
+    }
+
+    /// Plain-text trail for support (`~/.config/claude-guard/update.log`, last ~64 KB kept).
+    static func logUpdate(_ message: String) {
+        let url = RustCoreBridge.cacheDir.appendingPathComponent("update.log")
+        let line = "\(ISO8601DateFormatter().string(from: Date())) v\(AppReleaseConfig.currentVersion) \(message)\n"
+        var data = (try? Data(contentsOf: url)) ?? Data()
+        data.append(Data(line.utf8))
+        if data.count > 65_536 { data = data.suffix(65_536) }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
     }
 
     private static func archiveDigest(_ url: URL) throws -> String {
@@ -410,18 +460,6 @@ enum GitHubUpdater {
             return try await bridge.download(url: zipURL, session: session)
         }
 
-        let downloadedTemp: URL
-        if proxyPort > 0 {
-            do {
-                downloadedTemp = try await downloadOnce(port: proxyPort)
-            } catch {
-                onProgress(0)
-                downloadedTemp = try await downloadOnce(port: nil)
-            }
-        } else {
-            downloadedTemp = try await downloadOnce(port: nil)
-        }
-
         let fm = FileManager.default
         let cacheRoot = fm.urls(for: .cachesDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
         let stagingDir = cacheRoot
@@ -429,33 +467,41 @@ enum GitHubUpdater {
             .appendingPathComponent(info.version, isDirectory: true)
         try? fm.removeItem(at: stagingDir)
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
-
         let zipPath = stagingDir.appendingPathComponent(assetName)
-        try? fm.removeItem(at: zipPath)
-        try fm.moveItem(at: downloadedTemp, to: zipPath)
+
+        func stage(_ downloaded: URL) throws {
+            try? fm.removeItem(at: zipPath)
+            try fm.moveItem(at: downloaded, to: zipPath)
+        }
+
+        var usedProxy = proxyPort > 0
+        if usedProxy {
+            do {
+                try stage(try await downloadOnce(port: proxyPort))
+            } catch {
+                onProgress(0)
+                usedProxy = false
+                try stage(try await downloadOnce(port: nil))
+            }
+        } else {
+            try stage(try await downloadOnce(port: nil))
+        }
 
         // Mandatory fail-closed SHA-256 verification
-        onStage("正在校验 SHA-256 签名...")
-        let (sumData, http) = try await fetchDataWithFallback(url: sumURL, accept: nil, proxyPort: proxyPort)
-        guard (200...299).contains(http.statusCode),
-              let sumText = String(data: sumData, encoding: .utf8) else {
-            throw UpdateError.checksumVerificationFailed
-        }
-        let expectedHash = sumText
-            .components(separatedBy: .newlines)
-            .compactMap { line -> String? in
-                let parts = line.split(whereSeparator: { $0.isWhitespace })
-                guard parts.count >= 2 else { return nil }
-                let rawName = String(parts[1]).replacingOccurrences(of: "*", with: "")
-                let name = rawName.hasPrefix("./") ? String(rawName.dropFirst(2)) : rawName
-                return name == assetName ? String(parts[0]).lowercased() : nil
-            }
-            .first
-        guard let expected = expectedHash else {
-            throw UpdateError.checksumVerificationFailed
-        }
-        guard try archiveDigest(zipPath) == expected else {
-            throw UpdateError.checksumMismatch
+        onStage("正在校验安装包完整性...")
+        let expected = try await resolveExpectedDigest(
+            assetName: assetName,
+            candidates: checksumCandidates(primary: sumURL, tagName: info.tagName),
+            proxyPort: proxyPort
+        )
+        if try archiveDigest(zipPath) != expected {
+            // A proxy that truncates or rewrites the transfer is far likelier than a tampered
+            // release: retry once over the direct route, then fail closed.
+            guard usedProxy else { throw UpdateError.checksumMismatch }
+            logUpdate("checksum mismatch via proxy \(proxyPort); retrying direct")
+            onProgress(0)
+            try stage(try await downloadOnce(port: nil))
+            guard try archiveDigest(zipPath) == expected else { throw UpdateError.checksumMismatch }
         }
 
         onStage("正在解压新版本...")
@@ -504,9 +550,13 @@ enum GitHubUpdater {
         let verifySign = Process()
         verifySign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         verifySign.arguments = ["--verify", "--deep", "--strict", candidateApp.path]
+        let signErr = Pipe()
         verifySign.standardOutput = FileHandle.nullDevice
-        verifySign.standardError = FileHandle.nullDevice
-        guard verifySign.runAndWait() == 0 else {
+        verifySign.standardError = signErr
+        let signStatus = verifySign.runAndWait()
+        guard signStatus == 0 else {
+            let detail = String(data: signErr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            logUpdate("codesign verify failed (\(signStatus.map(String.init) ?? "launch error")) for \(assetName): \(detail)")
             throw UpdateError.signatureVerificationFailed
         }
 

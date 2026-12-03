@@ -46,6 +46,8 @@
 
 发布：推送 `main` 且改动 `site/**` 时 `deploy-site.yml` 经受限密钥（`rrsync`）自动同步；手动用 `./scripts/deploy-site.sh [--dry-run]`。禁止恢复 GitHub Pages 或 `site/CNAME`、禁止改其他站点 nginx、改 nginx 前必须 `nginx -t`、禁止重复申请证书。
 
+校验清单：v4.5.8 及更早的 macOS 客户端会拿 Release 里**第一个**名字含 `SHA256` 的文件做校验，平台专属清单（如只含安卓一行的 `SHA256SUMS-Android.txt`）会让它们的自动更新全部失败。因此 `publish-release.sh` 只上传两份内容相同的完整清单 `SHA256SUMS.txt` 与 `SHA256SUMS-Windows.txt`（后者供 Windows 更新器按名查找），上传后逐个下载核对 macOS 与 Windows 安装包行；门禁 `RELEASE_CHECKSUM_LISTS_COMPLETE` 守护。macOS 更新失败的原因写在用户本机 `~/.config/claude-guard/update.log`。
+
 手机下载二维码只编码不带版本号的 `releases/latest/download/Claude-Shield-Android.apk` 与 `…/Claude-Shield-iOS-unsigned.ipa`：旧页面扫出来也永远指向最新版，发版后无需再生成。前提是每次发版都附带这两个同名副本——只用 `scripts/publish-release.sh` 发版；`deploy-site.yml` 部署前会先验证二维码目标可下载，否则拒绝部署。门禁 `SITE_MOBILE_QR_STABLE_URL` / `SITE_MOBILE_QR_CACHE_BUST` 守护。
 
 ## 4. 手机体检中转（Cloudflare Workers，`server/phone-check-relay/`）

@@ -61,7 +61,7 @@ final class AppUpdateOverlayState: ObservableObject {
                 self?.previewPhase = .downloading(previewInfo, 1.0)
                 try? await Task.sleep(nanoseconds: 380_000_000)
                 guard !Task.isCancelled else { break }
-                self?.previewPhase = .installing(previewInfo, "正在校验 SHA-256 签名...")
+                self?.previewPhase = .installing(previewInfo, "正在校验安装包完整性...")
                 try? await Task.sleep(nanoseconds: 2_100_000_000)
                 guard !Task.isCancelled else { break }
                 self?.previewPhase = .installing(previewInfo, "正在解压新版本...")
@@ -82,7 +82,7 @@ final class AppUpdateOverlayState: ObservableObject {
         let parts = AppReleaseConfig.normalizedVersion(AppReleaseConfig.currentVersion)
             .split(separator: ".")
             .compactMap { Int($0) }
-        guard parts.count >= 3 else { return "v5.0.4" }
+        guard parts.count >= 3 else { return "v5.0.5" }
         return "v\(parts[0]).\(parts[1]).\(parts[2] + 1)"
     }
 }

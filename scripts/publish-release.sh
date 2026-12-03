@@ -39,6 +39,12 @@ cp "${P}-iOS-unsigned.ipa" Claude-Shield-iOS-unsigned.ipa
 # Combined SHA256SUMS.txt is what the macOS Updater verifies against.
 shasum -a 256 Claude-Shield-*.apk Claude-Shield-*.ipa Claude-Shield-*.dmg Claude-Shield-*.zip Claude-Shield-*.exe > SHA256SUMS.txt
 shasum -a 256 -c SHA256SUMS.txt
+# Every macOS client ≤ v4.5.8 verifies against the FIRST asset whose name contains "SHA256",
+# so a per-platform list (SHA256SUMS-Android.txt has no macOS row) broke their auto-update.
+# Ship only lists that carry every row: the combined file, plus an identical copy under the
+# name the Windows updater looks up first.
+rm -f SHA256SUMS-Android.txt SHA256SUMS-iOS.txt
+cp SHA256SUMS.txt SHA256SUMS-Windows.txt
 
 echo "▶ Publishing ${TAG}..."
 notes_args=(--generate-notes)
@@ -57,5 +63,13 @@ for url in \
   code="$(curl -sL -m 30 -r 0-0 -o /dev/null -w '%{http_code}' "${url}")"
   echo "  ${code}  ${url}"
   [[ "${code}" == "200" || "${code}" == "206" ]] || { echo "❌ Download check failed" >&2; exit 1; }
+done
+echo "▶ Verifying every published checksum list covers the macOS + Windows updaters..."
+for sums in $(gh release view "${TAG}" --repo "${REPO}" --json assets -q '.assets[].name' | grep -i sha256); do
+  body="$(curl -sL -m 30 "https://github.com/${REPO}/releases/download/${TAG}/${sums}")"
+  for row in "${P}-macOS-arm64.zip" "${P}-Windows-x64-Setup.exe"; do
+    grep -q "  ${row}\$" <<<"${body}" || { echo "❌ ${sums} has no row for ${row}" >&2; exit 1; }
+  done
+  echo "  ok  ${sums}"
 done
 echo "✅ ${TAG} published. Next: write the real SHA-256 rows into site/index.html, then fast-forward main."
