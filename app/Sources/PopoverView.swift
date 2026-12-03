@@ -23,8 +23,8 @@ struct ShieldPopoverView: View {
 
     var accentColor: Color {
         if isLoadingInitial { return titaniumAccent }
-        if vm.snapshot.isSafe { return safeGreen }
-        if vm.isShowingCalmNetworkTransition { return vm.networkPhase == .settling ? titaniumAccent : warnAmber }
+        if vm.showsSafe { return safeGreen }
+        if vm.isShowingCalmNetworkTransition { return vm.isCalmSettling ? titaniumAccent : warnAmber }
         if vm.snapshot.regionBanned || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI
             || (vm.snapshot.isConfirmedIPDrift && vm.snapshot.anyClaudeRunning) {
             return dangerRed
@@ -34,7 +34,7 @@ struct ShieldPopoverView: View {
 
     private var headerTitle: String {
         if isLoadingInitial { return "正在检测出口" }
-        if vm.snapshot.isSafe { return "防护正常运行" }
+        if vm.showsSafe { return "防护正常运行" }
         if vm.isShowingCalmNetworkTransition {
             return vm.networkPhase == .offline ? "等待网络连接" : "网络切换中"
         }
@@ -53,7 +53,7 @@ struct ShieldPopoverView: View {
 
     private var headerBadge: String {
         if isLoadingInitial { return "检测中" }
-        if vm.snapshot.isSafe { return "正常" }
+        if vm.showsSafe { return "正常" }
         if vm.isShowingCalmNetworkTransition {
             return vm.networkPhase == .offline ? "未联网" : "重连中"
         }
@@ -172,7 +172,7 @@ struct ShieldPopoverView: View {
                     VisualEffectView(material: .popover, blendingMode: .behindWindow)
                 }
                 palette.popoverGlassWash
-                palette.topAtmosphereGlow(isSafe: vm.snapshot.isSafe)
+                palette.topAtmosphereGlow(isSafe: vm.showsSafe)
                     .frame(height: 150)
                     .allowsHitTesting(false)
             }
@@ -217,7 +217,7 @@ struct ShieldPopoverView: View {
     var headerCard: some View {
         HStack(spacing: 11) {
             ShieldStatusBadge(
-                isSafe: vm.snapshot.isSafe,
+                isSafe: vm.showsSafe,
                 accentColor: accentColor,
                 isDark: isDark,
                 isActive: vm.isPopoverVisible

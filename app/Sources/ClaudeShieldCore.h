@@ -7,6 +7,7 @@
 char *claude_shield_telemetry_json(bool light, bool reset_pool, bool skip_api);
 char *claude_shield_defenses_json(void);
 char *claude_shield_gate_json(bool reset_pool);
+void claude_shield_preempt_probes(void);
 char *claude_shield_purity_json(void);
 char *claude_shield_patrol_json(bool notify, bool auto_kill);
 char *claude_shield_detect_json(int32_t preferred_port);
@@ -16,6 +17,7 @@ char *claude_shield_kill_claude_json(bool include_cli);
 char *claude_shield_kill_pids_json(const char *csv_pids);
 bool claude_shield_reset_pool(void);
 char *claude_shield_gate_daemon_status_json(void);
+char *claude_shield_gate_watch_next_json(void);
 char *claude_shield_gate_daemon_control_json(const char *action, const char *reason);
 char *claude_shield_pf_status_json(void);
 char *claude_shield_aegis_status_json(void);

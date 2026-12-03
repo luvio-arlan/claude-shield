@@ -471,8 +471,12 @@ struct ProxyGateStatusModel: Codable, Sendable, Equatable {
     let telemetry_block_enabled: Bool
     let daemon_pid: Int?
     let recent_audit: [GateAuditEntryModel]
+    /// Optional so an older gate daemon (pre push channel) still decodes.
+    let upstream_errors: UInt64?
+    let upstream_failing: Bool?
 
     var isOpen: Bool { running && mode == "open" }
+    var isUpstreamFailing: Bool { upstream_failing ?? false }
 }
 
 struct PfGuardStatusModel: Codable, Sendable, Equatable {

@@ -238,6 +238,10 @@ export interface ProxyGateStatus {
   telemetry_block_enabled: boolean;
   daemon_pid: number | null;
   recent_audit: GateAuditEntry[];
+  /** Claude connections the upstream proxy refused or could not reach (lifetime counter). */
+  upstream_errors?: number;
+  /** Latest upstream dial failed and nothing has succeeded since: the node looks down. */
+  upstream_failing?: boolean;
 }
 
 // 17. PfGuardStatus (WFP Firewall Status on Windows)

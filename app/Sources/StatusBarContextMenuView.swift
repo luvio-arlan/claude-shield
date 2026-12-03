@@ -16,7 +16,7 @@ struct StatusBarContextMenuView: View {
 
     private var statusTitle: String {
         if isLoadingInitial { return "检测中" }
-        if vm.snapshot.isSafe { return "守护正常" }
+        if vm.showsSafe { return "守护正常" }
         if vm.isShowingCalmNetworkTransition { return vm.networkPhase == .offline ? "未联网" : "检测中" }
         if vm.snapshot.regionBanned { return vm.snapshot.bannedRegionCode.map { "地区受限（\($0)）" } ?? "地区受限" }
         if !vm.snapshot.isConfirmedIPDrift && (vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI) {
@@ -30,8 +30,8 @@ struct StatusBarContextMenuView: View {
 
     private var statusColor: Color {
         if isLoadingInitial { return palette.titaniumAccent }
-        if vm.snapshot.isSafe { return palette.safeGreen }
-        if vm.isShowingCalmNetworkTransition { return vm.networkPhase == .settling ? palette.titaniumAccent : palette.warnAmber }
+        if vm.showsSafe { return palette.safeGreen }
+        if vm.isShowingCalmNetworkTransition { return vm.isCalmSettling ? palette.titaniumAccent : palette.warnAmber }
         if vm.snapshot.regionBanned || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI
             || (vm.snapshot.isConfirmedIPDrift && vm.snapshot.anyClaudeRunning) {
             return palette.dangerRed
@@ -165,7 +165,7 @@ struct StatusBarContextMenuView: View {
             ZStack(alignment: .top) {
                 if ShieldSnapshot.isRendering { palette.canvasBg } else { VisualEffectView(material: .popover, blendingMode: .behindWindow) }
                 palette.popoverGlassWash
-                palette.topAtmosphereGlow(isSafe: vm.snapshot.isSafe).frame(height: 112).allowsHitTesting(false)
+                palette.topAtmosphereGlow(isSafe: vm.showsSafe).frame(height: 112).allowsHitTesting(false)
             }
         )
     }

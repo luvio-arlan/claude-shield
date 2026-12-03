@@ -1,12 +1,26 @@
 use crate::commands::{blocking, config, extras::get_mihomo_selections, telemetry::Engine};
 use crate::windows_mgr::{window_open_launch_guard, LaunchGuardContext};
 use claude_shield_core::{
-    config::ShieldConfig, gate_ipc, purity_score::is_region_supported, TelemetryJson,
+    config::ShieldConfig, gate_ipc, mihomo_ctl, profiles, purity_score::is_region_supported,
+    TelemetryJson,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
-static POWER_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// Wakes the radar loop now (route / power / gate / node events): no waiting for the next tick.
+static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// The route Claude rides may have changed: trip first, then re-verify on fresh sockets.
+static ROUTE_CHANGED: AtomicBool = AtomicBool::new(false);
+/// Claude traffic is live or a window is visible: node selections are checked every 2s.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn kick(route_changed: bool) {
+    if route_changed {
+        ROUTE_CHANGED.store(true, Ordering::Release);
+    }
+    WAKE.notify_one();
+}
 
 #[cfg(windows)]
 mod power {
@@ -18,7 +32,7 @@ mod power {
             event,
             PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND
         ) {
-            super::POWER_CHANGED.notify_one();
+            super::kick(true);
         }
         0
     }
@@ -53,6 +67,111 @@ mod power {
     }
 }
 
+/// Kernel route-table notifications (`NotifyRouteChange2`): a default-route change (Wi-Fi switch,
+/// TUN up/down) wakes the radar within milliseconds instead of on its next 3–15s tick.
+#[cfg(windows)]
+mod route_watch {
+    use std::ffi::c_void;
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        NetworkManagement::IpHelper::{
+            CancelMibChangeNotify2, NotifyRouteChange2, MIB_IPFORWARD_ROW2, MIB_NOTIFICATION_TYPE,
+        },
+        Networking::WinSock::AF_UNSPEC,
+    };
+
+    unsafe extern "system" fn changed(
+        _: *const c_void,
+        row: *const MIB_IPFORWARD_ROW2,
+        _: MIB_NOTIFICATION_TYPE,
+    ) {
+        // Only a default route (prefix length 0) moves Claude's exit; other routes just wake.
+        let default_route = row.is_null() || unsafe { (*row).DestinationPrefix.PrefixLength } == 0;
+        super::kick(default_route);
+    }
+    pub struct Subscription(usize);
+    impl Subscription {
+        pub fn register() -> Option<Self> {
+            let mut handle: HANDLE = std::ptr::null_mut();
+            let rc = unsafe {
+                NotifyRouteChange2(AF_UNSPEC, Some(changed), std::ptr::null(), false, &mut handle)
+            };
+            (rc == 0).then_some(Self(handle as usize))
+        }
+    }
+    impl Drop for Subscription {
+        fn drop(&mut self) {
+            unsafe {
+                CancelMibChangeNotify2(self.0 as HANDLE);
+            }
+        }
+    }
+}
+
+/// Gate push channel on a dedicated thread (blocking pipe read, zero wakeups while idle): the UI
+/// gets every gate change at once, and failing Claude dials trigger an immediate re-verify.
+fn spawn_gate_watch(app: AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("shield-gate-watch".into())
+        .spawn(move || {
+            let mut backoff = Duration::from_millis(250);
+            let mut prev: Option<gate_ipc::ProxyGateStatus> = None;
+            loop {
+                if let Ok(mut watch) = gate_ipc::GateWatch::open(&config()) {
+                    backoff = Duration::from_millis(250);
+                    while let Ok(status) = watch.next_status() {
+                        let _ = app.emit("gate-updated", &status);
+                        if prev.as_ref().is_some_and(|p| {
+                            p.mode != status.mode
+                                || (status.mode == "open" && status.upstream_errors > p.upstream_errors)
+                                || (p.upstream_failing && !status.upstream_failing)
+                        }) {
+                            kick(false);
+                        }
+                        prev = Some(status);
+                    }
+                }
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(8));
+            }
+        });
+}
+
+/// Mihomo node / URLTest / Fallback switches never touch the route table: read the route Claude
+/// rides (mode + bound selection chain) every 2s while Claude is live (6s otherwise) and trip first
+/// when it changes. Unrelated groups flipping never cut live sessions.
+fn spawn_selection_watch() {
+    tauri::async_runtime::spawn(async move {
+        let mut last = None;
+        loop {
+            let cfg = config();
+            let route = if cfg.is_ip_configured() {
+                match get_mihomo_selections().await {
+                    Ok(selections) => blocking(move || {
+                        let mode = mihomo_ctl::current_proxy_mode(&cfg);
+                        let group = profiles::active_profile(&cfg).mihomo_group;
+                        let global = mode.as_deref() == Some("global");
+                        (mode, mihomo_ctl::route_chain(&selections, group.as_deref(), global))
+                    })
+                    .await
+                    .ok(),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+            if let Some(now) = route {
+                if last.as_ref().is_some_and(|prev| *prev != now) {
+                    kick(true);
+                }
+                last = Some(now);
+            }
+            let fast = ACTIVE.load(Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_secs(if fast { 2 } else { 6 })).await;
+        }
+    });
+}
+
 #[cfg(windows)]
 fn route() -> Option<u32> {
     let mut index = 0;
@@ -83,18 +202,27 @@ fn active(t: &TelemetryJson) -> bool {
         || !t.defenses.unprotected_cli_pids.is_empty()
 }
 
-fn enforce(
+#[derive(Debug, PartialEq, Eq)]
+enum GateAction {
+    Keep,
+    Trip(&'static str),
+    Freeze,
+    Resume,
+}
+
+/// Pure gate decision for one verdict: `(action, incident)`.
+fn decide(
     cfg: &ShieldConfig,
     t: &TelemetryJson,
+    status: &gate_ipc::ProxyGateStatus,
     settling: bool,
-) -> Result<(gate_ipc::ProxyGateStatus, Option<&'static str>), String> {
-    let status = gate_ipc::query_gate_status_brief(cfg);
+) -> (GateAction, Option<&'static str>) {
     if !cfg.is_ip_configured()
         || cfg.expected_ip != t.expected_ip
         || cfg.proxy_port != t.proxy_port
         || status.mode == "paused"
     {
-        return Ok((status, None));
+        return (GateAction::Keep, None);
     }
     let probes = [&t.proxy, &t.tun, &t.claude_edge];
     let drift = probes.iter().any(|p| {
@@ -125,12 +253,12 @@ fn enforce(
     };
     if !settling {
         if let Some(reason) = reason {
-            let status = if status.mode == "tripped_drift" {
-                status
+            let action = if status.mode == "tripped_drift" {
+                GateAction::Keep
             } else {
-                control(cfg, "trip", reason)?
+                GateAction::Trip(reason)
             };
-            return Ok((status, Some(reason)));
+            return (action, Some(reason));
         }
     }
     let verified = probes
@@ -142,32 +270,57 @@ fn enforce(
             .any(is_region_supported)
         && !banned
         && !exposed;
-    if status.mode == "open" && (!verified || settling) {
-        return Ok((control(cfg, "freeze_sleep", "network_unverified")?, None));
+    if status.mode == "open" && !verified {
+        return (GateAction::Freeze, None);
     }
-    if !settling
-        && verified
-        && status.mode == "frozen_sleep"
+    // A probe that started after the trip-first hold verified the exit: reopen now. Settling only
+    // postpones drift alarms during a handshake; it never keeps a verified exit closed.
+    // Back on the bound node: a trip THIS loop made (always on an earlier probe) reopens as soon as a
+    // fresh probe verifies the exit — switching back restores Claude with no manual step.
+    let own_trip = status.mode == "tripped_drift"
         && matches!(
             status.reason.as_deref(),
-            Some("network_unverified" | "boot_unverified" | "system_sleep")
-        )
-    {
-        return Ok((control(cfg, "resume", "verified")?, None));
+            Some("ip_drift" | "blocked_region" | "unprotected_process")
+        );
+    let held = status.mode == "frozen_sleep"
+        && matches!(
+            status.reason.as_deref(),
+            Some("network_unverified" | "boot_unverified" | "system_sleep" | "exit_verifying")
+        );
+    if verified && (held || own_trip) {
+        return (GateAction::Resume, None);
     }
-    Ok((status, None))
+    (GateAction::Keep, None)
+}
+
+fn enforce(
+    cfg: &ShieldConfig,
+    t: &TelemetryJson,
+    settling: bool,
+) -> Result<(gate_ipc::ProxyGateStatus, Option<&'static str>), String> {
+    let status = gate_ipc::query_gate_status_brief(cfg);
+    let (action, incident) = decide(cfg, t, &status, settling);
+    let status = match action {
+        GateAction::Keep => status,
+        GateAction::Trip(reason) => control(cfg, "trip", reason)?,
+        GateAction::Freeze => control(cfg, "freeze_sleep", "network_unverified")?,
+        GateAction::Resume => control(cfg, "resume", "verified")?,
+    };
+    Ok((status, incident))
 }
 
 pub fn start(app: AppHandle) {
+    spawn_gate_watch(app.clone());
+    spawn_selection_watch();
     tauri::async_runtime::spawn(async move {
         #[cfg(windows)]
         let _power = power::Subscription::register();
-        let mut power_transition = false;
+        #[cfg(windows)]
+        let _routes = route_watch::Subscription::register();
         let mut previous_route = route();
         let mut last_tick = SystemTime::now();
         let mut grace = None;
         let mut last_alert = None;
-        let mut nodes = None;
         let mut last_api_probe: Option<std::time::Instant> = None;
         loop {
             let cfg = config();
@@ -177,44 +330,62 @@ pub fn start(app: AppHandle) {
                 .webview_windows()
                 .values()
                 .any(|w| w.is_visible().unwrap_or(false));
-            let selections = if cfg.is_ip_configured() {
-                get_mihomo_selections().await.ok()
-            } else {
-                None
-            };
-            let transition = power_transition
+            let transition = ROUTE_CHANGED.swap(false, Ordering::AcqRel)
                 || current_route != previous_route
                 || now
                     .duration_since(last_tick)
-                    .map_or(true, |d| d > Duration::from_secs(45))
-                || matches!((&nodes,&selections),(Some(a),Some(b)) if a!=b);
-            nodes = selections;
+                    .map_or(true, |d| d > Duration::from_secs(45));
             previous_route = current_route;
             if transition {
                 grace = Some(now + Duration::from_secs(12));
                 let cfg = cfg.clone();
-                let _ = blocking(move || {
+                // Trip first: no Claude byte rides the changed route until a fresh probe verifies it.
+                let held = blocking(move || {
                     claude_shield_core::exit_lease::invalidate_verified_exit_lease(&cfg);
                     if gate_ipc::query_gate_status_brief(&cfg).mode == "open" {
-                        let _ = control(&cfg, "freeze_sleep", "network_unverified");
+                        control(&cfg, "freeze_sleep", "exit_verifying").ok()
+                    } else {
+                        None
                     }
                 })
-                .await;
+                .await
+                .ok()
+                .flatten();
+                if let Some(status) = held {
+                    let _ = app.emit("gate-updated", &status);
+                }
             }
             if cfg.is_ip_configured() && cfg.gate_enabled {
                 let _ = blocking(|| gate_ipc::ensure_gate_daemon_started(&config())).await;
             }
+            let mut gate_open = true;
             if visible || cfg.is_ip_configured() {
                 let api_due = last_api_probe.is_none_or(|t| t.elapsed() >= Duration::from_secs(55));
                 let skip_api = !visible && !api_due;
-                if let Ok(t) = app
-                    .state::<Engine>()
-                    .telemetry(true, transition, skip_api)
-                    .await
-                {
+                let engine = app.state::<Engine>();
+                let probe = engine.telemetry(true, transition, skip_api);
+                tokio::pin!(probe);
+                let answered = loop {
+                    tokio::select! {
+                        r = &mut probe => break Some(r),
+                        _ = WAKE.notified() => {
+                            // A route change mid-probe makes this answer stale: drop it, start over now.
+                            if ROUTE_CHANGED.load(Ordering::Acquire) {
+                                engine.preempt();
+                                break None;
+                            }
+                        }
+                    }
+                };
+                let Some(answered) = answered else { continue };
+                if ROUTE_CHANGED.load(Ordering::Acquire) {
+                    continue; // never reopen on a verdict the route already outdated
+                }
+                if let Ok(t) = answered {
                     if !skip_api && t.api_latency.warm_rtt_ms.is_some() {
                         last_api_probe = Some(std::time::Instant::now());
                     }
+                    ACTIVE.store(visible || active(&t), Ordering::Relaxed);
                     let settling = grace.is_some_and(|deadline| SystemTime::now() < deadline);
                     if let Ok((t, Ok((status, incident)))) = blocking(move || {
                         let result = enforce(&config(), &t, settling);
@@ -222,14 +393,9 @@ pub fn start(app: AppHandle) {
                     })
                     .await
                     {
-                        if app
-                            .webview_windows()
-                            .values()
-                            .any(|w| w.is_visible().unwrap_or(false))
-                        {
-                            let _ = app.emit("telemetry-updated", &t);
-                            let _ = app.emit("gate-updated", &status);
-                        }
+                        gate_open = status.mode == "open";
+                        let _ = app.emit("telemetry-updated", &t);
+                        let _ = app.emit("gate-updated", &status);
                         let alert = incident.filter(|_| active(&t));
                         if let Some(reason) = alert.filter(|r| Some(*r) != last_alert) {
                             let message = match reason {
@@ -266,10 +432,111 @@ pub fn start(app: AppHandle) {
                 }
             }
             last_tick = SystemTime::now();
-            power_transition = tokio::select! {
-                _=POWER_CHANGED.notified()=>true,
-                _=tokio::time::sleep(Duration::from_secs(if visible { 5 } else { 15 }))=>false,
+            let settling = grace.is_some_and(|deadline| SystemTime::now() < deadline);
+            // Held closed while a new network settles: re-check every second so it reopens fast.
+            let wait = if settling && !gate_open {
+                1
+            } else if visible {
+                3
+            } else if ACTIVE.load(Ordering::Relaxed) {
+                4
+            } else {
+                15
             };
+            tokio::select! {
+                _ = WAKE.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use claude_shield_core::{guard::LocalDefenseAudit, probe::ChannelProbe};
+
+    const EXIT: &str = "203.0.113.7";
+
+    fn cfg() -> ShieldConfig {
+        let home = std::env::temp_dir().join(format!("cs-win-watch-{}", std::process::id()));
+        let mut cfg = ShieldConfig::from_home(home);
+        cfg.expected_ip = EXIT.into();
+        cfg
+    }
+
+    fn channel(ip: &str) -> ChannelProbe {
+        ChannelProbe {
+            ip: ip.into(),
+            latency_ms: Some(200),
+            colo: Some("LAX".into()),
+            loc: Some("US".into()),
+            tls: None,
+            http: None,
+            warp: None,
+            reachable: true,
+        }
+    }
+
+    fn telemetry(cfg: &ShieldConfig, ip: &str) -> TelemetryJson {
+        let defenses: LocalDefenseAudit = serde_json::from_value(serde_json::json!({
+            "oauth_locked": true, "original_hidden": true, "original_app_exposed": false,
+            "hide_original_enabled": true, "sandbox_enabled": true, "telemetry_disabled": true,
+            "desktop_pid": null, "desktop_proxy_bound": false, "desktop_quic_disabled": false,
+            "desktop_webrtc_locked": false, "unprotected_cli_pids": [], "cli_ready": true,
+            "login_item_enabled": true, "daily_patrol_enabled": true
+        }))
+        .unwrap();
+        let mut t = claude_shield_core::build_telemetry_payload(
+            cfg,
+            claude_shield_core::probe::NetworkProbeResult {
+                proxy: channel(ip),
+                tun: channel(ip),
+                claude_edge: channel(ip),
+                api_latency: serde_json::from_value(serde_json::json!({
+                    "warm_rtt_ms": null, "cold_connect_ms": null, "jitter_ms": null, "status_code": null
+                }))
+                .unwrap(),
+            },
+            defenses,
+        );
+        t.expected_ip = cfg.expected_ip.clone();
+        t
+    }
+
+    fn gate(mode: &str, reason: Option<&str>) -> gate_ipc::ProxyGateStatus {
+        let mut st = gate_ipc::ProxyGateStatus::stopped(&cfg());
+        st.running = true;
+        st.mode = mode.into();
+        st.reason = reason.map(String::from);
+        st
+    }
+
+    #[test]
+    fn verified_exit_reopens_holds_and_own_trips_even_while_settling() {
+        let cfg = cfg();
+        let ok = telemetry(&cfg, EXIT);
+        for settling in [false, true] {
+            let held = gate("frozen_sleep", Some("exit_verifying"));
+            assert_eq!(decide(&cfg, &ok, &held, settling).0, GateAction::Resume);
+            let own = gate("tripped_drift", Some("ip_drift"));
+            assert_eq!(decide(&cfg, &ok, &own, settling).0, GateAction::Resume);
+        }
+        // A pause someone else asked for (space switch) is never reopened by the radar.
+        assert_eq!(decide(&cfg, &ok, &gate("paused", Some("space_switch")), false).0, GateAction::Keep);
+        assert_eq!(decide(&cfg, &ok, &gate("open", None), false).0, GateAction::Keep);
+    }
+
+    #[test]
+    fn drift_trips_after_settling_and_stays_held_during_it() {
+        let cfg = cfg();
+        let drifted = telemetry(&cfg, "198.51.100.9");
+        let open = gate("open", None);
+        assert_eq!(decide(&cfg, &drifted, &open, false), (GateAction::Trip("ip_drift"), Some("ip_drift")));
+        // During the handshake grace an open gate is still closed (fail closed), never left open.
+        assert_eq!(decide(&cfg, &drifted, &open, true).0, GateAction::Freeze);
+        let held = gate("frozen_sleep", Some("exit_verifying"));
+        assert_eq!(decide(&cfg, &drifted, &held, true).0, GateAction::Keep);
+        assert_eq!(decide(&cfg, &drifted, &held, false).0, GateAction::Trip("ip_drift"));
+    }
 }

@@ -23,10 +23,10 @@ extension ShieldViewModel {
 
     /// True when the radar should display a calm network-transition state rather than an alarm.
     var isShowingCalmNetworkTransition: Bool {
-        !snapshot.isSafe
+        !showsSafe
             && !snapshot.desktopUnprotected
             && !snapshot.hasUnprotectedCLI
-            && networkPhase != .steady
+            && (networkPhase != .steady || liveExit.verifying)
     }
 
     /// Enter a calm settling grace window after a Wi-Fi/route change or wake so transient handshakes
@@ -87,6 +87,7 @@ extension ShieldViewModel {
     }
 
     func clearNetworkTransitionOnSafe() {
+        liveExit.upstreamFailing = false
         consecutiveUnreachableCount = 0
         persistentUnsafeTicks = 0
         lastBreachNotificationKey = nil
@@ -127,7 +128,8 @@ extension ShieldViewModel {
         }
 
         let gateActive = result.defenses.isGateRunning
-        let gateAlreadyClosed = gateActive && result.defenses.gateModeValue != "open"
+        // Our own `exit_verifying` hold is not a verdict: confirmed drift must still trip on top of it.
+        let gateAlreadyClosed = gateActive && result.defenses.gateModeValue != "open" && !liveExit.heldGate
 
         if result.isConfirmedNetworkBreach {
             let reason: String
@@ -188,7 +190,8 @@ extension ShieldViewModel {
             }
 
             consecutiveUnreachableCount += 1
-            if consecutiveUnreachableCount >= 2 {
+            // Real Claude connections already failed at the gate: one failed probe is certain, not a blip.
+            if consecutiveUnreachableCount >= 2 || liveExit.upstreamFailing {
                 if gateActive {
                     if !gateAlreadyClosed {
                         let toastText: String? = (!hasNotifiedCurrentOutageToast && isUIVisible)
@@ -261,6 +264,10 @@ extension ShieldViewModel {
     /// Adaptive local IPC monitor cadence: 1.5s only while paused and actively waiting to recover
     /// (near-0% CPU local Unix socket digest check), immediately dropping back to 6s / 20s once safe or idle.
     func syncMihomoMonitorCadence() {
+        mihomoMonitor.setRouteContext(
+            boundGroup: profileStore?.activeProfile?.mihomo_group,
+            activeTraffic: snapshot.anyClaudeRunning || isUIVisible
+        )
         let idle = !isUIVisible && !snapshot.anyClaudeRunning && snapshot.isSafe
         let lowPower = isLowPowerMode || isScreenOff || idle
         let waitingRecovery = !snapshot.isSafe && isPathSatisfied && !isSystemAsleep && !lowPower && (isUIVisible || persistentUnsafeTicks < 3)
@@ -359,10 +366,8 @@ extension ShieldViewModel {
                         self.showToast("已切回绑定节点「\(cleanName)」，正在核验…")
                     }
                 }
-                // Mihomo applies selector changes synchronously before HTTP 204; a short 120ms settle
-                // is enough before fresh-socket single-RTT verification.
-                try? await Task.sleep(nanoseconds: 120_000_000)
             }
+            // Mihomo applies selector changes synchronously before HTTP 204: verify on fresh sockets now.
             await MainActor.run {
                 self.isRefreshing = false
                 self.pathDebounceTask?.cancel()
@@ -371,8 +376,17 @@ extension ShieldViewModel {
                     self.showToast("未能自动切换节点，请确认代理软件运行正常")
                     return
                 }
-                self.refresh(force: true, mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
-                self.scheduleFastReconnectFollowUp()
+                // Adopt our own switch as the watcher baseline (no duplicate re-verify), then show
+                // "核验中" at once and reopen the moment the fresh exit checks out.
+                self.mihomoMonitor.adoptCurrentRoute {
+                    Task { @MainActor in
+                        self.beginExitVerification()
+                        if !self.liveExit.verifying {
+                            self.refresh(force: true, mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
+                        }
+                        self.scheduleFastReconnectFollowUp()
+                    }
+                }
             }
         }
     }

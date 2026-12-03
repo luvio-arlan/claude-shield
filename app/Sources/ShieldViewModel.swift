@@ -112,6 +112,7 @@ final class ShieldViewModel: ObservableObject {
     var lastAutoPurityRecoveryAt: Date = .distantPast
     private var toastDismissTask: Task<Void, Never>?
     private var pendingRefresh: (mode: TelemetryProbeMode, resetPool: Bool, userInitiated: Bool, skipApiOverride: Bool?)?
+    @Published var liveExit = LiveExitState()
 
     var isUIVisible: Bool { isPopoverVisible || isDashboardVisible }
 
@@ -188,7 +189,8 @@ final class ShieldViewModel: ObservableObject {
         }
         if !snapshot.isSafe {
             // Back off cleanly when persistently offline or on a non-bound network with UI hidden.
-            let steps: [TimeInterval] = [4.0, 8.0, 15.0, 30.0]
+            // A running Claude is waiting on this exit: re-check sooner so recovery shows fast.
+            let steps: [TimeInterval] = snapshot.anyClaudeRunning ? [3.0, 5.0, 8.0, 15.0] : [4.0, 8.0, 15.0, 30.0]
             return steps[min(persistentUnsafeTicks, steps.count - 1)]
         }
         if snapshot.anyClaudeRunning {
@@ -238,29 +240,6 @@ final class ShieldViewModel: ObservableObject {
             let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             return "\(name):\(size):\(Int64(mtime * 1000))"
         }.joined(separator: "|")
-    }
-
-    nonisolated private static func isClaudeDesktopNotification(_ notification: Notification) -> Bool {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
-            return false
-        }
-        if app.bundleIdentifier == "com.anthropic.claudefordesktop" { return true }
-        if app.bundleURL?.lastPathComponent == "Claude.app" { return true }
-        if app.executableURL?.lastPathComponent == "Claude" { return true }
-        return app.localizedName == "Claude"
-    }
-
-    nonisolated private static func isAegisNotification(_ notification: Notification) -> Bool {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
-            return false
-        }
-        if app.bundleIdentifier == SystemURLRouter.aegisBundleID { return true }
-        if app.bundleURL?.lastPathComponent == "Aegis.app" { return true }
-        return app.executableURL?.lastPathComponent == "Aegis"
-    }
-
-    static var isAegisProcessRunning: Bool {
-        !NSRunningApplication.runningApplications(withBundleIdentifier: SystemURLRouter.aegisBundleID).isEmpty
     }
 
     func startMonitoring(initialFullProbe: Bool = false) {
@@ -504,10 +483,14 @@ final class ShieldViewModel: ObservableObject {
             onInfoUpdated: { [weak self] state in
                 Task { @MainActor in self?.updateMihomoProxyState(state) }
             },
+            onRouteChanged: { [weak self] in
+                Task { @MainActor in self?.beginExitVerification() }
+            },
             onChange: { [weak self] _ in
                 Task { @MainActor in self?.handleMihomoProxyChange() }
             }
         )
+        startGateWatch()
         rescheduleTimer()
     }
 
@@ -599,6 +582,8 @@ final class ShieldViewModel: ObservableObject {
                 let mergedUser = (pendingRefresh?.userInitiated ?? false) || userInitiated
                 let mergedSkip: Bool? = (mergedMode == .full || mergedUser) ? nil : (skipApiOverride ?? pendingRefresh?.skipApiOverride)
                 pendingRefresh = (mergedMode, mergedReset, mergedUser, mergedSkip)
+                // Urgent post-change check: the routine tick in flight yields (returns nil) at once.
+                if resetPool { RustCoreBridge.preemptProbes() }
                 if mergedUser {
                     isRefreshing = true
                 }
@@ -648,6 +633,8 @@ final class ShieldViewModel: ObservableObject {
 
     private func applyTelemetryResult(_ result: TelemetrySnapshot?, startedAt: Date, skippedApi: Bool = false) {
         guard let result = result else { return }
+        let ownsHold = ownsVerifyingHold(result: result, startedAt: startedAt)
+        defer { finishExitVerification(startedAt: startedAt) }
         if self.snapshot != result {
             self.snapshot = result
         }
@@ -667,9 +654,9 @@ final class ShieldViewModel: ObservableObject {
             self.hasNotifiedCurrentOutageToast = false
             self.clearNetworkTransitionOnSafe()
             let mode = result.defenses.gateModeValue
-            if result.defenses.isGateRunning && (mode == "frozen_sleep" || mode == "tripped_drift"),
+            if result.defenses.isGateRunning && (mode == "frozen_sleep" || mode == "tripped_drift" || ownsHold),
                startedAt > gateClosedAt, result.exitRegionKnown {
-                let reopenToast: String? = (hadOutage || (self.isUIVisible && !wasTransitioning))
+                let reopenToast: String? = (hadOutage || (self.isUIVisible && !wasTransitioning && !ownsHold))
                     ? "网络已恢复正常，断线保护已自动重新放行"
                     : nil
                 self.controlGateDaemon(action: "open", reason: nil, toast: reopenToast)

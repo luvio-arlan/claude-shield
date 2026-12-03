@@ -463,6 +463,13 @@ pub fn is_blocked_telemetry_host(raw_host: &str) -> bool {
     DOMAIN_TREE_BLOCK.iter().any(|d| matches_domain(&host, d))
 }
 
+/// Claude's own service hosts: only their tunnels count as node-health evidence (an ad host that
+/// a proxy `REJECT` rule closes, or a dead site in Aegis, must never look like a dead exit).
+pub fn is_claude_service_host(raw_host: &str) -> bool {
+    let host = raw_host.trim().trim_end_matches('.').to_ascii_lowercase();
+    ["claude.ai", "claude.com", "anthropic.com"].iter().any(|d| matches_domain(&host, d))
+}
+
 /// Strictly validate a proxy target host (RFC 3986 reg-name / IPv4 / IPv6) to prevent
 /// CRLF header injection / request smuggling when forwarding SOCKS5 or HTTP targets upstream.
 pub fn is_valid_proxy_host(raw_host: &str) -> bool {
@@ -650,6 +657,12 @@ mod tests {
         assert!(!is_blocked_telemetry_host("challenges.cloudflare.com"));
         assert!(!is_blocked_telemetry_host("127.0.0.1"));
         assert!(!is_blocked_telemetry_host("notposthog.com"));
+
+        assert!(is_claude_service_host("Claude.AI."));
+        assert!(is_claude_service_host("api.anthropic.com"));
+        assert!(is_claude_service_host("claude.com"));
+        assert!(!is_claude_service_host("notclaude.ai"));
+        assert!(!is_claude_service_host("ads.example.com"));
     }
 
     #[test]

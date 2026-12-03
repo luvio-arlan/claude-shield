@@ -76,6 +76,17 @@ final class CoreWorkerClient: @unchecked Sendable {
         return res?.killed ?? 0
     }
 
+    /// Supersede the routine light tick in flight so an urgent post-change check starts now.
+    func preemptProbes() {
+        claude_shield_preempt_probes()
+    }
+
+    /// Blocking: next status the gate daemon pushes (mode change / upstream health / heartbeat).
+    /// `nil` = push channel lost. Call ONLY from `GateWatchPump`'s dedicated thread.
+    func nextGatePush() -> ProxyGateStatusModel? {
+        decodeFFI(claude_shield_gate_watch_next_json(), as: ProxyGateStatusModel.self)
+    }
+
     func fetchGateDaemonStatus() -> ProxyGateStatusModel? {
         decodeFFI(claude_shield_gate_daemon_status_json(), as: ProxyGateStatusModel.self)
     }

@@ -41,8 +41,8 @@ struct ShieldDashboardView: View {
     var dangerRed: Color { palette.dangerRed }
     var warnAmber: Color { palette.warnAmber }
     var accentColor: Color {
-        if vm.snapshot.isSafe { return safeGreen }
-        if vm.isShowingCalmNetworkTransition { return vm.networkPhase == .settling ? titaniumAccent : warnAmber }
+        if vm.showsSafe { return safeGreen }
+        if vm.isShowingCalmNetworkTransition { return vm.isCalmSettling ? titaniumAccent : warnAmber }
         if vm.snapshot.regionBanned || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI
             || (vm.snapshot.isConfirmedIPDrift && vm.snapshot.anyClaudeRunning) {
             return dangerRed
@@ -192,8 +192,8 @@ struct ShieldDashboardView: View {
                 // Brand Identity — aligned on H1 baseline (y: 34..78, height 44) with right topBarHeader
                 HStack(spacing: 11) {
                     ShieldStatusBadge(
-                        isSafe: vm.snapshot.isSafe || state.setupReport != nil,
-                        accentColor: vm.snapshot.isSafe ? safeGreen : (state.isFirstRun ? titaniumAccent : dangerRed),
+                        isSafe: vm.showsSafe || state.setupReport != nil,
+                        accentColor: vm.showsSafe ? safeGreen : (state.isFirstRun ? titaniumAccent : dangerRed),
                         isDark: isDark,
                         isActive: vm.isDashboardVisible
                     )
@@ -270,7 +270,7 @@ struct ShieldDashboardView: View {
                             }
                             .frame(width: 7, height: 7)
 
-                            Text(vm.snapshot.isSafe ? "静默守护中" : "需要关注")
+                            Text(vm.showsSafe ? "静默守护中" : "需要关注")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(accentColor)
 
@@ -382,7 +382,7 @@ struct ShieldDashboardView: View {
             canvasBg.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                palette.topAtmosphereGlow(isSafe: vm.snapshot.isSafe)
+                palette.topAtmosphereGlow(isSafe: vm.showsSafe)
                     .frame(height: 160)
                 Spacer()
             }
@@ -477,7 +477,7 @@ struct ShieldDashboardView: View {
                     .font(.system(size: 20, weight: .bold, design: .rounded))
                     .foregroundColor(inkPrimary)
 
-                if !vm.snapshot.isSafe {
+                if !vm.showsSafe {
                     let chipText: String = {
                         if vm.isShowingCalmNetworkTransition {
                             return vm.networkPhase == .offline ? "未联网" : "切换网络中"
@@ -490,7 +490,7 @@ struct ShieldDashboardView: View {
                     }()
                     let chipTone: ShieldTone = {
                         if vm.isShowingCalmNetworkTransition {
-                            return vm.networkPhase == .settling ? .info : .warn
+                            return vm.isCalmSettling ? .info : .warn
                         }
                         return accentColor == dangerRed ? .danger : .warn
                     }()

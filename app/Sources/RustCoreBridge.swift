@@ -223,6 +223,10 @@ enum RustCoreBridge {
         return try? JSONDecoder().decode(SetupReportModel.self, from: data)
     }
 
+    static func preemptProbes() {
+        CoreWorkerClient.shared.preemptProbes()
+    }
+
     static func fetchGateDaemonStatus() -> ProxyGateStatusModel? {
         CoreWorkerClient.shared.fetchGateDaemonStatus()
     }

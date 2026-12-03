@@ -6,14 +6,13 @@ use crate::aegis_install::mark_aegis_running;
 use crate::autopilot::ensure_protection;
 use crate::config::ShieldConfig;
 use crate::detect::detect_environment;
-use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status_brief, send_gate_control};
 use crate::guard::{
     audit_local_defenses, hide_original_claude_app, kill_claude_sessions,
     spawn_hardened_claude_desktop, LaunchDesktopOutcome,
 };
 use crate::patrol::run_daily_patrol;
 use crate::pf_guard::pf_guard_status;
-use crate::probe::ProbePool;
+use crate::probe::{ProbePool, ProbePreempt};
 use crate::profiles::{
     delete_profile, load_profiles, switch_active_profile, upsert_profile, ProfileUpsertInput,
 };
@@ -22,7 +21,7 @@ use crate::worker::{should_flush_telemetry_cache, telemetry_cache_signature};
 use crate::{build_telemetry_payload, evaluate_gate_with_probes};
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 enum EngineJob {
@@ -30,6 +29,8 @@ enum EngineJob {
         light: bool,
         reset_pool: bool,
         skip_api: bool,
+        /// `ProbePreempt::mark` at enqueue time: a later urgent check supersedes this routine tick.
+        mark: u64,
         reply: mpsc::SyncSender<Option<String>>,
     },
     Gate {
@@ -61,6 +62,7 @@ enum EngineJob {
 
 struct FfiEngine {
     tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<EngineJob>>>,
+    preempt: Arc<ProbePreempt>,
 }
 
 impl FfiEngine {
@@ -68,6 +70,7 @@ impl FfiEngine {
         static ENGINE: OnceLock<FfiEngine> = OnceLock::new();
         ENGINE.get_or_init(|| Self {
             tx: Mutex::new(None),
+            preempt: Arc::new(ProbePreempt::default()),
         })
     }
 
@@ -80,6 +83,7 @@ impl FfiEngine {
         }
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<EngineJob>();
+        let preempt = Arc::clone(&self.preempt);
         let spawn_ok = std::thread::Builder::new()
             .name("claude-shield-core-rt".to_string())
             .spawn(move || {
@@ -101,6 +105,7 @@ impl FfiEngine {
                                 light,
                                 reset_pool,
                                 skip_api,
+                                mark,
                                 reply,
                             } => {
                                 let cfg = ShieldConfig::load_cached();
@@ -109,9 +114,14 @@ impl FfiEngine {
                                     audit_local_defenses(&cfg_for_def)
                                 });
                                 let net = if light {
-                                    pool.probe_light_opts(&cfg, reset_pool, skip_api).await
+                                    pool.probe_light_preemptible(&cfg, reset_pool, skip_api, &preempt, mark).await
                                 } else {
-                                    pool.probe_full(&cfg, reset_pool).await
+                                    Some(pool.probe_full(&cfg, reset_pool).await)
+                                };
+                                let Some(net) = net else {
+                                    // Superseded by an urgent post-change check queued right behind it.
+                                    let _ = reply.send(None);
+                                    continue;
                                 };
                                 let defenses = def_task
                                     .await
@@ -243,7 +253,7 @@ impl FfiEngine {
     }
 }
 
-fn into_raw_c_string(opt: Option<String>) -> *mut c_char {
+pub(crate) fn into_raw_c_string(opt: Option<String>) -> *mut c_char {
     let Some(s) = opt else {
         return ptr::null_mut();
     };
@@ -257,7 +267,7 @@ fn into_raw_c_string(opt: Option<String>) -> *mut c_char {
         .unwrap_or(ptr::null_mut())
 }
 
-fn ffi_catch_ptr<F: FnOnce() -> *mut c_char>(f: F) -> *mut c_char {
+pub(crate) fn ffi_catch_ptr<F: FnOnce() -> *mut c_char>(f: F) -> *mut c_char {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(ptr::null_mut())
 }
 
@@ -282,7 +292,7 @@ fn send_engine_job_json(make_job: impl FnOnce(mpsc::SyncSender<Option<String>>) 
 
 /// # Safety
 /// `ptr` must be null or point to a valid NUL-terminated C string.
-unsafe fn c_str_opt<'a>(ptr: *const c_char) -> Option<&'a str> {
+pub(crate) unsafe fn c_str_opt<'a>(ptr: *const c_char) -> Option<&'a str> {
     if ptr.is_null() {
         return None;
     }
@@ -312,8 +322,20 @@ pub extern "C" fn claude_shield_telemetry_json(
     skip_api: bool,
 ) -> *mut c_char {
     ffi_catch_ptr(|| {
-        send_engine_job_json(|reply| EngineJob::Telemetry { light, reset_pool, skip_api, reply })
+        let engine = FfiEngine::global();
+        if reset_pool {
+            engine.preempt.fire();
+        }
+        let mark = engine.preempt.mark();
+        send_engine_job_json(|reply| EngineJob::Telemetry { light, reset_pool, skip_api, mark, reply })
     })
+}
+
+/// Supersede the routine light tick in flight (returns NULL to its caller) so the urgent check the
+/// app is about to queue starts immediately. Never cancels reset/full probes or gate checks.
+#[no_mangle]
+pub extern "C" fn claude_shield_preempt_probes() {
+    ffi_catch_unit(|| FfiEngine::global().preempt.fire());
 }
 
 /// Synchronous zero-fork local defense audit (< 1ms directly on caller's background thread).
@@ -327,7 +349,10 @@ pub extern "C" fn claude_shield_defenses_json() -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn claude_shield_gate_json(reset_pool: bool) -> *mut c_char {
-    ffi_catch_ptr(|| send_engine_job_json(|reply| EngineJob::Gate { reset_pool, reply }))
+    ffi_catch_ptr(|| {
+        FfiEngine::global().preempt.fire();
+        send_engine_job_json(|reply| EngineJob::Gate { reset_pool, reply })
+    })
 }
 
 #[no_mangle]
@@ -408,39 +433,6 @@ pub extern "C" fn claude_shield_reset_pool() -> bool {
             return false;
         }
         reply_rx.recv().unwrap_or(false)
-    })
-}
-
-#[no_mangle]
-pub extern "C" fn claude_shield_gate_daemon_status_json() -> *mut c_char {
-    ffi_catch_ptr(|| {
-        let cfg = ShieldConfig::load_cached();
-        into_raw_c_string(serde_json::to_string(&query_gate_status_brief(&cfg)).ok())
-    })
-}
-
-/// Control the 0ms Fail-Closed Proxy Gate daemon synchronously over local Unix IPC.
-///
-/// # Safety
-/// `action` and `reason` must either be null or valid NUL-terminated UTF-8 C strings.
-#[no_mangle]
-pub unsafe extern "C" fn claude_shield_gate_daemon_control_json(
-    action: *const c_char,
-    reason: *const c_char,
-) -> *mut c_char {
-    ffi_catch_ptr(|| {
-        let cfg = ShieldConfig::load_cached();
-        let act = unsafe { c_str_opt(action) }.unwrap_or("status");
-        let rsn = unsafe { c_str_opt(reason) };
-        let out = match act {
-            "start" => ensure_gate_daemon_started(&cfg),
-            "status" => Ok(query_gate_status_brief(&cfg)),
-            other => send_gate_control(&cfg, other, rsn),
-        };
-        match out {
-            Ok(st) => into_raw_c_string(serde_json::to_string(&st).ok()),
-            Err(_) => into_raw_c_string(serde_json::to_string(&query_gate_status_brief(&cfg)).ok()),
-        }
     })
 }
 

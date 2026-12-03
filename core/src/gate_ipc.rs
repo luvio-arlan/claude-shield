@@ -43,6 +43,12 @@ pub struct ProxyGateStatus {
     pub telemetry_block_enabled: bool,
     pub daemon_pid: Option<u32>,
     pub recent_audit: Vec<GateAuditEntry>,
+    /// Claude connections the upstream proxy refused or could not reach (lifetime counter).
+    #[serde(default)]
+    pub upstream_errors: u64,
+    /// The latest upstream dial failed and no tunnel has succeeded since: the node looks down.
+    #[serde(default)]
+    pub upstream_failing: bool,
 }
 
 impl ProxyGateStatus {
@@ -60,6 +66,8 @@ impl ProxyGateStatus {
             telemetry_block_enabled: cfg.gate_block_telemetry,
             daemon_pid: None,
             recent_audit: Vec::new(),
+            upstream_errors: 0,
+            upstream_failing: false,
         }
     }
 }
@@ -151,6 +159,63 @@ pub fn query_gate_status_brief(cfg: &ShieldConfig) -> ProxyGateStatus {
         Ok(_) => query_gate_status(cfg),
         Err(_) => ProxyGateStatus::stopped(cfg),
     }
+}
+
+/// Push subscription to the gate daemon (`watch`): `next_status` blocks (no polling, no wakeups)
+/// until the daemon pushes a mode change, an upstream health flip, or its 20s heartbeat.
+/// Any `Err` means the daemon is gone or restarted; the caller reconnects with backoff.
+pub struct GateWatch {
+    #[cfg(unix)]
+    reader: BufReader<UnixStream>,
+    #[cfg(windows)]
+    inner: crate::platform::windows::ipc_win::WatchPipe,
+}
+
+/// Read deadline: well past the daemon's 20s heartbeat, so silence means a hung or dead peer.
+pub const GATE_WATCH_STALE_AFTER: Duration = Duration::from_secs(45);
+const GATE_WATCH_LINE_CAP: u64 = 64 * 1024;
+
+fn watch_request() -> GateControlRequest {
+    GateControlRequest { cmd: "watch".to_string(), reason: None, upstream_port: None, telemetry_block_enabled: None }
+}
+
+impl GateWatch {
+    #[cfg(unix)]
+    pub fn open(cfg: &ShieldConfig) -> Result<Self, String> {
+        let path = cfg.gate_socket_path();
+        let mut stream = UnixStream::connect(&path).map_err(|e| format!("无法连接本地断线保护 IPC ({}): {}", path.display(), e))?;
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+        let _ = stream.set_read_timeout(Some(GATE_WATCH_STALE_AFTER));
+        let line = serde_json::to_string(&watch_request()).map_err(|e| e.to_string())?;
+        stream.write_all(format!("{}\n", line).as_bytes()).map_err(|e| format!("发送指令失败: {}", e))?;
+        Ok(Self { reader: BufReader::new(stream) })
+    }
+
+    #[cfg(windows)]
+    pub fn open(cfg: &ShieldConfig) -> Result<Self, String> {
+        crate::platform::windows::ipc_win::WatchPipe::open(&cfg.gate_socket_path(), &watch_request()).map(|inner| Self { inner })
+    }
+
+    pub fn next_status(&mut self) -> Result<ProxyGateStatus, String> {
+        #[cfg(unix)]
+        let line = {
+            let mut line = String::new();
+            let n = (&mut self.reader).take(GATE_WATCH_LINE_CAP).read_line(&mut line).map_err(|e| e.to_string())?;
+            if n == 0 || !line.ends_with('\n') {
+                return Err("断线保护推送通道已关闭".into());
+            }
+            line
+        };
+        #[cfg(windows)]
+        let line = self.inner.next_line(GATE_WATCH_LINE_CAP as usize)?;
+        parse_watch_line(&line)
+    }
+}
+
+fn parse_watch_line(line: &str) -> Result<ProxyGateStatus, String> {
+    serde_json::from_str::<GateControlResponse>(line.trim())
+        .map(|r| r.status)
+        .map_err(|e| format!("解析推送失败: {}", e))
 }
 
 /// Enable OS TCP keepalive (60s idle) so half-open tunnels after proxy restarts reclaim permits/buffers.

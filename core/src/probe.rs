@@ -655,7 +655,7 @@ pub(crate) fn is_connection_fresh(last_used: Option<Instant>, now: Instant) -> b
         .unwrap_or(false)
 }
 
-pub use crate::probe_pool::ProbePool;
+pub use crate::probe_pool::{ProbePool, ProbePreempt};
 
 /// Full telemetry network probe for Menu Bar Radar (all channels + calibrated Anthropic API 1-RTT)
 pub async fn full_telemetry_probe(cfg: &ShieldConfig) -> NetworkProbeResult {

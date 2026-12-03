@@ -115,7 +115,10 @@ pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
         "system_sleep" => Some("wake"),
         "ip_drift" | "region_banned" => Some("drift"),
         "upstream_down" | "tun_lost" => Some("offline"),
-        "profile_switch" | "node_switch" | "space_switch" | "space_probe" | "space_purify" | "shutdown" | "uninstall" | "manual_pause" => None,
+        // `exit_verifying`: trip-first hold while a just-changed route is re-verified (~1 RTT). Not an
+        // incident by itself; if the probe confirms drift, the escalation below logs the real trip.
+        "profile_switch" | "node_switch" | "space_switch" | "space_probe" | "space_purify" | "shutdown" | "uninstall" | "manual_pause"
+        | "exit_verifying" => None,
         _ => Some("unknown_exit"),
     }
 }
@@ -153,16 +156,42 @@ pub fn record_gate_transition(was_open: bool, now_open: bool, reason: Option<&st
     if !now_open {
         LAST_PAUSE_CAUSE.store(encode_cause(leak_cause(reason)), Ordering::Relaxed);
     }
+    let pending = LOGGED_TRIP_PENDING.load(Ordering::Relaxed);
+    let (event, next_pending) = gate_transition_event(was_open, now_open, pending, reason);
+    LOGGED_TRIP_PENDING.store(next_pending, Ordering::Relaxed);
+    match event {
+        Some(GateTransitionEvent::Trip(detail)) => record(kind::GATE_TRIP, detail, 1),
+        Some(GateTransitionEvent::Restore) => record(kind::GATE_RESTORE, "", 1),
+        None => {}
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum GateTransitionEvent {
+    Trip(&'static str),
+    Restore,
+}
+
+/// Pure timeline decision: `(event to log, trip-pending afterwards)`.
+fn gate_transition_event(
+    was_open: bool,
+    now_open: bool,
+    pending: bool,
+    reason: Option<&str>,
+) -> (Option<GateTransitionEvent>, bool) {
     match (was_open, now_open) {
-        (true, false) => {
-            let detail = trip_detail(reason);
-            LOGGED_TRIP_PENDING.store(detail.is_some(), Ordering::Relaxed);
-            if let Some(detail) = detail {
-                record(kind::GATE_TRIP, detail, 1);
-            }
-        }
-        (false, true) if LOGGED_TRIP_PENDING.swap(false, Ordering::Relaxed) => record(kind::GATE_RESTORE, "", 1),
-        _ => {}
+        (true, false) => match trip_detail(reason) {
+            Some(detail) => (Some(GateTransitionEvent::Trip(detail)), true),
+            None => (None, false),
+        },
+        (false, true) => (pending.then_some(GateTransitionEvent::Restore), false),
+        // Already closed without a logged incident (verifying hold, manual pause) and now a protective
+        // trip lands on top: that is the incident, so the timeline must still show it.
+        (false, false) if !pending => match trip_detail(reason) {
+            Some(detail) => (Some(GateTransitionEvent::Trip(detail)), true),
+            None => (None, false),
+        },
+        _ => (None, pending),
     }
 }
 
@@ -603,6 +632,20 @@ mod tests {
     }
 
     #[test]
+    fn verifying_hold_is_silent_but_confirmed_drift_on_top_is_logged_once() {
+        use GateTransitionEvent::*;
+        // Trip-first hold, then the probe verifies: nothing on the timeline.
+        assert_eq!(gate_transition_event(true, false, false, Some("exit_verifying")), (None, false));
+        assert_eq!(gate_transition_event(false, true, false, None), (None, false));
+        // Hold, then drift confirmed: one trip, then one restore.
+        assert_eq!(gate_transition_event(false, false, false, Some("ip_drift")), (Some(Trip("drift")), true));
+        assert_eq!(gate_transition_event(false, false, true, Some("upstream_down")), (None, true));
+        assert_eq!(gate_transition_event(false, true, true, None), (Some(Restore), false));
+        // Plain trip from open is unchanged.
+        assert_eq!(gate_transition_event(true, false, false, Some("tun_lost")), (Some(Trip("offline")), true));
+    }
+
+    #[test]
     fn trip_mapping_and_purity_threshold() {
         assert_eq!(trip_detail(Some("system_sleep")), Some("wake"));
         assert_eq!(trip_detail(Some("region_banned")), Some("drift"));
@@ -610,6 +653,7 @@ mod tests {
         assert_eq!(trip_detail(Some("profile_switch")), None);
         assert_eq!(trip_detail(Some("space_switch")), None);
         assert_eq!(trip_detail(Some("space_probe")), None);
+        assert_eq!(trip_detail(Some("exit_verifying")), None);
         assert_eq!(trip_detail(Some("weird")), Some("unknown_exit"));
         assert_eq!(purity_change_detail(None, 80, "A"), None);
         assert_eq!(purity_change_detail(Some((85, "A")), 80, "A"), None);

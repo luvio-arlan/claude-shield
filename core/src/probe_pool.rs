@@ -7,7 +7,42 @@ use crate::probe::{
 };
 use crate::purity_score::is_region_supported;
 use reqwest::Client;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
+use tokio::sync::Notify;
+
+/// Lets an urgent post-change check supersede a routine light tick that is still in flight, so an
+/// exit verdict never queues behind a stale probe (or a 4.5s timeout on a node that just died).
+/// Urgent / reset / full probes are never cancelled; a superseded tick reports nothing (no fake data).
+#[derive(Default)]
+pub struct ProbePreempt {
+    seq: AtomicU64,
+    notify: Notify,
+}
+
+impl ProbePreempt {
+    pub fn fire(&self) {
+        self.seq.fetch_add(1, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    /// Snapshot taken when a routine job is ENQUEUED: any `fire` after it supersedes the job.
+    pub fn mark(&self) -> u64 {
+        self.seq.load(Ordering::SeqCst)
+    }
+
+    pub async fn superseded_since(&self, mark: u64) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.seq.load(Ordering::SeqCst) != mark {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
 
 /// Returns `true` strictly when proxy + TUN channels have both verified clean against the
 /// expected whitelist IP and neither edge reports a banned region.
@@ -264,6 +299,26 @@ impl ProbePool {
         self.run_telemetry_cycle(cfg, reset_pool, false, skip_api).await
     }
 
+    /// Routine light tick that yields to any urgent check fired after `mark` (`None` = superseded).
+    /// `reset_pool` ticks are themselves the urgent post-change verdict and always run to completion.
+    pub async fn probe_light_preemptible(
+        &mut self,
+        cfg: &ShieldConfig,
+        reset_pool: bool,
+        skip_api: bool,
+        preempt: &ProbePreempt,
+        mark: u64,
+    ) -> Option<NetworkProbeResult> {
+        if reset_pool {
+            return Some(self.probe_light_opts(cfg, true, skip_api).await);
+        }
+        tokio::select! {
+            biased;
+            _ = preempt.superseded_since(mark) => None,
+            net = self.probe_light_opts(cfg, false, skip_api) => Some(net),
+        }
+    }
+
     pub async fn probe_light(&mut self, cfg: &ShieldConfig, reset_pool: bool) -> NetworkProbeResult {
         self.run_telemetry_cycle(cfg, reset_pool, false, false).await
     }
@@ -300,6 +355,27 @@ impl ProbePool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn preempt_supersedes_only_jobs_enqueued_before_the_urgent_fire() {
+        let p = ProbePreempt::default();
+        let routine = p.mark();
+        // Nothing urgent yet: a routine tick keeps running.
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), p.superseded_since(routine)).await.is_err());
+        p.fire();
+        // Fired while the routine tick was queued or in flight: it yields immediately.
+        tokio::time::timeout(std::time::Duration::from_millis(20), p.superseded_since(routine)).await.unwrap();
+        // A tick enqueued after the urgent check is not cancelled by it.
+        let later = p.mark();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), p.superseded_since(later)).await.is_err());
+        // A fire while awaiting wakes the waiter.
+        let waiter = async { p.superseded_since(later).await };
+        let firer = async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            p.fire();
+        };
+        tokio::time::timeout(std::time::Duration::from_millis(200), async { tokio::join!(waiter, firer) }).await.unwrap();
+    }
 
     fn sample_channel(ip: &str, loc: Option<&str>, reachable: bool) -> ChannelProbe {
         ChannelProbe {

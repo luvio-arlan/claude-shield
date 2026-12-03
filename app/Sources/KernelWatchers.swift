@@ -157,6 +157,10 @@ final class MihomoEventMonitor: @unchecked Sendable {
     private var consecutiveControllerFailures: Int = 0
     private var onProxyStateChanged: (@Sendable (String) -> Void)?
     private var onProxyInfoUpdated: (@Sendable (MihomoProxyState) -> Void)?
+    private var onRouteChanged: (@Sendable () -> Void)?
+    private var lastRouteKey: String?
+    private var boundGroup: String?
+    private var activeTraffic = false
     private var isActive = false
     private var isPaused = false
     private var isLowPower = false
@@ -164,12 +168,14 @@ final class MihomoEventMonitor: @unchecked Sendable {
 
     func start(
         onInfoUpdated: (@Sendable (MihomoProxyState) -> Void)? = nil,
+        onRouteChanged: (@Sendable () -> Void)? = nil,
         onChange: @escaping @Sendable (String) -> Void
     ) {
         queue.async { [weak self] in
             guard let self else { return }
             self.stopLocked()
             self.onProxyInfoUpdated = onInfoUpdated
+            self.onRouteChanged = onRouteChanged
             self.onProxyStateChanged = onChange
             self.isActive = true
             self.isPaused = false
@@ -196,8 +202,8 @@ final class MihomoEventMonitor: @unchecked Sendable {
                     self.consecutiveControllerFailures = 0
                     self.refreshControllerDiscoveryLocked()
                     self.startControllerLoopLocked()
-                    self.pollLoopbackControllerAsyncLocked(emitChange: false)
-                    self.onProxyStateChanged?("vnode:\(label)")
+                    // One read decides: a route change trips first; anything else is a plain refresh.
+                    self.pollLoopbackControllerAsyncLocked(emitChange: false, notifyLabel: "vnode:\(label)")
                 }
                 if watcher.start() {
                     watchers.append(watcher)
@@ -247,6 +253,54 @@ final class MihomoEventMonitor: @unchecked Sendable {
         }
     }
 
+    /// Which selector group carries Claude (active space binding) and whether Claude traffic is live:
+    /// live traffic tightens the controller check to 2s so silent URLTest/Fallback switches trip fast.
+    func setRouteContext(boundGroup: String?, activeTraffic: Bool) {
+        let group = boundGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
+        queue.async { [weak self] in
+            guard let self, self.isActive else { return }
+            let groupChanged = self.boundGroup != group
+            let cadenceChanged = self.activeTraffic != activeTraffic
+            self.boundGroup = (group?.isEmpty ?? true) ? nil : group
+            self.activeTraffic = activeTraffic
+            if groupChanged { self.lastRouteKey = nil }
+            if cadenceChanged && !self.isPaused { self.startControllerLoopLocked() }
+        }
+    }
+
+    /// The app itself just switched the route (one-click reconnect): adopt it as the baseline so the
+    /// watcher does not report the same change again and restart verification, then continue.
+    func adoptCurrentRoute(then: @escaping @Sendable () -> Void) {
+        queue.async { [weak self] in
+            guard let self, self.isActive, self.controllerAvailable else { then(); return }
+            let cfg = Self.parseJSON(Self.getBody("/configs"))
+            let selections = CoreWorkerClient.shared.mihomoSelections()
+            if let cfg { self.lastRouteKey = Self.routeKey(config: cfg, selections: selections, boundGroup: self.boundGroup) }
+            then()
+        }
+    }
+
+    /// Everything that decides which exit Claude rides: mode, TUN, port and the selection chain from
+    /// the bound group (or GLOBAL in global mode). With no bound group in rule mode we cannot know
+    /// Claude's group, so unrelated auto-select flips must NOT cut live sessions; the exit probe
+    /// (4s while Claude runs) still catches real drift.
+    static func routeKey(config json: [String: Any], selections: [String: String]?, boundGroup: String?) -> String {
+        let mode = ((json["mode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let tun = ((json["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        let port = (json["mixed-port"] as? Int) ?? 0
+        let sel = selections ?? [:]
+        var chain: [String] = []
+        if let start = mode == "global" ? "GLOBAL" : boundGroup {
+            var cur = start
+            var seen = Set<String>()
+            while let next = sel[cur], !next.isEmpty, seen.insert(cur).inserted, chain.count < 8 {
+                chain.append("\(cur)=\(next)")
+                cur = next
+            }
+        }
+        return "\(mode)|\(tun)|\(port)|\(chain.joined(separator: ";"))"
+    }
+
     func stop() {
         queue.sync {
             stopLocked()
@@ -272,6 +326,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
         lastConfigDigest = nil
         lastSelections = nil
         lastProxyState = .unknown
+        lastRouteKey = nil
         consecutiveControllerFailures = 0
     }
 
@@ -297,6 +352,9 @@ final class MihomoEventMonitor: @unchecked Sendable {
             leewayMs = 1000
         } else if isWaitingForRecovery {
             intervalMs = 1500
+            leewayMs = 300
+        } else if activeTraffic {
+            intervalMs = 2000
             leewayMs = 300
         } else {
             intervalMs = 6000
@@ -336,11 +394,18 @@ final class MihomoEventMonitor: @unchecked Sendable {
         return (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
     }
 
-    private func pollLoopbackControllerAsyncLocked(emitChange: Bool) {
-        guard isActive, !isPaused, !isPollingController else { return }
+    private func pollLoopbackControllerAsyncLocked(emitChange: Bool, notifyLabel: String? = nil) {
+        guard isActive, !isPaused else { return }
+        guard !isPollingController else {
+            if let notifyLabel { onProxyStateChanged?(notifyLabel) }
+            return
+        }
         if !controllerAvailable {
             refreshControllerDiscoveryLocked()
-            guard controllerAvailable else { return }
+            guard controllerAvailable else {
+                if let notifyLabel { onProxyStateChanged?(notifyLabel) }
+                return
+            }
             consecutiveControllerFailures = 0
             startControllerLoopLocked()
         }
@@ -368,6 +433,10 @@ final class MihomoEventMonitor: @unchecked Sendable {
             guard let self else { return }
             self.isPollingController = false
             guard self.isActive, !self.isPaused else { return }
+            var routeFired = false
+            defer {
+                if !routeFired, let notifyLabel { self.onProxyStateChanged?(notifyLabel) }
+            }
 
             guard let rawCfg = configBody else {
                 self.consecutiveControllerFailures += 1
@@ -412,6 +481,15 @@ final class MihomoEventMonitor: @unchecked Sendable {
                 self.onProxyInfoUpdated?(proxyState)
             }
             let fp = "\(mode)|\(tunEnabled)|\(mixedPort)|\(selectedNodes.joined(separator: ";"))"
+            let routeKey = Self.routeKey(config: json, selections: selections, boundGroup: self.boundGroup)
+            let routeChanged = self.lastRouteKey.map { $0 != routeKey } ?? false
+            self.lastRouteKey = routeKey
+            if routeChanged, let onRoute = self.onRouteChanged {
+                self.lastControllerFingerprint = fp
+                routeFired = true
+                onRoute() // trip first: the gate closes before the new exit is measured
+                return
+            }
 
             if let prev = self.lastControllerFingerprint, prev != fp {
                 self.lastControllerFingerprint = fp

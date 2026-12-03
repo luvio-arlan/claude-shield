@@ -274,6 +274,38 @@ export function ShieldProvider({
       .catch(() => undefined);
   }, [bridge, refreshAll, refreshEvents, refreshPurity, refreshSelectorGroups]);
 
+  // Live radar: the backend pushes every verdict and gate change (route / node / gate events),
+  // so the page flips the moment the exit breaks or recovers instead of waiting for a refresh.
+  useEffect(() => {
+    let active = true;
+    const disposers: Array<() => void> = [];
+    const keep = (unsub: () => void) => {
+      if (active) disposers.push(unsub);
+      else unsub();
+    };
+    void bridge
+      .subscribe<TelemetryJson>("telemetry-updated", (tel) => {
+        if (!active) return;
+        setSnapshot(tel);
+        setLoginAutoStart(tel.defenses.login_item_enabled);
+      })
+      .then(keep);
+    void bridge
+      .subscribe<ProxyGateStatus>("gate-updated", (gate) => {
+        if (active) setGateStatus(gate);
+      })
+      .then(keep);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refreshAll();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", onVisible);
+      disposers.forEach((d) => d());
+    };
+  }, [bridge, refreshAll]);
+
   const boardSnapshot = useMemo(
     () => buildGuardianBoardSnapshot(events, weeklySummary),
     [events, weeklySummary],

@@ -1,5 +1,5 @@
 use crate::config::ShieldConfig;
-use crate::http_single::{http_request_body_len, read_http_head, relay_until_cut, single_request_payload, HttpHead};
+use crate::http_single::{await_first_reply, http_request_body_len, read_http_head, relay_until_cut, single_request_payload, FirstReply, HttpHead};
 use crate::gate_ipc::{
     enable_tcp_keepalive, GateControlRequest, GateControlResponse, ModePersistWorker,
     ProxyGateStatus,
@@ -7,7 +7,7 @@ use crate::gate_ipc::{
 pub use crate::gate_policy::GateMode;
 use crate::gate_policy::{
     abort_tcp_stream, accept_error_backoff, dial_upstream_connect, extract_http_target_host_port, format_mode_state_line,
-    format_recent_audit, push_audit, is_blocked_telemetry_host, is_self_loop_target, is_valid_proxy_host,
+    format_recent_audit, push_audit, is_blocked_telemetry_host, is_claude_service_host, is_self_loop_target, is_valid_proxy_host,
     pack_ctrl, parse_socks5_connect_request, persist_mode_atomic,
     sanitize_header_value, send_socks5_reply, unpack_ctrl,
     write_all_or_cut, RawAuditEntry,
@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -51,6 +51,11 @@ pub struct GateRuntime {
     total_allowed: AtomicU64,
     blocked_telemetry: AtomicU64,
     blocked_fail_closed: AtomicU64,
+    upstream_errors: AtomicU64,
+    upstream_failing: AtomicBool,
+    /// Bumped on every mode change and upstream health flip; `watch` subscribers push on change.
+    signal_tx: watch::Sender<u64>,
+    watchers: AtomicUsize,
     audit_log: Mutex<VecDeque<RawAuditEntry>>,
 }
 
@@ -89,6 +94,7 @@ impl GateRuntime {
     ) -> Arc<Self> {
         let (cut_tx, _) = watch::channel(0u64);
         let (shutdown_tx, _) = watch::channel(false);
+        let (signal_tx, _) = watch::channel(0u64);
         Arc::new(Self {
             gate_port,
             packed_ctrl: AtomicU64::new(pack_ctrl(initial_mode, upstream_port, telemetry_block_enabled)),
@@ -103,6 +109,10 @@ impl GateRuntime {
             total_allowed: AtomicU64::new(0),
             blocked_telemetry: AtomicU64::new(0),
             blocked_fail_closed: AtomicU64::new(0),
+            upstream_errors: AtomicU64::new(0),
+            upstream_failing: AtomicBool::new(false),
+            signal_tx,
+            watchers: AtomicUsize::new(0),
             audit_log: Mutex::new(VecDeque::with_capacity(MAX_AUDIT_ENTRIES)),
         })
     }
@@ -158,6 +168,7 @@ impl GateRuntime {
         }
         crate::shield_events::record_gate_transition(prev.is_open(), mode.is_open(), stored_reason.as_deref());
         self.event_notify.notify_one();
+        self.bump_signal();
     }
 
     pub fn reload_policy(&self, upstream_port: Option<u16>, telemetry_block: Option<bool>) {
@@ -181,6 +192,7 @@ impl GateRuntime {
             if let Ok(mut g) = self.reason.write() { g.clone_from(&stored_reason); }
             crate::shield_events::record_gate_transition(prev.is_open(), mode.is_open(), stored_reason.as_deref());
             self.event_notify.notify_one();
+            self.bump_signal();
             self.mode_state_path.as_ref().map(|path| {
                 let boot = crate::pf_guard::current_boot_session_uuid();
                 let bytes = format_mode_state_line(&boot, mode, stored_reason.as_deref()).into_bytes();
@@ -198,6 +210,29 @@ impl GateRuntime {
 
     pub(crate) fn event_notify(&self) -> Arc<Notify> { Arc::clone(&self.event_notify) }
 
+    pub(crate) fn subscribe_signal(&self) -> watch::Receiver<u64> { self.signal_tx.subscribe() }
+
+    pub(crate) fn watcher_slots(&self) -> &AtomicUsize { &self.watchers }
+
+    #[inline]
+    fn bump_signal(&self) { self.signal_tx.send_modify(|g| *g = g.wrapping_add(1)); }
+
+    /// Real Claude traffic is the cheapest health probe: a failed upstream dial is pushed to the
+    /// radar at once (it re-verifies the exit instead of waiting for its next poll tick).
+    fn note_upstream_error(&self) {
+        self.upstream_errors.fetch_add(1, Ordering::Relaxed);
+        self.upstream_failing.store(true, Ordering::Relaxed);
+        self.bump_signal();
+    }
+
+    /// First node reply after failures: the exit carries Claude again, push so the radar recovers now.
+    #[inline]
+    fn note_upstream_ok(&self) {
+        if self.upstream_failing.swap(false, Ordering::Relaxed) {
+            self.bump_signal();
+        }
+    }
+
     #[inline]
     fn inc_fail_closed(&self) { self.blocked_fail_closed.fetch_add(1, Ordering::Relaxed); self.event_notify.notify_one(); }
 
@@ -209,10 +244,16 @@ impl GateRuntime {
     pub fn trigger_shutdown(&self) {
         let _ = self.update_ctrl(|_, up, tb| (GateMode::Paused, up, tb));
         self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
+        self.bump_signal();
         let _ = self.shutdown_tx.send(true);
     }
 
     pub fn record_audit(&self, host: &str, port: u16, protocol: &'static str, action: &'static str) {
+        // Local proxy unreachable. NOT "allowed" for health: the local proxy answers `200`
+        // before dialing the node, so only the node's first byte proves recovery.
+        if action == "upstream_error" {
+            self.note_upstream_error();
+        }
         push_audit(&self.audit_log, MAX_AUDIT_ENTRIES, host, port, protocol, action);
     }
 
@@ -248,6 +289,8 @@ impl GateRuntime {
             telemetry_block_enabled,
             daemon_pid: Some(std::process::id()),
             recent_audit,
+            upstream_errors: self.upstream_errors.load(Ordering::Relaxed),
+            upstream_failing: self.upstream_failing.load(Ordering::Relaxed),
         }
     }
 
@@ -264,17 +307,32 @@ impl GateRuntime {
     }
 }
 
+/// `health_probe`: a Claude-host tunnel whose node has not answered yet (`trailing` was empty).
+/// Its first reply is the cheapest, fastest node-health signal there is: real Claude traffic.
 async fn relay_with_zero_ms_cut(
     rt: Arc<GateRuntime>,
-    client: TcpStream,
-    upstream: TcpStream,
-    cut_rx: watch::Receiver<u64>,
+    mut client: TcpStream,
+    mut upstream: TcpStream,
+    mut cut_rx: watch::Receiver<u64>,
     single_request_body: Option<u64>,
+    health_probe: bool,
 ) {
     if !rt.fast_control().0.is_open() {
         abort_tcp_stream(client);
         abort_tcp_stream(upstream);
         return;
+    }
+    if health_probe {
+        match await_first_reply(&mut client, &mut upstream, &mut cut_rx).await {
+            FirstReply::Answered => rt.note_upstream_ok(),
+            FirstReply::DiedSilent => return rt.note_upstream_error(),
+            FirstReply::Cut => {
+                abort_tcp_stream(client);
+                abort_tcp_stream(upstream);
+                return;
+            }
+            FirstReply::Unknown => {}
+        }
     }
     relay_until_cut(client, upstream, cut_rx, single_request_body, &rt.active_tunnels, COPY_BUF_SIZE).await;
 }
@@ -353,7 +411,11 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
                 }
                 rt.total_allowed.fetch_add(1, Ordering::Relaxed);
                 rt.record_audit(&host, port, "CONNECT", "allowed");
-                relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None).await;
+                let claude = is_claude_service_host(&host);
+                if claude && !trailing.is_empty() {
+                    rt.note_upstream_ok(); // the node already answered inside the proxy's reply
+                }
+                relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty()).await;
             }
             Some(Err(_)) => {
                 rt.record_audit(&host, port, "CONNECT", "upstream_error");
@@ -398,7 +460,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         }
         rt.total_allowed.fetch_add(1, Ordering::Relaxed);
         rt.record_audit(&host, port, "HTTP", "allowed");
-        relay_with_zero_ms_cut(rt, client, upstream, cut_rx, Some(body_left)).await;
+        relay_with_zero_ms_cut(rt, client, upstream, cut_rx, Some(body_left), false).await;
     }
 }
 
@@ -463,7 +525,11 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
             }
             rt.total_allowed.fetch_add(1, Ordering::Relaxed);
             rt.record_audit(&host, port, "SOCKS5", "allowed");
-            relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None).await;
+            let claude = is_claude_service_host(&host);
+            if claude && !trailing.is_empty() {
+                rt.note_upstream_ok(); // the node already answered inside the proxy's reply
+            }
+            relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty()).await;
         }
         Some(Err(_)) => {
             rt.record_audit(&host, port, "SOCKS5", "upstream_error");
@@ -498,6 +564,10 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
     }
 
     let resp = match serde_json::from_str::<GateControlRequest>(line.trim()) {
+        Ok(req) if req.cmd == "watch" => {
+            crate::gate_watch::serve_watch(reader, write_half, &rt).await;
+            return;
+        }
         Ok(req) => {
             let mut ok = true;
             let mut err = None;
@@ -634,108 +704,5 @@ pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn unique_sock(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        std::env::temp_dir().join(format!("claude-shield-gate-{}-{}.sock", tag, nanos))
-    }
-
-    async fn spawn_mock_upstream_proxy() -> u16 {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            while let Ok((mut s, _)) = listener.accept().await {
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 1024];
-                    if matches!(s.read(&mut buf).await, Ok(n) if n > 0) {
-                        let _ = s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await;
-                        let mut echo = [0u8; 256];
-                        while let Ok(m) = s.read(&mut echo).await {
-                            if m == 0 || s.write_all(&echo[..m]).await.is_err() { break; }
-                        }
-                    }
-                });
-            }
-        });
-        port
-    }
-
-    async fn spawn_gate_for_test(tag: &str) -> (u16, Arc<GateRuntime>, tokio::task::JoinHandle<()>) {
-        let upstream_port = spawn_mock_upstream_proxy().await;
-        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gate_port = tcp_listener.local_addr().unwrap().port();
-        let sock_path = unique_sock(tag);
-        let ipc_listener = ControlListener::bind(&sock_path).unwrap();
-        let rt = GateRuntime::new(gate_port, upstream_port, true);
-        let rt_srv = Arc::clone(&rt);
-        let srv = tokio::spawn(async move {
-            run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_path, rt_srv).await;
-        });
-        (gate_port, rt, srv)
-    }
-
-    #[tokio::test]
-    async fn http_connect_tunnel_forwards_blocks_telemetry_and_cuts_in_zero_ms() {
-        let (gate_port, rt, srv) = spawn_gate_for_test("connect").await;
-
-        let mut t = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
-        t.write_all(b"CONNECT statsig.anthropic.com:443 HTTP/1.1\r\nHost: statsig.anthropic.com:443\r\n\r\n").await.unwrap();
-        let mut resp = [0u8; 256];
-        let n = t.read(&mut resp).await.unwrap();
-        assert!(String::from_utf8_lossy(&resp[..n]).contains("403 Forbidden"));
-
-        let mut lp = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
-        let req = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", gate_port, gate_port);
-        lp.write_all(req.as_bytes()).await.unwrap();
-        let n = lp.read(&mut resp).await.unwrap();
-        assert!(String::from_utf8_lossy(&resp[..n]).contains("403 Forbidden"));
-
-        let mut c = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
-        c.write_all(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n").await.unwrap();
-        let n = c.read(&mut resp).await.unwrap();
-        assert!(String::from_utf8_lossy(&resp[..n]).contains("200 Connection Established"));
-
-        c.write_all(b"ping-claude").await.unwrap();
-        let mut echo = [0u8; 32];
-        let m = c.read(&mut echo).await.unwrap();
-        assert_eq!(&echo[..m], b"ping-claude");
-        rt.set_mode(GateMode::TrippedDrift, Some("ip_drift".to_string()));
-        let cut_res = tokio::time::timeout(Duration::from_millis(250), c.read(&mut echo)).await;
-        assert!(matches!(cut_res, Ok(Ok(0)) | Ok(Err(_))));
-        rt.trigger_shutdown();
-        let _ = srv.await;
-    }
-
-    #[tokio::test]
-    async fn socks5_blocks_crlf_smuggling_and_forwards_clean_domains() {
-        let (gate_port, rt, srv) = spawn_gate_for_test("socks5").await;
-        let (mut mrep, mut srep) = ([0u8; 2], [0u8; 10]);
-
-        let mut bad = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
-        bad.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
-        bad.read_exact(&mut mrep).await.unwrap();
-        let smuggled = b"evil.com\r\nX-Smuggle: 1";
-        let mut req = vec![0x05, 0x01, 0x00, 0x03, smuggled.len() as u8];
-        req.extend_from_slice(smuggled);
-        req.extend_from_slice(&443u16.to_be_bytes());
-        bad.write_all(&req).await.unwrap();
-        bad.read_exact(&mut srep).await.unwrap();
-        assert_eq!(srep[1], 0x02);
-
-        let mut c = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
-        c.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
-        c.read_exact(&mut mrep).await.unwrap();
-        let dom = b"claude.ai";
-        let mut req = vec![0x05, 0x01, 0x00, 0x03, dom.len() as u8];
-        req.extend_from_slice(dom);
-        req.extend_from_slice(&443u16.to_be_bytes());
-        c.write_all(&req).await.unwrap();
-        c.read_exact(&mut srep).await.unwrap();
-        assert_eq!(srep[1], 0x00);
-
-        rt.trigger_shutdown();
-        let _ = srv.await;
-    }
-}
+#[path = "proxy_gate_tests.rs"]
+pub(crate) mod tests;

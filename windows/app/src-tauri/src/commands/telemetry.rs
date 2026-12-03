@@ -1,7 +1,10 @@
 use super::{blocking, config, err, Reply};
 use claude_shield_core::{
-    self as core, detect, guard, patrol, probe::ProbePool, purity, GateJson, TelemetryJson,
+    self as core, detect, guard, patrol,
+    probe::{ProbePool, ProbePreempt},
+    purity, GateJson, TelemetryJson,
 };
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
@@ -10,6 +13,8 @@ enum ProbeJob {
         light: bool,
         reset: bool,
         skip_api: bool,
+        /// `ProbePreempt::mark` at enqueue: an urgent check fired later supersedes this routine tick.
+        mark: u64,
         reply: oneshot::Sender<Reply<TelemetryJson>>,
     },
     Gate {
@@ -18,7 +23,7 @@ enum ProbeJob {
     },
 }
 
-pub struct Engine(mpsc::Sender<ProbeJob>);
+pub struct Engine(mpsc::Sender<ProbeJob>, Arc<ProbePreempt>);
 
 impl Engine {
     pub fn start() -> std::io::Result<Self> {
@@ -26,6 +31,8 @@ impl Engine {
             .enable_all()
             .build()?;
         let (tx, mut rx) = mpsc::channel(16);
+        let preempt = Arc::new(ProbePreempt::default());
+        let worker_preempt = Arc::clone(&preempt);
         std::thread::Builder::new()
             .name("shield-probes".into())
             .spawn(move || {
@@ -38,6 +45,7 @@ impl Engine {
                                 light,
                                 reset,
                                 skip_api,
+                                mark,
                                 reply,
                             } => {
                                 let audit_cfg = cfg.clone();
@@ -45,9 +53,21 @@ impl Engine {
                                     guard::audit_local_defenses(&audit_cfg)
                                 });
                                 let net = if light {
-                                    pool.probe_light_opts(&cfg, reset, skip_api).await
+                                    pool.probe_light_preemptible(
+                                        &cfg,
+                                        reset,
+                                        skip_api,
+                                        &worker_preempt,
+                                        mark,
+                                    )
+                                    .await
                                 } else {
-                                    pool.probe_full(&cfg, reset).await
+                                    Some(pool.probe_full(&cfg, reset).await)
+                                };
+                                let Some(net) = net else {
+                                    // Superseded by an urgent post-change check right behind it.
+                                    let _ = reply.send(Err("superseded".into()));
+                                    continue;
                                 };
                                 let payload = defenses.await.map_err(err).map(|audit| {
                                     let t = core::build_telemetry_payload(&cfg, net, audit);
@@ -78,7 +98,11 @@ impl Engine {
                     }
                 })
             })?;
-        Ok(Self(tx))
+        Ok(Self(tx, preempt))
+    }
+    /// Supersede the routine light tick in flight (urgent route change / gate push).
+    pub fn preempt(&self) {
+        self.1.fire();
     }
     pub async fn telemetry(
         &self,
@@ -87,11 +111,16 @@ impl Engine {
         skip_api: bool,
     ) -> Reply<TelemetryJson> {
         let (reply, rx) = oneshot::channel();
+        if reset {
+            self.1.fire();
+        }
+        let mark = self.1.mark();
         self.0
             .send(ProbeJob::Telemetry {
                 light,
                 reset,
                 skip_api,
+                mark,
                 reply,
             })
             .await
@@ -100,6 +129,7 @@ impl Engine {
     }
     pub(super) async fn gate(&self, reset: bool) -> Reply<GateJson> {
         let (reply, rx) = oneshot::channel();
+        self.1.fire();
         self.0
             .send(ProbeJob::Gate { reset, reply })
             .await

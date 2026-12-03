@@ -438,6 +438,26 @@ fn parse_selected_nodes(body: &str) -> Option<BTreeMap<String, String>> {
     }).collect())
 }
 
+/// The selection chain Claude actually rides: from the bound group (GLOBAL in global mode) down
+/// through nested groups. Without a known group in rule mode it is empty, so unrelated auto-select
+/// flips never cut live sessions; the exit probe still catches real drift. Mirrors
+/// `MihomoEventMonitor.routeKey` in the macOS app.
+pub fn route_chain(selections: &BTreeMap<String, String>, bound_group: Option<&str>, global_mode: bool) -> Vec<String> {
+    let mut chain = Vec::new();
+    let Some(mut cur) = (if global_mode { Some("GLOBAL") } else { bound_group.filter(|g| !g.is_empty()) }) else {
+        return chain;
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(next) = selections.get(cur).filter(|n| !n.is_empty()) {
+        if !seen.insert(cur) || chain.len() >= 8 {
+            break;
+        }
+        chain.push(format!("{}={}", cur, next));
+        cur = next;
+    }
+    chain
+}
+
 /// FFI entry: one whitelisted request to the user's own mihomo controller.
 pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>) -> MihomoResponse {
     let Some(ctl) = discover(cfg) else {
@@ -498,6 +518,11 @@ mod tests {
     #[test]
     fn whitelist_blocks_everything_but_read_and_select() {
         assert!(allowed("GET", "/proxies/%F0%9F%87%BA%F0%9F%87%B8/delay?url=x&timeout=3000"));
+        let sel: BTreeMap<String, String> = [("PROXY", "Auto"), ("Auto", "LA-1"), ("Netflix", "HK"), ("GLOBAL", "PROXY")]
+            .into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        assert_eq!(route_chain(&sel, Some("PROXY"), false), ["PROXY=Auto", "Auto=LA-1"]);
+        assert_eq!(route_chain(&sel, None, true), ["GLOBAL=PROXY", "PROXY=Auto", "Auto=LA-1"]);
+        assert!(route_chain(&sel, None, false).is_empty(), "unknown binding must ignore unrelated groups");
         assert!(allowed("GET", "/proxies/AI%20%2F%20Claude"));
         assert!(allowed("PUT", "/proxies/AI%20%2F%20Claude"));
         assert!(!allowed("GET", "/configs%2f.."));

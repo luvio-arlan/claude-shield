@@ -18,7 +18,7 @@ extension ShieldDashboardView {
             // Hero Status Banner
             HStack(spacing: 16) {
                 ShieldStatusBadge(
-                    isSafe: vm.snapshot.isSafe,
+                    isSafe: vm.showsSafe,
                     accentColor: accentColor,
                     isDark: isDark,
                     isActive: vm.isDashboardVisible
@@ -27,7 +27,7 @@ extension ShieldDashboardView {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8.5) {
                         let heroHeading: String = {
-                            if vm.snapshot.isSafe { return "防护正常运行" }
+                            if vm.showsSafe { return "防护正常运行" }
                             if vm.isShowingCalmNetworkTransition {
                                 return vm.networkPhase == .offline ? "等待网络连接" : "正在适应新网络"
                             }
@@ -41,7 +41,7 @@ extension ShieldDashboardView {
                             return "检测到出口异常"
                         }()
                         let heroChipText: String = {
-                            if vm.snapshot.isSafe { return "一切正常" }
+                            if vm.showsSafe { return "一切正常" }
                             if vm.isShowingCalmNetworkTransition {
                                 return vm.networkPhase == .offline ? "通道已暂停" : "保护中 · 重连"
                             }
@@ -51,8 +51,8 @@ extension ShieldDashboardView {
                             return "已自动拦截"
                         }()
                         let heroChipTone: ShieldTone = {
-                            if vm.snapshot.isSafe { return .good }
-                            if vm.isShowingCalmNetworkTransition && vm.networkPhase == .settling { return .info }
+                            if vm.showsSafe { return .good }
+                            if vm.isShowingCalmNetworkTransition && vm.isCalmSettling { return .info }
                             return accentColor == dangerRed ? .danger : .warn
                         }()
 
@@ -232,7 +232,7 @@ extension ShieldDashboardView {
                     Spacer()
                     Text("\(vm.snapshot.defenseScore)/8 项已启用")
                         .font(ShieldType.monoCaption)
-                        .foregroundColor(vm.snapshot.isSafe ? safeGreen : warnAmber)
+                        .foregroundColor(vm.showsSafe ? safeGreen : warnAmber)
                 }
 
                 let d = vm.snapshot.defenses

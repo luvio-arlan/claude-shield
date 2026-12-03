@@ -300,13 +300,15 @@ def check_toolchain_single_source(errors: list[str]) -> None:
 def check_ffi_header_parity(errors: list[str]) -> None:
     header = FFI_HEADER.read_text(encoding="utf-8") if FFI_HEADER.exists() else ""
     declared = set(re.findall(r"\b(claude_shield_[a-z0-9_]+)\s*\(", header))
-    ffi_rs = (ROOT / "core" / "src" / "ffi.rs").read_text(encoding="utf-8")
+    # The C ABI lives in core/src/ffi.rs plus cohesive split-outs (core/src/ffi_*.rs).
+    ffi_files = [ROOT / "core" / "src" / "ffi.rs"] + sorted((ROOT / "core" / "src").glob("ffi_*.rs"))
+    ffi_rs = "\n".join(p.read_text(encoding="utf-8") for p in ffi_files if p.exists())
     exported = set(re.findall(r'#\[no_mangle\]\s*pub\s+(?:unsafe\s+)?extern\s+"C"\s+fn\s+(claude_shield_[a-z0-9_]+)', ffi_rs))
     if declared != exported:
         errors.append(
             fail(
                 "FFI_HEADER_PARITY",
-                f"ClaudeShieldCore.h vs core/src/ffi.rs drift: header_only={sorted(declared - exported)}, rust_only={sorted(exported - declared)}.",
+                f"ClaudeShieldCore.h vs core/src/ffi*.rs drift: header_only={sorted(declared - exported)}, rust_only={sorted(exported - declared)}.",
                 "Declare every #[no_mangle] export in app/Sources/ClaudeShieldCore.h (and remove stale declarations) so both apps link cleanly.",
             )
         )

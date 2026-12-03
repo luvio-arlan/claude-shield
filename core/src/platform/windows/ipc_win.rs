@@ -37,6 +37,45 @@ pub(crate) fn ipc_roundtrip(
     pipe.require_local_owner().map_err(|e| e.to_string())?;
     pipe.json(req, 8 * 1024, 128 * 1024)
 }
+/// Client end of the gate `watch` push channel. Reads block in the kernel (no 5ms peek loop), so
+/// an idle subscription costs zero wakeups; the daemon's heartbeat bounds how long a read can hang.
+pub struct WatchPipe {
+    pipe: super::pipe::Pipe,
+    pending: Vec<u8>,
+}
+
+impl WatchPipe {
+    pub fn open(path: &Path, req: &GateControlRequest) -> Result<Self, String> {
+        use std::io::Write;
+        let mut pipe = super::pipe::Pipe::connect(path.to_str().ok_or("管道名无效")?, Duration::from_millis(800))
+            .map_err(|e| e.to_string())?;
+        pipe.require_local_owner().map_err(|e| e.to_string())?;
+        let mut bytes = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        pipe.write_all(&bytes).map_err(|e| e.to_string())?;
+        Ok(Self { pipe, pending: Vec::new() })
+    }
+
+    pub fn next_line(&mut self, cap: usize) -> Result<String, String> {
+        use std::io::Read;
+        let mut buf = [0u8; 4096];
+        loop {
+            if let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = self.pending.drain(..=pos).collect();
+                return String::from_utf8(line).map_err(|e| e.to_string());
+            }
+            if self.pending.len() > cap {
+                return Err("断线保护推送超过大小限制".into());
+            }
+            match self.pipe.file.read(&mut buf) {
+                Ok(0) => return Err("断线保护推送通道已关闭".into()),
+                Ok(n) => self.pending.extend_from_slice(&buf[..n]),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+}
+
 pub type ControlStream = NamedPipeServer;
 pub struct ControlListener {
     path: PathBuf,

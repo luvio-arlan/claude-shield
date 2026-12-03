@@ -53,6 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         if let icnsURL = Bundle.main.url(forResource: "app", withExtension: "icns"),
            let icon = NSImage(contentsOf: icnsURL) {
+            // Alerts and the Dock never draw above 512px: drop the 1024px rep so it is never decoded (~4MB).
+            for rep in icon.representations where rep.pixelsWide > 512 { icon.removeRepresentation(rep) }
             NSApp.applicationIconImage = icon
         }
 
@@ -243,6 +245,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func applyStatusButtonFromSnapshot(_ snap: TelemetrySnapshot, purity: PurityReport?) {
         if snap.expected_ip == "检测中..." {
             updateStatusButton(state: .loading, text: "Shield", baseKey: "loading", latencyMs: nil, tooltip: "Claude Shield 正在检测网络出口…")
+            return
+        }
+        if viewModel.liveExit.verifying && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
+            updateStatusButton(state: .loading, text: "核验出口…", baseKey: "verifying", latencyMs: nil, tooltip: "检测到代理线路变化，已先暂停 Claude 访问，正在核验新出口…")
             return
         }
         if !snap.isSafe && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {

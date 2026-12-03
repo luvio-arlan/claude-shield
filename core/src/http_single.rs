@@ -81,6 +81,57 @@ pub(crate) async fn relay_until_cut(
     }
 }
 
+/// A dead node (the local proxy answered `200` before dialing it, then failed) closes the tunnel
+/// within its dial timeout; a live TLS server never closes a fresh tunnel without sending a byte.
+const SILENT_CLOSE_WINDOW: Duration = Duration::from_secs(20);
+
+/// How the far end first answered a freshly opened tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FirstReply {
+    /// The node sent its first byte: the exit carries traffic right now.
+    Answered,
+    /// The tunnel closed with zero bytes back, soon after opening: the node is dead.
+    DiedSilent,
+    /// The client hung up first, or the result says nothing about the node.
+    Unknown,
+    /// The 0ms gate fired while waiting.
+    Cut,
+}
+
+/// Forward client → upstream until the upstream's FIRST byte (peeked, never consumed) or its
+/// close, so every real Claude tunnel doubles as a zero-cost node-health probe that reports the
+/// moment the node answers — not when a minutes-long HTTP/2 connection finally ends.
+pub(crate) async fn await_first_reply(
+    client: &mut TcpStream,
+    upstream: &mut TcpStream,
+    cut_rx: &mut watch::Receiver<u64>,
+) -> FirstReply {
+    let started = Instant::now();
+    let (mut cr, _) = client.split();
+    let (mut ur, mut uw) = upstream.split();
+    let (mut peek, mut buf) = ([0u8; 1], [0u8; 4096]);
+    loop {
+        tokio::select! {
+            biased;
+            _ = cut_rx.changed() => return FirstReply::Cut,
+            r = ur.peek(&mut peek) => return match r {
+                Ok(n) if n > 0 => FirstReply::Answered,
+                _ if started.elapsed() < SILENT_CLOSE_WINDOW => FirstReply::DiedSilent,
+                _ => FirstReply::Unknown,
+            },
+            r = cr.read(&mut buf) => match r {
+                Ok(n) if n > 0 => tokio::select! {
+                    biased;
+                    _ = cut_rx.changed() => return FirstReply::Cut,
+                    w = uw.write_all(&buf[..n]) => if w.is_err() { return FirstReply::Unknown },
+                },
+                // Client half-closed or failed: the full relay takes over (it re-reads the EOF).
+                _ => return FirstReply::Unknown,
+            },
+        }
+    }
+}
+
 /// Body length of a plain-HTTP request head (`Content-Length`, else 0). `None` for framings the
 /// gate cannot bound (`Transfer-Encoding`, repeated/invalid/conflicting `Content-Length`).
 pub fn http_request_body_len(head: &str) -> Option<u64> {
