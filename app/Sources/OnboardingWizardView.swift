@@ -14,6 +14,7 @@ struct OnboardingWizardView: View {
     @StateObject private var showKernelPaths = LocalState(false)
     @StateObject private var appeared = LocalState(false)
     @StateObject private var purify = SpacePurifyState()
+    @StateObject private var confirmingPurify = LocalState(false)
 
     private var isDark: Bool { colorScheme == .dark }
     private var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
@@ -67,6 +68,18 @@ struct OnboardingWizardView: View {
             .frame(maxWidth: 720, maxHeight: .infinity)
             .padding(.horizontal, 40)
             .padding(.bottom, 28)
+
+            if confirmingPurify.value {
+                PurifyConfirmDialog(
+                    palette: palette,
+                    onCancel: { confirmingPurify.value = false },
+                    onConfirm: {
+                        confirmingPurify.value = false
+                        purify.executePurify(vm: vm, reduceMotion: reduceMotion, autoAdvanceToNextStage: false)
+                    }
+                )
+                .zIndex(1)
+            }
         }
         .animation(ShieldMotion.modalEase, value: state.onboardingStep)
         .onAppear {
@@ -281,7 +294,7 @@ struct OnboardingWizardView: View {
                             state.runAutoDetect()
                         }
                         ShieldPrimaryButton(title: "先净化本机空间", icon: "sparkles", palette: palette) {
-                            purify.executePurify(vm: vm, reduceMotion: reduceMotion, autoAdvanceToNextStage: false)
+                            confirmingPurify.value = true
                         }
                     }
                 }

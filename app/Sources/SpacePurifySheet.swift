@@ -13,6 +13,7 @@ struct SpacePurifySheet: View {
     @StateObject private var purify = SpacePurifyState()
     @StateObject private var appeared = LocalState(false)
     @StateObject private var isDismissing = LocalState(false)
+    @StateObject private var confirmingPurify = LocalState(false)
 
     private func dismissAnimated() {
         guard !isDismissing.value else { return }
@@ -88,6 +89,19 @@ struct SpacePurifySheet: View {
                         .strokeBorder(palette.cardBorder, lineWidth: 0.9)
                 )
                 .shieldBlurCondense(appeared.value, scale: 0.97, blur: 2.5)
+
+                if confirmingPurify.value {
+                    PurifyConfirmDialog(
+                        spaceName: profile.name,
+                        palette: palette,
+                        onCancel: { confirmingPurify.value = false },
+                        onConfirm: {
+                            confirmingPurify.value = false
+                            purify.executePurify(vm: vm, reduceMotion: reduceMotion, autoAdvanceToNextStage: false)
+                        }
+                    )
+                    .zIndex(1)
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -455,7 +469,7 @@ struct SpacePurifySheet: View {
                     height: 34,
                     palette: palette
                 ) {
-                    purify.executePurify(vm: vm, reduceMotion: reduceMotion, autoAdvanceToNextStage: false)
+                    confirmingPurify.value = true
                 }
 
             case .purifying:

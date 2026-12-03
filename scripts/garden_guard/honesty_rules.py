@@ -164,6 +164,13 @@ def check_space_purify_contract(errors: list[str]) -> None:
         if must not in vis_sw:
             errors.append(fail("PURIFY_HONEST_BOUNDARY", f"SpacePurifyVisuals.swift is missing external boundary reminder `{must}`.", "Keep all 4 external risk factors (出口 IP, 付款卡, 手机号, 邮箱) visible in PurifyHonestChecklist."))
 
+    # 5b. Purify wipes every sign-in of the space: each UI call must sit inside PurifyConfirmDialog's onConfirm.
+    for sw in sorted(APP_SOURCES_DIR.glob("*.swift")):
+        body = _read(sw)
+        for m in re.finditer(r"\.executePurify\(", body):
+            if "onConfirm:" not in body[max(0, m.start() - 240):m.start()]:
+                errors.append(fail("PURIFY_CONFIRM_BEFORE_EXECUTE", f"{sw.name} calls executePurify without PurifyConfirmDialog confirmation.", "Present PurifyConfirmDialog first and call executePurify only from its onConfirm closure."))
+
     # 6. WebKit2 RunLoop initialization before headless `WKWebsiteDataStore.remove(forIdentifier:)`.
     purge_sw = _read(BROWSER_SOURCES_DIR / "AegisPurge.swift")
     if "WKWebsiteDataStore.default()" not in purge_sw:

@@ -546,3 +546,121 @@ struct PurifyHonestChecklist: View {
         .buttonStyle(ShieldTonalPressStyle())
     }
 }
+
+// MARK: - Pre-Execute Confirmation ("这是给换新号准备的")
+
+/// Shown before every purify execution: purify wipes all sign-ins of the space, so a healthy
+/// account should not run it. The safe choice is the primary action; Esc cancels.
+struct PurifyConfirmDialog: View {
+    var spaceName: String? = nil
+    let palette: ShieldPalette
+    let onCancel: () -> Void
+    let onConfirm: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var appeared = LocalState(false)
+
+    private func close(then action: @escaping () -> Void) {
+        appeared.value = false
+        if reduceMotion { action(); return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 170_000_000)
+            action()
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(palette.isDark ? 0.42 : 0.22)
+                .ignoresSafeArea()
+                .opacity(appeared.value ? 1 : 0)
+
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(alignment: .center, spacing: 13) {
+                    ZStack {
+                        Circle().fill(palette.warnAmber.opacity(palette.isDark ? 0.20 : 0.12))
+                        Circle().strokeBorder(palette.warnAmber.opacity(0.30), lineWidth: 0.8)
+                        Image(systemName: "person.crop.circle.badge.exclamationmark")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundColor(palette.warnAmber)
+                    }
+                    .frame(width: 44, height: 44)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("这是给换新号准备的")
+                                .font(ShieldType.title3)
+                                .foregroundColor(palette.inkPrimary)
+                            ShieldTitleBadge(text: "无法撤销", tone: .warn, dot: false, palette: palette)
+                        }
+                        Text("仅在旧号被封、准备彻底换新号时使用")
+                            .font(ShieldType.captionRegular)
+                            .foregroundColor(palette.labelColor)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("执行后会一次性清空\(spaceName.map { "「\($0)」空间" } ?? "本机")的全部登录状态和本地会话：")
+                        .font(ShieldType.body2Medium)
+                        .foregroundColor(palette.inkPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    consequenceRow(icon: "globe", text: "网页端 Claude 需要重新登录")
+                    consequenceRow(icon: "macwindow", text: "桌面端 Claude 需要重新登录")
+                    consequenceRow(icon: "terminal", text: "终端 Claude Code 需要重新登录")
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray))
+                .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.8))
+
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(palette.warnAmber)
+                        .padding(.top, 2)
+                    Text("账号正常在用时请不要执行。长期积累的登录信任会被清零，每个端都要按新设备重新登录，反而更容易触发额外验证和风控。")
+                        .font(ShieldType.captionRegular)
+                        .foregroundColor(palette.labelColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(spacing: 10) {
+                    ShieldSecondaryButton(title: "旧号已封，继续净尘", tone: .danger, height: 34, palette: palette) {
+                        close(then: onConfirm)
+                    }
+                    Spacer(minLength: 8)
+                    ShieldPrimaryButton(title: "账号正常，不清理", icon: "checkmark", height: 34, palette: palette) {
+                        close(then: onCancel)
+                    }
+                }
+            }
+            .padding(22)
+            .frame(width: 452)
+            .background(
+                RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
+                    .fill(palette.cardSurface)
+                    .shadow(color: Color.black.opacity(palette.isDark ? 0.50 : 0.18), radius: 30, y: 14)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
+                    .strokeBorder(palette.cardBorder, lineWidth: 0.9)
+            )
+            .shieldBlurCondense(appeared.value, scale: 0.96, blur: 2.5)
+        }
+        .animation(reduceMotion ? nil : ShieldMotion.modalEase, value: appeared.value)
+        .onExitCommand { close(then: onCancel) }
+        .onAppear { appeared.value = true }
+    }
+
+    private func consequenceRow(icon: String, text: String) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(palette.dangerRed.opacity(0.85))
+                .frame(width: 16)
+            Text(text)
+                .font(ShieldType.body2Medium)
+                .foregroundColor(palette.labelColor)
+        }
+    }
+}
