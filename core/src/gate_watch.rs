@@ -66,7 +66,9 @@ where
     }
 }
 
+// The watch channel's IPC transport under test is the Unix socket (the named pipe is Windows-only).
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use crate::gate_ipc::{GateControlResponse, ProxyGateStatus};
     use crate::proxy_gate::GateMode;
@@ -74,7 +76,6 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn watch_pushes_mode_changes_and_upstream_health_flips_without_polling() {
         let (gate_port, rt, srv, sock) = crate::proxy_gate::tests::suite::spawn_gate_with_socket("watch").await;
