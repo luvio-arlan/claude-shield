@@ -28,8 +28,10 @@ Invoke-Checked "[1/4] Running AI-Native Garden guardrails..." {
     & $PythonCmd (Join-Path $RepoRoot "scripts/garden-guard.py")
 }
 
-Invoke-Checked "[2/4] Testing Guardian Registry against a temporary SQLite database..." {
+Invoke-Checked "[2/4] Testing Guardian Registry & Phone Check Relay..." {
     & $PythonCmd -B -m unittest discover -s server/guardian-registry -p "test_*.py"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    node --test (Join-Path $RepoRoot "server/phone-check-relay/test_relay.mjs")
 }
 
 Invoke-Checked "[3/4] Running Rust clippy (-D warnings) on core..." {

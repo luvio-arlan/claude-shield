@@ -24,6 +24,7 @@ function makeHarness(opts = {}) {
   });
   const rooms = new Map();
   const env = {
+    ...(opts.env ?? {}),
     PHONE_CHECK_ROOMS: {
       idFromName(name) {
         return name;
@@ -255,7 +256,12 @@ test("guardian registry pass-through forwards only claim/health, caps body, neve
   const seen = [];
   const h = makeHarness({
     registryFetch: async (url, init) => {
-      seen.push({ url, method: init.method, body: init.body ? new TextDecoder().decode(init.body) : null });
+      seen.push({
+        url,
+        method: init.method,
+        body: init.body ? new TextDecoder().decode(init.body) : null,
+        headers: init.headers["X-Relay-Auth"] ? init.headers : undefined,
+      });
       return new Response(JSON.stringify({ serial: 123, total: 200, created: true }), { status: 200 });
     },
   });
@@ -275,8 +281,40 @@ test("guardian registry pass-through forwards only claim/health, caps body, neve
   assert.equal(big.status, 413);
   assert.equal(seen.length, 2);
 
+  assert.equal(seen[0].headers, undefined, "no relay key ⇒ no client attribution headers");
+
   const down = makeHarness({ registryFetch: async () => { throw new Error("tls reset"); } });
   const failed = await down.fetch("/api/guardian/claim", { method: "POST", body: "{}" });
   assert.equal(failed.status, 502);
   assert.equal((await failed.json()).error, "registry_unreachable");
+});
+
+test("guardian claims carry the signed real client only when the relay key is configured", async () => {
+  const KEY = "k".repeat(40);
+  const claim = async (env, clientIp) => {
+    const seen = [];
+    const h = makeHarness({
+      env,
+      registryFetch: async (_url, init) => {
+        seen.push(init.headers);
+        return new Response("{}", { status: 200 });
+      },
+    });
+    const headers = { "Content-Type": "application/json" };
+    if (clientIp) headers["CF-Connecting-IP"] = clientIp;
+    await h.fetch("/api/guardian/claim", { method: "POST", headers, body: "{}" });
+    await h.fetch("/api/guardian/health", { headers });
+    return seen;
+  };
+
+  const [post, get] = await claim({ REGISTRY_RELAY_KEY: KEY }, "203.0.113.9");
+  assert.equal(post["X-Relay-Auth"], KEY);
+  assert.equal(post["X-Relay-Client"], "203.0.113.9");
+  assert.equal(get["X-Relay-Auth"], undefined, "health never carries the key");
+
+  for (const [env, ip] of [[{}, "203.0.113.9"], [{ REGISTRY_RELAY_KEY: "short" }, "203.0.113.9"], [{ REGISTRY_RELAY_KEY: KEY }, ""]]) {
+    const [p] = await claim(env, ip);
+    assert.equal(p["X-Relay-Auth"], undefined);
+    assert.equal(p["X-Relay-Client"], undefined);
+  }
 });

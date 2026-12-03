@@ -18,6 +18,7 @@ import collections
 import hashlib
 import hmac
 import http.server
+import ipaddress
 import json
 import os
 import re
@@ -40,6 +41,45 @@ POW_ZERO_BYTES = 2  # 16-bit PoW: ~65,536 hashes (~3 ms on Apple Silicon, ~2 us 
 NEW_LIMIT_WINDOW_SECS = 600
 NEW_LIMIT_PER_BUCKET = 8
 NEW_LIMIT_GLOBAL_PER_MIN = 120
+MIN_RELAY_KEY_LEN = 32
+
+
+def rate_bucket_key(raw_ip: str) -> str:
+    """Collapse an address to the unit one subscriber controls: IPv4 /32, IPv6 /64.
+
+    Without this, one IPv6 subscriber rotates through 2^64 addresses and bypasses the
+    per-bucket cap on NEW inserts, inflating the public Guardian count.
+    """
+    try:
+        addr = ipaddress.ip_address(raw_ip.strip())
+    except ValueError:
+        return raw_ip
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.IPv6Network((addr, 64), strict=False))
+    return str(addr)
+
+
+def trusted_client_ip(headers, peer: str, relay_key: str) -> str:
+    """Pick the address that rate limiting is keyed on.
+
+    The Cloudflare phone-check relay proxies mainland claims, so nginx only sees Cloudflare
+    egress IPs. The relay may name the real client in `X-Relay-Client`, but only a request
+    carrying the shared `X-Relay-Auth` key is believed; anyone else gets nginx's `X-Real-IP`.
+    """
+    fallback = headers.get("X-Real-IP") or peer
+    if len(relay_key) < MIN_RELAY_KEY_LEN:
+        return fallback
+    auth = headers.get("X-Relay-Auth") or ""
+    if not hmac.compare_digest(auth.encode("utf-8", "ignore"), relay_key.encode("utf-8")):
+        return fallback
+    client = (headers.get("X-Relay-Client") or "").strip()
+    try:
+        ipaddress.ip_address(client)
+    except ValueError:
+        return fallback
+    return client
 
 
 def verify_pow(device_hash: str, nonce: object, zero_bytes: int = POW_ZERO_BYTES) -> bool:
@@ -63,7 +103,7 @@ class EphemeralRateLimiter:
         self._global: collections.deque[float] = collections.deque()
 
     def allow_new(self, raw_key: str) -> bool:
-        bucket = hmac.new(self._secret, raw_key.encode("utf-8", errors="ignore"), hashlib.sha256).hexdigest()[:16]
+        bucket = hmac.new(self._secret, rate_bucket_key(raw_key).encode("utf-8", errors="ignore"), hashlib.sha256).hexdigest()[:16]
         with self._lock:
             now = time.monotonic()
             while self._global and now - self._global[0] > 60.0:
@@ -197,7 +237,8 @@ class GuardianStore:
             self._conn.close()
 
 
-def make_handler(store: GuardianStore, limiter: EphemeralRateLimiter, pow_zero_bytes: int = POW_ZERO_BYTES):
+def make_handler(store: GuardianStore, limiter: EphemeralRateLimiter, pow_zero_bytes: int = POW_ZERO_BYTES,
+                 relay_key: str = ""):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         timeout = 5  # idle socket read/write timeout, including incomplete request bodies
@@ -272,7 +313,8 @@ def make_handler(store: GuardianStore, limiter: EphemeralRateLimiter, pow_zero_b
                 return
 
             # Transient rate-limit key exists only in RAM (boot-salted HMAC) for NEW inserts.
-            rate_key = self.headers.get("X-Real-IP") or (self.client_address[0] if self.client_address else "local")
+            peer = self.client_address[0] if self.client_address else "local"
+            rate_key = trusted_client_ip(self.headers, peer, relay_key)
             try:
                 result = store.claim(device_hash, allow_insert_cb=lambda: limiter.allow_new(rate_key))
             except sqlite3.Error:
@@ -302,10 +344,14 @@ def main() -> int:
     port = int(os.environ.get("REGISTRY_PORT", "18910"))
     db_path = os.environ.get("REGISTRY_DB", "/var/lib/claudeshield-registry/guardians.sqlite3")
     legacy_baseline = int(os.environ.get("REGISTRY_LEGACY_BASELINE", str(DEFAULT_LEGACY_BASELINE)))
+    relay_key = os.environ.get("REGISTRY_RELAY_KEY", "")
+    if relay_key and len(relay_key) < MIN_RELAY_KEY_LEN:
+        print(f"Guardian Registry: REGISTRY_RELAY_KEY shorter than {MIN_RELAY_KEY_LEN} chars is ignored",
+              file=sys.stderr, flush=True)
 
     store = GuardianStore(db_path, legacy_baseline=legacy_baseline)
     limiter = EphemeralRateLimiter()
-    server = RegistryHTTPServer((host, port), make_handler(store, limiter))
+    server = RegistryHTTPServer((host, port), make_handler(store, limiter, relay_key=relay_key))
 
     def _shutdown(_signum, _frame):
         threading.Thread(target=server.shutdown, daemon=True).start()

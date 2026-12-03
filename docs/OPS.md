@@ -25,6 +25,14 @@
 
 状态码：`400` 格式、`413` 超 512B、`403` 证明无效、`429` 限流、`503` SQLite 失败（查磁盘、权限、写锁）。
 
+限流（只限新号，老设备重领永不受限）：按真实用户归桶——IPv4 单地址、IPv6 同一 `/64` 网段；每桶 10 分钟 8 个、全局每分钟 120 个，盐值只在内存。经手机中转来的请求在 nginx 看来都是 Cloudflare 出口，因此中转用共享密钥 `REGISTRY_RELAY_KEY` 担保真实客户端：
+
+1. 生成：`openssl rand -hex 32`（≥32 字符，只存两处，不进仓库）。
+2. 源站：写入 `/etc/claudeshield-registry/relay.env`（`REGISTRY_RELAY_KEY=…`，`root:root 0600`），`systemctl restart claudeshield-guardian-registry`。
+3. 中转：`cd server/phone-check-relay && npx wrangler secret put REGISTRY_RELAY_KEY`。
+
+任一端未配置或密钥不一致时，源站忽略 `X-Relay-Client`，退回按 `X-Real-IP` 限流——不会更松，只会回到旧行为。轮换密钥时先改源站再改中转。
+
 备份只用 `sqlite3 "$DB" ".backup '$BACKUP'"`，校验 `PRAGMA integrity_check` 且 `registry_count.live == COUNT(serial != 1)`。严禁删库、重置序列或用旧快照覆盖。
 
 ## 3. claudeshield.cn 官网
@@ -42,4 +50,4 @@
 
 `https://check.claudeshield.cn`，Durable Object `PhoneCheckRoom`，绕开未备案拦截，蜂窝网络与隔离 Wi‑Fi 均可扫码；不可达时桌面自动回退局域网。纯内存（禁止 `storage.put` / KV / SQLite）、零日志、128-bit 令牌、最长 300s、提交即销毁；打分仍在桌面本地完成。测试 `node --test server/phone-check-relay/test_relay.mjs`，部署 `./server/phone-check-relay/deploy.sh`；环境变量 `CLAUDE_SHIELD_PHONE_CHECK_RELAY` 可改地址或设为 `local`。
 
-另把 `POST /api/guardian/claim`、`GET /api/guardian/health` 原样转发到 `GUARDIAN_REGISTRY_ORIGIN`（默认官网），请求体上限 512B，源站不通返回 `502 registry_unreachable`；中转**从不自己发号**，编号仍只有源站一个序列。手机端先连官网、失败再走中转（`garden_guard/mobile_onetap_rules.py` 守护）。源站被拦截期间中转同样拿不到号，界面如实显示「编号待领取」。
+另把 `POST /api/guardian/claim`、`GET /api/guardian/health` 原样转发到 `GUARDIAN_REGISTRY_ORIGIN`（默认官网），请求体上限 512B，源站不通返回 `502 registry_unreachable`；中转**从不自己发号**，编号仍只有源站一个序列。配置 `REGISTRY_RELAY_KEY` 后，领号请求会附带签名的真实客户端地址（见第 2 节）。手机端先连官网、失败再走中转（`garden_guard/mobile_onetap_rules.py` 守护）。源站被拦截期间中转同样拿不到号，界面如实显示「编号待领取」。

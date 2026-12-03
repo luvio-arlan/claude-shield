@@ -246,17 +246,13 @@ enum RustCoreBridge {
     /// Privileged kernel pf enable/reset using argument-passed AppleScript (`on run argv` + `quoted form of`)
     /// with zero shell-string interpolation and concurrent pipe draining.
     static func togglePfGuardPrivileged(enable: Bool, proxyPort: Int? = nil) -> (ok: Bool, message: String) {
-        let bundled = Bundle.main.executableURL?
+        // Root only ever runs the core sealed inside this app bundle — never the user-writable
+        // ~/.local/bin copy, which any process running as the user could replace.
+        guard let bin = Bundle.main.executableURL?
             .deletingLastPathComponent()
-            .appendingPathComponent("claude-shield-core").path
-        let bin: String
-        if let bundled, FileManager.default.isExecutableFile(atPath: bundled) {
-            bin = bundled
-        } else {
-            bin = coreBinaryPath
-        }
-        guard FileManager.default.isExecutableFile(atPath: bin) else {
-            return (false, "未找到 claude-shield-core 可执行文件，请先完成防护部署")
+            .appendingPathComponent("claude-shield-core").path,
+              FileManager.default.isExecutableFile(atPath: bin) else {
+            return (false, "未找到应用内置的防护组件，请从「应用程序」文件夹重新打开 Claude Shield")
         }
         let sub = enable ? "enable" : "reset"
         var argv = ["-", bin, sub]

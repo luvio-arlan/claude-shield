@@ -8,6 +8,8 @@ ExecStart=/usr/bin/python3 /opt/claudeshield-registry/registry.py
 Environment=REGISTRY_HOST=127.0.0.1
 Environment=REGISTRY_PORT=18910
 Environment=REGISTRY_DB=/var/lib/claudeshield-registry/guardians.sqlite3
+# Optional REGISTRY_RELAY_KEY shared with the Cloudflare relay (root-only 0600 file).
+EnvironmentFile=-/etc/claudeshield-registry/relay.env
 WorkingDirectory=/var/lib/claudeshield-registry
 StateDirectory=claudeshield-registry
 StateDirectoryMode=0700

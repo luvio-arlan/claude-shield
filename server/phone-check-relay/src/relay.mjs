@@ -20,6 +20,10 @@ export const TOKEN_RE = /^[0-9a-f]{32}$/;
 // so apps fall back to this stateless pass-through (no storage, no logging, 512B body cap).
 export const GUARDIAN_REGISTRY_ORIGIN = "https://claudeshield.cn";
 export const GUARDIAN_MAX_BODY_BYTES = 512;
+// Shared with the registry (`REGISTRY_RELAY_KEY`). The registry believes `X-Relay-Client`
+// only when this key matches, so relayed claims are rate-limited per phone instead of
+// per Cloudflare egress IP. Unset or short key ⇒ nothing extra is forwarded.
+export const MIN_RELAY_KEY_LEN = 32;
 export const PAGE_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; " +
   "connect-src 'self' https://api.ipify.org https://api6.ipify.org https://api64.ipify.org https://*.edns.ip-api.com; " +
@@ -104,13 +108,19 @@ export function createRelayRuntime(pageHtml, options = {}) {
   const resultWaitMs = options.resultWaitMs ?? DEFAULT_RESULT_WAIT_MS;
   const registryFetch = options.registryFetch ?? ((input, init) => fetch(input, init));
 
-  async function proxyGuardianRegistry(path, method, request) {
+  async function proxyGuardianRegistry(path, method, request, env) {
     const init = { method, headers: { Accept: "application/json" } };
     if (method === "POST") {
       const read = await readBoundedBytes(request, GUARDIAN_MAX_BODY_BYTES);
       if (read.error) return jsonResponse(read.status, { error: read.error });
       init.headers["Content-Type"] = "application/json";
       init.body = read.buf;
+      const relayKey = typeof env?.REGISTRY_RELAY_KEY === "string" ? env.REGISTRY_RELAY_KEY : "";
+      const client = request.headers.get("CF-Connecting-IP") || "";
+      if (relayKey.length >= MIN_RELAY_KEY_LEN && client) {
+        init.headers["X-Relay-Auth"] = relayKey;
+        init.headers["X-Relay-Client"] = client;
+      }
     }
     try {
       const upstream = await registryFetch(`${GUARDIAN_REGISTRY_ORIGIN}${path}`, init);
@@ -332,7 +342,7 @@ export function createRelayRuntime(pageHtml, options = {}) {
         (path === "/api/guardian/claim" && method === "POST") ||
         (path === "/api/guardian/health" && method === "GET")
       ) {
-        return proxyGuardianRegistry(path, method, request);
+        return proxyGuardianRegistry(path, method, request, env);
       }
 
       if (path === "/api/phone-check/sessions" && method === "POST") {

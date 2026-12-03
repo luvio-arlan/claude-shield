@@ -157,6 +157,58 @@ class GuardianRegistryTests(unittest.TestCase):
             second.close()
             first.close()
 
+    def test_ipv6_rotation_inside_one_64_shares_a_bucket(self) -> None:
+        self.assertEqual(registry.rate_bucket_key("2001:db8:1:2::1"), registry.rate_bucket_key("2001:db8:1:2:ffff::9"))
+        self.assertNotEqual(registry.rate_bucket_key("2001:db8:1:2::1"), registry.rate_bucket_key("2001:db8:1:3::1"))
+        self.assertEqual(registry.rate_bucket_key("::ffff:203.0.113.7"), "203.0.113.7")
+        self.assertEqual(registry.rate_bucket_key("203.0.113.7"), "203.0.113.7")
+        limiter = registry.EphemeralRateLimiter(per_bucket=2, window_secs=60, global_per_min=100)
+        self.assertTrue(limiter.allow_new("2001:db8:1:2::1"))
+        self.assertTrue(limiter.allow_new("2001:db8:1:2::2"))
+        self.assertFalse(limiter.allow_new("2001:db8:1:2::3"))  # same /64, rotated address
+        self.assertTrue(limiter.allow_new("2001:db8:9:9::1"))  # different subscriber
+
+    def test_relay_client_is_trusted_only_with_the_shared_key(self) -> None:
+        key = "k" * 40
+        relayed = {"X-Real-IP": "198.51.100.1", "X-Relay-Auth": key, "X-Relay-Client": "203.0.113.9"}
+        self.assertEqual(registry.trusted_client_ip(relayed, "127.0.0.1", key), "203.0.113.9")
+        forged = dict(relayed, **{"X-Relay-Auth": "x" * 40})
+        self.assertEqual(registry.trusted_client_ip(forged, "127.0.0.1", key), "198.51.100.1")
+        self.assertEqual(registry.trusted_client_ip(relayed, "127.0.0.1", ""), "198.51.100.1")
+        self.assertEqual(registry.trusted_client_ip(relayed, "127.0.0.1", "short"), "198.51.100.1")
+        junk = dict(relayed, **{"X-Relay-Client": "not-an-ip"})
+        self.assertEqual(registry.trusted_client_ip(junk, "127.0.0.1", key), "198.51.100.1")
+        self.assertEqual(registry.trusted_client_ip({}, "127.0.0.1", key), "127.0.0.1")
+
+    def test_relayed_claims_are_limited_per_real_client_over_http(self) -> None:
+        key = "r" * 48
+        limiter = registry.EphemeralRateLimiter(per_bucket=1, window_secs=60, global_per_min=100)
+        httpd = registry.RegistryHTTPServer(("127.0.0.1", 0), registry.make_handler(self.store, limiter, relay_key=key))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            def claim(seed: bytes, client: str) -> int:
+                h = hashlib.sha256(seed).hexdigest()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{httpd.server_address[1]}/api/guardian/claim",
+                    data=json.dumps({"h": h, "n": solve_pow(h)}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Real-IP": "104.16.0.1",
+                             "X-Relay-Auth": key, "X-Relay-Client": client},
+                    method="POST",
+                )
+                try:
+                    with self.opener.open(req, timeout=5) as resp:
+                        return resp.status
+                except urllib.error.HTTPError as err:
+                    return err.code
+
+            # Same Cloudflare egress, distinct phones: each gets its own bucket.
+            self.assertEqual(claim(b"relay-a", "203.0.113.1"), 200)
+            self.assertEqual(claim(b"relay-b", "203.0.113.2"), 200)
+            self.assertEqual(claim(b"relay-c", "203.0.113.1"), 429)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
     def test_storage_error_returns_retryable_response(self) -> None:
         with patch.object(self.store, 'stats', side_effect=sqlite3.OperationalError):
             with self.assertRaises(urllib.error.HTTPError) as failure:
