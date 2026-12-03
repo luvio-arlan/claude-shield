@@ -12,6 +12,7 @@ set -euo pipefail
 
 VERSION="${1:?usage: publish-release.sh X.Y.Z [notes.md]}"
 NOTES="${2:-}"
+[[ -z "${NOTES}" ]] || NOTES="$(cd "$(dirname "${NOTES}")" && pwd)/$(basename "${NOTES}")"  # survives the cd into STAGE
 TAG="v${VERSION}"
 REPO="luvio-arlan/claude-shield"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -60,13 +61,13 @@ for url in \
   "https://github.com/${REPO}/releases/download/${TAG}/${P}-Windows-x64-Setup.exe" \
   "https://github.com/${REPO}/releases/latest/download/Claude-Shield-Android.apk" \
   "https://github.com/${REPO}/releases/latest/download/Claude-Shield-iOS-unsigned.ipa"; do
-  code="$(curl -sL -m 30 -r 0-0 -o /dev/null -w '%{http_code}' "${url}")"
+  code="$(curl -sL -m 30 --retry 3 --retry-delay 5 -r 0-0 -o /dev/null -w '%{http_code}' "${url}" || true)"
   echo "  ${code}  ${url}"
   [[ "${code}" == "200" || "${code}" == "206" ]] || { echo "❌ Download check failed" >&2; exit 1; }
 done
 echo "▶ Verifying every published checksum list covers the macOS + Windows updaters..."
 for sums in $(gh release view "${TAG}" --repo "${REPO}" --json assets -q '.assets[].name' | grep -i sha256); do
-  body="$(curl -sL -m 30 "https://github.com/${REPO}/releases/download/${TAG}/${sums}")"
+  body="$(curl -sL -m 30 --retry 3 --retry-delay 5 "https://github.com/${REPO}/releases/download/${TAG}/${sums}")"
   for row in "${P}-macOS-arm64.zip" "${P}-Windows-x64-Setup.exe"; do
     grep -q "  ${row}\$" <<<"${body}" || { echo "❌ ${sums} has no row for ${row}" >&2; exit 1; }
   done
