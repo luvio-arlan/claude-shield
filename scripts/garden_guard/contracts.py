@@ -233,7 +233,8 @@ def check_version_parity(errors: list[str]) -> None:
                         "Regenerate the QR from the stable latest/download URL and decode it before committing; never encode a versioned URL.",
                     )
                 )
-            digest = hashlib.sha256(qr_bytes).hexdigest()[:8]
+            # LF-normalised: Windows CI checks out CRLF, but the site is served with LF (as committed).
+            digest = hashlib.sha256(qr_bytes.replace(b"\r\n", b"\n")).hexdigest()[:8]
             if f"assets/{qr_name}?v={digest}" not in html_text:
                 errors.append(
                     fail(
