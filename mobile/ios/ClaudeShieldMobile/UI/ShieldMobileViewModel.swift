@@ -30,7 +30,7 @@ public final class ShieldMobileViewModel: ObservableObject {
         "未检测到活跃系统 VPN 通道（请先开启小火箭/Clash/Surge），已拒绝通过普通 Wi-Fi/蜂窝放行"
 
     @Published public var selectedTab: MobileTab = .radar
-    @Published public var coreVersion: String = "5.0.2"
+    @Published public var coreVersion: String = "5.0.3"
     @Published public var spacesSnapshot: MobileSpaceStoreSnapshot = MobileSpaceStoreSnapshot(
         active_space_id: "primary",
         spaces: []
@@ -47,6 +47,10 @@ public final class ShieldMobileViewModel: ObservableObject {
     @Published public var ruleBlockIPv6 = true
     @Published public var ruleBlockQuic = true
     @Published public var currentRuleBundle: MobileRuleBundle?
+    @Published public var airportSubscription: String?
+    @Published public var oneTap: OneTapSetupState?
+    var oneTapTask: Task<Void, Never>?
+    var lastOneTapTarget: InstalledIOSProxyApp?
     @Published public var events: [ShieldEventModel] = []
     @Published public var eventsSummary: ShieldEventsWeeklySummaryModel = .empty
     @Published public var guardianSerial: String = MobileGuardianSerialStore.placeholderSerial
@@ -82,7 +86,10 @@ public final class ShieldMobileViewModel: ObservableObject {
         self.networkWatcher = NetworkPathWatcher(bridge: bridge)
         self.guardianSerial = MobileGuardianSerialStore.shared.loadCachedFormattedSerial()
         self.equippedGuardianLevel = MobileGuardianSerialStore.shared.loadEquippedLevel()
+        self.airportSubscription = (try? keychain.load(forAlias: Self.airportSubscriptionAlias))?.secret
     }
+
+    static let airportSubscriptionAlias = "airport_subscription"
 
     public var resolvedGuardianRank: (rank: MobileGuardianRank, power: Int, next: MobileGuardianRank?) {
         MobileGuardianRank.resolve(

@@ -313,9 +313,166 @@ fn gen_singbox(group: &str, block_telemetry: bool, block_ipv6: bool, block_quic:
     }
 }
 
+/// Display name of the complete one-tap profile (shown inside FlClash / Clash Meta / Stash).
+pub const MANAGED_PROFILE_NAME: &str = "Claude Shield 防护版";
+const MANAGED_PROVIDER: &str = "我的机场";
+const MANAGED_SELECT_GROUP: &str = "节点选择";
+/// Claude never accepts these exits; the managed `Claude` group drops them (plus airport info rows).
+const MANAGED_EXCLUDE_FILTER: &str = "(?i)香港|港|HK|Hong|中国|回国|CN|China|澳门|Macau|俄|RU|Russia|伊朗|朝鲜|古巴|叙利亚|剩余|流量|到期|过期|官网|套餐|重置|Traffic|Expire";
+
+/// Validate a user-supplied airport subscription URL before it is embedded in YAML.
+/// Accepts only `http(s)://` with no whitespace, quotes, backslashes or control characters.
+pub fn validate_subscription_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err("请先粘贴机场订阅链接".into());
+    }
+    if url.len() > 2048 {
+        return Err("订阅链接过长，请确认复制完整且正确".into());
+    }
+    let lower = url.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err("订阅链接需以 http:// 或 https:// 开头".into());
+    };
+    if url.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '\\' | '`')) {
+        return Err("订阅链接包含空格或非法字符，请重新复制".into());
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.starts_with('@') || host.starts_with(':') {
+        return Err("订阅链接缺少有效域名".into());
+    }
+    Ok(url.to_string())
+}
+
+fn shield_rule_lines(group: &str, block_telemetry: bool, block_ipv6: bool, block_quic: bool) -> Vec<String> {
+    let mut rules = Vec::new();
+    if block_quic {
+        rules.push("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT".to_string());
+    }
+    if block_ipv6 {
+        rules.push("IP-CIDR6,::/0,REJECT,no-resolve".to_string());
+    }
+    if block_telemetry {
+        for d in TELEMETRY_DOMAINS {
+            rules.push(format!("DOMAIN-SUFFIX,{},REJECT", d));
+        }
+    }
+    for d in ANTHROPIC_DOMAINS {
+        rules.push(format!("DOMAIN-SUFFIX,{},{}", d, group));
+    }
+    rules
+}
+
+/// Complete, self-contained Clash Meta / Mihomo profile for one-tap import (FlClash, Clash Meta,
+/// Stash, Karing). The user's own subscription is pulled in as a proxy-provider, so every node is
+/// preserved and keeps auto-updating, while Claude traffic is pinned to a dedicated `Claude` group
+/// that drops unsupported regions. Fail-closed: no DIRECT fallback for Anthropic domains, and if
+/// the filter leaves the group empty mihomo refuses to dial instead of leaking.
+pub fn generate_clash_managed_profile(
+    subscription_url: &str,
+    block_telemetry: bool,
+    block_ipv6: bool,
+    block_quic: bool,
+) -> Result<MobileRuleBundle, String> {
+    let url = validate_subscription_url(subscription_url)?;
+    let group = "Claude";
+    let shield_rules = shield_rule_lines(group, block_telemetry, block_ipv6, block_quic);
+    let v6 = if block_ipv6 { "false" } else { "true" };
+    let mut lines: Vec<String> = vec![
+        format!("# {} · 由 Claude Shield 一键生成", MANAGED_PROFILE_NAME),
+        "# 节点来自你的机场订阅并自动更新；Claude 固定走「Claude」组，泄露通道全部拦截".to_string(),
+        "mixed-port: 7890".to_string(),
+        "allow-lan: false".to_string(),
+        "mode: rule".to_string(),
+        "log-level: warning".to_string(),
+        format!("ipv6: {}", v6),
+        "unified-delay: true".to_string(),
+        "tcp-concurrent: true".to_string(),
+        "profile:".to_string(),
+        "  store-selected: true".to_string(),
+        "dns:".to_string(),
+        "  enable: true".to_string(),
+        format!("  ipv6: {}", v6),
+        "  enhanced-mode: fake-ip".to_string(),
+        "  fake-ip-range: 198.18.0.1/16".to_string(),
+        "  fake-ip-filter: ['*.lan', '+.local', '+.msftconnecttest.com', '+.msftncsi.com']".to_string(),
+        "  respect-rules: true".to_string(),
+        "  default-nameserver: [223.5.5.5, 119.29.29.29]".to_string(),
+        "  proxy-server-nameserver: ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']".to_string(),
+        "  nameserver: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']".to_string(),
+        "proxy-providers:".to_string(),
+        format!("  {}:", MANAGED_PROVIDER),
+        "    type: http".to_string(),
+        format!("    url: \"{}\"", url),
+        "    path: ./providers/claude-shield-airport.yaml".to_string(),
+        "    interval: 43200".to_string(),
+        "    health-check:".to_string(),
+        "      enable: true".to_string(),
+        "      url: https://www.gstatic.com/generate_204".to_string(),
+        "      interval: 600".to_string(),
+        "proxy-groups:".to_string(),
+        format!("  - name: {}", group),
+        "    type: select".to_string(),
+        format!("    use: [{}]", MANAGED_PROVIDER),
+        format!("    exclude-filter: \"{}\"", MANAGED_EXCLUDE_FILTER),
+        format!("  - name: {}", MANAGED_SELECT_GROUP),
+        "    type: select".to_string(),
+        format!("    use: [{}]", MANAGED_PROVIDER),
+        "    proxies: [DIRECT]".to_string(),
+        "rules:".to_string(),
+    ];
+    for r in &shield_rules {
+        lines.push(format!("  - {}", r));
+    }
+    lines.push("  - GEOIP,LAN,DIRECT,no-resolve".to_string());
+    lines.push("  - GEOIP,CN,DIRECT".to_string());
+    lines.push(format!("  - MATCH,{}", MANAGED_SELECT_GROUP));
+    Ok(MobileRuleBundle {
+        client_id: "clash".into(),
+        display_name: MANAGED_PROFILE_NAME.into(),
+        filename: "Claude-Shield.yaml".into(),
+        mime_type: "application/yaml; charset=utf-8".into(),
+        content: format!("{}\n", lines.join("\n")),
+        install_hint: "完整配置：保留你的机场节点并自动更新，Claude 固定走独立出口组".into(),
+        rules_count: shield_rules.len(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_profile_is_complete_and_rejects_injection() {
+        let b = generate_clash_managed_profile(" https://sub.example.com/api?token=abc&flag=clash ", true, true, true)
+            .expect("valid subscription");
+        // Every rule target must be a group the profile itself defines (the v5.0.2 FlClash
+        // "proxy [Claude] not found" bug came from importing a rules-only fragment).
+        for target in ["Claude", "节点选择"] {
+            assert!(b.content.contains(&format!("  - name: {}", target)), "{target}");
+        }
+        assert!(b.content.contains("url: \"https://sub.example.com/api?token=abc&flag=clash\""));
+        assert!(b.content.contains("DOMAIN-SUFFIX,claude.ai,Claude"));
+        assert!(b.content.contains("MATCH,节点选择"));
+        assert!(b.content.contains("respect-rules: true"));
+        assert!(!b.content.contains("claude.ai,DIRECT"));
+        assert_eq!(b.rules_count, 12);
+        for bad in [
+            "",
+            "ftp://x.com/s",
+            "https://",
+            "https://a.com/x\"\nrules:",
+            "https://a b.com",
+            "javascript:alert(1)",
+            "https://@evil",
+        ] {
+            assert!(generate_clash_managed_profile(bad, true, true, true).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn generates_valid_rules_for_all_five_clients_and_sanitizes_group() {

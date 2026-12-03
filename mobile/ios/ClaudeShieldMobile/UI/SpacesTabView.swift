@@ -133,7 +133,7 @@ public struct SpacesTabView: View {
                     Divider().background(palette.dividerColor)
                     infoLine("上游出口通道", value: upstreamSummary(space))
                     Divider().background(palette.dividerColor)
-                    infoLine("物理容器 UUID", value: String(space.container_uuid.prefix(13)) + "…")
+                    infoLine("空间编号", value: String(space.container_uuid.prefix(13)) + "…")
                 }
                 .padding(12)
                 .background(

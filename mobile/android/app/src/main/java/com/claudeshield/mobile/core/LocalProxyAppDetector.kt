@@ -18,6 +18,19 @@ data class InstalledProxyApp(
     val ruleClientId: String,
     val supportsAutoDeepLink: Boolean,
     val importModeLabel: String,
+) {
+    /** Mihomo-core clients that accept a complete profile with `proxy-providers` via deep link. */
+    val supportsManagedProfile: Boolean
+        get() = supportsAutoDeepLink && id in MANAGED_PROFILE_APP_IDS
+}
+
+/** FlClash / Clash Meta / CFA / Karing all run mihomo and resolve `proxy-providers`. */
+val MANAGED_PROFILE_APP_IDS: Set<String> = setOf("flclash", "cmfa", "cfa", "karing")
+
+/** Outcome of handing a complete profile to a proxy client; [handoffUrl] lets the UI poll delivery. */
+data class ManagedImportLaunch(
+    val launched: Boolean,
+    val handoffUrl: String?,
 )
 
 data class ProxyAutoImportResult(
@@ -185,76 +198,63 @@ object LocalProxyAppDetector {
     }
 
     /**
-     * Publishes [bundle] on `127.0.0.1`, copies a backup to clipboard, and launches [app] directly
-     * with automatic deep-link import -> FileProvider `ACTION_VIEW` -> direct app launch fallback.
+     * Manual path for rule fragments: copy to clipboard and open [app]. Fragments reference a policy
+     * group the user's own config must already define, so they are never installed as a standalone
+     * profile (that produced FlClash's "proxy [Claude] not found" in v5.0.2).
      */
-    fun launchDirectImport(
+    fun copyAndOpenApp(
         context: Context,
         app: InstalledProxyApp,
         bundle: MobileRuleBundle,
     ): ProxyAutoImportResult {
         copyToClipboard(context, bundle.filename, bundle.content)
-
-        if (app.supportsAutoDeepLink) {
-            val handoffUrl = runCatching {
-                LocalRuleHandoffServer.publish(
-                    filename = bundle.filename,
-                    mimeType = bundle.mimeType,
-                    content = bundle.content,
-                )
-            }.getOrNull()
-
-            if (handoffUrl != null) {
-                for (deepLink in buildDeepLinkUris(app.id, handoffUrl)) {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
-                        setPackage(app.packageName)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    if (tryStartActivity(context, intent)) {
-                        return ProxyAutoImportResult(
-                            launched = true,
-                            method = "deep_link",
-                            message = "已跳转至 ${app.displayName} 并自动推送配置（规则片段也已同步复制至剪贴板）",
-                        )
-                    }
-                }
-            }
-        }
-
-        // Fallback 1: Direct FileProvider ACTION_VIEW targeted to this proxy app
-        val fileUri = writeRuleTempFileUri(context, bundle)
-        if (fileUri != null) {
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(fileUri, bundle.mimeType.substringBefore(';').ifBlank { "text/plain" })
-                setPackage(app.packageName)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (tryStartActivity(context, viewIntent)) {
-                return ProxyAutoImportResult(
-                    launched = true,
-                    method = "file_view",
-                    message = "已通过本地文件直接打开 ${app.displayName} 导入规则（剪贴板已同步备份）",
-                )
-            }
-        }
-
-        // Fallback 2: Launch the installed proxy app directly with rule already copied to clipboard
         val launchIntent = context.packageManager.getLaunchIntentForPackage(app.packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (launchIntent != null && tryStartActivity(context, launchIntent)) {
-            return ProxyAutoImportResult(
+        return if (launchIntent != null && tryStartActivity(context, launchIntent)) {
+            ProxyAutoImportResult(
                 launched = true,
                 method = "app_launch_clipboard",
-                message = "已复制规则片段并跳转至 ${app.displayName}，在覆写 / 配置页直接粘贴即可生效",
+                message = "规则已复制，在 ${app.displayName} 的「覆写 / 规则」里粘贴即可",
+            )
+        } else {
+            ProxyAutoImportResult(
+                launched = false,
+                method = "failed",
+                message = "没能打开 ${app.displayName}，规则已复制，请手动打开后粘贴",
             )
         }
+    }
 
-        return ProxyAutoImportResult(
-            launched = false,
-            method = "failed",
-            message = "未能拉起 ${app.displayName}，已将规则复制到剪贴板，请手动打开客户端粘贴",
-        )
+    /**
+     * One-tap setup: serves the complete profile on `127.0.0.1` (180s, single token) and deep-links
+     * the client to install it. Delivery is confirmed later via [LocalRuleHandoffServer.isDelivered],
+     * so the UI never claims success the client did not actually fetch.
+     */
+    fun launchManagedImport(
+        context: Context,
+        app: InstalledProxyApp,
+        bundle: MobileRuleBundle,
+    ): ManagedImportLaunch {
+        val handoffUrl = runCatching {
+            LocalRuleHandoffServer.publish(
+                filename = bundle.filename,
+                mimeType = bundle.mimeType,
+                content = bundle.content,
+                ttlSeconds = 180L,
+            )
+        }.getOrNull() ?: return ManagedImportLaunch(launched = false, handoffUrl = null)
+        for (deepLink in buildDeepLinkUris(app.id, handoffUrl, bundle.displayName)) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
+                setPackage(app.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartActivity(context, intent)) {
+                return ManagedImportLaunch(launched = true, handoffUrl = handoffUrl)
+            }
+        }
+        LocalRuleHandoffServer.stopActive()
+        return ManagedImportLaunch(launched = false, handoffUrl = null)
     }
 
     fun buildOpenWithAppIntent(context: Context, bundle: MobileRuleBundle): Intent? {

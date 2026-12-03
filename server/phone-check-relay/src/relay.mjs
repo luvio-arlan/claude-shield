@@ -16,6 +16,10 @@ export const MAX_POLL_WAIT_SECS = 15;
 export const DEFAULT_RESULT_WAIT_MS = 22_000;
 
 export const TOKEN_RE = /^[0-9a-f]{32}$/;
+// Guardian Pass registry origin. Mainland networks cannot reach the unfiled .cn origin directly,
+// so apps fall back to this stateless pass-through (no storage, no logging, 512B body cap).
+export const GUARDIAN_REGISTRY_ORIGIN = "https://claudeshield.cn";
+export const GUARDIAN_MAX_BODY_BYTES = 512;
 export const PAGE_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; " +
   "connect-src 'self' https://api.ipify.org https://api6.ipify.org https://api64.ipify.org https://*.edns.ip-api.com; " +
@@ -98,6 +102,24 @@ async function readBoundedJson(request, maxBytes = MAX_BODY_BYTES) {
 export function createRelayRuntime(pageHtml, options = {}) {
   const nowFn = options.now ?? (() => Date.now());
   const resultWaitMs = options.resultWaitMs ?? DEFAULT_RESULT_WAIT_MS;
+  const registryFetch = options.registryFetch ?? ((input, init) => fetch(input, init));
+
+  async function proxyGuardianRegistry(path, method, request) {
+    const init = { method, headers: { Accept: "application/json" } };
+    if (method === "POST") {
+      const read = await readBoundedBytes(request, GUARDIAN_MAX_BODY_BYTES);
+      if (read.error) return jsonResponse(read.status, { error: read.error });
+      init.headers["Content-Type"] = "application/json";
+      init.body = read.buf;
+    }
+    try {
+      const upstream = await registryFetch(`${GUARDIAN_REGISTRY_ORIGIN}${path}`, init);
+      const body = await upstream.text();
+      return rawJsonResponse(upstream.status, body.slice(0, 1024));
+    } catch {
+      return jsonResponse(502, { error: "registry_unreachable" });
+    }
+  }
 
   class PhoneCheckRoom {
     constructor(ctx, env) {
@@ -304,6 +326,13 @@ export function createRelayRuntime(pageHtml, options = {}) {
 
       if (path === "/health" && method === "GET") {
         return jsonResponse(200, { ok: true });
+      }
+
+      if (
+        (path === "/api/guardian/claim" && method === "POST") ||
+        (path === "/api/guardian/health" && method === "GET")
+      ) {
+        return proxyGuardianRegistry(path, method, request);
       }
 
       if (path === "/api/phone-check/sessions" && method === "POST") {

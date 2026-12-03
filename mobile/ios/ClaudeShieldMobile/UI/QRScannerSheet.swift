@@ -3,10 +3,8 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
 
-/// Flagship BoardUI Precision Camera QR Scanner Sheet + Local CoreImage QR Renderer.
-/// Features dark-room optical aperture cutout, breathing terracotta -> jade corner brackets,
-/// 60fps volumetric laser scan curtain, real AVCaptureDevice torch toggle, haptic lock-on
-/// celebration, and 1-tap clipboard / manual link recognition.
+/// Full-screen QR scanner (mirrors Android `QrScannerOverlay`): viewfinder cutout with a caption
+/// under it, torch, haptic lock-on, and paste / manual-link fallbacks.
 public struct QRScannerSheet: View {
     public let onScanned: (String) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -22,6 +20,9 @@ public struct QRScannerSheet: View {
         self.onScanned = onScanned
     }
 
+    private static let coral = Color(red: 0.90, green: 0.55, blue: 0.43)
+    private static let jade = Color(red: 0.22, green: 0.84, blue: 0.60)
+
     public var body: some View {
         ZStack {
             Color(red: 0.04, green: 0.04, blue: 0.05).ignoresSafeArea()
@@ -31,95 +32,61 @@ public struct QRScannerSheet: View {
             } else {
                 QRCameraPreviewView(
                     torchEnabled: torchEnabled,
-                    onCodeDetected: { code in
-                        triggerLock(code)
-                    },
-                    onError: { err in
-                        cameraError = err
-                    }
+                    onCodeDetected: { code in triggerLock(code) },
+                    onError: { err in cameraError = err }
                 )
                 .ignoresSafeArea()
             }
 
-            PrecisionIOSViewfinderOverlay(
-                locked: lockedCode != nil,
-                reduceMotion: reduceMotion
-            )
+            PrecisionIOSViewfinderOverlay(locked: lockedCode != nil, reduceMotion: reduceMotion)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            // Caption pinned just under the viewfinder (same geometry as the overlay canvas).
+            GeometryReader { geo in
+                let side = min(geo.size.width * 0.68, 260)
+                let captionY = geo.size.height / 2 - 28 + side / 2 + 44
+                VStack(spacing: 6) {
+                    if lockedCode != nil {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundColor(Self.jade)
+                            .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    } else {
+                        Text("对准电脑上的二维码")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white)
+                        Text("支持手机体检码和空间码")
+                            .font(.system(size: 13))
+                            .foregroundColor(.white.opacity(0.6))
+                    }
+                }
+                .frame(width: geo.size.width)
+                .position(x: geo.size.width / 2, y: captionY)
+            }
             .ignoresSafeArea()
             .allowsHitTesting(false)
 
-            // Top Frosted HUD
             VStack {
                 HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(Color.black.opacity(0.48)))
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
-                    }
-
+                    hudCircleButton(icon: "xmark", active: false, label: "关闭") { dismiss() }
                     Spacer()
-
-                    HStack(spacing: 6) {
-                        Image(systemName: "qrcode.viewfinder")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(Color(red: 0.90, green: 0.55, blue: 0.43))
-                        Text("扫码协同 · 空间 / 体检")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.white)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(Color.black.opacity(0.52)))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
-
+                    Text("扫一扫")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(.white)
                     Spacer()
-
-                    Button {
+                    hudCircleButton(
+                        icon: torchEnabled ? "flashlight.on.fill" : "flashlight.off.fill",
+                        active: torchEnabled,
+                        label: "手电筒"
+                    ) {
                         guard cameraError == nil else { return }
                         torchEnabled.toggle()
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    } label: {
-                        Image(systemName: torchEnabled ? "flashlight.on.fill" : "flashlight.off.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(torchEnabled ? Color(red: 0.09, green: 0.08, blue: 0.07) : .white)
-                            .frame(width: 40, height: 40)
-                            .background(
-                                Circle().fill(
-                                    torchEnabled ? Color(red: 0.90, green: 0.55, blue: 0.43) : Color.black.opacity(0.48)
-                                )
-                            )
-                            .overlay(
-                                Circle().strokeBorder(
-                                    torchEnabled ? Color(red: 1.0, green: 0.84, blue: 0.76) : Color.white.opacity(0.16),
-                                    lineWidth: 1
-                                )
-                            )
                     }
-                    .accessibilityLabel("手电筒")
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 14)
-
-                Spacer()
-
-                if lockedCode != nil {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundColor(Color(red: 0.22, green: 0.84, blue: 0.60))
-                        Text("已锁定二维码")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(.white)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .background(Capsule().fill(Color(red: 0.07, green: 0.15, blue: 0.11).opacity(0.94)))
-                    .overlay(Capsule().strokeBorder(Color(red: 0.22, green: 0.84, blue: 0.60), lineWidth: 1.2))
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-                }
+                .padding(.top, 10)
 
                 Spacer()
 
@@ -128,113 +95,100 @@ public struct QRScannerSheet: View {
         }
     }
 
+    private func hudCircleButton(icon: String, active: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(active ? Color(red: 0.09, green: 0.08, blue: 0.07) : .white)
+                .frame(width: 42, height: 42)
+                .background(Circle().fill(active ? AnyShapeStyle(Self.coral) : AnyShapeStyle(.ultraThinMaterial)))
+                .environment(\.colorScheme, .dark)
+        }
+        .accessibilityLabel(label)
+    }
+
     private func cameraUnavailableCard(_ message: String) -> some View {
         VStack(spacing: 10) {
             Image(systemName: "camera.fill")
                 .font(.system(size: 26))
-                .foregroundColor(Color(red: 0.90, green: 0.55, blue: 0.43))
+                .foregroundColor(Self.coral)
             Text("相机暂不可用")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundColor(.white)
             Text(message)
-                .font(.system(size: 12.5))
+                .font(.system(size: 13))
                 .foregroundColor(.white.opacity(0.76))
                 .multilineTextAlignment(.center)
-                .lineSpacing(2.5)
         }
         .padding(20)
         .frame(width: 260)
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(red: 0.10, green: 0.09, blue: 0.08).opacity(0.92)))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
     }
 
+    @ViewBuilder
     private var bottomControlDock: some View {
-        VStack(spacing: 12) {
+        if showManualInput {
             HStack(spacing: 8) {
-                scannerHintPill("局域网手机体检码")
-                scannerHintPill("桌面端空间基准码")
+                TextField("粘贴链接", text: $manualInput)
+                    .font(.system(size: 14))
+                    .foregroundColor(.white)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .padding(.horizontal, 14)
+                    .frame(height: 48)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.12)))
+                Button {
+                    let clean = manualInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else { return }
+                    triggerLock(clean)
+                } label: {
+                    Text("识别")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Color(red: 0.09, green: 0.08, blue: 0.07))
+                        .padding(.horizontal, 18)
+                        .frame(height: 48)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Self.coral))
+                }
             }
-
-            Text("将二维码置于取景框内，自动对焦并实时完成体检或空间导入")
-                .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.72))
-                .multilineTextAlignment(.center)
-
-            if showManualInput {
-                HStack(spacing: 8) {
-                    TextField("粘贴 claudeshield:// 或体检链接", text: $manualInput)
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .foregroundColor(.white)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
-                        .padding(.horizontal, 12)
-                        .frame(height: 44)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.10)))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.20), lineWidth: 1))
-
-                    Button {
-                        let clean = manualInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !clean.isEmpty else { return }
-                        triggerLock(clean)
-                    } label: {
-                        Text("解析")
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundColor(Color(red: 0.09, green: 0.08, blue: 0.07))
-                            .padding(.horizontal, 16)
-                            .frame(height: 44)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(red: 0.90, green: 0.55, blue: 0.43)))
-                    }
-                }
-            } else {
-                HStack(spacing: 10) {
-                    Button {
-                        let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        if !clip.isEmpty {
-                            triggerLock(clip)
-                        } else {
-                            withAnimation(ShieldMobileMotion.easeOut) { showManualInput = true }
-                        }
-                    } label: {
-                        Label("剪贴板识别", systemImage: "doc.on.clipboard")
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.10)))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
-                    }
-
-                    Button {
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial))
+            .environment(\.colorScheme, .dark)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else {
+            HStack(spacing: 56) {
+                dockButton(icon: "doc.on.clipboard", title: "粘贴链接") {
+                    let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !clip.isEmpty {
+                        triggerLock(clip)
+                    } else {
                         withAnimation(ShieldMobileMotion.easeOut) { showManualInput = true }
-                    } label: {
-                        Label("手动粘贴链接", systemImage: "keyboard")
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.10)))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
                     }
                 }
+                dockButton(icon: "keyboard", title: "手动输入") {
+                    withAnimation(ShieldMobileMotion.easeOut) { showManualInput = true }
+                }
+            }
+            .padding(.bottom, 28)
+        }
+    }
+
+    private func dockButton(icon: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundColor(.white)
+                    .frame(width: 56, height: 56)
+                    .background(Circle().fill(.ultraThinMaterial))
+                    .environment(\.colorScheme, .dark)
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.white.opacity(0.85))
             }
         }
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(red: 0.09, green: 0.08, blue: 0.07).opacity(0.92)))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
-        .padding(.horizontal, 16)
-        .padding(.bottom, 16)
-    }
-
-    private func scannerHintPill(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundColor(.white.opacity(0.88))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Color.white.opacity(0.09)))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        .buttonStyle(.plain)
     }
 
     private func triggerLock(_ code: String) {

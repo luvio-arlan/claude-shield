@@ -80,7 +80,7 @@ public struct PhoneCheckLiveSheet: View {
                         )
                         .frame(width: 88, height: 88)
                         .rotationEffect(.degrees(sweepAngleBox.value))
-                    AegisEmblemBadge(size: 36)
+                    ShieldBrandMark(size: 36)
                 }
                 .onAppear {
                     guard !reduceMotion else { return }
@@ -94,26 +94,26 @@ public struct PhoneCheckLiveSheet: View {
                 Text(headlineText)
                     .font(ShieldMobileType.title2)
                     .foregroundColor(palette.inkPrimary)
-                Text("桌面接收端：\(liveState.recipientHost)")
+                Text("发送到 \(liveState.recipientHost)")
                     .font(ShieldMobileType.monoCaption)
                     .foregroundColor(palette.subtleLabelColor)
             }
 
             VStack(spacing: 10) {
                 stepRow(
-                    title: "四源 IP 纯净度与 EDNS / IPv6 泄露探测",
+                    title: "检测出口 IP 与泄露",
                     done: liveState.stage == .submitting || liveState.stage == .done,
                     active: liveState.stage == .probing,
                     failed: liveState.stage == .failed && liveState.report == nil
                 )
                 stepRow(
-                    title: "核对手机系统时区与出口地域一致性",
+                    title: "核对时区",
                     done: liveState.stage == .submitting || liveState.stage == .done,
                     active: liveState.stage == .probing,
                     failed: false
                 )
                 stepRow(
-                    title: "局域网 / 中继加密回传报告（零隐私字段）",
+                    title: "发回电脑（不含个人信息）",
                     done: liveState.stage == .done,
                     active: liveState.stage == .submitting,
                     failed: liveState.stage == .failed && liveState.report != nil
@@ -152,10 +152,10 @@ public struct PhoneCheckLiveSheet: View {
 
     private var headlineText: String {
         switch liveState.stage {
-        case .probing: return "正在执行手机端四源实测…"
-        case .submitting: return "实测完成，正在回传桌面端…"
-        case .done: return "手机纯净度体检已同步回传"
-        case .failed: return "协同体检未能完成"
+        case .probing: return "正在检测手机网络"
+        case .submitting: return "正在发回电脑"
+        case .done: return "已发回电脑"
+        case .failed: return "没有完成"
         }
     }
 

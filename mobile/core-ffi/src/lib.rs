@@ -5,6 +5,9 @@
 
 #[cfg(target_os = "android")]
 mod jni_bridge;
+mod rules_bridge;
+
+pub(crate) use rules_bridge::{core_clash_profile, core_rules_generate, core_rules_list};
 
 use claude_shield_core::gate_policy::GateMode;
 use claude_shield_core::mobile::coop::{
@@ -14,7 +17,6 @@ use claude_shield_core::mobile::gate::{MobileGateStatus, MobileProxyGate};
 use claude_shield_core::mobile::probe_mobile::{
     mobile_quick_gate_check, run_mobile_audit, MobileAuditReport,
 };
-use claude_shield_core::mobile::rules::{generate_mobile_rules, list_rule_clients};
 use claude_shield_core::mobile::upstream::MobileUpstream;
 use claude_shield_core::mobile::{MobileDataStore, MobileSpaceUpsertInput};
 use claude_shield_core::shield_events;
@@ -212,7 +214,9 @@ pub(crate) fn core_gate_set_mode(mode: &str, reason: Option<&str>) -> String {
         Err(e) => return json_err(e),
     };
     if parsed_mode.is_open() {
-        return json_err("禁止无校验放行闸门，请调用 gate_open_verified 并绑定 space_id 与 generation");
+        return json_err(
+            "禁止无校验放行闸门，请调用 gate_open_verified 并绑定 space_id 与 generation",
+        );
     }
     let gate = engine
         .gate
@@ -318,7 +322,12 @@ pub(crate) fn core_audit(
         .block_on(run_mobile_audit(expected_ip, device_tz, &upstream));
     if let Ok(store) = engine.store() {
         let complete = report.combined_fraud_score.is_some() && report.grade != "?";
-        shield_events::record_purity(&store.shield_config(), report.purity_score, &report.grade, complete);
+        shield_events::record_purity(
+            &store.shield_config(),
+            report.purity_score,
+            &report.grade,
+            complete,
+        );
     }
     json_ok(&report)
 }
@@ -338,29 +347,6 @@ pub(crate) fn core_quick_gate_check(
         .rt
         .block_on(mobile_quick_gate_check(expected_ip, &upstream));
     json_ok(&check)
-}
-
-pub(crate) fn core_rules_generate(
-    client_id: &str,
-    proxy_group: Option<&str>,
-    block_telemetry: bool,
-    block_ipv6: bool,
-    block_quic: bool,
-) -> String {
-    match generate_mobile_rules(
-        client_id,
-        proxy_group.unwrap_or("Claude"),
-        block_telemetry,
-        block_ipv6,
-        block_quic,
-    ) {
-        Ok(bundle) => json_ok(&bundle),
-        Err(e) => json_err(e),
-    }
-}
-
-pub(crate) fn core_rules_list() -> String {
-    json_ok(&list_rule_clients())
 }
 
 pub(crate) fn core_spaces_list() -> String {
@@ -658,6 +644,19 @@ pub extern "C" fn claude_shield_mobile_rules_generate_json(
 }
 
 #[no_mangle]
+pub extern "C" fn claude_shield_mobile_clash_profile_json(
+    subscription_url: *const c_char,
+    block_telemetry: bool,
+    block_ipv6: bool,
+    block_quic: bool,
+) -> *mut c_char {
+    guard_c_str(|| {
+        let url = c_str_opt(subscription_url).unwrap_or_default();
+        core_clash_profile(&url, block_telemetry, block_ipv6, block_quic)
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn claude_shield_mobile_rules_list_json() -> *mut c_char {
     guard_c_str(core_rules_list)
 }
@@ -680,9 +679,7 @@ pub extern "C" fn claude_shield_mobile_space_upsert_json(
 }
 
 #[no_mangle]
-pub extern "C" fn claude_shield_mobile_space_switch_json(
-    space_id: *const c_char,
-) -> *mut c_char {
+pub extern "C" fn claude_shield_mobile_space_switch_json(space_id: *const c_char) -> *mut c_char {
     guard_c_str(|| {
         let Some(id) = c_str_opt(space_id) else {
             return json_err("空间 ID 不能为空");
@@ -704,9 +701,7 @@ pub extern "C" fn claude_shield_mobile_space_purify_rotate_json(
 }
 
 #[no_mangle]
-pub extern "C" fn claude_shield_mobile_space_delete_json(
-    space_id: *const c_char,
-) -> *mut c_char {
+pub extern "C" fn claude_shield_mobile_space_delete_json(space_id: *const c_char) -> *mut c_char {
     guard_c_str(|| {
         let Some(id) = c_str_opt(space_id) else {
             return json_err("空间 ID 不能为空");
@@ -726,9 +721,7 @@ pub extern "C" fn claude_shield_mobile_events_summary_json() -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn claude_shield_mobile_coop_parse_qr_json(
-    qr_text: *const c_char,
-) -> *mut c_char {
+pub extern "C" fn claude_shield_mobile_coop_parse_qr_json(qr_text: *const c_char) -> *mut c_char {
     guard_c_str(|| {
         let Some(q) = c_str_opt(qr_text) else {
             return json_err("二维码内容不能为空");

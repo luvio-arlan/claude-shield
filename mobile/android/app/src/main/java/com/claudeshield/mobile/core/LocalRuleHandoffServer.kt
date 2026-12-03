@@ -6,6 +6,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -30,6 +31,15 @@ object LocalRuleHandoffServer {
     }
 
     private val SAFE_FILENAME_RE = Regex("^[a-zA-Z0-9._-]{1,80}$")
+
+    /** Token paths whose full payload was actually fetched by the proxy client (honest delivery proof). */
+    private val deliveredPaths: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** `true` only after a client completed a `GET` of this exact handoff URL. */
+    fun isDelivered(handoffUrl: String): Boolean {
+        val path = handoffUrl.substringAfter("://").substringAfter('/', "")
+        return path.isNotEmpty() && deliveredPaths.contains("/$path")
+    }
 
     fun sanitizeFilename(raw: String): String {
         val trimmed = raw.trim()
@@ -148,6 +158,9 @@ object LocalRuleHandoffServer {
                             out.write(headers.toByteArray(Charsets.ISO_8859_1))
                             if (method == "GET") {
                                 out.write(payload)
+                                out.flush()
+                                if (deliveredPaths.size > 32) deliveredPaths.clear()
+                                deliveredPaths.add(expectedPath)
                             }
                         }
                     }

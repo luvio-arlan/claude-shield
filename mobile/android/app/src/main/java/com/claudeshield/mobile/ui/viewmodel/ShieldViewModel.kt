@@ -30,6 +30,8 @@ import com.claudeshield.mobile.service.NetworkRadarService
 import com.claudeshield.mobile.service.RadarServiceSnapshot
 import com.claudeshield.mobile.ui.components.PhoneCheckLiveState
 import com.claudeshield.mobile.ui.components.PhoneCheckStage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,7 +40,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 data class ShieldUiState(
-    val coreVersion: String = "5.0.2",
+    val coreVersion: String = "5.0.3",
     val coreReady: Boolean = false,
     val spacesStore: MobileSpaceStoreSnapshot = MobileSpaceStoreSnapshot("primary", emptyList()),
     val auditReport: MobileAuditReport? = null,
@@ -59,6 +61,8 @@ data class ShieldUiState(
     val ruleBlockIpv6: Boolean = true,
     val ruleBlockQuic: Boolean = true,
     val currentRuleBundle: MobileRuleBundle? = null,
+    val airportSubscription: String? = null,
+    val oneTap: OneTapSetupState? = null,
     val events: List<ShieldEvent> = emptyList(),
     val eventsSummary: ShieldEventsWeeklySummary = ShieldEventsWeeklySummary(),
     val guardianSerial: String = "NO.····",
@@ -100,8 +104,11 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
             installedProxyApps = LocalProxyAppDetector.detectInstalled(application),
             guardianSerial = serialStore.loadCachedFormattedSerial(),
             equippedGuardianLevel = serialStore.loadEquippedLevel(),
+            airportSubscription = repo.loadAirportSubscription(),
         ),
     )
+    private var oneTapPollJob: Job? = null
+    private var lastOneTapTarget: InstalledProxyApp? = null
     val uiState: StateFlow<ShieldUiState> = _uiState.asStateFlow()
 
     init {
@@ -339,7 +346,7 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
                     } else {
                         when (AegisProxyController.deleteProfile(oldProfile)) {
                             ProfileDeleteResult.DELETED -> "空间「${space.name}」已完成净尘并销毁旧 WebView 容器"
-                            ProfileDeleteResult.ABSENT -> "空间「${space.name}」已完成净尘并轮换全新隔离 UUID"
+                            ProfileDeleteResult.ABSENT -> "「${space.name}」已换成全新环境"
                             ProfileDeleteResult.FAILED -> {
                                 AegisProxyController.enqueuePendingReclaim(app, oldProfile)
                                 "空间「${space.name}」已轮换 UUID，旧容器将在下次启动自动回收"
@@ -411,30 +418,102 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun importRulesToInstalledProxy(context: Context, targetApp: InstalledProxyApp) {
-        viewModelScope.launch {
+    fun copyRulesAndOpenApp(context: Context, targetApp: InstalledProxyApp) {
+        val bundle = _uiState.value.currentRuleBundle
+        if (bundle == null) {
+            showToast("规则尚未就绪，请稍后再试")
+            return
+        }
+        showToast(LocalProxyAppDetector.copyAndOpenApp(context, targetApp, bundle).message)
+    }
+
+    /**
+     * One-tap setup: wraps the user's own subscription into a complete protected profile, hands it
+     * to [targetApp] and then reports only what was actually confirmed (delivery, then exit check).
+     */
+    fun startOneTapSetup(context: Context, targetApp: InstalledProxyApp, subscriptionInput: String) {
+        oneTapPollJob?.cancel()
+        lastOneTapTarget = targetApp
+        val url = subscriptionInput.trim().ifBlank { _uiState.value.airportSubscription.orEmpty() }
+        val host = subscriptionHost(url)
+        _uiState.update {
+            it.copy(oneTap = OneTapSetupState(appName = targetApp.displayName, stage = OneTapStage.PREPARING, airportHost = host))
+        }
+        oneTapPollJob = viewModelScope.launch {
             val st = _uiState.value
-            val bundle = if (st.currentRuleBundle?.clientId == targetApp.ruleClientId) {
-                st.currentRuleBundle
-            } else {
-                _uiState.update { it.copy(selectedRuleClientId = targetApp.ruleClientId) }
-                repo.generateRules(
-                    clientId = targetApp.ruleClientId,
-                    proxyGroup = st.ruleProxyGroup,
-                    blockTelemetry = st.ruleBlockTelemetry,
-                    blockIpv6 = st.ruleBlockIpv6,
-                    blockQuic = st.ruleBlockQuic,
-                ).getOrNull()?.also { generated ->
-                    _uiState.update { it.copy(currentRuleBundle = generated) }
-                }
-            }
-            if (bundle == null) {
-                showToast("规则尚未就绪，请稍后再试")
+            val bundle = repo.generateClashProfile(
+                subscriptionUrl = url,
+                blockTelemetry = st.ruleBlockTelemetry,
+                blockIpv6 = st.ruleBlockIpv6,
+                blockQuic = st.ruleBlockQuic,
+            ).getOrElse { err ->
+                updateOneTap { it.copy(stage = OneTapStage.FAILED, message = err.message ?: "生成配置失败") }
                 return@launch
             }
-            val result = LocalProxyAppDetector.launchDirectImport(context, targetApp, bundle)
-            showToast(result.message)
+            if (repo.saveAirportSubscription(url)) {
+                _uiState.update { it.copy(airportSubscription = url) }
+            }
+            val launch = LocalProxyAppDetector.launchManagedImport(context, targetApp, bundle)
+            val handoff = launch.handoffUrl
+            if (!launch.launched || handoff == null) {
+                updateOneTap {
+                    it.copy(
+                        stage = OneTapStage.FAILED,
+                        rulesCount = bundle.rulesCount,
+                        message = "没能打开 ${targetApp.displayName}，请更新到最新版后重试",
+                    )
+                }
+                return@launch
+            }
+            updateOneTap { it.copy(stage = OneTapStage.WAITING_CLIENT, rulesCount = bundle.rulesCount) }
+            repeat(360) {
+                if (LocalRuleHandoffServer.isDelivered(handoff)) {
+                    updateOneTap { it.copy(stage = OneTapStage.RECEIVED) }
+                    return@launch
+                }
+                delay(500L)
+            }
+            updateOneTap {
+                it.copy(stage = OneTapStage.NOT_CONFIRMED, message = "${targetApp.displayName} 没有下载配置，可能在导入弹窗点了取消")
+            }
         }
+    }
+
+    fun verifyOneTapSetup() {
+        val current = _uiState.value.oneTap ?: return
+        if (current.verify == OneTapVerify.RUNNING) return
+        updateOneTap { it.copy(verify = OneTapVerify.RUNNING, verifyDetail = "") }
+        viewModelScope.launch {
+            val report = repo.runFullAudit(_uiState.value.activeSpace).getOrNull()
+            if (report == null) {
+                updateOneTap { it.copy(verify = OneTapVerify.FAILED, verifyDetail = "检测没有完成，请确认代理已开启后重试") }
+                return@launch
+            }
+            _uiState.value.activeSpace?.let { app.recordAuditReport(it.id, report) }
+            val (passed, detail) = judgeOneTapVerification(report)
+            _uiState.update { it.copy(auditReport = report) }
+            updateOneTap { it.copy(verify = if (passed) OneTapVerify.PASSED else OneTapVerify.FAILED, verifyDetail = detail) }
+            refreshEvents()
+        }
+    }
+
+    /** Retry with the saved subscription; if it never saved (invalid link) let the user fix it. */
+    fun retryOneTapSetup(context: Context) {
+        val target = lastOneTapTarget
+        if (target == null || _uiState.value.airportSubscription.isNullOrBlank()) {
+            dismissOneTapSetup()
+            return
+        }
+        startOneTapSetup(context, target, "")
+    }
+
+    fun dismissOneTapSetup() {
+        oneTapPollJob?.cancel()
+        _uiState.update { it.copy(oneTap = null) }
+    }
+
+    private fun updateOneTap(transform: (OneTapSetupState) -> OneTapSetupState) {
+        _uiState.update { st -> st.copy(oneTap = st.oneTap?.let(transform)) }
     }
 
     fun buildRuleShareIntent(context: Context): Intent? {
@@ -570,7 +649,7 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
                 phoneCheckLive = PhoneCheckLiveState(
                     recipientHost = hostLabel,
                     stage = PhoneCheckStage.PROBING,
-                    message = "正在并行检测本机出口 IP、4 源欺诈分、DNS/IPv6 泄露与系统时区…",
+                    message = "正在检测这台手机的网络…",
                 ),
             )
         }
@@ -600,12 +679,12 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
                     recipientHost = hostLabel,
                     stage = PhoneCheckStage.SUBMITTING,
                     report = report,
-                    message = "实测评级 ${report.grade} 级（${report.purityScore} 分），正在加密回传至 $hostLabel…",
+                    message = "${report.grade} 级 · ${report.purityScore} 分，正在发回电脑…",
                 ),
             )
         }
         repo.submitDesktopPhoneCheck(target, report, allowUntrusted = allowUntrusted).onSuccess { outcome ->
-            val msg = outcome.message.ifBlank { "已将本机体检结果发送至 $hostLabel" }
+            val msg = outcome.message.ifBlank { "结果已发回电脑" }
             _uiState.update {
                 it.copy(
                     phoneCheckLive = PhoneCheckLiveState(

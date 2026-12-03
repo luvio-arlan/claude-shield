@@ -26,7 +26,12 @@ public final class MobileGuardianSerialStore: @unchecked Sendable {
     public static let shared = MobileGuardianSerialStore()
     public static let placeholderSerial = "NO.····"
 
-    private static let registryClaimURL = "https://claudeshield.cn/api/guardian/claim"
+    /// Origin first, then the Cloudflare relay that proxies `/api/guardian/*` to the same registry
+    /// (one serial sequence; the relay never mints serials itself).
+    static let registryClaimURLs = [
+        "https://claudeshield.cn/api/guardian/claim",
+        "https://check.claudeshield.cn/api/guardian/claim",
+    ]
     private static let digestSalt = "claude-shield:guardian:v1:"
     private static let sourceRegistry = "guardian_registry"
 
@@ -146,23 +151,30 @@ public final class MobileGuardianSerialStore: @unchecked Sendable {
     }
 
     private func claimFromRegistry(deviceHash: String) async -> MobileGuardianClaimResponse? {
-        guard let url = URL(string: Self.registryClaimURL) else { return nil }
         let nonce = Self.solvePoW(deviceHash: deviceHash)
         guard let body = try? JSONSerialization.data(withJSONObject: ["h": deviceHash, "n": nonce]) else {
             return nil
         }
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 8
-        cfg.timeoutIntervalForResource = 12
+        cfg.timeoutIntervalForRequest = 6
+        cfg.timeoutIntervalForResource = 9
         let session = URLSession(configuration: cfg)
         defer { session.finishTasksAndInvalidate() }
 
+        for raw in Self.registryClaimURLs {
+            guard let url = URL(string: raw) else { continue }
+            if let claimed = await claim(url: url, body: body, session: session) { return claimed }
+        }
+        return nil
+    }
+
+    private func claim(url: URL, body: Data, session: URLSession) async -> MobileGuardianClaimResponse? {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.httpBody = body
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("Claude-Shield/5.0.2 (iOS)", forHTTPHeaderField: "User-Agent")
+        req.setValue("Claude-Shield/5.0.3 (iOS)", forHTTPHeaderField: "User-Agent")
 
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,

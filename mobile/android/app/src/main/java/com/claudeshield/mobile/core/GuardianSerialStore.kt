@@ -97,7 +97,7 @@ class GuardianSerialStore(
         }
         val digest = computeDeviceDigest()
             ?: return@withContext cached?.let { formatSerial(it.serial) } ?: PLACEHOLDER_SERIAL
-        val claimed = claimFromRegistry(digest)
+        val claimed = REGISTRY_CLAIM_URLS.firstNotNullOfOrNull { claimFromRegistry(it, digest) }
         if (claimed != null && claimed.serial >= 1) {
             val serial = claimed.serial.coerceAtLeast(2)
             saveRecord(GuardianSerialRecord(serial, SOURCE_REGISTRY, System.currentTimeMillis() / 1000))
@@ -148,20 +148,20 @@ class GuardianSerialStore(
         return generated
     }
 
-    private fun claimFromRegistry(deviceHash: String): GuardianClaimResponse? = runCatching {
+    private fun claimFromRegistry(endpoint: String, deviceHash: String): GuardianClaimResponse? = runCatching {
         val nonce = solvePoW(deviceHash)
         val body = json.encodeToString(
             GuardianClaimRequest.serializer(),
             GuardianClaimRequest(hash = deviceHash, nonce = nonce),
         )
-        val conn = (URL(REGISTRY_CLAIM_URL).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 8_000
-            readTimeout = 8_000
+            connectTimeout = 6_000
+            readTimeout = 6_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "Claude-Shield/5.0.2 (Android)")
+            setRequestProperty("User-Agent", "Claude-Shield/5.0.3 (Android)")
         }
         try {
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -178,7 +178,11 @@ class GuardianSerialStore(
 
     companion object {
         const val PLACEHOLDER_SERIAL = "NO.····"
-        private const val REGISTRY_CLAIM_URL = "https://claudeshield.cn/api/guardian/claim"
+        /** Origin first, then the Cloudflare pass-through for networks that cannot reach the origin. */
+        private val REGISTRY_CLAIM_URLS = listOf(
+            "https://claudeshield.cn/api/guardian/claim",
+            "https://check.claudeshield.cn/api/guardian/claim",
+        )
         private const val DIGEST_SALT = "claude-shield:guardian:v1:"
         private const val SOURCE_REGISTRY = "guardian_registry"
 

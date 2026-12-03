@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="shield_canvas">#FBF9F5</color>
+
     <style name="Theme.ClaudeShield" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
+        <!-- Cream canvas from the first frame: no white flash before Compose draws. -->
+        <item name="android:windowBackground">@color/shield_canvas</item>
     </style>
 </resources>

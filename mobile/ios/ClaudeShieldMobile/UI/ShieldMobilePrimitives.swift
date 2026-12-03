@@ -373,30 +373,9 @@ public struct PurityScoreRing: View {
     }
 }
 
-public struct AegisEmblemShape: Shape {
-    var insetFactor: CGFloat = 1.0
-
-    public init(insetFactor: CGFloat = 1.0) {
-        self.insetFactor = insetFactor
-    }
-
-    public func path(in r: CGRect) -> Path {
-        let w = r.width * insetFactor
-        let h = r.height * insetFactor
-        let x = r.midX - w / 2
-        let y = r.midY - h / 2
-        var p = Path()
-        p.move(to: CGPoint(x: x + w * 0.50, y: y))
-        p.addCurve(to: CGPoint(x: x + w * 0.98, y: y + h * 0.14), control1: CGPoint(x: x + w * 0.72, y: y + h * 0.02), control2: CGPoint(x: x + w * 0.90, y: y + h * 0.06))
-        p.addCurve(to: CGPoint(x: x + w * 0.50, y: y + h), control1: CGPoint(x: x + w * 1.00, y: y + h * 0.60), control2: CGPoint(x: x + w * 0.78, y: y + h * 0.87))
-        p.addCurve(to: CGPoint(x: x + w * 0.02, y: y + h * 0.14), control1: CGPoint(x: x + w * 0.22, y: y + h * 0.87), control2: CGPoint(x: x + w * 0.00, y: y + h * 0.60))
-        p.addCurve(to: CGPoint(x: x + w * 0.50, y: y), control1: CGPoint(x: x + w * 0.10, y: y + h * 0.06), control2: CGPoint(x: x + w * 0.28, y: y + h * 0.02))
-        p.closeSubpath()
-        return p
-    }
-}
-
-public struct AegisEmblemBadge: View {
+/// The real Claude Shield app icon (asset `BrandMark`), shared with Android `ShieldBrandMark`.
+/// Never redraw a generic checkmark shield in its place.
+public struct ShieldBrandMark: View {
     var size: CGFloat = 42
 
     public init(size: CGFloat = 42) {
@@ -404,27 +383,14 @@ public struct AegisEmblemBadge: View {
     }
 
     public var body: some View {
-        ZStack {
-            AegisEmblemShape()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.145, green: 0.745, blue: 0.525),
-                            Color(red: 0.055, green: 0.505, blue: 0.365),
-                            Color(red: 0.025, green: 0.355, blue: 0.265),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-            AegisEmblemShape(insetFactor: 0.89)
-                .stroke(Color.white.opacity(0.28), lineWidth: max(0.8, size * 0.02))
-            Image(systemName: "checkmark")
-                .font(.system(size: size * 0.36, weight: .bold))
-                .foregroundColor(Color(red: 0.985, green: 0.985, blue: 0.960))
-        }
-        .frame(width: size * 0.88, height: size)
-        .shadow(color: Color(red: 0.02, green: 0.28, blue: 0.20).opacity(0.22), radius: 5, y: 2)
+        Image("BrandMark")
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
+            .shadow(color: Color.black.opacity(0.12), radius: size * 0.1, y: size * 0.04)
+            .accessibilityLabel("Claude Shield")
     }
 }
 

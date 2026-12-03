@@ -78,15 +78,25 @@ struct ClaudeShieldMobileApp: App {
                     viewModel.phoneCheckLive = nil
                 }
             }
+            .sheet(
+                isPresented: Binding(
+                    get: { viewModel.oneTap != nil },
+                    set: { if !$0 { viewModel.dismissOneTapSetup() } }
+                )
+            ) {
+                if let state = viewModel.oneTap {
+                    OneTapSetupSheet(viewModel: viewModel, state: state)
+                }
+            }
             .alert(
-                "确认发送到非官方接收主机？",
+                "这个地址不是官方的",
                 isPresented: Binding(
                     get: { viewModel.pendingUntrustedPhoneCheck != nil },
                     set: { if !$0 { viewModel.cancelPendingUntrustedPhoneCheck() } }
                 ),
                 presenting: viewModel.pendingUntrustedPhoneCheck
             ) { target in
-                Button("确认发送", role: .destructive) {
+                Button("仍然发送", role: .destructive) {
                     let confirmed = target
                     viewModel.clearPendingUntrustedPhoneCheck()
                     Task { await viewModel.confirmUntrustedPhoneCheck(confirmed) }
@@ -95,7 +105,7 @@ struct ClaudeShieldMobileApp: App {
                     viewModel.cancelPendingUntrustedPhoneCheck()
                 }
             } message: { target in
-                Text("目标主机「\(target.recipient_host)」不在官方中继（check.claudeshield.cn）或私有局域网白名单内。仅在你明确信任该接收方时再发送本机网络体检结果。")
+                Text("检测结果会发到「\(target.recipient_host)」。只有确认是你自己的电脑时再发送。")
             }
         }
     }

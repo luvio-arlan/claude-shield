@@ -20,6 +20,7 @@ function makeHarness(opts = {}) {
   const runtime = createRelayRuntime(PAGE_HTML, {
     now: () => now,
     resultWaitMs: opts.resultWaitMs ?? 2000,
+    registryFetch: opts.registryFetch,
   });
   const rooms = new Map();
   const env = {
@@ -248,4 +249,34 @@ test("phone-check.html dnsProbe uses HTTPS 32-hex nonce, hedges on failure, and 
   const failed = await load(async () => ({ ok: false })).dnsProbe();
   assert.equal(failed.status, "error");
   assert.equal(failed.geo, null);
+});
+
+test("guardian registry pass-through forwards only claim/health, caps body, never fakes success", async () => {
+  const seen = [];
+  const h = makeHarness({
+    registryFetch: async (url, init) => {
+      seen.push({ url, method: init.method, body: init.body ? new TextDecoder().decode(init.body) : null });
+      return new Response(JSON.stringify({ serial: 123, total: 200, created: true }), { status: 200 });
+    },
+  });
+  const ok = await h.fetch("/api/guardian/claim", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ h: "a".repeat(64), n: 7 }),
+  });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).serial, 123);
+  assert.equal(seen[0].url, "https://claudeshield.cn/api/guardian/claim");
+  assert.equal(JSON.parse(seen[0].body).n, 7);
+  assert.equal((await h.fetch("/api/guardian/health")).status, 200);
+  assert.equal((await h.fetch("/api/guardian/claim")).status, 404);
+  assert.equal((await h.fetch("/api/guardian/count")).status, 404);
+  const big = await h.fetch("/api/guardian/claim", { method: "POST", body: "x".repeat(600) });
+  assert.equal(big.status, 413);
+  assert.equal(seen.length, 2);
+
+  const down = makeHarness({ registryFetch: async () => { throw new Error("tls reset"); } });
+  const failed = await down.fetch("/api/guardian/claim", { method: "POST", body: "{}" });
+  assert.equal(failed.status, 502);
+  assert.equal((await failed.json()).error, "registry_unreachable");
 });

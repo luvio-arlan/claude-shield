@@ -45,6 +45,8 @@ public final class LocalRuleHandoffServer: @unchecked Sendable {
     private let lock = NSLock()
     private var activeServerFD: Int32 = -1
     private var activeSessionId: UInt64 = 0
+    /// Token paths whose payload a proxy client actually fetched (honest delivery proof).
+    private var deliveredPaths: Set<String> = []
     #if canImport(UIKit)
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     #endif
@@ -152,6 +154,21 @@ public final class LocalRuleHandoffServer: @unchecked Sendable {
         }
 
         return "http://127.0.0.1:\(port)\(expectedPath)"
+    }
+
+    /// `true` only after a client completed a `GET` of this exact handoff URL.
+    public func isDelivered(_ handoffURL: String) -> Bool {
+        guard let path = URL(string: handoffURL)?.path, !path.isEmpty else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return deliveredPaths.contains(path)
+    }
+
+    private func markDelivered(_ path: String) {
+        lock.lock()
+        if deliveredPaths.count > 32 { deliveredPaths.removeAll() }
+        deliveredPaths.insert(path)
+        lock.unlock()
     }
 
     public func stopActive() {
@@ -289,14 +306,18 @@ public final class LocalRuleHandoffServer: @unchecked Sendable {
             response = out
         }
 
-        response.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.baseAddress else { return }
+        let fullySent: Bool = response.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return false }
             var sent = 0
             while sent < rawBuf.count {
                 let w = Darwin.send(clientFD, base.advanced(by: sent), rawBuf.count - sent, 0)
                 if w <= 0 { break }
                 sent += w
             }
+            return sent == rawBuf.count
+        }
+        if fullySent && method == "GET" && rawPath == expectedPath {
+            markDelivered(expectedPath)
         }
     }
 }
@@ -410,6 +431,39 @@ public enum LocalIOSProxyDetector {
         }
     }
 
+    /// Clients that run mihomo and accept a complete profile with `proxy-providers`.
+    public static let managedProfileAppIds: Set<String> = ["stash", "clash"]
+
+    /// One-tap setup: serve the complete profile on loopback and deep-link the client to install it.
+    /// Returns the handoff URL so the caller can poll `isDelivered` instead of guessing success.
+    @MainActor
+    public static func launchManagedImport(
+        app: InstalledIOSProxyApp,
+        bundle: MobileRuleBundle
+    ) async -> String? {
+        guard managedProfileAppIds.contains(app.id),
+              let handoffURL = LocalRuleHandoffServer.shared.publish(
+                  filename: bundle.filename,
+                  mimeType: bundle.mime_type,
+                  content: bundle.content,
+                  ttlSeconds: 150
+              ) else { return nil }
+        let link: URL?
+        if app.id == "stash" {
+            var allowed = CharacterSet.urlQueryAllowed
+            allowed.remove(charactersIn: ":/?#[]@!$&'()*+,;=")
+            link = handoffURL.addingPercentEncoding(withAllowedCharacters: allowed)
+                .flatMap { URL(string: "stash://install-config?url=\($0)") }
+        } else {
+            link = buildDeepLinkURL(appId: app.id, localHttpURL: handoffURL, profileName: bundle.display_name)
+        }
+        guard let link, await UIApplication.shared.open(link) else {
+            LocalRuleHandoffServer.shared.stopActive()
+            return nil
+        }
+        return handoffURL
+    }
+
     @MainActor
     public static func launchDirectImport(
         app: InstalledIOSProxyApp,
@@ -424,19 +478,19 @@ public enum LocalIOSProxyDetector {
         let deepLink = buildDeepLinkURL(appId: app.id, localHttpURL: handoffURL) else {
             return IOSProxyImportResult(
                 launched: false,
-                message: "本地回环通道初始化失败，已将规则复制到剪贴板，请手动打开 \(app.displayName) 导入。"
+                message: "规则已复制，请打开 \(app.displayName) 手动导入"
             )
         }
         let opened = await UIApplication.shared.open(deepLink)
         if opened {
             return IOSProxyImportResult(
                 launched: true,
-                message: "已跳转至 \(app.displayName) 并推送防泄露规则（剪贴板已同步备份）。"
+                message: "已打开 \(app.displayName)，在弹窗里点「安装」即可"
             )
         }
         return IOSProxyImportResult(
             launched: false,
-            message: "未能直接唤起 \(app.displayName)，已将规则复制到剪贴板，你也可以点击「导出文件」选择该客户端打开。"
+            message: "没能打开 \(app.displayName)，规则已复制，可手动粘贴"
         )
     }
     #endif

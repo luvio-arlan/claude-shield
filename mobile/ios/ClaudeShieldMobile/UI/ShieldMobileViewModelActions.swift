@@ -120,7 +120,7 @@ extension ShieldMobileViewModel {
                     gateStatus = try await bridge.startGate(spaceId: space.id, upstream: upstream)
                 }
                 aegisSession.invalidateMountedWebView()
-                showBanner("\(outcome.message)（闸门已原子冻结，待复核出口）", tone: .good)
+                showBanner("\(outcome.message)，确认出口后自动恢复", tone: .good)
                 await refreshEvents()
                 await runFullAudit()
             } else {
@@ -137,7 +137,7 @@ extension ShieldMobileViewModel {
         do {
             let outcome = try await aegisSession.purifySpace(space)
             spacesSnapshot = outcome.store
-            showBanner("已完成「\(space.name)」空间净尘，已分配全新物理容器。", tone: .good)
+            showBanner("「\(space.name)」已换成全新环境", tone: .good)
             await refreshEvents()
         } catch {
             showBanner(error.localizedDescription, tone: .danger)
@@ -223,7 +223,21 @@ extension ShieldMobileViewModel {
             selectedRuleClientId = target.ruleClientId
             await regenerateRules()
         }
-        guard let bundle = currentRuleBundle else {
+        // Shadowrocket ships a built-in `PROXY` policy; pointing the module there means it can never
+        // reference a group the user's config lacks (the FlClash "proxy not found" class of bug).
+        let moduleBundle: MobileRuleBundle?
+        if target.id == "shadowrocket" {
+            moduleBundle = try? await bridge.generateRules(
+                clientId: target.ruleClientId,
+                proxyGroup: "PROXY",
+                blockTelemetry: ruleBlockTelemetry,
+                blockIPv6: ruleBlockIPv6,
+                blockQuic: ruleBlockQuic
+            )
+        } else {
+            moduleBundle = currentRuleBundle
+        }
+        guard let bundle = moduleBundle else {
             showBanner("规则尚未就绪，请稍后再试。", tone: .warn)
             return
         }
@@ -279,7 +293,7 @@ extension ShieldMobileViewModel {
 
     public func cancelPendingUntrustedPhoneCheck() {
         pendingUntrustedPhoneCheck = nil
-        showBanner("已取消向未验证主机发送本机网络体检数据。", tone: .warn)
+        showBanner("已取消发送", tone: .warn)
     }
 
     /// Dedicated non-coalesced full audit for desktop QR phone-check submission.
@@ -298,7 +312,7 @@ extension ShieldMobileViewModel {
             syncWidgetSnapshot()
             return report
         } catch {
-            showBanner("采集实时网络体检数据失败：\(error.localizedDescription)", tone: .danger)
+            showBanner("检测没有完成：\(error.localizedDescription)", tone: .danger)
             return nil
         }
     }
@@ -310,13 +324,13 @@ extension ShieldMobileViewModel {
         phoneCheckLive = MobilePhoneCheckLiveState(
             recipientHost: target.recipient_host,
             stage: .probing,
-            message: "正在并行探测出口 IP、4 源欺诈分、EDNS/IPv6 泄露与系统时区…"
+            message: "大约需要 10 秒"
         )
         guard let report = await fetchFreshAuditForQr(space: activeSpace) else {
             phoneCheckLive = MobilePhoneCheckLiveState(
                 recipientHost: target.recipient_host,
                 stage: .failed,
-                message: "采集本机实时网络体检数据失败，请检查网络或代理状态后重试。"
+                message: "检测没有完成，请确认网络和代理正常后重试"
             )
             return
         }
@@ -324,7 +338,7 @@ extension ShieldMobileViewModel {
             recipientHost: target.recipient_host,
             stage: .submitting,
             report: report,
-            message: "实测评级 \(report.grade) 级（\(report.purity_score) 分），正在加密回传至 \(target.recipient_host)…"
+            message: "纯净度 \(report.grade) 级 · \(report.purity_score) 分"
         )
         do {
             let reportData = try JSONEncoder().encode(report)
@@ -333,7 +347,7 @@ extension ShieldMobileViewModel {
                     recipientHost: target.recipient_host,
                     stage: .failed,
                     report: report,
-                    message: "编码本机网络体检报告失败。"
+                    message: "结果没能发出，请重试"
                 )
                 return
             }
@@ -348,7 +362,7 @@ extension ShieldMobileViewModel {
                 recipientHost: target.recipient_host,
                 stage: outcome.ok ? .done : .failed,
                 report: report,
-                message: outcome.message.isEmpty ? "已将本机体检结果同步至 \(target.recipient_host)" : outcome.message
+                message: outcome.message.isEmpty ? "电脑上已经能看到结果了" : outcome.message
             )
             await refreshEvents()
         } catch {

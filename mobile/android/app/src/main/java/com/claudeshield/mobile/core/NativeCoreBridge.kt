@@ -85,6 +85,14 @@ object NativeCoreBridge {
     external fun nativeRulesListJson(): String
 
     @JvmStatic
+    external fun nativeClashProfileJson(
+        subscriptionUrl: String,
+        blockTelemetry: Boolean,
+        blockIpv6: Boolean,
+        blockQuic: Boolean,
+    ): String
+
+    @JvmStatic
     external fun nativeSpacesJson(): String
 
     @JvmStatic

@@ -174,7 +174,7 @@ class ShieldRepository(
     }
 
     fun coreVersion(): String =
-        if (NativeCoreBridge.isLoaded) NativeCoreBridge.nativeVersion() else "5.0.2"
+        if (NativeCoreBridge.isLoaded) NativeCoreBridge.nativeVersion() else "5.0.3"
 
     fun buildUpstreamSpec(
         space: MobileSpaceConfig?,
@@ -425,6 +425,31 @@ class ShieldRepository(
         )
     }
 
+    /** Complete one-tap Clash profile that wraps the user's own airport subscription. */
+    suspend fun generateClashProfile(
+        subscriptionUrl: String,
+        blockTelemetry: Boolean,
+        blockIpv6: Boolean,
+        blockQuic: Boolean,
+    ): Result<MobileRuleBundle> = withContext(Dispatchers.IO) {
+        if (!NativeCoreBridge.isLoaded) return@withContext Result.failure(coreUnavailableError())
+        decodeOrError(
+            NativeCoreBridge.nativeClashProfileJson(
+                subscriptionUrl = subscriptionUrl,
+                blockTelemetry = blockTelemetry,
+                blockIpv6 = blockIpv6,
+                blockQuic = blockQuic,
+            )
+        )
+    }
+
+    /** Airport subscription lives only in the Keystore vault, never in plain prefs or logs. */
+    fun loadAirportSubscription(): String? =
+        credentialStore.load(AIRPORT_SUBSCRIPTION_ALIAS)?.secret?.takeIf { it.isNotBlank() }
+
+    fun saveAirportSubscription(url: String): Boolean =
+        credentialStore.save(AIRPORT_SUBSCRIPTION_ALIAS, "", url.trim())
+
     suspend fun loadEvents(sinceTs: Long = 0L): Result<List<ShieldEvent>> = withContext(Dispatchers.IO) {
         if (!ensureInitialized()) return@withContext Result.failure(coreUnavailableError())
         decodeOrError(NativeCoreBridge.nativeEventsJson(sinceTs))
@@ -481,4 +506,8 @@ class ShieldRepository(
 
     private fun coreUnavailableError(): IllegalStateException =
         IllegalStateException(NativeCoreBridge.loadError ?: "原生 Rust 防护核心未就绪，请使用完整构建的 APK")
+
+    companion object {
+        private const val AIRPORT_SUBSCRIPTION_ALIAS = "airport_subscription"
+    }
 }

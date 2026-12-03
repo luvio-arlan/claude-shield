@@ -146,7 +146,7 @@ fun PhoneCheckLiveSheet(
                             )
                         }
                     }
-                    AegisEmblemCanvas(size = 38.dp)
+                    ShieldBrandMark(size = 38.dp)
                 }
             }
 
@@ -156,17 +156,17 @@ fun PhoneCheckLiveSheet(
             ) {
                 Text(
                     text = when (liveState.stage) {
-                        PhoneCheckStage.PROBING -> "正在执行手机端四源实测…"
-                        PhoneCheckStage.SUBMITTING -> "实测完成，正在回传桌面端…"
-                        PhoneCheckStage.DONE -> "手机纯净度体检已同步回传"
-                        PhoneCheckStage.FAILED -> "协同体检未能完成"
+                        PhoneCheckStage.PROBING -> "正在检测手机网络"
+                        PhoneCheckStage.SUBMITTING -> "正在发回电脑"
+                        PhoneCheckStage.DONE -> "已发回电脑"
+                        PhoneCheckStage.FAILED -> "没有完成"
                     },
                     color = palette.inkPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "桌面接收端：${liveState.recipientHost}",
+                    text = "发送到 ${liveState.recipientHost}",
                     color = palette.subtleLabelColor,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
@@ -183,19 +183,19 @@ fun PhoneCheckLiveSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 LiveStepRow(
-                    title = "四源 IP 纯净度与 EDNS / IPv6 泄露探测",
+                    title = "检测出口 IP 与泄露",
                     done = liveState.stage == PhoneCheckStage.SUBMITTING || liveState.stage == PhoneCheckStage.DONE,
                     active = liveState.stage == PhoneCheckStage.PROBING,
                     failed = liveState.stage == PhoneCheckStage.FAILED && liveState.report == null,
                 )
                 LiveStepRow(
-                    title = "核对手机系统时区与出口地域一致性",
+                    title = "核对时区",
                     done = liveState.stage == PhoneCheckStage.SUBMITTING || liveState.stage == PhoneCheckStage.DONE,
                     active = liveState.stage == PhoneCheckStage.PROBING,
                     failed = false,
                 )
                 LiveStepRow(
-                    title = "局域网 / 中继加密回传报告（零隐私字段）",
+                    title = "发回电脑（不含个人信息）",
                     done = liveState.stage == PhoneCheckStage.DONE,
                     active = liveState.stage == PhoneCheckStage.SUBMITTING,
                     failed = liveState.stage == PhoneCheckStage.FAILED && liveState.report != null,

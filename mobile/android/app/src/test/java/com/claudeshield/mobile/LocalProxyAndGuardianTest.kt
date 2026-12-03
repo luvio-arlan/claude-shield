@@ -7,6 +7,7 @@ import com.claudeshield.mobile.core.LocalRuleHandoffServer
 import com.claudeshield.mobile.core.ShieldEventsWeeklySummary
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.HttpURLConnection
@@ -31,6 +32,7 @@ class LocalProxyAndGuardianTest {
         )
         assertTrue(urlStr.startsWith("http://127.0.0.1:"))
         assertTrue(urlStr.endsWith("/claude-shield-clash.yaml"))
+        assertFalse(LocalRuleHandoffServer.isDelivered(urlStr))
 
         // 1. Valid GET returns 200 + exact payload + Content-Disposition
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -41,6 +43,11 @@ class LocalProxyAndGuardianTest {
         assertEquals(200, conn.responseCode)
         val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         assertEquals(sample, body)
+        val deadline = System.currentTimeMillis() + 2_000
+        while (!LocalRuleHandoffServer.isDelivered(urlStr) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertTrue("a completed GET must count as honest delivery", LocalRuleHandoffServer.isDelivered(urlStr))
         assertTrue(conn.getHeaderField("Content-Disposition").orEmpty().contains("claude-shield-clash.yaml"))
         conn.disconnect()
 

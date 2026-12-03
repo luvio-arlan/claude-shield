@@ -17,7 +17,8 @@ public struct PurityTabView: View {
                     if let report = viewModel.auditReport {
                         overviewCard(report)
                         fourSourceFraudCard(report)
-                        leakAndTimezoneCard(report)
+                        leakCard(report)
+                        timezoneCard(report)
                         riskFactorsCard(report)
                         NetworkOnlyNoticeCard(notice: report.network_only_notice, palette: palette)
                     } else {
@@ -31,16 +32,16 @@ public struct PurityTabView: View {
                                         .font(.system(size: 24, weight: .semibold))
                                         .foregroundColor(palette.claudeCoral)
                                 }
-                                Text("尚未运行纯净度体检")
+                                Text("还没有体检")
                                     .font(ShieldMobileType.title3)
                                     .foregroundColor(palette.inkPrimary)
-                                Text("将并行查询 4 源欺诈分、EDNS/ECS DNS 泄露、IPv6 暴露与系统时区对齐情况。")
+                                Text("检查出口 IP 是否干净、有没有泄露")
                                     .font(ShieldMobileType.captionRegular)
                                     .foregroundColor(palette.labelColor)
                                     .multilineTextAlignment(.center)
                                     .lineSpacing(2)
                                 ShieldPrimaryButton(
-                                    title: viewModel.isAuditing ? "正在体检…" : "立即开始体检",
+                                    title: viewModel.isAuditing ? "正在体检…" : "开始体检",
                                     icon: "waveform.path.ecg",
                                     loading: viewModel.isAuditing,
                                     palette: palette
@@ -58,7 +59,7 @@ public struct PurityTabView: View {
                 .padding(.vertical, 12)
             }
             .background(palette.canvasBg.ignoresSafeArea())
-            .navigationTitle("纯净度体检")
+            .navigationTitle("纯净度")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -128,198 +129,166 @@ public struct PurityTabView: View {
     }
 
     private func fourSourceFraudCard(_ report: MobileAuditReport) -> some View {
-        ShieldCard(palette: palette, padding: 16) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("4 源欺诈评分融合")
-                        .font(ShieldMobileType.headline)
-                        .foregroundColor(palette.inkPrimary)
+        ShieldCard(palette: palette, padding: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("风控评分")
+                            .font(ShieldMobileType.title3)
+                            .foregroundColor(palette.inkPrimary)
+                        Text("越低越干净")
+                            .font(ShieldMobileType.captionRegular)
+                            .foregroundColor(palette.subtleLabelColor)
+                    }
                     Spacer()
                     if let fused = report.combined_fraud_score {
-                        let tone: MobileRiskTone = fused <= 25 ? .good : (fused <= 55 ? .warn : .danger)
-                        ShieldChip(text: "综合风险 \(fused)/100", tone: tone, palette: palette)
+                        ShieldChip(text: "综合 \(fused)", tone: fraudTone(fused), bold: true, palette: palette)
                     } else {
-                        ShieldChip(text: "情报未完全返回", tone: .unknown, palette: palette)
+                        ShieldChip(text: "暂不可用", tone: .unknown, palette: palette)
                     }
                 }
-
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                    fraudSourceCell(title: "Scamalytics", weight: "权重 35%", score: report.scamalytics_score)
-                    fraudSourceCell(title: "ProxyCheck", weight: "权重 25%", score: report.proxycheck_risk)
-                    fraudSourceCell(title: "IPQuery", weight: "权重 20%", score: report.ipquery_risk)
-                    fraudSourceCell(title: "IPPure", weight: "权重 20%", score: report.ippure_fraud_score)
+                    fraudSourceCell(title: "Scamalytics", score: report.scamalytics_score)
+                    fraudSourceCell(title: "ProxyCheck", score: report.proxycheck_risk)
+                    fraudSourceCell(title: "IPQuery", score: report.ipquery_risk)
+                    fraudSourceCell(title: "IPPure", score: report.ippure_fraud_score)
                 }
             }
         }
     }
 
-    private func fraudSourceCell(title: String, weight: String, score: UInt64?) -> some View {
-        let tone: MobileRiskTone = {
-            guard let score else { return .unknown }
-            if score <= 25 { return .good }
-            if score <= 55 { return .warn }
-            return .danger
-        }()
-        let progress = score.map { min(1.0, max(0.0, Double($0) / 100.0)) } ?? 0.0
+    private func fraudTone(_ score: UInt64) -> MobileRiskTone {
+        score <= 25 ? .good : (score <= 55 ? .warn : .danger)
+    }
 
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text(title)
-                    .font(ShieldMobileType.captionSemibold)
-                    .foregroundColor(palette.inkPrimary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(weight)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(palette.subtleLabelColor)
-                    .lineLimit(1)
+    private func fraudSourceCell(title: String, score: UInt64?) -> some View {
+        let tone: MobileRiskTone = score.map { fraudTone($0) } ?? .unknown
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(ShieldMobileType.captionSemibold)
+                .foregroundColor(palette.labelColor)
+                .lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(score.map { "\($0)" } ?? "—")
+                    .font(ShieldMobileType.kpiMedium)
+                    .foregroundColor(score == nil ? palette.subtleLabelColor : palette.color(for: tone))
+                    .monospacedDigit()
+                if score != nil {
+                    Text("/100")
+                        .font(ShieldMobileType.captionRegular)
+                        .foregroundColor(palette.subtleLabelColor)
+                }
             }
-            Text(score.map { "\($0) / 100" } ?? "未返回")
-                .font(ShieldMobileType.monoBody)
-                .foregroundColor(palette.color(for: tone))
-                .monospacedDigit()
             ShieldProgressBar(
-                progress: progress,
+                progress: score.map { min(1.0, Double($0) / 100.0) } ?? 0,
                 height: 4,
                 tint: palette.color(for: tone),
                 palette: palette
             )
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                .fill(palette.recessedTray)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                .strokeBorder(palette.cardBorder, lineWidth: 0.75)
-        )
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous).fill(palette.recessedTray))
     }
 
-    private func leakAndTimezoneCard(_ report: MobileAuditReport) -> some View {
-        let dnsTone: MobileRiskTone = report.dns_leak ? .danger : (report.dns_verified ? .good : .unknown)
-        let dnsValue = report.dns_leak
-            ? (report.dns_ecs_leak ? "发现 EDNS/ECS 泄露" : "发现 DNS 泄露")
-            : (report.dns_verified ? (report.dns_geo ?? "未泄露（已验证）") : "未测出解析器（待确认）")
-
-        let ipv6Tone: MobileRiskTone = {
-            if report.ipv6_leak || report.ipv6_status == "exposed" { return .danger }
-            if report.ipv6_status == "unreachable" { return .good }
-            return .warn
+    private func leakCard(_ report: MobileAuditReport) -> some View {
+        let dns: (String, String, MobileRiskTone) = {
+            if report.dns_ecs_leak { return ("有泄露", "解析请求带出了真实位置", .danger) }
+            if report.dns_leak { return ("有泄露", "解析走了本地网络", .danger) }
+            if !report.dns_verified { return ("未完成", "没测完，开启代理后重试", .warn) }
+            return ("安全", report.dns_geo ?? report.dns_ip ?? "解析在出口所在地完成", .good)
         }()
-        let ipv6Value: String = {
+        let ipv6: (String, String, MobileRiskTone) = {
             if report.ipv6_leak || report.ipv6_status == "exposed" {
-                return "暴露 \(report.ipv6_exposed_ip ?? "IPv6")"
+                return ("有泄露", report.ipv6_exposed_ip ?? "检测到 IPv6 直连", .danger)
             }
-            if report.ipv6_status == "unreachable" {
-                return "未检测到 IPv6 公网连通"
-            }
-            return "检测超时/未定论，请重试"
+            if report.ipv6_status == "unreachable" { return ("安全", "没有 IPv6 直连", .good) }
+            return ("未完成", "没测完，开启代理后重试", .warn)
         }()
-
-        let tzKnown = report.ip_timezone != nil && report.device_timezone != nil
-        let tzTone: MobileRiskTone = tzKnown ? (report.timezone_aligned ? .good : .warn) : .unknown
-
-        return ShieldCard(palette: palette, padding: 16) {
+        return ShieldCard(palette: palette, padding: 18) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("泄露与时区对齐（如实报告）")
-                    .font(ShieldMobileType.headline)
+                Text("泄露检测")
+                    .font(ShieldMobileType.title3)
                     .foregroundColor(palette.inkPrimary)
-
-                statusRow(title: "EDNS / ECS DNS", value: dnsValue, tone: dnsTone)
+                leakRow(icon: "network", title: "DNS 解析", detail: dns.1, status: dns.0, tone: dns.2)
                 Divider().background(palette.dividerColor)
-                statusRow(title: "IPv6 旁路泄露", value: ipv6Value, tone: ipv6Tone)
-                Divider().background(palette.dividerColor)
+                leakRow(icon: "6.circle", title: "IPv6 直连", detail: ipv6.1, status: ipv6.0, tone: ipv6.2)
+            }
+        }
+    }
 
-                // Side-by-side Timezone Alignment Tiles
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("系统时区对齐")
-                            .font(ShieldMobileType.subheadSemibold)
-                            .foregroundColor(palette.inkPrimary)
-                        Spacer()
-                        ShieldChip(
-                            text: !tzKnown ? "待确认" : (report.timezone_aligned ? "时区一致" : "时区不一致"),
-                            icon: tzTone.iconName,
-                            tone: tzTone,
-                            palette: palette
-                        )
-                    }
+    private func leakRow(icon: String, title: String, detail: String, status: String, tone: MobileRiskTone) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(palette.color(for: tone).opacity(palette.isDark ? 0.2 : 0.12)).frame(width: 36, height: 36)
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(palette.color(for: tone))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(ShieldMobileType.bodyMedium)
+                    .foregroundColor(palette.inkPrimary)
+                Text(detail)
+                    .font(ShieldMobileType.captionRegular)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            ShieldChip(text: status, tone: tone, palette: palette)
+        }
+    }
 
-                    HStack(spacing: 10) {
-                        tzTile(title: "手机系统时区", value: report.device_timezone ?? "未知")
-                        tzTile(title: "出口所在时区", value: report.ip_timezone ?? "未知")
-                    }
+    private func timezoneCard(_ report: MobileAuditReport) -> some View {
+        let aligned = report.timezone_aligned
+        return ShieldCard(palette: palette, padding: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(aligned ? palette.safeGreen : palette.warnAmber)
+                    Text("时区")
+                        .font(ShieldMobileType.title3)
+                        .foregroundColor(palette.inkPrimary)
+                    Spacer()
+                    ShieldChip(text: aligned ? "一致" : "不一致", tone: aligned ? .good : .warn, palette: palette)
                 }
-
-                if tzKnown && !report.timezone_aligned {
-                    Text("提示：移动端浏览器不注入任何伪造时区的 JS 脚本（避免被 Cloudflare Turnstile 判为篡改）。如需严格对齐，请在 iOS 设置 → 通用 → 日期与时间中手动切换为出口时区。")
+                HStack(spacing: 0) {
+                    tzTile(title: "手机", value: timezoneCity(report.device_timezone))
+                    Rectangle().fill(palette.dividerColor).frame(width: 1, height: 34)
+                    tzTile(title: "出口", value: timezoneCity(report.ip_timezone))
+                }
+                .padding(.vertical, 14)
+                .background(RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous).fill(palette.recessedTray))
+                if !aligned {
+                    Text("想完全一致，可在系统设置里把时区改成出口所在地。我们不会伪造时区。")
                         .font(ShieldMobileType.captionRegular)
                         .foregroundColor(palette.labelColor)
-                        .lineSpacing(2)
-                        .padding(11)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                                .fill(palette.amberBannerBg)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                                .strokeBorder(palette.amberBannerBorder, lineWidth: 0.85)
-                        )
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
 
     private func tzTile(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(spacing: 4) {
             Text(title)
-                .font(.system(size: 11, weight: .medium))
+                .font(ShieldMobileType.captionRegular)
                 .foregroundColor(palette.subtleLabelColor)
-                .lineLimit(1)
             Text(value)
-                .font(ShieldMobileType.monoCaption)
+                .font(ShieldMobileType.headline)
                 .foregroundColor(palette.inkPrimary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.75)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                .fill(palette.recessedTray)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                .strokeBorder(palette.cardBorder, lineWidth: 0.75)
-        )
-    }
-
-    private func statusRow(title: String, value: String, tone: MobileRiskTone) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(title)
-                .font(ShieldMobileType.subheadSemibold)
-                .foregroundColor(palette.inkPrimary)
-            Spacer()
-            HStack(spacing: 5) {
-                Image(systemName: tone.iconName)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(value)
-                    .font(ShieldMobileType.captionSemibold)
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(2)
-            }
-            .foregroundColor(palette.color(for: tone))
-        }
+        .frame(maxWidth: .infinity)
     }
 
     private func riskFactorsCard(_ report: MobileAuditReport) -> some View {
         ShieldCard(palette: palette, padding: 16) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
-                    Text("明细诊断项")
+                    Text("详细说明")
                         .font(ShieldMobileType.headline)
                         .foregroundColor(palette.inkPrimary)
                     Spacer()
@@ -366,3 +335,20 @@ public struct PurityTabView: View {
         }
     }
 }
+
+/// "Asia/Shanghai" → "上海" (mirrors Android `timezoneCity`).
+func timezoneCity(_ tz: String?) -> String {
+    let raw = tz?.trimmingCharacters(in: .whitespaces) ?? ""
+    guard !raw.isEmpty else { return "未知" }
+    let city = raw.components(separatedBy: "/").last ?? raw
+    return tzCityCN[city] ?? city.replacingOccurrences(of: "_", with: " ")
+}
+
+private let tzCityCN: [String: String] = [
+    "Shanghai": "上海", "Chongqing": "重庆", "Hong_Kong": "香港", "Taipei": "台北", "Macau": "澳门",
+    "Tokyo": "东京", "Seoul": "首尔", "Singapore": "新加坡", "Kuala_Lumpur": "吉隆坡", "Bangkok": "曼谷",
+    "Los_Angeles": "洛杉矶", "New_York": "纽约", "Chicago": "芝加哥", "Denver": "丹佛", "Phoenix": "菲尼克斯",
+    "Anchorage": "安克雷奇", "Honolulu": "檀香山", "Toronto": "多伦多", "Vancouver": "温哥华",
+    "London": "伦敦", "Paris": "巴黎", "Berlin": "柏林", "Amsterdam": "阿姆斯特丹", "Frankfurt": "法兰克福",
+    "Sydney": "悉尼", "Melbourne": "墨尔本", "Auckland": "奥克兰",
+]

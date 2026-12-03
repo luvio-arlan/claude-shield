@@ -192,7 +192,7 @@ public struct RadarTabView: View {
                 Task { await viewModel.openAegisBrowser() }
             } label: {
                 HStack(spacing: 14) {
-                    AegisEmblemBadge(size: 46)
+                    ShieldBrandMark(size: 46)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("打开 Aegis 安全浏览器")
                             .font(ShieldMobileType.title3)

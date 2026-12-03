@@ -2,10 +2,10 @@
 //! Delegates strictly to the shared internal Rust helpers with `std::panic::catch_unwind`.
 
 use crate::{
-    core_audit, core_coop_export_space_qr, core_coop_parse_qr, core_coop_submit_phone_check,
-    core_events, core_events_summary, core_gate_open_verified, core_gate_rebind,
-    core_gate_set_mode, core_gate_start, core_gate_status, core_gate_stop, core_init,
-    core_quick_gate_check, core_rules_generate, core_rules_list, core_space_delete,
+    core_audit, core_clash_profile, core_coop_export_space_qr, core_coop_parse_qr,
+    core_coop_submit_phone_check, core_events, core_events_summary, core_gate_open_verified,
+    core_gate_rebind, core_gate_set_mode, core_gate_start, core_gate_status, core_gate_stop,
+    core_init, core_quick_gate_check, core_rules_generate, core_rules_list, core_space_delete,
     core_space_purify_rotate, core_space_switch, core_space_upsert, core_spaces_list, core_version,
     json_err,
 };
@@ -50,7 +50,11 @@ pub extern "system" fn Java_com_claudeshield_mobile_core_NativeCoreBridge_native
             .unwrap_or(false)
     }))
     .unwrap_or(false);
-    if ok { JNI_TRUE } else { JNI_FALSE }
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 #[no_mangle]
@@ -138,8 +142,13 @@ pub extern "system" fn Java_com_claudeshield_mobile_core_NativeCoreBridge_native
     _env: JNIEnv,
     _class: JClass,
 ) -> jboolean {
-    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(core_gate_stop)).unwrap_or(false);
-    if ok { JNI_TRUE } else { JNI_FALSE }
+    let ok =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(core_gate_stop)).unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 #[no_mangle]
@@ -188,6 +197,26 @@ pub extern "system" fn Java_com_claudeshield_mobile_core_NativeCoreBridge_native
         core_rules_generate(
             &cid,
             pg.as_deref(),
+            block_telemetry != JNI_FALSE,
+            block_ipv6 != JNI_FALSE,
+            block_quic != JNI_FALSE,
+        )
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_claudeshield_mobile_core_NativeCoreBridge_nativeClashProfileJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    subscription_url: JString,
+    block_telemetry: jboolean,
+    block_ipv6: jboolean,
+    block_quic: jboolean,
+) -> jstring {
+    guard_jstring(&mut env, |e| {
+        let url = opt_str(e, subscription_url).unwrap_or_default();
+        core_clash_profile(
+            &url,
             block_telemetry != JNI_FALSE,
             block_ipv6 != JNI_FALSE,
             block_quic != JNI_FALSE,

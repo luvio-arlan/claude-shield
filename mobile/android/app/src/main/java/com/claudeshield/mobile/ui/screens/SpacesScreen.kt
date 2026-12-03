@@ -94,9 +94,9 @@ fun SpacesScreen(
         ShieldSectionHeader(
             title = "多身份隔离空间",
             subtitle = if (state.webViewCaps.multiProfileSupported) {
-                "每个空间绑定独立 WebView 物理容器与上游出口锚点"
+                "每个空间有独立的登录状态和出口"
             } else {
-                "可配置独立出口锚点；升级 System WebView ≥ 119 解锁多容器隔离"
+                "可设置独立出口；更新系统 WebView 后可开启多空间"
             },
             trailing = {
                 Row(

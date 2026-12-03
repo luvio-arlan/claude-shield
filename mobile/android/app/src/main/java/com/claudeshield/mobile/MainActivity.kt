@@ -57,6 +57,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.claudeshield.mobile.aegis.AegisBrowserActivity
 import com.claudeshield.mobile.ui.components.ExportSpaceQrDialog
 import com.claudeshield.mobile.ui.components.ImportSpaceBenchmarkDialog
+import com.claudeshield.mobile.ui.components.OneTapSetupSheet
 import com.claudeshield.mobile.ui.components.PhoneCheckLiveSheet
 import com.claudeshield.mobile.ui.components.ShieldQrScannerOverlay
 import com.claudeshield.mobile.ui.components.UntrustedPhoneCheckConfirmDialog
@@ -236,7 +237,8 @@ private fun ClaudeShieldConsoleRoot(
                         onToggleIpv6 = { vm.updateRuleOptions(blockIpv6 = it) },
                         onToggleTelemetry = { vm.updateRuleOptions(blockTelemetry = it) },
                         onRefreshDetectedApps = { vm.refreshInstalledProxyApps() },
-                        onImportToLocalProxy = { target -> vm.importRulesToInstalledProxy(context, target) },
+                        onStartOneTap = { target, url -> vm.startOneTapSetup(context, target, url) },
+                        onCopyAndOpenApp = { target -> vm.copyRulesAndOpenApp(context, target) },
                         onCopied = { vm.showToast(it) },
                         onExportFile = {
                             val shareIntent = vm.buildRuleShareIntent(context)
@@ -294,6 +296,15 @@ private fun ClaudeShieldConsoleRoot(
                 vm.handleScannedQr(code)
             },
             onDismiss = { showQrScanner = false },
+        )
+    }
+
+    state.oneTap?.let { setup ->
+        OneTapSetupSheet(
+            state = setup,
+            onVerify = { vm.verifyOneTapSetup() },
+            onRetry = { vm.retryOneTapSetup(context) },
+            onDismiss = { vm.dismissOneTapSetup() },
         )
     }
 

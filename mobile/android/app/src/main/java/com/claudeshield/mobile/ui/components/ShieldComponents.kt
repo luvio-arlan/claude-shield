@@ -2,6 +2,7 @@ package com.claudeshield.mobile.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,9 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -47,7 +46,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.sp
+import com.claudeshield.mobile.R
 import com.claudeshield.mobile.core.RiskScale
 import com.claudeshield.mobile.core.RiskTone
 import com.claudeshield.mobile.ui.theme.LocalShieldPalette
@@ -518,55 +519,20 @@ fun PurityScoreRing(
     }
 }
 
+/**
+ * The real Claude Shield brand icon (shield + Claude spark), rendered from the same artwork as the
+ * launcher icon so the in-app logo never drifts from what users tap on the home screen.
+ */
 @Composable
-fun AegisEmblemCanvas(
+fun ShieldBrandMark(
     modifier: Modifier = Modifier,
     size: Dp = 36.dp,
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val outerPath = Path().apply {
-            moveTo(w * 0.50f, h * 0.05f)
-            cubicTo(w * 0.72f, h * 0.07f, w * 0.90f, h * 0.11f, w * 0.94f, h * 0.18f)
-            cubicTo(w * 0.96f, h * 0.60f, w * 0.76f, h * 0.85f, w * 0.50f, h * 0.96f)
-            cubicTo(w * 0.24f, h * 0.85f, w * 0.04f, h * 0.60f, w * 0.06f, h * 0.18f)
-            cubicTo(w * 0.10f, h * 0.11f, w * 0.28f, h * 0.07f, w * 0.50f, h * 0.05f)
-            close()
-        }
-        drawPath(
-            path = outerPath,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    Color(0xFF25BE86),
-                    Color(0xFF0E815D),
-                    Color(0xFF075A43),
-                ),
-                start = Offset(0f, 0f),
-                end = Offset(w, h),
-            ),
-        )
-        drawPath(
-            path = outerPath,
-            color = Color.White.copy(alpha = 0.24f),
-            style = Stroke(width = (w * 0.032f).coerceAtLeast(1f)),
-        )
-
-        val checkPath = Path().apply {
-            moveTo(w * 0.34f, h * 0.51f)
-            lineTo(w * 0.455f, h * 0.625f)
-            lineTo(w * 0.68f, h * 0.38f)
-        }
-        drawPath(
-            path = checkPath,
-            color = Color(0xFFFDFBF6),
-            style = Stroke(
-                width = w * 0.095f,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            ),
-        )
-    }
+    Image(
+        painter = painterResource(id = R.drawable.brand_mark),
+        contentDescription = "Claude Shield",
+        modifier = modifier.size(size),
+    )
 }
 
 @Composable

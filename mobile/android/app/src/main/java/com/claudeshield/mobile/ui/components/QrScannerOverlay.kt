@@ -16,13 +16,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -33,13 +35,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -201,79 +201,62 @@ fun ShieldQrScannerOverlay(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // Top Frosted HUD
-            Row(
+            // Top bar: close · title · torch
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
-                IconButton(
+                ScannerRoundButton(
+                    icon = Icons.Rounded.Close,
+                    label = "关闭扫码",
+                    active = false,
                     onClick = onDismiss,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.48f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭扫码",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+                Text(
+                    text = "扫一扫",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+                ScannerRoundButton(
+                    icon = if (torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                    label = "手电筒",
+                    active = torchEnabled,
+                    onClick = { if (hasPermission) torchEnabled = !torchEnabled },
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
+            }
 
-                Row(
+            // Caption anchored right below the viewfinder (same geometry as the canvas)
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val side = minOf(maxWidth * 0.68f, 260.dp)
+                val frameTop = (maxHeight - side) / 2 - ViewfinderLift
+                Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.52f))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        .fillMaxWidth()
+                        .padding(top = (frameTop + side + 28.dp).coerceAtLeast(0.dp)),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.QrCodeScanner,
-                        contentDescription = null,
-                        tint = Color(0xFFE58C6D),
-                        modifier = Modifier.size(15.dp),
-                    )
                     Text(
-                        text = "扫码协同 · 空间 / 体检",
+                        text = if (lockedValue != null) "已识别" else "对准电脑上的二维码",
                         color = Color.White,
-                        fontSize = 13.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                }
-
-                IconButton(
-                    onClick = { if (hasPermission) torchEnabled = !torchEnabled },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (torchEnabled) Color(0xFFE58C6D).copy(alpha = 0.90f)
-                            else Color.Black.copy(alpha = 0.48f),
-                        )
-                        .border(
-                            1.dp,
-                            if (torchEnabled) Color(0xFFFFD6C2) else Color.White.copy(alpha = 0.16f),
-                            CircleShape,
-                        ),
-                ) {
-                    Icon(
-                        imageVector = if (torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
-                        contentDescription = "手电筒",
-                        tint = if (torchEnabled) Color(0xFF161513) else Color.White,
-                        modifier = Modifier.size(19.dp),
+                    Text(
+                        text = "支持手机体检码和空间码",
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 13.sp,
                     )
                 }
             }
 
-            // Center Permission Prompt or Lock-on Success Badge
+            // Center: permission prompt or lock-on badge
             Box(
                 modifier = Modifier.align(Alignment.Center),
                 contentAlignment = Alignment.Center,
@@ -281,33 +264,26 @@ fun ShieldQrScannerOverlay(
                 if (!hasPermission) {
                     Column(
                         modifier = Modifier
-                            .width(248.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xE6181715))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
-                            .padding(18.dp),
+                            .width(260.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xF0181715))
+                            .padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        Text("需要相机权限", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "需要相机权限进行扫码",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "或点击下方按钮直接粘贴桌面端体检 / 空间基准链接",
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 12.sp,
+                            text = "也可以用下方「粘贴链接」",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 13.sp,
                             textAlign = TextAlign.Center,
-                            lineHeight = 17.sp,
                         )
                         ShieldPrimaryButton(
-                            text = "授权相机权限",
+                            text = "允许使用相机",
                             onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                             containerColor = Color(0xFFE58C6D),
                             contentColor = Color(0xFF161513),
-                            height = 40.dp,
+                            height = 44.dp,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -320,78 +296,41 @@ fun ShieldQrScannerOverlay(
                         animationSpec = tween(220, easing = BoardEaseOut),
                     ),
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xEE11261D))
-                            .border(1.2.dp, Color(0xFF38D59A), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF38D59A)),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = Color(0xFF38D59A),
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "已锁定二维码",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Icon(Icons.Rounded.Check, contentDescription = "已识别", tint = Color.White, modifier = Modifier.size(40.dp))
                     }
                 }
             }
 
-            // Bottom Glass Control Dock
+            // Bottom actions (WeChat-style round buttons) or inline manual input
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xE8161513))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ScannerHintTag("局域网手机体检码")
-                    Spacer(modifier = Modifier.width(8.dp))
-                    ScannerHintTag("桌面端空间基准码")
-                }
-
-                Text(
-                    text = "将二维码置于取景框内，自动对焦并实时完成体检或空间导入",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
                 if (showManualInput) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xF0181715))
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedTextField(
                             value = manualDraft,
                             onValueChange = { manualDraft = it },
-                            placeholder = {
-                                Text(
-                                    "粘贴 claudeshield:// 或体检链接",
-                                    color = Color.White.copy(alpha = 0.45f),
-                                    fontSize = 12.sp,
-                                )
-                            },
+                            placeholder = { Text("粘贴电脑端给的链接", color = Color.White.copy(alpha = 0.45f), fontSize = 14.sp) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(ShieldRadius.control),
@@ -399,53 +338,34 @@ fun ShieldQrScannerOverlay(
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,
                                 focusedBorderColor = Color(0xFFE58C6D),
-                                unfocusedBorderColor = Color.White.copy(alpha = 0.20f),
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
                             ),
                         )
                         ShieldPrimaryButton(
-                            text = "解析",
+                            text = "确定",
                             onClick = {
                                 val clean = manualDraft.trim()
-                                if (clean.isNotEmpty()) {
-                                    lockedValue = clean
-                                }
+                                if (clean.isNotEmpty()) lockedValue = clean
                             },
                             containerColor = Color(0xFFE58C6D),
                             contentColor = Color(0xFF161513),
-                            height = 48.dp,
+                            height = 52.dp,
                         )
                     }
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ShieldSecondaryButton(
-                            text = "剪贴板识别",
+                    Row(horizontalArrangement = Arrangement.spacedBy(56.dp)) {
+                        ScannerActionButton(
                             icon = Icons.Rounded.ContentPaste,
+                            label = "粘贴链接",
                             onClick = {
                                 val clip = clipboard.getText()?.text?.trim().orEmpty()
-                                if (clip.isNotEmpty()) {
-                                    lockedValue = clip
-                                } else {
-                                    showManualInput = true
-                                }
+                                if (clip.isNotEmpty()) lockedValue = clip else showManualInput = true
                             },
-                            tint = Color.White,
-                            containerColor = Color.White.copy(alpha = 0.08f),
-                            borderColor = Color.White.copy(alpha = 0.18f),
-                            height = 44.dp,
-                            modifier = Modifier.weight(1f),
                         )
-                        ShieldSecondaryButton(
-                            text = "手动粘贴链接",
+                        ScannerActionButton(
                             icon = Icons.Rounded.Keyboard,
+                            label = "手动输入",
                             onClick = { showManualInput = true },
-                            tint = Color.White,
-                            containerColor = Color.White.copy(alpha = 0.08f),
-                            borderColor = Color.White.copy(alpha = 0.18f),
-                            height = 44.dp,
-                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -454,21 +374,48 @@ fun ShieldQrScannerOverlay(
     }
 }
 
+private val ViewfinderLift = 60.dp
+
 @Composable
-private fun ScannerHintTag(text: String) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(Color.White.copy(alpha = 0.09f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+private fun ScannerRoundButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = modifier
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(if (active) Color(0xFFE58C6D) else Color.Black.copy(alpha = 0.45f)),
     ) {
-        Text(
-            text = text,
-            color = Color.White.copy(alpha = 0.88f),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-        )
+        Icon(icon, contentDescription = label, tint = if (active) Color(0xFF161513) else Color.White, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun ScannerActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.14f))
+                .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+        }
+        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -511,7 +458,7 @@ private fun PrecisionViewfinderOverlay(
         val baseBox = minOf(size.width * 0.68f, 260.dp.toPx())
         val boxSide = baseBox * lockScale
         val left = (size.width - boxSide) / 2f
-        val top = (size.height - boxSide) / 2f - 28.dp.toPx()
+        val top = (size.height - boxSide) / 2f - ViewfinderLift.toPx()
         val corner = 24.dp.toPx()
 
         // Dimmed vignette with sharp EvenOdd rounded cutout
@@ -520,7 +467,7 @@ private fun PrecisionViewfinderOverlay(
             addRect(Rect(0f, 0f, size.width, size.height))
             addRoundRect(RoundRect(left, top, left + boxSide, top + boxSide, CornerRadius(corner, corner)))
         }
-        drawPath(cutoutPath, Color.Black.copy(alpha = 0.56f))
+        drawPath(cutoutPath, Color.Black.copy(alpha = 0.62f))
 
         // Subtle glass rim inside aperture
         drawRoundRect(

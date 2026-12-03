@@ -64,7 +64,7 @@ fun ExportSpaceQrDialog(
         containerColor = palette.cardSurface,
         title = {
             Text(
-                text = "空间基准协同二维码",
+                text = "空间二维码",
                 color = palette.inkPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
@@ -76,7 +76,7 @@ fun ExportSpaceQrDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "仅包含出口 IP、时区、国家码与最低纯净度阈值，绝不含代理密码或登录态。",
+                    text = "用另一台设备扫码即可导入。不含密码和登录信息。",
                     color = palette.labelColor,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp,
@@ -123,7 +123,7 @@ fun ExportSpaceQrDialog(
             ShieldPrimaryButton(
                 text = "完成",
                 onClick = onDismiss,
-                height = 40.dp,
+                height = 44.dp,
             )
         },
     )
@@ -141,7 +141,7 @@ fun ImportSpaceBenchmarkDialog(
         containerColor = palette.cardSurface,
         title = {
             Text(
-                text = "导入桌面端空间基准",
+                text = "导入这个空间？",
                 color = palette.inkPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
@@ -150,7 +150,7 @@ fun ImportSpaceBenchmarkDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "将按以下经过校验的基准参数新建独立移动空间（不含任何敏感凭据）：",
+                    text = "会新建一个空间，不含任何密码：",
                     color = palette.labelColor,
                     fontSize = 13.sp,
                 )
@@ -162,11 +162,11 @@ fun ImportSpaceBenchmarkDialog(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    BenchmarkRow("空间名称", benchmark.spaceName)
-                    BenchmarkRow("锚点出口", benchmark.expectedIp)
-                    BenchmarkRow("国家地区", benchmark.countryCode)
-                    BenchmarkRow("目标时区", benchmark.targetTz)
-                    BenchmarkRow("最低纯净分", "${benchmark.minPurityScore} 分")
+                    BenchmarkRow("名称", benchmark.spaceName)
+                    BenchmarkRow("出口 IP", benchmark.expectedIp)
+                    BenchmarkRow("地区", benchmark.countryCode)
+                    BenchmarkRow("时区", benchmark.targetTz)
+                    BenchmarkRow("最低纯净度", "${benchmark.minPurityScore} 分")
                 }
                 Spacer(modifier = Modifier.height(2.dp))
             }
@@ -180,7 +180,7 @@ fun ImportSpaceBenchmarkDialog(
         },
         confirmButton = {
             ShieldPrimaryButton(
-                text = "确认导入",
+                text = "导入",
                 onClick = onConfirm,
                 height = 40.dp,
             )
@@ -201,7 +201,7 @@ fun UntrustedPhoneCheckConfirmDialog(
         containerColor = palette.cardSurface,
         title = {
             Text(
-                text = "确认非官方体检接收主机",
+                text = "这个地址不是官方的",
                 color = palette.warnAmber,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
@@ -210,7 +210,7 @@ fun UntrustedPhoneCheckConfirmDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "该体检二维码指向的 HTTPS 主机不在官方中继（check.claudeshield.cn）或局域网私有地址范围内，请先核实发送方是否可信：",
+                    text = "体检结果会发到下面这个地址，确认是你自己的电脑再继续：",
                     color = palette.labelColor,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
@@ -225,7 +225,7 @@ fun UntrustedPhoneCheckConfirmDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "目标接收主机",
+                        text = "接收地址",
                         color = palette.subtleLabelColor,
                         fontSize = 11.5.sp,
                     )
@@ -238,7 +238,7 @@ fun UntrustedPhoneCheckConfirmDialog(
                     )
                 }
                 Text(
-                    text = "若确认继续，将仅发送本机网络层检测结果（出口 IP、DNS、IPv6 与时区），不含任何浏览记录或凭据，且严格禁止 HTTP 重定向。",
+                    text = "只发送网络检测结果，不含浏览记录和密码。",
                     color = palette.subtleLabelColor,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
@@ -247,14 +247,14 @@ fun UntrustedPhoneCheckConfirmDialog(
         },
         dismissButton = {
             ShieldSecondaryButton(
-                text = "取消提交",
+                text = "取消",
                 onClick = onDismiss,
                 height = 40.dp,
             )
         },
         confirmButton = {
             ShieldPrimaryButton(
-                text = "确认并发送",
+                text = "发送",
                 onClick = onConfirm,
                 containerColor = palette.warnAmber,
                 contentColor = Color.White,
@@ -271,13 +271,12 @@ private fun BenchmarkRow(label: String, value: String) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(text = label, color = palette.subtleLabelColor, fontSize = 12.sp)
+        Text(text = label, color = palette.subtleLabelColor, fontSize = 14.sp)
         Text(
             text = value,
             color = palette.inkPrimary,
-            fontSize = 12.5.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace,
         )
     }
 }

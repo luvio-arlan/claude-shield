@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.claudeshield.mobile.core.RiskScale
 import com.claudeshield.mobile.core.RiskTone
-import com.claudeshield.mobile.ui.components.AegisEmblemCanvas
+import com.claudeshield.mobile.ui.components.ShieldBrandMark
 import com.claudeshield.mobile.ui.components.ChipTone
 import com.claudeshield.mobile.ui.components.NetworkOnlyBanner
 import com.claudeshield.mobile.ui.components.PurityScoreRing
@@ -90,7 +90,7 @@ fun RadarScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                AegisEmblemCanvas(size = 36.dp)
+                ShieldBrandMark(size = 36.dp)
                 Column {
                     Text(
                         text = "Claude Shield",
@@ -289,13 +289,13 @@ fun RadarScreen(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "多空间物理容器受限于系统 WebView",
+                            text = "多空间需要更新系统 WebView",
                             color = palette.warnAmber,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "检测到系统 WebView（${state.webViewCaps.webViewVersion}）暂不支持 ProfileStore 物理分身（需 Chromium ≥ 119）。0ms 闸门仍正常保护，升级 WebView 后自动解锁。",
+                            text = "当前 WebView 版本 ${state.webViewCaps.webViewVersion} 太旧，暂时只能用一个空间。防护不受影响，在应用商店更新「Android System WebView」后自动开启。",
                             color = palette.labelColor,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,

@@ -63,7 +63,7 @@ public final class MobileCoreBridge: @unchecked Sendable {
     }
 
     public func coreVersion() -> String {
-        takeCString(claude_shield_mobile_version()) ?? "5.0.2"
+        takeCString(claude_shield_mobile_version()) ?? "5.0.3"
     }
 
     // MARK: - 0ms Local Proxy Gate
@@ -182,6 +182,23 @@ public final class MobileCoreBridge: @unchecked Sendable {
             let raw = self.withOptionalCStrings(clientId, proxyGroup) { cid, grp in
                 self.takeCString(
                     claude_shield_mobile_rules_generate_json(cid, grp, blockTelemetry, blockIPv6, blockQuic)
+                )
+            }
+            return try self.decodeJSON(MobileRuleBundle.self, raw: raw)
+        }
+    }
+
+    /// Complete one-tap Clash profile wrapping the user's own airport subscription (Rust truth).
+    public func generateClashProfile(
+        subscriptionURL: String,
+        blockTelemetry: Bool,
+        blockIPv6: Bool,
+        blockQuic: Bool
+    ) async throws -> MobileRuleBundle {
+        try await runOnQueue(controlQueue) {
+            let raw = subscriptionURL.withCString { url in
+                self.takeCString(
+                    claude_shield_mobile_clash_profile_json(url, blockTelemetry, blockIPv6, blockQuic)
                 )
             }
             return try self.decodeJSON(MobileRuleBundle.self, raw: raw)

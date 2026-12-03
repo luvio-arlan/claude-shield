@@ -3,15 +3,34 @@ import SwiftUI
 import UIKit
 #endif
 
+/// One-tap setup first, details last. Clash-family clients (Stash / Clash) get a complete profile
+/// that wraps the user's own subscription; module clients (Shadowrocket / Surge / Loon) get an
+/// additive module. Raw rule fragments are only ever copied, never installed as a profile.
 public struct RulesTabView: View {
     @ObservedObject var viewModel: ShieldMobileViewModel
     @Environment(\.colorScheme) private var colorScheme
+    @State private var selectedAppId: String?
+    @State private var subscriptionInput = ""
+    @State private var editingSubscription = false
+    @State private var advancedOpen = false
     @State private var copiedFeedback = false
 
     private var palette: ShieldMobilePalette { ShieldMobilePalette(colorScheme: colorScheme) }
 
     public init(viewModel: ShieldMobileViewModel) {
         self.viewModel = viewModel
+    }
+
+    private static let moduleAppIds: Set<String> = ["shadowrocket", "surge", "loon"]
+
+    private var oneTapApps: [InstalledIOSProxyApp] {
+        viewModel.installedProxyApps.filter {
+            LocalIOSProxyDetector.managedProfileAppIds.contains($0.id) || Self.moduleAppIds.contains($0.id)
+        }
+    }
+
+    private var selectedApp: InstalledIOSProxyApp? {
+        oneTapApps.first(where: { $0.id == selectedAppId }) ?? oneTapApps.first
     }
 
     private var matchedInstalledApp: InstalledIOSProxyApp? {
@@ -22,119 +41,73 @@ public struct RulesTabView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    installedProxyAppsCard
-                    clientSelectorCard
-                    ruleOptionsCard
-                    if let bundle = viewModel.currentRuleBundle {
-                        rulePreviewCard(bundle)
-                    }
+                    oneTapCard
+                    protectionCard
+                    advancedCard
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.top, 4)
+                .padding(.bottom, 24)
             }
             .background(palette.canvasBg.ignoresSafeArea())
-            .navigationTitle("防泄露规则")
+            .navigationTitle("一键配置")
             .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        viewModel.refreshInstalledProxyApps()
-                        Task { await viewModel.regenerateRules() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .foregroundColor(palette.inkPrimary)
-                    }
-                    .accessibilityLabel("刷新客户端与规则")
-                }
-            }
-            .onAppear {
-                viewModel.refreshInstalledProxyApps()
-            }
+            .onAppear { viewModel.refreshInstalledProxyApps() }
         }
     }
 
-    // MARK: - Locally Installed Proxy Apps Quick Auto-Import
+    // MARK: - One-tap
 
-    private var installedProxyAppsCard: some View {
-        ShieldCard(
-            palette: palette,
-            padding: 16,
-            tintBorder: viewModel.installedProxyApps.isEmpty ? nil : palette.safeGreen.opacity(0.32)
-        ) {
-            VStack(alignment: .leading, spacing: 11) {
-                HStack(spacing: 8) {
-                    Image(systemName: viewModel.installedProxyApps.isEmpty ? "app.dashed" : "bolt.horizontal.circle.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(viewModel.installedProxyApps.isEmpty ? palette.subtleLabelColor : palette.safeGreen)
-                    Text(viewModel.installedProxyApps.isEmpty ? "本机代理客户端检测" : "已检测到本机代理客户端")
-                        .font(ShieldMobileType.headline)
-                        .foregroundColor(palette.inkPrimary)
-                        .lineLimit(1)
-                    Spacer()
-                    ShieldPillButton(title: "重新扫描", icon: "arrow.clockwise", palette: palette) {
-                        viewModel.refreshInstalledProxyApps()
+    private var oneTapCard: some View {
+        ShieldCard(palette: palette, padding: 18, tintBorder: oneTapApps.isEmpty ? nil : palette.claudeCoral.opacity(0.28)) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    ShieldBrandMark(size: 44)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(oneTapApps.isEmpty ? "还没有可写入的代理软件" : "写入 \(selectedApp?.displayName ?? "")")
+                            .font(ShieldMobileType.title3)
+                            .foregroundColor(palette.inkPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Text(oneTapApps.isEmpty ? "安装 Stash 或 Shadowrocket 后回到这里，一步完成" : "保留原有节点，自动加上 Claude 防护")
+                            .font(ShieldMobileType.captionRegular)
+                            .foregroundColor(palette.labelColor)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    Spacer(minLength: 0)
                 }
 
-                if viewModel.installedProxyApps.isEmpty {
-                    Text("未检测到常见代理 App（Shadowrocket / Surge / Loon / Stash / sing-box / Clash）。安装后可一键拉起客户端并自动载入防泄露规则，也可直接在下方复制或导出文件。")
-                        .font(ShieldMobileType.captionRegular)
-                        .foregroundColor(palette.labelColor)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text("通过本机 127.0.0.1 一次性加密回环通道直推规则，不经过任何外部服务器，点按即可自动跳转写入。")
-                        .font(ShieldMobileType.captionRegular)
-                        .foregroundColor(palette.labelColor)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                if oneTapApps.count > 1 {
+                    appChips
+                }
 
-                    VStack(spacing: 8) {
-                        ForEach(viewModel.installedProxyApps) { app in
-                            HStack(spacing: 10) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(palette.safeGreen.opacity(palette.isDark ? 0.18 : 0.12))
-                                        .frame(width: 36, height: 36)
-                                    Image(systemName: "paperplane.fill")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundColor(palette.safeGreen)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 5) {
-                                        Text(app.displayName)
-                                            .font(ShieldMobileType.subheadSemibold)
-                                            .foregroundColor(palette.inkPrimary)
-                                            .lineLimit(1)
-                                        Circle()
-                                            .fill(palette.safeGreen)
-                                            .frame(width: 6, height: 6)
-                                    }
-                                    Text(app.importModeLabel)
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(palette.subtleLabelColor)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 6)
-                                ShieldPillButton(
-                                    title: "一键配置",
-                                    icon: "arrow.up.right",
-                                    filled: true,
-                                    palette: palette
-                                ) {
-                                    Task { await viewModel.importRulesToInstalledProxy(app) }
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                                    .fill(palette.recessedTray)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                                    .strokeBorder(palette.cardBorder, lineWidth: 0.75)
-                            )
+                if let app = selectedApp {
+                    if LocalIOSProxyDetector.managedProfileAppIds.contains(app.id) {
+                        subscriptionField
+                        ShieldPrimaryButton(
+                            title: "一键写入 \(app.displayName)",
+                            icon: "bolt.fill",
+                            height: 52,
+                            accentFill: palette.claudeCoral,
+                            palette: palette
+                        ) {
+                            viewModel.startOneTapSetup(target: app, subscriptionInput: subscriptionInput)
+                            editingSubscription = false
+                        }
+                        .disabled(!canStart)
+                        .opacity(canStart ? 1 : 0.5)
+                    } else {
+                        Label("以模块方式添加，不改动你现有的节点和规则", systemImage: "puzzlepiece.extension.fill")
+                            .font(ShieldMobileType.captionRegular)
+                            .foregroundColor(palette.labelColor)
+                        ShieldPrimaryButton(
+                            title: "一键安装到 \(app.displayName)",
+                            icon: "bolt.fill",
+                            height: 52,
+                            accentFill: palette.claudeCoral,
+                            palette: palette
+                        ) {
+                            Task { await viewModel.importRulesToInstalledProxy(app) }
                         }
                     }
                 }
@@ -142,138 +115,115 @@ public struct RulesTabView: View {
         }
     }
 
-    // MARK: - 5-Client Format Selector
+    private var canStart: Bool {
+        !subscriptionInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (!editingSubscription && !(viewModel.airportSubscription ?? "").isEmpty)
+    }
 
-    private var clientSelectorCard: some View {
-        let installedRuleIds = Set(viewModel.installedProxyApps.map(\.ruleClientId))
-        return ShieldCard(palette: palette, padding: 16) {
-            VStack(alignment: .leading, spacing: 11) {
-                HStack {
-                    Text("选择规则格式")
-                        .font(ShieldMobileType.headline)
-                        .foregroundColor(palette.inkPrimary)
-                    Spacer()
-                    Text("5 大客户端原生语法")
+    private var appChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(oneTapApps) { app in
+                    let selected = app.id == selectedApp?.id
+                    Button {
+                        withAnimation(ShieldMobileMotion.easeOut) { selectedAppId = app.id }
+                    } label: {
+                        Text(app.displayName)
+                            .font(ShieldMobileType.captionSemibold)
+                            .lineLimit(1)
+                            .foregroundColor(selected ? palette.primaryCTAForeground : palette.inkPrimary)
+                            .padding(.horizontal, 14)
+                            .frame(height: 34)
+                            .background(Capsule().fill(selected ? AnyShapeStyle(palette.primaryCTAFill) : AnyShapeStyle(palette.recessedTray)))
+                            .overlay(Capsule().strokeBorder(selected ? Color.clear : palette.cardBorder, lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var subscriptionField: some View {
+        let saved = viewModel.airportSubscription ?? ""
+        if !saved.isEmpty && !editingSubscription {
+            HStack(spacing: 10) {
+                Image(systemName: "link")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(palette.safeGreen)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("已保存的订阅")
                         .font(ShieldMobileType.captionRegular)
                         .foregroundColor(palette.subtleLabelColor)
+                    Text(subscriptionHost(saved))
+                        .font(ShieldMobileType.subheadSemibold)
+                        .foregroundColor(palette.inkPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(viewModel.ruleClients) { client in
-                            let selected = client.client_id == viewModel.selectedRuleClientId
-                            let isInstalled = installedRuleIds.contains(client.client_id)
-                            Button {
-                                withAnimation(ShieldMobileMotion.easeOut) {
-                                    viewModel.selectedRuleClientId = client.client_id
-                                }
-                                Task { await viewModel.regenerateRules() }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if isInstalled {
-                                        Circle()
-                                            .fill(selected ? palette.primaryCTAForeground : palette.safeGreen)
-                                            .frame(width: 6, height: 6)
-                                    }
-                                    Text(client.display_name)
-                                        .font(ShieldMobileType.captionSemibold)
-                                        .lineLimit(1)
-                                }
-                                .foregroundColor(selected ? palette.primaryCTAForeground : palette.inkPrimary)
-                                .padding(.horizontal, 14)
-                                .frame(height: 36)
-                                .background(
-                                    Capsule().fill(
-                                        selected ? AnyShapeStyle(palette.primaryCTAFill) : AnyShapeStyle(palette.recessedTray)
-                                    )
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(
-                                        selected ? Color.clear : palette.cardBorder,
-                                        lineWidth: 0.8
-                                    )
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                Spacer(minLength: 6)
+                ShieldPillButton(title: "更换", palette: palette) {
+                    subscriptionInput = ""
+                    editingSubscription = true
                 }
             }
-        }
-    }
-
-    // MARK: - Strategy Group & Toggle Options
-
-    private var ruleOptionsCard: some View {
-        ShieldCard(palette: palette, padding: 16) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("策略组与防泄露选项")
-                        .font(ShieldMobileType.headline)
-                        .foregroundColor(palette.inkPrimary)
-                    Spacer()
-                    ShieldPillButton(title: "重新生成", icon: "sparkles", palette: palette) {
-                        Task { await viewModel.regenerateRules() }
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("出口策略组名称")
-                        .font(ShieldMobileType.captionSemibold)
-                        .foregroundColor(palette.labelColor)
-                    TextField("Claude", text: $viewModel.ruleProxyGroup)
-                        .font(ShieldMobileType.monoBody)
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous).fill(palette.recessedTray))
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    TextField("粘贴机场订阅链接", text: $subscriptionInput)
+                        .font(ShieldMobileType.subheadRegular)
                         .foregroundColor(palette.inkPrimary)
                         #if canImport(UIKit)
                         .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
                         #endif
                         .autocorrectionDisabled(true)
-                        .padding(.horizontal, 12)
-                        .frame(height: 42)
-                        .background(
-                            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                                .fill(palette.recessedTray)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                                .strokeBorder(palette.cardBorderStrong, lineWidth: 0.85)
-                        )
-                        .onSubmit {
-                            Task { await viewModel.regenerateRules() }
-                        }
+                    #if canImport(UIKit)
+                    Button("粘贴") {
+                        subscriptionInput = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    }
+                    .font(ShieldMobileType.captionSemibold)
+                    .foregroundColor(palette.claudeCoral)
+                    #endif
                 }
-
-                Divider().background(palette.dividerColor)
-
-                ruleToggleRow(
-                    title: "拦截 QUIC / UDP 443",
-                    subtitle: "防止浏览器静默降级 UDP 直连绕过代理",
-                    isOn: $viewModel.ruleBlockQuic
+                .padding(.horizontal, 12)
+                .frame(height: 46)
+                .background(RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous).fill(palette.recessedTray))
+                .overlay(
+                    RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
+                        .strokeBorder(palette.cardBorderStrong, lineWidth: 0.85)
                 )
-                Divider().background(palette.dividerColor)
-                ruleToggleRow(
-                    title: "阻断 IPv6 旁路直连",
-                    subtitle: "丢弃 ::/0 IPv6 流量避免真实家庭宽带暴露",
-                    isOn: $viewModel.ruleBlockIPv6
-                )
-                Divider().background(palette.dividerColor)
-                ruleToggleRow(
-                    title: "屏蔽遥测与异常上报",
-                    subtitle: "阻断 Statsig、Sentry 与 Datadog 遥测域名",
-                    isOn: $viewModel.ruleBlockTelemetry
-                )
+                Text("在机场官网或原代理软件里复制，只保存在本机")
+                    .font(ShieldMobileType.captionRegular)
+                    .foregroundColor(palette.subtleLabelColor)
             }
         }
     }
 
-    private func ruleToggleRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+    // MARK: - Protection switches
+
+    private var protectionCard: some View {
+        ShieldCard(palette: palette, padding: 16) {
+            VStack(spacing: 12) {
+                toggleRow("拦截 QUIC", "防止 UDP 绕过代理", $viewModel.ruleBlockQuic)
+                Divider().background(palette.dividerColor)
+                toggleRow("拦截 IPv6", "防止运营商 IPv6 暴露位置", $viewModel.ruleBlockIPv6)
+                Divider().background(palette.dividerColor)
+                toggleRow("屏蔽埋点与错误上报", "少一个识别你的渠道", $viewModel.ruleBlockTelemetry)
+            }
+        }
+    }
+
+    private func toggleRow(_ title: String, _ subtitle: String, _ isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(ShieldMobileType.subheadSemibold)
                     .foregroundColor(palette.inkPrimary)
                 Text(subtitle)
-                    .font(.system(size: 11.5))
+                    .font(ShieldMobileType.captionRegular)
                     .foregroundColor(palette.subtleLabelColor)
             }
         }
@@ -283,150 +233,172 @@ public struct RulesTabView: View {
         }
     }
 
-    // MARK: - Rule Code Box & Clean Export Actions
+    // MARK: - Advanced (manual copy)
 
-    private func rulePreviewCard(_ bundle: MobileRuleBundle) -> some View {
-        let exportFileURL = LocalIOSProxyDetector.exportTempRuleFileURL(for: bundle)
-
-        return ShieldCard(palette: palette, padding: 16) {
-            VStack(alignment: .leading, spacing: 13) {
-                HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(bundle.filename)
-                            .font(ShieldMobileType.monoBody)
-                            .foregroundColor(palette.inkPrimary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text(bundle.display_name)
-                            .font(ShieldMobileType.captionRegular)
+    private var advancedCard: some View {
+        ShieldCard(palette: palette, padding: 16) {
+            VStack(alignment: .leading, spacing: 14) {
+                Button {
+                    withAnimation(ShieldMobileMotion.easeOut) { advancedOpen.toggle() }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(palette.labelColor)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    ShieldChip(text: "\(bundle.rules_count) 条规则", tone: .good, palette: palette)
-                }
-
-                // Precision Code Viewport (Left-aligned, zero left clipping, full Claude domain highlight)
-                VStack(spacing: 0) {
-                    HStack(spacing: 6) {
-                        Circle().fill(palette.claudeCoral.opacity(0.75)).frame(width: 7, height: 7)
-                        Circle().fill(palette.warnAmber.opacity(0.75)).frame(width: 7, height: 7)
-                        Circle().fill(palette.safeGreen.opacity(0.75)).frame(width: 7, height: 7)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("手动复制规则")
+                                .font(ShieldMobileType.subheadSemibold)
+                                .foregroundColor(palette.inkPrimary)
+                            Text("sing-box 等，复制规则自行粘贴")
+                                .font(ShieldMobileType.captionRegular)
+                                .foregroundColor(palette.subtleLabelColor)
+                        }
                         Spacer()
-                        Text("左右滑动查看完整规则")
-                            .font(.system(size: 10.5, weight: .medium))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(palette.subtleLabelColor)
+                            .rotationEffect(.degrees(advancedOpen ? 180 : 0))
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(palette.codeHeaderSurface)
-
-                    Divider().background(palette.dividerColor)
-
-                    ScrollView(.horizontal, showsIndicators: true) {
-                        Text(RuleSyntaxHighlighter.highlight(bundle.content, palette: palette))
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            .lineSpacing(4)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .background(palette.codeSurface)
+                    .contentShape(Rectangle())
                 }
-                .clipShape(RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous)
-                        .strokeBorder(palette.cardBorderStrong, lineWidth: 0.85)
-                )
+                .buttonStyle(.plain)
 
-                // Direct 1-Tap Import CTA when matching proxy client is installed locally
-                if let matched = matchedInstalledApp {
-                    ShieldPrimaryButton(
-                        title: "一键跳转并导入到 \(matched.displayName)",
-                        icon: "paperplane.fill",
-                        trailingIcon: "arrow.up.right",
-                        height: 48,
-                        accentFill: palette.claudeCoral,
-                        palette: palette
-                    ) {
-                        Task { await viewModel.importRulesToInstalledProxy(matched) }
+                if advancedOpen {
+                    formatChips
+                    groupField
+                    if let bundle = viewModel.currentRuleBundle {
+                        codePreview(bundle)
+                        manualActions(bundle)
                     }
                 }
-
-                // Equal-width, single-line, zero-clip Copy & Real-File Export Row
-                HStack(spacing: 10) {
-                    ShieldSecondaryButton(
-                        title: copiedFeedback ? "已复制规则" : "复制规则",
-                        icon: copiedFeedback ? "checkmark" : "doc.on.doc",
-                        height: 46,
-                        tint: copiedFeedback ? palette.safeGreen : palette.inkPrimary,
-                        borderColor: copiedFeedback ? palette.safeGreen.opacity(0.45) : palette.cardBorderStrong,
-                        palette: palette
-                    ) {
-                        #if canImport(UIKit)
-                        UIPasteboard.general.string = bundle.content
-                        #endif
-                        copiedFeedback = true
-                        viewModel.showBanner("已复制 \(bundle.filename) 规则内容。", tone: .good)
-                        Task {
-                            try? await Task.sleep(nanoseconds: 1_800_000_000)
-                            copiedFeedback = false
-                        }
-                    }
-
-                    if let fileURL = exportFileURL {
-                        ShareLink(item: fileURL, subject: Text(bundle.filename)) {
-                            exportShareButtonLabel
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        ShareLink(item: bundle.content, subject: Text(bundle.filename)) {
-                            exportShareButtonLabel
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                // Clean commercial Chinese import hint
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "info.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(palette.claudeCoral)
-                        .padding(.top, 1)
-                    Text(bundle.install_hint)
-                        .font(ShieldMobileType.captionRegular)
-                        .foregroundColor(palette.labelColor)
-                        .lineSpacing(2.5)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                        .fill(palette.recessedTray)
-                )
             }
         }
     }
 
-    private var exportShareButtonLabel: some View {
+    private var formatChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(viewModel.ruleClients) { client in
+                    let selected = client.client_id == viewModel.selectedRuleClientId
+                    Button {
+                        viewModel.selectedRuleClientId = client.client_id
+                        Task { await viewModel.regenerateRules() }
+                    } label: {
+                        Text(client.display_name)
+                            .font(ShieldMobileType.captionSemibold)
+                            .lineLimit(1)
+                            .foregroundColor(selected ? palette.primaryCTAForeground : palette.inkPrimary)
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(Capsule().fill(selected ? AnyShapeStyle(palette.primaryCTAFill) : AnyShapeStyle(palette.recessedTray)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var groupField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Claude 走的策略组名")
+                .font(ShieldMobileType.captionSemibold)
+                .foregroundColor(palette.labelColor)
+            TextField("Claude", text: $viewModel.ruleProxyGroup)
+                .font(ShieldMobileType.monoBody)
+                .foregroundColor(palette.inkPrimary)
+                #if canImport(UIKit)
+                .textInputAutocapitalization(.never)
+                #endif
+                .autocorrectionDisabled(true)
+                .padding(.horizontal, 12)
+                .frame(height: 42)
+                .background(RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous).fill(palette.recessedTray))
+                .onSubmit { Task { await viewModel.regenerateRules() } }
+            Text("填你配置里已有的组名，例如「美国」")
+                .font(ShieldMobileType.captionRegular)
+                .foregroundColor(palette.subtleLabelColor)
+        }
+    }
+
+    private func codePreview(_ bundle: MobileRuleBundle) -> some View {
+        ScrollView([.horizontal, .vertical], showsIndicators: true) {
+            Text(RuleSyntaxHighlighter.highlight(bundle.content, palette: palette))
+                .font(ShieldMobileType.monoCaption)
+                .lineSpacing(4)
+                .fixedSize(horizontal: true, vertical: true)
+                .textSelection(.enabled)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 240)
+        .background(palette.codeSurface)
+        .clipShape(RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: ShieldMobileRadius.subcard, style: .continuous)
+                .strokeBorder(palette.cardBorderStrong, lineWidth: 0.85)
+        )
+        .overlay(alignment: .topTrailing) {
+            ShieldChip(text: "\(bundle.rules_count) 条", tone: .good, palette: palette).padding(8)
+        }
+    }
+
+    @ViewBuilder
+    private func manualActions(_ bundle: MobileRuleBundle) -> some View {
+        HStack(spacing: 10) {
+            ShieldSecondaryButton(
+                title: copiedFeedback ? "已复制" : "复制规则",
+                icon: copiedFeedback ? "checkmark" : "doc.on.doc",
+                height: 44,
+                tint: copiedFeedback ? palette.safeGreen : palette.inkPrimary,
+                borderColor: copiedFeedback ? palette.safeGreen.opacity(0.45) : palette.cardBorderStrong,
+                palette: palette
+            ) {
+                #if canImport(UIKit)
+                UIPasteboard.general.string = bundle.content
+                #endif
+                copiedFeedback = true
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                    copiedFeedback = false
+                }
+            }
+            if let fileURL = LocalIOSProxyDetector.exportTempRuleFileURL(for: bundle) {
+                ShareLink(item: fileURL, subject: Text(bundle.filename)) { shareLabel }
+                    .buttonStyle(.plain)
+            } else {
+                ShareLink(item: bundle.content, subject: Text(bundle.filename)) { shareLabel }
+                    .buttonStyle(.plain)
+            }
+        }
+        if let app = matchedInstalledApp {
+            ShieldSecondaryButton(
+                title: "复制并打开 \(app.displayName)",
+                icon: "arrow.up.forward.app",
+                height: 44,
+                palette: palette
+            ) {
+                Task { await viewModel.copyRulesAndOpenApp(app) }
+            }
+        }
+    }
+
+    private var shareLabel: some View {
         HStack(spacing: 6) {
             Image(systemName: "square.and.arrow.up")
                 .font(.system(size: 13.5, weight: .semibold))
-            Text("导出文件")
+            Text("用其他应用打开")
                 .font(.system(size: 14, weight: .semibold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .minimumScaleFactor(0.8)
         }
-        .foregroundColor(palette.primaryCTAForeground)
-        .padding(.horizontal, 14)
+        .foregroundColor(palette.inkPrimary)
+        .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
-        .frame(height: 46)
-        .background(
+        .frame(height: 44)
+        .background(RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous).fill(palette.recessedTray))
+        .overlay(
             RoundedRectangle(cornerRadius: ShieldMobileRadius.control, style: .continuous)
-                .fill(palette.primaryCTAFill)
+                .strokeBorder(palette.cardBorderStrong, lineWidth: 0.85)
         )
     }
 }
