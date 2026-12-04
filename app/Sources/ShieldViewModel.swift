@@ -737,7 +737,9 @@ final class ShieldViewModel: ObservableObject {
         isHidingOriginalApp = true
         Task.detached(priority: .utility) { [weak self] in
             let actions = RustCoreBridge.hideOriginalApp()
+            let userAppsClaude = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Claude.app").path
             let stillExposed = FileManager.default.fileExists(atPath: "/Applications/Claude.app")
+                || FileManager.default.fileExists(atPath: userAppsClaude)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.isHidingOriginalApp = false

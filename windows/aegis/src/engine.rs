@@ -118,7 +118,7 @@ pub fn build_browser_args(proxy_port: u16, language: &str) -> String {
          --lang={} \
          --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
          --disable-quic \
-         --disable-features=AutofillServerCommunication,OptimizationHints,MediaRouter",
+         --disable-features=AutofillServerCommunication,OptimizationHints,MediaRouter,DnsOverHttps",
         proxy_port, language
     )
 }

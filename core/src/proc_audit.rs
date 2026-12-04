@@ -36,7 +36,7 @@ impl Default for ClaudeProcessInspection {
         && (exec_path == "Claude" || exec_path.ends_with("/Contents/MacOS/Claude"))
 }
 
-#[cfg(any(unix,test))] fn is_dangerous_no_proxy_value(val: &str) -> bool {
+fn is_dangerous_no_proxy_value(val: &str) -> bool {
     val.split([',', ';', ' ', '\t']).any(|raw| {
         let mut token = raw.trim().to_ascii_lowercase();
         if token.is_empty() {
@@ -85,7 +85,7 @@ impl Default for ClaudeProcessInspection {
     })
 }
 
-#[cfg(any(unix,test))] fn is_expected_local_proxy_url_ports(raw: &str, allowed_ports: &[u16]) -> bool {
+fn is_expected_local_proxy_url_ports(raw: &str, allowed_ports: &[u16]) -> bool {
     let trimmed = raw.trim().trim_end_matches('/');
     let Some((scheme, authority)) = trimmed.split_once("://") else {
         return false;
@@ -107,17 +107,33 @@ impl Default for ClaudeProcessInspection {
     })
 }
 
-#[cfg(any(unix,test))] pub(crate) fn has_dangerous_no_proxy_env(envp: &[String]) -> bool {
+pub(crate) fn has_dangerous_no_proxy_env(envp: &[String]) -> bool {
     envp.iter().any(|entry| {
         entry
-            .strip_prefix("NO_PROXY=")
-            .or_else(|| entry.strip_prefix("no_proxy="))
-            .map(is_dangerous_no_proxy_value)
+            .split_once('=')
+            .filter(|(k, _)| k.eq_ignore_ascii_case("no_proxy"))
+            .map(|(_, v)| is_dangerous_no_proxy_value(v))
             .unwrap_or(false)
     })
 }
 
-#[cfg(any(unix,test))] pub(crate) fn audit_proxy_env_entries_ports(
+/// Parse a Windows UTF-16LE double-NUL-terminated environment block (`K=V\0K2=V2\0\0`).
+#[cfg(any(windows, test))]
+pub(crate) fn parse_win_env_block(wide: &[u16]) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in wide.split(|&c| c == 0) {
+        if entry.is_empty() {
+            break;
+        }
+        let s = String::from_utf16_lossy(entry);
+        if s.contains('=') && !s.starts_with('=') {
+            out.push(s);
+        }
+    }
+    out
+}
+
+pub(crate) fn audit_proxy_env_entries_ports(
     envp: &[String],
     allowed_ports: &[u16],
 ) -> Result<(), &'static str> {
@@ -131,54 +147,30 @@ impl Default for ClaudeProcessInspection {
     let mut saw_mismatched_proxy = false;
 
     for entry in envp {
-        if let Some(val) = entry
-            .strip_prefix("HTTP_PROXY=")
-            .or_else(|| entry.strip_prefix("http_proxy="))
-        {
-            if val.trim().is_empty() {
-                // Empty proxy var (especially lowercase `http_proxy=`) overrides uppercase in curl/Go/undici -> bypass!
-                saw_mismatched_proxy = true;
-            } else {
-                saw_any_proxy = true;
-                if is_expected_local_proxy_url_ports(val, allowed_ports) {
-                    has_http = true;
-                } else {
-                    saw_mismatched_proxy = true;
-                }
-            }
-        } else if let Some(val) = entry
-            .strip_prefix("HTTPS_PROXY=")
-            .or_else(|| entry.strip_prefix("https_proxy="))
-        {
+        let Some((key, val)) = entry.split_once('=') else { continue };
+        if key.eq_ignore_ascii_case("http_proxy") {
             if val.trim().is_empty() {
                 saw_mismatched_proxy = true;
             } else {
                 saw_any_proxy = true;
-                if is_expected_local_proxy_url_ports(val, allowed_ports) {
-                    has_https = true;
-                } else {
-                    saw_mismatched_proxy = true;
-                }
+                if is_expected_local_proxy_url_ports(val, allowed_ports) { has_http = true; } else { saw_mismatched_proxy = true; }
             }
-        } else if let Some(val) = entry
-            .strip_prefix("ALL_PROXY=")
-            .or_else(|| entry.strip_prefix("all_proxy="))
-        {
+        } else if key.eq_ignore_ascii_case("https_proxy") {
             if val.trim().is_empty() {
                 saw_mismatched_proxy = true;
             } else {
                 saw_any_proxy = true;
-                if !is_expected_local_proxy_url_ports(val, allowed_ports) {
-                    saw_mismatched_proxy = true;
-                }
+                if is_expected_local_proxy_url_ports(val, allowed_ports) { has_https = true; } else { saw_mismatched_proxy = true; }
             }
-        } else if let Some(val) = entry
-            .strip_prefix("NO_PROXY=")
-            .or_else(|| entry.strip_prefix("no_proxy="))
-        {
-            if is_dangerous_no_proxy_value(val) {
-                return Err("NO_PROXY 放行了 Anthropic 域名");
+        } else if key.eq_ignore_ascii_case("all_proxy") {
+            if val.trim().is_empty() {
+                saw_mismatched_proxy = true;
+            } else {
+                saw_any_proxy = true;
+                if !is_expected_local_proxy_url_ports(val, allowed_ports) { saw_mismatched_proxy = true; }
             }
+        } else if key.eq_ignore_ascii_case("no_proxy") && is_dangerous_no_proxy_value(val) {
+            return Err("NO_PROXY 放行了 Anthropic 域名");
         }
     }
 
@@ -725,6 +717,14 @@ mod tests {
         assert!(has_dangerous_no_proxy_env(&envs(&["NO_PROXY=."])));
         // Plain socks5:// resolves DNS locally (ISP DNS leak) and must be rejected; socks5h:// is allowed.
         assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=socks5://127.0.0.1:7897", "HTTPS_PROXY=socks5://127.0.0.1:7897"]), 7897), Err("代理端口或地址不匹配"));
+        // Windows UTF-16LE PEB environment block parsing + case-insensitive keys.
+        let wide: Vec<u16> = "=C:=C:\\\0Http_Proxy=http://127.0.0.1:17897\0Https_Proxy=http://127.0.0.1:17897\0No_Proxy=localhost\0\0"
+            .encode_utf16()
+            .collect();
+        let parsed = parse_win_env_block(&wide);
+        assert_eq!(parsed.len(), 3);
+        assert!(has_expected_proxy_env_entries(&parsed, 17897));
+        assert!(has_dangerous_no_proxy_env(&envs(&["No_Proxy=localhost,*.anthropic.com"])));
     }
 
     #[test]

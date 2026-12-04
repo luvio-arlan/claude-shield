@@ -584,11 +584,15 @@ mod tests {
         assert!(rules.contains("203.0.113.10 port 443"));
         assert!(rules.contains("443, 3478, 5349, 19302:19309"));
         assert!(rules.contains("proto tcp from any to any port { 3478, 5349 }"));
-        // Critical ordering: IPv6 and QUIC/WebRTC blocks must precede `pass quick on utun`.
+        // Critical ordering: IPv6 and QUIC/WebRTC blocks must precede `pass quick on utun`;
+        // root DoH permit precedes `utun`, while physical-NIC DoH block follows `utun` (and never blocks 1.1.1.1).
         let v6_idx = rules.find("block drop out quick inet6").expect("v6");
         let quic_idx = rules.find("block drop out quick inet proto udp").expect("quic");
         let utun_idx = rules.find("pass quick on utun inet all").expect("utun");
-        assert!(v6_idx < utun_idx && quic_idx < utun_idx);
+        let root_doh_idx = rules.find("223.5.5.5, 223.6.6.6").expect("root doh");
+        let block_doh_idx = rules.find("block drop out quick inet proto tcp from any to { 223.5.5.5").expect("block doh");
+        assert!(v6_idx < utun_idx && quic_idx < utun_idx && root_doh_idx < utun_idx && utun_idx < block_doh_idx);
+        assert!(!rules[block_doh_idx..].contains("1.1.1.1"));
     }
 
     #[test]

@@ -140,9 +140,12 @@ fn is_native_versioned_claude_path(comm: &str) -> bool {
 }
 
 fn is_npm_native_claude_binary(comm: &str) -> bool {
-    let base = comm.rsplit('/').next().unwrap_or(comm);
+    let norm = comm.replace('\\', "/").to_ascii_lowercase();
+    let base = norm.rsplit('/').next().unwrap_or(&norm);
     base == "claude.exe"
-        && (comm.contains("/@anthropic-ai/claude-code/") || comm.contains("/claude-code/"))
+        && (norm.contains("/@anthropic-ai/claude-code/")
+            || norm.contains("/claude-code/")
+            || norm.contains("/anthropic.claude-code"))
 }
 
 fn is_shield_wrapper_token(token: &str) -> bool {
@@ -157,12 +160,14 @@ fn matches_claude_code_js_path(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
     normalized.ends_with("/@anthropic-ai/claude-code/cli.js")
         || normalized.ends_with("/@anthropic-ai/claude-code/cli.mjs")
+        || normalized.ends_with("/@anthropic-ai/claude-code/cli.cjs")
         || normalized.ends_with("/@anthropic-ai/claude-code/bin/claude")
         || normalized.ends_with("/@anthropic-ai/claude-code/bin/claude.js")
         || normalized.ends_with("/@anthropic-ai/claude-code/bin/claude.mjs")
         || normalized.ends_with("/@anthropic-ai/claude-code/bin/claude.exe")
         || normalized.ends_with("/claude-code/cli.js")
         || normalized.ends_with("/claude-code/cli.mjs")
+        || normalized.ends_with("/claude-code/cli.cjs")
         || normalized.ends_with("/claude-code/bin/claude")
         || normalized.ends_with("/claude-code/bin/claude.js")
         || normalized.ends_with("/claude-code/bin/claude.mjs")
@@ -424,7 +429,7 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
     let oauth_path = cfg.home_dir.join(".local/lib/claude-guard-bin/open");
     let oauth_locked = is_executable(&oauth_path);
 
-    let orig_in_apps = Path::new("/Applications/Claude.app").exists();
+    let orig_in_apps = !crate::app_vault::exposed_claude_app_paths(cfg).is_empty();
     let orig_in_vault = cfg.home_dir.join(".local/apps/Claude.app").exists();
     let original_hidden = !orig_in_apps && orig_in_vault;
 
@@ -543,15 +548,15 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
     cfg: &ShieldConfig,
     verified_ip: Option<&str>,
 ) -> LaunchDesktopOutcome {
-    if cfg.hide_original && Path::new("/Applications/Claude.app").exists() {
+    if cfg.hide_original && !crate::app_vault::exposed_claude_app_paths(cfg).is_empty() {
         hide_original_claude_app(cfg);
     }
 
     let vault_app = cfg.home_dir.join(".local/apps/Claude.app");
     let app_path = if vault_app.exists() {
         vault_app
-    } else if Path::new("/Applications/Claude.app").exists() {
-        Path::new("/Applications/Claude.app").to_path_buf()
+    } else if let Some(exposed) = crate::app_vault::exposed_claude_app_paths(cfg).into_iter().next() {
+        exposed
     } else {
         return LaunchDesktopOutcome {
             ok: false,
@@ -633,6 +638,7 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
         "--proxy-bypass-list=<-loopback>",
         "--disable-quic",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--disable-features=DnsOverHttps",
         "--lang=en-US",
     ]);
     // Every non-primary 身份空间 gets its own Desktop data folder = its own Claude login.

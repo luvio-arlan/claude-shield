@@ -4,7 +4,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-pub const RULES_VERSION: &str = "com.local.claude.shield.aegis.rules.v7";
+pub const RULES_VERSION: &str = "com.local.claude.shield.aegis.rules.v8";
 pub const MAX_URL_LEN: usize = 8192;
 
 /// Exact 2 always-blocked telemetry domains (blocked on first-party and third-party).
@@ -32,6 +32,7 @@ pub const THIRD_PARTY_TRACKER_DOMAINS: &[&str] = &[
     "connect.facebook.net",
     "clarity.ms",
     "statsigapi.net",
+    "growthbook.io",
     "posthog.com",
     "heapanalytics.com",
     "bugsnag.com",
@@ -560,8 +561,8 @@ mod tests {
     }
 
     #[test]
-    fn blocks_all_25_third_party_trackers_but_allows_first_party() {
-        assert_eq!(THIRD_PARTY_TRACKER_DOMAINS.len(), 25);
+    fn blocks_all_26_third_party_trackers_but_allows_first_party() {
+        assert_eq!(THIRD_PARTY_TRACKER_DOMAINS.len(), 26);
         for &tracker in THIRD_PARTY_TRACKER_DOMAINS {
             let third_party_req = format!("https://cdn.{}/beacon.js", tracker);
             assert_eq!(

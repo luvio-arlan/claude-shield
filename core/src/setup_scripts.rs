@@ -87,6 +87,13 @@ export_claude_env() {{
   export DISABLE_AUTOUPDATER="1"
   export OTEL_SDK_DISABLED="1"
   export DO_NOT_TRACK="1"
+  if [[ -x "$HOME/.local/lib/claude-guard-bin/open" ]]; then
+    case ":${{PATH}}:" in
+      *":$HOME/.local/lib/claude-guard-bin:"*) ;;
+      *) export PATH="$HOME/.local/lib/claude-guard-bin:${{PATH}}" ;;
+    esac
+    export BROWSER="$HOME/.local/lib/claude-guard-bin/open"
+  fi
 }}
 "#,
         ip = clean_ip,

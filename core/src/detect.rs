@@ -276,7 +276,7 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
         isp = g_isp;
     }
 
-    #[cfg(unix)] let orig_in_apps = Path::new("/Applications/Claude.app").exists();
+    #[cfg(unix)] let orig_in_apps = !crate::app_vault::exposed_claude_app_paths(cfg).is_empty();
     #[cfg(windows)] let orig_in_apps = crate::platform::windows::detect_win::find_claude_desktop_exe(&cfg.home_dir).is_some();
     #[cfg(unix)] let orig_in_vault = cfg.home_dir.join(".local/apps/Claude.app").exists();
     #[cfg(unix)] let claude_app_installed = orig_in_apps || orig_in_vault;

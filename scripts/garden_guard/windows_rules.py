@@ -170,8 +170,13 @@ def check_windows_wfp_and_aegis_invariants(errors: list[str]) -> None:
             ),
             (
                 "WIN_WFP_BLOCK_BEFORE_TUN",
-                "add(13, false, true" in rules and "add(10, false, false" in rules and "add(8, true, false" in rules,
-                "Keep IPv6 (weight 13) and QUIC/WebRTC (weight 10) blocks strictly above TUN permit (weight 8) in wfp_rules.rs.",
+                "add(13, false, true" in rules and "add(10, false, false" in rules and "add(8, true, false" in rules and "DOH_RESOLVER_IPV4" in rules,
+                "Keep IPv6 (weight 13), QUIC/WebRTC (weight 10) above TUN (weight 8), and physical-NIC DoH blocks (DOH_RESOLVER_IPV4) in wfp_rules.rs.",
+            ),
+            (
+                "WIN_PROC_REAL_ENV_AUDIT",
+                "audit_proxy_env_entries_ports" in _read(ROOT / "core" / "src" / "platform" / "windows" / "proc_win.rs"),
+                "Verify Windows CLI/Desktop proxy env via PEB + shared `audit_proxy_env_entries_ports` in core/src/platform/windows/proc_win.rs.",
             ),
         ]
         for code, ok, fix in checks:

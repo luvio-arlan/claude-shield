@@ -11,9 +11,10 @@
 use crate::config::ShieldConfig;
 use crate::profiles::{active_profile, desktop_user_data_dir, load_profiles, IdentityProfile};
 use crate::space_purify::{
-    compute_contamination_score, load_last_purified_ip, load_pending_webkit_purges,
-    measure_path_stats, scan_headline, sha256_hex_prefix8, EnvSecretWarning, PurifyCategoryReport,
-    PurifyItem, PurifyScanReport, PRESERVABLE_CLI_DIRS, PRESERVABLE_CLI_FILES,
+    claude_json_backup_paths, compute_contamination_score, load_last_purified_ip,
+    load_pending_webkit_purges, measure_path_stats, primary_cli_aux_paths, scan_headline,
+    sha256_hex_prefix8, EnvSecretWarning, PurifyCategoryReport, PurifyItem, PurifyScanReport,
+    PRESERVABLE_CLI_DIRS, PRESERVABLE_CLI_FILES,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -377,6 +378,26 @@ fn scan_cli_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (PurifyCa
         }
     }
 
+    // 1b. Check .claude.json.backup* files (Claude Code auto-backups carrying old userID / oauthAccount)
+    let mut backup_candidates = claude_json_backup_paths(&cli_dir);
+    if profile.is_primary {
+        backup_candidates.extend(claude_json_backup_paths(&cfg.home_dir));
+    }
+    if !backup_candidates.is_empty() {
+        let mut b_bytes = 0u64;
+        for bp in &backup_candidates {
+            b_bytes = b_bytes.saturating_add(measure_path_stats(bp).0);
+        }
+        items.push(PurifyItem {
+            id: "cli_json_backups".to_string(),
+            label: format!("终端身份自动备份文件（{} 份 .claude.json.backup）", backup_candidates.len()),
+            tier: 1,
+            bytes: b_bytes,
+            count: backup_candidates.len() as u32,
+            kind: "cli".to_string(),
+        });
+    }
+
     // 2. Credentials file inside cli_dir
     let creds = cli_dir.join(".credentials.json");
     if creds.exists() {
@@ -448,6 +469,45 @@ fn scan_cli_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (PurifyCa
                 tier: 2,
                 bytes: trace_bytes,
                 count: trace_entries,
+                kind: "cli".to_string(),
+            });
+        }
+    }
+
+    // 4. Primary-space auxiliary caches/logs & IDE extension globalStorage (VS Code / Cursor / Windsurf)
+    if profile.is_primary {
+        let mut aux_bytes = 0u64;
+        let mut aux_count = 0u32;
+        let mut ide_bytes = 0u64;
+        let mut ide_count = 0u32;
+        for (p, is_ide) in primary_cli_aux_paths(&cfg.home_dir) {
+            let (b, c) = measure_path_stats(&p);
+            if c == 0 { continue; }
+            if is_ide {
+                ide_bytes = ide_bytes.saturating_add(b);
+                ide_count = ide_count.saturating_add(1);
+            } else {
+                aux_bytes = aux_bytes.saturating_add(b);
+                aux_count = aux_count.saturating_add(1);
+            }
+        }
+        if ide_count > 0 {
+            items.push(PurifyItem {
+                id: "cli_ide_extension".to_string(),
+                label: format!("IDE 插件残留状态（VS Code / Cursor / Windsurf · {} 处）", ide_count),
+                tier: 1,
+                bytes: ide_bytes,
+                count: ide_count,
+                kind: "cli".to_string(),
+            });
+        }
+        if aux_count > 0 {
+            items.push(PurifyItem {
+                id: "cli_aux_caches".to_string(),
+                label: format!("终端外围缓存与日志目录（{} 处）", aux_count),
+                tier: 2,
+                bytes: aux_bytes,
+                count: aux_count,
                 kind: "cli".to_string(),
             });
         }
@@ -540,15 +600,31 @@ fn inspect_claude_json_identity_keys(path: &Path) -> Option<u32> {
 /// Read-only static audit of shell rc files. Strictly captures ONLY (file_label, var_name, line_number)
 /// and NEVER extracts, stores, or returns the value after `=`.
 pub fn scan_shell_env_warnings(home: &Path) -> Vec<EnvSecretWarning> {
-    #[cfg(unix)] let files = [".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".zshenv"];
+    #[cfg(unix)] let files = [".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".zshenv", ".config/fish/config.fish"];
     #[cfg(windows)] let files=[".zshrc",".bashrc","Documents/PowerShell/Microsoft.PowerShell_profile.ps1","Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1","Documents/PowerShell/profile.ps1","Documents/WindowsPowerShell/profile.ps1"];
     let mut warnings = Vec::new();
     for name in files {
         let path = home.join(name);
         let Ok(content) = fs::read_to_string(&path) else { continue };
+        let is_fish = name.ends_with(".fish");
         for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if is_fish {
+                let mut toks = trimmed.split_whitespace();
+                if toks.next() == Some("set") {
+                    if let Some(var) = toks.find(|t| !t.starts_with('-')) {
+                        if AUDITED_ENV_VARS.contains(&var) {
+                            warnings.push(EnvSecretWarning {
+                                file_label: format!("~/{}", name),
+                                var_name: var.to_string(),
+                                line_number: (idx + 1) as u32,
+                            });
+                        }
+                    }
+                }
                 continue;
             }
             let stripped = trimmed
@@ -622,10 +698,16 @@ mod tests {
             format!("# comment\nexport ANTHROPIC_API_KEY=\"{}\"\n", secret),
         )
         .unwrap();
+        fs::create_dir_all(cfg.home_dir.join(".config/fish")).unwrap();
+        fs::write(
+            cfg.home_dir.join(".config/fish/config.fish"),
+            format!("set -gx CLAUDE_CODE_OAUTH_TOKEN {}\n", secret),
+        )
+        .unwrap();
         let report2 = scan_space_traces(&cfg, None);
-        assert_eq!(report2.env_warnings.len(), 1);
-        assert_eq!(report2.env_warnings[0].var_name, "ANTHROPIC_API_KEY");
-        assert_eq!(report2.env_warnings[0].line_number, 2);
+        assert_eq!(report2.env_warnings.len(), 2);
+        assert!(report2.env_warnings.iter().any(|w| w.var_name == "ANTHROPIC_API_KEY" && w.line_number == 2));
+        assert!(report2.env_warnings.iter().any(|w| w.file_label.ends_with("config.fish") && w.var_name == "CLAUDE_CODE_OAUTH_TOKEN"));
         let serialized = serde_json::to_string(&report2).unwrap();
         assert!(!serialized.contains(secret));
         let _ = fs::remove_dir_all(&cfg.home_dir);
@@ -664,6 +746,36 @@ mod tests {
         assert!(report.tier1_items >= 3);
         assert!(report.preservable_assets.iter().any(|s| s == "CLAUDE.md"));
         assert!(report.preservable_assets.iter().any(|s| s == "skills/"));
+        let _ = fs::remove_dir_all(&cfg.home_dir);
+    }
+
+    #[test]
+    fn purify_scans_and_wipes_claude_json_backups_aux_caches_and_ide_storage() {
+        let cfg = temp_cfg("backups-ide");
+        fs::write(cfg.home_dir.join(".claude.json.backup"), r#"{"userID":"old-1"}"#).unwrap();
+        fs::write(cfg.home_dir.join(".claude.json.backup.1700000"), r#"{"userID":"old-2"}"#).unwrap();
+        let cli_dir = cfg.home_dir.join(".claude");
+        fs::create_dir_all(&cli_dir).unwrap();
+        fs::write(cli_dir.join("CLAUDE.md"), "# keep").unwrap();
+        let aux = cfg.home_dir.join(".cache/claude-cli-nodejs");
+        fs::create_dir_all(&aux).unwrap();
+        fs::write(aux.join("session.log"), "trace").unwrap();
+        let ide = cfg.home_dir.join("Library/Application Support/Code/User/globalStorage/anthropic.claude-code");
+        fs::create_dir_all(&ide).unwrap();
+        fs::write(ide.join("state.vscdb"), "old-state").unwrap();
+
+        let pre = scan_space_traces(&cfg, None);
+        let cli_cat = pre.categories.iter().find(|c| c.id == "cli").expect("cli cat");
+        assert!(cli_cat.items.iter().any(|i| i.id == "cli_json_backups" && i.count == 2));
+        assert!(cli_cat.items.iter().any(|i| i.id == "cli_ide_extension"));
+        assert!(cli_cat.items.iter().any(|i| i.id == "cli_aux_caches"));
+
+        let res = crate::space_purify_exec::execute_space_purify(&cfg, &crate::space_purify::PurifyOptions::default());
+        assert!(res.verified_clean, "residuals={:?}", res.residuals);
+        assert!(!cfg.home_dir.join(".claude.json.backup").exists());
+        assert!(!cfg.home_dir.join(".claude.json.backup.1700000").exists());
+        assert!(!aux.exists() && !ide.exists());
+        assert_eq!(fs::read_to_string(cli_dir.join("CLAUDE.md")).unwrap(), "# keep");
         let _ = fs::remove_dir_all(&cfg.home_dir);
     }
 }

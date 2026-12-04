@@ -80,9 +80,10 @@ pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
          pass out quick inet6 from any to fe80::/10\n\
          pass out quick inet6 from any to ff02::/16\n\
          block drop out quick inet6 from any to any\n\
-         # Preserve root-owned Clash/Mihomo TUN Service upstream Hysteria2/TUIC (UDP/443) & proxy-bootstrap DNS (53/853)\n\
+         # Preserve root-owned Clash/Mihomo TUN Service upstream Hysteria2/TUIC (UDP/443) & proxy-bootstrap DNS/DoH\n\
          pass out quick inet proto udp from any to any port 443 user root\n\
-         pass out quick inet proto { udp, tcp } from any to any port { 53, 853 } user root\n",
+         pass out quick inet proto { udp, tcp } from any to any port { 53, 853 } user root\n\
+         pass out quick inet proto tcp from any to { 223.5.5.5, 223.6.6.6, 1.12.12.12, 120.53.53.53, 8.8.8.8, 8.8.4.4, 9.9.9.9, 149.112.112.112 } port 443 user root\n",
     );
     if let Ok(ip) = cfg.expected_ip.trim().parse::<Ipv4Addr>() {
         rules.push_str(&format!(
@@ -101,9 +102,10 @@ pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
         rules.push_str(&format!("pass quick on {} inet all\n", iface));
     }
     rules.push_str(
-        "# Allow local/LAN/Fake-IP DNS resolvers; block direct public IPv4 DNS (53) & DoT (853) leaks on physical interfaces\n\
+        "# Allow local/LAN/Fake-IP DNS resolvers; block direct public IPv4 DNS (53), DoT (853) & physical-NIC DoH (443) leaks\n\
          pass out quick inet proto { udp, tcp } from any to { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 } port { 53, 853 }\n\
-         block drop out quick inet proto { udp, tcp } from any to any port { 53, 853 }\n",
+         block drop out quick inet proto { udp, tcp } from any to any port { 53, 853 }\n\
+         block drop out quick inet proto tcp from any to { 223.5.5.5, 223.6.6.6, 1.12.12.12, 120.53.53.53, 8.8.8.8, 8.8.4.4, 9.9.9.9, 149.112.112.112 } port 443\n",
     );
     rules
 }

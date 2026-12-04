@@ -35,7 +35,7 @@ else
   if [[ -f "$HOME/.local/bin/claude" && ! -L "$HOME/.local/bin/claude" ]] && grep -qE "claude-shield|claude-guard" "$HOME/.local/bin/claude" 2>/dev/null; then
     rm -f "$HOME/.local/bin/claude"
   fi
-  for rc in "$HOME/.zshrc" "$HOME/.bash_profile"; do
+  for rc in "$HOME/.zshrc" "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.config/fish/config.fish"; do
     if [[ -f "${rc}" ]] && grep -q "# >>> Claude Shield >>>" "${rc}" 2>/dev/null; then
       tmp_rc="${rc}.shield-uninstall.$$"
       awk '

@@ -65,6 +65,19 @@ pub fn public_ipv4(ip: Ipv4Addr) -> bool {
         || (a == 198 && (18..=19).contains(&b)))
 }
 
+/// Major domestic & public DoH IPv4 endpoints blocked on physical NICs (outside TUN & proxy apps).
+/// `1.1.1.1` is intentionally excluded so TUN-off exit probes can still verify direct connectivity.
+pub const DOH_RESOLVER_IPV4: [[u8; 4]; 8] = [
+    [223, 5, 5, 5],
+    [223, 6, 6, 6],
+    [1, 12, 12, 12],
+    [120, 53, 53, 53],
+    [8, 8, 8, 8],
+    [8, 8, 4, 4],
+    [9, 9, 9, 9],
+    [149, 112, 112, 112],
+];
+
 pub fn build_rule_plan(s: &WfpRuleSpec) -> Vec<WfpRuleDescriptor> {
     let mut plan = Vec::new();
     let mut add =
@@ -101,7 +114,7 @@ pub fn build_rule_plan(s: &WfpRuleSpec) -> Vec<WfpRuleDescriptor> {
     add(13, false, true, None, None, None, None);
     let dns = [(17, 53), (17, 853), (6, 53), (6, 853)];
     for path in &s.proxy_app_paths {
-        for port in [(17, 443)].into_iter().chain(dns) {
+        for port in [(17, 443), (6, 443)].into_iter().chain(dns) {
             add(12, true, false, None, Some(port), Some(path), None);
         }
     }
@@ -147,6 +160,9 @@ pub fn build_rule_plan(s: &WfpRuleSpec) -> Vec<WfpRuleDescriptor> {
     for port in dns {
         add(7, false, false, None, Some(port), None, None);
     }
+    for ip in DOH_RESOLVER_IPV4 {
+        add(7, false, false, Some((ip.into(), 32)), Some((6, 443)), None, None);
+    }
     plan
 }
 
@@ -184,7 +200,7 @@ mod tests {
             (7..=15)
                 .map(|w| rules.iter().filter(|r| r.weight == w).count())
                 .collect::<Vec<_>>(),
-            [4, 1, 20, 13, 1, 5, 1, 2, 6]
+            [12, 1, 20, 13, 1, 6, 1, 2, 6]
         );
         let tun = rules.iter().find(|r| r.interface == Some(22)).unwrap();
         for rule in rules
@@ -193,6 +209,10 @@ mod tests {
         {
             assert!(rule.weight > tun.weight);
         }
+        assert!(rules.iter().any(|r| r.permit && r.weight == 12 && r.transport == Some((6, 443)) && r.application.is_some()));
+        let doh_blocks: Vec<_> = rules.iter().filter(|r| !r.permit && r.weight == 7 && r.transport == Some((6, 443))).collect();
+        assert_eq!(doh_blocks.len(), DOH_RESOLVER_IPV4.len());
+        assert!(doh_blocks.iter().all(|r| r.weight < tun.weight));
         assert_eq!(render_rules_summary(&spec).lines().count(), rules.len() + 1);
     }
     #[test]

@@ -180,8 +180,11 @@ def check_kernel_pf_and_commercial_ux(errors: list[str]) -> None:
          "Copy the pf boot helper binary into root-owned /Library/PrivilegedHelperTools/com.local.claude.shield.pf (0:0 0755) and point LaunchDaemon exclusively to it."),
         ("PF_BLOCK_BEFORE_UTUN",
          idx_inet6 != -1 and idx_udp_quic != -1 and idx_utun != -1 and idx_inet6 < idx_utun and idx_udp_quic < idx_utun
-         and "fs::read_to_string(PF_ANCHOR_PATH)" in boot_body,
-         "Place IPv6 and QUIC/WebRTC blocks BEFORE `pass quick on utun` in core/src/pf_rules.rs, and preserve the root-owned anchor file in `boot_reload_pf_guard`."),
+         and "223.5.5.5" in pf_rules_rs and "fs::read_to_string(PF_ANCHOR_PATH)" in boot_body,
+         "Place IPv6 and QUIC/WebRTC blocks BEFORE `pass quick on utun`, keep physical-NIC DoH blocks in core/src/pf_rules.rs, and preserve the root-owned anchor file in `boot_reload_pf_guard`."),
+        ("MULTI_SHELL_SETUP_UNINSTALL_PARITY",
+         '".zshenv"' in setup_rs and "config.fish" in setup_rs and '".zshenv"' in uninstall_rs and "config.fish" in uninstall_rs,
+         "Inject and remove Claude Shield PATH blocks across zsh (.zshrc/.zshenv/.zprofile), bash (.bash_profile/.bashrc), and fish (.config/fish/config.fish) symmetrically."),
         ("NO_SHELL_INJECTION_PRIVILEGED",
          "on run argv" in bridge_sw and "quoted form of" in bridge_sw and 'do shell script "\\(shellCmd)"' not in bridge_sw
          and "CommandLine.arguments" in uninstall_rs,

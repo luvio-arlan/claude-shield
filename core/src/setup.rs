@@ -111,10 +111,13 @@ pub fn ensure_shell_path_block_for_test(rc_path: &Path) -> bool {
 pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     const START_MARK: &str = "# >>> Claude Shield >>>";
     const END_MARK: &str = "# <<< Claude Shield <<<";
-    let block = format!(
-        "{}\nexport PATH=\"$HOME/.local/bin:$PATH\"\n{}",
-        START_MARK, END_MARK
-    );
+    let is_fish = rc_path.extension().and_then(|e| e.to_str()) == Some("fish");
+    let path_line = if is_fish {
+        "fish_add_path -p \"$HOME/.local/bin\""
+    } else {
+        "export PATH=\"$HOME/.local/bin:$PATH\""
+    };
+    let block = format!("{}\n{}\n{}", START_MARK, path_line, END_MARK);
 
     let existing = fs::read_to_string(rc_path).unwrap_or_default();
     if existing.contains(START_MARK) && existing.contains(END_MARK) {
@@ -129,11 +132,16 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     updated.push_str(&block);
     updated.push('\n');
 
+    if let Some(parent) = rc_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     if fs::write(rc_path, updated).is_ok() {
-        Some(format!(
-            "已将 ~/.local/bin 注入 {}",
-            rc_path.file_name().unwrap_or_default().to_string_lossy()
-        ))
+        let label = if is_fish {
+            "~/.config/fish/config.fish".to_string()
+        } else {
+            rc_path.file_name().unwrap_or_default().to_string_lossy().to_string()
+        };
+        Some(format!("已将 ~/.local/bin 注入 {}", label))
     } else {
         None
     }
@@ -336,12 +344,23 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     let desktop_safe = "#!/usr/bin/env bash\n# Claude Shield Managed Wrapper\nset -euo pipefail\nexec \"$HOME/.local/bin/claude-shield-core\" launch-desktop \"$@\"\n";
     let _ = write_executable(&local_bin.join("claude-desktop-safe"), desktop_safe);
 
-    if let Some(msg) = ensure_shell_path_block(&home.join(".zshrc")) {
-        actions.push(msg);
+    for always_rc in [".zshrc", ".zshenv"] {
+        if let Some(msg) = ensure_shell_path_block(&home.join(always_rc)) {
+            actions.push(msg);
+        }
     }
-    let bash_profile = home.join(".bash_profile");
-    if bash_profile.exists() {
-        if let Some(msg) = ensure_shell_path_block(&bash_profile) {
+    for optional_rc in [".zprofile", ".bash_profile", ".bashrc"] {
+        let p = home.join(optional_rc);
+        if p.exists() {
+            if let Some(msg) = ensure_shell_path_block(&p) {
+                actions.push(msg);
+            }
+        }
+    }
+    let fish_dir = home.join(".config/fish");
+    let fish_rc = fish_dir.join("config.fish");
+    if fish_dir.is_dir() || fish_rc.exists() {
+        if let Some(msg) = ensure_shell_path_block(&fish_rc) {
             actions.push(msg);
         }
     }
@@ -580,6 +599,9 @@ mod tests {
         )
         .expect("write settings");
         fs::write(home.join(".zshrc"), "export FOO=bar\n").expect("write zshrc");
+        fs::write(home.join(".bashrc"), "export BASH_KEEP=1\n").expect("write bashrc");
+        fs::create_dir_all(home.join(".config/fish")).expect("mkdir fish");
+        fs::write(home.join(".config/fish/config.fish"), "set -g FISH_KEEP 1\n").expect("write fish");
 
         let cfg = ShieldConfig::from_home(home.clone());
         let opts = SetupOptions {
@@ -605,17 +627,22 @@ mod tests {
         );
         assert!(home.join(".local/bin/claude").exists());
         assert!(home.join(".local/lib/claude-guard-bin/open").exists());
-        assert!(fs::read_to_string(home.join(".zshrc"))
-            .expect("read zshrc")
-            .contains("# >>> Claude Shield >>>"));
+        assert!(fs::read_to_string(home.join(".zshrc")).expect("zshrc").contains("# >>> Claude Shield >>>"));
+        assert!(fs::read_to_string(home.join(".zshenv")).expect("zshenv").contains("# >>> Claude Shield >>>"));
+        assert!(fs::read_to_string(home.join(".bashrc")).expect("bashrc").contains("# >>> Claude Shield >>>"));
+        assert!(fs::read_to_string(home.join(".config/fish/config.fish")).expect("fish").contains("fish_add_path -p \"$HOME/.local/bin\""));
 
         let u_report = run_uninstall(&cfg, false);
         assert!(u_report.ok);
         assert!(!cfg.config_dir.exists());
         assert!(!home.join(".local/bin/claude").exists());
         let zshrc = fs::read_to_string(home.join(".zshrc")).expect("read zshrc");
-        assert!(!zshrc.contains("Claude Shield"));
-        assert!(zshrc.contains("export FOO=bar"));
+        assert!(!zshrc.contains("Claude Shield") && zshrc.contains("export FOO=bar"));
+        assert!(!fs::read_to_string(home.join(".zshenv")).expect("zshenv").contains("Claude Shield"));
+        let bashrc = fs::read_to_string(home.join(".bashrc")).expect("bashrc");
+        assert!(!bashrc.contains("Claude Shield") && bashrc.contains("export BASH_KEEP=1"));
+        let fishrc = fs::read_to_string(home.join(".config/fish/config.fish")).expect("fish");
+        assert!(!fishrc.contains("Claude Shield") && fishrc.contains("set -g FISH_KEEP 1"));
 
         let settings: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(claude_dir.join("settings.json")).expect("read settings"),

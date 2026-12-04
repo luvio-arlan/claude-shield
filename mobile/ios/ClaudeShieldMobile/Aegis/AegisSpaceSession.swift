@@ -64,6 +64,10 @@ public final class AegisSpaceSession: ObservableObject {
         // Disable SafeBrowsing direct lookups that could bypass proxyConfigurations.
         prefs.isFraudulentWebsiteWarningEnabled = false
         prefs.javaScriptCanOpenWindowsAutomatically = false
+        // Disable WebRTC at the WebKit engine level (zero JS shims, guarded by responds(to:)).
+        if prefs.responds(to: NSSelectorFromString("_setPeerConnectionEnabled:")) {
+            prefs.setValue(false, forKey: "peerConnectionEnabled")
+        }
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore

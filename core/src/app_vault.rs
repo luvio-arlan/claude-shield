@@ -101,23 +101,37 @@ fn is_macos_hidden(path: &Path) -> bool {
     }
 }
 
+/// Return exposed `Claude.app` paths (`/Applications/Claude.app` and `~/Applications/Claude.app`).
+pub fn exposed_claude_app_paths(cfg: &ShieldConfig) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let sys_app = Path::new("/Applications/Claude.app");
+    if is_real_home(cfg) && sys_app.exists() {
+        out.push(sys_app.to_path_buf());
+    }
+    let user_app = cfg.home_dir.join("Applications/Claude.app");
+    if user_app.exists() && !out.iter().any(|p| p == &user_app) {
+        out.push(user_app);
+    }
+    out
+}
+
 /// Complete original Claude.app hiding & quarantine (hermetic: no-ops outside real `$HOME`):
-/// 1) Moves /Applications/Claude.app -> ~/.local/apps/Claude.app (preserving Apple code signature)
+/// 1) Moves /Applications/Claude.app & ~/Applications/Claude.app -> ~/.local/apps/Claude.app
 /// 2) Marks ~/.local/apps and ~/.local/apps/Claude.app as macOS hidden + .metadata_never_index
-/// 3) Unregisters both paths from LaunchServices (Spotlight/Launchpad)
+/// 3) Unregisters exposed & vault paths from LaunchServices (Spotlight/Launchpad)
 /// 4) Atomically cleans stale Claude.app icon from Dock via `defaults import` (cfprefsd-safe)
 pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
     let mut actions = Vec::new();
     if !is_real_home(cfg) {
         return actions;
     }
-    let apps_src = Path::new("/Applications/Claude.app");
+    let exposed_apps = exposed_claude_app_paths(cfg);
     let vault_dir = cfg.home_dir.join(".local/apps");
     let vault_app = vault_dir.join("Claude.app");
     let _ = fs::create_dir_all(&vault_dir);
 
-    let was_exposed = apps_src.exists();
-    if was_exposed && !is_app_bundle_ready_for_vault(apps_src) {
+    let was_exposed = !exposed_apps.is_empty();
+    if exposed_apps.iter().any(|p| !is_app_bundle_ready_for_vault(p)) {
         // Finder / DMG drag or auto-updater is still copying Claude.app; wait until it settles.
         return actions;
     }
@@ -134,7 +148,7 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
             }
         }
     }
-    if was_exposed {
+    for apps_src in &exposed_apps {
         if vault_app.exists() {
             let backup = vault_dir.join(format!("Claude.app.old.{}", std::process::id()));
             let _ = fs::remove_dir_all(&backup);
@@ -149,7 +163,7 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
                     if !desktop_running {
                         let _ = fs::remove_dir_all(&backup);
                     }
-                    actions.push("已将新出现的 /Applications/Claude.app 自动归档至隐藏隔离仓".to_string());
+                    actions.push(format!("已将新出现的 {} 自动归档至隐藏隔离仓", apps_src.display()));
                 } else {
                     let _ = fs::rename(&backup, &vault_app);
                 }
@@ -161,7 +175,7 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
             .map(|s| s.success())
             .unwrap_or(false)
         {
-            actions.push("已将 /Applications/Claude.app 移入隐藏隔离仓 ~/.local/apps/Claude.app".to_string());
+            actions.push(format!("已将 {} 移入隐藏隔离仓 ~/.local/apps/Claude.app", apps_src.display()));
         }
     }
 
@@ -179,13 +193,15 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
 
     let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
     if (was_exposed || app_needs_hide) && Path::new(lsreg).exists() {
-        if was_exposed || apps_src.exists() {
-            let _ = Command::new(lsreg)
-                .arg("-u")
-                .arg(apps_src)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        for candidate in exposed_apps.iter().map(|p| p.as_path()).chain(std::iter::once(Path::new("/Applications/Claude.app"))) {
+            if was_exposed || candidate.exists() {
+                let _ = Command::new(lsreg)
+                    .arg("-u")
+                    .arg(candidate)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
         }
         if vault_app.exists() {
             let _ = Command::new(lsreg)
@@ -289,5 +305,27 @@ mod tests {
         // After the settle window elapses -> safe to move into the vault.
         assert!(is_app_bundle_ready_for_vault_at(&complete, BUNDLE_SETTLE_WINDOW, future));
         let _ = fs::remove_dir_all(&complete);
+    }
+
+    #[test]
+    fn exposed_claude_app_detects_user_applications_and_ide_cli_binaries() {
+        let home = std::env::temp_dir().join(format!("cs-user-apps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let user_app = home.join("Applications/Claude.app");
+        fs::create_dir_all(&user_app).expect("mkdir user app");
+        let cfg = ShieldConfig::from_home(home.clone());
+        let exposed = exposed_claude_app_paths(&cfg);
+        assert!(exposed.contains(&user_app));
+        let _ = fs::remove_dir_all(&home);
+
+        let s = |xs: &[&str]| xs.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert!(crate::guard::is_genuine_claude_cli_args(
+            r"C:\Users\u\.vscode\extensions\anthropic.claude-code-2.1.0\resources\native-binary\claude.exe",
+            &s(&["claude.exe", "--output-format", "stream-json"])
+        ));
+        assert!(crate::guard::is_genuine_claude_cli_args(
+            "/usr/local/bin/node",
+            &s(&["node", "/opt/ext/claude-code/cli.cjs", "--resume"])
+        ));
     }
 }

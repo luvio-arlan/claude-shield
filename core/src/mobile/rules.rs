@@ -17,9 +17,19 @@ pub const ANTHROPIC_DOMAINS: &[&str] = &[
 
 pub const TELEMETRY_DOMAINS: &[&str] = &[
     "statsig.anthropic.com",
+    "telemetry.anthropic.com",
+    "statsig.com",
+    "statsigapi.net",
+    "growthbook.io",
     "sentry.io",
-    "browser-intake-datadoghq.com",
     "o1158394.ingest.sentry.io",
+    "browser-intake-datadoghq.com",
+    "datadoghq.com",
+    "segment.io",
+    "posthog.com",
+    "fullstory.com",
+    "hotjar.com",
+    "clarity.ms",
 ];
 
 pub const SUPPORTED_CLIENTS: &[&str] = &["shadowrocket", "clash", "surge", "loon", "singbox"];
@@ -460,7 +470,7 @@ mod tests {
         assert!(b.content.contains("MATCH,节点选择"));
         assert!(b.content.contains("respect-rules: true"));
         assert!(!b.content.contains("claude.ai,DIRECT"));
-        assert_eq!(b.rules_count, 12);
+        assert_eq!(b.rules_count, 2 + TELEMETRY_DOMAINS.len() + ANTHROPIC_DOMAINS.len());
         for bad in [
             "",
             "ftp://x.com/s",

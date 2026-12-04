@@ -202,6 +202,10 @@ pub fn allowed_roots_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) 
     roots.push(aegis_profile);
 
     if profile.is_primary {
+        #[cfg(windows)] {
+            roots.push(crate::platform::windows::app_data(&cfg.home_dir, false));
+            roots.push(crate::platform::windows::app_data(&cfg.home_dir, true));
+        }
         roots.push(cfg.home_dir.join("Library/Application Support/Claude"));
         roots.push(cfg.home_dir.join("Library/Application Support/Aegis"));
         roots.push(cfg.home_dir.join("Library/Caches"));
@@ -214,6 +218,64 @@ pub fn allowed_roots_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) 
         roots.push(cfg.config_dir.join("profiles").join(&profile.id));
     }
     roots
+}
+
+/// Discover Claude Code `.claude.json.backup` / `.claude.json.backup.*` files in `dir`.
+pub fn claude_json_backup_paths(dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
+    let mut found: Vec<PathBuf> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            (name == ".claude.json.backup" || name.starts_with(".claude.json.backup."))
+                .then(|| e.path())
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Primary-space auxiliary Claude CLI/Desktop cache, log & IDE extension storage directories.
+/// Returns `(path, is_ide_storage)` strictly scoped to Claude/Anthropic leaf folders.
+pub fn primary_cli_aux_paths(home: &Path) -> Vec<(PathBuf, bool)> {
+    let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
+    #[cfg(unix)]
+    {
+        for rel in [
+            ".cache/claude",
+            ".cache/claude-cli-nodejs",
+            ".local/state/claude",
+            "Library/Caches/claude-cli-nodejs",
+            "Library/Logs/Claude",
+        ] {
+            candidates.push((home.join(rel), false));
+        }
+        for ide in ["Code", "Cursor", "Windsurf"] {
+            candidates.push((
+                home.join("Library/Application Support")
+                    .join(ide)
+                    .join("User/globalStorage/anthropic.claude-code"),
+                true,
+            ));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let local = crate::platform::windows::app_data(home, true);
+        let roaming = crate::platform::windows::app_data(home, false);
+        candidates.push((local.join("claude-cli-nodejs"), false));
+        candidates.push((local.join("AnthropicClaude/Logs"), false));
+        for ide in ["Code", "Cursor", "Windsurf"] {
+            candidates.push((
+                roaming.join(ide).join("User/globalStorage/anthropic.claude-code"),
+                true,
+            ));
+        }
+    }
+    candidates
+        .into_iter()
+        .filter(|(p, _)| fs::symlink_metadata(p).is_ok())
+        .collect()
 }
 
 /// Type-level path containment jail: the ONLY deletion primitive permitted in `space_purify_*`.

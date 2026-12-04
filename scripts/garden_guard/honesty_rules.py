@@ -139,6 +139,11 @@ def check_space_purify_contract(errors: list[str]) -> None:
     if "is_real_home(cfg)" not in scan_p or "is_real_home(cfg)" not in exec_p:
         errors.append(fail("PURIFY_HERMETIC_REAL_HOME", "space_purify_scan.rs or space_purify_exec.rs lacks `is_real_home(cfg)` guards.", "Gate Keychain, process kill, and Aegis --purge-store behind `aegis_install::is_real_home(cfg)` so tests stay hermetic."))
 
+    # 1b. Backup & IDE/cache coverage: Space Purify must scan and wipe `.claude.json.backup*` & aux/IDE traces.
+    for helper in ("claude_json_backup_paths", "primary_cli_aux_paths"):
+        if helper not in scan_p or helper not in exec_p:
+            errors.append(fail("PURIFY_BACKUP_AND_IDE_COVERAGE", f"space_purify_scan.rs or space_purify_exec.rs lost `{helper}`.", f"Wire `{helper}` into both scan and SafePurifyTarget execution so auto-backups and IDE traces are never left behind."))
+
     # 2. Symlink-safe path jail: business logic must ONLY delete via SafePurifyTarget (never raw remove_dir_all/remove_file).
     if "symlink_metadata(" not in core_p or "Component::ParentDir" not in core_p:
         errors.append(fail("PURIFY_SYMLINK_SAFE_CONTAINMENT", "SafePurifyTarget lost symlink_metadata or ParentDir containment check.", "Validate symlink_metadata() and reject Component::ParentDir in core/src/space_purify.rs."))

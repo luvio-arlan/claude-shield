@@ -265,11 +265,17 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     }
 
     let mut cleaned_rc_names = Vec::new();
-    if remove_shell_path_block(&home.join(".zshrc")) {
-        cleaned_rc_names.push("~/.zshrc");
-    }
-    if remove_shell_path_block(&home.join(".bash_profile")) {
-        cleaned_rc_names.push("~/.bash_profile");
+    for (rel, label) in [
+        (".zshrc", "~/.zshrc"),
+        (".zshenv", "~/.zshenv"),
+        (".zprofile", "~/.zprofile"),
+        (".bash_profile", "~/.bash_profile"),
+        (".bashrc", "~/.bashrc"),
+        (".config/fish/config.fish", "~/.config/fish/config.fish"),
+    ] {
+        if remove_shell_path_block(&home.join(rel)) {
+            cleaned_rc_names.push(label);
+        }
     }
     if !cleaned_rc_names.is_empty() {
         restored.push(format!("已清理 Shell 配置 ({}) 中的路径注入块", cleaned_rc_names.join("、")));

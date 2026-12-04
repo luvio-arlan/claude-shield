@@ -5,7 +5,8 @@ import WebKit
 /// Blocks Anthropic telemetry beacons, third-party session-replay trackers, and remote
 /// localhost/RFC1918/IPv6-ULA port-scanning with zero JavaScript injection.
 public enum AegisContentBlocker {
-    public static let identifier = "com.local.claude.shield.mobile.aegis.rules.v1"
+    public static let identifier = "com.local.claude.shield.mobile.aegis.rules.v2"
+    private static let obsoleteIdentifiers = ["com.local.claude.shield.mobile.aegis.rules.v1"]
 
     /// Patterns without `|` disjunctions or `{n}` repetition quantifiers (WebKit DFA constraint).
     private static let localScanPrefixes: [String] = [
@@ -42,6 +43,9 @@ public enum AegisContentBlocker {
     public static let blockedTelemetryDomains: [String] = [
         "statsig.anthropic.com",
         "telemetry.anthropic.com",
+        "statsig.com",
+        "statsigapi.net",
+        "growthbook.io",
         "sentry.io",
         "o1158394.ingest.sentry.io",
         "browser-intake-datadoghq.com",
@@ -124,9 +128,15 @@ public enum AegisContentBlocker {
         if let cached = try? await store.contentRuleList(forIdentifier: identifier) {
             return cached
         }
-        return try? await store.compileContentRuleList(
+        let compiled = try? await store.compileContentRuleList(
             forIdentifier: identifier,
             encodedContentRuleList: encodedRulesJSON
         )
+        if compiled != nil {
+            for old in obsoleteIdentifiers {
+                try? await store.removeContentRuleList(forIdentifier: old)
+            }
+        }
+        return compiled
     }
 }

@@ -18,10 +18,10 @@ use crate::gate_ipc::send_gate_control;
 use crate::profiles::{load_profiles, rotate_profile_store_uuid};
 use crate::shield_events::{self, now_ts};
 use crate::space_purify::{
-    allowed_roots_for_profile, enqueue_pending_webkit_purge, record_last_purified_ip,
-    remove_pending_webkit_purge, PurifyExecutionReport, PurifyInflightMarker, PurifyOptions,
-    PurifyResidual, PurifyStepResult, SafePurifyTarget, PRESERVABLE_CLI_DIRS,
-    PRESERVABLE_CLI_FILES, PURIFY_INFLIGHT_FILE,
+    allowed_roots_for_profile, claude_json_backup_paths, enqueue_pending_webkit_purge,
+    primary_cli_aux_paths, record_last_purified_ip, remove_pending_webkit_purge,
+    PurifyExecutionReport, PurifyInflightMarker, PurifyOptions, PurifyResidual, PurifyStepResult,
+    SafePurifyTarget, PRESERVABLE_CLI_DIRS, PRESERVABLE_CLI_FILES, PURIFY_INFLIGHT_FILE,
 };
 use crate::space_purify_scan::{
     cli_dir_for_profile, desktop_dir_for_profile,
@@ -435,7 +435,10 @@ fn purify_cli_and_keychain(
     let mut cli_targets = Vec::new();
     if profile.is_primary {
         cli_targets.push(cfg.home_dir.join(".claude.json"));
+        cli_targets.extend(claude_json_backup_paths(&cfg.home_dir));
+        cli_targets.extend(primary_cli_aux_paths(&cfg.home_dir).into_iter().map(|(p, _)| p));
     }
+    cli_targets.extend(claude_json_backup_paths(&cli_dir));
     cli_targets.push(cli_dir.clone());
     for path in cli_targets {
         if fs::symlink_metadata(&path).is_err() {

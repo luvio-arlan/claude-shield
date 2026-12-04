@@ -446,6 +446,7 @@ pub fn is_blocked_telemetry_host(raw_host: &str) -> bool {
     const DOMAIN_TREE_BLOCK: &[&str] = &[
         "statsig.com",
         "statsigapi.net",
+        "growthbook.io",
         "sentry.io",
         "segment.io",
         "datadoghq.com",
@@ -649,6 +650,8 @@ mod tests {
         assert!(is_blocked_telemetry_host("rs.fullstory.com"));
         assert!(is_blocked_telemetry_host("us.i.posthog.com"));
         assert!(is_blocked_telemetry_host("bam.nr-data.net"));
+        assert!(is_blocked_telemetry_host("growthbook.io"));
+        assert!(is_blocked_telemetry_host("cdn.growthbook.io"));
 
         assert!(!is_blocked_telemetry_host("api.anthropic.com"));
         assert!(!is_blocked_telemetry_host("claude.ai"));

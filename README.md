@@ -85,6 +85,7 @@ claude-shield patrol                  # 全链路巡检与自愈
 claude-shield purify [--apply]        # 旧号痕迹体检 / 执行净尘
 claude-shield pf-guard status         # 内核防泄露状态
 claude-shield profile list            # 身份空间管理
+claude-shield run -- <命令>           # 在 0ms 闸门与硬代理环境下运行任意 SDK/工具/脚本
 ```
 
 ## 源码开发

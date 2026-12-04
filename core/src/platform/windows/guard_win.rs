@@ -47,13 +47,8 @@ pub(crate) fn shortcuts_hidden(cfg: &ShieldConfig) -> bool {
 pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
     move_shortcuts(cfg, false).unwrap_or_else(|e| vec![format!("快捷方式未能收起：{e}")])
 }
-fn locale(cfg: &ShieldConfig, restore: bool) -> Result<bool, String> {
-    if !crate::aegis_install::is_real_home(cfg) {
-        return Ok(false);
-    }
-    let path = app_data(&cfg.home_dir, false).join("Claude/Preferences");
-    let backup = cfg.config_dir.join("backup/desktop-locale.json");
-    let mut pref: serde_json::Value = match fs::read(&path) {
+fn pin_pref_file(path: &std::path::Path, backup: &std::path::Path, restore: bool) -> Result<bool, String> {
+    let mut pref: serde_json::Value = match fs::read(path) {
         Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string())?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => serde_json::json!({}),
         Err(e) => return Err(e.to_string()),
@@ -67,7 +62,7 @@ fn locale(cfg: &ShieldConfig, restore: bool) -> Result<bool, String> {
             return Err("桌面版语言已被修改，已保留当前设置和备份".into());
         }
         let old: Option<serde_json::Value> =
-            serde_json::from_slice(&fs::read(&backup).map_err(|e| e.to_string())?)
+            serde_json::from_slice(&fs::read(backup).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
         if let Some(v) = old {
             obj.insert("locale".into(), v);
@@ -80,7 +75,7 @@ fn locale(cfg: &ShieldConfig, restore: bool) -> Result<bool, String> {
         }
         if !backup.exists() {
             crate::fs_atomic::write_atomic(
-                &backup,
+                backup,
                 &serde_json::to_vec(&obj.get("locale")).map_err(|e| e.to_string())?,
                 0o600,
             )
@@ -89,7 +84,7 @@ fn locale(cfg: &ShieldConfig, restore: bool) -> Result<bool, String> {
         obj.insert("locale".into(), "en-US".into());
     }
     crate::fs_atomic::write_atomic(
-        &path,
+        path,
         &serde_json::to_vec(&pref).map_err(|e| e.to_string())?,
         0o600,
     )
@@ -98,6 +93,23 @@ fn locale(cfg: &ShieldConfig, restore: bool) -> Result<bool, String> {
         fs::remove_file(backup).map_err(|e| e.to_string())?;
     }
     Ok(true)
+}
+fn locale(cfg: &ShieldConfig, restore: bool) -> Result<bool, String> {
+    if !crate::aegis_install::is_real_home(cfg) {
+        return Ok(false);
+    }
+    let primary_path = app_data(&cfg.home_dir, false).join("Claude/Preferences");
+    let primary_backup = cfg.config_dir.join("backup/desktop-locale.json");
+    let mut changed = pin_pref_file(&primary_path, &primary_backup, restore)?;
+    // Also pin active secondary space's isolated `--user-data-dir/Preferences` so non-primary spaces match en-US.
+    if !restore {
+        let active = profiles::active_profile(cfg);
+        if let Some(dir) = profiles::desktop_user_data_dir(cfg, &active) {
+            let sec_backup = cfg.config_dir.join(format!("backup/desktop-locale-{}.json", active.id));
+            changed |= pin_pref_file(&dir.join("Preferences"), &sec_backup, false)?;
+        }
+    }
+    Ok(changed)
 }
 pub fn ensure_desktop_locale_pin(cfg: &ShieldConfig) -> Result<bool, String> {
     locale(cfg, false)
@@ -198,6 +210,7 @@ pub fn spawn_hardened_claude_desktop(
             "--proxy-bypass-list=localhost;127.0.0.1;[::1]",
             "--disable-quic",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--disable-features=DnsOverHttps",
             "--lang=en-US",
         ]);
         if let Some(dir) = profiles::desktop_user_data_dir(cfg, &profiles::active_profile(cfg)) {

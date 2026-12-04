@@ -82,6 +82,118 @@ extern "system" {
         used: *mut u32,
     ) -> i32;
 }
+#[link(name = "kernel32")]
+extern "system" {
+    fn ReadProcessMemory(
+        h: HANDLE,
+        base: *const std::ffi::c_void,
+        buf: *mut std::ffi::c_void,
+        size: usize,
+        read: *mut usize,
+    ) -> i32;
+}
+#[repr(C)]
+struct ProcessBasicInfo {
+    exit_status: i32,
+    peb_base_address: usize,
+    affinity_mask: usize,
+    base_priority: i32,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+}
+fn read_remote_usize(h: &Handle, addr: usize) -> Option<usize> {
+    if addr == 0 {
+        return None;
+    }
+    let mut val = 0usize;
+    let mut read = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(
+            h.0,
+            addr as *const std::ffi::c_void,
+            (&mut val as *mut usize).cast(),
+            size_of::<usize>(),
+            &mut read,
+        )
+    };
+    (ok != 0 && read == size_of::<usize>()).then_some(val)
+}
+/// Read a same-user 64-bit process's PEB -> RTL_USER_PROCESS_PARAMETERS -> Environment block.
+#[cfg(target_pointer_width = "64")]
+fn environment(pid: u32) -> Option<Vec<String>> {
+    const PEB_PROCESS_PARAMETERS_OFFSET: usize = 0x20;
+    const PARAMS_ENVIRONMENT_OFFSET: usize = 0x80;
+    const PARAMS_ENVIRONMENT_SIZE_OFFSET: usize = 0x3F0;
+    const MAX_ENV_BYTES: usize = 256 * 1024;
+    let h = process(pid, PROCESS_VM_READ)?;
+    let mut pbi = ProcessBasicInfo {
+        exit_status: 0,
+        peb_base_address: 0,
+        affinity_mask: 0,
+        base_priority: 0,
+        unique_process_id: 0,
+        inherited_from_unique_process_id: 0,
+    };
+    let mut used = 0u32;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            h.0,
+            0,
+            (&mut pbi as *mut ProcessBasicInfo).cast(),
+            size_of::<ProcessBasicInfo>() as u32,
+            &mut used,
+        )
+    };
+    if status < 0 || pbi.peb_base_address == 0 {
+        return None;
+    }
+    let params = read_remote_usize(&h, pbi.peb_base_address.checked_add(PEB_PROCESS_PARAMETERS_OFFSET)?)?;
+    let env_ptr = read_remote_usize(&h, params.checked_add(PARAMS_ENVIRONMENT_OFFSET)?)?;
+    if env_ptr == 0 {
+        return None;
+    }
+    let env_bytes = read_remote_usize(&h, params.checked_add(PARAMS_ENVIRONMENT_SIZE_OFFSET)?)
+        .filter(|&sz| (2..=MAX_ENV_BYTES).contains(&sz))
+        .unwrap_or(64 * 1024);
+    let mut wide = vec![0u16; env_bytes / 2];
+    let mut read = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(
+            h.0,
+            env_ptr as *const std::ffi::c_void,
+            wide.as_mut_ptr().cast(),
+            wide.len() * 2,
+            &mut read,
+        )
+    };
+    if ok != 0 && read >= 2 {
+        wide.truncate(read / 2);
+        return Some(crate::proc_audit::parse_win_env_block(&wide));
+    }
+    // Fallback chunked read (4 KiB pages) if env region is smaller than guessed size.
+    let mut chunked: Vec<u16> = Vec::new();
+    for page in 0..32usize {
+        let mut buf = [0u16; 2048];
+        let mut n = 0usize;
+        let addr = env_ptr.checked_add(page * 4096)?;
+        let res = unsafe {
+            ReadProcessMemory(h.0, addr as *const std::ffi::c_void, buf.as_mut_ptr().cast(), 4096, &mut n)
+        };
+        if res == 0 || n < 2 {
+            break;
+        }
+        let words = n / 2;
+        chunked.extend_from_slice(&buf[..words]);
+        if chunked.windows(2).any(|w| w == [0, 0]) {
+            break;
+        }
+    }
+    (!chunked.is_empty()).then(|| crate::proc_audit::parse_win_env_block(&chunked))
+}
+#[cfg(not(target_pointer_width = "64"))]
+fn environment(_pid: u32) -> Option<Vec<String>> {
+    None
+}
 fn arguments(h: &Handle) -> Option<Vec<String>> {
     let mut used = 0;
     unsafe { NtQueryInformationProcess(h.0, 60, null_mut(), 0, &mut used) };
@@ -176,21 +288,43 @@ pub fn inspect_claude_processes_ports(ports: &[u16]) -> ClaudeProcessInspection 
                 return;
             }
             r.desktop_pid = Some(pid);
+            let envp = environment(e.th32ProcessID);
+            let env_proxy_ok = envp
+                .as_ref()
+                .map(|e| e.is_empty() || crate::proc_audit::audit_proxy_env_entries_ports(e, ports).is_ok())
+                .unwrap_or(true);
+            let no_proxy_safe = envp
+                .as_ref()
+                .map(|e| !crate::proc_audit::has_dangerous_no_proxy_env(e))
+                .unwrap_or(true);
             r.desktop_proxy_bound &= ports
                 .iter()
-                .any(|p| args.contains(&format!("--proxy-server=http://127.0.0.1:{p}")));
+                .any(|p| args.contains(&format!("--proxy-server=http://127.0.0.1:{p}")))
+                && env_proxy_ok;
             r.desktop_bypass_locked &= args
                 .iter()
-                .any(|a| a == "--proxy-bypass-list=localhost;127.0.0.1;[::1]");
+                .any(|a| a == "--proxy-bypass-list=localhost;127.0.0.1;[::1]")
+                && no_proxy_safe;
             r.desktop_quic_disabled &= args.iter().any(|a| a == "--disable-quic");
             r.desktop_webrtc_locked &= args
                 .iter()
                 .any(|a| a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
         } else if name == "claude.exe" || path.as_deref().is_some_and(|p| cli(p, &args)) {
             r.active_cli_pids.push(pid.clone());
-            r.unprotected_cli_pids.push(pid.clone());
-            r.unprotected_cli_details
-                .push(format!("进程 {pid}：无法独立核实代理环境"));
+            match environment(e.th32ProcessID) {
+                Some(envp) => {
+                    if let Err(reason) = crate::proc_audit::audit_proxy_env_entries_ports(&envp, ports) {
+                        r.unprotected_cli_pids.push(pid.clone());
+                        r.unprotected_cli_details
+                            .push(format!("进程 {pid}：{reason}"));
+                    }
+                }
+                None => {
+                    r.unprotected_cli_pids.push(pid.clone());
+                    r.unprotected_cli_details
+                        .push(format!("进程 {pid}：无法独立核实代理环境"));
+                }
+            }
         }
     });
     if !complete || (!r.desktop_pids.is_empty() && r.desktop_pid.is_none()) {

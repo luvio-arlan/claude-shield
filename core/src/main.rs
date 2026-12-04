@@ -120,7 +120,20 @@ async fn main() {
         "exec-cli" => {
             let real_bin = args.get(2).cloned().unwrap_or_else(|| "/usr/local/bin/claude".to_string());
             let pass_args: Vec<String> = args.iter().skip(3).cloned().collect();
-            cmd_exec_cli(&cfg, &real_bin, &pass_args).await;
+            cmd_exec_guarded(&cfg, &real_bin, &pass_args, true).await;
+        }
+        "run" => {
+            let mut rest = args.iter().skip(2);
+            let mut bin = rest.next().cloned();
+            if bin.as_deref() == Some("--") {
+                bin = rest.next().cloned();
+            }
+            let Some(bin) = bin else {
+                eprintln!("Usage: claude-shield run [--] <command> [args...]");
+                std::process::exit(2);
+            };
+            let pass_args: Vec<String> = rest.cloned().collect();
+            cmd_exec_guarded(&cfg, &bin, &pass_args, false).await;
         }
         "launch-desktop" => {
             let force = args.iter().any(|a| a == "--force");
@@ -264,7 +277,7 @@ async fn main() {
         }
         _ => {
             println!("Claude Shield Core v{} (Native Rust Engine)", env!("CARGO_PKG_VERSION"));
-            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|purify|profile|patrol|hide-original|detect|setup|uninstall|exec-cli|launch-desktop|--version> [--json]");
+            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|purify|profile|patrol|hide-original|detect|setup|uninstall|exec-cli|run|launch-desktop|--version> [--json]");
         }
     }
 }
@@ -639,11 +652,12 @@ fn exec_cli(cmd: &mut Command) -> std::io::Error {
     { match cmd.status() { Ok(s) => std::process::exit(s.code().unwrap_or(1)), Err(e) => e } }
 }
 
-async fn cmd_exec_cli(cfg: &ShieldConfig, real_bin: &str, pass_args: &[String]) {
-    let resolved_bin = resolve_cli_target_bin(cfg, real_bin);
+async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[String], is_claude_cli: bool) {
+    let resolved_bin = if is_claude_cli { resolve_cli_target_bin(cfg, real_bin) } else { real_bin.to_string() };
 
     // Local metadata flags (`--version` / `--help`) never need a live exit probe; still apply hardened env.
-    let is_local_meta = pass_args.len() == 1
+    let is_local_meta = is_claude_cli
+        && pass_args.len() == 1
         && matches!(pass_args[0].as_str(), "--version" | "-v" | "-V" | "--help" | "-h");
     if is_local_meta {
         let mut cmd = Command::new(&resolved_bin);
