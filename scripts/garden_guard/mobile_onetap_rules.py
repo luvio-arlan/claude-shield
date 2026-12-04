@@ -2,7 +2,7 @@
 
 Each rule pins a bug a real user hit on Android and that iOS must never re-grow:
 - A rule *fragment* deep-link-installed as a whole profile → FlClash "proxy [Claude] not found".
-- `NO.····` rendered as if it were a serial number when the registry was unreachable.
+- `NO.····` rendered as if it were a serial number when no serial was saved.
 - A generic checkmark shield instead of the real app icon on the home screen.
 - Engineering jargon (四源 / EDNS / 物理容器 …) in user-facing copy.
 """
@@ -16,8 +16,6 @@ from .common import *  # noqa: F401,F403
 _ANDROID = ROOT / "mobile" / "android" / "app" / "src" / "main"
 _ANDROID_PKG = _ANDROID / "java" / "com" / "claudeshield" / "mobile"
 _IOS = ROOT / "mobile" / "ios" / "ClaudeShieldMobile"
-_RELAY_CLAIM = "https://check.claudeshield.cn/api/guardian/claim"
-_ORIGIN_CLAIM = "https://claudeshield.cn/api/guardian/claim"
 _JARGON = ("四源", "EDNS", "原子", "物理容器", "零隐私", "回环", "物理分身")
 
 
@@ -68,16 +66,6 @@ def check_mobile_onetap_and_honest_ui(errors: list[str]) -> None:
             arg = m.group(1).strip()
             if "guardianSerial" in arg and not arg.startswith("guardianSerialLabel("):
                 errors.append(fail("MOBILE_SERIAL_NO_FAKE_NUMBER", f"{path.relative_to(ROOT)} passes raw `{arg}` as serialText.", "Wrap it: guardianSerialLabel(serial, syncing) so the placeholder never looks like a number."))
-    for name, body in (
-        ("Android GuardianSerialStore.kt", _read(_ANDROID_PKG / "core" / "GuardianSerialStore.kt")),
-        ("iOS MobileGuardianSerialStore.swift", _read(_IOS / "Core" / "MobileGuardianSerialStore.swift")),
-    ):
-        if _ORIGIN_CLAIM not in body or _RELAY_CLAIM not in body:
-            errors.append(fail("MOBILE_SERIAL_NO_FAKE_NUMBER", f"{name} must try {_ORIGIN_CLAIM} then {_RELAY_CLAIM}.", "Keep the Cloudflare relay as the registry fallback; it proxies to the same single serial sequence."))
-    relay = _read(ROOT / "server" / "phone-check-relay" / "src" / "relay.mjs")
-    if "/api/guardian/claim" not in relay or "GUARDIAN_REGISTRY_ORIGIN" not in relay:
-        errors.append(fail("MOBILE_SERIAL_NO_FAKE_NUMBER", "phone-check relay no longer proxies /api/guardian/claim to the registry origin.", "Keep proxyGuardianRegistry pass-through in server/phone-check-relay/src/relay.mjs (it never mints serials)."))
-
     # 4. MOBILE_BRAND_MARK — the real app icon, never a redrawn checkmark shield.
     kt_components = _read(_ANDROID_PKG / "ui" / "components" / "ShieldComponents.kt")
     sw_primitives = _read(_IOS / "UI" / "ShieldMobilePrimitives.swift")

@@ -11,8 +11,8 @@ from .contracts import check_rust_swift_dto_parity, check_version_parity, check_
 from .windows_rules import check_rust_ts_dto_and_scale_parity, check_windows_wfp_and_aegis_invariants, check_windows_frontend_and_installer_guardrails, check_aegis_timezone_alias_parity
 from .mobile_rules import check_mobile_guardrails
 from .mobile_onetap_rules import check_mobile_onetap_and_honest_ui
-from .security_rules import check_root_runs_bundled_core_only, check_guardian_rate_limit_identity, check_windows_gate_runs_relay_tests
-from .ux_release_rules import check_update_checksum_compat, check_default_browser_copy, check_design_system_spec
+from .security_rules import check_root_runs_bundled_core_only, check_self_use_no_retired_endpoints
+from .ux_release_rules import check_default_browser_copy, check_design_system_spec
 
 CHECKS = [
     check_swift_guardrails,
@@ -52,9 +52,7 @@ CHECKS = [
     check_mobile_guardrails,
     check_mobile_onetap_and_honest_ui,
     check_root_runs_bundled_core_only,
-    check_guardian_rate_limit_identity,
-    check_windows_gate_runs_relay_tests,
-    check_update_checksum_compat,
+    check_self_use_no_retired_endpoints,
     check_default_browser_copy,
     check_design_system_spec,
 ]

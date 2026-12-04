@@ -5,13 +5,11 @@
 <h1 align="center">Claude Shield</h1>
 
 <p align="center">
-  <strong>下载即用的 macOS · Windows · 手机端 Claude 网络安全套件</strong><br/>
+  <strong>个人自用的 macOS · 安卓 Claude 网络安全套件（私有仓库，不对外发布）</strong><br/>
   Rust 共享内核 · Aegis 专属浏览器 · 0ms 断线保护 · 内核级防泄露 · 多账号身份空间 · 空间净尘
 </p>
 
 <p align="center">
-  <a href="https://github.com/luvio-arlan/claude-shield/releases/latest"><img src="https://img.shields.io/github/v/release/luvio-arlan/claude-shield?style=for-the-badge&color=D97655&label=Download%20Latest" alt="Download Latest Release" /></a>
-  <a href="https://claudeshield.cn/"><img src="https://img.shields.io/badge/Website-claudeshield.cn-1F2937?style=for-the-badge" alt="Official Website" /></a>
   <img src="https://img.shields.io/badge/License-MIT-3B82F6?style=for-the-badge" alt="MIT License" />
 </p>
 
@@ -57,20 +55,18 @@
 
 - **管理员权限只交给应用本体**：开启系统防火墙时，只运行签在应用包内的组件，从不执行用户目录里可被替换的文件。
 - **更新从不盲装**：只接受 GitHub 官方地址的安装包，缺少或对不上 SHA-256 校验文件即中止，替换前再校验代码签名。
-- **不收集身份**：守护者编号只上传本机硬件标识的单向摘要；服务端不存 IP、不写访问日志，限流盐值只在内存。
-- **手机体检用完即焚**：中转只在内存里保留最长 5 分钟，提交即销毁，打分仍在你的电脑上完成。
+- **不联网领号**：守护者编号只保存在本机，没有任何服务器。
+- **手机体检只走局域网**：手机和电脑连同一个 Wi‑Fi，扫码后直接提交到电脑上的临时页面，5 分钟后失效，打分在电脑上完成。
 - **规则写进门禁**：以上承诺都由 `scripts/garden_guard/` 的确定性规则守护，任何改动违背即无法合入。
 
-## 下载安装
+## 安装到自己的设备
 
-从 **[GitHub Releases](https://github.com/luvio-arlan/claude-shield/releases/latest)** 下载：
+本项目只自用，不发布安装包（见 [AGENTS.md](./AGENTS.md) §0）。
 
-| 系统 | 文件 | 说明 |
-|---|---|---|
-| macOS 13+ (Apple Silicon) | `Claude-Shield-v5.0.9-macOS-arm64.dmg` | 拖入「应用程序」；未公证提示时运行 `xattr -cr "/Applications/Claude Shield.app"` |
-| Windows 10/11 x64 | `Claude-Shield-v5.0.9-Windows-x64-Setup.exe` | 同时安装 Aegis 与防火墙服务；另有便携 `.zip` |
-| Android 9+ | `Claude-Shield-v5.0.9-Android.apk` | 直装 |
-| iOS 17+ | `Claude-Shield-v5.0.9-iOS-unsigned.ipa` | 用 AltStore / SideStore / TrollStore 自签，见 [手机端说明](./docs/MOBILE_ARCHITECTURE.md) |
+| 设备 | 怎么装 |
+|---|---|
+| Mac（Apple Silicon） | 在仓库里运行 `./scripts/dev-reload.sh`，本机编译并安装到「应用程序」 |
+| 安卓手机 | `gh workflow run build-mobile.yml` 云端编译，再 `gh run download -n claude-shield-android-apk` 下载 APK 传到手机安装 |
 
 首次打开进入 **5 步引导**：自动识别代理端口与出口地区 → 可选空间净尘 → 确认并一键部署全部防线。关闭菜单栏界面不会撤除底层防护。
 
@@ -90,16 +86,14 @@ claude-shield run -- <命令>           # 在 0ms 闸门与硬代理环境下运
 
 ## 源码开发
 
-需要 Rust、Xcode 命令行工具（macOS），或 VS C++ Build Tools + Node 22 + pnpm + NSIS（Windows）。
+需要 Rust 与 Xcode 命令行工具（macOS）。安卓只能在 GitHub Actions 里编译。
 
 ```bash
-./scripts/check.sh              # 统一质量门禁（Windows：./scripts/check.ps1）
+./scripts/check.sh              # 统一质量门禁
 ./scripts/dev-reload.sh         # 本机编译并热重载
-bash scripts/build-release.sh 5.0.9
-bash scripts/publish-release.sh 5.0.9   # 标签 CI 通过后：发布六个安装包 + 校验文件，并验证下载
 ```
 
-贡献者与 AI Agent 请先读 [AGENTS.md](./AGENTS.md)；界面规范见 [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)；运维见 [docs/OPS.md](./docs/OPS.md)；Agent Skill 见 [SKILL.md](./SKILL.md)。
+AI Agent 请先读 [AGENTS.md](./AGENTS.md)；界面规范见 [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)；排障见 [docs/OPS.md](./docs/OPS.md)。
 
 ## License
 

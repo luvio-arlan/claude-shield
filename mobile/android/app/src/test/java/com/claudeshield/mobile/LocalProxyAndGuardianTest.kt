@@ -12,7 +12,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 
 class LocalProxyAndGuardianTest {
 
@@ -109,11 +108,6 @@ class LocalProxyAndGuardianTest {
 
         assertEquals("NO.0042", GuardianSerialStore.formatSerial(42))
         assertEquals("NO.····", GuardianSerialStore.formatSerial(0))
-
-        val digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-        val nonce = GuardianSerialStore.solvePoW(digest)
-        val powHash = MessageDigest.getInstance("SHA-256").digest("$digest:$nonce".toByteArray(Charsets.UTF_8))
-        assertEquals(0.toByte(), powHash[0])
-        assertEquals(0.toByte(), powHash[1])
+        assertEquals("NO.0001", GuardianSerialStore.formatSerial(1))
     }
 }

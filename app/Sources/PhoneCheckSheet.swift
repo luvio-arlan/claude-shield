@@ -154,12 +154,11 @@ struct PhoneCheckSheet: View {
         case "done": resultView(listMaxHeight: listMaxHeight)
         case "expired": retryView(icon: "clock.badge.exclamationmark", title: "二维码已过期", detail: "为了安全，体检页只开放 5 分钟。重新生成一个即可。")
         case "error": retryView(icon: "wifi.exclamationmark", title: "暂时无法开始", detail: model.session?.error ?? "请检查网络连接后重试")
-        default: progressView(title: "正在准备体检页…", detail: "正在创建一次性加密体检通道，5 分钟后自动销毁")
+        default: progressView(title: "正在准备体检页…", detail: "正在开启局域网临时体检页，5 分钟后自动关闭")
         }
     }
 
     private var waitingView: some View {
-        let isRelay = model.session?.url?.hasPrefix("https://") == true
         return HStack(alignment: .top, spacing: 22) {
             ZStack {
                 RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white)
@@ -171,7 +170,7 @@ struct PhoneCheckSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.9))
 
             VStack(alignment: .leading, spacing: 12) {
-                step(1, isRelay ? "手机可直接用公司 Wi‑Fi 或 4G/5G 扫码（无需同一局域网）" : "让手机连上与这台 Mac 相同的 Wi‑Fi")
+                step(1, "让手机连上与这台 Mac 相同的 Wi‑Fi")
                 step(2, "用手机相机扫描左侧二维码")
                 step(3, "在打开的页面停留约 10 秒，结果会同时显示在这里")
                 HStack(spacing: 8) {
@@ -182,11 +181,7 @@ struct PhoneCheckSheet: View {
                     ShieldChip(text: "\(Self.mmss(model.remainingSeconds)) 后失效", icon: "clock", tone: model.remainingSeconds < 60 ? .warn : .neutral, palette: palette)
                 }
                 .padding(.top, 4)
-                Text(
-                    isRelay
-                        ? "通过一次性加密通道中转，不记录 IP 或日志，5 分钟后自动销毁。"
-                        : "当前为局域网直连模式：若公司 Wi‑Fi 开启设备隔离或代理未放行局域网，手机可能打不开；macOS 询问传入连接时请选择“允许”。"
-                )
+                Text("只在局域网内直连：若公司 Wi‑Fi 开启设备隔离或代理未放行局域网，手机可能打不开；macOS 询问传入连接时请选择“允许”。")
                     .font(ShieldType.caption2Medium)
                     .foregroundColor(palette.subtleLabelColor)
                     .fixedSize(horizontal: false, vertical: true)

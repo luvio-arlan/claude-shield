@@ -33,7 +33,6 @@ pub mod node_reputation;
 pub mod node_switch;
 pub mod node_switch_exec;
 pub mod phone_check;
-pub mod phone_check_relay;
 pub mod phone_check_verdict;
 pub mod probe;
 pub mod probe_pool;

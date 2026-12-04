@@ -122,13 +122,6 @@ struct ShieldPopoverView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                 }
 
-                if vm.shouldShowPopoverUpdateBanner, let info = vm.availableUpdate {
-                    updateBannerCard(info)
-                        .padding(.horizontal, 14)
-                        .padding(.top, 9)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-
                 segmentedTabBar
                     .padding(.horizontal, 14)
                     .padding(.top, 10)
@@ -364,120 +357,6 @@ struct ShieldPopoverView: View {
         .shadow(color: cardShadow, radius: 8, y: 2.5)
     }
 
-    private func updateBannerCard(_ info: AppUpdateInfo) -> some View {
-        let accent = titaniumAccent
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(accent.opacity(isDark ? 0.20 : 0.12))
-                        .frame(width: 24, height: 24)
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(accent)
-                }
-
-                VStack(alignment: .leading, spacing: 1.5) {
-                    HStack(spacing: 5) {
-                        Text("发现新版本 \(info.tagName)")
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(inkPrimary)
-                        Text("更新")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(accent)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(accent.opacity(isDark ? 0.18 : 0.10)))
-                    }
-                    Group {
-                        switch vm.updatePhase {
-                        case .downloading(_, let progress):
-                            Text("正在下载安装包… \(Int(progress * 100))%")
-                        case .installing(_, let stage):
-                            Text(stage)
-                        default:
-                            Text(info.notesSummary)
-                        }
-                    }
-                    .font(ShieldType.caption2Medium)
-                    .foregroundColor(labelColor)
-                    .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                if vm.updatePhase.isBusy {
-                    Button(action: {
-                        AppUpdateOverlayState.shared.present()
-                        vm.openDashboard(section: .settings, isFirstRun: false)
-                    }) {
-                        Text("查看进度")
-                            .font(ShieldType.caption2Semibold)
-                            .foregroundColor(palette.updateProgressStart)
-                            .padding(.horizontal, 8.5)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(palette.updateProgressStart.opacity(isDark ? 0.18 : 0.10)))
-                    }
-                    .buttonStyle(ShieldTonalPressStyle())
-                } else {
-                    Button(action: {
-                        if info.zipDownloadURL != nil {
-                            vm.openDashboard(section: .settings, isFirstRun: false)
-                        }
-                        vm.performUpdate(info)
-                    }) {
-                        Text(info.zipDownloadURL != nil ? "立即更新" : "前往下载")
-                            .font(ShieldType.caption2Semibold)
-                            .foregroundColor(palette.primaryCTAForeground)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
-                            .background(Capsule().fill(palette.primaryCTAGradient))
-                    }
-                    .buttonStyle(ShieldTonalPressStyle())
-
-                    ShieldCloseButton(size: 22, helpText: "暂不提示此版本", palette: palette) {
-                        vm.dismissUpdateBanner(info.version)
-                    }
-                }
-            }
-
-            if case .downloading(_, let progress) = vm.updatePhase {
-                ShieldMeterBar(
-                    value: progress,
-                    tint: palette.updateProgressStart,
-                    palette: palette,
-                    height: 4.5,
-                    trailingTint: palette.updateProgressEnd,
-                    shimmer: true,
-                    glowLeadingEdge: true,
-                    isActive: vm.isPopoverVisible
-                )
-            } else if case .installing = vm.updatePhase {
-                ShieldMeterBar(
-                    value: 1.0,
-                    tint: palette.safeGreen,
-                    palette: palette,
-                    height: 4.5,
-                    trailingTint: palette.titaniumAccent,
-                    shimmer: true,
-                    glowLeadingEdge: true,
-                    isActive: vm.isPopoverVisible
-                )
-            }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8.5)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(cardSurface)
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accent.opacity(isDark ? 0.08 : 0.045)))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(accent.opacity(isDark ? 0.30 : 0.22), lineWidth: 0.85)
-        )
-    }
-
     private var segmentedTabBar: some View {
         ShieldSegmentedControl(
             items: ShieldTab.allCases.map { tab in
@@ -522,16 +401,8 @@ struct ShieldPopoverView: View {
                 vm.openDashboard(section: target, isFirstRun: false)
             }) {
                 HStack(spacing: 4.5) {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "macwindow")
-                            .font(.system(size: 11, weight: .semibold))
-                        if vm.availableUpdate != nil {
-                            Circle()
-                                .fill(safeGreen)
-                                .frame(width: 5, height: 5)
-                                .offset(x: 2.5, y: -2)
-                        }
-                    }
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 11, weight: .semibold))
                     Text("控制台")
                         .font(ShieldType.caption2Semibold)
                 }

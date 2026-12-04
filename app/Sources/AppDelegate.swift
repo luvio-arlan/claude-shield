@@ -8,7 +8,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static let reopenNotification = Notification.Name("com.local.claude.shield.launchDesktop")
     /// A space launcher (or Aegis) asked to enter a 身份空间: userInfo `id` + `then`.
     private static let enterSpaceNotification = Notification.Name("com.local.claude.shield.enterSpace")
-    private static let previewUpdateNotification = Notification.Name("com.local.claude.shield.previewUpdate")
 
     /// `--enter-space <id> [--then desktop|aegis]` from a generated space launcher.
     private static var enterSpaceRequest: (id: String, then: SpaceTransition.Then)? {
@@ -44,12 +43,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var lastStatusLatencyMs: Int?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let previewUpdate = CommandLine.arguments.contains("--preview-update")
         let spaceRequest = Self.enterSpaceRequest
         let currentAE = NSAppleEventManager.shared().currentAppleEvent
         let isColdURLOpen = launchedForIncomingURL
             || (currentAE?.eventClass == AEEventClass(kInternetEventClass) && currentAE?.eventID == AEEventID(kAEGetURL))
-        let radarOnly = !previewUpdate && (CommandLine.arguments.contains("--radar-only") || spaceRequest != nil || isColdURLOpen)
+        let radarOnly = CommandLine.arguments.contains("--radar-only") || spaceRequest != nil || isColdURLOpen
 
         if let icnsURL = Bundle.main.url(forResource: "app", withExtension: "icns"),
            let icon = NSImage(contentsOf: icnsURL) {
@@ -62,11 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
                 .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
             if !others.isEmpty {
-                if previewUpdate {
-                    DistributedNotificationCenter.default().postNotificationName(
-                        Self.previewUpdateNotification, object: nil, userInfo: nil, deliverImmediately: true
-                    )
-                } else if let req = spaceRequest {
+                if let req = spaceRequest {
                     DistributedNotificationCenter.default().postNotificationName(
                         Self.enterSpaceNotification, object: nil,
                         userInfo: ["id": req.id, "then": req.then.rawValue], deliverImmediately: true
@@ -94,12 +88,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self,
             selector: #selector(handleEnterSpaceRequest(_:)),
             name: Self.enterSpaceNotification,
-            object: nil
-        )
-        DistributedNotificationCenter.default().addObserver(
-            self,
-            selector: #selector(handlePreviewUpdateRequest),
-            name: Self.previewUpdateNotification,
             object: nil
         )
         becomeActiveObserver = NotificationCenter.default.addObserver(
@@ -151,10 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             SpaceTransition.shared.enter(id: req.id, then: req.then)
         }
 
-        if previewUpdate {
-            dashboardController.show(viewModel: viewModel, section: .settings, isFirstRun: false)
-            AppUpdateOverlayState.shared.startPreview()
-        } else if RustCoreBridge.needsInitialSetup {
+        if RustCoreBridge.needsInitialSetup {
             dashboardController.show(viewModel: viewModel, section: .settings, isFirstRun: true)
         } else if !radarOnly {
             dashboardController.show(viewModel: viewModel, section: .radar, isFirstRun: false)
@@ -400,11 +385,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc private func handleExternalLaunchRequest() {
         dashboardController.show(viewModel: viewModel, section: dashboardController.currentSection, isFirstRun: false)
-    }
-
-    @objc private func handlePreviewUpdateRequest() {
-        dashboardController.show(viewModel: viewModel, section: .settings, isFirstRun: false)
-        AppUpdateOverlayState.shared.startPreview()
     }
 
     private func updateStatusButton(state: MenuBarShieldState, text: String, baseKey: String, latencyMs: Int?, tooltip: String? = nil) {

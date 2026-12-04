@@ -12,7 +12,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 APP_SOURCES_DIR = ROOT / "app" / "Sources"
 BROWSER_SOURCES_DIR = ROOT / "browser" / "Sources"
 MODELS_SWIFT = APP_SOURCES_DIR / "Models.swift"
-UPDATER_SWIFT = APP_SOURCES_DIR / "Updater.swift"
 CARGO_TOML = ROOT / "core" / "Cargo.toml"
 BUILD_SH = ROOT / "scripts" / "build-release.sh"
 CHECK_SH = ROOT / "scripts" / "check.sh"

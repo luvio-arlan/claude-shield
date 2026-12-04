@@ -17,7 +17,6 @@ struct ShieldDashboardView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Namespace private var navNamespace
-    @StateObject var updateHover = LocalState(false)
     @StateObject private var hideBarHover = LocalState(false)
     @StateObject private var launchHover = LocalState(false)
     @StateObject var showPfRules = LocalState(false)
@@ -29,7 +28,6 @@ struct ShieldDashboardView: View {
     @StateObject var confirmingDeleteProfileID = LocalState<String?>(nil)
     @ObservedObject var spaceTransition = SpaceTransition.shared
     @ObservedObject var spaceLaunchers = SpaceLaunchers.shared
-    @ObservedObject var updateOverlay = AppUpdateOverlayState.shared
 
     var isDark: Bool { colorScheme == .dark }
     var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
@@ -145,14 +143,6 @@ struct ShieldDashboardView: View {
                         }
                         .transition(.opacity)
                         .zIndex(23)
-                    }
-
-                    if updateOverlay.isPresented {
-                        AppUpdateView(vm: vm, palette: palette) {
-                            updateOverlay.dismiss()
-                        }
-                        .transition(.opacity)
-                        .zIndex(25)
                     }
                 }
             }
@@ -358,7 +348,7 @@ struct ShieldDashboardView: View {
             aegisRunning: section == .browser && (vm.aegisStatus?.running == true),
             profileCount: section == .spaces ? (vm.profileStore?.profiles.count ?? 0) : 0,
             settingsBadgeColor: section == .settings
-                ? (vm.availableUpdate != nil ? titaniumAccent : ((vm.pfStatus != nil && !(vm.pfStatus?.active ?? true)) ? warnAmber : nil))
+                ? ((vm.pfStatus != nil && !(vm.pfStatus?.active ?? true)) ? warnAmber : nil)
                 : nil,
             palette: palette,
             namespace: navNamespace
@@ -398,10 +388,6 @@ struct ShieldDashboardView: View {
 
                     ShieldConsoleScroll {
                         VStack(alignment: .leading, spacing: 14) {
-                            if shouldShowSettingsUpdateCard && nav.selectedSection != .settings {
-                                settingsUpdateCard
-                            }
-
                             if let pf = vm.pfStatus, !pf.active, !vm.dismissedPfReminder, !state.isFirstRun, nav.selectedSection != .settings {
                                 ShieldAnnouncementBanner(
                                     icon: "network.badge.shield.half.filled",
@@ -500,10 +486,6 @@ struct ShieldDashboardView: View {
                         palette: palette
                     )
                 }
-
-                if nav.selectedSection == .settings && !state.isFirstRun {
-                    updateCheckPill
-                }
             }
 
             Spacer(minLength: 12)
@@ -565,54 +547,6 @@ struct ShieldDashboardView: View {
         .padding(.horizontal, 24)
         .padding(.top, 34)
         .padding(.bottom, 16)
-    }
-
-    private var updateCheckPill: some View {
-        let isUpdatingBusy: Bool = {
-            switch vm.updatePhase {
-            case .downloading, .installing: return true
-            default: return false
-            }
-        }()
-        let isChecking: Bool = {
-            if case .checking = vm.updatePhase { return true }
-            return false
-        }()
-        return Button(action: {
-            if isUpdatingBusy {
-                AppUpdateOverlayState.shared.present()
-            } else if let info = vm.availableUpdate, !vm.updatePhase.isBusy {
-                vm.performUpdate(info)
-            } else {
-                vm.checkForUpdates(manual: true)
-            }
-        }) {
-            HStack(spacing: 4.5) {
-                if vm.updatePhase.isBusy {
-                    ProgressView().controlSize(.mini).scaleEffect(0.72)
-                } else if case .upToDate = vm.updatePhase {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                } else if vm.availableUpdate != nil {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                } else {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                Text(updatePillLabel)
-                    .font(ShieldType.caption2Semibold)
-            }
-            .foregroundColor(updatePillForeground)
-            .padding(.horizontal, 9)
-            .frame(height: 24)
-            .background(Capsule().fill(updatePillBackground))
-        }
-        .buttonStyle(ShieldTonalPressStyle())
-        .animation(ShieldMotion.hoverEase, value: updateHover.value)
-        .onHover { updateHover.value = $0 }
-        .disabled(isChecking)
-        .help(isUpdatingBusy ? "点击查看实时更新进度" : "检查并安装最新正式版")
     }
 }
 

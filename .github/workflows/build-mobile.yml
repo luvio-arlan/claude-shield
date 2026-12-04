@@ -1,10 +1,7 @@
-name: Build Mobile (Android APK & iOS Unsigned IPA)
+name: Build Android APK
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
   pull_request:
     paths:
       - "core/src/mobile/**"
@@ -117,81 +114,4 @@ jobs:
           path: |
             dist/Claude-Shield-v*-Android*.apk
             dist/SHA256SUMS-Android.txt
-          if-no-files-found: error
-
-  build-ios:
-    name: iOS Unsigned IPA (SwiftUI + iOS 17 Aegis + Rust Staticlib)
-    runs-on: macos-15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Run Garden Guardrails
-        run: python3 scripts/garden-guard.py
-
-      - name: Install Rust & iOS Targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            core
-            mobile/core-ffi
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Build Rust iOS Simulator Staticlib & Run XCTest
-        run: |
-          bash mobile/ios/scripts/build-rust-ios.sh --sim
-          cd mobile/ios
-          xcodegen generate
-          SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)["devices"]
-          for rt in sorted(data.keys(), reverse=True):
-              for d in data[rt]:
-                  if d.get("isAvailable"):
-                      print(d["udid"]); sys.exit(0)
-          sys.exit(1)')
-          xcodebuild test \
-            -project ClaudeShieldMobile.xcodeproj \
-            -scheme ClaudeShieldMobile \
-            -destination "platform=iOS Simulator,id=${SIM_ID}" \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Build Rust iOS Device Staticlib & Unsigned IPA
-        run: |
-          bash mobile/ios/scripts/build-rust-ios.sh
-          cd mobile/ios
-          xcodebuild build \
-            -project ClaudeShieldMobile.xcodeproj \
-            -scheme ClaudeShieldMobile \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
-          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Claude Shield.app"
-          test -d "$APP_PATH"
-          VER=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"/\1/p' "${GITHUB_WORKSPACE}/core/Cargo.toml" | head -n 1)
-          DIST_DIR="${GITHUB_WORKSPACE}/dist"
-          mkdir -p build/Payload "$DIST_DIR"
-          rm -rf build/Payload/*
-          cp -R "$APP_PATH" build/Payload/
-          (cd build && zip -qr "${DIST_DIR}/Claude-Shield-v${VER}-iOS-unsigned.ipa" Payload)
-          (cd "$DIST_DIR" && shasum -a 256 "Claude-Shield-v${VER}-iOS-unsigned.ipa" > SHA256SUMS-iOS.txt)
-          cat "${DIST_DIR}/SHA256SUMS-iOS.txt"
-
-      - name: Upload iOS Unsigned IPA Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: claude-shield-ios-unsigned-ipa
-          path: |
-            dist/Claude-Shield-v*-iOS-unsigned.ipa
-            dist/SHA256SUMS-iOS.txt
           if-no-files-found: error

@@ -23,7 +23,6 @@ mobile/ios/ClaudeShieldWidget/Info.plist
 .claude/
 **/.claude/
 promo/
-site/assets/bgm.mp3
 
 # macOS clutter
 .DS_Store

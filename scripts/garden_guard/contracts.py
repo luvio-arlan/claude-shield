@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 import subprocess
 
 from .common import *  # noqa: F401,F403
 
-LATEST_DOWNLOAD_BASE = "https://github.com/luvio-arlan/claude-shield/releases/latest/download/"
-STABLE_ANDROID_ASSET = "Claude-Shield-Android.apk"
-STABLE_IOS_ASSET = "Claude-Shield-iOS-unsigned.ipa"
 
 
 def check_rust_swift_dto_parity(errors: list[str]) -> None:
@@ -151,114 +147,17 @@ def check_version_parity(errors: list[str]) -> None:
         errors.append(fail("VERSION_PARITY", "Could not parse version from core/Cargo.toml.", "Set `version = \"x.y.z\"` in core/Cargo.toml."))
         return
     ver = cargo_match.group(1)
-    major_minor = ".".join(ver.split(".")[:2])
 
-    if UPDATER_SWIFT.exists():
-        u_text = UPDATER_SWIFT.read_text(encoding="utf-8")
-        if f'return "{ver}"' not in u_text:
-            errors.append(
-                fail(
-                    "VERSION_PARITY",
-                    f"Fallback version in app/Sources/Updater.swift does not match core/Cargo.toml (`{ver}`).",
-                    f'Update `AppReleaseConfig.currentVersion` fallback in app/Sources/Updater.swift to `return "{ver}"`.',
-                )
-            )
-
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    for fname in (f"Claude-Shield-v{ver}-macOS-arm64.dmg", f"Claude-Shield-v{ver}-Windows-x64-Setup.exe"):
-        if fname not in readme:
-            errors.append(
-                fail(
-                    "VERSION_PARITY",
-                    f"README.md download filename does not reference `{fname}`.",
-                    f"Update README.md release references to v{ver} / v{major_minor}.",
-                )
-            )
-
-    skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-    if (
-        f"v{major_minor}" not in skill
-        or f"Claude-Shield-v{ver}-macOS-arm64.dmg" not in skill
-        or f"Claude-Shield-v{ver}-Windows-x64-Setup.exe" not in skill
-    ):
+    # Personal-use build: no README/SKILL/site download links to keep in sync (AGENTS.md §0).
+    version_swift = APP_SOURCES_DIR / "AppVersion.swift"
+    if not version_swift.exists() or f'return "{ver}"' not in version_swift.read_text(encoding="utf-8"):
         errors.append(
             fail(
                 "VERSION_PARITY",
-                f"SKILL.md does not reference `v{major_minor}`, `Claude-Shield-v{ver}-macOS-arm64.dmg`, and `Claude-Shield-v{ver}-Windows-x64-Setup.exe`.",
-                f"Update SKILL.md version header and dual-OS download filenames to v{ver} / v{major_minor}.",
+                f"Fallback version in app/Sources/AppVersion.swift does not match core/Cargo.toml (`{ver}`).",
+                f'Update `AppReleaseConfig.currentVersion` fallback in app/Sources/AppVersion.swift to `return "{ver}"`.',
             )
         )
-
-    site_html = ROOT / "site" / "index.html"
-    if site_html.exists():
-        html_text = site_html.read_text(encoding="utf-8")
-        for expected_url in (
-            f"releases/download/v{ver}/Claude-Shield-v{ver}-macOS-arm64.dmg",
-            f"releases/download/v{ver}/Claude-Shield-v{ver}-macOS-arm64.zip",
-            f"releases/download/v{ver}/Claude-Shield-v{ver}-Windows-x64-Setup.exe",
-            f"releases/download/v{ver}/Claude-Shield-v{ver}-Windows-x64.zip",
-            f"releases/download/v{ver}/Claude-Shield-v{ver}-Android.apk",
-            f"releases/download/v{ver}/Claude-Shield-v{ver}-iOS-unsigned.ipa",
-        ):
-            if expected_url not in html_text:
-                errors.append(
-                    fail(
-                        "VERSION_PARITY",
-                        f"site/index.html download link is missing `{expected_url}`.",
-                        f"Update site/index.html macOS, Windows, Android & iOS links (and SHA-256 hashes + QR SVGs) to v{ver}.",
-                    )
-                )
-        # Mobile QR codes encode version-less `releases/latest/download/` URLs, so a page cached
-        # from an older release can never scan to a 404 (v5.0.2 shipped Mac assets only).
-        # Every release must therefore also upload these stable asset names (publish-release.sh).
-        for qr_name, stable_asset in (("qr-android.svg", STABLE_ANDROID_ASSET), ("qr-ios.svg", STABLE_IOS_ASSET)):
-            qr_path = ROOT / "site" / "assets" / qr_name
-            stable_url = f"{LATEST_DOWNLOAD_BASE}{stable_asset}"
-            if not qr_path.exists():
-                errors.append(
-                    fail(
-                        "SITE_MOBILE_QR_MISSING",
-                        f"Missing offline mobile download QR SVG `site/assets/{qr_name}`.",
-                        f"Keep a crisp SVG QR code at site/assets/{qr_name} encoding `{stable_url}`.",
-                    )
-                )
-                continue
-            qr_bytes = qr_path.read_bytes()
-            qr_text = qr_bytes.decode("utf-8")
-            if f'data-url="{stable_url}"' not in qr_text or "releases/download/v" in qr_text:
-                errors.append(
-                    fail(
-                        "SITE_MOBILE_QR_STABLE_URL",
-                        f"`site/assets/{qr_name}` must encode the version-less `{stable_url}` (declared in `data-url`).",
-                        "Regenerate the QR from the stable latest/download URL and decode it before committing; never encode a versioned URL.",
-                    )
-                )
-            # LF-normalised: Windows CI checks out CRLF, but the site is served with LF (as committed).
-            digest = hashlib.sha256(qr_bytes.replace(b"\r\n", b"\n")).hexdigest()[:8]
-            if f"assets/{qr_name}?v={digest}" not in html_text:
-                errors.append(
-                    fail(
-                        "SITE_MOBILE_QR_CACHE_BUST",
-                        f"site/index.html must load `assets/{qr_name}?v={digest}` (first 8 hex of the SVG's SHA-256) because nginx caches `/assets/` for 30 days.",
-                        f"Update the img src to `assets/{qr_name}?v={digest}` so returning visitors never scan a stale QR code.",
-                    )
-                )
-
-    site_llms = ROOT / "site" / "llms.txt"
-    if site_llms.exists():
-        llms_text = site_llms.read_text(encoding="utf-8")
-        if (
-            f"v{ver}" not in llms_text
-            or f"Claude-Shield-v{ver}-macOS-arm64.dmg" not in llms_text
-            or f"Claude-Shield-v{ver}-Windows-x64-Setup.exe" not in llms_text
-        ):
-            errors.append(
-                fail(
-                    "VERSION_PARITY",
-                    f"site/llms.txt is out of sync with v{ver}.",
-                    f"Update site/llms.txt version and dual-OS download filenames to v{ver}.",
-                )
-            )
 
     for win_ver_file, needle in (
         (ROOT / "windows" / "app" / "src-tauri" / "Cargo.toml", f'version = "{ver}"'),
@@ -356,15 +255,13 @@ def check_line_ratchet_and_markers(errors: list[str]) -> None:
 
 
 def check_readme_boundary(errors: list[str]) -> None:
-    """Marketing copy must not promise effects beyond the network/runtime layer: README and SKILL.md
-    have to keep the honest capability-boundary section (payment, phone, behaviour are the user's)."""
+    """Copy must not promise effects beyond the network/runtime layer: README.md has to keep the honest capability-boundary section (payment, phone, behaviour are the user's)."""
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
     if "## 能力边界" not in readme or "只做一件事" not in readme:
         errors.append(fail("README_BOUNDARY", "README.md lost the `## 能力边界` section / `只做一件事` statement.", "Restore the capability-boundary section in README.md; never promise effects outside the network layer."))
     for must in ("付款卡", "手机号", "使用政策"):
-        if must not in readme or must not in skill:
-            errors.append(fail("README_BOUNDARY", f"README.md / SKILL.md capability boundary no longer mentions `{must}`.", "Keep the user-owned risk factors (payment card, phone number, usage policy) listed in both files."))
+        if must not in readme:
+            errors.append(fail("README_BOUNDARY", f"README.md capability boundary no longer mentions `{must}`.", "Keep the user-owned risk factors (payment card, phone number, usage policy) listed in README.md."))
 
 
 def check_release_signing(errors: list[str]) -> None:

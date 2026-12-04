@@ -2,7 +2,6 @@ package com.claudeshield.mobile
 
 import com.claudeshield.mobile.core.CoopQrParseResult
 import com.claudeshield.mobile.core.DesktopPhoneCheckSubmitOutcome
-import com.claudeshield.mobile.core.GuardianClaimRequest
 import com.claudeshield.mobile.core.MobileAuditReport
 import com.claudeshield.mobile.core.MobileGateStatus
 import com.claudeshield.mobile.core.MobileQuickGateCheck
@@ -12,8 +11,6 @@ import com.claudeshield.mobile.core.RiskScale
 import com.claudeshield.mobile.core.RiskTone
 import com.claudeshield.mobile.core.UpstreamSpec
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -285,20 +282,6 @@ class MobileModelsAndRiskScaleTest {
             ),
         )
         assertTrue(upstreamEncoded.contains("\"transport_protected\":true"))
-    }
-
-    @Test
-    fun guardianClaimRequestEncodesRegistryShortKeysHAndN() {
-        val req = GuardianClaimRequest(
-            hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            nonce = 42195L,
-        )
-        val encoded = json.encodeToString(GuardianClaimRequest.serializer(), req)
-        val obj = json.parseToJsonElement(encoded).jsonObject
-        assertEquals(req.hash, obj["h"]?.jsonPrimitive?.content)
-        assertEquals("42195", obj["n"]?.jsonPrimitive?.content)
-        assertFalse(obj.containsKey("hash"))
-        assertFalse(obj.containsKey("nonce"))
     }
 
     @Test

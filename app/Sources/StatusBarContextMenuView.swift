@@ -123,7 +123,6 @@ struct StatusBarContextMenuView: View {
                             }
                         }
                     }
-                    updateMenuRow
                     if vm.snapshot.anyClaudeRunning {
                         StatusBarMenuRow(
                             icon: "hand.raised.fill",
@@ -168,52 +167,6 @@ struct StatusBarContextMenuView: View {
                 palette.topAtmosphereGlow(isSafe: vm.showsSafe).frame(height: 112).allowsHitTesting(false)
             }
         )
-    }
-
-    private var updateMenuRow: some View {
-        let icon: String
-        let title: String
-        let tint: Color
-        var badge: StatusBarMenuBadge? = nil
-        var isLoading = false
-        var downloadProgress: Double? = nil
-        let action: () -> Void
-
-        switch vm.updatePhase {
-        case .checking:
-            icon = "arrow.down.circle"; title = "正在检查更新…"; tint = palette.titaniumAccent; isLoading = true; action = {}
-        case .downloading(_, let progress):
-            icon = "arrow.down.circle"; title = "正在下载更新… \(Int(progress * 100))%"; tint = palette.titaniumAccent
-            isLoading = true; downloadProgress = progress; action = {}
-        case .installing(_, let stage):
-            icon = "arrow.down.circle"; title = stage; tint = palette.titaniumAccent; isLoading = true; action = {}
-        default:
-            if let info = vm.availableUpdate {
-                icon = "arrow.down.circle.fill"; title = "立即更新"; tint = palette.safeGreen
-                badge = StatusBarMenuBadge(text: info.tagName, color: palette.safeGreen, showDot: true)
-                action = { vm.performUpdate(info) }
-            } else if case .upToDate = vm.updatePhase {
-                icon = "arrow.down.circle"; title = "检查更新"; tint = palette.labelColor
-                badge = StatusBarMenuBadge(text: "已是最新", color: palette.safeGreen, showDot: false)
-                action = { vm.checkForUpdates(manual: true) }
-            } else if case .failed = vm.updatePhase {
-                icon = "arrow.down.circle"; title = "检查更新"; tint = palette.warnAmber
-                badge = StatusBarMenuBadge(text: "重试", color: palette.warnAmber, showDot: false)
-                action = { vm.checkForUpdates(manual: true) }
-            } else {
-                icon = "arrow.down.circle"; title = "检查更新"; tint = palette.labelColor
-                action = { vm.checkForUpdates(manual: true) }
-            }
-        }
-
-        return VStack(spacing: 4) {
-            StatusBarMenuRow(icon: icon, title: title, tint: tint, badge: badge, isLoading: isLoading, isDisabled: isLoading, palette: palette, action: action)
-            if let progress = downloadProgress {
-                ShieldMeterBar(value: progress, tint: palette.titaniumAccent, palette: palette, height: 3.5)
-                    .padding(.horizontal, 10).padding(.bottom, 3)
-            }
-        }
-        .animation(ShieldMotion.decelEase, value: vm.updatePhase)
     }
 
     private var statusHeaderCard: some View {

@@ -1,4 +1,4 @@
-"""Security invariants: what runs as root, who the Guardian registry believes, gate parity."""
+"""Security invariants: what runs as root, and no calls to the retired public services."""
 
 from __future__ import annotations
 
@@ -6,9 +6,28 @@ import re
 
 from .common import *  # noqa: F401,F403
 
-REGISTRY_PY = ROOT / "server" / "guardian-registry" / "registry.py"
-RELAY_MJS = ROOT / "server" / "phone-check-relay" / "src" / "relay.mjs"
-CHECK_PS1 = ROOT / "scripts" / "check.ps1"
+# Personal-use build (AGENTS.md §0): the site, Guardian registry, phone-check relay and public
+# GitHub Releases are retired. Active macOS / Android code must never call them again.
+_RETIRED_ENDPOINTS = (
+    "claudeshield.cn",
+    "luvio8888.workers.dev",
+    "api.github.com/repos",
+    "/releases/latest",
+    "/releases/download/",
+)
+_ACTIVE_TREES = (
+    (ROOT / "app" / "Sources", ("*.swift",)),
+    (ROOT / "browser" / "Sources", ("*.swift",)),
+    (ROOT / "core" / "src", ("*.rs",)),
+    (ROOT / "core" / "assets", ("*.html", "*.js")),
+    (ROOT / "mobile" / "core-ffi" / "src", ("*.rs",)),
+    (ROOT / "mobile" / "android" / "app" / "src", ("*.kt", "*.xml")),
+    (ROOT / ".github" / "workflows", ("*.yml",)),
+)
+_LOCAL_SERIAL_STORES = (
+    APP_SOURCES_DIR / "GuardianSerialStore.swift",
+    ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "claudeshield" / "mobile" / "core" / "GuardianSerialStore.kt",
+)
 
 
 def _swift_funcs(text: str) -> list[str]:
@@ -34,28 +53,25 @@ def check_root_runs_bundled_core_only(errors: list[str]) -> None:
                 ))
 
 
-def check_guardian_rate_limit_identity(errors: list[str]) -> None:
-    """Registry limits NEW serials per real subscriber; the relay vouches for clients only with a key."""
-    if REGISTRY_PY.exists():
-        reg = REGISTRY_PY.read_text(encoding="utf-8")
-        allow = reg[reg.find("def allow_new"):reg.find("class GuardianStore")]
-        handler = reg[reg.find("def make_handler"):]
-        if "rate_bucket_key(raw_key)" not in allow or "IPv6Network((addr, 64)" not in reg:
-            errors.append(fail("GUARDIAN_IPV6_BUCKET", "Registry rate limit no longer collapses IPv6 to /64.",
-                               "Bucket via `rate_bucket_key()` so one subscriber cannot rotate addresses to mint serials."))
-        if 'get("X-Real-IP")' in handler or "trusted_client_ip(" not in handler or "hmac.compare_digest" not in reg:
-            errors.append(fail("GUARDIAN_RELAY_TRUST", "Registry handler picks the client IP without the relay-key check.",
-                               "Resolve the rate key with `trusted_client_ip(headers, peer, relay_key)` (constant-time key compare)."))
-    if RELAY_MJS.exists():
-        relay = RELAY_MJS.read_text(encoding="utf-8")
-        proxy = relay[relay.find("async function proxyGuardianRegistry"):relay.find("class PhoneCheckRoom")]
-        if "X-Relay-Auth" in relay and "MIN_RELAY_KEY_LEN" not in proxy:
-            errors.append(fail("GUARDIAN_RELAY_TRUST", "Relay forwards client attribution without the key-length guard.",
-                               "Only send `X-Relay-Auth`/`X-Relay-Client` when `env.REGISTRY_RELAY_KEY.length >= MIN_RELAY_KEY_LEN`."))
-
-
-def check_windows_gate_runs_relay_tests(errors: list[str]) -> None:
-    """Both platform gates run the same server test suites."""
-    if "test_relay.mjs" in CHECK_SH.read_text(encoding="utf-8") and "test_relay.mjs" not in CHECK_PS1.read_text(encoding="utf-8"):
-        errors.append(fail("GATE_PARITY_SERVER_TESTS", "scripts/check.ps1 skips the phone-check relay tests that check.sh runs.",
-                           "Run `node --test server/phone-check-relay/test_relay.mjs` in check.ps1."))
+def check_self_use_no_retired_endpoints(errors: list[str]) -> None:
+    """The public site, registry and relay were taken down (China legal risk); nothing may call them."""
+    for tree, globs in _ACTIVE_TREES:
+        for pattern in globs:
+            for path in sorted(tree.rglob(pattern)):
+                text = path.read_text(encoding="utf-8", errors="replace")
+                for idx, line in enumerate(text.splitlines(), start=1):
+                    hit = next((e for e in _RETIRED_ENDPOINTS if e in line), None)
+                    if hit:
+                        errors.append(fail(
+                            "SELF_USE_NO_RETIRED_ENDPOINTS",
+                            f"{path.relative_to(ROOT).as_posix()}:{idx} references retired `{hit}`.",
+                            "Personal use only (AGENTS.md §0): remove the call; never re-add the site, registry, relay or public releases.",
+                        ))
+    for path in _LOCAL_SERIAL_STORES:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        if not text or re.search(r"URLSession|HttpURLConnection|URL\(|https?://", text):
+            errors.append(fail(
+                "SELF_USE_LOCAL_SERIAL",
+                f"{path.relative_to(ROOT).as_posix()} is missing or touches the network.",
+                "The Guardian serial is local only: keep the saved serial or store founder NO.0001 on this device.",
+            ))

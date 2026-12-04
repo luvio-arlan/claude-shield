@@ -152,41 +152,6 @@ def check_swift_guardrails(errors: list[str]) -> None:
                 )
             )
 
-    if UPDATER_SWIFT.exists():
-        updater_text = UPDATER_SWIFT.read_text(encoding="utf-8")
-        if re.search(r"try\?\s*await\s+fetchDataWithFallback\(\s*url:\s*sumURL", updater_text):
-            errors.append(
-                fail(
-                    "UPDATER_FAIL_CLOSED_CHECKSUM",
-                    "Found `try? await fetchDataWithFallback(url: sumURL ...)` in app/Sources/Updater.swift.",
-                    "Fail closed (`try await` + throw UpdateError.checksumVerificationFailed) when SHA256SUMS.txt cannot be verified.",
-                )
-            )
-        if re.search(r"\bif\s+let\s+sumURL\s*=\s*info\.checksumURL\b", updater_text) or "missingChecksumAsset" not in updater_text:
-            errors.append(
-                fail(
-                    "UPDATER_REQUIRE_CHECKSUM",
-                    "app/Sources/Updater.swift allows skipping SHA-256 verification when checksumURL is absent.",
-                    "Use `guard let sumURL = info.checksumURL else { throw UpdateError.missingChecksumAsset }` so updates always fail closed.",
-                )
-            )
-        if '"--verify", "--deep", "--strict"' not in updater_text or "willPerformHTTPRedirection" not in updater_text:
-            errors.append(
-                fail(
-                    "UPDATER_VERIFY_SIGNATURE_AND_REDIRECTS",
-                    "app/Sources/Updater.swift does not verify extracted app codesign or redirect host trust.",
-                    "Verify `codesign --verify --deep --strict` before bundle swap and validate HTTP redirects via `willPerformHTTPRedirection`.",
-                )
-            )
-        if 'caseInsensitiveCompare("SHA256SUMS.txt")' not in updater_text:
-            errors.append(
-                fail(
-                    "UPDATER_EXACT_CHECKSUM_MATCH",
-                    "app/Sources/Updater.swift does not prioritize exact `SHA256SUMS.txt` ahead of platform-suffixed checksum files.",
-                    'Prefer `caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame` so multi-OS releases (e.g. SHA256SUMS-Android.txt) never shadow macOS checksums.',
-                )
-            )
-
     hero_path = APP_SOURCES_DIR / "DashboardEventsHero.swift"
     if hero_path.exists():
         hero_text = hero_path.read_text(encoding="utf-8")

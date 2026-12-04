@@ -66,7 +66,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/** What the pass shows instead of a fake number when the registry cannot be reached. */
+/** What the pass shows instead of a fake number when the local serial could not be saved. */
 internal fun guardianSerialLabel(serial: String, syncing: Boolean): String = when {
     serial != GuardianSerialStore.PLACEHOLDER_SERIAL -> serial
     syncing -> "编号领取中"
@@ -158,8 +158,8 @@ private fun SerialUnavailableRow(onRetry: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("编号服务暂时连不上", color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text("防护不受影响，联网后会自动领取", color = palette.labelColor, fontSize = 12.5.sp)
+            Text("编号暂时没能保存", color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text("防护不受影响，点重试即可", color = palette.labelColor, fontSize = 12.5.sp)
         }
         ShieldPillButton(text = "重试", icon = Icons.Rounded.Refresh, onClick = onRetry)
     }

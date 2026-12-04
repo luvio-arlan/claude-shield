@@ -15,7 +15,6 @@ use std::time::Duration;
 
 pub const SPACE_IMPORT_PREFIX: &str = "claudeshield://space-import/v1?d=";
 pub const MAX_QR_URI_BYTES: usize = 2048;
-pub const OFFICIAL_PHONE_CHECK_RELAY_HOST: &str = "check.claudeshield.cn";
 const COOP_SUBMIT_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -36,9 +35,9 @@ pub struct DesktopPhoneCheckQr {
     pub is_lan: bool,
     pub host: String,
     pub port: u16,
-    /// `true` ONLY for the official relay host (`check.claudeshield.cn`) or a validated private
-    /// LAN IPv4 address (`10.x`, `172.16-31.x`, `192.168.x`). Any other HTTPS host MUST display
-    /// `recipient_host` and request explicit user confirmation before submitting.
+    /// `true` ONLY for a validated private LAN IPv4 address (`10.x`, `172.16-31.x`, `192.168.x`).
+    /// Any HTTPS host MUST display `recipient_host` and request explicit user confirmation before
+    /// submitting (personal-use build: the desktop only ever shows LAN QR codes).
     pub trusted_origin: bool,
     pub recipient_host: String,
 }
@@ -227,8 +226,7 @@ pub fn parse_desktop_phone_check_qr(raw_url: &str) -> Result<DesktopPhoneCheckQr
         return Err("明文 HTTP 体检二维码仅允许私有局域网 IPv4 地址".to_string());
     }
 
-    let trusted_origin = is_private_lan
-        || (is_https && port == 443 && host.eq_ignore_ascii_case(OFFICIAL_PHONE_CHECK_RELAY_HOST));
+    let trusted_origin = is_private_lan;
     let recipient_host = if (is_https && port == 443) || (!is_https && port == 80) {
         host.clone()
     } else {
@@ -421,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_phone_check_qr_parses_lan_and_https_relay_and_rejects_public_http() {
+    fn desktop_phone_check_qr_trusts_only_lan_and_rejects_public_http() {
         let lan = parse_coop_qr("http://192.168.1.42:54321/c/0123456789abcdef0123456789abcdef")
             .expect("lan qr");
         match lan {
@@ -436,20 +434,7 @@ mod tests {
             _ => panic!("expected phone check"),
         }
 
-        // Official relay is trusted_origin = true
-        let official = parse_coop_qr("https://check.claudeshield.cn/c/abcdef0123456789abcdef0123456789")
-            .expect("official relay");
-        match official {
-            ParsedCoopQr::DesktopPhoneCheck(p) => {
-                assert!(!p.is_lan);
-                assert!(p.trusted_origin);
-                assert_eq!(p.recipient_host, "check.claudeshield.cn");
-                assert_eq!(p.port, 443);
-            }
-            _ => panic!("expected relay"),
-        }
-
-        // Non-official HTTPS host gets trusted_origin = false (#007)
+        // Any HTTPS host gets trusted_origin = false and needs explicit confirmation (#007)
         let untrusted = parse_coop_qr("https://evil.example.com/c/abcdef0123456789abcdef0123456789")
             .expect("untrusted https");
         match untrusted {

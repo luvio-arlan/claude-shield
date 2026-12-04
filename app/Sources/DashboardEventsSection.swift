@@ -57,7 +57,6 @@ struct DashboardEventsSection: View {
         // Live while visible: cancelled automatically when the window minimizes or closes → 0% idle CPU.
         .task(id: isVisible) {
             guard isVisible else { return }
-            serialStore.ensureLoaded(proxyPort: proxyPort)
             while !Task.isCancelled {
                 store.refreshTimeline()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
