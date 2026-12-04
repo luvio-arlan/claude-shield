@@ -698,16 +698,20 @@ mod tests {
             format!("# comment\nexport ANTHROPIC_API_KEY=\"{}\"\n", secret),
         )
         .unwrap();
-        fs::create_dir_all(cfg.home_dir.join(".config/fish")).unwrap();
-        fs::write(
-            cfg.home_dir.join(".config/fish/config.fish"),
-            format!("set -gx CLAUDE_CODE_OAUTH_TOKEN {}\n", secret),
-        )
-        .unwrap();
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(cfg.home_dir.join(".config/fish")).unwrap();
+            fs::write(cfg.home_dir.join(".config/fish/config.fish"), format!("set -gx CLAUDE_CODE_OAUTH_TOKEN {}\n", secret)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            fs::create_dir_all(cfg.home_dir.join("Documents/PowerShell")).unwrap();
+            fs::write(cfg.home_dir.join("Documents/PowerShell/profile.ps1"), format!("$env:CLAUDE_CODE_OAUTH_TOKEN = \"{}\"\n", secret)).unwrap();
+        }
         let report2 = scan_space_traces(&cfg, None);
         assert_eq!(report2.env_warnings.len(), 2);
         assert!(report2.env_warnings.iter().any(|w| w.var_name == "ANTHROPIC_API_KEY" && w.line_number == 2));
-        assert!(report2.env_warnings.iter().any(|w| w.file_label.ends_with("config.fish") && w.var_name == "CLAUDE_CODE_OAUTH_TOKEN"));
+        assert!(report2.env_warnings.iter().any(|w| w.var_name == "CLAUDE_CODE_OAUTH_TOKEN"));
         let serialized = serde_json::to_string(&report2).unwrap();
         assert!(!serialized.contains(secret));
         let _ = fs::remove_dir_all(&cfg.home_dir);
@@ -757,10 +761,18 @@ mod tests {
         let cli_dir = cfg.home_dir.join(".claude");
         fs::create_dir_all(&cli_dir).unwrap();
         fs::write(cli_dir.join("CLAUDE.md"), "# keep").unwrap();
-        let aux = cfg.home_dir.join(".cache/claude-cli-nodejs");
+        #[cfg(unix)]
+        let (aux, ide) = (
+            cfg.home_dir.join(".cache/claude-cli-nodejs"),
+            cfg.home_dir.join("Library/Application Support/Code/User/globalStorage/anthropic.claude-code"),
+        );
+        #[cfg(windows)]
+        let (aux, ide) = (
+            crate::platform::windows::app_data(&cfg.home_dir, true).join("claude-cli-nodejs"),
+            crate::platform::windows::app_data(&cfg.home_dir, false).join("Code/User/globalStorage/anthropic.claude-code"),
+        );
         fs::create_dir_all(&aux).unwrap();
         fs::write(aux.join("session.log"), "trace").unwrap();
-        let ide = cfg.home_dir.join("Library/Application Support/Code/User/globalStorage/anthropic.claude-code");
         fs::create_dir_all(&ide).unwrap();
         fs::write(ide.join("state.vscdb"), "old-state").unwrap();
 
