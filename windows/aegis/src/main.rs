@@ -16,6 +16,7 @@ pub mod rules;
 pub mod self_test;
 mod settings_ui;
 pub mod store;
+pub mod tz_alias;
 #[cfg(windows)]
 pub mod win_smoke;
 #[cfg(windows)]

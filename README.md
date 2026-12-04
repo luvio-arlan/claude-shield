@@ -67,10 +67,10 @@
 
 | 系统 | 文件 | 说明 |
 |---|---|---|
-| macOS 13+ (Apple Silicon) | `Claude-Shield-v5.0.8-macOS-arm64.dmg` | 拖入「应用程序」；未公证提示时运行 `xattr -cr "/Applications/Claude Shield.app"` |
-| Windows 10/11 x64 | `Claude-Shield-v5.0.8-Windows-x64-Setup.exe` | 同时安装 Aegis 与防火墙服务；另有便携 `.zip` |
-| Android 9+ | `Claude-Shield-v5.0.8-Android.apk` | 直装 |
-| iOS 17+ | `Claude-Shield-v5.0.8-iOS-unsigned.ipa` | 用 AltStore / SideStore / TrollStore 自签，见 [手机端说明](./docs/MOBILE_ARCHITECTURE.md) |
+| macOS 13+ (Apple Silicon) | `Claude-Shield-v5.0.9-macOS-arm64.dmg` | 拖入「应用程序」；未公证提示时运行 `xattr -cr "/Applications/Claude Shield.app"` |
+| Windows 10/11 x64 | `Claude-Shield-v5.0.9-Windows-x64-Setup.exe` | 同时安装 Aegis 与防火墙服务；另有便携 `.zip` |
+| Android 9+ | `Claude-Shield-v5.0.9-Android.apk` | 直装 |
+| iOS 17+ | `Claude-Shield-v5.0.9-iOS-unsigned.ipa` | 用 AltStore / SideStore / TrollStore 自签，见 [手机端说明](./docs/MOBILE_ARCHITECTURE.md) |
 
 首次打开进入 **5 步引导**：自动识别代理端口与出口地区 → 可选空间净尘 → 确认并一键部署全部防线。关闭菜单栏界面不会撤除底层防护。
 
@@ -95,8 +95,8 @@ claude-shield run -- <命令>           # 在 0ms 闸门与硬代理环境下运
 ```bash
 ./scripts/check.sh              # 统一质量门禁（Windows：./scripts/check.ps1）
 ./scripts/dev-reload.sh         # 本机编译并热重载
-bash scripts/build-release.sh 5.0.8
-bash scripts/publish-release.sh 5.0.8   # 标签 CI 通过后：发布六个安装包 + 校验文件，并验证下载
+bash scripts/build-release.sh 5.0.9
+bash scripts/publish-release.sh 5.0.9   # 标签 CI 通过后：发布六个安装包 + 校验文件，并验证下载
 ```
 
 贡献者与 AI Agent 请先读 [AGENTS.md](./AGENTS.md)；界面规范见 [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)；运维见 [docs/OPS.md](./docs/OPS.md)；Agent Skill 见 [SKILL.md](./SKILL.md)。

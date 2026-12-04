@@ -35,6 +35,42 @@ enum AegisIdentityPin {
     }
 }
 
+/// Strict IANA synonyms: engines may report ICU legacy names (`Asia/Saigon`) for the modern
+/// zone geolocation stored (`Asia/Ho_Chi_Minh`). Only true synonyms — Aegis pins exactly.
+/// Lockstep with windows/aegis/src/tz_alias.rs (garden-guard AEGIS_TZ_ALIAS_PARITY).
+enum AegisTimezone {
+    static let aliases: [(String, String)] = [
+        ("Asia/Saigon", "Asia/Ho_Chi_Minh"),
+        ("Asia/Calcutta", "Asia/Kolkata"),
+        ("Asia/Katmandu", "Asia/Kathmandu"),
+        ("Asia/Rangoon", "Asia/Yangon"),
+        ("Asia/Ulan_Bator", "Asia/Ulaanbaatar"),
+        ("Asia/Dacca", "Asia/Dhaka"),
+        ("Asia/Thimbu", "Asia/Thimphu"),
+        ("Europe/Kiev", "Europe/Kyiv"),
+        ("Atlantic/Faeroe", "Atlantic/Faroe"),
+        ("America/Godthab", "America/Nuuk"),
+        ("America/Buenos_Aires", "America/Argentina/Buenos_Aires"),
+        ("Etc/UTC", "UTC"),
+        ("Etc/GMT", "UTC"),
+        ("Etc/UCT", "UTC"),
+        ("Etc/Universal", "UTC"),
+        ("Etc/Zulu", "UTC"),
+        ("GMT", "UTC"),
+        ("UCT", "UTC"),
+    ]
+
+    static func canonical(_ tz: String) -> String {
+        let t = tz.trimmingCharacters(in: .whitespaces)
+        return aliases.first(where: { $0.0 == t })?.1 ?? t
+    }
+
+    static func same(_ a: String, _ b: String) -> Bool {
+        let ca = canonical(a), cb = canonical(b)
+        return !ca.isEmpty && !cb.isEmpty && ca == cb
+    }
+}
+
 struct AegisSelfTest: Equatable, Sendable {
     let timezone: String
     let workerTimezone: String
@@ -71,8 +107,8 @@ struct AegisIntegrity: Equatable {
         guard let t = selfTest else { return false }
         let localeOK = t.intlLocale.isEmpty || t.intlLocale.lowercased().hasPrefix("en-us")
         return !t.timezone.isEmpty
-            && t.timezone == expectedTimezone
-            && t.workerTimezone == expectedTimezone
+            && AegisTimezone.same(t.timezone, expectedTimezone)
+            && AegisTimezone.same(t.workerTimezone, expectedTimezone)
             && t.language == AegisIdentityPin.languages[0]
             && localeOK
             && !t.webrtcPresent

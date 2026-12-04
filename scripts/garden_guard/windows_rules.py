@@ -319,3 +319,42 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
         win_mgr = _read(tauri_src / "windows_mgr.rs")
         if "window.destroy()" not in win_mgr:
             errors.append(fail("WIN_IDLE_MEMORY_RECLAIM", "windows/app/src-tauri/src/windows_mgr.rs no longer destroys hidden WebViews to keep idle RAM <= 30 MB.", "Destroy closed/hidden WebView windows so tray idle memory stays minimal."))
+
+
+def check_aegis_timezone_alias_parity(errors: list[str]) -> None:
+    """Both Aegis engines compare self-test timezones through one strict IANA synonym table.
+
+    Chromium/WebKit may report ICU legacy names (Asia/Saigon) for the zone geolocation stored
+    (Asia/Ho_Chi_Minh); a raw `==` fails closed and pauses the user (v5.0.8 Hanoi regression)."""
+    rust_src = ROOT / "windows" / "aegis" / "src" / "tz_alias.rs"
+    swift_src = BROWSER_SOURCES_DIR / "AegisEngine.swift"
+    core_src = ROOT / "core" / "src" / "purity_score.rs"
+    pair = re.compile(r'\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)')
+    rust_block = _read(rust_src).split("TZ_ALIASES", 1)[-1].split("];", 1)[0]
+    rust_pairs = set(pair.findall(rust_block)) if rust_src.exists() else set()
+    swift_text = _read(swift_src)
+    swift_block = swift_text.split("enum AegisTimezone", 1)[-1].split("static func canonical", 1)[0]
+    swift_pairs = set(pair.findall(swift_block)) if "enum AegisTimezone" in swift_text else set()
+    if not rust_pairs or rust_pairs != swift_pairs:
+        errors.append(fail(
+            "AEGIS_TZ_ALIAS_PARITY",
+            f"Aegis timezone synonym tables differ (only Windows: {sorted(rust_pairs - swift_pairs)}, only macOS: {sorted(swift_pairs - rust_pairs)}).",
+            "Keep windows/aegis/src/tz_alias.rs TZ_ALIASES and AegisTimezone.aliases in browser/Sources/AegisEngine.swift identical.",
+        ))
+    norm = _read(core_src).split("fn normalize_timezone", 1)[-1].split("\n}", 1)[0]
+    missing = sorted(a for a, c in rust_pairs if c != "UTC" and not re.search(rf'"{re.escape(a)}"[^\n]*=>\s*"{re.escape(c)}"', norm))
+    if missing:
+        errors.append(fail(
+            "AEGIS_TZ_ALIAS_PARITY",
+            f"core normalize_timezone lacks Aegis synonyms {missing}; purity check and Aegis would disagree.",
+            "Add each Aegis synonym to core/src/purity_score.rs::normalize_timezone.",
+        ))
+    raw_eq = re.compile(r'\b(?:worker_?[tT]imezone|timezone)\s*==\s*expected', re.IGNORECASE)
+    for path in (ROOT / "windows" / "aegis" / "src" / "self_test.rs", swift_src):
+        body = _read(path).split("#[cfg(test)]", 1)[0]
+        if raw_eq.search(body):
+            errors.append(fail(
+                "AEGIS_TZ_NO_RAW_EQ",
+                f"{path.relative_to(ROOT)} compares a self-test timezone with raw `==`.",
+                "Use tz_alias::same_tz (Windows) / AegisTimezone.same (macOS) so legacy ICU names never fail closed.",
+            ))

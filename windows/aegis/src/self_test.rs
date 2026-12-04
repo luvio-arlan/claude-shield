@@ -14,6 +14,7 @@
 //! - Never count a shield as verified green before the in-engine self-test completes!
 
 use crate::rules::is_private_or_loopback_host;
+use crate::tz_alias::same_tz;
 use serde::{Deserialize, Serialize};
 
 pub const PINNED_LANGUAGE: &str = "en-US";
@@ -50,8 +51,8 @@ impl SelfTestReport {
         }
         let locale_ok = self.intl_locale.is_empty()
             || self.intl_locale.to_ascii_lowercase().starts_with("en-us");
-        self.timezone == expected_timezone
-            && self.worker_timezone == expected_timezone
+        same_tz(&self.timezone, expected_timezone)
+            && same_tz(&self.worker_timezone, expected_timezone)
             && self.language == PINNED_LANGUAGE
             && locale_ok
             && !self.has_webrtc_leak()
@@ -94,7 +95,7 @@ impl AegisIntegrity {
         }
         self.self_test
             .as_ref()
-            .map(|t| t.timezone == expected_tz && t.worker_timezone == expected_tz)
+            .map(|t| same_tz(&t.timezone, expected_tz) && same_tz(&t.worker_timezone, expected_tz))
             .unwrap_or(false)
     }
 
@@ -431,6 +432,30 @@ mod tests {
         });
         assert!(integrity.is_coherent("America/Los_Angeles"));
         assert_eq!(integrity.active_shield_count("America/Los_Angeles"), 6);
+    }
+
+    #[test]
+    fn chromium_legacy_tz_name_is_coherent_for_hanoi_space() {
+        let mut integrity = AegisIntegrity::new();
+        integrity.timezone_pinned = true;
+        integrity.proxy_pinned = true;
+        integrity.local_port_scan_filter_active = true;
+        integrity.tracker_blocker_active = true;
+        let mut report = SelfTestReport {
+            timezone: "Asia/Saigon".to_string(),
+            worker_timezone: "Asia/Saigon".to_string(),
+            language: "en-US".to_string(),
+            intl_locale: "en-US".to_string(),
+            ice_candidate_ips: vec![],
+            webrtc_local_ip_leaked: false,
+            local_port_scan_blocked: true,
+        };
+        integrity.self_test = Some(report.clone());
+        assert!(integrity.is_coherent("Asia/Ho_Chi_Minh"));
+        assert_eq!(integrity.active_shield_count("Asia/Ho_Chi_Minh"), 6);
+
+        report.worker_timezone = "Asia/Bangkok".to_string();
+        assert!(!report.is_coherent("Asia/Ho_Chi_Minh"));
     }
 
     #[test]

@@ -121,6 +121,14 @@ pub(crate) fn normalize_timezone(tz: &str) -> &str {
         "US/Hawaii" => "Pacific/Honolulu",
         "Asia/Calcutta" => "Asia/Kolkata",
         "Asia/Saigon" => "Asia/Ho_Chi_Minh",
+        "Asia/Katmandu" => "Asia/Kathmandu",
+        "Asia/Rangoon" => "Asia/Yangon",
+        "Asia/Ulan_Bator" => "Asia/Ulaanbaatar",
+        "Asia/Dacca" => "Asia/Dhaka",
+        "Asia/Thimbu" => "Asia/Thimphu",
+        "Atlantic/Faeroe" => "Atlantic/Faroe",
+        "America/Godthab" => "America/Nuuk",
+        "America/Buenos_Aires" => "America/Argentina/Buenos_Aires",
         "Asia/Chongqing" | "Asia/Harbin" | "Asia/Urumqi" | "PRC" => "Asia/Shanghai",
         "Hongkong" => "Asia/Hong_Kong",
         "Japan" => "Asia/Tokyo",
@@ -130,7 +138,7 @@ pub(crate) fn normalize_timezone(tz: &str) -> &str {
         "GB" | "GB-Eire" | "Europe/Belfast" => "Europe/London",
         "Australia/ACT" | "Australia/NSW" | "Australia/Canberra" | "Australia/Melbourne" => "Australia/Sydney",
         "Europe/Kiev" => "Europe/Kyiv",
-        "Etc/UTC" | "Etc/GMT" | "GMT" | "UCT" | "Universal" => "UTC",
+        "Etc/UTC" | "Etc/GMT" | "Etc/UCT" | "Etc/Universal" | "Etc/Zulu" | "GMT" | "UCT" | "Universal" => "UTC",
         other => other,
     }
 }
@@ -562,6 +570,8 @@ mod tests {
         assert!(timezones_match(Some("PST8PDT"), "America/Los_Angeles"));
         assert!(timezones_match(Some("Japan"), "Asia/Tokyo"));
         assert!(timezones_match(Some("Etc/UTC"), "UTC"));
+        assert!(timezones_match(Some("Asia/Saigon"), "Asia/Ho_Chi_Minh"));
+        assert!(timezones_match(Some("Asia/Katmandu"), "Asia/Kathmandu"));
         assert!(timezones_match(Some("America/Detroit"), "America/New_York"));
         assert!(timezones_match(Some("America/Toronto"), "America/New_York"));
         assert!(!timezones_match(Some("Asia/Shanghai"), "America/Los_Angeles"));

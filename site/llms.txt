@@ -4,7 +4,7 @@
 
 - 官网：https://claudeshield.cn/
 - 源码：https://github.com/luvio-arlan/claude-shield
-- 最新版本：Claude Shield 5.0（安装包 v5.0.8）· https://github.com/luvio-arlan/claude-shield/releases/latest
+- 最新版本：Claude Shield 5.0（安装包 v5.0.9）· https://github.com/luvio-arlan/claude-shield/releases/latest
 - 系统要求：
   - macOS：macOS 13+ · Apple Silicon（内置 Aegis 浏览器需 macOS 14+）
   - Windows：Windows 10 (2004+) / Windows 11 x64（依赖系统自带或 Evergreen Edge WebView2 运行时）
@@ -34,18 +34,18 @@
 ## 安装
 
 ### macOS
-1. 下载 Claude-Shield-v5.0.8-macOS-arm64.dmg，拖入「应用程序」。
+1. 下载 Claude-Shield-v5.0.9-macOS-arm64.dmg，拖入「应用程序」。
 2. 首次打开如遇安全提示：xattr -cr "/Applications/Claude Shield.app"
 3. 5 步引导向导一键净尘并开启防护。卸载：claude-shield uninstall --remove-app（完整还原）。
 
 ### Windows x64
-1. 下载 Claude-Shield-v5.0.8-Windows-x64-Setup.exe 运行安装（或下载便携版 Claude-Shield-v5.0.8-Windows-x64.zip）。
+1. 下载 Claude-Shield-v5.0.9-Windows-x64-Setup.exe 运行安装（或下载便携版 Claude-Shield-v5.0.9-Windows-x64.zip）。
 2. 如遇 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」并授权安装内核级 WFP 防泄露服务。
 3. 通过 5 步引导向导一键净尘并开启防护。卸载：在 App「向导与卸载」或 Windows「设置 → 应用」中完整卸载还原（自动清理 WFP 规则与服务）。
 
 ### Android / iOS 移动端
-1. Android：官网扫码或直接下载已签名校验的 Claude-Shield-v5.0.8-Android.apk 安装；保留现有代理 VPN，使用内置 5 大客户端防泄露规则导出、通知栏切网雷达与 Aegis 隔离浏览器。
-2. iOS 17+：官网扫码或直接下载开源未签名包 Claude-Shield-v5.0.8-iOS-unsigned.ipa，通过 AltStore / SideStore / TrollStore 自签安装；配合 Apple 快捷指令「先检后开」门禁与 iOS 17 物理多容器 Aegis 使用。
+1. Android：官网扫码或直接下载已签名校验的 Claude-Shield-v5.0.9-Android.apk 安装；保留现有代理 VPN，使用内置 5 大客户端防泄露规则导出、通知栏切网雷达与 Aegis 隔离浏览器。
+2. iOS 17+：官网扫码或直接下载开源未签名包 Claude-Shield-v5.0.9-iOS-unsigned.ipa，通过 AltStore / SideStore / TrollStore 自签安装；配合 Apple 快捷指令「先检后开」门禁与 iOS 17 物理多容器 Aegis 使用。
 
 ## 命令行
 
