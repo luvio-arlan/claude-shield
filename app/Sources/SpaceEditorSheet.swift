@@ -372,6 +372,17 @@ struct SpaceEditorSheet: View {
 
             exitVerificationStrip
 
+            if let m = measured.value, m.ok, m.proxy_port == parsedDraftPort,
+               let burnedMatch = m.burned_match, let burnedDetail = m.burned_detail {
+                ShieldAnnouncementBanner(
+                    icon: burnedMatch == "exact" ? "flame.fill" : "exclamationmark.triangle.fill",
+                    title: burnedMatch == "exact" ? "该出口 IP 曾用于净尘换新（已烧脏）" : "该出口与近期净尘的旧出口同属 /24 网段",
+                    detail: burnedDetail,
+                    tone: burnedMatch == "exact" ? .danger : .warn,
+                    palette: palette
+                )
+            }
+
             if !sharedExitPeerNames.isEmpty {
                 ShieldAnnouncementBanner(
                     icon: "person.2.fill",

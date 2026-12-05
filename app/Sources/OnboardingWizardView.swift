@@ -638,6 +638,7 @@ struct OnboardingWizardView: View {
                     checkedNewIP: $purify.checkedNewIP,
                     checkedPayment: $purify.checkedNewPayment,
                     checkedPhoneEmail: $purify.checkedNewPhoneEmail,
+                    checkedWarmupPace: $purify.checkedWarmupPace,
                     palette: palette
                 )
             }

@@ -46,10 +46,11 @@ final class SpacePurifyState: ObservableObject {
     @Published var exitApplied: Bool = false
     @Published var exitFeedback: String?
 
-    // Stage 4: Honest 4-item external checklist
+    // Stage 4: Honest 5-item external & new-account checklist
     @Published var checkedNewIP: Bool = false
     @Published var checkedNewPayment: Bool = false
     @Published var checkedNewPhoneEmail: Bool = false
+    @Published var checkedWarmupPace: Bool = false
 
     /// Tracks whether purification completed cleanly in Onboarding (to show reassurance banner in next step).
     @Published var purifiedInOnboarding: Bool = false
@@ -65,12 +66,19 @@ final class SpacePurifyState: ObservableObject {
         executionReport?.previous_expected_ip ?? scanReport?.last_purified_from_ip ?? scanReport?.expected_ip
     }
 
+    var isMeasuredExitBurnedExact: Bool {
+        guard let m = measuredExit, m.ok else { return false }
+        return isMeasuredExitSameAsOld || m.burned_match == "exact"
+    }
+
+    var isMeasuredExitBurnedSubnet: Bool {
+        guard let m = measuredExit, m.ok, !isMeasuredExitBurnedExact else { return false }
+        return m.burned_match == "subnet24"
+    }
+
     var isMeasuredExitFresh: Bool {
         guard let m = measuredExit, m.ok, !m.exit_ip.isEmpty else { return false }
-        if let prev = previousIP, !prev.isEmpty, prev != "未配置" {
-            return m.exit_ip != prev
-        }
-        return true
+        return !isMeasuredExitBurnedExact && !isMeasuredExitBurnedSubnet
     }
 
     var isMeasuredExitSameAsOld: Bool {
@@ -101,6 +109,7 @@ final class SpacePurifyState: ObservableObject {
         checkedNewIP = false
         checkedNewPayment = false
         checkedNewPhoneEmail = false
+        checkedWarmupPace = false
     }
 
     func runScan(profileID: String? = nil) {
@@ -216,8 +225,12 @@ final class SpacePurifyState: ObservableObject {
             }
             if !m.ok {
                 self.exitFeedback = m.message.isEmpty ? "该节点未能通过出口校验，请换另一个支持地区的节点。" : m.message
-            } else if self.isMeasuredExitSameAsOld {
-                self.exitFeedback = "当前测出的出口仍是旧号使用过的 \(m.exit_ip)，建议在代理里换一个全新节点再测一次。"
+            } else if self.isMeasuredExitBurnedExact {
+                self.exitFeedback = m.burned_detail ?? "当前测出的出口仍是旧号使用过的 \(m.exit_ip)。同 IP 短期原地重开极易触发 1–2 小时封号逃逸二次收网，请换用全新出口节点。"
+                self.checkedNewIP = false
+            } else if self.isMeasuredExitBurnedSubnet {
+                self.exitFeedback = m.burned_detail ?? "当前测出的出口 \(m.exit_ip) 与近期净尘的旧出口同属 /24 网段，商业代理同段易被连带追踪，建议改用不同机房或 ISP 的干净节点。"
+                self.checkedNewIP = false
             } else if let owner = otherProfiles.first(where: { $0.id != editingID && $0.expected_ip == m.exit_ip })?.name {
                 self.exitFeedback = "当前测出的出口 \(m.exit_ip) 正在被「\(owner)」使用，净尘换新建议改用未关联其他空间的独立节点。"
                 self.checkedNewIP = true

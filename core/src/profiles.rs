@@ -603,6 +603,12 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
         if aegis_prof_dir.exists() {
             let _ = fs::remove_dir_all(&aegis_prof_dir);
         }
+        let cache_roots = crate::space_purify::allowed_roots_for_profile(cfg, &removed);
+        for cache_entry in crate::space_purify::scoped_cli_cache_entries(&cfg.home_dir, &removed.id) {
+            if let Ok(target) = crate::space_purify::SafePurifyTarget::resolve(&cache_roots, cache_entry) {
+                let _ = target.remove_safely();
+            }
+        }
     }
 
     ProfileActionOutcome {

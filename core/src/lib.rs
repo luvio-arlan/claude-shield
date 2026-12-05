@@ -41,6 +41,7 @@ pub mod proc_ancestry;
 pub mod proc_audit;
 pub mod profiles;
 pub mod proxy_gate;
+pub mod purify_history;
 pub mod purity;
 pub mod purity_fields;
 pub mod purity_intel;

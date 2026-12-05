@@ -13,8 +13,8 @@ use crate::profiles::{active_profile, desktop_user_data_dir, load_profiles, Iden
 use crate::space_purify::{
     claude_json_backup_paths, compute_contamination_score, load_last_purified_ip,
     load_pending_webkit_purges, measure_path_stats, primary_cli_aux_paths, scan_headline,
-    sha256_hex_prefix8, EnvSecretWarning, PurifyCategoryReport, PurifyItem, PurifyScanReport,
-    PRESERVABLE_CLI_DIRS, PRESERVABLE_CLI_FILES,
+    scoped_cli_cache_entries, sha256_hex_prefix8, EnvSecretWarning, PurifyCategoryReport,
+    PurifyItem, PurifyScanReport, PRESERVABLE_CLI_DIRS, PRESERVABLE_CLI_FILES,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -77,6 +77,7 @@ pub fn keychain_services_for_profile(cfg: &ShieldConfig, profile: &IdentityProfi
     if profile.is_primary {
         vec![
             ("Claude Code-credentials".to_string(), "Claude Code 终端登录凭据".to_string()),
+            ("Claude Code-write-check".to_string(), "Claude Code 钥匙串写入探针".to_string()),
             ("Claude Safe Storage".to_string(), "Claude 桌面版加密存储密钥".to_string()),
         ]
     } else {
@@ -239,15 +240,15 @@ fn scan_aegis_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (Purify
 }
 
 #[cfg(unix)] pub fn find_aegis_webkit_store_dir(home: &Path, store_uuid: &str) -> Option<PathBuf> {
-    let base = home
-        .join("Library/WebKit")
-        .join(AEGIS_BUNDLE_ID)
-        .join("WebsiteData/DataStores");
-    let rd = fs::read_dir(&base).ok()?;
-    for entry in rd.flatten() {
-        let name = entry.file_name();
-        if name.to_string_lossy().eq_ignore_ascii_case(store_uuid) {
-            return Some(entry.path());
+    let webkit_root = home.join("Library/WebKit").join(AEGIS_BUNDLE_ID);
+    // macOS 14+/15+ WebKit stores custom WKWebsiteDataStore(forIdentifier:) under `WebsiteDataStore/<uuid>`,
+    // while older builds used `WebsiteData/DataStores/<uuid>`. Check both.
+    for rel in ["WebsiteDataStore", "WebsiteData/DataStores"] {
+        let Ok(rd) = fs::read_dir(webkit_root.join(rel)) else { continue };
+        for entry in rd.flatten() {
+            if entry.file_name().to_string_lossy().eq_ignore_ascii_case(store_uuid) {
+                return Some(entry.path());
+            }
         }
     }
     None
@@ -266,6 +267,12 @@ fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Purif
             ("IndexedDB", "桌面版 IndexedDB 离线库"),
             ("Network/TransportSecurity", "桌面版 HSTS 传输状态指纹"),
             ("Network/Trust Tokens", "桌面版 Trust Tokens 令牌库"),
+            ("ant-did", "桌面版设备唯一标识（ant-did）"),
+            ("ant-device-registry.json", "桌面版设备注册表"),
+            ("ccd-ids.json", "桌面版会话盐值标识"),
+            ("buddy-tokens.json", "桌面版伴随令牌"),
+            ("claude-code-sessions", "桌面版内置 Code 账号会话目录"),
+            ("scratch-workspaces", "桌面版旧账号 UUID 工作区"),
         ];
         let mut t1_bytes = 0u64;
         let mut t1_hits = 0u32;
@@ -302,21 +309,36 @@ fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Purif
         }
     }
 
-    // Primary space also owns macOS system caches & HTTPStorages for Claude Desktop
+    // Primary space also owns Claude-3p, macOS system caches, ByHost plists & HTTPStorages
     if profile.is_primary {
         let mut sys_bytes = 0u64;
         let mut sys_count = 0u32;
         for path in primary_desktop_aux_paths(&cfg.home_dir) {
             let (b, c) = measure_path_stats(&path);
-            if c > 0 {
-                sys_bytes = sys_bytes.saturating_add(b);
-                sys_count = sys_count.saturating_add(1);
+            if c == 0 {
+                continue;
             }
+            if path.file_name().and_then(|n| n.to_str()) == Some("Claude-3p")
+                && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
+                    == Some("Application Support")
+            {
+                items.push(PurifyItem {
+                    id: "desktop_claude_3p".to_string(),
+                    label: "Claude-3p 历史桌面容器（含独立 Cookie 与设备标识）".to_string(),
+                    tier: 1,
+                    bytes: b,
+                    count: c,
+                    kind: "desktop".to_string(),
+                });
+                continue;
+            }
+            sys_bytes = sys_bytes.saturating_add(b);
+            sys_count = sys_count.saturating_add(1);
         }
         if sys_count > 0 {
             items.push(PurifyItem {
                 id: "desktop_system_caches".to_string(),
-                label: format!("系统级桌面端缓存与偏好状态（{} 处）", sys_count),
+                label: format!("系统级桌面端缓存、日志与偏好状态（{} 处）", sys_count),
                 tier: 2,
                 bytes: sys_bytes,
                 count: sys_count,
@@ -339,6 +361,7 @@ fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Purif
         home.join("Library/Caches"),
         home.join("Library/HTTPStorages"),
         home.join("Library/Preferences"),
+        home.join("Library/Preferences/ByHost"),
         home.join("Library/Saved Application State"),
     ];
     for dir in parents {
@@ -350,6 +373,27 @@ fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Purif
             }
         }
     }
+    for rel in [
+        "Library/Application Support/Claude-3p",
+        "Library/Logs/Claude-3p",
+        "Library/Caches/Claude",
+        "Library/Caches/Claude-3p",
+        "Library/Caches/claude-hostloop-plugins",
+    ] {
+        let p = home.join(rel);
+        if fs::symlink_metadata(&p).is_ok() {
+            found.push(p);
+        }
+    }
+    if let Ok(rd) = fs::read_dir(home.join("Library/Application Support/CrashReporter")) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("claude_") && name.ends_with(".plist") {
+                found.push(entry.path());
+            }
+        }
+    }
+    found.sort();
     found
 }
 
@@ -511,6 +555,27 @@ fn scan_cli_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (PurifyCa
                 kind: "cli".to_string(),
             });
         }
+    } else {
+        let scoped = scoped_cli_cache_entries(&cfg.home_dir, &profile.id);
+        let mut sc_bytes = 0u64;
+        let mut sc_count = 0u32;
+        for p in scoped {
+            let (b, c) = measure_path_stats(&p);
+            if c > 0 {
+                sc_bytes = sc_bytes.saturating_add(b);
+                sc_count = sc_count.saturating_add(1);
+            }
+        }
+        if sc_count > 0 {
+            items.push(PurifyItem {
+                id: "cli_scoped_caches".to_string(),
+                label: format!("当前空间在共享终端缓存中的残留目录（{} 处）", sc_count),
+                tier: 2,
+                bytes: sc_bytes,
+                count: sc_count,
+                kind: "cli".to_string(),
+            });
+        }
     }
 
     let summary = if items.is_empty() {
@@ -667,127 +732,5 @@ pub fn short_uuid(uuid: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::profiles::DEFAULT_PRIMARY_STORE_UUID;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_cfg(tag: &str) -> ShieldConfig {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let home = std::env::temp_dir().join(format!("cs-purify-scan-{}-{}", tag, nanos));
-        fs::create_dir_all(home.join(".config/claude-guard")).unwrap();
-        let mut cfg = ShieldConfig::from_home(home);
-        cfg.expected_ip = "45.77.12.34".to_string();
-        cfg.proxy_port = 7897;
-        cfg.target_tz = "America/Los_Angeles".to_string();
-        cfg
-    }
-
-    #[test]
-    fn clean_home_scores_zero_and_env_audit_never_leaks_secret_values() {
-        let cfg = temp_cfg("clean");
-        let report = scan_space_traces(&cfg, None);
-        assert_eq!(report.risk_score, 0);
-        assert_eq!(report.risk_grade, "clean");
-        assert_eq!(report.total_items, 0);
-
-        // Write a .zshrc containing a mock API key and ensure secret never appears in JSON.
-        let secret = "sk-ant-api03-SUPERSECRET-NEVER-LEAK-998877";
-        fs::write(
-            cfg.home_dir.join(".zshrc"),
-            format!("# comment\nexport ANTHROPIC_API_KEY=\"{}\"\n", secret),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            fs::create_dir_all(cfg.home_dir.join(".config/fish")).unwrap();
-            fs::write(cfg.home_dir.join(".config/fish/config.fish"), format!("set -gx CLAUDE_CODE_OAUTH_TOKEN {}\n", secret)).unwrap();
-        }
-        #[cfg(windows)]
-        {
-            fs::create_dir_all(cfg.home_dir.join("Documents/PowerShell")).unwrap();
-            fs::write(cfg.home_dir.join("Documents/PowerShell/profile.ps1"), format!("$env:CLAUDE_CODE_OAUTH_TOKEN = \"{}\"\n", secret)).unwrap();
-        }
-        let report2 = scan_space_traces(&cfg, None);
-        assert_eq!(report2.env_warnings.len(), 2);
-        assert!(report2.env_warnings.iter().any(|w| w.var_name == "ANTHROPIC_API_KEY" && w.line_number == 2));
-        assert!(report2.env_warnings.iter().any(|w| w.var_name == "CLAUDE_CODE_OAUTH_TOKEN"));
-        let serialized = serde_json::to_string(&report2).unwrap();
-        assert!(!serialized.contains(secret));
-        let _ = fs::remove_dir_all(&cfg.home_dir);
-    }
-
-    #[test]
-    fn scanner_detects_desktop_cli_aegis_and_preservable_assets() {
-        let cfg = temp_cfg("dirty");
-        let desk = desktop_dir_for_profile(&cfg,&active_profile(&cfg)).join("Network");
-        fs::create_dir_all(&desk).unwrap();
-        fs::write(desk.join("Cookies"), vec![1u8; 4096]).unwrap();
-
-        fs::write(
-            cfg.home_dir.join(".claude.json"),
-            r#"{"userID":"u-123","oauthAccount":{"emailAddress":"a@b.com"}}"#,
-        )
-        .unwrap();
-        let cli_dir = cfg.home_dir.join(".claude");
-        fs::create_dir_all(cli_dir.join("skills/my-skill")).unwrap();
-        fs::create_dir_all(cli_dir.join("statsig")).unwrap();
-        fs::write(cli_dir.join("CLAUDE.md"), "# keep me").unwrap();
-        fs::write(cli_dir.join("skills/my-skill/SKILL.md"), "# skill").unwrap();
-        fs::write(cli_dir.join("statsig/cache.json"), "{}").unwrap();
-
-        #[cfg(windows)] let webkit=crate::platform::windows::aegis_win::profiles_root(&cfg.home_dir).join(DEFAULT_PRIMARY_STORE_UUID);
-        #[cfg(unix)] let webkit = cfg
-            .home_dir
-            .join("Library/WebKit/com.local.claude.shield.aegis/WebsiteData/DataStores")
-            .join(DEFAULT_PRIMARY_STORE_UUID);
-        fs::create_dir_all(&webkit).unwrap();
-        fs::write(webkit.join("cookies.db"), vec![2u8; 2048]).unwrap();
-
-        let report = scan_space_traces(&cfg, None);
-        assert!(report.risk_score >= 60);
-        assert_eq!(report.risk_grade, "critical");
-        assert!(report.tier1_items >= 3);
-        assert!(report.preservable_assets.iter().any(|s| s == "CLAUDE.md"));
-        assert!(report.preservable_assets.iter().any(|s| s == "skills/"));
-        let _ = fs::remove_dir_all(&cfg.home_dir);
-    }
-
-    #[test]
-    fn purify_scans_and_wipes_claude_json_backups_aux_caches_and_ide_storage() {
-        let cfg = temp_cfg("backups-ide");
-        fs::write(cfg.home_dir.join(".claude.json.backup"), r#"{"userID":"old-1"}"#).unwrap();
-        fs::write(cfg.home_dir.join(".claude.json.backup.1700000"), r#"{"userID":"old-2"}"#).unwrap();
-        let cli_dir = cfg.home_dir.join(".claude");
-        fs::create_dir_all(&cli_dir).unwrap();
-        fs::write(cli_dir.join("CLAUDE.md"), "# keep").unwrap();
-        #[cfg(unix)]
-        let (aux, ide) = (
-            cfg.home_dir.join(".cache/claude-cli-nodejs"),
-            cfg.home_dir.join("Library/Application Support/Code/User/globalStorage/anthropic.claude-code"),
-        );
-        #[cfg(windows)]
-        let (aux, ide) = (
-            crate::platform::windows::app_data(&cfg.home_dir, true).join("claude-cli-nodejs"),
-            crate::platform::windows::app_data(&cfg.home_dir, false).join("Code/User/globalStorage/anthropic.claude-code"),
-        );
-        fs::create_dir_all(&aux).unwrap();
-        fs::write(aux.join("session.log"), "trace").unwrap();
-        fs::create_dir_all(&ide).unwrap();
-        fs::write(ide.join("state.vscdb"), "old-state").unwrap();
-
-        let pre = scan_space_traces(&cfg, None);
-        let cli_cat = pre.categories.iter().find(|c| c.id == "cli").expect("cli cat");
-        assert!(cli_cat.items.iter().any(|i| i.id == "cli_json_backups" && i.count == 2));
-        assert!(cli_cat.items.iter().any(|i| i.id == "cli_ide_extension"));
-        assert!(cli_cat.items.iter().any(|i| i.id == "cli_aux_caches"));
-
-        let res = crate::space_purify_exec::execute_space_purify(&cfg, &crate::space_purify::PurifyOptions::default());
-        assert!(res.verified_clean, "residuals={:?}", res.residuals);
-        assert!(!cfg.home_dir.join(".claude.json.backup").exists());
-        assert!(!cfg.home_dir.join(".claude.json.backup.1700000").exists());
-        assert!(!aux.exists() && !ide.exists());
-        assert_eq!(fs::read_to_string(cli_dir.join("CLAUDE.md")).unwrap(), "# keep");
-        let _ = fs::remove_dir_all(&cfg.home_dir);
-    }
-}
+#[path = "space_purify_tests.rs"]
+mod tests;

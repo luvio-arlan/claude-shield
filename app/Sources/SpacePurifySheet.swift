@@ -265,11 +265,19 @@ struct SpacePurifySheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("当前探测新出口")
                         .font(ShieldType.caption2Medium)
-                        .foregroundColor(purify.isMeasuredExitFresh ? palette.safeGreen : palette.subtleLabelColor)
+                        .foregroundColor(
+                            purify.isMeasuredExitFresh
+                                ? palette.safeGreen
+                                : (purify.isMeasuredExitBurnedExact ? palette.dangerRed : palette.subtleLabelColor)
+                        )
                     if let m = purify.measuredExit, m.ok {
                         Text("\(m.exit_ip)\(m.country_code.isEmpty ? "" : " · \(m.country_code)")")
                             .font(ShieldType.monoBody)
-                            .foregroundColor(purify.isMeasuredExitFresh ? palette.safeGreen : palette.warnAmber)
+                            .foregroundColor(
+                                purify.isMeasuredExitFresh
+                                    ? palette.safeGreen
+                                    : (purify.isMeasuredExitBurnedExact ? palette.dangerRed : palette.warnAmber)
+                            )
                     } else {
                         Text("尚未探测")
                             .font(ShieldType.body2Medium)
@@ -284,7 +292,9 @@ struct SpacePurifySheet: View {
                         .strokeBorder(
                             purify.isMeasuredExitFresh
                                 ? palette.safeGreen.opacity(0.45)
-                                : (purify.isMeasuredExitSameAsOld ? palette.warnAmber.opacity(0.45) : Color.clear),
+                                : (purify.isMeasuredExitBurnedExact
+                                    ? palette.dangerRed.opacity(0.55)
+                                    : (purify.isMeasuredExitBurnedSubnet ? palette.warnAmber.opacity(0.45) : Color.clear)),
                             lineWidth: 1
                         )
                 )
@@ -362,12 +372,20 @@ struct SpacePurifySheet: View {
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.recessedTray))
             }
 
+            ShieldStatusLine(
+                tone: .info,
+                text: "优先选用 A/S 级原生或独享干净节点，避开刚净尘的旧 IP 及同 /24 商业代理网段",
+                palette: palette
+            )
+
             if let feedback = purify.exitFeedback {
                 ShieldAnnouncementBanner(
-                    icon: "exclamationmark.triangle.fill",
-                    title: purify.isMeasuredExitSameAsOld ? "出口与净尘前相同" : "出口核验提示",
+                    icon: purify.isMeasuredExitBurnedExact ? "flame.fill" : "exclamationmark.triangle.fill",
+                    title: purify.isMeasuredExitBurnedExact
+                        ? "该出口 IP 已烧脏，禁止原地重开"
+                        : (purify.isMeasuredExitBurnedSubnet ? "同 /24 网段风险提示" : "出口核验提示"),
                     detail: feedback,
-                    tone: .warn,
+                    tone: purify.isMeasuredExitBurnedExact ? .danger : .warn,
                     palette: palette
                 )
             }
@@ -430,6 +448,7 @@ struct SpacePurifySheet: View {
                 checkedNewIP: $purify.checkedNewIP,
                 checkedPayment: $purify.checkedNewPayment,
                 checkedPhoneEmail: $purify.checkedNewPhoneEmail,
+                checkedWarmupPace: $purify.checkedWarmupPace,
                 palette: palette
             )
         }
@@ -499,9 +518,13 @@ struct SpacePurifySheet: View {
                 }
                 Spacer()
                 ShieldPrimaryButton(
-                    title: purify.isMeasuredExitFresh ? "绑定这个全新出口" : "先探测全新出口",
-                    icon: "checkmark.shield.fill",
-                    isEnabled: purify.measuredExit?.ok == true && !purify.isMeasuringExit,
+                    title: purify.isMeasuredExitBurnedExact
+                        ? "不能复用旧出口，请换节点"
+                        : (purify.isMeasuredExitBurnedSubnet
+                            ? "仍要绑定这个同段出口"
+                            : (purify.isMeasuredExitFresh ? "绑定这个全新出口" : "先探测全新出口")),
+                    icon: purify.isMeasuredExitBurnedExact ? "nosign" : "checkmark.shield.fill",
+                    isEnabled: purify.measuredExit?.ok == true && !purify.isMeasuringExit && !purify.isMeasuredExitBurnedExact,
                     height: 34,
                     palette: palette
                 ) {

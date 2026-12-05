@@ -128,10 +128,21 @@ def check_space_purify_contract(errors: list[str]) -> None:
     if "is_real_home(cfg)" not in scan_p or "is_real_home(cfg)" not in exec_p:
         errors.append(fail("PURIFY_HERMETIC_REAL_HOME", "space_purify_scan.rs or space_purify_exec.rs lacks `is_real_home(cfg)` guards.", "Gate Keychain, process kill, and Aegis --purge-store behind `aegis_install::is_real_home(cfg)` so tests stay hermetic."))
 
-    # 1b. Backup & IDE/cache coverage: Space Purify must scan and wipe `.claude.json.backup*` & aux/IDE traces.
-    for helper in ("claude_json_backup_paths", "primary_cli_aux_paths"):
+    # 1b. Backup, IDE, Claude-3p, deep cache & WebKit coverage: Space Purify must scan and wipe all leaked surfaces.
+    for helper in ("claude_json_backup_paths", "primary_cli_aux_paths", "scoped_cli_cache_entries"):
         if helper not in scan_p or helper not in exec_p:
-            errors.append(fail("PURIFY_BACKUP_AND_IDE_COVERAGE", f"space_purify_scan.rs or space_purify_exec.rs lost `{helper}`.", f"Wire `{helper}` into both scan and SafePurifyTarget execution so auto-backups and IDE traces are never left behind."))
+            errors.append(fail("PURIFY_BACKUP_AND_IDE_COVERAGE", f"space_purify_scan.rs or space_purify_exec.rs lost `{helper}`.", f"Wire `{helper}` into both scan and SafePurifyTarget execution so auto-backups, IDE traces and per-space caches are never left behind."))
+    for needle in ("Claude-3p", "claude-hostloop-plugins", "WebsiteDataStore", "ant-did"):
+        if needle not in scan_p:
+            errors.append(fail("PURIFY_DEEP_CACHE_AND_3P_COVERAGE", f"space_purify_scan.rs lost `{needle}` coverage.", f"Keep `{needle}` in Space Purify scan & cleanup so historical Desktop/WebKit/device traces are wiped."))
+
+    # 1c. Anti-Ban-Evasion & 72h New-Account Warmup Guard (distilled from real re-ban post-mortems).
+    exit_rs = _read(src / "space_exit.rs").split("#[cfg(test)]", 1)[0]
+    usage_rs = _read(src / "usage_guard.rs").split("#[cfg(test)]", 1)[0]
+    if "record_purify_event(" not in exec_p or "check_burned_exit(" not in exit_rs or "!purify.isMeasuredExitBurnedExact" not in sheet_sw:
+        errors.append(fail("PURIFY_BURNED_IP_ANTI_EVASION", "Burned-IP /24 ledger or exact-reuse block is missing.", "Record burned IPs in space_purify_exec.rs, check them in space_exit.rs, and disable binding in SpacePurifySheet.swift when `isMeasuredExitBurnedExact`."))
+    if "warmup_elapsed_hours(" not in usage_rs or "72 小时" not in vis_sw or "设备信息" not in vis_sw:
+        errors.append(fail("PURIFY_WARMUP_GUARD", "72-hour new-account warmup guard or UI reminder is missing.", "Keep `warmup_elapsed_hours` in core/src/usage_guard.rs and the 72h warmup + device telemetry reminder in SpacePurifyVisuals.swift."))
 
     # 2. Symlink-safe path jail: business logic must ONLY delete via SafePurifyTarget (never raw remove_dir_all/remove_file).
     if "symlink_metadata(" not in core_p or "Component::ParentDir" not in core_p:

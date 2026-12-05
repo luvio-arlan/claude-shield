@@ -43,6 +43,11 @@ pub struct SpaceExitMeasurement {
     pub detected_tz: String,
     pub isp: String,
     pub proxy_port: u16,
+    /// `"exact"` | `"subnet24"` when this exit matches a recently purified (burned) IP or `/24` subnet.
+    #[serde(default)]
+    pub burned_match: Option<String>,
+    #[serde(default)]
+    pub burned_detail: Option<String>,
 }
 
 fn measured() -> &'static Mutex<HashMap<String, Instant>> {
@@ -78,7 +83,7 @@ pub fn guard_upsert(cfg: &ShieldConfig, id: Option<&str>, expected_ip: &str) -> 
 }
 
 fn fail(message: impl Into<String>, port: u16) -> SpaceExitMeasurement {
-    SpaceExitMeasurement { ok: false, message: message.into(), exit_ip: String::new(), country_code: String::new(), city: String::new(), detected_tz: String::new(), isp: String::new(), proxy_port: port }
+    SpaceExitMeasurement { ok: false, message: message.into(), exit_ip: String::new(), country_code: String::new(), city: String::new(), detected_tz: String::new(), isp: String::new(), proxy_port: port, burned_match: None, burned_detail: None }
 }
 
 /// Pure judgement of a measurement (unit-tested): reachable, the three points agree, and a
@@ -193,11 +198,23 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
             remember_measured(&ip);
             let tz = tz_opt.unwrap_or_default();
             let place = if city.is_empty() { country.clone() } else { format!("{} · {}", country, city) };
+            let burned = crate::purify_history::check_burned_exit(cfg, &ip);
             let message = match shared_exit_owners(cfg, editing_id, &ip) {
                 Some(owner) => format!("检测通过：出口 {}（{}）· 与「{}」共用出口", ip, place, owner),
                 None => format!("检测通过：出口 {}（{}）", ip, place),
             };
-            SpaceExitMeasurement { ok: true, message, exit_ip: ip, country_code: country, city, detected_tz: tz, isp, proxy_port: port }
+            SpaceExitMeasurement {
+                ok: true,
+                message,
+                exit_ip: ip,
+                country_code: country,
+                city,
+                detected_tz: tz,
+                isp,
+                proxy_port: port,
+                burned_match: burned.as_ref().map(|b| b.kind.to_string()),
+                burned_detail: burned.map(|b| b.detail),
+            }
         }
         Err(why) => fail(why, port),
     }

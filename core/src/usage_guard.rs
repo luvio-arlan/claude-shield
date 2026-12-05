@@ -28,6 +28,19 @@ pub const KIND_BURST: &str = "burst";
 pub const STRICT_FILE: &str = "usage_guard_strict";
 /// Output tokens in a rolling hour above which usage no longer looks like a person typing.
 pub const BURST_OUTPUT_TOKENS_PER_HOUR: u64 = 600_000;
+pub const BURST_CACHE_TOKENS_PER_HOUR: u64 = 60_000_000;
+pub const BURST_TURNS_PER_HOUR: u32 = 350;
+/// Tightened thresholds during the 72-hour warmup window after Space Purify (new-account trust score).
+pub const WARMUP_OUTPUT_TOKENS_PER_HOUR: u64 = 150_000;
+pub const WARMUP_CACHE_TOKENS_PER_HOUR: u64 = 25_000_000;
+pub const WARMUP_TURNS_PER_HOUR: u32 = 150;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HourlyUsageStats {
+    pub output_tokens: u64,
+    pub cache_tokens: u64,
+    pub turns: u32,
+}
 
 #[cfg(target_os = "macos")]
 const MAX_ANCESTRY_DEPTH: usize = 10;
@@ -348,22 +361,70 @@ pub fn orchestrated_finding(pid: &str, driver: &str, concurrent: u32) -> UsageFi
 }
 
 pub fn burst_finding(tokens: u64) -> UsageFinding {
-    let wan = (tokens as f64 / 10_000.0).round() as u64;
-    UsageFinding {
-        kind: KIND_BURST.into(),
-        pids: vec![],
-        driver: String::new(),
-        title: "最近一小时用量明显偏高".into(),
-        detail: format!(
-            "最近一小时 Claude 输出了约 {} 万 token，远高于正常手动使用的强度。建议放慢节奏，避免多个会话同时满负荷运行。",
-            wan
-        ),
+    burst_finding_for_stats(
+        HourlyUsageStats { output_tokens: tokens, cache_tokens: 0, turns: 0 },
+        None,
+    )
+}
+
+pub fn burst_finding_for_stats(stats: HourlyUsageStats, warmup_elapsed_hours: Option<u32>) -> UsageFinding {
+    let out_wan = (stats.output_tokens as f64 / 10_000.0).round() as u64;
+    let cache_wan = (stats.cache_tokens as f64 / 10_000.0).round() as u64;
+    let mut metrics = vec![format!("输出约 {} 万 token", out_wan)];
+    if stats.turns > 0 {
+        metrics.push(format!("{} 次模型调用", stats.turns));
     }
+    if cache_wan >= 100 {
+        metrics.push(format!("约 {} 万缓存读写", cache_wan));
+    }
+    let summary = metrics.join("、");
+    if let Some(hours) = warmup_elapsed_hours {
+        let h_label = if hours == 0 {
+            "净尘后首小时".to_string()
+        } else {
+            format!("净尘后第 {} 小时", hours)
+        };
+        UsageFinding {
+            kind: KIND_BURST.into(),
+            pids: vec![],
+            driver: String::new(),
+            title: format!("新号养号期用量偏高（{}）", h_label),
+            detail: format!(
+                "新号前 72 小时存在隐形信任门槛。最近一小时已达 {}，接近新号高危爆量区间。建议立刻放慢节奏，改用轻量对话与小步编辑，避免连续长上下文与频繁自动压缩。",
+                summary
+            ),
+        }
+    } else {
+        UsageFinding {
+            kind: KIND_BURST.into(),
+            pids: vec![],
+            driver: String::new(),
+            title: "最近一小时用量明显偏高".into(),
+            detail: format!(
+                "最近一小时 Claude 已达 {}，明显高于正常手动使用的强度。建议放慢节奏，避免多个会话同时满负荷运行或连续触发上下文压缩。",
+                summary
+            ),
+        }
+    }
+}
+
+pub fn check_burst_usage(stats: HourlyUsageStats, warmup_elapsed_hours: Option<u32>) -> Option<UsageFinding> {
+    let tripped = if warmup_elapsed_hours.is_some() {
+        stats.output_tokens >= WARMUP_OUTPUT_TOKENS_PER_HOUR
+            || stats.cache_tokens >= WARMUP_CACHE_TOKENS_PER_HOUR
+            || stats.turns >= WARMUP_TURNS_PER_HOUR
+    } else {
+        stats.output_tokens >= BURST_OUTPUT_TOKENS_PER_HOUR
+            || stats.cache_tokens >= BURST_CACHE_TOKENS_PER_HOUR
+            || stats.turns >= BURST_TURNS_PER_HOUR
+    };
+    tripped.then(|| burst_finding_for_stats(stats, warmup_elapsed_hours))
 }
 
 /// Build the report from the process sweep already taken by `audit_local_defenses`.
 pub fn evaluate(cfg: &ShieldConfig, procs: &ClaudeProcessInspection) -> UsageReport {
     let concurrent = concurrent_sessions(procs);
+    let active = crate::profiles::active_profile(cfg);
     let settings_billed = is_api_billed_in_config_dir(&claude_config_dir(cfg));
     let mut findings = Vec::new();
     for pid_str in &procs.headless_cli_pids {
@@ -375,13 +436,21 @@ pub fn evaluate(cfg: &ShieldConfig, procs: &ClaudeProcessInspection) -> UsageRep
             findings.push(orchestrated_finding(pid_str, &driver, concurrent));
         }
     }
-    let hourly = hourly_output_tokens(&projects_dir(cfg));
+    let stats = hourly_usage_stats(&projects_dir(cfg));
     if !settings_billed {
-        if let Some(t) = hourly.filter(|&t| t >= BURST_OUTPUT_TOKENS_PER_HOUR) {
-            findings.push(burst_finding(t));
+        if let Some(s) = stats {
+            let warmup_h = crate::purify_history::warmup_elapsed_hours(cfg, &active.id);
+            if let Some(finding) = check_burst_usage(s, warmup_h) {
+                findings.push(finding);
+            }
         }
     }
-    UsageReport { strict: strict_enabled(cfg), findings, hourly_output_tokens: hourly, concurrent_sessions: concurrent }
+    UsageReport {
+        strict: strict_enabled(cfg),
+        findings,
+        hourly_output_tokens: stats.map(|s| s.output_tokens),
+        concurrent_sessions: concurrent,
+    }
 }
 
 /// End the AI-driven processes in `pids` that a fresh sweep still confirms (PID reuse safe).
@@ -492,9 +561,9 @@ struct BurstState {
     root: PathBuf,
     last_eval: Option<Instant>,
     cursors: HashMap<PathBuf, u64>,
-    /// message id → (unix ts, output tokens); a message is logged once per content block.
-    messages: HashMap<String, (i64, u64)>,
-    value: Option<u64>,
+    /// message id → (unix ts, output tokens, cache tokens); a message is logged once per content block.
+    messages: HashMap<String, (i64, u64, u64)>,
+    value: Option<HourlyUsageStats>,
 }
 
 fn burst_state() -> &'static Mutex<BurstState> {
@@ -502,7 +571,7 @@ fn burst_state() -> &'static Mutex<BurstState> {
     S.get_or_init(|| Mutex::new(BurstState::default()))
 }
 
-fn hourly_output_tokens(root: &Path) -> Option<u64> {
+fn hourly_usage_stats(root: &Path) -> Option<HourlyUsageStats> {
     let mut st = burst_state().lock().ok()?;
     if st.root != root {
         *st = BurstState { root: root.to_path_buf(), ..BurstState::default() };
@@ -538,7 +607,7 @@ fn recent_transcripts(root: &Path, cutoff: SystemTime) -> Vec<(PathBuf, u64)> {
     out
 }
 
-fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<u64> {
+fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsageStats> {
     if fs::read_dir(root).is_err() { return None; }
     let cutoff = SystemTime::now() - Duration::from_secs(BURST_WINDOW_SECS as u64 + 120);
     let files = recent_transcripts(root, cutoff);
@@ -573,23 +642,34 @@ fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<u64> {
             }
         }
         for line in body.split(|&b| b == b'\n') {
-            if let Some((id, ts, tokens)) = parse_usage_line(line) {
+            if let Some((id, ts, tokens, cache_tokens)) = parse_usage_line(line) {
                 if ts <= now + 60 && now - ts <= BURST_WINDOW_SECS {
-                    let e = st.messages.entry(id).or_insert((ts, 0));
+                    let e = st.messages.entry(id).or_insert((ts, 0, 0));
                     e.1 = e.1.max(tokens);
+                    e.2 = e.2.max(cache_tokens);
                 }
             }
         }
         st.cursors.insert(path.clone(), start + last_nl as u64 + 1);
     }
-    st.messages.retain(|_, (ts, _)| *ts <= now + 60 && now - *ts <= BURST_WINDOW_SECS);
+    st.messages.retain(|_, (ts, _, _)| *ts <= now + 60 && now - *ts <= BURST_WINDOW_SECS);
     let live: std::collections::HashSet<&PathBuf> = files.iter().map(|(p, _)| p).collect();
     st.cursors.retain(|p, _| live.contains(p));
-    Some(st.messages.values().map(|(_, t)| *t).sum())
+    let mut output_tokens = 0u64;
+    let mut cache_tokens = 0u64;
+    for (_, out, cache) in st.messages.values() {
+        output_tokens = output_tokens.saturating_add(*out);
+        cache_tokens = cache_tokens.saturating_add(*cache);
+    }
+    Some(HourlyUsageStats {
+        output_tokens,
+        cache_tokens,
+        turns: st.messages.len() as u32,
+    })
 }
 
-/// `(message id, unix ts, output tokens)` of an assistant transcript line, cheap pre-filter first.
-pub fn parse_usage_line(line: &[u8]) -> Option<(String, i64, u64)> {
+/// `(message id, unix ts, output tokens, cache tokens)` of an assistant transcript line.
+pub fn parse_usage_line(line: &[u8]) -> Option<(String, i64, u64, u64)> {
     const NEEDLE: &[u8] = b"\"output_tokens\"";
     if line.len() < NEEDLE.len() || !line.windows(NEEDLE.len()).any(|w| w == NEEDLE) {
         return None;
@@ -600,193 +680,14 @@ pub fn parse_usage_line(line: &[u8]) -> Option<(String, i64, u64)> {
     }
     let msg = v.get("message")?;
     let id = msg.get("id").and_then(|x| x.as_str())?.to_string();
-    let tokens = msg.pointer("/usage/output_tokens").and_then(|x| x.as_u64())?;
+    let usage = msg.get("usage")?;
+    let tokens = usage.get("output_tokens").and_then(|x| x.as_u64())?;
+    let cache_read = usage.get("cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+    let cache_create = usage.get("cache_creation_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
     let ts = chrono::DateTime::parse_from_rfc3339(v.get("timestamp")?.as_str()?).ok()?.timestamp();
-    Some((id, ts, tokens))
+    Some((id, ts, tokens, cache_read.saturating_add(cache_create)))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn v(xs: &[&str]) -> Vec<String> {
-        xs.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn headless_detection_covers_print_flag_and_sdk_entrypoint() {
-        let env = v(&["HOME=/Users/x"]);
-        assert!(is_headless_invocation(&v(&["claude", "-p", "hi"]), &env));
-        assert!(is_headless_invocation(&v(&["claude", "--model", "opus", "--print", "hi"]), &env));
-        assert!(is_headless_invocation(&v(&["claude"]), &v(&["CLAUDE_CODE_ENTRYPOINT=sdk-cli"])));
-        assert!(is_headless_invocation(&v(&["claude"]), &v(&["CLAUDE_CODE_ENTRYPOINT=sdk-ts"])));
-        // Interactive / desktop Code tab sessions are not headless.
-        assert!(!is_headless_invocation(&v(&["claude"]), &env));
-        assert!(!is_headless_invocation(
-            &v(&["claude", "--output-format", "stream-json", "--input-format", "stream-json"]),
-            &v(&["CLAUDE_CODE_ENTRYPOINT=claude-desktop"])
-        ));
-        // `-p` after `--` is a prompt word, not the flag; argv[0] is never a flag.
-        assert!(!is_headless_invocation(&v(&["claude", "--", "-p"]), &env));
-        assert!(!is_headless_invocation(&v(&["-p"]), &env));
-    }
-
-    #[test]
-    fn api_key_or_cloud_billing_is_never_flagged() {
-        let args = v(&["claude", "-p", "x"]);
-        assert!(is_subscription_headless(&args, &v(&["PATH=/bin"])));
-        assert!(!is_subscription_headless(&args, &v(&["ANTHROPIC_API_KEY=sk-ant-api03-x"])));
-        assert!(!is_subscription_headless(&args, &v(&["CLAUDE_CODE_USE_BEDROCK=1"])));
-        // An empty key is not API billing.
-        assert!(is_subscription_headless(&args, &v(&["ANTHROPIC_API_KEY="])));
-    }
-
-    #[test]
-    fn ancestors_split_into_people_desktop_and_drivers() {
-        assert_eq!(classify_ancestor("/bin/zsh", None), Ancestor::Transparent);
-        assert_eq!(classify_ancestor("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", None), Ancestor::Human);
-        assert_eq!(classify_ancestor("/Applications/iTerm.app/Contents/MacOS/iTerm2", None), Ancestor::Human);
-        assert_eq!(
-            classify_ancestor("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)", None),
-            Ancestor::Human
-        );
-        assert_eq!(classify_ancestor("/Users/x/.local/apps/Claude.app/Contents/Helpers/disclaimer", None), Ancestor::ClaudeDesktop);
-        assert_eq!(classify_ancestor("/opt/homebrew/bin/gemini", None), Ancestor::Driver("Gemini".into()));
-        assert_eq!(classify_ancestor("/usr/bin/python3", None), Ancestor::Driver("Python 脚本".into()));
-        assert_eq!(classify_ancestor("/Users/x/.local/bin/claude", None), Ancestor::Driver("另一个 Claude 会话".into()));
-        assert_eq!(classify_ancestor("/opt/homebrew/bin/node", Some(&v(&["node", "/usr/local/bin/npx", "claude"]))), Ancestor::Transparent);
-        assert_eq!(classify_ancestor("/opt/homebrew/bin/node", Some(&v(&["node", "/tmp/agent.js"]))), Ancestor::Driver("Node 脚本".into()));
-    }
-
-    #[test]
-    fn api_billed_settings_json_recognizes_keys_and_cloud() {
-        assert!(is_api_billed_settings_json(r#"{"apiKeyHelper":"/usr/bin/get-key"}"#));
-        assert!(is_api_billed_settings_json(r#"{"env":{"ANTHROPIC_API_KEY":"sk-ant-x"}}"#));
-        assert!(is_api_billed_settings_json(r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"tok"}}"#));
-        assert!(is_api_billed_settings_json(r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":true}}"#));
-        assert!(is_api_billed_settings_json(r#"{"env":{"CLAUDE_CODE_USE_VERTEX":1}}"#));
-        assert!(is_api_billed_settings_json(r#"{"env":{"CLAUDE_CODE_USE_FOUNDRY":"1"}}"#));
-        assert!(!is_api_billed_settings_json(r#"{"apiKeyHelper":"","env":{"ANTHROPIC_API_KEY":""}}"#));
-        assert!(!is_api_billed_settings_json(r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":false}}"#));
-        assert!(!is_api_billed_settings_json("not json"));
-    }
-
-    #[test]
-    fn api_billed_config_dir_reads_settings_files() {
-        let dir = std::env::temp_dir().join(format!("cs-api-{}-{}", std::process::id(), crate::shield_events::now_ts()));
-        fs::create_dir_all(&dir).unwrap();
-        assert!(!is_api_billed_in_config_dir(&dir));
-        fs::write(dir.join("settings.local.json"), r#"{"env":{"ANTHROPIC_API_KEY":"sk-ant"}}"#).unwrap();
-        assert!(is_api_billed_in_config_dir(&dir));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn strict_cli_accepts_only_on_or_off() {
-        let cfg = ShieldConfig::from_home(std::env::temp_dir().join(format!("cs-strict-{}-{}", std::process::id(), crate::shield_events::now_ts())));
-        for bad in [&["strict"][..], &["strict", "onn"], &["strict", "1"]] {
-            assert_eq!(cli(&cfg, &v(bad))["ok"], serde_json::Value::Bool(false));
-        }
-        assert!(!cfg.config_dir.exists(), "invalid arguments must not write the setting");
-    }
-
-    #[test]
-    fn ancestor_fixes_cover_ide_terminals_and_js_drivers() {
-        use Ancestor::*;
-        assert_eq!(
-            classify_ancestor("/Applications/Antigravity.app/Contents/Resources/bin/language_server", None),
-            Driver("Antigravity".into())
-        );
-        assert_eq!(
-            classify_ancestor("/Applications/Antigravity.app/Contents/MacOS/Antigravity Helper", None),
-            Human
-        );
-        assert_eq!(classify_ancestor("/usr/local/bin/opencode-cli", None), Driver("OpenCode".into()));
-        assert_eq!(
-            classify_ancestor("/opt/homebrew/bin/node", Some(&v(&["node", "/x/@anthropic-ai/claude-code/cli.js"]))),
-            Driver("另一个 Claude 会话".into())
-        );
-        assert_eq!(
-            classify_ancestor("/Users/x/.local/share/claude/versions/2.0.1/claude", None),
-            Driver("另一个 Claude 会话".into())
-        );
-        assert_eq!(
-            classify_ancestor("/opt/homebrew/bin/node", Some(&v(&["node", "/usr/local/bin/gemini"]))),
-            Driver("Gemini".into())
-        );
-        assert_eq!(classify_ancestor("/opt/homebrew/bin/node", Some(&v(&["node", "npx", "claude"]))), Transparent);
-    }
-
-    #[test]
-    fn driver_decision_stops_at_first_decisive_ancestor() {
-        use Ancestor::*;
-        // Terminal → zsh → claude -p: a person.
-        assert_eq!(decide_driver(&[Transparent, Human]), None);
-        // Desktop Code tab: first-party.
-        assert_eq!(decide_driver(&[ClaudeDesktop]), None);
-        // Gemini → zsh → claude -p (the reported ban case).
-        assert_eq!(decide_driver(&[Transparent, Driver("Gemini".into())]), Some("Gemini".into()));
-        // A desktop Claude session shelling out to `claude -p`: Claude drives Claude.
-        assert_eq!(
-            decide_driver(&[Transparent, Driver("另一个 Claude 会话".into()), ClaudeDesktop]),
-            Some("另一个 Claude 会话".into())
-        );
-        // Detached job gets an explicit driver at the root of the chain.
-        assert_eq!(decide_driver(&[Transparent, Driver("后台任务".into())]), Some("后台任务".into()));
-        // Empty chain or shells only: inconclusive, never an invented driver.
-        assert_eq!(decide_driver(&[Transparent]), None);
-        assert_eq!(decide_driver(&[]), None);
-    }
-
-    #[test]
-    fn findings_use_plain_copy_and_count_other_sessions() {
-        let f = orchestrated_finding("4242", "Gemini", 3);
-        assert_eq!(f.kind, KIND_ORCHESTRATED);
-        assert_eq!(f.pids, vec!["4242".to_string()]);
-        assert!(f.detail.contains("同时还有 2 个 Claude 会话"), "{}", f.detail);
-        assert!(f.detail.contains("由 Gemini 启动") && f.title.starts_with("Gemini 正在"), "{}", f.detail);
-        assert!(orchestrated_finding("1", "Python 脚本", 1).detail.contains("由 Python 脚本启动"));
-        assert!(!orchestrated_finding("1", "Gemini", 1).detail.contains("同时还有"));
-        assert!(burst_finding(729_000).detail.contains("约 73 万 token"));
-        for s in [&f.title, &f.detail] {
-            assert!(!s.contains('!') && !s.contains('！'), "no bang copy: {s}");
-            assert!(!s.contains("保证"), "never promise safety: {s}");
-        }
-    }
-
-    #[test]
-    fn usage_lines_parse_and_ignore_noise() {
-        let line = br#"{"type":"assistant","timestamp":"2026-12-04T14:50:01.082Z","message":{"id":"msg_1","usage":{"input_tokens":2,"output_tokens":1832}}}"#;
-        let (id, ts, t) = parse_usage_line(line).expect("parse");
-        assert_eq!((id.as_str(), t), ("msg_1", 1832));
-        assert_eq!(ts, 1_796_395_801);
-        assert!(parse_usage_line(br#"{"type":"user","message":{"content":"output_tokens"}}"#).is_none());
-        assert!(parse_usage_line(b"not json \"output_tokens\"").is_none());
-        assert!(parse_usage_line(b"").is_none());
-    }
-
-    #[test]
-    fn hourly_scan_is_incremental_deduplicated_and_windowed() {
-        let root = std::env::temp_dir().join(format!("cs-usage-{}-{}", std::process::id(), crate::shield_events::now_ts()));
-        let proj = root.join("-Users-x-proj");
-        fs::create_dir_all(&proj).unwrap();
-        let now = crate::shield_events::now_ts();
-        let iso = |ts: i64| chrono::DateTime::from_timestamp(ts, 0).unwrap().to_rfc3339();
-        let line = |id: &str, ts: i64, t: u64| {
-            format!(r#"{{"type":"assistant","timestamp":"{}","message":{{"id":"{}","usage":{{"output_tokens":{}}}}}}}"#, iso(ts), id, t)
-        };
-        let file = proj.join("s.jsonl");
-        // Same message logged twice (two content blocks) counts once; 2h-old and future messages are outside the window.
-        let body = format!("{}\n{}\n{}\n{}\n", line("a", now - 60, 500), line("a", now - 60, 500), line("old", now - 7200, 9_000), line("future", now + 600, 50_000));
-        fs::write(&file, body).unwrap();
-        let mut st = BurstState { root: root.clone(), ..BurstState::default() };
-        assert_eq!(scan_projects(&mut st, &root, now), Some(500));
-        // Append: only new bytes are read; a half-written line waits for the next pass.
-        let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
-        use std::io::Write;
-        write!(f, "{}\n{{\"type\":\"assist", line("b", now - 10, 700)).unwrap();
-        assert_eq!(scan_projects(&mut st, &root, now), Some(1200));
-        assert_eq!(scan_projects(&mut BurstState::default(), &root.join("missing"), now), None);
-        let _ = fs::remove_dir_all(&root);
-    }
-}
+#[path = "usage_guard_tests.rs"]
+mod tests;

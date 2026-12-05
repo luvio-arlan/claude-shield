@@ -381,6 +381,8 @@ export interface SpaceExitMeasurement {
   detected_tz: string;
   isp: string;
   proxy_port: number;
+  burned_match?: string | null;
+  burned_detail?: string | null;
 }
 
 // 28. ShieldEvent

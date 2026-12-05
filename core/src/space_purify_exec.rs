@@ -19,7 +19,7 @@ use crate::profiles::{load_profiles, rotate_profile_store_uuid};
 use crate::shield_events::{self, now_ts};
 use crate::space_purify::{
     allowed_roots_for_profile, claude_json_backup_paths, enqueue_pending_webkit_purge,
-    primary_cli_aux_paths, record_last_purified_ip, remove_pending_webkit_purge,
+    primary_cli_aux_paths, remove_pending_webkit_purge, scoped_cli_cache_entries,
     PurifyExecutionReport, PurifyInflightMarker, PurifyOptions, PurifyResidual, PurifyStepResult,
     SafePurifyTarget, PRESERVABLE_CLI_DIRS, PRESERVABLE_CLI_FILES, PURIFY_INFLIGHT_FILE,
 };
@@ -211,7 +211,7 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
 
     // Stage 6: Independent post-wipe forensic verification (zero-fake proof)
     let t5 = Instant::now();
-    record_last_purified_ip(cfg, &profile.id, &profile.expected_ip);
+    crate::purify_history::record_purify_event(cfg, &profile.id, &profile.name, &profile.expected_ip);
     invalidate_verified_exit_lease(cfg);
     // Convert paused:space_purify -> tripped_drift BEFORE clearing inflight so the gate stays
     // fail-closed until a verified exit passes, yet can never remain permanently wedged on CLI/wizard/close.
@@ -437,6 +437,8 @@ fn purify_cli_and_keychain(
         cli_targets.push(cfg.home_dir.join(".claude.json"));
         cli_targets.extend(claude_json_backup_paths(&cfg.home_dir));
         cli_targets.extend(primary_cli_aux_paths(&cfg.home_dir).into_iter().map(|(p, _)| p));
+    } else {
+        cli_targets.extend(scoped_cli_cache_entries(&cfg.home_dir, &profile.id));
     }
     cli_targets.extend(claude_json_backup_paths(&cli_dir));
     cli_targets.push(cli_dir.clone());

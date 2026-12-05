@@ -207,30 +207,75 @@ pub fn allowed_roots_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) 
             roots.push(crate::platform::windows::app_data(&cfg.home_dir, true));
         }
         roots.push(cfg.home_dir.join("Library/Application Support/Claude"));
+        roots.push(cfg.home_dir.join("Library/Application Support/Claude-3p"));
         roots.push(cfg.home_dir.join("Library/Application Support/Aegis"));
         roots.push(cfg.home_dir.join("Library/Caches"));
         roots.push(cfg.home_dir.join("Library/HTTPStorages"));
+        roots.push(cfg.home_dir.join("Library/Logs"));
         roots.push(cfg.home_dir.join("Library/Preferences"));
         roots.push(cfg.home_dir.join("Library/Saved Application State"));
         roots.push(cfg.home_dir.join(".claude"));
         roots.push(cfg.home_dir.clone());
     } else {
         roots.push(cfg.config_dir.join("profiles").join(&profile.id));
+        #[cfg(unix)]
+        {
+            roots.push(cfg.home_dir.join("Library/Caches/claude-cli-nodejs"));
+            roots.push(cfg.home_dir.join(".cache/claude-cli-nodejs"));
+        }
+        #[cfg(windows)]
+        roots.push(crate::platform::windows::app_data(&cfg.home_dir, true).join("claude-cli-nodejs"));
     }
     roots
 }
 
-/// Discover Claude Code `.claude.json.backup` / `.claude.json.backup.*` files in `dir`.
+/// Discover Claude Code `.claude.json.backup` / `.claude.json.backup.*` files in `dir`
+/// and its `backups/` subdirectory (where Claude Code stores rotating identity backups).
 pub fn claude_json_backup_paths(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
-    let mut found: Vec<PathBuf> = rd
-        .flatten()
-        .filter_map(|e| {
+    let mut found = Vec::new();
+    for search_dir in [dir.to_path_buf(), dir.join("backups")] {
+        let Ok(rd) = fs::read_dir(&search_dir) else { continue };
+        for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            (name == ".claude.json.backup" || name.starts_with(".claude.json.backup."))
-                .then(|| e.path())
-        })
-        .collect();
+            if name == ".claude.json.backup" || name.starts_with(".claude.json.backup.") {
+                found.push(e.path());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Discover per-profile cache entries inside shared `claude-cli-nodejs` caches for non-primary spaces.
+/// Claude Code encodes isolated `CLAUDE_CONFIG_DIR` paths as `...-profiles-<profile_id>-...`.
+pub fn scoped_cli_cache_entries(home: &Path, profile_id: &str) -> Vec<PathBuf> {
+    let id = profile_id.trim();
+    if id.is_empty()
+        || id == "primary"
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Vec::new();
+    }
+    let mid_needle = format!("-profiles-{}-", id);
+    let end_needle = format!("-profiles-{}", id);
+    let mut found = Vec::new();
+    #[cfg(unix)]
+    let cache_roots = [
+        home.join("Library/Caches/claude-cli-nodejs"),
+        home.join(".cache/claude-cli-nodejs"),
+    ];
+    #[cfg(windows)]
+    let cache_roots = [crate::platform::windows::app_data(home, true).join("claude-cli-nodejs")];
+
+    for root in cache_roots {
+        let Ok(rd) = fs::read_dir(&root) else { continue };
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.contains(&mid_needle) || name.ends_with(&end_needle) {
+                found.push(entry.path());
+            }
+        }
+    }
     found.sort();
     found
 }

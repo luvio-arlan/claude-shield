@@ -677,6 +677,8 @@ struct SpaceExitMeasurementModel: Codable, Sendable, Equatable {
     let detected_tz: String
     let isp: String
     let proxy_port: Int
+    let burned_match: String?
+    let burned_detail: String?
 }
 
 // MARK: - Protection timeline (防护记录) — mirrors core/src/shield_events.rs

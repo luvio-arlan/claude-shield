@@ -449,13 +449,14 @@ struct PurifyChoreographyCard: View {
     }
 }
 
-/// Honest 4-item external risk checklist before registering / logging into a new Claude account.
+/// Honest 5-item external & new-account risk checklist before registering / logging into a new Claude account.
 struct PurifyHonestChecklist: View {
     let localVerifiedClean: Bool
     let newExitIP: String?
     @Binding var checkedNewIP: Bool
     @Binding var checkedPayment: Bool
     @Binding var checkedPhoneEmail: Bool
+    @Binding var checkedWarmupPace: Bool
     let palette: ShieldPalette
 
     var body: some View {
@@ -464,7 +465,7 @@ struct PurifyHonestChecklist: View {
                 Image(systemName: "checklist")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(palette.titaniumAccent)
-                Text("启用新账号前，最后确认这 4 件事")
+                Text("启用新账号前，最后确认这 5 件事")
                     .font(ShieldType.body2Semibold)
                     .foregroundColor(palette.inkPrimary)
                 Spacer()
@@ -473,7 +474,7 @@ struct PurifyHonestChecklist: View {
                     .foregroundColor(palette.subtleLabelColor)
             }
 
-            Text("Claude Shield 已帮你清净本机环境与浏览器容器；但服务端对出口、付款卡、手机号与邮箱的关联需要你把关：")
+            Text("Claude Shield 已帮你清净本机缓存、历史容器与设备标识；但服务端对出口、支付、账号信息与新号首周强度的风控需要你把关：")
                 .font(ShieldType.captionRegular)
                 .foregroundColor(palette.labelColor)
                 .fixedSize(horizontal: false, vertical: true)
@@ -482,12 +483,13 @@ struct PurifyHonestChecklist: View {
                 staticCheckRow(
                     checked: localVerifiedClean,
                     title: "本机痕迹已净零，Aegis 已启用全新独立容器",
-                    detail: localVerifiedClean ? "Shield 已完成复检取证" : "请先处理上方提示的未清项"
+                    detail: localVerifiedClean ? "已完成 Claude-3p、终端缓存目录、桌面设备标识与容器复检" : "请先处理上方提示的未清项"
                 )
                 interactiveCheckRow(
                     isOn: $checkedNewIP,
-                    title: "使用从未关联过封号的全新干净出口 IP",
-                    detail: newExitIP.map { "已绑定新出口 \($0)" } ?? "避免继续在旧号被封时的节点上注册"
+                    title: "绝不复用旧号出口 IP 或同 /24 网段",
+                    detail: newExitIP.map { "已绑定全新出口 \($0)（建议确保纯净度 A/S 级，避开托管或广播段）" }
+                        ?? "同 IP 短期原地重开极易触发 1–2 小时封号逃逸二次收网，优先选 A/S 级原生或独享节点"
                 )
                 interactiveCheckRow(
                     isOn: $checkedPayment,
@@ -498,6 +500,11 @@ struct PurifyHonestChecklist: View {
                     isOn: $checkedPhoneEmail,
                     title: "准备未注册过的纯净手机号与全新邮箱",
                     detail: "避免复用旧号、廉价虚拟接码、+1 别名或旧 Google 账号登录"
+                )
+                interactiveCheckRow(
+                    isOn: $checkedWarmupPace,
+                    title: "新号前 72 小时温和养号，首登优先用 Aegis 网页端",
+                    detail: "前 3 天先轻量对话与小步编辑，避免首小时连跑 Opus 重构、数百次工具调用和连续自动压缩；桌面版会上报本地设备信息，建议稳定后再登（用法守则已自动收紧 72 小时用量提醒）"
                 )
             }
         }
