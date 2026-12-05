@@ -30,7 +30,7 @@ public final class ShieldMobileViewModel: ObservableObject {
         "未检测到活跃系统 VPN 通道（请先开启小火箭/Clash/Surge），已拒绝通过普通 Wi-Fi/蜂窝放行"
 
     @Published public var selectedTab: MobileTab = .radar
-    @Published public var coreVersion: String = "5.1.0"
+    @Published public var coreVersion: String = "5.1.1"
     @Published public var spacesSnapshot: MobileSpaceStoreSnapshot = MobileSpaceStoreSnapshot(
         active_space_id: "primary",
         spaces: []

@@ -174,7 +174,7 @@ public final class MobileGuardianSerialStore: @unchecked Sendable {
         req.httpBody = body
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("Claude-Shield/5.1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+        req.setValue("Claude-Shield/5.1.1 (iOS)", forHTTPHeaderField: "User-Agent")
 
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,

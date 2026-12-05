@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "claude-shield"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "chrono",
  "claude-shield-core",
@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "claude-shield-core"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "chrono",
  "reqwest 0.12.28",
