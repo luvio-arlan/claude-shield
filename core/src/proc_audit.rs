@@ -12,6 +12,9 @@ pub struct ClaudeProcessInspection {
     pub active_cli_pids: Vec<String>,
     pub unprotected_cli_pids: Vec<String>,
     pub unprotected_cli_details: Vec<String>,
+    /// Headless (`-p` / Agent SDK) Claude Code processes billed to the consumer subscription
+    /// (no API key in their environment). Input for `usage_guard` (用法守则).
+    pub headless_cli_pids: Vec<String>,
 }
 
 impl Default for ClaudeProcessInspection {
@@ -26,6 +29,7 @@ impl Default for ClaudeProcessInspection {
             active_cli_pids: Vec::new(),
             unprotected_cli_pids: Vec::new(),
             unprotected_cli_details: Vec::new(),
+            headless_cli_pids: Vec::new(),
         }
     }
 }
@@ -401,7 +405,7 @@ mod macos {
         PROCARGS_SCRATCH.get_or_init(|| Mutex::new(Vec::new()))
     }
 
-    pub(super) fn read_raw_procargs2(pid: i32, raw_buf: &mut Vec<u8>) -> Option<usize> {
+    pub(crate) fn read_raw_procargs2(pid: i32, raw_buf: &mut Vec<u8>) -> Option<usize> {
         let max_size = kern_argmax();
         let initial_cap = INITIAL_PROCARGS_CAP.min(max_size);
         if raw_buf.len() < initial_cap {
@@ -536,6 +540,9 @@ mod macos {
             }
             let pid_str = pid.to_string();
             out.active_cli_pids.push(pid_str.clone());
+            if !envp.is_empty() && crate::usage_guard::is_subscription_headless(&args, &envp) {
+                out.headless_cli_pids.push(pid_str.clone());
+            }
             // Empty envp on macOS indicates a transient mid-execve / exiting / setproctitle-truncated
             // kernel buffer rather than an intentionally stripped process; skip to avoid false kills.
             if envp.is_empty() {
@@ -610,6 +617,8 @@ mod macos {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use macos::read_raw_procargs2;
 #[cfg(target_os = "macos")]
 pub use macos::{
     desktop_pid_matches_space, find_all_claude_desktop_bundle_pids, inspect_claude_processes,

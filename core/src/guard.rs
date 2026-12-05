@@ -100,6 +100,9 @@ pub struct LocalDefenseAudit {
     pub gate_mode: String,
     #[serde(default)]
     pub pf_guard_configured: bool,
+    /// 用法守则: AI-driven subscription calls and hourly output (see `usage_guard`).
+    #[serde(default)]
+    pub usage: crate::usage_guard::UsageReport,
 }
 
 fn default_true() -> bool {
@@ -452,6 +455,7 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
         vec![cfg.proxy_port]
     };
     let procs = inspect_claude_processes_ports(&allowed_ports);
+    let usage = crate::usage_guard::evaluate(cfg, &procs);
     let pf_guard_configured = is_pf_kernel_verified();
 
     let cli_ready = is_executable(&cfg.home_dir.join(".local/bin/claude"));
@@ -486,6 +490,7 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
         gate_running: gate_st.running,
         gate_mode: gate_st.mode,
         pf_guard_configured,
+        usage,
     }
 }
 

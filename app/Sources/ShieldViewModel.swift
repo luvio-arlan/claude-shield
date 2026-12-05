@@ -12,7 +12,22 @@ enum ShieldTab: String, CaseIterable {
 
 @MainActor
 final class ShieldViewModel: ObservableObject {
-    @Published var snapshot: TelemetrySnapshot
+    @Published var snapshot: TelemetrySnapshot {
+        didSet {
+            if !hasProcessedLiveUsage || oldValue.defenses.usage != snapshot.defenses.usage {
+                hasProcessedLiveUsage = true
+                processUsageReport()
+            }
+        }
+    }
+    /// 用法守则 UI state (logic in ShieldUsageGuard.swift).
+    @Published var usageDismissed: Set<String> = []
+    @Published var usageStrictPending: Bool?
+    @Published var usageBlockingIDs: Set<String> = []
+    var usageNotifiedAt: [String: Date] = [:]
+    var usageAutoBlockAt: [String: Date] = [:]
+    /// The cached snapshot arrives before any live audit: process its findings once.
+    private var hasProcessedLiveUsage = false
     @Published var purity: PurityReport?
     @Published var gateStatus: ProxyGateStatusModel?
     @Published var pfStatus: PfGuardStatusModel?
@@ -211,7 +226,8 @@ final class ShieldViewModel: ObservableObject {
             "gate_block_telemetry",
             "oauth_browser_mode",
             "target_tz",
-            "hide_original"
+            "hide_original",
+            "usage_guard_strict"
         ]
         return names.map { name in
             let path = "\(configDir)/\(name)"

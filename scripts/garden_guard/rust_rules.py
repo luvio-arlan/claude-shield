@@ -464,3 +464,48 @@ def check_patrol_offline_is_not_a_finding(errors: list[str]) -> None:
     store = (APP_SOURCES_DIR / "ShieldEventsStore.swift").read_text(encoding="utf-8")
     if "PatrolDigest.normalize(" not in store or '"offline"' not in store:
         errors.append(fail("PATROL_OFFLINE_IS_NOT_A_FINDING", "The timeline shows an unmeasured patrol as N 项需要注意.", "Normalize offline runs to `offline` and show their details in the row."))
+
+
+def check_usage_guard_wired(errors: list[str]) -> None:
+    """用法守则: AI-driven headless calls on the consumer subscription are caught at launch (exec-cli,
+    before any probe) and by the process sweep; API-key/cloud billing is never flagged; strict-mode
+    kills re-verify each PID; notifications are throttled; copy never promises an account is safe."""
+    src = ROOT / "core" / "src"
+    ug_path = src / "usage_guard.rs"
+    if not ug_path.exists():
+        errors.append(fail("USAGE_GUARD_WIRED", "core/src/usage_guard.rs is missing.", "Keep the usage guard (用法守则) in core/src/usage_guard.rs."))
+        return
+    ug = ug_path.read_text(encoding="utf-8")
+    guard = (src / "guard.rs").read_text(encoding="utf-8")
+    procs = (src / "proc_audit.rs").read_text(encoding="utf-8")
+    main = (src / "main.rs").read_text(encoding="utf-8")
+    exec_body = main.split("async fn cmd_exec_guarded", 1)[-1]
+    verdict_idx = exec_body.find("usage_guard::enforce_at_launch(")
+    probe_idx = exec_body.find("query_gate_status_brief(")
+    launch = ug.split("pub fn launch_verdict", 1)[-1].split("\npub fn ", 1)[0]
+    eval_body = ug.split("pub fn evaluate", 1)[-1].split("\npub fn ", 1)[0]
+    block_body = ug.split("pub fn block_orchestrated", 1)[-1].split("\n}\n", 1)[0]
+    patrol = (src / "patrol.rs").read_text(encoding="utf-8")
+    checks = [
+        ("fn is_api_billed(" in ug and "!is_api_billed(envp)" in ug, "API-key / cloud billed calls must never be flagged.", "Keep `is_subscription_headless = is_headless_invocation && !is_api_billed`."),
+        ("crate::usage_guard::is_subscription_headless(" in procs and "headless_cli_pids" in procs, "proc_audit no longer reports subscription headless CLI processes.", "Push matching PIDs into `headless_cli_pids` inside the single process sweep (no second sweep)."),
+        ("usage_guard::evaluate(cfg, &procs)" in guard, "audit_local_defenses no longer evaluates the usage guard.", "Call `crate::usage_guard::evaluate(cfg, &procs)` on the sweep already taken."),
+        (verdict_idx != -1 and (probe_idx == -1 or verdict_idx < probe_idx) and "match launch_verdict(cfg, pass_args)" in ug, "exec-cli does not check 用法守则 before probing the exit.", "Call `usage_guard::enforce_at_launch(` at the top of `cmd_exec_guarded` (it matches `launch_verdict`) so strict mode refuses before any network work."),
+        ("inspect_claude_processes(" in ug.split("pub fn block_orchestrated", 1)[-1].split("\n}\n", 1)[0], "block_orchestrated kills without re-verifying PIDs.", "Re-sweep and keep only PIDs still in `headless_cli_pids` with an AI driver (PID reuse safe)."),
+        ("is_api_billed_in_config_dir(" in ug and ug.count("is_api_billed_in_config_dir(") >= 2, "Settings-file API billing (Company API / CC Switch) is not honored.", "Detect `apiKeyHelper` / API-key / cloud env in `settings.json` via `is_api_billed_in_config_dir(` and skip those processes and launch checks."),
+        ("BURST_EVAL_EVERY" in ug and "FIRST_READ_TAIL_BYTES" in ug and "cursors" in ug, "Hourly usage must stay throttled and incremental.", "Re-read session logs at most once a minute from a per-file cursor; never re-read whole transcripts."),
+        ("is_api_billed_in_config_dir(" in launch and "pid_is_api_billed_by_settings(" in eval_body and "pid_is_api_billed_by_settings(" in block_body, "An API-billed process or project config can be flagged or killed.", "Honor `is_api_billed_in_config_dir(` in `launch_verdict` (incl. project-local `.claude`) and skip `pid_is_api_billed_by_settings(` in both `evaluate` and `block_orchestrated`."),
+        ("auto_kill && defenses.usage.strict" in patrol, "patrol --no-kill can still end processes through strict mode.", "Gate the 用法守则 kill on `auto_kill && defenses.usage.strict` in patrol.rs so `--no-kill` always reports without killing."),
+    ]
+    for ok, what, how in checks:
+        if not ok:
+            errors.append(fail("USAGE_GUARD_WIRED", what, how))
+    for phrase in ("不会被封", "保证不封", "绝对安全", "永不封号"):
+        if phrase in ug:
+            errors.append(fail("USAGE_GUARD_WIRED", f"usage_guard.rs promises safety (`{phrase}`).", "Network-layer honesty: rules lower risk, never guarantee an account (principle 5)."))
+    swift = APP_SOURCES_DIR / "ShieldUsageGuard.swift"
+    sw = swift.read_text(encoding="utf-8") if swift.exists() else ""
+    pop = (APP_SOURCES_DIR / "PopoverView.swift").read_text(encoding="utf-8")
+    settings = (APP_SOURCES_DIR / "DashboardSettingsSection.swift").read_text(encoding="utf-8")
+    if "usageNotifyWindow" not in sw or "UsageGuardAlertCard(" not in pop or "UsageGuardSettingsCard(" not in settings:
+        errors.append(fail("USAGE_GUARD_WIRED", "The app lost the 用法守则 card, settings switch or notification throttle.", "Show `UsageGuardAlertCard` in the popover, `UsageGuardSettingsCard` in 系统设置, and throttle alerts per driver (`usageNotifyWindow`)."))

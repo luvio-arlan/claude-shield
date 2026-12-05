@@ -34,6 +34,7 @@ export function defaultDefenses(): LocalDefenseAudit {
     gate_running: true,
     gate_mode: "open",
     pf_guard_configured: true,
+    usage: null,
   };
 }
 

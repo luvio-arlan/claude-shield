@@ -252,6 +252,9 @@ extension ShieldEventModel {
             let parts = detail.split(separator: ":")
             if parts.count == 2 { return "出口纯净度 \(parts[0]) → \(parts[1])" }
             return "出口纯净度发生变化"
+        case "usage_alert":
+            return detail == "burst" ? "Claude 用量明显偏高，已提醒放慢节奏" : "发现其他程序在后台调用 Claude，已提醒"
+        case "usage_blocked": return count > 1 ? "已拦下 \(count) 次 AI 代跑 Claude" : "已拦下一次 AI 代跑 Claude"
         case "node_switch": return "已自动切换到同地区的更好节点"
         case "profile_switch": return "已切换身份空间"
         case "space_purify":
@@ -275,6 +278,8 @@ extension ShieldEventModel {
         case "node_switch": return "arrow.triangle.swap"
         case "profile_switch": return "person.2.crop.square.stack.fill"
         case "space_purify": return "sparkles"
+        case "usage_alert": return detail == "burst" ? "gauge.with.dots.needle.67percent" : "person.crop.circle.badge.exclamationmark"
+        case "usage_blocked": return "hand.raised.fill"
         default: return "checklist"
         }
     }
@@ -282,7 +287,8 @@ extension ShieldEventModel {
     var tone: ShieldTone {
         switch kind {
         case "gate_trip", "leak_blocked": return isSleepRelated ? .info : .warn
-        case "gate_restore": return .good
+        case "gate_restore", "usage_blocked": return .good
+        case "usage_alert": return .warn
         case "telemetry_blocked", "node_switch", "profile_switch": return .info
         case "space_purify": return detail == "clean" ? .good : .warn
         case "purity_change":

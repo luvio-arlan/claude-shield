@@ -76,6 +76,15 @@ final class CoreWorkerClient: @unchecked Sendable {
         return res?.killed ?? 0
     }
 
+    struct UsageGuardResult: Decodable { let ok: Bool?; let killed: Int?; let strict: Bool? }
+
+    /// 用法守则 actions: `set_strict` (`1`/`0`), `alert` (finding kind), `block` (CSV PIDs).
+    func usageGuard(_ action: String, _ arg: String = "") -> UsageGuardResult? {
+        action.withCString { a in
+            arg.withCString { b in decodeFFI(claude_shield_usage_guard_json(a, b), as: UsageGuardResult.self) }
+        }
+    }
+
     /// Supersede the routine light tick in flight so an urgent post-change check starts now.
     func preemptProbes() {
         claude_shield_preempt_probes()

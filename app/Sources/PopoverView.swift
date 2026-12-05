@@ -6,6 +6,7 @@ import SwiftUI
 struct ShieldPopoverView: View {
     @ObservedObject var vm: ShieldViewModel
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var showSpaceSwitcher = LocalState(false)
 
     var isDark: Bool { colorScheme == .dark }
@@ -200,6 +201,8 @@ struct ShieldPopoverView: View {
         VStack(spacing: 9) {
             networkTelemetryRow
             defenseMatrixGrid
+            UsageGuardAlertCard(vm: vm, palette: palette)
+                .animation(reduceMotion ? nil : ShieldMotion.decelEase, value: vm.visibleUsageFindings.map(\.id))
             ShieldWeeklyProtectionLine(store: ShieldEventsStore.shared, palette: palette)
             togglesPanel
             actionButtonsBar

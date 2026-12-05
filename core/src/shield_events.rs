@@ -20,6 +20,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const EVENTS_FILE: &str = "shield-events.jsonl";
+/// 用法守则 noticed a risky usage pattern (`detail` = `orchestrated` | `burst`).
+pub const KIND_USAGE_ALERT: &str = "usage_alert";
+/// 用法守则 strict mode ended AI-driven headless processes (`count` = processes).
+pub const KIND_USAGE_BLOCKED: &str = "usage_blocked";
 const GUARD_SINCE_FILE: &str = "guard_since";
 const LOCK_FILE: &str = "shield-events.lock";
 const MIN_VALID_GUARD_TS: i64 = 1_577_836_800; // 2020-01-01T00:00:00Z

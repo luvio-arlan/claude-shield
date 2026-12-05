@@ -60,6 +60,23 @@ export interface LocalDefenseAudit {
   gate_running: boolean | null;
   gate_mode: string | null;
   pf_guard_configured: boolean | null;
+  usage: UsageReport | null;
+}
+
+// 3b. UsageReport (用法守则; macOS only, Windows reports an empty default)
+export interface UsageFinding {
+  kind: string;
+  pids: string[];
+  driver: string;
+  title: string;
+  detail: string;
+}
+
+export interface UsageReport {
+  strict: boolean;
+  findings: UsageFinding[];
+  hourly_output_tokens: number | null;
+  concurrent_sessions: number;
 }
 
 // 4. LaunchDesktopOutcome

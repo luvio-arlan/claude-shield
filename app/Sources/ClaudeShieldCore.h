@@ -15,6 +15,7 @@ char *claude_shield_hide_original_json(void);
 char *claude_shield_launch_desktop_json(bool skip_gate, const char *verified_ip);
 char *claude_shield_kill_claude_json(bool include_cli);
 char *claude_shield_kill_pids_json(const char *csv_pids);
+char *claude_shield_usage_guard_json(const char *action, const char *arg);
 bool claude_shield_reset_pool(void);
 char *claude_shield_gate_daemon_status_json(void);
 char *claude_shield_gate_watch_next_json(void);

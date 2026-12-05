@@ -13,6 +13,7 @@ extension ShieldDashboardView {
     ) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             protectionOptionsCard
+            UsageGuardSettingsCard(vm: vm, palette: palette)
             nodeFailoverCard
             systemFirewallCard
             maintenanceCard(onUninstall: onUninstall)

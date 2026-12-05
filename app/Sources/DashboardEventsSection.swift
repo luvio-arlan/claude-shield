@@ -340,7 +340,8 @@ private struct CleanTimelineRow: View {
         switch ev.kind {
         case "gate_trip": return palette.warnAmber
         case "leak_blocked": return palette.claudeSpark
-        case "gate_restore": return palette.safeGreen
+        case "gate_restore", "usage_blocked": return palette.safeGreen
+        case "usage_alert": return palette.warnAmber
         case "purity_change":
             if let p = ev.purityDelta { return p.to >= p.from ? palette.safeGreen : palette.warnAmber }
             return palette.subtleLabelColor

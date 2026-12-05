@@ -175,6 +175,7 @@ pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
         gate_mode: gate.mode,
         pf_guard_configured: crate::aegis_install::is_real_home(cfg)
             && super::wfp_client::is_pf_kernel_verified(),
+        usage: crate::usage_guard::UsageReport::default(),
     }
 }
 pub fn spawn_hardened_claude_desktop(

@@ -33,7 +33,7 @@ struct WorkerResponse<T: Serialize> {
 
 pub(crate) fn telemetry_cache_signature(t: &TelemetryJson) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         t.expected_ip,
         t.proxy_port,
         t.target_tz,
@@ -56,6 +56,8 @@ pub(crate) fn telemetry_cache_signature(t: &TelemetryJson) -> String {
         t.defenses.desktop_webrtc_locked,
         t.defenses.active_cli_pids.join(","),
         t.defenses.unprotected_cli_pids.join(","),
+        t.defenses.usage.strict,
+        t.defenses.usage.findings.iter().map(|f| format!("{}:{}", f.kind, f.pids.join("+"))).collect::<Vec<_>>().join(","),
     )
 }
 

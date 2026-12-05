@@ -209,7 +209,7 @@ extension ShieldViewModel {
         }
     }
 
-    nonisolated private static func postSystemNotificationAsync(title: String, body: String, sound: String? = "Sosumi") {
+    nonisolated static func postSystemNotificationAsync(title: String, body: String, sound: String? = "Sosumi") {
         let safeTitle = title
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "'")

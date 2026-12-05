@@ -44,6 +44,7 @@ async fn main() {
             let light = args.iter().any(|a| a == "--light");
             cmd_telemetry(&cfg, light).await;
         }
+        "usage-guard" => println!("{}", claude_shield_core::usage_guard::cli(&cfg, &args[2..])),
         "defenses" => {
             let defenses = audit_local_defenses(&cfg);
             println!("{}", serde_json::to_string(&defenses).unwrap_or_default());
@@ -666,6 +667,11 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
         let err = exec_cli(&mut cmd);
         eprintln!("\x1b[1;31m[Claude Shield]\x1b[0m 无法执行 {}: {}", resolved_bin, err);
         std::process::exit(127);
+    }
+
+    // 用法守则: an AI/script driving the subscription headless is refused (strict) or warned at launch.
+    if is_claude_cli {
+        claude_shield_core::usage_guard::enforce_at_launch(cfg, pass_args);
     }
 
     // Fast-path (<5ms): when the 0ms gate is live & open AND a boot-bound verified exit lease is fresh,

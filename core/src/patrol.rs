@@ -213,6 +213,18 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
         }
     }
 
+    // 用法守则: AI-driven subscription calls are reported; strict mode also ends them.
+    for f in &defenses.usage.findings {
+        alerts.push(f.title.clone());
+    }
+    let ai_driven = defenses.usage.orchestrated_pids();
+    if auto_kill && defenses.usage.strict && !ai_driven.is_empty() {
+        let killed = crate::usage_guard::block_orchestrated(cfg, &ai_driven);
+        if killed > 0 {
+            auto_healed.push(format!("已按严格模式结束 {} 个由其他程序驱动的 Claude 后台调用", killed));
+        }
+    }
+
     // The gate already cut Claude's traffic (asleep / tripped before or after audit): killing protects nothing.
     let gate_closed = patrol_gate_was_closed(cfg.gate_enabled, &pre_defenses, &defenses);
     let critical_network_breach = !offline
@@ -365,6 +377,7 @@ mod tests {
             gate_running: true,
             gate_mode: "frozen_sleep".into(),
             pf_guard_configured: true,
+            usage: Default::default(),
         };
         let mut post = pre.clone();
         post.gate_mode = "open".into();

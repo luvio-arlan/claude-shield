@@ -59,6 +59,8 @@ struct LocalDefenseModel: Codable, Sendable, Equatable {
     let gate_running: Bool?
     let gate_mode: String?
     let pf_guard_configured: Bool?
+    /// 用法守则 report (nil on cores older than the usage guard).
+    let usage: UsageReportModel?
 
     var hideOriginalPreference: Bool { hide_original_enabled ?? true }
     var isDesktopBypassLocked: Bool { desktop_bypass_locked ?? true }
@@ -68,6 +70,36 @@ struct LocalDefenseModel: Codable, Sendable, Equatable {
     var isGateRunning: Bool { gate_running ?? false }
     var gateModeValue: String { gate_mode ?? "stopped" }
     var isPfGuardConfigured: Bool { pf_guard_configured ?? false }
+}
+
+/// One 用法守则 finding (`core/src/usage_guard.rs`). Copy arrives ready to show.
+struct UsageFindingModel: Codable, Sendable, Equatable, Identifiable {
+    let kind: String
+    let pids: [String]?
+    let driver: String?
+    let title: String
+    let detail: String
+
+    var id: String { kind == "burst" ? "burst" : "\(kind):\((pids ?? []).joined(separator: "+"))" }
+    var isAIDriven: Bool { kind == "orchestrated" }
+    var pidList: [String] { pids ?? [] }
+}
+
+struct UsageReportModel: Codable, Sendable, Equatable {
+    let strict: Bool
+    let findings: [UsageFindingModel]?
+    let hourly_output_tokens: Int?
+    let concurrent_sessions: Int?
+
+    var allFindings: [UsageFindingModel] { findings ?? [] }
+    var sessions: Int { concurrent_sessions ?? 0 }
+    /// Plain-Chinese hourly output, `nil` while not measured (never shown as zero).
+    var hourlyOutputText: String? {
+        guard let t = hourly_output_tokens else { return nil }
+        if t < 10_000 { return "\(t) token" }
+        let wan = Double(t) / 10_000
+        return wan < 10 ? String(format: "%.1f 万 token", wan) : "\(Int(wan.rounded())) 万 token"
+    }
 }
 
 struct LaunchDesktopOutcomeModel: Codable, Sendable {
@@ -206,7 +238,8 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
             daily_patrol_enabled: false,
             gate_running: false,
             gate_mode: "stopped",
-            pf_guard_configured: false
+            pf_guard_configured: false,
+            usage: nil
         ),
         checked_at: "--:--:--"
     )

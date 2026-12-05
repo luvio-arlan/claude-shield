@@ -87,6 +87,7 @@ export const INITIAL_TELEMETRY: TelemetryJson = {
     gate_running: false,
     gate_mode: "stopped",
     pf_guard_configured: false,
+    usage: null,
   },
   checked_at: "--:--:--",
 };
