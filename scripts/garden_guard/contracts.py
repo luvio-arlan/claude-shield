@@ -253,6 +253,19 @@ def check_line_ratchet_and_markers(errors: list[str]) -> None:
             if todo_re.search(line):
                 errors.append(fail("NO_STALE_MARKER", f"Found stale marker at {rel}:{idx}: {line.strip()}", "Resolve the item instead of leaving stale markers in source."))
 
+    # The guard package itself is source too: <=600 lines each and zero stale markers.
+    # Skip marker-regex definition lines (e.g. windows_rules.py) so they do not self-match.
+    for path in sorted((ROOT / "scripts" / "garden_guard").glob("*.py")):
+        rel = path.relative_to(ROOT).as_posix()
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if len(lines) > 600:
+            errors.append(fail("FILE_LINE_RATCHET", f"{rel} has {len(lines)} lines (ceiling: 600).", "Split cohesive guard modules instead of growing monolithic guard files."))
+        for idx, line in enumerate(lines, start=1):
+            if "TODO|FIXME" in line or "todo|fixme" in line:
+                continue
+            if todo_re.search(line):
+                errors.append(fail("NO_STALE_MARKER", f"Found stale marker at {rel}:{idx}: {line.strip()}", "Resolve the item instead of leaving stale markers in the guard package."))
+
 
 def check_readme_boundary(errors: list[str]) -> None:
     """Copy must not promise effects beyond the network/runtime layer: README.md has to keep the honest capability-boundary section (payment, phone, behaviour are the user's)."""

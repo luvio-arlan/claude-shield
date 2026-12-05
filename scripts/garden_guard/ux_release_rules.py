@@ -49,3 +49,23 @@ def check_design_system_spec(errors: list[str]) -> None:
         errors.append(fail("DESIGN_LIQUID_GLASS", "ShieldLiquidGlass ignores Reduce Transparency.", "Fall back to an opaque fill when `accessibilityReduceTransparency` is on."))
     if "Glass.regular.tint(" in buttons:
         errors.append(fail("DESIGN_LIQUID_GLASS", "Native tinted glass washes dark CTA ink to grey in inactive windows (white label unreadable).", "Keep native `glassEffect` for clear glass only; prominent glass uses the layered body."))
+
+    # Reduce Motion must be honored wherever the popover / usage guard animate.
+    for rel in ("PopoverView.swift", "ShieldUsageGuard.swift"):
+        path = APP_SOURCES_DIR / rel
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        if "accessibilityReduceMotion" not in text:
+            errors.append(fail("DESIGN_REDUCE_MOTION", f"{rel} no longer honors Reduce Motion.", "Read `@Environment(\\.accessibilityReduceMotion)` and disable animations when it is on."))
+
+    # The `当前使用` title badge must stay a baseline-aligned ShieldTitleBadge, never a ShieldChip.
+    dash = APP_SOURCES_DIR / "DashboardProfilesSection.swift"
+    dash_lines = dash.read_text(encoding="utf-8").splitlines() if dash.exists() else []
+    badge_at = next((i for i, ln in enumerate(dash_lines) if "当前使用" in ln), None)
+    if badge_at is None:
+        errors.append(fail("DESIGN_TITLE_BADGE", "DashboardProfilesSection no longer renders the `当前使用` title badge.", "Keep the 当前使用 badge as a `ShieldTitleBadge` beside the profile name."))
+    else:
+        window = dash_lines[max(0, badge_at - 4):badge_at]
+        if not any("ShieldTitleBadge(" in ln for ln in window) and "ShieldTitleBadge(" not in dash_lines[badge_at]:
+            errors.append(fail("DESIGN_TITLE_BADGE", "The `当前使用` title badge is not a ShieldTitleBadge.", "Wrap the 当前使用 badge in `ShieldTitleBadge(...)`."))
+        if any("ShieldChip(" in ln for ln in window) and not any("ShieldTitleBadge(" in ln for ln in window):
+            errors.append(fail("DESIGN_TITLE_BADGE", "The `当前使用` title badge uses ShieldChip.", "Title badges use `ShieldTitleBadge`; `ShieldChip` is only for standalone tag rows, counts and countdowns."))
