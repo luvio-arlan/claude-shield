@@ -24,6 +24,7 @@ final class SpaceTransition: ObservableObject {
     @Published private(set) var verifiedAt: [String: Int64] = [:]
     @Published private(set) var isMeasuring = false
 
+    private var fromExpectedIP = ""
     private weak var vm: ShieldViewModel?
     private var hud: NSPanel?
     private var hideTask: Task<Void, Never>?
@@ -91,6 +92,7 @@ final class SpaceTransition: ObservableObject {
         hideTask?.cancel()
         target = space
         fromName = store.activeProfile?.name ?? ""
+        fromExpectedIP = store.activeProfile?.expected_ip ?? ""
         detail = "暂停 Claude 访问，关闭「\(fromName)」里的 Claude 和 Aegis"
         phase = .entering
         beginQuietTransition()
@@ -127,8 +129,13 @@ final class SpaceTransition: ObservableObject {
             return
         }
         phase = .verifying
-        detail = target?.mihomo_node.map { "已切到节点「\($0)」，正在核验出口 \(target?.expected_ip ?? "")" }
-            ?? "正在核验出口 \(target?.expected_ip ?? "")"
+        let sameExit = !fromExpectedIP.isEmpty && fromExpectedIP != "未配置" && fromExpectedIP == target?.expected_ip
+        if sameExit {
+            detail = "共用出口 \(fromExpectedIP)，正在复核出口并切入独立容器"
+        } else {
+            detail = target?.mihomo_node.map { "已切到节点「\($0)」，正在核验出口 \(target?.expected_ip ?? "")" }
+                ?? "正在核验出口 \(target?.expected_ip ?? "")"
+        }
         Task.detached(priority: .userInitiated) {
             let v = CoreWorkerClient.shared.verifySpaceSwitch()
             await MainActor.run { SpaceTransition.shared.afterVerify(v, then: then) }
@@ -164,7 +171,8 @@ final class SpaceTransition: ObservableObject {
         phase = ok ? .succeeded : .failed
         detail = message
         endQuietTransition()
-        if ok { vm?.purity = nil }
+        let sameExit = !fromExpectedIP.isEmpty && fromExpectedIP != "未配置" && fromExpectedIP == target?.expected_ip
+        if ok && !sameExit { vm?.purity = nil }
         vm?.refresh(force: true, mode: .full, resetPool: true)
         if ok { vm?.refreshPurity(silent: true) }
         reloadVerifiedTimes()

@@ -76,6 +76,9 @@ struct ShieldProxyNodePicker: View {
     let nodeMeta: [String: MihomoNodeMeta]
     /// nodeName -> ownerSpaceName (for nodes already bound to another space)
     let occupiedNodes: [String: String]
+    /// When true (SpaceEditorSheet), occupied nodes stay selectable with a shared-exit badge.
+    /// When false (SpacePurifySheet), occupied nodes remain locked so a banned space avoids healthy peers.
+    var allowOccupiedSelection: Bool = false
     var avoidNode: String? = nil
     var placeholder: String = "选择代理出口节点…"
     var allowUnbound: Bool = true
@@ -193,6 +196,7 @@ struct ShieldProxyNodePicker: View {
                 currentProxyNode: currentProxyNode,
                 nodeMeta: nodeMeta,
                 occupiedNodes: occupiedNodes,
+                allowOccupiedSelection: allowOccupiedSelection,
                 avoidNode: avoidNode,
                 allowUnbound: allowUnbound,
                 isLoading: isLoading,
@@ -216,6 +220,7 @@ private struct ShieldProxyNodePopover: View {
     let currentProxyNode: String?
     let nodeMeta: [String: MihomoNodeMeta]
     let occupiedNodes: [String: String]
+    let allowOccupiedSelection: Bool
     let avoidNode: String?
     let allowUnbound: Bool
     let isLoading: Bool
@@ -370,6 +375,7 @@ private struct ShieldProxyNodePopover: View {
                                 isSelected: selectedNode == node,
                                 isCurrentInProxy: currentProxyNode == node,
                                 occupiedBy: occupiedNodes[node],
+                                allowOccupiedSelection: allowOccupiedSelection,
                                 isOldAvoidNode: avoidNode == node,
                                 palette: palette
                             ) {
@@ -425,13 +431,14 @@ private struct ShieldProxyNodeRow: View {
     let isSelected: Bool
     let isCurrentInProxy: Bool
     let occupiedBy: String?
+    let allowOccupiedSelection: Bool
     let isOldAvoidNode: Bool
     let palette: ShieldPalette
     let action: () -> Void
 
     @StateObject private var hover = LocalState(false)
 
-    private var isDisabled: Bool { occupiedBy != nil }
+    private var isDisabled: Bool { occupiedBy != nil && !allowOccupiedSelection }
 
     var body: some View {
         let region = ShieldNodeRegion.tag(for: name)
@@ -464,7 +471,7 @@ private struct ShieldProxyNodeRow: View {
                         .truncationMode(.tail)
 
                     HStack(spacing: 6) {
-                        if let owner = occupiedBy {
+                        if let owner = occupiedBy, !allowOccupiedSelection {
                             Text("已被「\(owner)」绑定")
                                 .font(ShieldType.caption2Medium)
                                 .foregroundColor(palette.subtleLabelColor)
@@ -474,6 +481,12 @@ private struct ShieldProxyNodeRow: View {
                                 Text(proto)
                                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                     .foregroundColor(palette.subtleLabelColor)
+                                    .lineLimit(1)
+                            }
+                            if let owner = occupiedBy {
+                                Text("与「\(owner)」共用")
+                                    .font(ShieldType.caption2Medium)
+                                    .foregroundColor(palette.warnAmber)
                                     .lineLimit(1)
                             }
                             if isCurrentInProxy {

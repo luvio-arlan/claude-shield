@@ -378,14 +378,18 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
         .filter(|s| !s.is_empty())
         .map(String::from);
 
-    // Two identities on ONE exit IP link their accounts — the very thing spaces exist to prevent.
-    if let Some(other) = store.profiles.iter().find(|p| p.expected_ip == clean_ip && Some(&p.id) != target_id.as_ref()) {
-        return ProfileActionOutcome {
-            ok: false,
-            message: format!("「{}」已经在用出口 {}。两个身份共用同一个出口，账号之间就会产生关联，请为这个身份换一个节点的出口 IP", other.name, clean_ip),
-            store,
-        };
-    }
+    // Sharing one clean exit IP across two local spaces is allowed (e.g. one personal dedicated
+    // dual-ISP exit rotated serially across two accounts). Surface the shared peer explicitly;
+    // `space_switch::begin` always closes the previous space's apps so accounts never run together.
+    let shared_with: Option<String> = {
+        let peers: Vec<String> = store
+            .profiles
+            .iter()
+            .filter(|p| p.expected_ip == clean_ip && Some(&p.id) != target_id.as_ref())
+            .map(|p| p.name.clone())
+            .collect();
+        if peers.is_empty() { None } else { Some(peers.join("、")) }
+    };
     let clean_binding = |v: &Option<String>| v.as_ref().map(|s| s.trim().chars().take(128).collect::<String>());
     let (new_group, new_node) = (clean_binding(&input.mihomo_group), clean_binding(&input.mihomo_node));
 
@@ -468,10 +472,17 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
 
     ProfileActionOutcome {
         ok: true,
-        message: if is_update {
-            format!("已更新身份空间「{}」", saved_profile.name)
-        } else {
-            format!("已创建独立身份空间「{}」", saved_profile.name)
+        message: match (is_update, shared_with) {
+            (true, Some(other)) => format!(
+                "已更新身份空间「{}」（与「{}」共用出口 {}，切换时会自动关闭旧空间进程）",
+                saved_profile.name, other, saved_profile.expected_ip
+            ),
+            (false, Some(other)) => format!(
+                "已创建独立身份空间「{}」（与「{}」共用出口 {}，切换时会自动关闭旧空间进程）",
+                saved_profile.name, other, saved_profile.expected_ip
+            ),
+            (true, None) => format!("已更新身份空间「{}」", saved_profile.name),
+            (false, None) => format!("已创建独立身份空间「{}」", saved_profile.name),
         },
         store,
     }
@@ -678,10 +689,15 @@ mod tests {
         assert!(created.ok);
         assert_eq!(created.store.profiles[1].mihomo_node.as_deref(), Some("🇯🇵 日本 01"));
 
-        // A second identity on the primary's exit IP would link the accounts: refused.
-        let dup = upsert_profile(&cfg, ProfileUpsertInput { id: None, name: "重复".into(), color: "jade".into(), expected_ip: "45.77.12.34".into(), proxy_port: 7897, target_tz: "America/Los_Angeles".into(), mihomo_group: None, mihomo_node: None });
-        assert!(!dup.ok && dup.message.contains("关联"));
-        assert_eq!(dup.store.profiles.len(), 2);
+        // A second identity on the primary's exit IP is allowed with an explicit shared-exit notice
+        // and still gets its own isolated Aegis container UUID and CLI config dir.
+        let shared = upsert_profile(&cfg, ProfileUpsertInput { id: None, name: "备用 · 同出口".into(), color: "coral".into(), expected_ip: "45.77.12.34".into(), proxy_port: 7897, target_tz: "America/Los_Angeles".into(), mihomo_group: None, mihomo_node: None });
+        assert!(shared.ok && shared.message.contains("共用出口"));
+        assert_eq!(shared.store.profiles.len(), 3);
+        let shared_prof = shared.store.profiles[2].clone();
+        assert_ne!(shared_prof.store_uuid, DEFAULT_PRIMARY_STORE_UUID);
+        assert!(shared_prof.cli_config_dir.is_some());
+        assert!(delete_profile(&cfg, &shared_prof.id).ok);
         assert_eq!(created.store.profiles.len(), 2);
         let second = created.store.profiles[1].clone();
         assert_ne!(second.store_uuid, DEFAULT_PRIMARY_STORE_UUID);

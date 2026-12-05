@@ -325,7 +325,7 @@ struct SpacePurifySheet: View {
                                 guard let node else { return }
                                 purify.selectedGroup = group
                                 purify.selectedNode = node
-                                purify.measureCandidateExit(port: profile.proxy_port, group: group, node: node)
+                                purify.measureCandidateExit(port: profile.proxy_port, group: group, node: node, otherProfiles: vm.profileStore?.profiles ?? [])
                             },
                             onRefreshNodes: { nodeSwitcher.refreshSelectorGroups() }
                         )
@@ -337,7 +337,7 @@ struct SpacePurifySheet: View {
                             height: 40,
                             palette: palette
                         ) {
-                            purify.measureCandidateExit(port: profile.proxy_port, group: purify.selectedGroup, node: purify.selectedNode)
+                            purify.measureCandidateExit(port: profile.proxy_port, group: purify.selectedGroup, node: purify.selectedNode, otherProfiles: vm.profileStore?.profiles ?? [])
                         }
                     }
                 }
@@ -355,7 +355,7 @@ struct SpacePurifySheet: View {
                         height: 34,
                         palette: palette
                     ) {
-                        purify.measureCandidateExit(port: profile.proxy_port, group: nil, node: nil)
+                        purify.measureCandidateExit(port: profile.proxy_port, group: nil, node: nil, otherProfiles: vm.profileStore?.profiles ?? [])
                     }
                 }
                 .padding(14)

@@ -308,19 +308,17 @@ impl MobileDataStore {
             .filter(|s| !s.is_empty())
             .map(String::from);
 
-        if !clean_ip.is_empty() {
-            if let Some(other) = store
+        let shared_with: Option<String> = if clean_ip.is_empty() {
+            None
+        } else {
+            let peers: Vec<String> = store
                 .spaces
                 .iter()
-                .find(|s| s.expected_ip == clean_ip && Some(&s.id) != target_id.as_ref())
-            {
-                return MobileSpaceActionOutcome {
-                    ok: false,
-                    message: format!("「{}」已绑定出口 {}，不同身份空间请勿共用同一出口 IP", other.name, clean_ip),
-                    store,
-                };
-            }
-        }
+                .filter(|s| s.expected_ip == clean_ip && Some(&s.id) != target_id.as_ref())
+                .map(|s| s.name.clone())
+                .collect();
+            if peers.is_empty() { None } else { Some(peers.join("、")) }
+        };
 
         let upstream_kind = sanitize_upstream_kind(&input.upstream_kind);
         let (upstream_host, upstream_port) = if upstream_kind == "system_tun_direct" {
@@ -354,6 +352,7 @@ impl MobileDataStore {
             .map(String::from);
         let min_purity = input.min_purity_score.min(100);
 
+        let saved_ip = clean_ip.clone();
         let (is_update, saved_name) = if let Some(ref eid) = target_id {
             if let Some(existing) = store.spaces.iter_mut().find(|s| &s.id == eid) {
                 existing.name = name.clone();
@@ -403,10 +402,11 @@ impl MobileDataStore {
         }
         MobileSpaceActionOutcome {
             ok: true,
-            message: if is_update {
-                format!("已更新身份空间「{}」", saved_name)
-            } else {
-                format!("已创建独立身份空间「{}」", saved_name)
+            message: match (is_update, shared_with) {
+                (true, Some(other)) => format!("已更新身份空间「{}」（与「{}」共用出口 {}）", saved_name, other, saved_ip),
+                (false, Some(other)) => format!("已创建独立身份空间「{}」（与「{}」共用出口 {}）", saved_name, other, saved_ip),
+                (true, None) => format!("已更新身份空间「{}」", saved_name),
+                (false, None) => format!("已创建独立身份空间「{}」", saved_name),
             },
             store,
         }
@@ -574,6 +574,24 @@ mod tests {
         assert_eq!(old_u, second.container_uuid);
         assert_ne!(old_u, new_u);
         assert_eq!(after_rot.spaces[1].container_uuid, new_u);
+
+        // Shared-IP space is allowed with an explicit notice and its own isolated container UUID
+        let shared = store.upsert_space(MobileSpaceUpsertInput {
+            id: None,
+            name: "副号 · 同出口".into(),
+            color: "coral".into(),
+            expected_ip: "104.28.1.9".into(),
+            target_tz: "Asia/Tokyo".into(),
+            country_code: "JP".into(),
+            upstream_kind: "system_tun_direct".into(),
+            upstream_host: None,
+            upstream_port: None,
+            credential_ref: None,
+            min_purity_score: 78,
+        });
+        assert!(shared.ok && shared.message.contains("共用出口"));
+        assert_ne!(shared.store.spaces[2].container_uuid, second.container_uuid);
+        assert!(store.delete_space(&shared.store.spaces[2].id).ok);
 
         // Switch & protect active deletion
         assert!(store.switch_space(&second.id).ok);

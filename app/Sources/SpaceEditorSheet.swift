@@ -70,7 +70,7 @@ struct SpaceEditorSheet: View {
             _draftColor = StateObject(wrappedValue: LocalState(nextColor))
             _draftGroup = StateObject(wrappedValue: LocalState(nil))
             _draftNode = StateObject(wrappedValue: LocalState(nil))
-            // Never prefill the active exit IP on creation: two spaces on one IP link their accounts.
+            // Start empty on creation so every new space runs a live three-point exit measurement.
             _draftProfileIP = StateObject(wrappedValue: LocalState(""))
             _draftPort = StateObject(wrappedValue: LocalState(String(vm.snapshot.proxy_port)))
             _draftTZ = StateObject(wrappedValue: LocalState(vm.snapshot.target_tz))
@@ -114,6 +114,19 @@ struct SpaceEditorSheet: View {
         let portChanged = parsedDraftPort != prof.proxy_port
         let ipMissing = prof.expected_ip.isEmpty || prof.expected_ip == "未配置"
         return nodeChanged || portChanged || ipMissing
+    }
+
+    private var sharedExitPeerNames: [String] {
+        let candidateIP: String = {
+            if let m = measured.value, m.ok, m.proxy_port == parsedDraftPort, !m.exit_ip.isEmpty {
+                return m.exit_ip
+            }
+            return draftProfileIP.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
+        guard !candidateIP.isEmpty, candidateIP != "未配置" else { return [] }
+        return (vm.profileStore?.profiles ?? [])
+            .filter { $0.id != editing?.id && $0.expected_ip == candidateIP }
+            .map(\.name)
     }
 
     private var currentCityLabel: String {
@@ -228,7 +241,7 @@ struct SpaceEditorSheet: View {
                 Text(isCreating ? "新建身份空间" : "编辑身份空间")
                     .font(ShieldType.title3)
                     .foregroundColor(palette.inkPrimary)
-                Text(isCreating ? "独立登录、独立出口 IP 与时区" : "修改名称、颜色或重新绑定出口节点")
+                Text(isCreating ? "独立保存登录与容器；支持独立或共用干净出口" : "修改名称、颜色或重新绑定出口节点")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
             }
@@ -309,6 +322,7 @@ struct SpaceEditorSheet: View {
                         currentProxyNode: resolvedGroup.flatMap { nodeSwitcher.groupCurrentNode[$0] },
                         nodeMeta: nodeSwitcher.nodeMeta,
                         occupiedNodes: occupiedNodesByOthers,
+                        allowOccupiedSelection: true,
                         placeholder: isCreating ? "选择代理出口节点…" : "未绑定（跟随当前代理）",
                         allowUnbound: true,
                         isLoading: nodeSwitcher.isLoadingGroups,
@@ -357,6 +371,16 @@ struct SpaceEditorSheet: View {
             }
 
             exitVerificationStrip
+
+            if !sharedExitPeerNames.isEmpty {
+                ShieldAnnouncementBanner(
+                    icon: "person.2.fill",
+                    title: "与「\(sharedExitPeerNames.joined(separator: "、"))」共用出口 IP",
+                    detail: "浏览器、桌面版与终端登录互相隔离，切换空间时会自动关闭旧空间进程防止并发。请确保该出口干净独享，且不要与曾被封号的出口共用。",
+                    tone: .warn,
+                    palette: palette
+                )
+            }
         }
     }
 
@@ -423,7 +447,7 @@ struct SpaceEditorSheet: View {
                 Image(systemName: "info.circle")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(palette.subtleLabelColor)
-                Text("点击「检测出口」核验真实 IP 并自动匹配时区")
+                Text("点击「检测出口」核验真实 IP 并自动匹配时区（支持共用当前干净节点）")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.subtleLabelColor)
                 Spacer(minLength: 0)

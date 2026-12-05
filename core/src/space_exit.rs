@@ -81,9 +81,9 @@ fn fail(message: impl Into<String>, port: u16) -> SpaceExitMeasurement {
     SpaceExitMeasurement { ok: false, message: message.into(), exit_ip: String::new(), country_code: String::new(), city: String::new(), detected_tz: String::new(), isp: String::new(), proxy_port: port }
 }
 
-/// Pure judgement of a measurement (unit-tested): reachable, the three points agree, a supported
-/// region, and not the exit of ANOTHER space (one exit per space, or the accounts link).
-pub fn judge(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, probes: (ChannelProbe, ChannelProbe, ChannelProbe)) -> Result<(String, String), String> {
+/// Pure judgement of a measurement (unit-tested): reachable, the three points agree, and a
+/// supported region. Shared exits across spaces are permitted (surfaced in `measure`).
+pub fn judge(port: u16, probes: (ChannelProbe, ChannelProbe, ChannelProbe)) -> Result<(String, String), String> {
     let (proxy, tun, edge) = probes;
     if !proxy.reachable || proxy.ip.is_empty() {
         return Err(format!("通过本地端口 {} 连不上 Claude。请确认代理软件已打开、这个节点可用", port));
@@ -110,11 +110,17 @@ pub fn judge(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, probes: (C
     if !is_region_supported(&country) {
         return Err(format!("这个节点在 {}，Claude 不支持这个地区，请换一个节点", country));
     }
-    let store = load_profiles(cfg);
-    if let Some(other) = store.profiles.iter().find(|p| p.expected_ip == proxy.ip && Some(p.id.as_str()) != editing_id) {
-        return Err(format!("检测到的出口 {} 正是「{}」在用的出口。两个空间共用一个出口，账号之间就会产生关联。请换一个节点（或先在代理软件里切到新节点）再检测", proxy.ip, other.name));
-    }
     Ok((proxy.ip, country))
+}
+
+fn shared_exit_owners(cfg: &ShieldConfig, editing_id: Option<&str>, ip: &str) -> Option<String> {
+    let names: Vec<String> = load_profiles(cfg)
+        .profiles
+        .into_iter()
+        .filter(|p| p.expected_ip == ip && Some(p.id.as_str()) != editing_id)
+        .map(|p| p.name)
+        .collect();
+    if names.is_empty() { None } else { Some(names.join("、")) }
 }
 
 /// Measure the exit a space would get: `port` = local proxy port, optional mihomo `group`+`node`.
@@ -182,12 +188,16 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     let Some((probes, (tz_opt, _, city, isp))) = result else {
         return fail("检测超时，这个节点可能不可用", port);
     };
-    match judge(cfg, editing_id, port, probes) {
+    match judge(port, probes) {
         Ok((ip, country)) => {
             remember_measured(&ip);
             let tz = tz_opt.unwrap_or_default();
             let place = if city.is_empty() { country.clone() } else { format!("{} · {}", country, city) };
-            SpaceExitMeasurement { ok: true, message: format!("检测通过：出口 {}（{}）", ip, place), exit_ip: ip, country_code: country, city, detected_tz: tz, isp, proxy_port: port }
+            let message = match shared_exit_owners(cfg, editing_id, &ip) {
+                Some(owner) => format!("检测通过：出口 {}（{}）· 与「{}」共用出口", ip, place, owner),
+                None => format!("检测通过：出口 {}（{}）", ip, place),
+            };
+            SpaceExitMeasurement { ok: true, message, exit_ip: ip, country_code: country, city, detected_tz: tz, isp, proxy_port: port }
         }
         Err(why) => fail(why, port),
     }
@@ -239,19 +249,25 @@ mod tests {
     }
 
     #[test]
-    fn judge_rejects_unreachable_split_banned_and_shared_exits() {
+    fn judge_rejects_unreachable_split_and_banned_exits_and_flags_shared_exit() {
         let (cfg, home) = cfg("judge");
         let made = upsert_profile(&cfg, ProfileUpsertInput { id: None, name: "工作".into(), color: "violet".into(), expected_ip: "203.0.113.20".into(), proxy_port: 7897, target_tz: "Asia/Tokyo".into(), mihomo_group: None, mihomo_node: None });
         let work = made.store.profiles[1].id.clone();
-        let ok = judge(&cfg, None, 7897, (probe("198.51.100.9", "JP"), probe("198.51.100.9", "JP"), probe("198.51.100.9", "JP")));
+        let ok = judge(7897, (probe("198.51.100.9", "JP"), probe("198.51.100.9", "JP"), probe("198.51.100.9", "JP")));
         assert_eq!(ok, Ok(("198.51.100.9".into(), "JP".into())));
-        assert!(judge(&cfg, None, 7897, (ChannelProbe::unreachable(), probe("1.1.1.1", "US"), probe("1.1.1.1", "US"))).is_err());
-        assert!(judge(&cfg, None, 7897, (probe("198.51.100.9", "JP"), probe("198.51.100.10", "JP"), probe("198.51.100.9", "JP"))).unwrap_err().contains("不一致"));
-        assert!(judge(&cfg, None, 7897, (probe("198.51.100.9", "HK"), probe("198.51.100.9", "HK"), probe("198.51.100.9", "HK"))).unwrap_err().contains("不支持"));
-        let shared = judge(&cfg, None, 7897, (probe("203.0.113.20", "JP"), probe("203.0.113.20", "JP"), probe("203.0.113.20", "JP")));
-        assert!(shared.unwrap_err().contains("关联"));
-        // Re-measuring the SAME space's own exit while editing it is fine.
-        assert!(judge(&cfg, Some(&work), 7897, (probe("203.0.113.20", "JP"), probe("203.0.113.20", "JP"), probe("203.0.113.20", "JP"))).is_ok());
+        assert!(judge(7897, (ChannelProbe::unreachable(), probe("1.1.1.1", "US"), probe("1.1.1.1", "US"))).is_err());
+        assert!(judge(7897, (probe("198.51.100.9", "JP"), probe("198.51.100.10", "JP"), probe("198.51.100.9", "JP"))).unwrap_err().contains("不一致"));
+        assert!(judge(7897, (probe("198.51.100.9", "HK"), probe("198.51.100.9", "HK"), probe("198.51.100.9", "HK"))).unwrap_err().contains("不支持"));
+        // Sharing another space's clean exit is allowed and identified cleanly by `shared_exit_owners`.
+        let shared = judge(7897, (probe("203.0.113.20", "JP"), probe("203.0.113.20", "JP"), probe("203.0.113.20", "JP")));
+        assert_eq!(shared, Ok(("203.0.113.20".into(), "JP".into())));
+        assert_eq!(shared_exit_owners(&cfg, None, "203.0.113.20").as_deref(), Some("工作"));
+        assert_eq!(shared_exit_owners(&cfg, Some(&work), "203.0.113.20"), None);
+        // 3+ spaces on one clean IP disclose every peer, joined in insertion order.
+        let a = upsert_profile(&cfg, ProfileUpsertInput { id: None, name: "备用".into(), color: "coral".into(), expected_ip: "203.0.113.20".into(), proxy_port: 7897, target_tz: "Asia/Tokyo".into(), mihomo_group: None, mihomo_node: None });
+        let b = upsert_profile(&cfg, ProfileUpsertInput { id: None, name: "副号".into(), color: "jade".into(), expected_ip: "203.0.113.20".into(), proxy_port: 7897, target_tz: "Asia/Tokyo".into(), mihomo_group: None, mihomo_node: None });
+        assert!(a.ok && b.ok);
+        assert_eq!(shared_exit_owners(&cfg, None, "203.0.113.20").as_deref(), Some("工作、备用、副号"));
         let _ = std::fs::remove_dir_all(home);
     }
 

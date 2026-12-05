@@ -49,28 +49,43 @@ extension ShieldDashboardView {
         .animation(ShieldMotion.modalEase, value: profiles)
     }
 
+    private func sharedExitPeers(for prof: IdentityProfileModel) -> [IdentityProfileModel] {
+        guard !prof.expected_ip.isEmpty, prof.expected_ip != "未配置" else { return [] }
+        return (vm.profileStore?.profiles ?? []).filter { $0.id != prof.id && $0.expected_ip == prof.expected_ip }
+    }
+
     // MARK: Active Space Hero
 
     private func activeSpaceHeroCard(_ prof: IdentityProfileModel) -> some View {
         let accent = palette.profileColor(prof.color)
+        let sharedPeers = sharedExitPeers(for: prof)
         return ShieldCard(palette: palette, padding: 22, radius: 18, tintBorder: accent.opacity(isDark ? 0.34 : 0.24)) {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .top, spacing: 16) {
                     SpaceGlyph(colorToken: prof.color, name: prof.name, isPrimary: prof.is_primary, size: 54)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .center, spacing: 10) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(prof.name)
                                 .font(ShieldType.title3)
                                 .foregroundColor(inkPrimary)
                                 .lineLimit(1)
 
-                            ShieldChip(
+                            ShieldTitleBadge(
                                 text: "当前使用",
-                                icon: "checkmark.circle.fill",
                                 tone: .good,
                                 palette: palette
                             )
+
+                            if !sharedPeers.isEmpty {
+                                ShieldTitleBadge(
+                                    text: "共用出口",
+                                    tone: .warn,
+                                    dot: false,
+                                    palette: palette
+                                )
+                                .help("与「\(sharedPeers.map(\.name).joined(separator: "、"))」共用出口 \(prof.expected_ip)；切换时会自动关闭旧空间进程防止并发")
+                            }
 
                             Spacer(minLength: 0)
                         }
@@ -193,7 +208,7 @@ extension ShieldDashboardView {
                     Text("管理多个 Claude 账号")
                         .font(ShieldType.bodyMedium)
                         .foregroundColor(inkPrimary)
-                    Text("独立登录、出口 IP 与时区，隔离网络与浏览器身份")
+                    Text("独立保存浏览器、桌面版与终端登录；可绑独立出口，或在独享干净 IP 下串行轮换")
                         .font(ShieldType.captionRegular)
                         .foregroundColor(labelColor)
                         .fixedSize(horizontal: false, vertical: true)
@@ -252,15 +267,26 @@ extension ShieldDashboardView {
 
     private func otherSpaceRow(_ prof: IdentityProfileModel) -> some View {
         let busy = spaceTransition.isBusy && spaceTransition.target?.id == prof.id
+        let sharedPeers = sharedExitPeers(for: prof)
         return HStack(spacing: 14) {
             SpaceGlyph(colorToken: prof.color, name: prof.name, isPrimary: prof.is_primary, size: 42)
 
             VStack(alignment: .leading, spacing: 3.5) {
-                HStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(prof.name)
                         .font(ShieldType.bodyMedium)
                         .foregroundColor(inkPrimary)
                         .lineLimit(1)
+
+                    if !sharedPeers.isEmpty {
+                        ShieldTitleBadge(
+                            text: "共用出口",
+                            tone: .warn,
+                            dot: false,
+                            palette: palette
+                        )
+                        .help("与「\(sharedPeers.map(\.name).joined(separator: "、"))」共用出口 \(prof.expected_ip)；切换时会自动关闭旧空间进程防止并发")
+                    }
 
                     if let verified = verifiedText(prof) {
                         Text(verified)
@@ -309,7 +335,7 @@ extension ShieldDashboardView {
                     confirmingDeleteProfileID.value = nil
                     vm.switchProfile(id: prof.id)
                 }
-                .help("暂停访问 → 切换节点 → 核验出口后放行；失败自动退回原空间")
+                .help("暂停访问 → 关闭旧空间进程 → 核验出口后放行；失败自动退回原空间")
 
                 SpaceIconButton(icon: "pencil", helpText: "编辑空间", palette: palette) {
                     openSpaceEditor(.edit(prof))

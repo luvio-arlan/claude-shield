@@ -199,7 +199,7 @@ final class SpacePurifyState: ObservableObject {
         }
     }
 
-    func measureCandidateExit(port: Int, group: String?, node: String?) {
+    func measureCandidateExit(port: Int, group: String?, node: String?, otherProfiles: [IdentityProfileModel] = []) {
         guard !isMeasuringExit else { return }
         let safePort = (1...65535).contains(port) ? port : 7897
         isMeasuringExit = true
@@ -218,6 +218,9 @@ final class SpacePurifyState: ObservableObject {
                 self.exitFeedback = m.message.isEmpty ? "该节点未能通过出口校验，请换另一个支持地区的节点。" : m.message
             } else if self.isMeasuredExitSameAsOld {
                 self.exitFeedback = "当前测出的出口仍是旧号使用过的 \(m.exit_ip)，建议在代理里换一个全新节点再测一次。"
+            } else if let owner = otherProfiles.first(where: { $0.id != editingID && $0.expected_ip == m.exit_ip })?.name {
+                self.exitFeedback = "当前测出的出口 \(m.exit_ip) 正在被「\(owner)」使用，净尘换新建议改用未关联其他空间的独立节点。"
+                self.checkedNewIP = true
             } else {
                 self.exitFeedback = nil
                 self.checkedNewIP = true
