@@ -410,6 +410,9 @@ def check_identity_spaces(errors: list[str]) -> None:
     uninstall_rs = (ROOT / "core" / "src" / "uninstall.rs").read_text(encoding="utf-8")
     if "Claude Shield 空间" not in uninstall_rs:
         errors.append(fail("SPACE_UNINSTALL_CLEANUP", "core/src/uninstall.rs does not clean up ~/Applications/Claude Shield 空间.", "Remove generated space launcher bundles on uninstall (guarded by is_real_home)."))
+    launchers_swift = (APP_SOURCES_DIR / "SpaceLaunchers.swift").read_text(encoding="utf-8")
+    if any(tok in launchers_swift for tok in ("CFBundleExecutable", "iconutil", "addToDock", "writeBundleOffMain")):
+        errors.append(fail("NO_SPACE_LAUNCHER_APPS", "app/Sources/SpaceLaunchers.swift re-introduces generated space launcher .app bundles.", "Do not generate shell-script .app wrappers under ~/Applications/: they pollute Launchpad and do not execute on modern macOS LaunchServices."))
 
 
 def check_space_transition(errors: list[str]) -> None:

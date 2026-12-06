@@ -76,7 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                         Self.reopenNotification, object: nil, userInfo: nil, deliverImmediately: true
                     )
                 }
-                NSApp.terminate(nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    NSApp.terminate(nil)
+                }
                 return
             }
         }

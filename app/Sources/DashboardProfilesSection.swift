@@ -362,21 +362,10 @@ extension ShieldDashboardView {
             Button("净尘换新（清痕迹换容器）…") {
                 openSpacePurify(prof)
             }
-            if !prof.is_primary {
+            if !prof.is_primary, !active {
                 Divider()
-                Button(SpaceLaunchers.isInDock(prof) ? "已在程序坞中" : "添加到程序坞") {
-                    let ok = SpaceLaunchers.addToDock(prof)
-                    vm.showToast(ok ? "已将「\(SpaceLaunchers.displayName(prof))」添加到程序坞" : "图标正在生成，请稍后再试")
-                }
-                .disabled(SpaceLaunchers.isInDock(prof))
-                Button("在访达中显示图标") {
-                    SpaceLaunchers.revealInFinder(prof)
-                }
-                if !active {
-                    Divider()
-                    Button("删除空间…") {
-                        confirmingDeleteProfileID.value = prof.id
-                    }
+                Button("删除空间…") {
+                    confirmingDeleteProfileID.value = prof.id
                 }
             }
         } label: {
@@ -398,7 +387,7 @@ extension ShieldDashboardView {
             Image(systemName: "trash.fill")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(dangerRed)
-            Text("删除「\(target.name)」？它的 Claude 登录、Aegis 浏览器数据与程序坞图标会一并清除，无法恢复。")
+            Text("删除「\(target.name)」？它的 Claude 登录与 Aegis 浏览器数据会一并清除，无法恢复。")
                 .font(ShieldType.captionMedium)
                 .foregroundColor(inkPrimary)
                 .fixedSize(horizontal: false, vertical: true)

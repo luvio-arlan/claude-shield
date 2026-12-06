@@ -28,7 +28,6 @@ struct ShieldDashboardView: View {
     @StateObject var purifyingProfile = LocalState<IdentityProfileModel?>(nil)
     @StateObject var confirmingDeleteProfileID = LocalState<String?>(nil)
     @ObservedObject var spaceTransition = SpaceTransition.shared
-    @ObservedObject var spaceLaunchers = SpaceLaunchers.shared
     @ObservedObject var updateOverlay = AppUpdateOverlayState.shared
 
     var isDark: Bool { colorScheme == .dark }
