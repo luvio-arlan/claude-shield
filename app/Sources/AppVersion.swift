@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - App Version (personal-use build: no auto-updater; install new builds with ./scripts/dev-reload.sh)
+// MARK: - App Version
 
 enum AppReleaseConfig {
     static var currentVersion: String {
