@@ -1,94 +1,12 @@
 import Cocoa
 import SwiftUI
 
-// MARK: - ShieldViewModel Secondary Actions (Navigation, Updates & Uninstall)
+// MARK: - ShieldViewModel Secondary Actions (Navigation, Desktop Focus & Uninstall)
 
 extension ShieldViewModel {
     func openDashboard(section: ShieldDashboardSection = .radar, isFirstRun: Bool = false) {
         onRequestClosePopover?()
         onShowDashboard?(section, isFirstRun)
-    }
-
-    func checkForUpdates(manual: Bool = false) {
-        guard !updatePhase.isBusy else { return }
-        if manual {
-            updatePhase = .checking
-        }
-        let proxyPort = snapshot.proxy_port
-        Task.detached(priority: manual ? .userInitiated : .utility) {
-            do {
-                let info = try await GitHubUpdater.checkLatestRelease(proxyPort: proxyPort)
-                await MainActor.run {
-                    if let info = info {
-                        if manual {
-                            self.dismissedUpdateVersion = nil
-                        }
-                        self.updatePhase = .available(info)
-                        self.onStatusChange?(self.snapshot, self.purity)
-                        if manual {
-                            self.showToast("发现新版本 \(info.tagName)，可一键更新")
-                        }
-                    } else if manual {
-                        self.updatePhase = .upToDate(AppReleaseConfig.shortDisplayVersion)
-                        self.showToast("当前已是最新版本 \(AppReleaseConfig.shortDisplayVersion)")
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    if manual {
-                        let msg = (error as? LocalizedError)?.errorDescription ?? "检查更新失败，请确认网络连接"
-                        self.updatePhase = .failed(msg)
-                        self.showToast(msg)
-                    }
-                }
-            }
-        }
-    }
-
-    func performUpdate(_ info: AppUpdateInfo) {
-        guard !updatePhase.isBusy else { return }
-        if info.zipDownloadURL == nil {
-            NSWorkspace.shared.open(info.htmlURL); return
-        }
-        let proxyPort = snapshot.proxy_port
-        updatePhase = .downloading(info, 0.0)
-        AppUpdateOverlayState.shared.present()
-        Task.detached(priority: .userInitiated) {
-            do {
-                try await GitHubUpdater.downloadAndInstall(
-                    info: info,
-                    proxyPort: proxyPort,
-                    onProgress: { progress in
-                        Task { @MainActor in self.updatePhase = .downloading(info, progress) }
-                    },
-                    onStage: { stage in
-                        Task { @MainActor in self.updatePhase = .installing(info, stage) }
-                    }
-                )
-                await MainActor.run { NSApp.terminate(nil) }
-            } catch {
-                await MainActor.run {
-                    let msg = (error as? LocalizedError)?.errorDescription ?? "更新失败：\(error.localizedDescription)"
-                    self.updatePhase = .failed(msg)
-                    self.showToast(msg)
-                }
-            }
-        }
-    }
-
-    func dismissUpdateBanner(_ version: String) {
-        dismissedUpdateVersion = version
-        onStatusChange?(snapshot, purity)
-    }
-
-    func dismissUpdateError() {
-        if case .failed = updatePhase {
-            updatePhase = .idle
-        }
-    }
-
-    func openReleasePage(_ url: URL) {
-        NSWorkspace.shared.open(url)
     }
 
     func hideOriginalAppNow() {
@@ -121,34 +39,78 @@ extension ShieldViewModel {
            let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
             return app
         }
-        if let byBundle = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
-            .first(where: { !$0.isTerminated }) {
-            return byBundle
+        let byBundle = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
+            .filter { !$0.isTerminated }
+        if let regular = byBundle.first(where: { $0.activationPolicy == .regular }) ?? byBundle.first {
+            return regular
         }
-        return NSWorkspace.shared.runningApplications.first { app in
-            guard !app.isTerminated else { return false }
+        let all = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        let matches: (NSRunningApplication) -> Bool = { app in
             if app.bundleURL?.lastPathComponent == "Claude.app" { return true }
             if app.executableURL?.lastPathComponent == "Claude" { return true }
             return app.localizedName == "Claude"
         }
+        return all.first(where: { $0.activationPolicy == .regular && matches($0) })
+            ?? all.first(where: matches)
     }
 
     @discardableResult
     func focusClaudeDesktop() -> Bool {
         guard let runningApp = findRunningClaudeApp() else { return false }
+
+        // Yield activation and send `aevt/rapp` BEFORE closing popovers while NSApp is
+        // still frontmost, so macOS 14+ cooperative activation transfers cleanly and any
+        // Dock-minimized or closed Claude window deminiaturizes / reopens to the front.
+        activateRunningApplication(runningApp)
+        _ = sendReopenAppleEvent(to: runningApp.processIdentifier)
         onRequestClosePopover?()
 
-        runningApp.unhide()
-        if #available(macOS 14.0, *) {
-            NSApp.yieldActivation(to: runningApp)
-            runningApp.activate()
-        } else {
-            runningApp.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        // Re-assert activation once the Dock deminiaturize / Electron window restore settles
+        // in case macOS kept Claude Shield in front while the window was still unminimizing.
+        let targetPid = runningApp.processIdentifier
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            guard let app = NSRunningApplication(processIdentifier: targetPid),
+                  !app.isTerminated,
+                  !app.isActive else { return }
+            self?.activateRunningApplication(app)
         }
         // Never call NSWorkspace.openApplication(at: ~/.local/apps/Claude.app):
         // LaunchServices rejects hidden/unregistered vault bundles with Finder's
         // "应用程序“Claude”已不能再打开。" alert and risks cold-launching without proxy flags.
         return true
+    }
+
+    private func activateRunningApplication(_ runningApp: NSRunningApplication) {
+        runningApp.unhide()
+        if #available(macOS 14.0, *) {
+            NSApp.yieldActivation(to: runningApp)
+            runningApp.activate(options: .activateAllWindows)
+        } else {
+            runningApp.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        }
+    }
+
+    @discardableResult
+    private func sendReopenAppleEvent(to pid: pid_t) -> OSStatus {
+        var targetPid = pid
+        let targetDesc = NSAppleEventDescriptor(
+            descriptorType: DescType(typeKernelProcessID),
+            bytes: &targetPid,
+            length: MemoryLayout<pid_t>.size
+        )
+        let event = NSAppleEventDescriptor.appleEvent(
+            withEventClass: AEEventClass(kCoreEventClass),
+            eventID: AEEventID(kAEReopenApplication),
+            targetDescriptor: targetDesc,
+            returnID: AEReturnID(kAutoGenerateReturnID),
+            transactionID: AETransactionID(kAnyTransactionID)
+        )
+        return AESendMessage(
+            event.aeDesc,
+            nil,
+            AESendMode(kAENoReply | kAECanSwitchLayer),
+            1000
+        )
     }
 
     func evaluateLaunchGuardContext() async -> LaunchGuardContext {
@@ -249,25 +211,38 @@ extension ShieldViewModel {
     }
 
     func executeDesktopLaunch(force: Bool, recordIP: String?, gateAlreadyPassed: Bool = false) {
-        onRequestClosePopover?()
+        let wasAlreadyRunning = findRunningClaudeApp() != nil
+        if !wasAlreadyRunning {
+            onRequestClosePopover?()
+        }
         if let ip = recordIP {
             RustCoreBridge.saveLastLaunchIP(ip)
         }
         maybePromptSystemURLRouterBeforeDesktopLaunch()
 
         let skipGate = force || gateAlreadyPassed
-        showToast(force ? "已忽略告警并安全启动 Claude 桌面版" : "检测通过，正在启动 Claude 桌面版…")
+        showToast(
+            wasAlreadyRunning
+                ? "检测通过，正在将 Claude 桌面版拉至前台…"
+                : (force ? "已忽略告警并安全启动 Claude 桌面版" : "检测通过，正在启动 Claude 桌面版…")
+        )
 
         Task.detached(priority: .userInitiated) {
             let outcome = RustCoreBridge.launchDesktop(skipGate: skipGate, verifiedIP: recordIP)
+            let alreadyRunning = outcome?.already_running == true
             await MainActor.run {
                 if let outcome = outcome {
                     if !outcome.ok {
+                        self.onRequestClosePopover?()
                         self.showToast(outcome.message)
                     } else if outcome.already_running {
                         self.focusClaudeDesktop()
+                        self.showToast("已将 Claude 桌面版拉至前台")
+                    } else {
+                        self.onRequestClosePopover?()
                     }
                 } else {
+                    self.onRequestClosePopover?()
                     // Fallback to CLI helper only if in-process FFI returned nil
                     let bin = RustCoreBridge.coreBinaryPath
                     let task = Process()
@@ -285,7 +260,9 @@ extension ShieldViewModel {
             }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             await MainActor.run {
-                self.focusClaudeDesktop()
+                if !alreadyRunning || self.findRunningClaudeApp()?.isActive != true {
+                    self.focusClaudeDesktop()
+                }
                 self.refresh(force: true)
             }
         }

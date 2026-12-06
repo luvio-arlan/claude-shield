@@ -87,7 +87,8 @@ struct StatusBarContextMenuView: View {
                         tint: palette.safeGreen,
                         palette: palette
                     ) {
-                        runAfterClose { vm.launchClaudeSafe() }
+                        vm.launchClaudeSafe()
+                        if vm.isCheckingLaunch { onClose() }
                     }
                     StatusBarMenuRow(icon: "safari.fill", title: "打开 Aegis 浏览器", tint: palette.titaniumAccent, palette: palette) {
                         runAfterClose { vm.openAegis(url: "https://claude.ai/") }

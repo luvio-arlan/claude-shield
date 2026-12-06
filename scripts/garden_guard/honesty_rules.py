@@ -99,6 +99,12 @@ def check_review_honesty_and_robustness(errors: list[str]) -> None:
     )
     if "openApplication(" in focus_body or '"/usr/bin/open"' in spawn_body or '"recent-apps"' not in vault:
         errors.append(fail("NO_LAUNCHSERVICES_VAULT_FOCUS", "Claude Desktop focus still calls LaunchServices on hidden vault Claude.app or app_vault.rs skips Dock recent-apps.", "Activate running Claude Desktop via NSRunningApplication PID only (never openApplication / /usr/bin/open -a) and clean both persistent-apps and recent-apps in app_vault.rs."))
+    if (
+        "kAEReopenApplication" not in focus_body
+        or "typeKernelProcessID" not in focus_body
+        or ".activateAllWindows" not in focus_body
+    ):
+        errors.append(fail("CLAUDE_FOCUS_REOPENS_FROM_DOCK", "focusClaudeDesktop() must send a PID-targeted kAEReopenApplication (aevt/rapp) event and activate with .activateAllWindows so Dock-minimized or closed Claude windows restore to the front.", "Send kAEReopenApplication to typeKernelProcessID via AESendMessage and call activate(options: .activateAllWindows) after yieldActivation before closing popovers."))
 
     # 13. Four-shell unified Aegis Settings contract (UI language independent from locked en-US web engine).
     settings_shells = (
