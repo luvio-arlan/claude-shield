@@ -6,7 +6,7 @@ import SwiftUI
 struct ShieldPopoverView: View {
     @ObservedObject var vm: ShieldViewModel
     @Environment(\.colorScheme) var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @StateObject private var showSpaceSwitcher = LocalState(false)
 
     var isDark: Bool { colorScheme == .dark }
@@ -18,53 +18,8 @@ struct ShieldPopoverView: View {
     var titaniumAccent: Color { palette.titaniumAccent }
     var inkPrimary: Color { palette.inkPrimary }
 
-    var isLoadingInitial: Bool {
-        vm.snapshot.expected_ip == "检测中..."
-    }
-
     var accentColor: Color {
-        if isLoadingInitial { return titaniumAccent }
-        if vm.showsSafe { return safeGreen }
-        if vm.isShowingCalmNetworkTransition { return vm.isCalmSettling ? titaniumAccent : warnAmber }
-        if vm.snapshot.regionBanned || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI
-            || (vm.snapshot.isConfirmedIPDrift && vm.snapshot.anyClaudeRunning) {
-            return dangerRed
-        }
-        return warnAmber
-    }
-
-    private var headerTitle: String {
-        if isLoadingInitial { return "正在检测出口" }
-        if vm.showsSafe { return "防护正常运行" }
-        if vm.isShowingCalmNetworkTransition {
-            return vm.networkPhase == .offline ? "等待网络连接" : "网络切换中"
-        }
-        if vm.snapshot.regionBanned {
-            if let code = vm.snapshot.bannedRegionCode { return "出口地区受限（\(code)）" }
-            return "出口地区受限"
-        }
-        if !vm.snapshot.isConfirmedIPDrift && (vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI) {
-            return "发现未保护进程"
-        }
-        if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
-            return "已静默暂停访问"
-        }
-        return "检测到出口异常"
-    }
-
-    private var headerBadge: String {
-        if isLoadingInitial { return "检测中" }
-        if vm.showsSafe { return "正常" }
-        if vm.isShowingCalmNetworkTransition {
-            return vm.networkPhase == .offline ? "未联网" : "重连中"
-        }
-        if !vm.snapshot.isConfirmedIPDrift && !vm.snapshot.regionBanned && (vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI) {
-            return "需处理"
-        }
-        if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
-            return "等待节点"
-        }
-        return "已拦截"
+        vm.statusPresentation.accentColor(in: palette)
     }
 
     var cardSurface: Color { palette.popoverCardSurface }
@@ -86,7 +41,7 @@ struct ShieldPopoverView: View {
 
     private func selectTab(_ tab: ShieldTab) {
         guard vm.selectedTab != tab else { return }
-        withAnimation(ShieldMotion.snappySpring) {
+        withAnimation(reduceMotion ? nil : ShieldMotion.snappySpring) {
             vm.selectedTab = tab
         }
         if tab == .purity && (vm.purity == nil || vm.purity?.needsRecoveryRefresh(against: vm.snapshot) == true) {
@@ -162,7 +117,7 @@ struct ShieldPopoverView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
-        .animation(ShieldMotion.modalEase, value: vm.toastMessage)
+        .animation(reduceMotion ? nil : ShieldMotion.modalEase, value: vm.toastMessage)
         .frame(width: 420)
         .fixedSize(horizontal: false, vertical: true)
         .background(
@@ -218,7 +173,8 @@ struct ShieldPopoverView: View {
     }
 
     var headerCard: some View {
-        HStack(spacing: 11) {
+        let status = vm.statusPresentation
+        return HStack(spacing: 11) {
             ShieldStatusBadge(
                 isSafe: vm.showsSafe,
                 accentColor: accentColor,
@@ -227,27 +183,24 @@ struct ShieldPopoverView: View {
             )
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(headerTitle)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(status.title)
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(inkPrimary)
                         .lineLimit(1)
                         .fixedSize() // the title never wraps; the identity name truncates instead
 
-                    Text(headerBadge)
-                        .font(ShieldType.caption2Semibold)
-                        .foregroundColor(accentColor)
-                        .lineLimit(1)
-                        .fixedSize() // the badge never wraps vertically
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(accentColor.opacity(isDark ? 0.18 : 0.10)))
-                        .overlay(Capsule().strokeBorder(accentColor.opacity(isDark ? 0.30 : 0.20), lineWidth: 0.6))
+                    ShieldTitleBadge(
+                        text: status.badge,
+                        tone: status.tone,
+                        dot: status.dot,
+                        palette: palette
+                    )
 
                     if let store = vm.profileStore, store.profiles.count > 1, let prof = store.activeProfile {
                         let pColor = palette.profileColor(prof.color)
                         Button {
-                            withAnimation(ShieldMotion.snappySpring) {
+                            withAnimation(reduceMotion ? nil : ShieldMotion.snappySpring) {
                                 showSpaceSwitcher.value.toggle()
                             }
                         } label: {
@@ -289,7 +242,7 @@ struct ShieldPopoverView: View {
                             .lineLimit(1)
                             .layoutPriority(-1)
                             .contentTransition(.numericText())
-                            .animation(.easeOut(duration: 0.22), value: apiMs)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: apiMs)
                             .help("Claude API 日常延迟（已滤除偶发卡顿）± 网络抖动")
                     } else if let colo = vm.snapshot.claude_edge.colo {
                         Text("· 机房 \(colo)")

@@ -119,7 +119,7 @@ struct AegisIntegrity: Equatable {
 /// IMPORTANT: WebKit's WKContentRuleList DFA regex engine does NOT support `|` disjunctions
 /// OR `{n}` repetition quantifiers (`Arbitrary atom repetitions are not supported`).
 private enum AegisContentRules {
-    static let identifier = "com.local.claude.shield.aegis.rules.v8"
+    static let identifier = "com.local.claude.shield.aegis.rules.v9"
     static let obsoleteIdentifiers = [
         "com.local.claude.shield.aegis.rules.v1",
         "com.local.claude.shield.aegis.rules.v2",
@@ -127,7 +127,8 @@ private enum AegisContentRules {
         "com.local.claude.shield.aegis.rules.v4",
         "com.local.claude.shield.aegis.rules.v5",
         "com.local.claude.shield.aegis.rules.v6",
-        "com.local.claude.shield.aegis.rules.v7"
+        "com.local.claude.shield.aegis.rules.v7",
+        "com.local.claude.shield.aegis.rules.v8"
     ]
 
     private static let localPrefixes: [String] = [
@@ -191,7 +192,6 @@ private enum AegisContentRules {
         "connect.facebook.net",
         "clarity.ms",
         "statsigapi.net",
-        "growthbook.io",
         "posthog.com",
         "heapanalytics.com",
         "bugsnag.com",

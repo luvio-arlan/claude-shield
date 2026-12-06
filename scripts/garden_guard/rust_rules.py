@@ -121,6 +121,24 @@ def check_rust_guardrails(errors: list[str]) -> None:
                     )
                 )
 
+    for label, p in (
+        ("core/src/gate_policy.rs", ROOT / "core" / "src" / "gate_policy.rs"),
+        ("core/src/mobile/rules.rs", ROOT / "core" / "src" / "mobile" / "rules.rs"),
+        ("windows/aegis/src/rules.rs", ROOT / "windows" / "aegis" / "src" / "rules.rs"),
+        ("browser/Sources/AegisEngine.swift", BROWSER_SOURCES_DIR / "AegisEngine.swift"),
+    ):
+        if p.exists():
+            prod = p.read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
+            for host in ('"growthbook.io"', '"featureassets.org"'):
+                if host in prod:
+                    errors.append(fail("VOICE_FLAGS_NOT_BLOCKED", f"{label} blocks feature-flag host {host}.", "Keep growthbook.io and featureassets.org unblocked so Claude dictation interim-typing (`forward_interims=typed`) stays intact."))
+
+    gate_rs = (ROOT / "core" / "src" / "proxy_gate.rs").read_text(encoding="utf-8")
+    ipc_rs = (ROOT / "core" / "src" / "gate_ipc.rs").read_text(encoding="utf-8")
+    spawn_rs = (ROOT / "core" / "src" / "macos_spawn.rs").read_text(encoding="utf-8")
+    if "COPY_BUF_SIZE: usize = 16 * 1024;" not in gate_rs or "TCP_KEEPINTVL_OPT" not in ipc_rs or "TCP_KEEPCNT_OPT" not in ipc_rs or "POSIX_SPAWN_SETPGROUP" not in spawn_rs:
+        errors.append(fail("GATE_STREAMING_TUNING", "Gate streaming/keepalive/process-group tuning regressed.", "Keep 16 KiB TLS-aligned gate buffers in proxy_gate.rs, TCP_KEEPINTVL/TCP_KEEPCNT in gate_ipc.rs, and POSIX_SPAWN_SETPGROUP in macos_spawn.rs."))
+
 
 def check_kernel_pf_and_commercial_ux(errors: list[str]) -> None:
     """Zero-fake kernel pf verification, legacy profile UUID preservation & BoardUI commercial UX invariants."""

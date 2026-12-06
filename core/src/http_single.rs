@@ -54,6 +54,22 @@ pub(crate) async fn read_http_head(client: &mut TcpStream, first: &[u8], max: us
     Some(HttpHead { bytes, end, method, target })
 }
 
+/// RAII guard for `active_tunnels` so early returns and task cancellations never leak tunnel counts.
+pub(crate) struct ActiveTunnelGuard<'a>(&'a AtomicUsize);
+
+impl<'a> ActiveTunnelGuard<'a> {
+    pub(crate) fn enter(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self(counter)
+    }
+}
+
+impl Drop for ActiveTunnelGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// The shared tunnel body of both gates: relay until done or until the 0ms cut fires, then RST
 /// both sockets on a cut. `single_request_body` bounds plain HTTP to exactly one request.
 pub(crate) async fn relay_until_cut(
@@ -64,7 +80,7 @@ pub(crate) async fn relay_until_cut(
     active: &AtomicUsize,
     buf: usize,
 ) {
-    active.fetch_add(1, Ordering::Relaxed);
+    let _tunnel = ActiveTunnelGuard::enter(active);
     let was_cut = if let Some(body) = single_request_body {
         relay_single_http_request(&mut client, &mut upstream, body, &mut cut_rx, buf).await
     } else {
@@ -74,7 +90,6 @@ pub(crate) async fn relay_until_cut(
             _ = tokio::io::copy_bidirectional_with_sizes(&mut client, &mut upstream, buf, buf) => false,
         }
     };
-    active.fetch_sub(1, Ordering::Relaxed);
     if was_cut {
         abort_tcp_stream(client);
         abort_tcp_stream(upstream);

@@ -218,7 +218,8 @@ fn parse_watch_line(line: &str) -> Result<ProxyGateStatus, String> {
         .map_err(|e| format!("解析推送失败: {}", e))
 }
 
-/// Enable OS TCP keepalive (60s idle) so half-open tunnels after proxy restarts reclaim permits/buffers.
+/// Enable OS TCP keepalive (30s idle, 10s × 3 probes ≈ 60s dead-peer cleanup) + SO_NOSIGPIPE
+/// so half-open WebSocket / HTTP2 tunnels after proxy restarts reclaim permits cleanly.
 #[cfg(unix)]
 pub(crate) fn enable_tcp_keepalive(stream: &tokio::net::TcpStream) {
     use std::os::unix::io::AsRawFd;
@@ -233,18 +234,34 @@ pub(crate) fn enable_tcp_keepalive(stream: &tokio::net::TcpStream) {
     const SO_KEEPALIVE: i32 = 0x0008;
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     const SO_KEEPALIVE: i32 = 9;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const SO_NOSIGPIPE: i32 = 0x1022;
     const IPPROTO_TCP: i32 = 6;
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     const TCP_KEEPIDLE_OPT: i32 = 0x10; // TCP_KEEPALIVE on macOS/iOS
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     const TCP_KEEPIDLE_OPT: i32 = 4;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const TCP_KEEPINTVL_OPT: i32 = 0x101;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    const TCP_KEEPINTVL_OPT: i32 = 5;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const TCP_KEEPCNT_OPT: i32 = 0x102;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    const TCP_KEEPCNT_OPT: i32 = 6;
 
     let fd = stream.as_raw_fd();
     let on: i32 = 1;
-    let idle_secs: i32 = 60;
+    let idle_secs: i32 = 30;
+    let intvl_secs: i32 = 10;
+    let probe_cnt: i32 = 3;
     unsafe {
         let _ = setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (&on as *const i32).cast(), 4);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, (&on as *const i32).cast(), 4);
         let _ = setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE_OPT, (&idle_secs as *const i32).cast(), 4);
+        let _ = setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL_OPT, (&intvl_secs as *const i32).cast(), 4);
+        let _ = setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT_OPT, (&probe_cnt as *const i32).cast(), 4);
     }
 }
 

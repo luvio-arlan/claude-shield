@@ -430,7 +430,6 @@ pub fn is_blocked_telemetry_host(raw_host: &str) -> bool {
     const EXACT_BLOCK: &[&str] = &[
         "statsig.anthropic.com",
         "telemetry.anthropic.com",
-        "featureassets.org",
         "cdn.segment.com",
         "events.launchdarkly.com",
         "api.amplitude.com",
@@ -443,10 +442,13 @@ pub fn is_blocked_telemetry_host(raw_host: &str) -> bool {
         return true;
     }
 
+    // Keep feature-flag delivery (`growthbook.io`, `featureassets.org`) unblocked: Claude
+    // Desktop gates dictation interim-typing (`brick_follow_main` -> `forward_interims="typed"`),
+    // insertion lifecycle, and macOS audio-processing flags through them; blocking them causes
+    // interim speech hypotheses to append repeatedly instead of replacing in place.
     const DOMAIN_TREE_BLOCK: &[&str] = &[
         "statsig.com",
         "statsigapi.net",
-        "growthbook.io",
         "sentry.io",
         "segment.io",
         "datadoghq.com",
@@ -650,8 +652,9 @@ mod tests {
         assert!(is_blocked_telemetry_host("rs.fullstory.com"));
         assert!(is_blocked_telemetry_host("us.i.posthog.com"));
         assert!(is_blocked_telemetry_host("bam.nr-data.net"));
-        assert!(is_blocked_telemetry_host("growthbook.io"));
-        assert!(is_blocked_telemetry_host("cdn.growthbook.io"));
+        assert!(!is_blocked_telemetry_host("growthbook.io"));
+        assert!(!is_blocked_telemetry_host("cdn.growthbook.io"));
+        assert!(!is_blocked_telemetry_host("featureassets.org"));
 
         assert!(!is_blocked_telemetry_host("api.anthropic.com"));
         assert!(!is_blocked_telemetry_host("claude.ai"));

@@ -24,6 +24,74 @@ enum ShieldMetricsStyle {
     }
 }
 
+struct ShieldStatusPresentation: Equatable {
+    let tone: ShieldTone
+    let title: String
+    let heroTitle: String
+    let badge: String
+    let dot: Bool
+
+    func accentColor(in palette: ShieldPalette) -> Color {
+        palette.color(for: tone)
+    }
+}
+
+extension ShieldViewModel {
+    /// Single source of truth for radar, popover, and console status tone, headline, and badge.
+    var statusPresentation: ShieldStatusPresentation {
+        if snapshot.expected_ip == "检测中..." {
+            return ShieldStatusPresentation(
+                tone: .info, title: "正在检测出口", heroTitle: "正在检测出口",
+                badge: "检测中", dot: true
+            )
+        }
+        if showsSafe {
+            return ShieldStatusPresentation(
+                tone: .good, title: "防护正常运行", heroTitle: "防护正常运行",
+                badge: "正常", dot: true
+            )
+        }
+        if isShowingCalmNetworkTransition {
+            let offline = networkPhase == .offline
+            return ShieldStatusPresentation(
+                tone: isCalmSettling ? .info : .warn,
+                title: offline ? "等待网络连接" : "网络切换中",
+                heroTitle: offline ? "等待网络连接" : "正在适应新网络",
+                badge: offline ? "未联网" : "重连中",
+                dot: true
+            )
+        }
+        if snapshot.regionBanned {
+            let code = snapshot.bannedRegionCode.map { "（\($0)）" } ?? ""
+            return ShieldStatusPresentation(
+                tone: .danger, title: "出口地区受限\(code)", heroTitle: "出口地区受限\(code)",
+                badge: "地区受限", dot: true
+            )
+        }
+        if !snapshot.isConfirmedIPDrift && (snapshot.desktopUnprotected || snapshot.hasUnprotectedCLI) {
+            return ShieldStatusPresentation(
+                tone: .danger, title: "发现未保护进程", heroTitle: "发现未保护进程",
+                badge: "需处理", dot: true
+            )
+        }
+        if !snapshot.anyClaudeRunning && snapshot.defenses.isGateRunning && snapshot.defenses.gateModeValue != "open" {
+            return ShieldStatusPresentation(
+                tone: .warn, title: "已静默暂停访问", heroTitle: "已静默暂停 Claude 访问",
+                badge: "已暂停", dot: false
+            )
+        }
+        let isCritical = snapshot.desktopUnprotected || snapshot.hasUnprotectedCLI
+            || (snapshot.isConfirmedIPDrift && snapshot.anyClaudeRunning)
+        return ShieldStatusPresentation(
+            tone: isCritical ? .danger : .warn,
+            title: "检测到出口异常",
+            heroTitle: "检测到出口异常",
+            badge: "已拦截",
+            dot: true
+        )
+    }
+}
+
 typealias LocalState = ShieldLocal
 
 enum MenuBarShieldState: Hashable {

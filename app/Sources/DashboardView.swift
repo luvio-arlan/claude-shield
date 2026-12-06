@@ -40,15 +40,7 @@ struct ShieldDashboardView: View {
     var safeGreen: Color { palette.safeGreen }
     var dangerRed: Color { palette.dangerRed }
     var warnAmber: Color { palette.warnAmber }
-    var accentColor: Color {
-        if vm.showsSafe { return safeGreen }
-        if vm.isShowingCalmNetworkTransition { return vm.isCalmSettling ? titaniumAccent : warnAmber }
-        if vm.snapshot.regionBanned || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI
-            || (vm.snapshot.isConfirmedIPDrift && vm.snapshot.anyClaudeRunning) {
-            return dangerRed
-        }
-        return warnAmber
-    }
+    var accentColor: Color { vm.statusPresentation.accentColor(in: palette) }
     var cardSurface: Color { palette.cardSurface }
     var cardBorder: Color { palette.cardBorder }
     var cardShadow: Color { palette.cardShadow }
@@ -472,31 +464,17 @@ struct ShieldDashboardView: View {
 
     private var topBarHeader: some View {
         HStack(alignment: .center, spacing: 12) {
-            HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(state.isFirstRun && nav.selectedSection == .settings ? "欢迎使用 Claude Shield" : nav.selectedSection.title)
                     .font(.system(size: 20, weight: .bold, design: .rounded))
                     .foregroundColor(inkPrimary)
 
                 if !vm.showsSafe {
-                    let chipText: String = {
-                        if vm.isShowingCalmNetworkTransition {
-                            return vm.networkPhase == .offline ? "未联网" : "切换网络中"
-                        }
-                        if vm.snapshot.regionBanned { return "地区受限" }
-                        if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
-                            return "已静默暂停"
-                        }
-                        return "出口异常"
-                    }()
-                    let chipTone: ShieldTone = {
-                        if vm.isShowingCalmNetworkTransition {
-                            return vm.isCalmSettling ? .info : .warn
-                        }
-                        return accentColor == dangerRed ? .danger : .warn
-                    }()
-                    ShieldChip(
-                        text: chipText,
-                        tone: chipTone,
+                    let status = vm.statusPresentation
+                    ShieldTitleBadge(
+                        text: status.badge,
+                        tone: status.tone,
+                        dot: status.dot,
                         palette: palette
                     )
                 }

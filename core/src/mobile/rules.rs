@@ -20,7 +20,6 @@ pub const TELEMETRY_DOMAINS: &[&str] = &[
     "telemetry.anthropic.com",
     "statsig.com",
     "statsigapi.net",
-    "growthbook.io",
     "sentry.io",
     "o1158394.ingest.sentry.io",
     "browser-intake-datadoghq.com",

@@ -96,9 +96,8 @@ const LIVE_TRACE_TOTAL_BUDGET: Duration = Duration::from_millis(4500);
 /// Hard total deadline for one-shot gate/detect/purity trace probing so offline networks fail fast.
 const ONE_SHOT_TRACE_TOTAL_BUDGET: Duration = Duration::from_secs(9);
 
-pub fn build_proxy_client(cfg: &ShieldConfig, timeout_secs: u64) -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .proxy(Proxy::all(cfg.proxy_http_url())?)
+fn configure_h2_client(builder: reqwest::ClientBuilder, timeout_secs: u64) -> Result<Client, reqwest::Error> {
+    builder
         .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
         .user_agent(UA)
         .timeout(Duration::from_secs(timeout_secs))
@@ -106,6 +105,7 @@ pub fn build_proxy_client(cfg: &ShieldConfig, timeout_secs: u64) -> Result<Clien
         .pool_max_idle_per_host(4)
         .pool_idle_timeout(Duration::from_secs(180))
         .tcp_keepalive(Some(Duration::from_secs(20)))
+        .http2_adaptive_window(true)
         .http2_keep_alive_interval(Some(HTTP2_KEEPALIVE_INTERVAL))
         .http2_keep_alive_timeout(HTTP2_KEEPALIVE_TIMEOUT)
         .http2_keep_alive_while_idle(true)
@@ -113,21 +113,12 @@ pub fn build_proxy_client(cfg: &ShieldConfig, timeout_secs: u64) -> Result<Clien
         .build()
 }
 
+pub fn build_proxy_client(cfg: &ShieldConfig, timeout_secs: u64) -> Result<Client, reqwest::Error> {
+    configure_h2_client(Client::builder().proxy(Proxy::all(cfg.proxy_http_url())?), timeout_secs)
+}
+
 pub fn build_direct_v4_client(timeout_secs: u64) -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .no_proxy()
-        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-        .user_agent(UA)
-        .timeout(Duration::from_secs(timeout_secs))
-        .connect_timeout(Duration::from_secs(timeout_secs.min(5)))
-        .pool_max_idle_per_host(4)
-        .pool_idle_timeout(Duration::from_secs(180))
-        .tcp_keepalive(Some(Duration::from_secs(20)))
-        .http2_keep_alive_interval(Some(HTTP2_KEEPALIVE_INTERVAL))
-        .http2_keep_alive_timeout(HTTP2_KEEPALIVE_TIMEOUT)
-        .http2_keep_alive_while_idle(true)
-        .tcp_nodelay(true)
-        .build()
+    configure_h2_client(Client::builder().no_proxy(), timeout_secs)
 }
 
 pub fn build_direct_v6_client(timeout_secs: u64) -> Result<Client, reqwest::Error> {

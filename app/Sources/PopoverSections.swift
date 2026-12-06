@@ -41,7 +41,7 @@ extension ShieldPopoverView {
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundColor(lc)
                         .contentTransition(.numericText())
-                        .animation(.easeOut(duration: 0.22), value: ms)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: ms)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 1)
                         .background(Capsule().fill(lc.opacity(isDark ? 0.18 : 0.10)))

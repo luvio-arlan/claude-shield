@@ -23,10 +23,13 @@ const O_RDONLY: c_int = 0;
 const O_WRONLY: c_int = 1;
 const WNOHANG: c_int = 1;
 const EINTR: c_int = 4;
+const POSIX_SPAWN_SETPGROUP: i16 = 0x0002;
 
 extern "C" {
     fn posix_spawnattr_init(attr: *mut PosixSpawnAttr) -> c_int;
     fn posix_spawnattr_destroy(attr: *mut PosixSpawnAttr) -> c_int;
+    fn posix_spawnattr_setflags(attr: *mut PosixSpawnAttr, flags: i16) -> c_int;
+    fn posix_spawnattr_setpgroup(attr: *mut PosixSpawnAttr, pgroup: PidT) -> c_int;
     fn responsibility_spawnattrs_setdisclaim(attr: *mut PosixSpawnAttr, disclaim: c_int) -> c_int;
     fn posix_spawn_file_actions_init(actions: *mut PosixSpawnFileActions) -> c_int;
     fn posix_spawn_file_actions_destroy(actions: *mut PosixSpawnFileActions) -> c_int;
@@ -167,6 +170,15 @@ pub fn spawn_disclaimed(cmd: &Command) -> io::Result<DisclaimedChild> {
     }
     let mut attr = SpawnAttrGuard(raw_attr);
 
+    let rc = unsafe { posix_spawnattr_setflags(&mut attr.0, POSIX_SPAWN_SETPGROUP) };
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc));
+    }
+    let rc = unsafe { posix_spawnattr_setpgroup(&mut attr.0, 0) };
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc));
+    }
+
     let rc = unsafe { responsibility_spawnattrs_setdisclaim(&mut attr.0, 1) };
     if rc != 0 {
         return Err(io::Error::from_raw_os_error(rc));
@@ -210,6 +222,7 @@ mod tests {
 
     extern "C" {
         fn responsibility_get_pid_responsible_for_pid(pid: PidT) -> PidT;
+        fn getpgid(pid: PidT) -> PidT;
         fn kill(pid: PidT, sig: c_int) -> c_int;
     }
 
@@ -220,6 +233,7 @@ mod tests {
         let mut child = spawn_disclaimed(&cmd).expect("spawn /bin/sleep");
         let child_pid = child.id() as PidT;
         let responsible = unsafe { responsibility_get_pid_responsible_for_pid(child_pid) };
+        let pgid = unsafe { getpgid(child_pid) };
         unsafe {
             let _ = kill(child_pid, 9);
         }
@@ -228,6 +242,7 @@ mod tests {
             responsible, child_pid,
             "disclaimed child must be its own TCC responsible process (not inherited from parent)"
         );
+        assert_eq!(pgid, child_pid, "disclaimed child must lead its own process group");
     }
 
     #[test]

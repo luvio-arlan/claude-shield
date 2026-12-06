@@ -10,6 +10,7 @@ struct ShieldLatencyAreaCard: View {
     let metrics: ApiLatencyModel
     let palette: ShieldPalette
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var hoverIdx = ShieldLocal<Int?>(nil)
 
     private var samples: [Int] { metrics.sparklineSamples }
@@ -81,7 +82,7 @@ struct ShieldLatencyAreaCard: View {
                                 .foregroundColor(accent)
                                 .monospacedDigit()
                                 .contentTransition(.numericText())
-                                .animation(.easeOut(duration: 0.22), value: headlineText)
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: headlineText)
                             if let idx = hoverIdx.value, idx >= 0, idx < samples.count {
                                 Text("第 \(idx + 1)/\(samples.count) 次采样")
                                     .font(ShieldType.captionMedium)

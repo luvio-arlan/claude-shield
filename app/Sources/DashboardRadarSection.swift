@@ -25,44 +25,16 @@ extension ShieldDashboardView {
                 )
 
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8.5) {
-                        let heroHeading: String = {
-                            if vm.showsSafe { return "防护正常运行" }
-                            if vm.isShowingCalmNetworkTransition {
-                                return vm.networkPhase == .offline ? "等待网络连接" : "正在适应新网络"
-                            }
-                            if vm.snapshot.regionBanned {
-                                if let code = vm.snapshot.bannedRegionCode { return "出口地区受限（\(code)）" }
-                                return "出口地区受限"
-                            }
-                            if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
-                                return "已静默暂停 Claude 访问"
-                            }
-                            return "检测到出口异常"
-                        }()
-                        let heroChipText: String = {
-                            if vm.showsSafe { return "一切正常" }
-                            if vm.isShowingCalmNetworkTransition {
-                                return vm.networkPhase == .offline ? "通道已暂停" : "保护中 · 重连"
-                            }
-                            if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
-                                return "等待绑定节点"
-                            }
-                            return "已自动拦截"
-                        }()
-                        let heroChipTone: ShieldTone = {
-                            if vm.showsSafe { return .good }
-                            if vm.isShowingCalmNetworkTransition && vm.isCalmSettling { return .info }
-                            return accentColor == dangerRed ? .danger : .warn
-                        }()
-
-                        Text(heroHeading)
+                    let status = vm.statusPresentation
+                    HStack(alignment: .firstTextBaseline, spacing: 8.5) {
+                        Text(status.heroTitle)
                             .font(ShieldType.title2)
                             .foregroundColor(inkPrimary)
 
-                        ShieldChip(
-                            text: heroChipText,
-                            tone: heroChipTone,
+                        ShieldTitleBadge(
+                            text: status.badge,
+                            tone: status.tone,
+                            dot: status.dot,
                             palette: palette
                         )
 

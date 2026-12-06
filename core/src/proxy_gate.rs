@@ -31,7 +31,8 @@ const MAX_AUDIT_ENTRIES: usize = 120;
 const STATUS_AUDIT_RETURN_LIMIT: usize = 30;
 const MAX_CONCURRENT_TUNNELS: usize = 512;
 const MAX_CONCURRENT_IPC: usize = 32;
-const COPY_BUF_SIZE: usize = 64 * 1024;
+/// Aligned with TLS 1.3 max record size (16 KiB) for low per-tunnel RAM and tight L1/L2 cache locality on real-time WS frames.
+const COPY_BUF_SIZE: usize = 16 * 1024;
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_HEAD_DEADLINE: Duration = Duration::from_secs(10);
@@ -323,6 +324,7 @@ async fn relay_with_zero_ms_cut(
         return;
     }
     if health_probe {
+        let _probe_guard = crate::http_single::ActiveTunnelGuard::enter(&rt.active_tunnels);
         match await_first_reply(&mut client, &mut upstream, &mut cut_rx).await {
             FirstReply::Answered => rt.note_upstream_ok(),
             FirstReply::DiedSilent => return rt.note_upstream_error(),
