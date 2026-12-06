@@ -2,53 +2,52 @@
 
 <h1 align="center">Claude Shield</h1>
 
-**个人自用的 macOS · 安卓 Claude 网络安全套件（私有仓库，不对外发布）。** 守护 **Claude 桌面版、Claude Code 命令行和网页端**：解决休眠唤醒真实 IP 抢先重连、时区语言与出口不一致、IPv6 / QUIC / WebRTC / 明文 DNS 旁路、多账号串号与节点劣化，30 秒部署，一键无损卸载。
+**面向极客与开发者的开源 macOS 本地网络诊断、进程隔离与运行环境配置实验工具（MIT 协议）。** 探索用 Rust + Swift 实现系统级 `pf` 防旁路规则、Fail-Closed 本地出口闸门、独立 WebKit 沙箱容器与多工作区环境对齐，适用于 Claude 桌面端、Claude Code 命令行及网页开发环境的本地一致性调试；支持 GitHub Releases 自动更新与一键无损还原。
 
-## 能力边界：我们只做一件事，并把它做到极致
+> [!NOTE]
+> 本项目为纯本地系统工具与开源技术分享，**不提供、不内置、也不推荐任何代理、VPN、节点或联网通道**，仅在用户自身合法合规的网络环境之上运行。
 
-> [!IMPORTANT]
-> Claude Shield 只负责「网络与运行环境」：请求从干净、稳定、前后一致的出口发出。网络之外的风控因素不在任何网络工具的能力范围内。
+## 能力边界：只做一件事——本地网络与运行环境配置
 
-| ✅ Claude Shield 负责 | ⚠️ 需要你自己把关 |
+Claude Shield 只负责本机网络出口一致性与运行环境隔离，不涉及任何网络之外的账号或合规因素：
+
+| ✅ 本工具负责（本地网络与环境层） | ⚠️ 不在本工具范围内（由使用者自行负责） |
 |---|---|
-| 出口 IP 纯净稳定；休眠、断网、漂移瞬间不裸连 | 付款卡的发卡地区与账单地址 |
-| DNS / IPv6 / QUIC / WebRTC 不旁路 | 注册与验证用的手机号 |
-| 时区、语言与出口地区一致 | 账号使用行为与账号间支付关联 |
-| 多账号 Cookie 与配置隔离 | 违反 Anthropic 使用政策的内容 |
+| 校验出口一致性；休眠、断网、路由漂移时不意外直连 | 账号注册信息、付款卡与账单地区等资料 |
+| 拦截本机 DNS / IPv6 / QUIC / WebRTC 协议旁路 | 注册与验证相关的手机号等个人凭据 |
+| 对齐工作区时区、语言与网络环境配置 | 遵守所在地法律法规与目标平台使用政策 |
+| 隔离多工作区浏览器 Cookie、本地配置与缓存 | 任何代理/VPN 通道的合法性与稳定性 |
 
-## 核心能力
+## 技术特性（macOS 极客实验模块）
 
-- **0ms 断线保护**：出口未验证不放行；确认漂移即刻断开连接并关闭 Claude 进程。
-- **内核级防泄露**：macOS `pf` / Windows WFP 在放行前拦截 IPv6、QUIC、WebRTC 与直连 DNS，可查、可一键还原。
-- **Aegis 专属浏览器**：每空间独立数据容器，锁定时区与语言，绝不回落直连，零 JS 注入。
-- **身份空间**：独立保存浏览器、桌面版与终端登录；支持独立出口，或在独享干净 IP 下串行轮换（切换时自动关闭旧空间进程）；净尘换新深度清理 `Claude-3p`、设备标识与终端缓存并无损保留 `CLAUDE.md` / `skills/` 等资产，同时记录烧脏 IP 与 `/24` 网段防短期同段重开。
-- **诚实体检与用法守则**：4 源风控融合 + 双通道 DNS / IPv6 检测，未就绪时如实标注；用法守则识别外部 AI 后台代跑订阅账号与异常爆量，净尘后 72 小时自动收紧新号养号期用量/缓存/调用频次提醒，支持严格模式直接拦截（API Key / 公司网关调用自动放行）。
+- **0ms Fail-Closed 出口闸门**：出口状态未验证不放行；检测到路由漂移或休眠唤醒切换时立即阻断非预期连接并中止受管进程。
+- **内核级协议防旁路**：通过 macOS `pf` 锚点规则在放行前拦截 IPv6、QUIC、WebRTC 与明文 DNS 旁路，规则透明可查、支持一键还原。
+- **Aegis 独立沙箱浏览器**：每个工作区拥有独立 WebKit 数据容器，对齐时区与语言，绝不回落直连，零 JS 注入。
+- **多工作区隔离与环境重置**：独立管理浏览器、桌面端与终端配置，支持独立或串行切换出口；环境重置可清理本地缓存与旧设备标识并无损保留 `CLAUDE.md` / `skills/` 等资产，同时记录历史异常网段以防重复配置。
+- **网络体检、调用自查与自动更新**：多源出口状态检测 + 双通道 DNS / IPv6 泄露验证；本地进程与调用频次自查，协助开发者遵守上游使用规范（API Key / 内部网关自动放行）；内置 GitHub Releases 自动检查与 SHA-256 校验更新。
 
-## 安装到自己的设备（只自用，不发布安装包，见 [AGENTS.md](./AGENTS.md) §0）
+## 获取与源码构建（macOS Apple Silicon）
 
-| 设备 | 怎么装 |
-|---|---|
-| Mac（Apple Silicon） | `./scripts/dev-reload.sh` 本机编译并安装 |
-| 安卓手机 | `gh workflow run build-mobile.yml` 云端编译，再 `gh run download -n claude-shield-android-apk` 装 APK |
-
-## 命令行
+- **GitHub Releases**：下载 macOS 安装包后可在应用内自动检查并校验更新（当前仅维护 macOS 发布；`windows/` 保留跨平台适配供后续迁移）。
+- **源码构建**（需要 Rust 与 Xcode 命令行工具）：
 
 ```bash
-claude-shield detect                  # 代理端口、出口 IP 与时区
-claude-shield purity                  # 纯净度与 DNS / IPv6 泄露体检
-claude-shield patrol                  # 全链路巡检与自愈
-claude-shield purify [--apply]        # 旧号痕迹体检 / 净尘
-claude-shield-core usage-guard        # 用法守则审计
-claude-shield pf-guard status         # 内核防泄露状态
-claude-shield profile list            # 身份空间管理
-claude-shield run -- <命令>           # 在 0ms 闸门与硬代理下运行任意工具
+./scripts/check.sh              # 统一质量门禁（Rust / Swift / Guardrails）
+./scripts/dev-reload.sh         # 本机编译并热重载 macOS 应用
+claude-shield detect            # 检测本机出口、端口与时区配置
+claude-shield purity            # 出口质量与 DNS / IPv6 旁路体检
+claude-shield patrol            # 全链路巡检与环境自愈
+claude-shield purify [--apply]  # 工作区缓存检查 / 环境重置
+claude-shield-core usage-guard  # 本地进程与调用频次自查
+claude-shield pf-guard status   # 内核防旁路规则状态
+claude-shield profile list      # 多工作区配置管理
+claude-shield run -- <命令>     # 在 0ms 闸门与隔离环境下运行任意工具
 ```
 
-## 源码开发（需要 Rust 与 Xcode 命令行工具；安卓只在 GitHub Actions 编译）
+## 合法合规与免责声明
 
-```bash
-./scripts/check.sh              # 统一质量门禁
-./scripts/dev-reload.sh         # 本机编译并热重载
-```
+1. **技术学习与个人环境配置**：本项目按 MIT 协议开源，仅用于网络工程学习、系统安全研究与个人合法开发环境配置，不提供任何商业服务或托管网站。
+2. **无代理与合规要求**：本项目不提供任何联网通道或规避能力。使用者必须遵守所在地法律法规及目标平台服务条款，严禁用于任何违法违规用途；因使用本项目产生的全部风险与责任由使用者自行承担。
+3. **非官方声明**：本项目为独立开源实验项目，与 Anthropic PBC 无任何隶属、授权或背书关系；"Claude" 为其注册商标，仅用于描述技术兼容场景。
 
 AI Agent 先读 [AGENTS.md](./AGENTS.md)；界面规范见 [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md)。

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(unix)] use std::process::Stdio;
+#[cfg(all(unix, not(target_os = "macos")))] use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -652,20 +652,31 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }
     apply_hardened_env(&mut cmd, cfg);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
 
-    match cmd.spawn() {
+    #[cfg(target_os = "macos")]
+    let spawn_result = crate::macos_spawn::spawn_disclaimed(&cmd);
+    #[cfg(not(target_os = "macos"))]
+    let spawn_result = {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.spawn()
+    };
+
+    match spawn_result {
         Ok(mut child) => {
             let pid = child.id();
             std::thread::sleep(std::time::Duration::from_millis(450));
             if let Ok(Some(status)) = child.try_wait() {
+                #[cfg(target_os = "macos")]
+                let code = status;
+                #[cfg(not(target_os = "macos"))]
+                let code = status.code();
                 return LaunchDesktopOutcome {
                     ok: false,
                     already_running: false,
                     pid: None,
-                    message: format!("Claude 桌面版异常退出 (code: {:?})", status.code()),
+                    message: format!("Claude 桌面版异常退出 (code: {:?})", code),
                 };
             }
             // Reap the child process asynchronously on exit so ClaudeShield never leaks zombie PIDs.

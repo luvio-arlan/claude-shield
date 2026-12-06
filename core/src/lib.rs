@@ -19,6 +19,8 @@ pub mod gate_policy;
 pub mod guard;
 pub mod http_single;
 pub mod latency;
+#[cfg(target_os = "macos")]
+pub mod macos_spawn;
 pub mod patrol;
 pub mod platform;
 #[cfg(unix)]

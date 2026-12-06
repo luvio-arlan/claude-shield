@@ -8,7 +8,7 @@ enum AppReleaseConfig {
            !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return v.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return "5.1.1"
+        return "5.1.2"
     }
 
     static var shortDisplayVersion: String {

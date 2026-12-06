@@ -60,8 +60,21 @@ final class ShieldViewModel: ObservableObject {
     }
     @Published var loginAutoStart: Bool = false
     @Published var toastMessage: String?
+    @Published var updatePhase: AppUpdatePhase = .idle
     @Published private(set) var isPopoverVisible: Bool = false
     @Published private(set) var isDashboardVisible: Bool = false
+    @Published var dismissedUpdateVersion: String? {
+        didSet {
+            if let v = dismissedUpdateVersion { UserDefaults.standard.set(v, forKey: "dismissedUpdateVersion") }
+            else { UserDefaults.standard.removeObject(forKey: "dismissedUpdateVersion") }
+        }
+    }
+
+    var availableUpdate: AppUpdateInfo? { updatePhase.info }
+    var shouldShowPopoverUpdateBanner: Bool {
+        guard let info = availableUpdate else { return false }
+        return updatePhase.isBusy || dismissedUpdateVersion != info.version
+    }
 
     var onStatusChange: ((TelemetrySnapshot, PurityReport?) -> Void)?
     var onRequestClosePopover: (() -> Void)?
@@ -70,6 +83,7 @@ final class ShieldViewModel: ObservableObject {
 
     private var timer: Timer?
     private var purityTimer: Timer?
+    private var updateTimer: Timer?
     private var pathMonitor: NWPathMonitor?
     private let routeWatcher = SystemRouteWatcher()
     private var lastHadUtun: Bool = false
@@ -116,6 +130,7 @@ final class ShieldViewModel: ObservableObject {
     init() {
         self.dismissedPfReminder = UserDefaults.standard.bool(forKey: "dismissedPfReminder")
         self.autoKillOnBreach = UserDefaults.standard.object(forKey: "autoKillOnBreach") as? Bool ?? true
+        self.dismissedUpdateVersion = UserDefaults.standard.string(forKey: "dismissedUpdateVersion")
         let cachedSnap = RustCoreBridge.loadCachedTelemetry() ?? .initial
         self.snapshot = cachedSnap
         self.purity = RustCoreBridge.loadCachedPurity()
@@ -125,6 +140,7 @@ final class ShieldViewModel: ObservableObject {
     deinit {
         timer?.invalidate()
         purityTimer?.invalidate()
+        updateTimer?.invalidate()
         pathDebounceTask?.cancel()
         networkSettleEndTask?.cancel()
         graceRecheckTask?.cancel()
@@ -258,6 +274,14 @@ final class ShieldViewModel: ObservableObject {
         }
         pTimer.tolerance = 600.0
         purityTimer = pTimer
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in self?.checkForUpdates(manual: false) }
+        updateTimer?.invalidate()
+        let uTimer = Timer.scheduledTimer(withTimeInterval: 21600.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in guard let self = self, !self.isSystemAsleep else { return }; self.checkForUpdates(manual: false) }
+        }
+        uTimer.tolerance = 900.0
+        updateTimer = uTimer
 
         let wsCenter = NSWorkspace.shared.notificationCenter
         for existing in workspaceObservers {

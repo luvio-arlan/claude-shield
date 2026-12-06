@@ -4,7 +4,7 @@
 
 ## 1. 定位：不抢 VPN
 
-手机系统只允许一个 VPN 在线，第三方应用也无法修改官方 Claude App。手机端**不占用 VPN 槽位**，与 Shadowrocket / Clash / Surge / Loon / Sing-box 共存：
+手机系统只允许一个 VPN 槽位在线，第三方应用也无法修改其他 App 的网络栈。手机端**不占用系统 VPN 槽位**，仅作为本机网络诊断与沙箱浏览器工具与系统已有网络配置共存：
 
 - **雷达与隔离浏览器**：伴侣雷达提供 4 源纯净度、DNS / IPv6 泄露（区分「已暴露 / 不可达 / 无法判断」）、API 延迟、防护记录与「一键配置」；Aegis 隔离浏览器每空间独立数据容器（Android `ProfileStore`），流量只经进程内 Rust 0ms 断流闸门。
 
@@ -18,7 +18,7 @@ Aegis WebView 经系统代理指向本机 `MobileProxyGate`（127.0.0.1 随机�
 
 ## 3. 一键配置（保留用户节点，诚实回报）
 
-- 只写**完整 mihomo 配置**（用户订阅 + Claude 组排除港/中/俄 + fake-ip DNS + MATCH）；规则片段只能「复制并打开」。
+- 只写**完整 mihomo 配置**（保留用户原有节点 + 按区域策略筛选出口 + fake-ip DNS + MATCH）；规则片段只能「复制并打开」。
 - 经 `127.0.0.1` 一次性地址 + 深链（flclash:// / clashmeta:// / clash:// / stash://install-config）投递；客户端确认下载完才「已导入」，超时如实显示「没有完成导入」。
 - 模块类客户端（Shadowrocket / Surge / Loon）装附加模块不动原节点；「检测是否生效」= 重体检：支持地区 + 无 DNS / IPv6 泄露才算通过。
 

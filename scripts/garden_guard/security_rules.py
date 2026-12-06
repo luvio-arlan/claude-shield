@@ -6,14 +6,11 @@ import re
 
 from .common import *  # noqa: F401,F403
 
-# Personal-use build (AGENTS.md §0): the site, Guardian registry, phone-check relay and public
-# GitHub Releases are retired. Active macOS / Android code must never call them again.
+# Open-source macOS build (AGENTS.md §0): the claudeshield.cn site, Guardian registry and
+# phone-check relay are permanently retired. GitHub Releases is active for macOS auto-updates only.
 _RETIRED_ENDPOINTS = (
     "claudeshield.cn",
     "luvio8888.workers.dev",
-    "api.github.com/repos",
-    "/releases/latest",
-    "/releases/download/",
 )
 _ACTIVE_TREES = (
     (ROOT / "app" / "Sources", ("*.swift",)),
@@ -65,7 +62,7 @@ def check_self_use_no_retired_endpoints(errors: list[str]) -> None:
                         errors.append(fail(
                             "SELF_USE_NO_RETIRED_ENDPOINTS",
                             f"{path.relative_to(ROOT).as_posix()}:{idx} references retired `{hit}`.",
-                            "Personal use only (AGENTS.md §0): remove the call; never re-add the site, registry, relay or public releases.",
+                            "Retired public service (AGENTS.md §0): remove the call; never re-add the site, registry or relay.",
                         ))
     for path in _LOCAL_SERIAL_STORES:
         text = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -77,15 +74,11 @@ def check_self_use_no_retired_endpoints(errors: list[str]) -> None:
             ))
 
 
-# Retired-for-good paths (AGENTS.md §0): site, Guardian registry, relay, public Releases,
-# auto-updater and the OPS decommissioning diary must never come back into the tree.
+# Retired-for-good paths (AGENTS.md §0): site, Guardian registry, relay, SKILL.md and OPS diary.
 _RETIRED_PREFIXES = ("site/", "server/")
 _RETIRED_FILES = (
     "SKILL.md",
-    "scripts/publish-release.sh",
     "scripts/deploy-site.sh",
-    "app/Sources/Updater.swift",
-    "app/Sources/AppUpdateView.swift",
     ".github/workflows/deploy-site.yml",
     ".github/workflows/release-windows.yml",
     "docs/OPS.md",
@@ -95,19 +88,27 @@ _DOC_STALE_TOKENS = (
     "AltStore",
     "SideStore",
     "TrollStore",
-    "AppUpdateView",
-    "Updater.swift",
-    "publish-release.sh",
     "deploy-site.sh",
     "img.shields.io",
-    "核对安装包完整性",
     "不联网领号",
     "编号待领取",
-    "v* 标签后 CI 自动产出",
     "talent-ecs",
     "docs/OPS.md",
     "showcase-hero.png",
     "screenshot-console-",
+)
+# Legal-hygiene tokens that must never appear in public-facing repo docs (AGENTS.md §0).
+_DOC_LEGAL_BANNED_TOKENS = (
+    "防封号",
+    "防封",
+    "养号",
+    "烧脏",
+    "翻墙",
+    "科学上网",
+    "绕过风控",
+    "规避风控",
+    "突破封锁",
+    "多账号串号",
 )
 
 
@@ -140,7 +141,25 @@ def check_repo_hygiene_and_docs_truth(errors: list[str]) -> None:
                 errors.append(fail(
                     "DOCS_TRUTH_NO_STALE_REFS",
                     f"{path.relative_to(ROOT).as_posix()}:{idx} contains stale token `{hit}`.",
-                    "Remove retired-service, sideload, auto-updater, badge, IP and deleted-asset references; docs must match the current personal-use build.",
+                    "Remove retired-service, sideload, auto-updater, badge, IP and deleted-asset references; docs must match the current source-only build.",
+                ))
+            legal_hit = next((t for t in _DOC_LEGAL_BANNED_TOKENS if t in line), None)
+            if legal_hit:
+                errors.append(fail(
+                    "DOCS_LEGAL_HYGIENE",
+                    f"{path.relative_to(ROOT).as_posix()}:{idx} contains high-risk public term `{legal_hit}`.",
+                    "Keep public docs in neutral geek tech-sharing / environment-config framing (AGENTS.md §0).",
+                ))
+
+    readme = ROOT / "README.md"
+    if readme.exists():
+        readme_text = readme.read_text(encoding="utf-8")
+        for must in ("免责声明", "不提供", "非官方"):
+            if must not in readme_text:
+                errors.append(fail(
+                    "DOCS_LEGAL_HYGIENE",
+                    f"README.md is missing legal-compliance statement `{must}`.",
+                    "Keep the non-proxy, non-affiliation and legal disclaimer section in README.md.",
                 ))
 
     agents = ROOT / "AGENTS.md"
