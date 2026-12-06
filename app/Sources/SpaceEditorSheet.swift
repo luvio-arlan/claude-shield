@@ -376,7 +376,7 @@ struct SpaceEditorSheet: View {
                let burnedMatch = m.burned_match, let burnedDetail = m.burned_detail {
                 ShieldAnnouncementBanner(
                     icon: burnedMatch == "exact" ? "flame.fill" : "exclamationmark.triangle.fill",
-                    title: burnedMatch == "exact" ? "该出口 IP 曾用于净尘换新（已烧脏）" : "该出口与近期净尘的旧出口同属 /24 网段",
+                    title: burnedMatch == "exact" ? "该出口 IP 为近期环境重置历史记录" : "该出口与近期重置的旧出口同属 /24 网段",
                     detail: burnedDetail,
                     tone: burnedMatch == "exact" ? .danger : .warn,
                     palette: palette
@@ -387,7 +387,7 @@ struct SpaceEditorSheet: View {
                 ShieldAnnouncementBanner(
                     icon: "person.2.fill",
                     title: "与「\(sharedExitPeerNames.joined(separator: "、"))」共用出口 IP",
-                    detail: "浏览器、桌面版与终端登录互相隔离，切换空间时会自动关闭旧空间进程防止并发。请确保该出口干净独享，且不要与曾被封号的出口共用。",
+                    detail: "浏览器、桌面版与终端登录互相隔离，切换空间时会自动关闭旧空间进程防止并发。请确保该出口干净独享，且不要与历史异常或已停用的出口共用。",
                     tone: .warn,
                     palette: palette
                 )

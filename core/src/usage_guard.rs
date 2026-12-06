@@ -354,7 +354,7 @@ pub fn orchestrated_finding(pid: &str, driver: &str, concurrent: u32) -> UsageFi
         driver: driver.to_string(),
         title: format!("{}{}正在用你的订阅账号后台调用 Claude", driver, pad(driver, false)),
         detail: format!(
-            "进程 #{} 由{}{}{}启动{}。订阅账号只适合本人手动使用，让程序或其他 AI 批量调用是封号的高发原因；需要自动化请改用按量付费的 API Key。",
+            "进程 #{} 由{}{}{}启动{}。订阅账号仅适合本人交互式使用，由程序或其他 AI 后台批量调用可能违反上游服务条款；需要自动化请改用按量付费的 API Key。",
             pid, pad(driver, true), driver, pad(driver, false), tail
         ),
     }
@@ -388,9 +388,9 @@ pub fn burst_finding_for_stats(stats: HourlyUsageStats, warmup_elapsed_hours: Op
             kind: KIND_BURST.into(),
             pids: vec![],
             driver: String::new(),
-            title: format!("新号养号期用量偏高（{}）", h_label),
+            title: format!("新环境观察期用量偏高（{}）", h_label),
             detail: format!(
-                "新号前 72 小时存在隐形信任门槛。最近一小时已达 {}，接近新号高危爆量区间。建议立刻放慢节奏，改用轻量对话与小步编辑，避免连续长上下文与频繁自动压缩。",
+                "环境重置后前 72 小时已启用更严格的本地频次提醒。最近一小时已达 {}，高于平稳交互基准。建议放慢节奏，改用轻量对话与小步编辑，避免连续长上下文与频繁自动压缩。",
                 summary
             ),
         }

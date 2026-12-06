@@ -226,7 +226,7 @@ final class SpacePurifyState: ObservableObject {
             if !m.ok {
                 self.exitFeedback = m.message.isEmpty ? "该节点未能通过出口校验，请换另一个支持地区的节点。" : m.message
             } else if self.isMeasuredExitBurnedExact {
-                self.exitFeedback = m.burned_detail ?? "当前测出的出口仍是旧号使用过的 \(m.exit_ip)。同 IP 短期原地重开极易触发 1–2 小时封号逃逸二次收网，请换用全新出口节点。"
+                self.exitFeedback = m.burned_detail ?? "当前测出的出口仍是近期重置记录中的 \(m.exit_ip)，建议更换全新的独立出口以保持工作区环境隔离。"
                 self.checkedNewIP = false
             } else if self.isMeasuredExitBurnedSubnet {
                 self.exitFeedback = m.burned_detail ?? "当前测出的出口 \(m.exit_ip) 与近期净尘的旧出口同属 /24 网段，商业代理同段易被连带追踪，建议改用不同机房或 ISP 的干净节点。"

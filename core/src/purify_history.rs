@@ -142,7 +142,7 @@ pub fn check_burned_exit_at(store: &BurnedExitStore, ip: &str, now: i64) -> Opti
     }) {
         let detail = if rec.burned_at > 0 {
             format!(
-                "出口 {} {}用于净尘换新（已烧脏）。同 IP 短期原地重开极易触发 1–2 小时封号逃逸二次收网，请换用全新出口节点",
+                "出口 {} {}曾用于工作区环境重置。为保持工作区出口独立，请避免短期内复用同一出口并更换其他干净节点",
                 clean,
                 format_ago(now.saturating_sub(rec.burned_at))
             )
@@ -237,7 +237,7 @@ mod tests {
 
         let exact = check_burned_exit_at(&store, "194.102.120.92", now).expect("exact match");
         assert_eq!(exact.kind, "exact");
-        assert!(exact.detail.contains("封号逃逸"));
+        assert!(exact.detail.contains("环境重置"));
         assert!(!exact.detail.contains('!') && !exact.detail.contains('！'));
 
         let sub = check_burned_exit_at(&store, "194.102.120.15", now).expect("subnet match");

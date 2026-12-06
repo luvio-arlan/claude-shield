@@ -109,7 +109,7 @@ pub fn network_alerts(purity: &PurityReport, expected_ip: &str) -> Vec<String> {
     let mut alerts = Vec::new();
     let country_known = purity.country_code.len() == 2 && purity.country_code != "??";
     if country_known && !purity.region_supported {
-        alerts.push(format!("出口在 {}，这个地区不支持 Claude（封号高危）", purity.country_code));
+        alerts.push(format!("出口在 {}，该地区不在服务支持列表内（不可用地区）", purity.country_code));
     } else if !country_known {
         alerts.push("没能确认出口所在的国家或地区".to_string());
     }
@@ -135,7 +135,7 @@ pub fn network_alerts(purity: &PurityReport, expected_ip: &str) -> Vec<String> {
         ));
     }
     if purity.is_tor {
-        alerts.push("出口是 Tor 匿名节点（封号高危）".to_string());
+        alerts.push("出口是 Tor 匿名节点（高风险匿名出口）".to_string());
     }
     if purity.is_blacklisted {
         alerts.push("出口 IP 在外部威胁黑名单里（风控风险很高）".to_string());
@@ -328,7 +328,7 @@ mod tests {
         assert!(!network_unmeasured(&measured));
         // Partially measured: unknown region / time zone / score are never reported as bad.
         let alerts = network_alerts(&measured, "203.0.113.7");
-        assert!(alerts.iter().all(|a| !a.contains("封号高危") && !a.contains("纯净度偏低") && !a.contains("时区")), "{alerts:?}");
+        assert!(alerts.iter().all(|a| !a.contains("不可用地区") && !a.contains("高风险匿名出口") && !a.contains("纯净度偏低") && !a.contains("时区")), "{alerts:?}");
         assert!(alerts.iter().any(|a| a.contains("没能确认出口所在")));
     }
 

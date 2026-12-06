@@ -147,7 +147,7 @@ fn warmup_period_tightens_output_cache_and_turn_thresholds() {
     // Established account is fine at 18w/h; freshly purified Day-0 account gets a warmup warning.
     assert!(check_burst_usage(moderate_new, None).is_none());
     let w = check_burst_usage(moderate_new, Some(0)).expect("warmup output burst");
-    assert!(w.title.contains("新号养号期"));
+    assert!(w.title.contains("新环境观察期"));
     assert!(w.title.contains("净尘后首小时"));
     assert!(w.detail.contains("72 小时"));
     assert!(!w.title.contains('!') && !w.detail.contains('！'));

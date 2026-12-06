@@ -489,12 +489,12 @@ struct PurifyHonestChecklist: View {
                     isOn: $checkedNewIP,
                     title: "绝不复用旧号出口 IP 或同 /24 网段",
                     detail: newExitIP.map { "已绑定全新出口 \($0)（建议确保纯净度 A/S 级，避开托管或广播段）" }
-                        ?? "同 IP 短期原地重开极易触发 1–2 小时封号逃逸二次收网，优先选 A/S 级原生或独享节点"
+                        ?? "建议选用全新的独立网络出口，避免与近期已重置的工作区共用同一 IP"
                 )
                 interactiveCheckRow(
                     isOn: $checkedPayment,
-                    title: "准备全新的付款卡或未关联封号的 Apple ID",
-                    detail: "Stripe 卡指纹与历史封号/退款 Apple ID 会直接跨号连坐"
+                    title: "确认工作区付款卡与账号资料符合平台规范",
+                    detail: "请独立核对付款卡、账单地区与账号凭据，本工具仅处理本机网络与运行环境"
                 )
                 interactiveCheckRow(
                     isOn: $checkedPhoneEmail,
@@ -503,8 +503,8 @@ struct PurifyHonestChecklist: View {
                 )
                 interactiveCheckRow(
                     isOn: $checkedWarmupPace,
-                    title: "新号前 72 小时温和养号，首登优先用 Aegis 网页端",
-                    detail: "前 3 天先轻量对话与小步编辑，避免首小时连跑 Opus 重构、数百次工具调用和连续自动压缩；桌面版会上报本地设备信息，建议稳定后再登（用法守则已自动收紧 72 小时用量提醒）"
+                    title: "新环境前 72 小时建议平稳使用，优先用 Aegis 隔离浏览器",
+                    detail: "前 3 天先轻量对话与小步编辑，避免首小时高频突发调用和连续自动压缩；桌面端会同步本机设备信息，建议环境稳定后再启用（用法自查已自动收紧 72 小时频次提醒）"
                 )
             }
         }

@@ -737,7 +737,7 @@ struct RiskLevelModel: Codable, Sendable, Equatable, Hashable {
             if score >= gradeAMin { return ("A", "低风险", "good", "干净，可放心使用") }
             if score >= gradeBMin { return ("B", "中等风险", "warn", "建议先处理提示项") }
             if score >= gradeCMin { return ("C", "较高风险", "danger", "建议立即更换节点") }
-            return ("F", "高风险", "danger", "封号红线，请勿登录")
+            return ("F", "高风险", "danger", "网络异常，请先排查")
         }()
         return RiskLevelModel(grade: g, label: l, tone: t, short: "\(l) · \(tail)", headline: headline ?? "")
     }

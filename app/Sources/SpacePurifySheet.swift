@@ -382,7 +382,7 @@ struct SpacePurifySheet: View {
                 ShieldAnnouncementBanner(
                     icon: purify.isMeasuredExitBurnedExact ? "flame.fill" : "exclamationmark.triangle.fill",
                     title: purify.isMeasuredExitBurnedExact
-                        ? "该出口 IP 已烧脏，禁止原地重开"
+                        ? "该出口 IP 为近期重置记录，建议更换新出口"
                         : (purify.isMeasuredExitBurnedSubnet ? "同 /24 网段风险提示" : "出口核验提示"),
                     detail: feedback,
                     tone: purify.isMeasuredExitBurnedExact ? .danger : .warn,

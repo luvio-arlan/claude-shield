@@ -2,7 +2,7 @@
 name = "claude-shield-core"
 version = "5.1.2"
 edition = "2021"
-description = "High-performance native Rust anti-ban gatekeeper, latency calibrator, IP purity engine & patrol daemon for Claude Shield"
+description = "Native Rust local network diagnostics, fail-closed exit gate, protocol leak guard & workspace isolation engine for Claude Shield"
 
 [lib]
 name = "claude_shield_core"
