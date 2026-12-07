@@ -148,7 +148,6 @@ def check_version_parity(errors: list[str]) -> None:
         return
     ver = cargo_match.group(1)
 
-    # Personal-use build: no README/SKILL/site download links to keep in sync (AGENTS.md §0).
     version_swift = APP_SOURCES_DIR / "AppVersion.swift"
     if not version_swift.exists() or f'return "{ver}"' not in version_swift.read_text(encoding="utf-8"):
         errors.append(
@@ -160,6 +159,8 @@ def check_version_parity(errors: list[str]) -> None:
         )
 
     for win_ver_file, needle in (
+        (ROOT / "windows" / "app" / "package.json", f'"version": "{ver}"'),
+        (ROOT / "windows" / "app" / "src" / "types" / "constants.ts", f'APP_VERSION = "{ver}"'),
         (ROOT / "windows" / "app" / "src-tauri" / "Cargo.toml", f'version = "{ver}"'),
         (ROOT / "windows" / "app" / "src-tauri" / "tauri.conf.json", f'"version": "{ver}"'),
         (ROOT / "windows" / "aegis" / "Cargo.toml", f'version = "{ver}"'),
@@ -287,6 +288,13 @@ def check_release_signing(errors: list[str]) -> None:
         errors.append(fail("RELEASE_NOTARIZE_FAIL_CLOSED", "scripts/build-release.sh must run `stapler validate` after `notarytool submit`.", "Use `notarize_and_staple` (submit --wait → staple → validate)."))
     if build.find("shasum") < build.rfind("stapler"):
         errors.append(fail("RELEASE_NOTARIZE_FAIL_CLOSED", "SHA256SUMS is computed before notarization/stapling finished.", "Compute SHA256SUMS last, after every artifact is stapled."))
+    if 'APP_DIR="${DIST_DIR}' in build or "mktemp -d" not in build or "trap 'rm -rf" not in build:
+        errors.append(fail("NO_BARE_APP_IN_DIST", "scripts/build-release.sh assembles a bare `.app` inside dist/ (causes duplicate Spotlight/LaunchServices icons).", "Assemble and notarize `Claude Shield.app` inside a `mktemp -d` temp directory cleaned via `trap`, keeping only DMG/ZIP/SHA256SUMS in dist/."))
+    if (ROOT / "dist" / "Claude Shield.app").exists():
+        errors.append(fail("NO_BARE_APP_IN_DIST", "Found bare `dist/Claude Shield.app` on disk (causes duplicate Spotlight app icon).", "Delete `dist/Claude Shield.app`; release artifacts live in the DMG and ZIP."))
+    updater = (APP_SOURCES_DIR / "Updater.swift").read_text(encoding="utf-8")
+    if "handedOffToHelper" not in updater or "try? fm.removeItem(at: stagingDir)" not in updater:
+        errors.append(fail("UPDATER_STAGING_CLEANUP", "app/Sources/Updater.swift does not clean up `stagingDir` on failed updates.", "Use a `defer` guarded by `handedOffToHelper` so failed downloads/verification never leave extracted `.app` bundles behind."))
     tool = TOOLCHAIN_SH.read_text(encoding="utf-8")
     sign_body = tool[tool.find("sign_shield_bundle() {"):tool.find("signing_team_id() {")]
     dev_branch = sign_body[sign_body.find("return 0"):]

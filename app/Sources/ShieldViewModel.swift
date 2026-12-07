@@ -32,7 +32,15 @@ final class ShieldViewModel: ObservableObject {
     @Published var gateStatus: ProxyGateStatusModel?
     @Published var pfStatus: PfGuardStatusModel?
     @Published var aegisStatus: AegisStatusModel?
-    @Published var profileStore: ProfileStoreModel?
+    @Published var profileStore: ProfileStoreModel? {
+        didSet {
+            if oldValue?.active_profile_id != profileStore?.active_profile_id {
+                profileRevision &+= 1
+            }
+        }
+    }
+    var profileRevision: UInt64 = 0
+    var pendingPurityRefreshAfterAudit = false
     @Published var selectedTab: ShieldTab = .radar
     @Published var isRefreshing: Bool = false
     @Published var isAuditing: Bool = false
@@ -61,6 +69,8 @@ final class ShieldViewModel: ObservableObject {
     @Published var loginAutoStart: Bool = false
     @Published var toastMessage: String?
     @Published var updatePhase: AppUpdatePhase = .idle
+    @Published var lastUpdateCheckAt: Date?
+    let updateScheduler = UpdateScheduleState()
     @Published private(set) var isPopoverVisible: Bool = false
     @Published private(set) var isDashboardVisible: Bool = false
     @Published var dismissedUpdateVersion: String? {
@@ -109,9 +119,9 @@ final class ShieldViewModel: ObservableObject {
     var isScreenOff: Bool = false
     var isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
     private var isAuditingDefenses: Bool = false
-    private var isHidingOriginalApp: Bool = false
-    private var hideOriginalRetryCount: Int = 0
-    private var hideOriginalRetryTask: Task<Void, Never>?
+    var isHidingOriginalApp: Bool = false
+    var hideOriginalRetryCount: Int = 0
+    var hideOriginalRetryTask: Task<Void, Never>?
     private var isProbeInFlight: Bool = false
     var inFlightKillCLIPIDs: Set<String> = []
     var pathDebounceTask: Task<Void, Never>?
@@ -131,6 +141,7 @@ final class ShieldViewModel: ObservableObject {
         self.dismissedPfReminder = UserDefaults.standard.bool(forKey: "dismissedPfReminder")
         self.autoKillOnBreach = UserDefaults.standard.object(forKey: "autoKillOnBreach") as? Bool ?? true
         self.dismissedUpdateVersion = UserDefaults.standard.string(forKey: "dismissedUpdateVersion")
+        self.lastUpdateCheckAt = Self.loadLastUpdateCheckAt()
         let cachedSnap = RustCoreBridge.loadCachedTelemetry() ?? .initial
         self.snapshot = cachedSnap
         self.purity = RustCoreBridge.loadCachedPurity()
@@ -141,6 +152,7 @@ final class ShieldViewModel: ObservableObject {
         timer?.invalidate()
         purityTimer?.invalidate()
         updateTimer?.invalidate()
+        updateScheduler.cancelAll()
         pathDebounceTask?.cancel()
         networkSettleEndTask?.cancel()
         graceRecheckTask?.cancel()
@@ -275,10 +287,10 @@ final class ShieldViewModel: ObservableObject {
         pTimer.tolerance = 600.0
         purityTimer = pTimer
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in self?.checkForUpdates(manual: false) }
+        checkForUpdatesIfStale(minInterval: Self.launchUpdateCheckInterval, delaySeconds: 8.0)
         updateTimer?.invalidate()
-        let uTimer = Timer.scheduledTimer(withTimeInterval: 21600.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in guard let self = self, !self.isSystemAsleep else { return }; self.checkForUpdates(manual: false) }
+        let uTimer = Timer.scheduledTimer(withTimeInterval: Self.autoUpdateCheckInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkForUpdatesIfStale(minInterval: Self.autoUpdateCheckInterval) }
         }
         uTimer.tolerance = 900.0
         updateTimer = uTimer
@@ -355,6 +367,7 @@ final class ShieldViewModel: ObservableObject {
                 self.runAutopilot()
                 if wasAsleep {
                     self.beginNetworkSettling(probeDelayNs: 1_200_000_000, windowSeconds: 7.0)
+                    self.checkForUpdatesIfStale(delaySeconds: 9.0)
                 } else {
                     self.refresh(force: true, mode: .light, resetPool: true)
                 }
@@ -434,6 +447,7 @@ final class ShieldViewModel: ObservableObject {
                         self.handleNetworkOffline()
                     } else {
                         self.beginNetworkSettling(probeDelayNs: 1_500_000_000, windowSeconds: 7.0)
+                        self.checkForUpdatesIfStale(delaySeconds: 8.0)
                     }
                 }
             }
@@ -507,7 +521,16 @@ final class ShieldViewModel: ObservableObject {
         let configDir = "\(homePath)/.config/claude-guard"
         if !configWatcherArmed && FileManager.default.fileExists(atPath: configDir) {
             self.lastConfigFilesStamp = Self.captureConfigFilesStamp(configDir: configDir)
-            let cfgWatcher = VnodeWatcher(path: configDir, debounceInterval: 0.50) { [weak self] in
+            let cfgWatcher = VnodeWatcher(
+                path: configDir,
+                debounceInterval: 0.50,
+                onExhausted: { [weak self] in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.configWatcherArmed = false
+                    }
+                }
+            ) { [weak self] in
                 let newStamp = Self.captureConfigFilesStamp(configDir: configDir)
                 Task { @MainActor in
                     guard let self = self, !self.isSystemAsleep else { return }
@@ -523,7 +546,16 @@ final class ShieldViewModel: ObservableObject {
         }
         let claudeDir = "\(homePath)/.claude"
         if !claudeDirWatcherArmed && FileManager.default.fileExists(atPath: claudeDir) {
-            let settingsWatcher = VnodeWatcher(path: claudeDir, debounceInterval: 0.50) { [weak self] in
+            let settingsWatcher = VnodeWatcher(
+                path: claudeDir,
+                debounceInterval: 0.50,
+                onExhausted: { [weak self] in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.claudeDirWatcherArmed = false
+                    }
+                }
+            ) { [weak self] in
                 Task { @MainActor in
                     guard let self = self, !self.isSystemAsleep else { return }
                     self.auditDefensesImmediately()
@@ -647,8 +679,6 @@ final class ShieldViewModel: ObservableObject {
         if self.loginAutoStart != result.defenses.login_item_enabled {
             self.loginAutoStart = result.defenses.login_item_enabled
         }
-        self.onStatusChange?(result, self.purity)
-        self.rescheduleTimer()
 
         if result.defenses.original_app_exposed && result.defenses.hideOriginalPreference {
             triggerAutoHideOriginalAppIfNeeded()
@@ -660,12 +690,13 @@ final class ShieldViewModel: ObservableObject {
             self.hasNotifiedCurrentOutageToast = false
             self.clearNetworkTransitionOnSafe()
             let mode = result.defenses.gateModeValue
-            if result.defenses.isGateRunning && (mode == "frozen_sleep" || mode == "tripped_drift" || ownsHold),
+            if !self.isSystemAsleep && !self.spaceTransitionActive && !MihomoNodeSwitcher.shared.isSwitching,
+               result.defenses.isGateRunning && (mode == "frozen_sleep" || mode == "tripped_drift" || ownsHold),
                startedAt > gateClosedAt, result.exitRegionKnown {
                 let reopenToast: String? = (hadOutage || (self.isUIVisible && !wasTransitioning && !ownsHold))
                     ? "网络已恢复正常，断线保护已自动重新放行"
                     : nil
-                self.controlGateDaemon(action: "open", reason: nil, toast: reopenToast)
+                self.controlGateDaemon(action: "open_auto", reason: nil, toast: reopenToast)
             }
             self.onStatusChange?(result, self.purity)
             self.rescheduleTimer()
@@ -675,99 +706,13 @@ final class ShieldViewModel: ObservableObject {
             }
             return
         }
-        // Entering a space / measuring its exit: the mismatch is expected and the gate is paused.
+        self.onStatusChange?(result, self.purity)
+        self.rescheduleTimer()
         if spaceTransitionActive { return }
         if MihomoNodeSwitcher.shared.isSwitching { return }
 
         if self.autoKillOnBreach {
             self.handleUnsafeTelemetry(result)
-        }
-    }
-
-    func refreshPurity(silent: Bool = false) {
-        guard !isAuditing else { return }
-        isAuditing = true
-        Task.detached(priority: silent ? .utility : .userInitiated) {
-            let report = RustCoreBridge.fetchPurity()
-            await MainActor.run {
-                self.isAuditing = false
-                if let report = report {
-                    self.purity = report
-                    self.onStatusChange?(self.snapshot, report)
-                    if !silent {
-                        self.showToast("全面体检完成：\(report.purity_score) 分（\(report.grade) 级）")
-                    }
-                } else if !silent {
-                    self.showToast("全面体检失败，请检查代理连通性")
-                }
-            }
-        }
-    }
-
-    func runFullCheckup(silent: Bool = false) {
-        guard !isAuditing else { return }
-        isAuditing = true
-        let autoKill = autoKillOnBreach
-        Task.detached(priority: silent ? .utility : .userInitiated) {
-            let report = RustCoreBridge.runPatrol(notify: silent, autoKill: autoKill)
-            await MainActor.run {
-                self.isAuditing = false
-                if let report = report {
-                    let updatedSnap = self.snapshot.replacingDefenses(report.defenses)
-                    self.snapshot = updatedSnap
-                    self.loginAutoStart = report.defenses.login_item_enabled
-                    self.purity = report.purity
-                    self.onStatusChange?(updatedSnap, report.purity)
-                    self.rescheduleTimer()
-                    self.refresh(force: true)
-                    if !silent, report.status == "offline" { self.showToast("这次连不上网络，没有完成体检，请确认代理已开启后再试") } else if !silent {
-                        if report.passed {
-                            if !report.auto_healed.isEmpty {
-                                self.showToast("全面体检通过（已自动修复 \(report.auto_healed.count) 项）· \(report.purity_score) 分")
-                            } else {
-                                self.showToast("全面体检通过 · 纯净度 \(report.purity_score) 分（\(report.grade) 级）")
-                            }
-                        } else {
-                            self.showToast("体检发现 \(report.alerts.count) 项异常，请查看纯净度详情")
-                        }
-                    }
-                } else if !silent {
-                    self.showToast("全面体检失败，请检查代理连通性")
-                }
-            }
-        }
-    }
-
-    private func triggerAutoHideOriginalAppIfNeeded() {
-        guard !isHidingOriginalApp, hideOriginalRetryCount < 12 else { return }
-        isHidingOriginalApp = true
-        Task.detached(priority: .utility) { [weak self] in
-            let actions = RustCoreBridge.hideOriginalApp()
-            let userAppsClaude = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Claude.app").path
-            let stillExposed = FileManager.default.fileExists(atPath: "/Applications/Claude.app")
-                || FileManager.default.fileExists(atPath: userAppsClaude)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.isHidingOriginalApp = false
-                if !actions.isEmpty {
-                    self.hideOriginalRetryCount = 0
-                    self.hideOriginalRetryTask?.cancel()
-                    self.hideOriginalRetryTask = nil
-                    if self.isUIVisible {
-                        self.showToast("已将新安装的 Claude.app 移入安全隔离仓")
-                    }
-                    self.auditDefensesImmediately()
-                } else if stillExposed && self.hideOriginalRetryCount < 12 {
-                    // Finder DMG copy or auto-updater is still writing Claude.app; retry calmly once settled.
-                    self.hideOriginalRetryCount += 1
-                    self.hideOriginalRetryTask?.cancel()
-                    self.hideOriginalRetryTask = Task { @MainActor [weak self] in
-                        try? await Task.sleep(nanoseconds: 3_000_000_000)
-                        guard !Task.isCancelled, let self, !self.isSystemAsleep else { return }
-                        self.triggerAutoHideOriginalAppIfNeeded()
-                    }
-                }
-            }
         }
     }
 

@@ -26,13 +26,25 @@ pub(crate) async fn read_http_head(client: &mut TcpStream, first: &[u8], max: us
     let mut chunk = [0u8; 1024];
     let mut scan_from = 0usize;
     let end = loop {
-        // Incremental scan: only re-check the new tail (+3 overlap bytes), never O(n^2) rescans.
         if let Some(pos) = bytes[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
-            break scan_from + pos + 4;
+            let found = scan_from + pos + 4;
+            if found > max {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    client.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n"),
+                )
+                .await;
+                return None;
+            }
+            break found;
         }
         scan_from = bytes.len().saturating_sub(3);
         if bytes.len() >= max {
-            let _ = client.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n").await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                client.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
             return None;
         }
         let rem = until.saturating_duration_since(Instant::now());
@@ -48,7 +60,11 @@ pub(crate) async fn read_http_head(client: &mut TcpStream, first: &[u8], max: us
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
     if method.is_empty() || target.is_empty() {
-        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n").await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
         return None;
     }
     Some(HttpHead { bytes, end, method, target })
@@ -171,9 +187,10 @@ pub fn http_request_body_len(head: &str) -> Option<u64> {
 /// Upstream payload for one plain-HTTP request: rewritten head plus only the body bytes the client
 /// promised (pipelined extras are dropped), and how many body bytes are still to come.
 pub(crate) fn single_request_payload(head: &[u8], header_end: usize, body_len: u64) -> (Vec<u8>, u64) {
-    let have = (head.len() - header_end) as u64;
-    let sent_end = header_end + have.min(body_len) as usize;
-    (rewrite_http_head_connection_close(&head[..sent_end], header_end), body_len - have.min(body_len))
+    let end = header_end.min(head.len());
+    let have = (head.len() - end) as u64;
+    let sent_end = end + have.min(body_len) as usize;
+    (rewrite_http_head_connection_close(&head[..sent_end], end), body_len - have.min(body_len))
 }
 
 /// Relay exactly ONE plain-HTTP request: the client may send at most `body_remaining` more bytes,
@@ -201,12 +218,19 @@ pub(crate) async fn relay_single_http_request(
         }
         let up = async {
             let mut body = (&mut cr).take(body_remaining);
-            let _ = tokio::io::copy_buf(&mut tokio::io::BufReader::with_capacity(buf_size, &mut body), &mut uw).await;
+            matches!(
+                tokio::io::copy_buf(&mut tokio::io::BufReader::with_capacity(buf_size, &mut body), &mut uw).await,
+                Ok(n) if n == body_remaining
+            )
         };
         tokio::pin!(down);
         tokio::select! {
             _ = &mut down => {}
-            _ = up => { down.await; }
+            complete = up => {
+                if complete {
+                    down.await;
+                }
+            }
         }
     };
     tokio::select! {
@@ -239,5 +263,47 @@ mod tests {
         assert!(out.ends_with(b"\r\n\r\nabc") && left == 0);
         let (out, left) = single_request_payload(&raw[..end + 1], end, 3);
         assert!(out.ends_with(b"\r\n\r\na") && left == 2);
+    }
+
+    #[tokio::test]
+    async fn read_http_head_enforces_exact_cap_and_incomplete_upload_does_not_hang() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_fut = tokio::net::TcpStream::connect(addr);
+        let (srv, cli) = tokio::join!(listener.accept(), client_fut);
+        let (mut srv_s, _) = srv.unwrap();
+        let mut cli_s = cli.unwrap();
+        let exact = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+        let over = b"GET / HTTP/1.1\r\nHost: ab\r\n\r\n";
+        assert!(read_http_head(&mut srv_s, exact, exact.len(), Duration::from_secs(1)).await.is_some());
+        assert!(read_http_head(&mut srv_s, over, exact.len(), Duration::from_secs(1)).await.is_none());
+        let mut resp = [0u8; 64];
+        let n = cli_s.read(&mut resp).await.unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 431"));
+
+        // Incomplete upload: client promises 100 bytes, sends 3 and closes; upstream waits for all 100.
+        let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (a1, a2) = (l1.local_addr().unwrap(), l2.local_addr().unwrap());
+        let (c_res, s_res) = tokio::join!(tokio::net::TcpStream::connect(a1), l1.accept());
+        let (u_res, us_res) = tokio::join!(tokio::net::TcpStream::connect(a2), l2.accept());
+        let (mut cli_end, (mut gate_cli, _)) = (c_res.unwrap(), s_res.unwrap());
+        let (mut gate_up, (mut up_srv, _)) = (u_res.unwrap(), us_res.unwrap());
+        cli_end.write_all(b"abc").await.unwrap();
+        drop(cli_end);
+        let _up_hold = tokio::spawn(async move {
+            let mut b = [0u8; 16];
+            while let Ok(n) = up_srv.read(&mut b).await {
+                if n == 0 { break; }
+            }
+        });
+        let (_tx, mut rx) = watch::channel(0u64);
+        let cut = tokio::time::timeout(
+            Duration::from_secs(1),
+            relay_single_http_request(&mut gate_cli, &mut gate_up, 100, &mut rx, 4096),
+        )
+        .await
+        .expect("incomplete upload must terminate promptly");
+        assert!(!cut);
     }
 }

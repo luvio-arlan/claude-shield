@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Info, Radio, ShieldCheck } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
@@ -50,6 +50,7 @@ export function SpaceEditorSheet({
   const [tz, setTz] = useState(editing?.target_tz ?? shield.snapshot.target_tz);
   const [measured, setMeasured] = useState<SpaceExitMeasurement | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
+  const measurementId = useRef(0);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -72,6 +73,9 @@ export function SpaceEditorSheet({
   }
 
   const parsedPort = Number(portText.trim());
+  const sharedExitPeerNames = (shield.profileStore?.profiles ?? [])
+    .filter((peer) => peer.id !== editing?.id && measured?.exit_ip && peer.expected_ip === measured.exit_ip)
+    .map((peer) => peer.name);
   const needsMeasure = (() => {
     if (measured?.ok && measured.proxy_port === parsedPort) return false;
     if (!editing) return true;
@@ -87,12 +91,25 @@ export function SpaceEditorSheet({
     onClose();
   };
 
+  const invalidateMeasurement = () => {
+    ++measurementId.current;
+    setMeasured(null);
+    setIsDetecting(false);
+  };
+
+  const changePort = (value: string) => {
+    invalidateMeasurement();
+    setPortText(value);
+  };
+
   const measureExit = async () => {
     if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
       setErrorMsg("请输入有效的本地代理端口（1–65535）");
       return;
     }
     setErrorMsg(null);
+    invalidateMeasurement();
+    const id = measurementId.current;
     setIsDetecting(true);
     try {
       const m = (await bridge.space_action({
@@ -102,7 +119,8 @@ export function SpaceEditorSheet({
         c: node,
         d: editing?.id ?? null,
       })) as SpaceExitMeasurement | null;
-      if (!m || !m.ok) {
+      if (measurementId.current !== id) return;
+      if (!m?.ok || m.proxy_port !== parsedPort) {
         setMeasured(null);
         setErrorMsg(m?.message || "出口核验失败，请确认代理软件运行正常");
       } else {
@@ -112,9 +130,9 @@ export function SpaceEditorSheet({
         if (!name.trim() && m.city) setName(`空间 · ${m.city}`);
       }
     } catch {
-      setErrorMsg("出口核验失败，请确认代理软件运行正常");
+      if (measurementId.current === id) setErrorMsg("出口核验失败，请确认代理软件运行正常");
     } finally {
-      setIsDetecting(false);
+      if (measurementId.current === id) setIsDetecting(false);
     }
   };
 
@@ -182,7 +200,7 @@ export function SpaceEditorSheet({
               {isCreating ? "新建身份空间" : "编辑身份空间"}
             </h2>
             <p className="text-[12px]" style={{ color: "var(--label-color)" }}>
-              {isCreating ? "独立登录、独立出口 IP 与时区" : "修改名称、颜色或重新绑定出口节点"}
+              {isCreating ? "独立保存登录与容器；支持独立或共用干净出口" : "修改名称、颜色或重新绑定出口节点"}
             </p>
           </div>
           <ShieldCloseButton onClick={handleClose} disabled={isDetecting} />
@@ -247,17 +265,18 @@ export function SpaceEditorSheet({
                 currentProxyNode={resolvedGroup ? (shield.groupCurrentNode[resolvedGroup] ?? null) : null}
                 nodeMeta={shield.nodeMeta}
                 occupiedNodes={occupiedNodes}
+                allowOccupiedSelection
                 placeholder={isCreating ? "选择代理出口节点…" : "未绑定（跟随当前代理）"}
                 allowUnbound
                 isLoading={shield.isLoadingGroups}
                 onSelectGroup={(g) => {
                   setGroup(g);
                   setNode(null);
-                  setMeasured(null);
+                  invalidateMeasurement();
                 }}
                 onSelectNode={(n) => {
                   setNode(n);
-                  setMeasured(null);
+                  invalidateMeasurement();
                   setErrorMsg(null);
                   if (isCreating) setExpectedIP("");
                   else if (n === null && editing) setExpectedIP(editing.expected_ip);
@@ -269,7 +288,7 @@ export function SpaceEditorSheet({
                 <span className="text-[12px]" style={{ color: "var(--subtle-label)" }}>
                   端口
                 </span>
-                <ShieldTextField value={portText} onChange={setPortText} placeholder="7897" height={40} className="max-w-[120px]" />
+                <ShieldTextField value={portText} onChange={changePort} placeholder="7897" height={40} className="max-w-[120px]" />
               </div>
             )}
             <ShieldSecondaryButton
@@ -283,6 +302,7 @@ export function SpaceEditorSheet({
           </div>
 
           {measured?.ok && measured.proxy_port === parsedPort ? (
+            <>
             <div
               className="flex items-center justify-between rounded-[10px] border px-3 py-2 text-[12px]"
               style={{ background: "var(--safe-green-soft)", borderColor: "var(--safe-green-border)" }}
@@ -300,6 +320,15 @@ export function SpaceEditorSheet({
                 已核验
               </span>
             </div>
+            {measured.burned_match && measured.burned_detail && (
+              <ShieldAnnouncementBanner icon={<AlertTriangle />} tone="warn"
+                title={measured.burned_match === "exact" ? "近期已重置出口" : "同 /24 网段提醒"} detail={measured.burned_detail} />
+            )}
+            {sharedExitPeerNames.length > 0 && (
+              <ShieldAnnouncementBanner icon={<Info />} tone="info" title="共用出口"
+                detail={`与「${sharedExitPeerNames.join("、")}」共用出口 IP。浏览器、桌面版与终端登录互相隔离，切换空间时会自动关闭旧空间进程防止并发。请确保该出口干净独享，且不要与历史异常或已停用的出口共用。`} />
+            )}
+            </>
           ) : editing && !needsMeasure ? (
             <div
               className="flex items-center justify-between rounded-[10px] px-3 py-2 text-[12px]"
@@ -317,7 +346,7 @@ export function SpaceEditorSheet({
           ) : (
             <div className="flex items-center gap-1.5 px-1 text-[12px]" style={{ color: "var(--subtle-label)" }}>
               <Info className="h-3.5 w-3.5" />
-              <span>点击「检测出口」核验真实 IP 并自动匹配时区</span>
+              <span>点击「检测出口」核验真实 IP 并自动匹配时区（支持共用当前干净节点）</span>
             </div>
           )}
         </div>
@@ -348,7 +377,7 @@ export function SpaceEditorSheet({
                 <span className="text-[12px] font-semibold" style={{ color: "var(--label-color)" }}>
                   本地代理端口
                 </span>
-                <ShieldTextField value={portText} onChange={setPortText} placeholder="7897" height={34} className="max-w-[110px]" />
+                <ShieldTextField value={portText} onChange={changePort} placeholder="7897" height={34} className="max-w-[110px]" />
               </div>
               <div className="space-y-2">
                 <div className="flex items-center justify-between">

@@ -1,8 +1,6 @@
 import Cocoa
 import SwiftUI
 
-// MARK: - Window controller (tabs live in the titlebar of a full-size-content window)
-
 @MainActor
 final class AegisWindowController: NSWindowController, NSWindowDelegate {
     let model: AegisWindowModel
@@ -25,11 +23,7 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
         )
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        // Do NOT attach an empty NSToolbar (on macOS 26+ it renders an opaque toolbar layer
-        // above SwiftUI content and clips the tab strip). Keep fullSizeContentView + safeAreaRegions=[].
         window.tabbingMode = .disallowed
-        // Keep window dragging scoped to the tab strip (AegisWindowDragArea) so SwiftUI buttons
-        // inside ScrollView/start page never get swallowed as background window drags.
         window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 720, height: 480)
@@ -75,12 +69,9 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        // Wake paused recovery immediately when user returns to an Aegis window.
         model.guardian.onWindowBecameActive()
     }
 }
-
-// MARK: - Session (restore tabs on relaunch; held until the Guard verifies the exit)
 
 enum AegisSession {
     private struct Snapshot: Codable {
@@ -96,8 +87,6 @@ enum AegisSession {
 
     private static var legacyFileURL: URL { directory.appendingPathComponent("session.json") }
 
-    /// Same folder rule as `AegisStore` (letters, digits, `-`, `_`): an odd profile id can never
-    /// escape `profiles/`, and both files of one space always land in the same folder.
     static func fileURL(for profileID: String) -> URL {
         let filtered = profileID.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
         let safe = filtered.isEmpty ? "primary" : filtered
@@ -133,7 +122,6 @@ enum AegisSession {
             try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
             try? data.write(to: target, options: .atomic)
         }
-        // One serial queue: an older snapshot can never land after a newer one.
         if sync {
             writeQueue.sync { write() }
         } else {
@@ -141,8 +129,6 @@ enum AegisSession {
         }
     }
 }
-
-// MARK: - Claude Shield companion (radar keeps watching sleep / drift while Aegis is open)
 
 enum AegisShell {
     static let shieldBundleID = "com.local.claude.shield"

@@ -47,17 +47,16 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
 
     @Published private(set) var webView: WKWebView?
     var pendingURL: URL?
+    var pendingIsUserInitiated = false
     /// True for lazy-restored or hibernated background tabs; materializes only when user selects the tab.
     var isDeferredLoad: Bool = false
     var lastActiveAt: Date = Date()
-    /// Original `http://` URL saved during HTTPS-First upgrade so a one-shot fallback works for HTTP-only sites.
-    var httpsUpgradeFallbackURL: URL?
+    var httpsUpgradeFallback: (navigation: WKNavigation, request: URLRequest)?
     var bypassedHTTPUpgradeHost: String?
     var webProcessCrashCount: Int = 0
     var lastWebProcessCrashAt: Date = .distantPast
-    /// Host explicitly requested via omnibox/user navigation so decidePolicyFor distinguishes
-    /// intentional local dev URLs from remote-initiated popups/redirects.
-    var explicitUserLoadHost: String?
+    var explicitUserLoadURL: URL?
+    var explicitUserLoadHost: String? { explicitUserLoadURL?.host?.lowercased() }
     /// True once this tab has entered a trusted Claude host during an active login/OAuth chain
     /// (survives intermediate IdP hops such as accounts.google.com -> claude.ai -> claude://).
     var sawTrustedClaudeInNavChain: Bool = false
@@ -72,11 +71,11 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         if let url {
             self.url = url
             self.title = url.host ?? url.absoluteString
-            if deferred {
+            if deferred, !Self.isPrivateOrLoopbackHost(url.host ?? "") {
                 self.pendingURL = url
                 self.isDeferredLoad = true
             } else {
-                load(url)
+                load(url, userInitiated: false)
             }
         }
     }
@@ -205,29 +204,40 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     }
 
     /// Navigate. Until the Guard verifies the exit nothing touches the network: the URL waits.
-    func load(_ target: URL) {
+    func load(_ target: URL, userInitiated: Bool = true) {
+        let targetHost = target.host?.lowercased()
+        let isPrivateTarget = Self.isPrivateOrLoopbackHost(targetHost ?? "")
+        let canLoad = host?.guardReady == true && AegisEngine.shared.isConfigured
+        guard userInitiated || !isPrivateTarget else { return }
+        guard canLoad || !isPrivateTarget else { return }
         url = target
         isDeferredLoad = false
         lastActiveAt = Date()
-        httpsUpgradeFallbackURL = nil
-        if bypassedHTTPUpgradeHost != target.host?.lowercased() {
+        httpsUpgradeFallback = nil
+        if bypassedHTTPUpgradeHost != targetHost {
             bypassedHTTPUpgradeHost = nil
         }
-        explicitUserLoadHost = target.host?.lowercased()
+        explicitUserLoadURL = nil
         isStartPage = false
         failure = nil
-        guard host?.guardReady == true, AegisEngine.shared.isConfigured else {
+        guard canLoad else {
             pendingURL = target
+            pendingIsUserInitiated = userInitiated
             notifyHost()
             notifySessionChanged()
             return
         }
         pendingURL = nil
+        pendingIsUserInitiated = false
         guard let view = ensureWebView() else {
-            pendingURL = target
+            if !isPrivateTarget {
+                pendingURL = target
+                pendingIsUserInitiated = userInitiated
+            }
             notifyHost()
             return
         }
+        if userInitiated && isPrivateTarget { explicitUserLoadURL = target }
         view.load(URLRequest(url: target))
         notifyHost()
         notifySessionChanged()
@@ -243,14 +253,10 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     func activatePendingIfReady() {
         guard !isDeferredLoad, let target = pendingURL,
               host?.guardReady == true, AegisEngine.shared.isConfigured else { return }
+        let userInitiated = pendingIsUserInitiated
         pendingURL = nil
-        failure = nil
-        explicitUserLoadHost = target.host?.lowercased()
-        guard let view = ensureWebView() else {
-            pendingURL = target
-            return
-        }
-        view.load(URLRequest(url: target))
+        pendingIsUserInitiated = false
+        load(target, userInitiated: userInitiated)
     }
 
     /// Release WebContent memory for long-idle background tabs when >8 live tabs are open.
@@ -258,10 +264,12 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     func hibernateIfEligible(now: Date, idleThreshold: TimeInterval) -> Bool {
         guard webView != nil, !isLoading, !sawTrustedClaudeInNavChain,
               now.timeIntervalSince(lastActiveAt) >= idleThreshold,
-              let savedURL = sessionURL else { return false }
+              let savedURL = sessionURL, !Self.isPrivateOrLoopbackHost(savedURL.host ?? "") else { return false }
+        let userInitiated = pendingIsUserInitiated
         tearDown()
         url = savedURL
         pendingURL = savedURL
+        pendingIsUserInitiated = userInitiated
         isDeferredLoad = true
         isLoading = false
         progressModel.value = 0
@@ -270,21 +278,25 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
 
     func retryAfterRecovery() {
         guard failure != nil else { return }
-        reload()
+        reload(userInitiated: false)
     }
 
     func reload() {
+        reload(userInitiated: true)
+    }
+
+    private func reload(userInitiated: Bool) {
         guard host?.guardReady == true, AegisEngine.shared.isConfigured else { return }
         let failedURL = failure?.url
         failure = nil
         if let pendingURL {
-            load(pendingURL)
+            load(pendingURL, userInitiated: pendingIsUserInitiated)
         } else if let failedURL, webView?.url != failedURL {
-            load(failedURL)
+            load(failedURL, userInitiated: userInitiated)
         } else if let webView, webView.url != nil {
             webView.reload()
         } else if let url {
-            load(url)
+            load(url, userInitiated: userInitiated)
         }
     }
 
@@ -304,7 +316,8 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         tearDown()
         url = nil
         pendingURL = nil
-        explicitUserLoadHost = nil
+        pendingIsUserInitiated = false
+        explicitUserLoadURL = nil
         failure = nil
         isLoading = false
         canGoBack = false
@@ -357,6 +370,8 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     }
 
     func tearDown() {
+        httpsUpgradeFallback = nil
+        explicitUserLoadURL = nil
         observations.removeAll()
         if let view = webView {
             view.stopLoading()

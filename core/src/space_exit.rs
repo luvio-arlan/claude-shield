@@ -1,11 +1,4 @@
-//! 身份空间 — measuring a space's REAL exit before it can be saved, plus the single FFI entry for
-//! every space action (`claude_shield_space_json`).
-//!
-//! A space is only saved with an exit IP that Shield itself measured through that node a moment
-//! ago (`guard_upsert`). Typing an address that does not exist can therefore never produce a space
-//! that trips the gate on entry. Measuring a node that shares the active proxy port means routing
-//! through it for a few seconds: the gate is PAUSED for that time, the previous node is put back,
-//! and access reopens only after the active exit verifies again (fail closed throughout).
+//! Exit measurement and identity-space FFI actions.
 
 use crate::config::ShieldConfig;
 use crate::gate_ipc::send_gate_control;
@@ -131,7 +124,11 @@ fn shared_exit_owners(cfg: &ShieldConfig, editing_id: Option<&str>, ip: &str) ->
 /// Measure the exit a space would get: `port` = local proxy port, optional mihomo `group`+`node`.
 pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: Option<&str>, node: Option<&str>) -> SpaceExitMeasurement {
     let port = if port == 0 { cfg.proxy_port } else { port };
-    if crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
+    let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(e) => return fail(e, port),
+    };
+    if crate::space_exit::probe_in_progress(cfg) || crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
         return fail("正在切换空间或节点，请等当前切换完成后再检测出口", port);
     }
     let selection = group.zip(node).filter(|(g, n)| !g.is_empty() && !n.is_empty());
@@ -143,7 +140,9 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     let marker = cfg.config_dir.join(PROBE_MARKER);
     if must_route {
         // Marks the pause as ours so launch/wake recovery can tell a live probe from a crashed one.
-        let _ = crate::fs_atomic::write_atomic(&marker, b"1\n", 0o600);
+        if let Err(e) = crate::fs_atomic::write_atomic(&marker, b"1\n", 0o600) {
+            return fail(format!("无法记录检测状态：{e}"), port);
+        }
         if cfg.gate_enabled && send_gate_control(cfg, "pause", Some(PROBE_REASON)).is_err() {
             let _ = std::fs::remove_file(&marker);
             return fail("无法暂停 Claude 访问，已取消检测", port);
@@ -165,7 +164,7 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         rt.block_on(async {
             let task = async {
                 let mut pool = crate::probe_pool::ProbePool::new(&probe_cfg);
-                let probes = pool.probe_gate(&probe_cfg, true).await;
+                let probes = pool.probe_gate(&probe_cfg, false).await;
                 let geo = if probes.0.reachable && !probes.0.ip.is_empty() {
                     let pc = crate::probe::build_proxy_client(&probe_cfg, 5).ok();
                     let dc = crate::probe::build_direct_v4_client(5).ok();

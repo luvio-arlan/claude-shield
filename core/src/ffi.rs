@@ -1,6 +1,9 @@
 use crate::aegis::{
     aegis_runtime, aegis_status, drain_inbox, handle_oauth_url, open_in_aegis, set_oauth_takeover,
-    sync_verified_exit_lease_from_gate, sync_verified_exit_lease_from_telemetry,
+};
+use crate::exit_lease::{
+    current_lease_epoch, current_unix_ms, is_timestamp_revoked,
+    sync_verified_exit_lease_from_gate_at, sync_verified_exit_lease_from_telemetry_at,
 };
 use crate::aegis_install::mark_aegis_running;
 use crate::autopilot::ensure_protection;
@@ -60,8 +63,10 @@ enum EngineJob {
     Shutdown,
 }
 
+const ENGINE_QUEUE_CAP: usize = 64;
+
 struct FfiEngine {
-    tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<EngineJob>>>,
+    tx: Mutex<Option<tokio::sync::mpsc::Sender<EngineJob>>>,
     preempt: Arc<ProbePreempt>,
 }
 
@@ -74,7 +79,7 @@ impl FfiEngine {
         })
     }
 
-    fn ensure_sender(&self) -> Option<tokio::sync::mpsc::UnboundedSender<EngineJob>> {
+    fn ensure_sender(&self) -> Option<tokio::sync::mpsc::Sender<EngineJob>> {
         let mut guard = self.tx.lock().ok()?;
         if let Some(ref sender) = *guard {
             if !sender.is_closed() {
@@ -82,7 +87,7 @@ impl FfiEngine {
             }
         }
 
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<EngineJob>();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<EngineJob>(ENGINE_QUEUE_CAP);
         let preempt = Arc::clone(&self.preempt);
         let spawn_ok = std::thread::Builder::new()
             .name("claude-shield-core-rt".to_string())
@@ -109,6 +114,8 @@ impl FfiEngine {
                                 reply,
                             } => {
                                 let cfg = ShieldConfig::load_cached();
+                                let observed_ms = current_unix_ms();
+                                let lease_epoch = current_lease_epoch();
                                 let cfg_for_def = cfg.clone();
                                 let def_task = tokio::task::spawn_blocking(move || {
                                     audit_local_defenses(&cfg_for_def)
@@ -119,8 +126,7 @@ impl FfiEngine {
                                     Some(pool.probe_full(&cfg, reset_pool).await)
                                 };
                                 let Some(net) = net else {
-                                    // Superseded by an urgent post-change check queued right behind it.
-                                    let _ = reply.send(None);
+                                    let _ = reply.send(Some("{\"superseded\":true}".to_string()));
                                     continue;
                                 };
                                 let defenses = def_task
@@ -143,21 +149,33 @@ impl FfiEngine {
                                 }
                                 let _ = reply.send(json);
                                 tokio::task::spawn_blocking(move || {
-                                    sync_verified_exit_lease_from_telemetry(&cfg, &payload);
-                                    if flush_cache {
+                                    sync_verified_exit_lease_from_telemetry_at(
+                                        &cfg,
+                                        &payload,
+                                        observed_ms,
+                                        Some(lease_epoch),
+                                    );
+                                    if flush_cache && !is_timestamp_revoked(&cfg, observed_ms) {
                                         cfg.write_cache_json("last_telemetry.json", &payload);
                                     }
                                 });
                             }
                             EngineJob::Gate { reset_pool, reply } => {
                                 let cfg = ShieldConfig::load_cached();
+                                let observed_ms = current_unix_ms();
+                                let lease_epoch = current_lease_epoch();
                                 let t0 = Instant::now();
                                 let (proxy, tun, edge) = pool.probe_gate(&cfg, reset_pool).await;
                                 let elapsed_ms = t0.elapsed().as_millis() as u64;
                                 let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, elapsed_ms);
                                 let _ = reply.send(serde_json::to_string(&gate).ok());
                                 tokio::task::spawn_blocking(move || {
-                                    sync_verified_exit_lease_from_gate(&cfg, &gate);
+                                    sync_verified_exit_lease_from_gate_at(
+                                        &cfg,
+                                        &gate,
+                                        observed_ms,
+                                        Some(lease_epoch),
+                                    );
                                 });
                             }
                             EngineJob::LaunchDesktop {
@@ -168,25 +186,38 @@ impl FfiEngine {
                                 let cfg = ShieldConfig::load();
                                 let mut approved_ip = verified_ip;
                                 if !skip_gate {
+                                    let observed_ms = current_unix_ms();
+                                    let lease_epoch = current_lease_epoch();
                                     let t0 = Instant::now();
                                     let (proxy, tun, edge) = pool.probe_gate(&cfg, false).await;
                                     let elapsed_ms = t0.elapsed().as_millis() as u64;
                                     let gate =
                                         evaluate_gate_with_probes(&cfg, proxy, tun, edge, elapsed_ms);
-                                    if !gate.ok {
+                                    let cfg_lease = cfg.clone();
+                                    let gate_ok = gate.ok;
+                                    let gate_proxy_ip = gate.proxy_ip.clone();
+                                    let gate_err = gate.error.clone();
+                                    tokio::task::spawn_blocking(move || {
+                                        sync_verified_exit_lease_from_gate_at(
+                                            &cfg_lease,
+                                            &gate,
+                                            observed_ms,
+                                            Some(lease_epoch),
+                                        );
+                                    });
+                                    if !gate_ok {
                                         let out = LaunchDesktopOutcome {
                                             ok: false,
                                             already_running: false,
                                             pid: None,
-                                            message: gate
-                                                .error
+                                            message: gate_err
                                                 .unwrap_or_else(|| "出口 IP 校验未通过".into()),
                                         };
                                         let _ = reply.send(serde_json::to_string(&out).ok());
                                         continue;
                                     }
-                                    if !gate.proxy_ip.is_empty() && gate.proxy_ip != "无法连通" {
-                                        approved_ip = Some(gate.proxy_ip);
+                                    if !gate_proxy_ip.is_empty() && gate_proxy_ip != "无法连通" {
+                                        approved_ip = Some(gate_proxy_ip);
                                     }
                                 }
                                 tokio::task::spawn_blocking(move || {
@@ -247,7 +278,7 @@ impl FfiEngine {
     fn shutdown(&self) {
         if let Ok(mut guard) = self.tx.lock() {
             if let Some(tx) = guard.take() {
-                let _ = tx.send(EngineJob::Shutdown);
+                let _ = tx.try_send(EngineJob::Shutdown);
             }
         }
     }
@@ -284,7 +315,7 @@ fn send_engine_job_json(make_job: impl FnOnce(mpsc::SyncSender<Option<String>>) 
         return ptr::null_mut();
     };
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if tx.send(make_job(reply_tx)).is_err() {
+    if tx.try_send(make_job(reply_tx)).is_err() {
         return ptr::null_mut();
     }
     into_raw_c_string(reply_rx.recv().ok().flatten())
@@ -429,7 +460,7 @@ pub extern "C" fn claude_shield_reset_pool() -> bool {
             return false;
         };
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        if tx.send(EngineJob::ResetPool { reply: reply_tx }).is_err() {
+        if tx.try_send(EngineJob::ResetPool { reply: reply_tx }).is_err() {
             return false;
         }
         reply_rx.recv().unwrap_or(false)
@@ -441,7 +472,6 @@ pub extern "C" fn claude_shield_pf_status_json() -> *mut c_char {
     ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&pf_guard_status()).ok()))
 }
 
-/// Console snapshot of the single Aegis browser (installed / running / protected / identity).
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_status_json() -> *mut c_char {
     ffi_catch_ptr(|| {
@@ -450,8 +480,6 @@ pub extern "C" fn claude_shield_aegis_status_json() -> *mut c_char {
     })
 }
 
-/// Open Aegis, optionally on `url` (fail-closed: refuses when the gate cannot be ensured).
-///
 /// # Safety
 /// `url` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
@@ -462,8 +490,6 @@ pub unsafe extern "C" fn claude_shield_aegis_open_json(url: *const c_char) -> *m
     })
 }
 
-/// Handle an intercepted Claude/Anthropic login or OAuth URL (shared by Desktop URL router & CLI).
-///
 /// # Safety
 /// `url` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
@@ -474,7 +500,6 @@ pub unsafe extern "C" fn claude_shield_aegis_handle_oauth_json(url: *const c_cha
     })
 }
 
-/// Persist the single "Claude login opens in Aegis" switch and return the fresh status.
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_set_oauth_json(enabled: bool) -> *mut c_char {
     ffi_catch_ptr(|| {
@@ -484,7 +509,6 @@ pub extern "C" fn claude_shield_aegis_set_oauth_json(enabled: bool) -> *mut c_ch
     })
 }
 
-/// Runtime contract for the Aegis app itself (ensures the gate before any page loads).
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_runtime_json() -> *mut c_char {
     ffi_catch_ptr(|| {
@@ -493,7 +517,6 @@ pub extern "C" fn claude_shield_aegis_runtime_json() -> *mut c_char {
     })
 }
 
-/// Drain URLs queued for Aegis (JSON array of validated http(s) strings).
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_drain_inbox_json() -> *mut c_char {
     ffi_catch_ptr(|| {
@@ -502,14 +525,11 @@ pub extern "C" fn claude_shield_aegis_drain_inbox_json() -> *mut c_char {
     })
 }
 
-/// Record (or clear) the calling process as the running Aegis instance.
 #[no_mangle]
 pub extern "C" fn claude_shield_aegis_mark_running(running: bool) -> bool {
     ffi_catch_bool(|| mark_aegis_running(&ShieldConfig::load_cached(), running))
 }
 
-/// Autopilot: converge gate + Aegis to the protected state (no user-facing switches).
-///
 /// # Safety
 /// `app_bundle` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
@@ -526,8 +546,6 @@ pub extern "C" fn claude_shield_profiles_json() -> *mut c_char {
     ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&load_profiles(&ShieldConfig::load_cached())).ok()))
 }
 
-/// Create or update an isolated identity profile.
-///
 /// # Safety
 /// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
 #[no_mangle]
@@ -561,9 +579,6 @@ pub unsafe extern "C" fn claude_shield_profile_upsert_json(
     })
 }
 
-/// 身份空间 actions: `begin`(id) · `verify` · `rollback` · `inflight` · `verified` ·
-/// `measure`(port, group, node, editing id). Blocking; call off the main thread.
-///
 /// # Safety
 /// Every pointer must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
@@ -578,8 +593,6 @@ pub unsafe extern "C" fn claude_shield_space_json(action: *const c_char, a: *con
     })
 }
 
-/// Switch the active identity space across Claude Shield, CLI, Desktop and Aegis.
-///
 /// # Safety
 /// `id` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
@@ -590,8 +603,6 @@ pub unsafe extern "C" fn claude_shield_profile_switch_json(id: *const c_char) ->
     })
 }
 
-/// Delete a non-primary identity space and its isolated CLI home.
-///
 /// # Safety
 /// `id` must either be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
@@ -602,7 +613,6 @@ pub unsafe extern "C" fn claude_shield_profile_delete_json(id: *const c_char) ->
     })
 }
 
-/// Protection timeline events with `ts >= since_ts` (local-only, category + count, no URLs/hosts).
 #[no_mangle]
 pub extern "C" fn claude_shield_events_json(since_ts: i64) -> *mut c_char {
     ffi_catch_ptr(|| {
@@ -612,7 +622,6 @@ pub extern "C" fn claude_shield_events_json(since_ts: i64) -> *mut c_char {
     })
 }
 
-/// This week's protection counters (+ last week's total for the Monday notification).
 #[no_mangle]
 pub extern "C" fn claude_shield_events_weekly_summary_json() -> *mut c_char {
     ffi_catch_ptr(|| {
@@ -622,19 +631,16 @@ pub extern "C" fn claude_shield_events_weekly_summary_json() -> *mut c_char {
     })
 }
 
-/// Open the one-time LAN phone-check page (new 128-bit token, random port, 5-minute window).
 #[no_mangle]
 pub extern "C" fn claude_shield_phone_check_start_json() -> *mut c_char {
     ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::phone_check::start(&ShieldConfig::load())).ok()))
 }
 
-/// Poll the phone check: waiting (with remaining seconds) → checking → done (result) / expired.
 #[no_mangle]
 pub extern "C" fn claude_shield_phone_check_status_json() -> *mut c_char {
     ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::phone_check::snapshot()).ok()))
 }
 
-/// Close the phone-check page immediately (sheet dismissed).
 #[no_mangle]
 pub extern "C" fn claude_shield_phone_check_stop() {
     ffi_catch_unit(crate::phone_check::stop);
@@ -666,8 +672,6 @@ pub extern "C" fn claude_shield_mihomo_available() -> bool {
     ffi_catch_bool(|| crate::mihomo_ctl::discover(&ShieldConfig::load_cached()).is_some())
 }
 
-/// Same-region node failover: decide (none / notify / switch) from mihomo candidates + signals.
-///
 /// # Safety
 /// `input_json` must be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
@@ -683,8 +687,6 @@ pub unsafe extern "C" fn claude_shield_node_switch_plan_json(input_json: *const 
     })
 }
 
-/// Pause the gate and record the attempt before Swift selects the new node (fail closed).
-///
 /// # Safety
 /// All pointers must be null or valid NUL-terminated UTF-8 C strings.
 #[no_mangle]
@@ -696,26 +698,21 @@ pub unsafe extern "C" fn claude_shield_node_switch_begin_json(group: *const c_ch
     })
 }
 
-/// Verify the new exit (three points, same country), rebind the identity and reopen.
 #[no_mangle]
 pub extern "C" fn claude_shield_node_switch_complete_json() -> *mut c_char {
     ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::complete(&ShieldConfig::load())).ok()))
 }
 
-/// After a failed switch or a crash mid-switch: verify the bound exit, reopen or hand to the radar.
 #[no_mangle]
 pub extern "C" fn claude_shield_node_switch_restore_json() -> *mut c_char {
     ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::restore(&ShieldConfig::load())).ok()))
 }
 
-/// In-flight switch marker (JSON object) or `null`.
 #[no_mangle]
 pub extern "C" fn claude_shield_node_switch_inflight_json() -> *mut c_char {
     ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&crate::node_switch_exec::load_inflight(&ShieldConfig::load())).ok()))
 }
 
-/// Remember a node's purity after a COMPLETE audit (ranking input for same-region failover).
-///
 /// # Safety
 /// All pointers must be null or valid NUL-terminated UTF-8 C strings.
 #[no_mangle]
@@ -727,7 +724,6 @@ pub unsafe extern "C" fn claude_shield_node_reputation_record(node: *const c_cha
     })
 }
 
-/// Space Purify FFI dispatcher: `scan` · `exec` · `webkit_queue`. Blocking; call off main thread.
 /// # Safety
 /// Every pointer must be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]

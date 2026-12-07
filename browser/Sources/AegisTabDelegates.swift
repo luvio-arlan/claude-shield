@@ -3,8 +3,6 @@ import WebKit
 import UniformTypeIdentifiers
 import os
 
-// MARK: - WebKit delegates: navigation policy, popups, dialogs, uploads, media, downloads
-
 extension AegisTab: WKNavigationDelegate, WKUIDelegate {
     private static let inlineSchemes: Set<String> = ["http", "https", "about", "blob", "data"]
     private static let externalSchemes: Set<String> = ["mailto", "tel", "facetime", "claude"]
@@ -28,14 +26,23 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.cancel, preferences)
             return
         }
+        let request = navigationAction.request
+        let isBodylessGET = (request.httpMethod ?? "GET").uppercased() == "GET"
+            && request.httpBody == nil && request.httpBodyStream == nil
         if (scheme == "http" || scheme == "https"), (host?.guardReady != true || !AegisEngine.shared.isConfigured) {
-            if isMainFrame { pendingURL = target }
+            if isMainFrame {
+                explicitUserLoadURL = nil
+                if isBodylessGET, !Self.isPrivateOrLoopbackHost(target.host ?? ""), !pendingIsUserInitiated {
+                    pendingURL = target
+                    pendingIsUserInitiated = false
+                }
+            }
             decisionHandler(.cancel, preferences)
             return
         }
         if let targetHost = target.host?.lowercased(), Self.isPrivateOrLoopbackHost(targetHost) {
-            let explicitAllowed = isMainFrame && explicitUserLoadHost == targetHost
-            if isMainFrame { explicitUserLoadHost = nil }
+            let explicitAllowed = isMainFrame && explicitUserLoadHost == targetHost && explicitUserLoadURL == target
+            if isMainFrame { explicitUserLoadURL = nil }
             let oauthCallbackAllowed = isMainFrame && Self.isTrustedClaudeOAuthCallback(
                 target: target,
                 sourceHost: sourceHost,
@@ -47,7 +54,7 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
                 return
             }
         } else if isMainFrame {
-            explicitUserLoadHost = nil
+            explicitUserLoadURL = nil
         }
         if isMainFrame, let targetHost = target.host?.lowercased() {
             if Self.isTrustedClaudeHost(targetHost) {
@@ -67,18 +74,17 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.cancel, preferences)
             return
         }
-        // HTTPS-First upgrade for plain http:// top-level links on public hosts (e.g. Google → http://muse.ai):
-        // upgrades on the first roundtrip and falls back once to http:// if the server rejects TLS.
-        if isMainFrame, scheme == "http",
+        if isMainFrame, scheme == "http", isBodylessGET,
            let targetHost = target.host?.lowercased(),
            !Self.isPrivateOrLoopbackHost(targetHost),
            bypassedHTTPUpgradeHost != targetHost,
            var comps = URLComponents(url: target, resolvingAgainstBaseURL: false) {
             comps.scheme = "https"
             if let upgraded = comps.url {
-                httpsUpgradeFallbackURL = target
                 decisionHandler(.cancel, preferences)
-                webView.load(URLRequest(url: upgraded))
+                var upgradedRequest = request
+                upgradedRequest.url = upgraded
+                httpsUpgradeFallback = webView.load(upgradedRequest).map { ($0, request) }
                 return
             }
         }
@@ -111,9 +117,7 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
             || host == "workos.com" || host.hasSuffix(".workos.com")
     }
 
-    /// Allow Claude Code CLI's local OAuth callback (`http://localhost:<ephemeralPort>/callback?code=...`)
-    /// strictly when initiated by a trusted Claude/Anthropic host (including direct 302 from a blank tab)
-    /// and never targeting proxy/gate ports.
+    /// Allow trusted OAuth callbacks without exposing the proxy or gate port.
     private static func isTrustedClaudeOAuthCallback(target: URL, sourceHost: String, sawTrustedClaude: Bool = false) -> Bool {
         let trustedOrigin = isTrustedClaudeHost(sourceHost)
             || (sawTrustedClaude && (sourceHost.isEmpty || isKnownOAuthIdPHost(sourceHost)))
@@ -146,8 +150,7 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    /// Hand `claude://` OAuth callbacks ONLY to an already-running protected Claude Desktop instance.
-    /// Never cold-launch `~/.local/apps/Claude.app` without `--proxy-server`, `TZ`, and `--user-data-dir`.
+    /// Send OAuth callbacks only to the already-running protected app.
     private func deliverClaudeDeepLink(_ url: URL) {
         let runningDesktop = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
             .first(where: { !$0.isTerminated })
@@ -170,37 +173,38 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        AegisDownloads.shared.track(download, host: host, sourceHostFallback: displayHost)
+        AegisDownloads.shared.track(download, host: host, sourceHostFallback: displayHost, isEphemeral: !webView.configuration.websiteDataStore.isPersistent)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        AegisDownloads.shared.track(download, host: host, sourceHostFallback: displayHost)
+        AegisDownloads.shared.track(download, host: host, sourceHostFallback: displayHost, isEphemeral: !webView.configuration.websiteDataStore.isPersistent)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         failure = nil
-        httpsUpgradeFallbackURL = nil
-        if let u = webView.url, !isStartPage, host?.isPrivate != true {
+        if httpsUpgradeFallback?.navigation === navigation { httpsUpgradeFallback = nil }
+        if let u = webView.url, !isStartPage, host?.isPrivate != true, webView.configuration.websiteDataStore.isPersistent {
             AegisStore.shared.recordVisit(url: u, title: webView.title ?? title)
         }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        handleFailure(error, webView: webView)
+        handleFailure(error, webView: webView, navigation: navigation)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        handleFailure(error, webView: webView)
+        handleFailure(error, webView: webView, navigation: navigation, allowFallback: false)
     }
 
-    private func handleFailure(_ error: Error, webView: WKWebView) {
+    private func handleFailure(_ error: Error, webView: WKWebView, navigation: WKNavigation?, allowFallback: Bool = true) {
         let ns = error as NSError
+        let upgrade = httpsUpgradeFallback.flatMap { $0.navigation === navigation ? $0.request : nil }
+        if upgrade != nil { httpsUpgradeFallback = nil }
         // Cancelled loads, policy-driven interruptions and downloads are not page failures.
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         if ns.domain == "WebKitErrorDomain" && (ns.code == 102 || ns.code == 204) { return }
         // One-shot fallback to plain HTTP if proactive HTTPS-First upgrade failed TLS/connect.
-        if let fallback = httpsUpgradeFallbackURL {
-            httpsUpgradeFallbackURL = nil
+        if let fallback = upgrade, allowFallback, host?.guardReady == true, AegisEngine.shared.isConfigured {
             let tlsOrConnCodes: Set<Int> = [
                 NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateHasBadDate,
                 NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot,
@@ -208,8 +212,8 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
                 NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorAppTransportSecurityRequiresSecureConnection
             ]
             if (ns.domain == NSURLErrorDomain && tlsOrConnCodes.contains(ns.code)) || ns.domain == NSPOSIXErrorDomain {
-                bypassedHTTPUpgradeHost = fallback.host?.lowercased()
-                webView.load(URLRequest(url: fallback))
+                bypassedHTTPUpgradeHost = fallback.url?.host?.lowercased()
+                webView.load(fallback)
                 return
             }
         }
@@ -245,8 +249,6 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    // MARK: Popups (window.open / target=_blank keep `opener` → OAuth popups work)
-
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
@@ -274,8 +276,6 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
     func webViewDidClose(_ webView: WKWebView) {
         host?.closeTab(self)
     }
-
-    // MARK: JavaScript dialogs
 
     private func sheetAlert(_ text: String, buttons: [String], field: NSTextField? = nil,
                             done: @escaping (NSApplication.ModalResponse) -> Void) {
@@ -311,8 +311,6 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    // MARK: File upload (Claude attachments)
-
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void) {
         let panel = NSOpenPanel()
@@ -325,8 +323,6 @@ extension AegisTab: WKNavigationDelegate, WKUIDelegate {
             completionHandler(panel.runModal() == .OK ? panel.urls : nil)
         }
     }
-
-    // MARK: Microphone / camera — always ask, per origin, every time
 
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
@@ -359,9 +355,12 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     @Published private(set) var missingFileIDs: Set<UUID> = []
 
     private var profileID: String = "primary"
-    private var loadedProfileID: String?
+    private var loadToken: UUID?
+    private var isLoaded = false
     private var changedBeforeLoad = false
+    private var clearedBeforeLoad = false
     private var saveTask: Task<Void, Never>?
+    private let ioQueue = DispatchQueue(label: "com.claudeshield.aegis.downloads.io", qos: .utility)
 
     private var hosts: [ObjectIdentifier: WeakHost] = [:]
     private var pendingDownloads: [ObjectIdentifier: WKDownload] = [:]
@@ -369,6 +368,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     private var destinations: [ObjectIdentifier: URL] = [:]
     private var recordIDs: [ObjectIdentifier: UUID] = [:]
     private var activeDownloads: [UUID: WKDownload] = [:]
+    private var privateDownloadFlags: [ObjectIdentifier: Bool] = [:]
     private var privateDownloadIDs: Set<UUID> = []
     private var progressObservers: [UUID: [NSKeyValueObservation]] = [:]
     private var retryWebView: WKWebView?
@@ -398,8 +398,11 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
 
     /// Retry a failed/cancelled download via `WKWebView.startDownload` without clobbering the active tab.
     func retry(_ item: AegisDownloadRecord, in model: AegisWindowModel) {
-        guard AegisGuard.active?.isReady == true, AegisEngine.shared.isConfigured,
+        guard !model.isPrivate, !privateDownloadIDs.contains(item.id),
+              items.contains(where: { $0.id == item.id }),
+              AegisGuard.active?.isReady == true, AegisEngine.shared.isConfigured,
               let raw = item.sourceURL, let url = URL(string: raw),
+              let host = url.host, !AegisTab.isPrivateOrLoopbackHost(host),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
         let driver = model.selected?.webView ?? retryWebView ?? {
             let v = WKWebView(frame: .zero, configuration: AegisEngine.shared.makeConfiguration())
@@ -433,25 +436,29 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     }
 
     func load(profileID pid: String) {
-        saveTask?.cancel()
-        saveTask = nil
+        guard pid != profileID || (!isLoaded && loadToken == nil) else { return }
+        flushSaveSync()
         profileID = pid
-        loadedProfileID = nil
+        isLoaded = false
+        let token = UUID()
+        loadToken = token
         changedBeforeLoad = false
+        clearedBeforeLoad = false
         hasUnreadCompletion = false
         let live = items.filter(\.isActive)
         items = live
         let url = fileURL(for: pid)
-        Task.detached(priority: .utility) {
-            let loaded = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([AegisDownloadRecord].self, from: $0) } ?? []
-            await MainActor.run { self.finishLoad(loaded, profileID: pid) }
+        ioQueue.async {
+            let loaded = Self.read(from: url)
+            DispatchQueue.main.async { self.finishLoad(loaded, token: token) }
         }
     }
 
-    private func finishLoad(_ disk: [AegisDownloadRecord], profileID pid: String) {
-        guard profileID == pid else { return }
-        loadedProfileID = pid
-        let sanitized = disk.map { rec -> AegisDownloadRecord in
+    private func finishLoad(_ disk: [AegisDownloadRecord], token: UUID) {
+        guard loadToken == token else { return }
+        loadToken = nil
+        isLoaded = true
+        let sanitized = (clearedBeforeLoad ? [] : disk).map { rec -> AegisDownloadRecord in
             guard rec.status == .inProgress else { return rec }
             var copy = rec
             copy.status = .cancelled
@@ -497,6 +504,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     }
 
     func clearHistory() {
+        if !isLoaded { clearedBeforeLoad = true }
         items.removeAll { !$0.isActive }
         hasUnreadCompletion = false
         scheduleSave()
@@ -520,34 +528,44 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
     }
 
     func flushSaveSync() {
-        guard saveTask != nil else { return }
+        if let token = loadToken, changedBeforeLoad {
+            let url = fileURL(for: profileID)
+            let disk = ioQueue.sync { Self.read(from: url) }
+            finishLoad(disk, token: token)
+        }
+        guard saveTask != nil else { ioQueue.sync {}; return }
         saveTask?.cancel()
         saveTask = nil
         let snap = Array(items.filter { !privateDownloadIDs.contains($0.id) }.prefix(100))
         let dst = fileURL(for: profileID)
-        if let data = try? JSONEncoder().encode(snap) {
-            try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: dst, options: .atomic)
-        }
+        ioQueue.sync { Self.write(snap, to: dst) }
     }
 
     private func scheduleSave() {
         saveTask?.cancel()
-        guard loadedProfileID == profileID else {
+        guard isLoaded else {
             changedBeforeLoad = true
             saveTask = nil
             return
         }
         let snap = Array(items.filter { !privateDownloadIDs.contains($0.id) }.prefix(100))
         let dst = fileURL(for: profileID)
-        saveTask = Task.detached(priority: .utility) {
+        saveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 400_000_000)
-            guard !Task.isCancelled else { return }
-            if let data = try? JSONEncoder().encode(snap) {
-                try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: dst, options: .atomic)
-            }
+            guard let self, !Task.isCancelled else { return }
+            self.saveTask = nil
+            self.ioQueue.async { Self.write(snap, to: dst) }
         }
+    }
+
+    private nonisolated static func write(_ records: [AegisDownloadRecord], to url: URL) {
+        guard let data = try? JSONEncoder().encode(records) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private nonisolated static func read(from url: URL) -> [AegisDownloadRecord] {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([AegisDownloadRecord].self, from: $0) } ?? []
     }
 
     private static func resolveSourceHost(url: URL?, fallback: String?) -> String {
@@ -568,14 +586,16 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         return "网页下载"
     }
 
-    func track(_ download: WKDownload, host: AegisTabHost?, sourceHostFallback: String? = nil) {
-        download.delegate = self
+    func track(_ download: WKDownload, host: AegisTabHost?, sourceHostFallback: String? = nil, isEphemeral: Bool = false) {
+        let isPrivate = host?.isPrivate == true
         let key = ObjectIdentifier(download)
+        privateDownloadFlags[key] = isPrivate || isEphemeral || host == nil
         pendingDownloads[key] = download
         if let host { hosts[key] = WeakHost(host) }
         if let sourceHostFallback, !sourceHostFallback.isEmpty {
             sourceHostFallbacks[key] = sourceHostFallback
         }
+        download.delegate = self
     }
 
     func download(
@@ -600,9 +620,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         decisionHandler(.allow)
     }
 
-    /// Mark the file as downloaded from the web, exactly like Safari: Gatekeeper then checks a
-    /// downloaded app / script / disk image before it first runs. Without it Aegis downloads would
-    /// bypass Gatekeeper completely (the app does not set `LSFileQuarantineEnabled`).
+    /// Preserve Gatekeeper checks for downloaded files.
     static func quarantine(_ file: URL, source: URL?) {
         var props: [String: Any] = [
             kLSQuarantineAgentNameKey as String: "Aegis",
@@ -628,16 +646,17 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.controlCharacters))
             .drop(while: { $0 == "." })
         let name = cleaned.isEmpty ? "download" : String(cleaned)
-        var candidate = dir.appendingPathComponent(name)
+        let candidate = dir.appendingPathComponent(name)
         let base = candidate.deletingPathExtension().lastPathComponent
         let ext = candidate.pathExtension
         let reserved = Set(destinations.values.map(\.path))
-        var n = 2
-        while fm.fileExists(atPath: candidate.path) || reserved.contains(candidate.path) {
-            candidate = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
-            n += 1
+        if !fm.fileExists(atPath: candidate.path), !reserved.contains(candidate.path) { return candidate }
+        for n in 2...1000 {
+            let next = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+            if !fm.fileExists(atPath: next.path), !reserved.contains(next.path) { return next }
         }
-        return candidate
+        let fallback = dir.appendingPathComponent(UUID().uuidString)
+        return ext.isEmpty ? fallback : fallback.appendingPathExtension(ext)
     }
 
     private func observeProgress(for download: WKDownload, id: UUID) {
@@ -677,21 +696,24 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         sourceHostFallbacks[key] = nil
         destinations[key] = nil
         recordIDs[key] = nil
+        privateDownloadFlags[key] = nil
         if let id {
             activeDownloads[id] = nil
             progressObservers[id] = nil
+            if privateDownloadIDs.remove(id) != nil { items.removeAll { $0.id == id } }
         }
     }
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String, completionHandler: @escaping @MainActor (URL?) -> Void) {
         let key = ObjectIdentifier(download)
+        guard pendingDownloads[key] != nil else { completionHandler(nil); return }
         let dst = uniqueDestination(for: suggestedFilename)
         destinations[key] = dst
         let id = UUID()
         recordIDs[key] = id
         activeDownloads[id] = download
-        if hosts[key]?.value?.isPrivate == true {
+        if privateDownloadFlags[key] == true {
             privateDownloadIDs.insert(id)
         }
         let expected = response.expectedContentLength > 0 ? response.expectedContentLength : 0
@@ -726,8 +748,11 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         let key = ObjectIdentifier(download)
         let recID = recordIDs[key]
         if let dst = destinations[key] {
-            Self.quarantine(dst, source: download.originalRequest?.url)
-            DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: dst.path)
+            let isPrivate = privateDownloadFlags[key] == true
+            Self.quarantine(dst, source: isPrivate ? nil : download.originalRequest?.url)
+            if !isPrivate {
+                DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: dst.path)
+            }
             hosts[key]?.value?.presentToast("已下载「\(dst.lastPathComponent)」", fileURL: dst)
             let actualSize = (try? FileManager.default.attributesOfItem(atPath: dst.path)[.size] as? NSNumber)?.int64Value
             if let recID, let idx = items.firstIndex(where: { $0.id == recID }) {
@@ -739,7 +764,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
                     items[idx].receivedBytes = actualSize
                 }
             }
-            hasUnreadCompletion = true
+            if !isPrivate { hasUnreadCompletion = true }
         }
         cleanupDownload(id: recID, key: key)
         scheduleSave()

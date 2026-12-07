@@ -63,7 +63,7 @@ export interface LocalDefenseAudit {
   usage: UsageReport | null;
 }
 
-// 3b. UsageReport (用法守则; macOS only, Windows reports an empty default)
+// 3b. UsageReport (用法守则)
 export interface UsageFinding {
   kind: string;
   pids: string[];
@@ -586,7 +586,22 @@ export type DashboardSection = "radar" | "spaces" | "browser" | "purity" | "even
 export type WindowSurface = "console" | "popover" | "tray-menu" | "launch-guard";
 export type NetworkPhase = "steady" | "settling" | "offline";
 
+export interface UsageGuardActionResult {
+  ok?: boolean;
+  strict?: boolean;
+  killed?: number;
+}
+
+export interface AppUpdateHighlight {
+  title: string;
+  detail: string | null;
+}
+
 export interface AppUpdateInfo {
+  title?: string;
+  highlights?: AppUpdateHighlight[];
+  installer_size?: number;
+  checksum_url?: string | null;
   version: string;
   tag_name: string;
   notes_summary: string;

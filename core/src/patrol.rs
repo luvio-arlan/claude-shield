@@ -67,23 +67,13 @@ pub fn is_half_awake_patrol(report: &PatrolReport) -> bool {
         && report.purity.tun_ip == "无法连通"
 }
 
-/// Daily & On-Demand Deep Security Patrol:
-/// - Runs full 4-source fusion IP purity + dual-channel DNS/IPv6 leak audit
-/// - Auto-hides /Applications/Claude.app if enabled and Claude Desktop auto-updater recreated it
-/// - Audits Desktop & CLI processes and auto-kills unprotected/drifted sessions if `auto_kill` is true
-/// - Persists bounded audit trail to ~/.config/claude-guard/patrol-history.jsonl
-/// - Notifies user via macOS Notification Center ONLY when anomalies or auto-heals occur
-/// - ZERO FAKE: an unmeasurable network is reported once as `offline` — never as "banned region",
-///   "IP drift", "0 points" or "time zone mismatch", and never kills anything.
 pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool) -> PatrolReport {
     let report = audit_once(cfg, auto_kill).await;
-    persist(cfg, &report, notify);
+    let (c, r) = (cfg.clone(), report.clone());
+    let _ = tokio::task::spawn_blocking(move || persist(&c, &r, notify)).await;
     report
 }
 
-/// Scheduled (LaunchAgent) patrol: if the network is unmeasurable — typically the 09:30 run fires
-/// during a sleep maintenance wake — retry once a minute (time asleep does not count); if it wakes
-/// half-settled (proxy up while TUN is still coming online), retry briefly before persisting.
 pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool) -> PatrolReport {
     let mut report = audit_once(cfg, auto_kill).await;
     for _ in 0..OFFLINE_RETRIES {
@@ -100,7 +90,8 @@ pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: b
         tokio::time::sleep(HALF_AWAKE_RETRY_EVERY).await;
         report = audit_once(cfg, auto_kill).await;
     }
-    persist(cfg, &report, notify);
+    let (c, r) = (cfg.clone(), report.clone());
+    let _ = tokio::task::spawn_blocking(move || persist(&c, &r, notify)).await;
     report
 }
 
@@ -155,14 +146,23 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
     let mut alerts: Vec<String> = Vec::new();
     let mut auto_healed: Vec<String> = Vec::new();
 
-    let pre_defenses = audit_local_defenses(cfg);
+    let cfg_pre = cfg.clone();
+    let pre_defenses = tokio::task::spawn_blocking(move || audit_local_defenses(&cfg_pre))
+        .await
+        .unwrap_or_else(|_| audit_local_defenses(cfg));
     if cfg.hide_original && pre_defenses.original_app_exposed {
-        let actions = hide_original_claude_app(cfg);
+        let cfg_hide = cfg.clone();
+        let actions = tokio::task::spawn_blocking(move || hide_original_claude_app(&cfg_hide))
+            .await
+            .unwrap_or_default();
         auto_healed.extend(actions);
     }
 
     let purity = run_purity_audit(cfg).await;
-    let defenses = audit_local_defenses(cfg);
+    let cfg_post = cfg.clone();
+    let defenses = tokio::task::spawn_blocking(move || audit_local_defenses(&cfg_post))
+        .await
+        .unwrap_or_else(|_| audit_local_defenses(cfg));
     let offline = network_unmeasured(&purity);
     if !offline {
         alerts.extend(network_alerts(&purity, &cfg.expected_ip));
@@ -187,7 +187,7 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
     if desktop_unprotected {
         alerts.push("发现未绑定硬代理或未封闭 Bypass/QUIC/WebRTC 的 Claude 桌面版进程！".to_string());
         if auto_kill {
-            kill_claude_desktop();
+            let _ = tokio::task::spawn_blocking(kill_claude_desktop).await;
             desktop_killed = true;
             auto_healed.push("已自动急停未受保护的 Claude 桌面版进程".to_string());
         }
@@ -203,7 +203,10 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
             summary
         ));
         if auto_kill {
-            let killed = crate::proc_audit::kill_live_claude_pids(&defenses.unprotected_cli_pids);
+            let pids = defenses.unprotected_cli_pids.clone();
+            let killed = tokio::task::spawn_blocking(move || crate::proc_audit::kill_live_claude_pids(&pids))
+                .await
+                .unwrap_or(0);
             if killed > 0 {
                 auto_healed.push(format!(
                     "已自动终止 {} 个未受保护的 Claude Code 进程（{}）",
@@ -213,19 +216,20 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
         }
     }
 
-    // 用法守则: AI-driven subscription calls are reported; strict mode also ends them.
     for f in &defenses.usage.findings {
         alerts.push(f.title.clone());
     }
     let ai_driven = defenses.usage.orchestrated_pids();
     if auto_kill && defenses.usage.strict && !ai_driven.is_empty() {
-        let killed = crate::usage_guard::block_orchestrated(cfg, &ai_driven);
+        let cfg_blk = cfg.clone();
+        let killed = tokio::task::spawn_blocking(move || crate::usage_guard::block_orchestrated(&cfg_blk, &ai_driven))
+            .await
+            .unwrap_or(0);
         if killed > 0 {
             auto_healed.push(format!("已按严格模式结束 {} 个由其他程序驱动的 Claude 后台调用", killed));
         }
     }
 
-    // The gate already cut Claude's traffic (asleep / tripped before or after audit): killing protects nothing.
     let gate_closed = patrol_gate_was_closed(cfg.gate_enabled, &pre_defenses, &defenses);
     let critical_network_breach = !offline
         && !gate_closed
@@ -239,11 +243,14 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
 
     if auto_kill && critical_network_breach {
         if !desktop_killed && defenses.desktop_pid.is_some() {
-            kill_claude_desktop();
+            let _ = tokio::task::spawn_blocking(kill_claude_desktop).await;
             auto_healed.push("巡检发现出口/防泄露高危异常，已自动急停 Claude 桌面版防裸连".to_string());
         }
         if !defenses.active_cli_pids.is_empty() {
-            let killed = crate::proc_audit::kill_live_claude_pids(&defenses.active_cli_pids);
+            let pids = defenses.active_cli_pids.clone();
+            let killed = tokio::task::spawn_blocking(move || crate::proc_audit::kill_live_claude_pids(&pids))
+                .await
+                .unwrap_or(0);
             if killed > 0 {
                 auto_healed.push(format!(
                     "巡检发现出口/防泄露高危异常，已自动终止 {} 个运行中的 Claude Code 进程",

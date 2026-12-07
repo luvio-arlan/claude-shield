@@ -442,15 +442,18 @@ extension ShieldViewModel {
 
     // MARK: - Automatic Protection (gate + Aegis) — no user-facing switches by design
 
-    /// Converge the 0ms gate and the installed Aegis app to the protected state (idempotent).
     func runAutopilot() {
+        ensureConfigWatchers()
+        let rev = profileRevision
         Task.detached(priority: .utility) {
             let report = RustCoreBridge.ensureProtection()
             let gate = RustCoreBridge.fetchGateDaemonStatus()
             let aegis = RustCoreBridge.fetchAegisStatus()
             await MainActor.run {
                 if let gate { self.gateStatus = gate }
-                if let aegis { self.applyAegisStatus(aegis) }
+                if rev == self.profileRevision, !self.isMutatingProfile, let aegis {
+                    self.applyAegisStatus(aegis)
+                }
                 self.refreshSystemURLRouterStatus()
                 if let report, report.configured, report.gate_running, !report.actions.isEmpty, self.isUIVisible {
                     self.showToast(report.actions.joined(separator: " · "))
@@ -460,7 +463,9 @@ extension ShieldViewModel {
     }
 
     func refreshProtectionStatus() {
+        ensureConfigWatchers()
         refreshSystemURLRouterStatus()
+        let rev = profileRevision
         Task.detached(priority: .utility) {
             let gate = RustCoreBridge.fetchGateDaemonStatus()
             let pf = RustCoreBridge.fetchPfStatus()
@@ -469,15 +474,15 @@ extension ShieldViewModel {
             await MainActor.run {
                 if let gate, gate != self.gateStatus { self.gateStatus = gate }
                 if let pf, pf != self.pfStatus { self.pfStatus = pf }
+                guard rev == self.profileRevision, !self.isMutatingProfile else { return }
                 if let aegis { self.applyAegisStatus(aegis) }
                 if let profiles, profiles != self.profileStore { self.profileStore = profiles }
             }
         }
     }
 
-    /// Internal fail-closed control (sleep freeze / drift trip / verified reopen). Never a UI button.
     func controlGateDaemon(action: String, reason: String? = nil, toast: String? = nil) {
-        if action != "open" { gateClosedAt = Date() }
+        if action != "open" && action != "open_auto" { gateClosedAt = Date() }
         Task.detached(priority: .userInitiated) {
             let updated = RustCoreBridge.controlGateDaemon(action: action, reason: reason)
             await MainActor.run {

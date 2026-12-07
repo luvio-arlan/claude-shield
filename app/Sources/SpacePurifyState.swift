@@ -28,7 +28,13 @@ final class SpacePurifyState: ObservableObject {
     ]
 
     @Published var stage: SpacePurifyStage = .scan
-    @Published var targetProfile: IdentityProfileModel?
+    @Published var targetProfile: IdentityProfileModel? {
+        didSet {
+            if oldValue?.id != targetProfile?.id || oldValue?.proxy_port != targetProfile?.proxy_port {
+                invalidateMeasuredExit()
+            }
+        }
+    }
     @Published var scanReport: PurifyScanReportModel?
     @Published var executionReport: PurifyExecutionReportModel?
     @Published var isScanning: Bool = false
@@ -39,9 +45,13 @@ final class SpacePurifyState: ObservableObject {
     @Published var errorMessage: String?
 
     // Stage 3: Exit rotation state (Console sheet)
-    @Published var selectedGroup: String?
-    @Published var selectedNode: String?
-    @Published var measuredExit: SpaceExitMeasurementModel?
+    @Published var selectedGroup: String? {
+        didSet { if oldValue != selectedGroup { invalidateMeasuredExit() } }
+    }
+    @Published var selectedNode: String? {
+        didSet { if oldValue != selectedNode { invalidateMeasuredExit() } }
+    }
+    @Published private(set) var measuredExit: SpaceExitMeasurementModel?
     @Published var isMeasuringExit: Bool = false
     @Published var exitApplied: Bool = false
     @Published var exitFeedback: String?
@@ -56,6 +66,8 @@ final class SpacePurifyState: ObservableObject {
     @Published var purifiedInOnboarding: Bool = false
 
     private var choreographyTask: Task<Void, Never>?
+    private var measureGeneration: UInt64 = 0
+    private var measuredTarget: (port: Int, group: String?, node: String?)?
 
     var hasPreviousIPToAvoid: Bool {
         guard let prev = previousIP else { return false }
@@ -102,8 +114,7 @@ final class SpacePurifyState: ObservableObject {
         errorMessage = nil
         selectedGroup = profile?.mihomo_group
         selectedNode = profile?.mihomo_node
-        measuredExit = nil
-        isMeasuringExit = false
+        invalidateMeasuredExit()
         exitApplied = false
         exitFeedback = nil
         checkedNewIP = false
@@ -208,21 +219,32 @@ final class SpacePurifyState: ObservableObject {
         }
     }
 
-    func measureCandidateExit(port: Int, group: String?, node: String?, otherProfiles: [IdentityProfileModel] = []) {
-        guard !isMeasuringExit else { return }
-        let safePort = (1...65535).contains(port) ? port : 7897
-        isMeasuringExit = true
+    func invalidateMeasuredExit() {
+        measureGeneration &+= 1
+        measuredTarget = nil
+        measuredExit = nil
+        isMeasuringExit = false
+        checkedNewIP = false
         exitFeedback = nil
+    }
+
+    func measureCandidateExit(port: Int, group: String?, node: String?, otherProfiles: [IdentityProfileModel] = []) {
+        invalidateMeasuredExit()
+        guard (1...65535).contains(port), group == selectedGroup, node == selectedNode else { return }
+        guard node == nil || (node?.isEmpty == false && group?.isEmpty == false) else { return }
+        let gen = measureGeneration
+        isMeasuringExit = true
         let editingID = targetProfile?.id ?? executionReport?.profile_id
 
-        SpaceTransition.shared.measure(port: safePort, group: group, node: node, editingID: editingID) { [weak self] m in
-            guard let self else { return }
+        SpaceTransition.shared.measure(port: port, group: group, node: node, editingID: editingID) { [weak self] m in
+            guard let self, gen == self.measureGeneration else { return }
             self.isMeasuringExit = false
-            self.measuredExit = m
-            guard let m else {
+            guard let m, m.proxy_port == port else {
                 self.exitFeedback = "暂时无法探测出口，请检查代理软件是否正在运行。"
                 return
             }
+            self.measuredTarget = (port, group, node)
+            self.measuredExit = m
             if !m.ok {
                 self.exitFeedback = m.message.isEmpty ? "该节点未能通过出口校验，请换另一个支持地区的节点。" : m.message
             } else if self.isMeasuredExitBurnedExact {
@@ -242,20 +264,21 @@ final class SpacePurifyState: ObservableObject {
     }
 
     func applyRotatedExit(vm: ShieldViewModel) {
-        guard let m = measuredExit, m.ok, !m.exit_ip.isEmpty else { return }
         let prof = targetProfile ?? vm.profileStore?.activeProfile
-        guard let prof else { return }
+        guard let prof, let m = measuredExit, m.ok, !m.exit_ip.isEmpty,
+              let measuredTarget, measuredTarget == (prof.proxy_port, selectedGroup, selectedNode),
+              m.proxy_port == prof.proxy_port else { return }
         let tz = m.detected_tz.isEmpty ? prof.target_tz : m.detected_tz
         let binding: (group: String, node: String)? = {
             if let g = selectedGroup, let n = selectedNode, !g.isEmpty, !n.isEmpty {
                 return (g, n)
             }
-            return nil
+            return prof.mihomo_node == nil && prof.mihomo_group == nil ? nil : ("", "")
         }()
         let id = prof.id
         let name = prof.name
         let color = prof.color
-        let port = m.proxy_port > 0 ? m.proxy_port : prof.proxy_port
+        let port = prof.proxy_port
         let newIP = m.exit_ip
 
         Task.detached(priority: .userInitiated) {
@@ -268,14 +291,11 @@ final class SpacePurifyState: ObservableObject {
                 targetTZ: tz,
                 binding: binding
             )
-            // If this is the active space and the user selected a new mihomo node, switch mihomo
-            // to that node (space_exit::measure restores the old node after probing). Never open
-            // the 0ms gate blindly — convert any lingering purify pause to fail-closed `trip` so
-            // `vm.refresh` only reopens after live three-point verification succeeds.
+            // The probe restores the old node. Keep the gate cut until live verification.
             let isActive = outcome?.store.active_profile_id == id
             var nodeSwitchOK = true
             if outcome?.ok == true && isActive {
-                if let (group, node) = binding {
+                if let (group, node) = binding, !group.isEmpty, !node.isEmpty {
                     let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
                     let encoded = group.addingPercentEncoding(withAllowedCharacters: allowed) ?? group
                     if let bodyData = try? JSONSerialization.data(withJSONObject: ["name": node]),
@@ -339,6 +359,7 @@ final class SpacePurifyState: ObservableObject {
 
     func cancelTasks() {
         choreographyTask?.cancel()
+        invalidateMeasuredExit()
     }
 
     static func formatBytes(_ bytes: UInt64) -> String {

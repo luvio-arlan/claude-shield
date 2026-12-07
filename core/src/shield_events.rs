@@ -232,14 +232,15 @@ fn has_pending_events() -> bool {
     ring().lock().map(|q| !q.is_empty()).unwrap_or(false)
 }
 
-/// Drain the ring buffer to disk (one locked batch write).
-pub fn flush(cfg: &ShieldConfig) {
+/// Drain the ring buffer to disk (one locked batch write). Returns true if persisted cleanly
+/// (or nothing was pending); on transient lock/write failure, requeues events within `RING_CAPACITY`.
+pub fn flush(cfg: &ShieldConfig) -> bool {
     let mut batch: Vec<ShieldEvent> = match ring().lock() {
         Ok(mut q) => q.drain(..).collect(),
-        Err(_) => return,
+        Err(_) => return false,
     };
     if batch.is_empty() {
-        return;
+        return true;
     }
     if batch.iter().any(|e| e.profile_id.is_empty()) {
         let active = crate::profiles::active_profile(cfg).id;
@@ -247,38 +248,53 @@ pub fn flush(cfg: &ShieldConfig) {
             ev.profile_id.clone_from(&active);
         }
     }
-    append_batch(cfg, &batch, MAX_EVENTS);
+    if append_batch(cfg, &batch, MAX_EVENTS) {
+        true
+    } else {
+        if let Ok(mut q) = ring().lock() {
+            for ev in batch.into_iter().rev() {
+                if q.len() >= RING_CAPACITY {
+                    break;
+                }
+                q.push_front(ev);
+            }
+        }
+        false
+    }
 }
 
 /// Enqueue + flush immediately (for slow, user-driven paths: purity, patrol, profile switch).
-pub fn record_now(cfg: &ShieldConfig, kind: &str, detail: &str) {
+pub fn record_now(cfg: &ShieldConfig, kind: &str, detail: &str) -> bool {
     record(kind, detail, 1);
-    flush(cfg);
+    flush(cfg)
 }
 
-fn append_batch(cfg: &ShieldConfig, batch: &[ShieldEvent], max_lines: usize) {
-    let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
+fn append_batch(cfg: &ShieldConfig, batch: &[ShieldEvent], max_lines: usize) -> bool {
+    if crate::fs_atomic::ensure_dir_private(&cfg.config_dir).is_err() {
+        return false;
+    }
     let Ok(lock) = crate::platform::open_private_lock(&cfg.config_dir.join(LOCK_FILE)) else {
-        return;
+        return false;
     };
     if lock.lock().is_err() {
-        return;
+        return false;
     }
     let dst = cfg.config_dir.join(EVENTS_FILE);
     let new_lines: Vec<String> = batch.iter().filter_map(|e| serde_json::to_string(e).ok()).collect();
     let existing = fs::read_to_string(&dst).unwrap_or_default();
     let mut lines: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
-    if lines.len() + new_lines.len() <= max_lines {
-        if let Ok(mut f) = crate::platform::open_private_append(&dst) {
-            let _ = f.write_all(new_lines.iter().map(|l| format!("{}\n", l)).collect::<String>().as_bytes());
-        }
+    let wrote = if lines.len() + new_lines.len() <= max_lines {
+        crate::platform::open_private_append(&dst)
+            .and_then(|mut f| f.write_all(new_lines.iter().map(|l| format!("{}\n", l)).collect::<String>().as_bytes()))
+            .is_ok()
     } else {
         lines.extend(new_lines.iter().map(String::as_str));
         let keep = &lines[lines.len().saturating_sub(max_lines)..];
         let content = format!("{}\n", keep.join("\n"));
-        let _ = crate::fs_atomic::write_atomic(&dst, content.as_bytes(), 0o600);
-    }
+        crate::fs_atomic::write_atomic(&dst, content.as_bytes(), 0o600).is_ok()
+    };
     let _ = lock.unlock();
+    wrote
 }
 
 pub fn load_events(cfg: &ShieldConfig, since_ts: i64) -> Vec<ShieldEvent> {
@@ -485,9 +501,8 @@ pub fn purity_change_detail(prev: Option<(i32, &str)>, score: u8, grade: &str) -
 pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRuntime>) {
     tokio::spawn(async move {
         let notify = rt.event_notify();
+        let mut shutdown_rx = rt.subscribe_shutdown();
         let st = rt.status_brief();
-        // Daemon restarted while still tripped (crash-safe persisted state): the trip was logged
-        // by the previous process, so the upcoming restore must still be recorded.
         if st.mode != crate::gate_policy::GateMode::Open.as_str() {
             LOGGED_TRIP_PENDING.store(trip_detail(st.reason.as_deref()).is_some(), Ordering::Relaxed);
             LAST_PAUSE_CAUSE.store(encode_cause(leak_cause(st.reason.as_deref())), Ordering::Relaxed);
@@ -498,13 +513,21 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
         let sample_window = FLUSH_INTERVAL * COUNTER_SAMPLE_EVERY_TICKS;
         loop {
             let st = rt.status_brief();
-            let is_open = st.mode == crate::gate_policy::GateMode::Open.as_str();
             let dirty_counters = st.blocked_fail_closed > last_leak || st.blocked_telemetry > last_tel;
-            if is_open && !dirty_counters && !has_pending_events() {
-                notify.notified().await;
-                last_sample_at = std::time::Instant::now();
+            if !dirty_counters && !has_pending_events() {
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() { break; }
+                    }
+                    _ = notify.notified() => {
+                        last_sample_at = std::time::Instant::now();
+                    }
+                }
             }
-            tokio::time::sleep(FLUSH_INTERVAL).await;
+            let shutting_down = tokio::select! {
+                _ = shutdown_rx.changed() => *shutdown_rx.borrow(),
+                _ = tokio::time::sleep(FLUSH_INTERVAL) => false,
+            };
             let st = rt.status_brief();
             let cur_cause = if st.mode != crate::gate_policy::GateMode::Open.as_str() {
                 leak_cause(st.reason.as_deref())
@@ -513,7 +536,11 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
             };
             let cause_changed = !last_cause.is_empty() && !cur_cause.is_empty() && cur_cause != last_cause;
             let (leak, tel) = (st.blocked_fail_closed, st.blocked_telemetry);
-            if cause_changed || last_sample_at.elapsed() >= sample_window || (st.mode == crate::gate_policy::GateMode::Open.as_str() && (leak > last_leak || tel > last_tel)) {
+            if shutting_down
+                || cause_changed
+                || last_sample_at.elapsed() >= sample_window
+                || (st.mode == crate::gate_policy::GateMode::Open.as_str() && (leak > last_leak || tel > last_tel))
+            {
                 if leak > last_leak {
                     let tag = if cause_changed { last_cause } else if !cur_cause.is_empty() { cur_cause } else { last_cause };
                     record(kind::LEAK_BLOCKED, tag, leak - last_leak);
@@ -535,6 +562,9 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
             if has_pending_events() {
                 let c = cfg.clone();
                 let _ = tokio::task::spawn_blocking(move || flush(&c)).await;
+            }
+            if shutting_down {
+                break;
             }
         }
     });

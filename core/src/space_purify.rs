@@ -1,10 +1,4 @@
-//! Space Purify ("空间净尘") domain model, weighted linkage scoring, and symlink-safe path jail.
-//!
-//! Architectural boundary (L1):
-//! - Every filesystem deletion inside the purification engine MUST go through `SafePurifyTarget`
-//!   (no raw `fs::remove_dir_all` / `fs::remove_file` in `space_purify_scan.rs` or `space_purify_exec.rs`).
-//! - Contamination scoring is a pure, deterministic function shared by pre-scan and post-wipe audit.
-//! - Zero external crates: minimal RFC 6234 SHA-256 computes Claude Code's per-config-dir Keychain suffix.
+//! Space Purify reports, scoring and filesystem containment.
 
 use crate::config::ShieldConfig;
 use crate::fs_atomic::{ensure_dir_private, write_atomic};
@@ -77,7 +71,7 @@ pub struct EnvSecretWarning {
     pub line_number: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PurifyScanReport {
     pub profile_id: String,
     pub profile_name: String,
@@ -100,7 +94,7 @@ pub struct PurifyScanReport {
     pub pending_webkit_purges: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PurifyStepResult {
     pub id: String,
     pub title: String,
@@ -119,7 +113,7 @@ pub struct PurifyResidual {
     pub hint: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PurifyExecutionReport {
     pub ok: bool,
     pub verified_clean: bool,
@@ -508,11 +502,18 @@ pub fn load_pending_webkit_purges(cfg: &ShieldConfig) -> Vec<String> {
         .collect()
 }
 
+fn lock_webkit_queue(cfg: &ShieldConfig) -> std::io::Result<fs::File> {
+    let lock = crate::platform::open_private_lock(&cfg.config_dir.join("webkit-purge.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 pub fn enqueue_pending_webkit_purge(cfg: &ShieldConfig, uuid: &str) {
     let trimmed = uuid.trim().to_ascii_lowercase();
     if !is_valid_uuid(&trimmed) {
         return;
     }
+    let Ok(_lock) = lock_webkit_queue(cfg) else { return };
     let mut list = load_pending_webkit_purges(cfg);
     if !list.iter().any(|u| u.eq_ignore_ascii_case(&trimmed)) {
         list.push(trimmed);
@@ -524,6 +525,7 @@ pub fn enqueue_pending_webkit_purge(cfg: &ShieldConfig, uuid: &str) {
 }
 
 pub fn remove_pending_webkit_purge(cfg: &ShieldConfig, uuid: &str) {
+    let Ok(_lock) = lock_webkit_queue(cfg) else { return };
     let mut list = load_pending_webkit_purges(cfg);
     let before = list.len();
     list.retain(|u| !u.eq_ignore_ascii_case(uuid.trim()));

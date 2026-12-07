@@ -48,6 +48,23 @@ fn ancestors_split_into_people_desktop_and_drivers() {
 }
 
 #[test]
+fn windows_ancestors_distinguish_wrappers_apps_and_drivers() {
+    use Ancestor::*;
+    for (path, expected) in [
+        (r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", Transparent),
+        (r"C:\Users\u\AppData\Local\AnthropicClaude\claude.exe", ClaudeDesktop),
+        (r"C:\Apps\WindowsTerminal.exe", Human),
+        (r"C:\Apps\Antigravity\Antigravity Helper.exe", Human),
+        (r"C:\Apps\Antigravity\Antigravity.exe", Driver("Antigravity".into())),
+        (r"C:\Python\python.exe", Driver("Python 脚本".into())),
+        (r"C:\Tools\opencode-cli.exe", Driver("OpenCode".into())),
+        (r"C:\Windows\System32\svchost.exe", Driver("后台任务".into())),
+    ] {
+        assert_eq!(classify_ancestor(path, None), expected, "{path}");
+    }
+}
+
+#[test]
 fn api_billed_settings_json_recognizes_keys_and_cloud() {
     assert!(is_api_billed_settings_json(r#"{"apiKeyHelper":"/usr/bin/get-key"}"#));
     assert!(is_api_billed_settings_json(r#"{"env":{"ANTHROPIC_API_KEY":"sk-ant-x"}}"#));

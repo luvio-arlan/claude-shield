@@ -310,15 +310,42 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
         missing_cmds = sorted(invoked - registered)
         if missing_cmds:
             errors.append(fail("WIN_TAURI_COMMAND_PARITY", f"Tauri frontend invokes unregistered commands: {missing_cmds}.", "Register every command from windows/app/src/bridge/tauri.ts in windows/app/src-tauri/src/main.rs."))
-        serial_rs = _read(tauri_src / "serial.rs")
-        if "Sha256::digest" not in serial_rs or "struct Claim" not in serial_rs:
-            errors.append(fail("WIN_GUARDIAN_ZERO_PII", "windows/app/src-tauri/src/serial.rs must hash MachineGuid locally with SHA-256 and send only {h, n}.", "Keep zero-PII salted SHA-256 hashing in serial.rs."))
         updater_rs = _read(tauri_src / "updater.rs")
         if "Sha256" not in updater_rs or "https_only(true)" not in updater_rs:
             errors.append(fail("WIN_UPDATER_SHA256_HTTPS", "windows/app/src-tauri/src/updater.rs lost HTTPS-only or SHA-256 verification.", "Keep strict HTTPS-only GitHub host allowlist and fail-closed SHA-256 digest verification."))
         win_mgr = _read(tauri_src / "windows_mgr.rs")
         if "window.destroy()" not in win_mgr:
             errors.append(fail("WIN_IDLE_MEMORY_RECLAIM", "windows/app/src-tauri/src/windows_mgr.rs no longer destroys hidden WebViews to keep idle RAM <= 30 MB.", "Destroy closed/hidden WebView windows so tray idle memory stays minimal."))
+        watchers_rs = _read(tauri_src / "watchers.rs")
+        win_updater_ts = _read(WIN_APP_SRC / "state" / "useAppUpdater.ts")
+        win_guard_rs = _read(ROOT / "core" / "src" / "platform" / "windows" / "guard_win.rs")
+        win_aegis_tabs = _read(WIN_AEGIS_DIR / "win_tabs.rs")
+        parity_checks = [
+            (
+                "WIN_UPDATER_PARITY",
+                all(tok in updater_rs for tok in ("fn parse_release_notes(", "fn checksum_candidates(", "fn safe_version(", "Duration::from_secs(180)"))
+                and all(tok in win_updater_ts for tok in ("checkForUpdatesIfStale", "lastUpdateCheckAt", "system-woke", "UP_TO_DATE_RESET_MS")),
+                "Keep structured release highlights, canonical checksum fallback, 180s download timeout, and 6h/wake/reconnect auto-check cadence in Windows updater.",
+            ),
+            (
+                "WIN_GATE_AND_USAGE_PARITY",
+                '"open_auto"' in watchers_rs
+                and '"system-woke"' in watchers_rs
+                and "crate::usage_guard::evaluate" in win_guard_rs
+                and "restore_desktop_window" in win_guard_rs,
+                "Keep `open_auto` reopen guard, wake/reconnect events, Usage Guard audit, and protected desktop window restore on Windows.",
+            ),
+            (
+                "WIN_AEGIS_PENDING_URL_HARDENING",
+                "should_defer_pending_url" in win_aegis_tabs
+                and "pending_is_user_initiated" in win_aegis_tabs
+                and "private_downloads" in win_aegis_tabs,
+                "Reject private/loopback deferred pending URLs and track private downloads eagerly in windows/aegis/src/win_tabs.rs.",
+            ),
+        ]
+        for code, ok, fix in parity_checks:
+            if not ok:
+                errors.append(fail(code, f"Windows parity invariant `{code}` violated.", fix))
 
 
 def check_aegis_timezone_alias_parity(errors: list[str]) -> None:

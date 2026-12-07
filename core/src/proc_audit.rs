@@ -103,12 +103,14 @@ fn is_expected_local_proxy_url_ports(raw: &str, allowed_ports: &[u16]) -> bool {
         return false;
     }
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    allowed_ports.iter().any(|&port| {
-        let expected_ip = format!("127.0.0.1:{}", port);
-        let expected_localhost = format!("localhost:{}", port);
-        host_port.eq_ignore_ascii_case(&expected_ip)
-            || host_port.eq_ignore_ascii_case(&expected_localhost)
-    })
+    let Some((host, port_str)) = host_port.rsplit_once(':') else {
+        return false;
+    };
+    let Ok(port) = port_str.parse::<u16>() else {
+        return false;
+    };
+    (host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost"))
+        && allowed_ports.contains(&port)
 }
 
 pub(crate) fn has_dangerous_no_proxy_env(envp: &[String]) -> bool {
@@ -594,7 +596,9 @@ mod macos {
             Some(dir) => actual_dir.map(std::path::Path::new) == Some(dir),
             None => actual_dir.is_none(),
         };
-        let tz_ok = envp.iter().any(|e| e == &format!("TZ={}", expected_tz));
+        let tz_ok = envp
+            .iter()
+            .any(|e| e.strip_prefix("TZ=").is_some_and(|v| v == expected_tz));
         dir_ok && tz_ok
     }
 

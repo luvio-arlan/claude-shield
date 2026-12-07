@@ -43,6 +43,15 @@ export function DashboardProfilesSection({
   const active =
     profiles.find((p) => p.id === shield.profileStore?.active_profile_id) ?? profiles[0] ?? null;
   const others = profiles.filter((p) => p.id !== active?.id);
+  const sharedExitChip = (profile: IdentityProfile) => {
+    if (!profile.expected_ip || profile.expected_ip === "未配置") return null;
+    const peers = profiles.filter((peer) => peer.id !== profile.id && peer.expected_ip === profile.expected_ip);
+    return peers.length > 0 && (
+      <span title={`与「${peers.map((peer) => peer.name).join("、")}」共用出口 IP。登录与容器互相隔离，切换时自动关闭旧空间进程，避免并发。`}>
+        <ShieldChip text="共用出口" tone="info" />
+      </span>
+    );
+  };
   const flags = computeTelemetryFlags(shield.snapshot);
   const deletingTarget = confirmDeleteId ? profiles.find((p) => p.id === confirmDeleteId) ?? null : null;
 
@@ -72,6 +81,7 @@ export function DashboardProfilesSection({
                     {active.name}
                   </h2>
                   <ShieldChip text="当前使用" icon={<CheckCircle2 className="h-3 w-3" />} tone="good" />
+                  {sharedExitChip(active)}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 text-[13px]">
@@ -229,6 +239,7 @@ export function DashboardProfilesSection({
                         <span className="truncate text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
                           {prof.name}
                         </span>
+                        {sharedExitChip(prof)}
                         {vText && (
                           <span
                             className="rounded-full px-2 py-0.5 text-[11px] font-medium"

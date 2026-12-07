@@ -1,9 +1,5 @@
 //! Native Win32 Multi-Tab Window Shell, Single-Instance `WM_COPYDATA` URL Forwarding,
 //! Per-Monitor V2 DPI Awareness, DWM Dark Mode Sync, and Message Loop.
-//!
-//! Pure cross-platform `TabMeta` / `TabDeck` state lives at top level so unit tests run on
-//! BOTH macOS and Windows; Win32 window hosting lives in `win_shell` (delegating tab/WebView2
-//! controller management to `win_tabs.rs` so every module stays well under 800 lines).
 
 use crate::chrome_ui::{ChromeStatePayload, ChromeTabSummary};
 use crate::guard::AegisGuardState;
@@ -25,6 +21,7 @@ pub struct TabMeta {
     pub title: String,
     pub url: Option<String>,
     pub pending_url: Option<String>,
+    pub pending_is_user_initiated: bool,
     pub is_start_page: bool,
     pub is_loading: bool,
     pub can_go_back: bool,
@@ -32,6 +29,13 @@ pub struct TabMeta {
     pub bypassed_http_host: Option<String>,
     pub explicit_user_load_host: Option<String>,
     pub saw_trusted_claude: bool,
+}
+
+pub fn should_defer_pending_url(url: &str, explicit_user_load_host: Option<&str>) -> bool {
+    crate::rules::parse_url(url).is_some_and(|parsed| {
+        let host = crate::rules::normalize_host(&parsed.host);
+        !crate::rules::is_private_or_loopback_host(&host) || explicit_user_load_host == Some(host.as_str())
+    })
 }
 
 impl TabMeta {
@@ -45,7 +49,8 @@ impl TabMeta {
             id,
             title,
             url: url.clone(),
-            pending_url: url,
+            pending_url: url.filter(|u| should_defer_pending_url(u, None)),
+            pending_is_user_initiated: false,
             is_start_page: is_start,
             is_loading: false,
             can_go_back: false,
@@ -458,6 +463,7 @@ pub mod win_shell {
             profile_override: profile,
             is_private,
             ephemeral_tag: ephemeral_tag.clone(),
+            private_downloads: Vec::new(),
             guard: AegisGuardState::new(),
             store,
             deck,
@@ -753,6 +759,12 @@ pub mod win_shell {
 mod tests {
     use super::*;
 
+    #[test]
+    fn private_deferral_requires_exact_intent() {
+        assert!(!should_defer_pending_url("http://127.0.0.1/a", Some("example.com")));
+        assert!(!should_defer_pending_url("http://192.168.1.1", None));
+        assert!(should_defer_pending_url("http://localhost/a", Some("localhost")));
+    }
     #[test]
     fn unready_guard_takes_priority_over_open_settings() {
         let mut deck = TabDeck::new();

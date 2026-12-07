@@ -69,3 +69,30 @@ def check_design_system_spec(errors: list[str]) -> None:
             errors.append(fail("DESIGN_TITLE_BADGE", "The `当前使用` title badge is not a ShieldTitleBadge.", "Wrap the 当前使用 badge in `ShieldTitleBadge(...)`."))
         if any("ShieldChip(" in ln for ln in window) and not any("ShieldTitleBadge(" in ln for ln in window):
             errors.append(fail("DESIGN_TITLE_BADGE", "The `当前使用` title badge uses ShieldChip.", "Title badges use `ShieldTitleBadge`; `ShieldChip` is only for standalone tag rows, counts and countdowns."))
+
+
+def check_auto_update_honesty(errors: list[str]) -> None:
+    """Auto-update checks catch up after sleep/reconnect, never leave stale permanent '已是最新', and render structured highlights."""
+    actions = (APP_SOURCES_DIR / "ShieldViewModelUpdateActions.swift").read_text(encoding="utf-8")
+    vm = (APP_SOURCES_DIR / "ShieldViewModel.swift").read_text(encoding="utf-8")
+    updater = (APP_SOURCES_DIR / "Updater.swift").read_text(encoding="utf-8")
+    settings = (APP_SOURCES_DIR / "DashboardSettingsSection.swift").read_text(encoding="utf-8")
+    if "scheduleUpToDateReset()" not in actions or "lastUpdateCheckAt" not in actions or "func checkForUpdatesIfStale(" not in actions:
+        errors.append(fail(
+            "HONEST_AUTO_UPDATE_CADENCE",
+            "ShieldViewModelUpdateActions.swift lacks transient `.upToDate` auto-reset, persisted `lastUpdateCheckAt`, or `checkForUpdatesIfStale`.",
+            "Auto-expire `.upToDate` back to `.idle`, persist `lastUpdateCheckAt`, and check stale updates on wake/network/Settings open.",
+        ))
+    wake_idx = vm.find("didWakeNotification")
+    if wake_idx == -1 or "checkForUpdatesIfStale(" not in vm[wake_idx:wake_idx + 1200]:
+        errors.append(fail(
+            "HONEST_AUTO_UPDATE_CADENCE",
+            "ShieldViewModel.swift does not catch up overdue update checks on system wake (`didWakeNotification`).",
+            "Call `checkForUpdatesIfStale(delaySeconds:)` after wake so a sleeping Mac does not miss 6h update checks.",
+        ))
+    if "func parseReleaseNotes(" not in updater or "struct AppUpdateHighlight" not in updater or "info.highlights" not in settings:
+        errors.append(fail(
+            "STRUCTURED_UPDATE_NOTES",
+            "Updater.swift / DashboardSettingsSection.swift no longer parse and render structured release highlights.",
+            "Parse clean Markdown highlights via `parseReleaseNotes` and render `info.highlights` as a vertical list in `settingsUpdateCard`.",
+        ))

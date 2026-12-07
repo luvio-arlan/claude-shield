@@ -1,12 +1,5 @@
 import Cocoa
 
-// MARK: - Legacy 身份空间 Launchpad shortcut cleanup
-//
-// Earlier versions generated unsigned shell-script `.app` wrappers under
-// `~/Applications/Claude Shield 空间/Claude · <name>.app`, which polluted Launchpad and
-// were silently skipped by modern macOS LaunchServices. We now retire those bundles
-// cleanly at startup without touching any third-party apps.
-
 enum SpaceLaunchers {
     static let spaceIDKey = "ClaudeShieldSpaceID"
 

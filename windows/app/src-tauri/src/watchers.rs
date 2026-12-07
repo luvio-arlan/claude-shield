@@ -12,6 +12,9 @@ use tauri::{AppHandle, Emitter, Manager};
 static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// The route Claude rides may have changed: trip first, then re-verify on fresh sockets.
 static ROUTE_CHANGED: AtomicBool = AtomicBool::new(false);
+static IS_SYSTEM_ASLEEP: AtomicBool = AtomicBool::new(false);
+static WAKE_SIGNALED: AtomicBool = AtomicBool::new(false);
+static ROUTE_RECONNECTED: AtomicBool = AtomicBool::new(false);
 /// Claude traffic is live or a window is visible: node selections are checked every 2s.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -28,12 +31,15 @@ mod power {
     use windows_sys::Win32::{System::Power::*, UI::WindowsAndMessaging::*};
 
     unsafe extern "system" fn changed(_: *const c_void, event: u32, _: *const c_void) -> u32 {
-        if matches!(
-            event,
-            PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND
-        ) {
-            super::kick(true);
+        match event {
+            PBT_APMSUSPEND => super::IS_SYSTEM_ASLEEP.store(true, super::Ordering::Release),
+            PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND => {
+                super::IS_SYSTEM_ASLEEP.store(false, super::Ordering::Release);
+                super::WAKE_SIGNALED.store(true, super::Ordering::Release);
+            }
+            _ => return 0,
         }
+        super::kick(true);
         0
     }
     pub struct Subscription(usize);
@@ -87,6 +93,9 @@ mod route_watch {
     ) {
         // Only a default route (prefix length 0) moves Claude's exit; other routes just wake.
         let default_route = row.is_null() || unsafe { (*row).DestinationPrefix.PrefixLength } == 0;
+        if default_route {
+            super::ROUTE_RECONNECTED.store(true, super::Ordering::Release);
+        }
         super::kick(default_route);
     }
     pub struct Subscription(usize);
@@ -216,6 +225,7 @@ fn decide(
     t: &TelemetryJson,
     status: &gate_ipc::ProxyGateStatus,
     settling: bool,
+    asleep: bool,
 ) -> (GateAction, Option<&'static str>) {
     if !cfg.is_ip_configured()
         || cfg.expected_ip != t.expected_ip
@@ -287,7 +297,7 @@ fn decide(
             status.reason.as_deref(),
             Some("network_unverified" | "boot_unverified" | "system_sleep" | "exit_verifying")
         );
-    if verified && (held || own_trip) {
+    if verified && !asleep && (held || own_trip) {
         return (GateAction::Resume, None);
     }
     (GateAction::Keep, None)
@@ -299,12 +309,13 @@ fn enforce(
     settling: bool,
 ) -> Result<(gate_ipc::ProxyGateStatus, Option<&'static str>), String> {
     let status = gate_ipc::query_gate_status_brief(cfg);
-    let (action, incident) = decide(cfg, t, &status, settling);
+    let (action, incident) = decide(cfg, t, &status, settling, IS_SYSTEM_ASLEEP.load(Ordering::Acquire));
     let status = match action {
         GateAction::Keep => status,
         GateAction::Trip(reason) => control(cfg, "trip", reason)?,
         GateAction::Freeze => control(cfg, "freeze_sleep", "network_unverified")?,
-        GateAction::Resume => control(cfg, "resume", "verified")?,
+        GateAction::Resume if IS_SYSTEM_ASLEEP.load(Ordering::Acquire) => status,
+        GateAction::Resume => control(cfg, "open_auto", "verified")?,
     };
     Ok((status, incident))
 }
@@ -323,6 +334,12 @@ pub fn start(app: AppHandle) {
         let mut last_alert = None;
         let mut last_api_probe: Option<std::time::Instant> = None;
         loop {
+            if WAKE_SIGNALED.swap(false, Ordering::AcqRel) {
+                let _ = app.emit("system-woke", ());
+            }
+            if ROUTE_RECONNECTED.swap(false, Ordering::AcqRel) {
+                let _ = app.emit("network-reconnected", ());
+            }
             let cfg = config();
             let current_route = route();
             let now = SystemTime::now();
@@ -358,7 +375,7 @@ pub fn start(app: AppHandle) {
             if cfg.is_ip_configured() && cfg.gate_enabled {
                 let _ = blocking(|| gate_ipc::ensure_gate_daemon_started(&config())).await;
             }
-            let mut gate_open = true;
+            let mut gate_open = false;
             if visible || cfg.is_ip_configured() {
                 let api_due = last_api_probe.is_none_or(|t| t.elapsed() >= Duration::from_secs(55));
                 let skip_api = !visible && !api_due;
@@ -518,13 +535,14 @@ mod tests {
         let ok = telemetry(&cfg, EXIT);
         for settling in [false, true] {
             let held = gate("frozen_sleep", Some("exit_verifying"));
-            assert_eq!(decide(&cfg, &ok, &held, settling).0, GateAction::Resume);
+            assert_eq!(decide(&cfg, &ok, &held, settling, false).0, GateAction::Resume);
+            assert_eq!(decide(&cfg, &ok, &held, settling, true).0, GateAction::Keep);
             let own = gate("tripped_drift", Some("ip_drift"));
-            assert_eq!(decide(&cfg, &ok, &own, settling).0, GateAction::Resume);
+            assert_eq!(decide(&cfg, &ok, &own, settling, false).0, GateAction::Resume);
         }
         // A pause someone else asked for (space switch) is never reopened by the radar.
-        assert_eq!(decide(&cfg, &ok, &gate("paused", Some("space_switch")), false).0, GateAction::Keep);
-        assert_eq!(decide(&cfg, &ok, &gate("open", None), false).0, GateAction::Keep);
+        assert_eq!(decide(&cfg, &ok, &gate("paused", Some("space_switch")), false, false).0, GateAction::Keep);
+        assert_eq!(decide(&cfg, &ok, &gate("open", None), false, false).0, GateAction::Keep);
     }
 
     #[test]
@@ -532,11 +550,11 @@ mod tests {
         let cfg = cfg();
         let drifted = telemetry(&cfg, "198.51.100.9");
         let open = gate("open", None);
-        assert_eq!(decide(&cfg, &drifted, &open, false), (GateAction::Trip("ip_drift"), Some("ip_drift")));
+        assert_eq!(decide(&cfg, &drifted, &open, false, false), (GateAction::Trip("ip_drift"), Some("ip_drift")));
         // During the handshake grace an open gate is still closed (fail closed), never left open.
-        assert_eq!(decide(&cfg, &drifted, &open, true).0, GateAction::Freeze);
+        assert_eq!(decide(&cfg, &drifted, &open, true, false).0, GateAction::Freeze);
         let held = gate("frozen_sleep", Some("exit_verifying"));
-        assert_eq!(decide(&cfg, &drifted, &held, true).0, GateAction::Keep);
-        assert_eq!(decide(&cfg, &drifted, &held, false).0, GateAction::Trip("ip_drift"));
+        assert_eq!(decide(&cfg, &drifted, &held, true, false).0, GateAction::Keep);
+        assert_eq!(decide(&cfg, &drifted, &held, false, false).0, GateAction::Trip("ip_drift"));
     }
 }

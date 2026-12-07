@@ -461,6 +461,10 @@ export function PurifyHonestChecklist({
             </div>
           </button>
         ))}
+        <div className="rounded-lg bg-[var(--card-surface)] px-3 py-2 text-xs">
+          <strong>新环境前 72 小时建议平稳使用，优先用 Aegis 隔离浏览器</strong>
+          <p className="mt-1 text-[var(--label-color)]">前 3 天先轻量对话与小步编辑，避免首小时高频突发调用和连续自动压缩；桌面端会同步本机设备信息，建议环境稳定后再启用（用法自查已自动收紧 72 小时频次提醒）。</p>
+        </div>
       </div>
     </div>
   );

@@ -162,6 +162,14 @@ fn apply_active_profile_to_disk(
 ) -> Result<(), String> {
     crate::fs_atomic::ensure_dir_private(&cfg.config_dir)
         .map_err(|e| format!("无法创建配置目录: {}", e))?;
+    let cli_dir_path = profile
+        .cli_config_dir
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cfg.home_dir.join(".claude"));
+    let _ = fs::create_dir_all(&cli_dir_path);
+    ensure_profile_cli_settings(&cli_dir_path, cfg, profile)?;
+
     if !profile.expected_ip.is_empty() && profile.expected_ip != "未配置" {
         crate::fs_atomic::write_atomic(
             &cfg.config_dir.join("expected_ip"),
@@ -186,14 +194,6 @@ fn apply_active_profile_to_disk(
     // Invalidate stale fast-path telemetry from previous profile so Aegis never reuses it.
     let _ = fs::remove_file(cfg.config_dir.join("last_telemetry.json"));
 
-    let cli_dir_path = profile
-        .cli_config_dir
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| cfg.home_dir.join(".claude"));
-    let _ = fs::create_dir_all(&cli_dir_path);
-    ensure_profile_cli_settings(&cli_dir_path, cfg, profile);
-
     // Reload upstream port cleanly (never shut down the gate), and trip on profile switch
     // to sever old-identity tunnels before switching proxy nodes.
     let mut updated_cfg = cfg.clone();
@@ -208,18 +208,25 @@ fn apply_active_profile_to_disk(
     Ok(())
 }
 
-pub(crate) fn ensure_profile_cli_settings(dir: &Path, cfg: &ShieldConfig, profile: &IdentityProfile) {
-    let settings_path = dir.join("settings.json");
-    let val: serde_json::Value = fs::read_to_string(&settings_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if let Ok(bytes) = profile_settings_bytes(val, cfg, profile) {
-        let _ = crate::fs_atomic::write_atomic(&settings_path, &bytes, 0o600);
+pub(crate) fn read_cli_settings(path: &Path) -> std::io::Result<serde_json::Value> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Err(e) => Err(e),
     }
 }
 
-pub(crate) fn profile_settings_bytes(mut val: serde_json::Value, cfg: &ShieldConfig, profile: &IdentityProfile) -> serde_json::Result<Vec<u8>> {
+pub(crate) fn ensure_profile_cli_settings(dir: &Path, cfg: &ShieldConfig, profile: &IdentityProfile) -> Result<(), String> {
+    let path = dir.join("settings.json");
+    let value = read_cli_settings(&path).map_err(|e| e.to_string())?;
+    let bytes = profile_settings_bytes(value, cfg, profile).map_err(|e| e.to_string())?;
+    crate::fs_atomic::write_atomic(&path, &bytes, 0o600).map_err(|e| e.to_string())
+}
+
+pub(crate) fn profile_settings_bytes(mut val: serde_json::Value, cfg: &ShieldConfig, profile: &IdentityProfile) -> std::io::Result<Vec<u8>> {
+    if !val.is_object() || ["sandbox", "env"].iter().any(|k| val.get(*k).is_some_and(|v| !v.is_object())) {
+        return Err(std::io::Error::other("命令行配置格式不兼容，已保留原文件"));
+    }
     let client_port = cfg.client_proxy_port();
     let proxy_http = format!("http://127.0.0.1:{}", client_port);
     let proxy_socks = format!("socks5h://127.0.0.1:{}", client_port);
@@ -265,29 +272,42 @@ pub(crate) fn profile_settings_bytes(mut val: serde_json::Value, cfg: &ShieldCon
 }
 
 pub fn load_profiles(cfg: &ShieldConfig) -> ProfileStoreSnapshot {
-    if let Ok(raw) = fs::read_to_string(profiles_path(cfg)) {
-        if let Ok(mut store) = serde_json::from_str::<ProfileStoreSnapshot>(&raw) {
-            if !store.profiles.is_empty() {
-                if !store.profiles.iter().any(|p| p.id == store.active_profile_id) {
-                    store.active_profile_id = store.profiles[0].id.clone();
-                }
-                // Keep active profile consistent if flat files were updated via CLI setup
-                if let Some(active) = store
-                    .profiles
-                    .iter_mut()
-                    .find(|p| p.id == store.active_profile_id)
-                {
-                    if cfg.is_ip_configured() {
-                        active.expected_ip = cfg.expected_ip.clone();
-                        active.proxy_port = cfg.proxy_port;
-                        active.target_tz = cfg.target_tz.clone();
-                    }
-                }
-                return store;
-            }
+    load_profiles_strict(cfg).unwrap_or_else(|_| initial_store(cfg))
+}
+
+pub fn load_profiles_strict(cfg: &ShieldConfig) -> Result<ProfileStoreSnapshot, String> {
+    let bytes = match fs::read(profiles_path(cfg)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(initial_store(cfg)),
+        Err(e) => return Err(format!("读取身份空间失败：{e}")),
+    };
+    let mut store: ProfileStoreSnapshot = serde_json::from_slice(&bytes).map_err(|e| format!("身份空间配置损坏：{e}"))?;
+    if store.profiles.is_empty() { return Err("身份空间列表为空".into()); }
+    if !store.profiles.iter().any(|p| p.id == store.active_profile_id) {
+        store.active_profile_id = store.profiles[0].id.clone();
+    }
+    // Keep active profile consistent if flat files were updated via CLI setup
+    if let Some(active) = store
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == store.active_profile_id)
+    {
+        if cfg.is_ip_configured() {
+            active.expected_ip = cfg.expected_ip.clone();
+            active.proxy_port = cfg.proxy_port;
+            active.target_tz = cfg.target_tz.clone();
         }
     }
+    Ok(store)
+}
 
+fn locked_profiles(cfg: &ShieldConfig) -> Result<(fs::File, ProfileStoreSnapshot), String> {
+    let lock = crate::platform::open_private_lock(&cfg.config_dir.join("profiles.lock")).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    Ok((lock, load_profiles_strict(cfg)?))
+}
+
+fn initial_store(cfg: &ShieldConfig) -> ProfileStoreSnapshot {
     let primary = synthesize_primary(cfg);
     ProfileStoreSnapshot {
         active_profile_id: primary.id.clone(),
@@ -311,8 +331,8 @@ pub fn sync_primary_on_setup(
     proxy_port: u16,
     target_tz: &str,
     preferred_name: Option<&str>,
-) {
-    let mut store = load_profiles(cfg);
+) -> bool {
+    let Ok((_lock, mut store)) = locked_profiles(cfg) else { return false };
     let clean_name = preferred_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -329,11 +349,14 @@ pub fn sync_primary_on_setup(
             active.name = name;
         }
     }
-    let _ = save_profiles(cfg, &store);
+    save_profiles(cfg, &store).is_ok()
 }
 
 pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileActionOutcome {
-    let mut store = load_profiles(cfg);
+    let (_lock, mut store) = match locked_profiles(cfg) {
+        Ok(locked) => locked,
+        Err(message) => return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) },
+    };
     let name = input.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 40 {
         return ProfileActionOutcome {
@@ -378,9 +401,6 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
         .filter(|s| !s.is_empty())
         .map(String::from);
 
-    // Sharing one clean exit IP across two local spaces is allowed (e.g. one personal dedicated
-    // dual-ISP exit rotated serially across two accounts). Surface the shared peer explicitly;
-    // `space_switch::begin` always closes the previous space's apps so accounts never run together.
     let shared_with: Option<String> = {
         let peers: Vec<String> = store
             .profiles
@@ -393,9 +413,6 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
     let clean_binding = |v: &Option<String>| v.as_ref().map(|s| s.trim().chars().take(128).collect::<String>());
     let (new_group, new_node) = (clean_binding(&input.mihomo_group), clean_binding(&input.mihomo_node));
 
-    // Exit, port and time zone of the profile BEFORE this edit: if none of them change (only the
-    // name, color or node binding did), the live network config is left alone — no rewrite, no
-    // cache wipe, no re-probe, so the radar never flashes "异常" for a cosmetic edit.
     let before_net = target_id.as_ref().and_then(|id| store.profiles.iter().find(|p| &p.id == id)).map(|p| (p.expected_ip.clone(), p.proxy_port, p.target_tz.clone()));
     let (is_update, saved_profile) = if let Some(ref existing_id) = target_id {
         if let Some(existing) = store.profiles.iter_mut().find(|p| &p.id == existing_id) {
@@ -467,7 +484,9 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
     } else if let Some(ref cli_dir) = saved_profile.cli_config_dir {
         let dir_path = PathBuf::from(cli_dir);
         let _ = fs::create_dir_all(&dir_path);
-        ensure_profile_cli_settings(&dir_path, cfg, &saved_profile);
+        if let Err(message) = ensure_profile_cli_settings(&dir_path, cfg, &saved_profile) {
+            return ProfileActionOutcome { ok: false, message, store };
+        }
     }
 
     ProfileActionOutcome {
@@ -505,7 +524,10 @@ pub fn desktop_user_data_dir(cfg: &ShieldConfig, profile: &IdentityProfile) -> O
 }
 
 fn switch_active_inner(cfg: &ShieldConfig, profile_id: &str, trip: bool) -> ProfileActionOutcome {
-    let mut store = load_profiles(cfg);
+    let (_lock, mut store) = match locked_profiles(cfg) {
+        Ok(locked) => locked,
+        Err(message) => return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) },
+    };
     let trimmed = profile_id.trim();
     let Some(target) = store.profiles.iter().find(|p| p.id == trimmed).cloned() else {
         return ProfileActionOutcome {
@@ -544,7 +566,10 @@ fn switch_active_inner(cfg: &ShieldConfig, profile_id: &str, trip: bool) -> Prof
 }
 
 pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutcome {
-    let mut store = load_profiles(cfg);
+    let (_lock, mut store) = match locked_profiles(cfg) {
+        Ok(locked) => locked,
+        Err(message) => return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) },
+    };
     let trimmed = profile_id.trim();
     if store.profiles.len() <= 1 {
         return ProfileActionOutcome {
@@ -621,7 +646,7 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
 /// Rotate an identity space's Aegis `store_uuid` to a fresh CSPRNG RFC-4122 v4 UUID so Aegis
 /// immediately opens a physically virgin `WKWebsiteDataStore` container (Space Purify).
 pub fn rotate_profile_store_uuid(cfg: &ShieldConfig, profile_id: &str) -> Result<String, String> {
-    let mut store = load_profiles(cfg);
+    let (_lock, mut store) = locked_profiles(cfg)?;
     let trimmed = profile_id.trim();
     let target = store
         .profiles
@@ -652,6 +677,24 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
         dir
+    }
+
+    #[test]
+    fn corrupt_profiles_and_incompatible_settings_are_never_overwritten() {
+        let cfg = ShieldConfig::from_home(temp_home("corrupt"));
+        fs::create_dir_all(&cfg.config_dir).unwrap();
+        fs::write(profiles_path(&cfg), "{").unwrap();
+        sync_primary_on_setup(&cfg, "1.2.3.4", 7897, "UTC", None);
+        assert!(!switch_active_profile_paused(&cfg, "primary").ok);
+        assert!(rotate_profile_store_uuid(&cfg, "primary").is_err());
+        assert_eq!(fs::read(profiles_path(&cfg)).unwrap(), b"{");
+        let path = cfg.home_dir.join("settings.json");
+        for value in ["[]", r#"{"env":null}"#, r#"{"sandbox":false}"#, "{"] {
+            fs::write(&path, value).unwrap();
+            assert!(ensure_profile_cli_settings(&cfg.home_dir, &cfg, &active_profile(&cfg)).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), value);
+        }
+        fs::remove_dir_all(cfg.home_dir).unwrap();
     }
 
     #[test]

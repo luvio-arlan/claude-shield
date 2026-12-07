@@ -48,17 +48,7 @@ fn discover_utun_interfaces() -> Vec<String> {
     indices.into_iter().map(|n| format!("utun{}", n)).collect()
 }
 
-/// Generate a fail-closed macOS `pf` anti-leak anchor:
-/// 1. Permits loopback (`lo0`) and local proxy / 0ms gate ports.
-/// 2. Preserves link-local IPv6 (`fe80::/10`) & Bonjour/mDNS (`ff02::/16`), and drops ALL global
-///    IPv6 BEFORE any `utun` pass rule so global IPv6 can never escape over TUN or physical NICs.
-/// 3. Preserves root-owned Clash/Mihomo Service upstream QUIC/Hysteria2/TUIC (UDP/443) and
-///    upstream DNS (53/853), plus the configured `expected_ip` UDP/443.
-/// 4. Drops user-space QUIC (UDP/443) & WebRTC STUN/TURN (UDP/TCP 3478/5349, UDP 19302-19309)
-///    BEFORE `utun` pass rules so browser/Electron leaks cannot short-circuit via `utun*`.
-/// 5. Permits IPv4 traffic on `utun` / active `utun*` (including `utun1024`).
-/// 6. Drops direct public IPv4 DNS (53) & DoT (853) on physical interfaces while allowing
-///    local/LAN/Fake-IP resolvers and root Mihomo service DNS.
+/// Order matters: block public IPv6 and user-space UDP leaks before allowing utun.
 pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
     let utuns = discover_utun_interfaces();
     let mut rules = format!(
@@ -204,7 +194,9 @@ pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) {
             String::from_utf8_lossy(&out.stderr)
         );
         if let Some(tok) = parse_pf_enable_token(&combined) {
-            let _ = write_atomic_root_file(PF_TOKEN_PATH, format!("{}\n", tok).as_bytes(), 0o600);
+            if write_atomic_root_file(PF_TOKEN_PATH, format!("{}\n", tok).as_bytes(), 0o600).is_err() {
+                let _ = Command::new("/sbin/pfctl").args(["-X", &tok]).output();
+            }
         }
     }
 }
@@ -212,8 +204,9 @@ pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) {
 pub(crate) fn release_pf_enable_token() {
     if let Ok(tok) = fs::read_to_string(PF_TOKEN_PATH) {
         let clean = tok.trim();
-        if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit()) {
-            let _ = Command::new("/sbin/pfctl").args(["-X", clean]).output();
+        if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit())
+            && !Command::new("/sbin/pfctl").args(["-X", clean]).output().is_ok_and(|out| out.status.success()) {
+            return;
         }
         let _ = fs::remove_file(PF_TOKEN_PATH);
     }

@@ -251,13 +251,15 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
             warnings.push(format!("写入配置 {} 失败: {}", file, e));
         }
     }
-    sync_primary_on_setup(
+    if !sync_primary_on_setup(
         cfg,
         &clean_ip,
         opts.proxy_port,
         &clean_tz,
         opts.profile_name.as_deref(),
-    );
+    ) {
+        warnings.push("无法更新身份空间，请检查空间配置文件".into());
+    }
     actions.push(format!(
         "已锁定白名单出口 IP {} · 上游代理 :{} · 0ms 闸门 {} · 时区 {}",
         clean_ip,
@@ -371,76 +373,38 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     if let Some(ref cli_dir) = active_prof.cli_config_dir {
         let dir_path = Path::new(cli_dir);
         let _ = fs::create_dir_all(dir_path);
-        crate::profiles::ensure_profile_cli_settings(dir_path, &updated_cfg, &active_prof);
-        actions.push(format!(
-            "已加固身份「{}」终端配置（硬代理 :{} + TZ={} + en_US.UTF-8）",
-            active_prof.name, effective_client_port, clean_tz
-        ));
+        match crate::profiles::ensure_profile_cli_settings(dir_path, &updated_cfg, &active_prof) {
+            Ok(()) => actions.push(format!("已加固身份「{}」终端配置", active_prof.name)),
+            Err(e) => warnings.push(format!("无法加固终端配置：{e}")),
+        }
     } else {
         let settings_path = claude_dir.join("settings.json");
-        let mut settings_val: serde_json::Value = fs::read_to_string(&settings_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        let orig_backup_path = backup_dir.join("settings.json.orig");
-        if !backup_meta.settings_backed_up && !orig_backup_path.exists() {
-            backup_meta.had_settings_file = settings_path.exists();
-            backup_meta.had_sandbox_enabled = settings_val.pointer("/sandbox/enabled").is_some();
-            backup_meta.had_auto_allow_bash = settings_val.pointer("/sandbox/autoAllowBashIfSandboxed").is_some();
-            backup_meta.settings_backed_up = true;
-            if settings_path.exists() {
-                let _ = fs::copy(&settings_path, &orig_backup_path);
+        let result = (|| -> std::io::Result<()> {
+            let settings_val = crate::profiles::read_cli_settings(&settings_path)?;
+            let bytes = crate::profiles::profile_settings_bytes(settings_val.clone(), &updated_cfg, &active_prof)?;
+            let orig_backup_path = backup_dir.join("settings.json.orig");
+            if !backup_meta.settings_backed_up {
+                if settings_path.try_exists()? {
+                    if orig_backup_path.try_exists()? {
+                        if fs::read(&orig_backup_path)? != fs::read(&settings_path)? {
+                            return Err(std::io::Error::other("发现未经确认的旧备份，已保留当前配置"));
+                        }
+                    } else {
+                        fs::copy(&settings_path, &orig_backup_path)?;
+                    }
+                    backup_meta.had_settings_file = true;
+                }
+                backup_meta.had_sandbox_enabled = settings_val.pointer("/sandbox/enabled").is_some();
+                backup_meta.had_auto_allow_bash = settings_val.pointer("/sandbox/autoAllowBashIfSandboxed").is_some();
+                backup_meta.settings_backed_up = true;
+                crate::fs_atomic::write_atomic(&backup_meta_path, &serde_json::to_vec_pretty(&backup_meta)?, 0o600)?;
+                meta_dirty = false;
             }
-            meta_dirty = true;
-        }
-
-        if let Some(obj) = settings_val.as_object_mut() {
-            let sb = obj
-                .entry("sandbox")
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(sb_obj) = sb.as_object_mut() {
-                sb_obj.insert("enabled".to_string(), serde_json::json!(true));
-                sb_obj
-                    .entry("autoAllowBashIfSandboxed")
-                    .or_insert_with(|| serde_json::json!(true));
-            }
-
-            let env = obj.entry("env").or_insert_with(|| serde_json::json!({}));
-            if let Some(env_obj) = env.as_object_mut() {
-                let proxy_http = format!("http://127.0.0.1:{}", effective_client_port);
-                let proxy_socks = format!("socks5h://127.0.0.1:{}", effective_client_port);
-                env_obj.insert("TZ".to_string(), serde_json::json!(clean_tz));
-                env_obj.insert("LANG".to_string(), serde_json::json!("en_US.UTF-8"));
-                env_obj.insert("LC_ALL".to_string(), serde_json::json!("en_US.UTF-8"));
-                env_obj.insert("HTTP_PROXY".to_string(), serde_json::json!(&proxy_http));
-                env_obj.insert("HTTPS_PROXY".to_string(), serde_json::json!(&proxy_http));
-                env_obj.insert("ALL_PROXY".to_string(), serde_json::json!(&proxy_socks));
-                env_obj.insert("http_proxy".to_string(), serde_json::json!(&proxy_http));
-                env_obj.insert("https_proxy".to_string(), serde_json::json!(&proxy_http));
-                env_obj.insert("all_proxy".to_string(), serde_json::json!(&proxy_socks));
-                env_obj.insert("NO_PROXY".to_string(), serde_json::json!("localhost,127.0.0.1,::1"));
-                env_obj.insert("no_proxy".to_string(), serde_json::json!("localhost,127.0.0.1,::1"));
-                env_obj.insert("NODE_OPTIONS".to_string(), serde_json::json!("--dns-result-order=ipv4first"));
-                env_obj.insert("NODE_USE_ENV_PROXY".to_string(), serde_json::json!("1"));
-                env_obj.insert("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(), serde_json::json!("1"));
-                env_obj.insert("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), serde_json::json!("1"));
-                env_obj.insert("CLAUDE_CODE_ENABLE_TELEMETRY".to_string(), serde_json::json!("0"));
-                env_obj.insert("DISABLE_TELEMETRY".to_string(), serde_json::json!("1"));
-                env_obj.insert("DISABLE_ERROR_REPORTING".to_string(), serde_json::json!("1"));
-                env_obj.insert("DISABLE_BUG_COMMAND".to_string(), serde_json::json!("1"));
-                env_obj.insert("DISABLE_AUTOUPDATER".to_string(), serde_json::json!("1"));
-                env_obj.insert("OTEL_SDK_DISABLED".to_string(), serde_json::json!("1"));
-                env_obj.insert("DO_NOT_TRACK".to_string(), serde_json::json!("1"));
-            }
-        }
-        if let Ok(pretty) = serde_json::to_string_pretty(&settings_val) {
-            if crate::fs_atomic::write_atomic(&settings_path, format!("{}\n", pretty).as_bytes(), 0o600).is_ok() {
-                actions.push(format!(
-                    "已加固 ~/.claude/settings.json（Seatbelt 沙盒 + 硬代理 :{} + TZ={} + en_US.UTF-8 + 全量去遥测）",
-                    effective_client_port, clean_tz
-                ));
-            }
+            crate::fs_atomic::write_atomic(&settings_path, &bytes, 0o600)
+        })();
+        match result {
+            Ok(()) => actions.push(format!("已加固 ~/.claude/settings.json（端口 :{}）", effective_client_port)),
+            Err(e) => warnings.push(format!("无法备份或加固终端配置：{e}")),
         }
     }
     if meta_dirty {
@@ -553,6 +517,55 @@ mod tests {
         dir
     }
 
+    fn test_options() -> SetupOptions {
+        SetupOptions {
+            expected_ip: "45.77.12.34".to_string(),
+            proxy_port: 7897,
+            target_tz: "America/Los_Angeles".to_string(),
+            hide_original: false,
+            enable_autostart: false,
+            enable_daily_patrol: false,
+            enable_proxy_gate: false,
+            gate_keep_alive: false,
+            gate_block_telemetry: true,
+            oauth_browser_mode: "aegis".to_string(),
+            app_bundle_path: "/Applications/Claude Shield.app".to_string(),
+            install_aegis: false,
+            profile_name: None,
+        }
+    }
+
+    #[test]
+    fn incompatible_settings_and_failed_backup_preserve_original() {
+        let home = temp_home("failed-backup");
+        let cfg = ShieldConfig::from_home(home.clone());
+        let settings = home.join(".claude/settings.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::create_dir_all(&cfg.config_dir).unwrap();
+        fs::write(cfg.config_dir.join("backup"), "occupied").unwrap();
+        for original in [r#"{"env":false}"#, r#"{"theme":"dark"}"#] {
+            fs::write(&settings, original).unwrap();
+            let report = run_setup(&cfg, &test_options());
+            assert!(report.warnings.iter().any(|w| w.contains("终端配置")));
+            assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn unreadable_original_keeps_uninstall_recovery_directory() {
+        let home = temp_home("uninstall-backup");
+        let cfg = ShieldConfig::from_home(home.clone());
+        let backup = cfg.config_dir.join("backup");
+        fs::create_dir_all(&backup).unwrap();
+        let meta = BackupMeta { had_settings_file: true, settings_backed_up: true, ..Default::default() };
+        fs::write(backup.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        fs::write(backup.join("settings.json.orig"), "{").unwrap();
+        let report = run_uninstall(&cfg, false);
+        assert!(!report.ok && backup.join("settings.json.orig").exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn validates_ip_tz_and_xml_escape() {
         assert_eq!(validate_ip_input(" 45.77.12.34 ").as_deref(), Ok("45.77.12.34"));
@@ -604,21 +617,7 @@ mod tests {
         fs::write(home.join(".config/fish/config.fish"), "set -g FISH_KEEP 1\n").expect("write fish");
 
         let cfg = ShieldConfig::from_home(home.clone());
-        let opts = SetupOptions {
-            expected_ip: "45.77.12.34".to_string(),
-            proxy_port: 7897,
-            target_tz: "America/Los_Angeles".to_string(),
-            hide_original: false,
-            enable_autostart: false,
-            enable_daily_patrol: false,
-            enable_proxy_gate: false,
-            gate_keep_alive: false,
-            gate_block_telemetry: true,
-            oauth_browser_mode: "aegis".to_string(),
-            app_bundle_path: "/Applications/Claude Shield.app".to_string(),
-            install_aegis: false,
-            profile_name: None,
-        };
+        let opts = test_options();
         let report = run_setup(&cfg, &opts);
         assert!(report.ok);
         assert_eq!(

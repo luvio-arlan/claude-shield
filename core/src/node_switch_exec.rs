@@ -1,11 +1,4 @@
-//! 同地区自动换节点 — execution half (fail closed). The Swift switcher talks to mihomo on loopback;
-//! Rust owns everything that decides whether traffic may flow:
-//!   begin    → re-check rate limit, record the attempt, write an in-flight marker, PAUSE the gate
-//!              (Paused is never auto-reopened by the radar) and invalidate the verified-exit lease;
-//!   complete → three-point probe of the NEW exit; it must be consistent, in a supported region and
-//!              in the SAME country as before. Only then rebind the identity's exit IP and reopen;
-//!   restore  → after a failed switch (or a crash mid-switch) verify the CURRENT exit against the
-//!              bound IP: reopen if it passes, otherwise trip so the normal radar flow takes over.
+//! Same-country node switch, verification and recovery.
 
 use crate::config::ShieldConfig;
 use crate::gate_ipc::send_gate_control;
@@ -49,7 +42,11 @@ fn clear_inflight(cfg: &ShieldConfig) {
 }
 
 pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &str) -> NodeSwitchOutcome {
-    if load_inflight(cfg).is_some() || crate::space_switch::load_inflight(cfg).is_some() {
+    let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(e) => return outcome(false, e, None, None),
+    };
+    if crate::space_exit::probe_in_progress(cfg) || load_inflight(cfg).is_some() || crate::space_switch::load_inflight(cfg).is_some() {
         return outcome(false, "已有切换正在进行中，请稍候", None, None);
     }
     let now = crate::shield_events::now_ts();
@@ -83,7 +80,7 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
 
 async fn probe_three(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
     let mut pool = crate::probe_pool::ProbePool::new(cfg);
-    pool.probe_gate(cfg, true).await
+    pool.probe_gate(cfg, false).await
 }
 
 fn probe_blocking(cfg: &ShieldConfig) -> Option<(ChannelProbe, ChannelProbe, ChannelProbe)> {

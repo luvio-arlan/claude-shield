@@ -283,6 +283,8 @@ impl AegisGuardState {
                     return self.pause(&Self::describe_cut(g));
                 }
             }
+        } else {
+            return self.pause("无法连接断线保护服务");
         }
 
         if let Some(ref report) = self.integrity.self_test {
@@ -427,6 +429,15 @@ mod tests {
         assert_eq!(act, GuardAction::AllowNavigation);
         assert!(g.is_ready());
         assert!(g.can_load_remote());
+    }
+
+    #[test]
+    fn missing_gate_refuses_verified_exit() {
+        let mut guard = AegisGuardState::new();
+        guard.apply_runtime(Some(sample_runtime(true, true, 17897)), true, true, true);
+        let action = guard.apply_exit_check(guard.exit.clone(), None, guard.phase_epoch);
+        assert!(matches!(action, GuardAction::FreezeActiveTabs(_)));
+        assert!(!guard.can_load_remote());
     }
 
     #[test]

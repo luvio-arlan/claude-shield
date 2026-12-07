@@ -17,12 +17,16 @@ _ACTIVE_TREES = (
     (ROOT / "browser" / "Sources", ("*.swift",)),
     (ROOT / "core" / "src", ("*.rs",)),
     (ROOT / "core" / "assets", ("*.html", "*.js")),
+    (ROOT / "windows" / "app" / "src-tauri" / "src", ("*.rs",)),
+    (ROOT / "windows" / "app" / "src", ("*.ts", "*.tsx")),
+    (ROOT / "windows" / "aegis" / "src", ("*.rs",)),
     (ROOT / "mobile" / "core-ffi" / "src", ("*.rs",)),
     (ROOT / "mobile" / "android" / "app" / "src", ("*.kt", "*.xml")),
     (ROOT / ".github" / "workflows", ("*.yml",)),
 )
 _LOCAL_SERIAL_STORES = (
     APP_SOURCES_DIR / "GuardianSerialStore.swift",
+    ROOT / "windows" / "app" / "src-tauri" / "src" / "serial.rs",
     ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "claudeshield" / "mobile" / "core" / "GuardianSerialStore.kt",
 )
 
@@ -80,7 +84,6 @@ _RETIRED_FILES = (
     "SKILL.md",
     "scripts/deploy-site.sh",
     ".github/workflows/deploy-site.yml",
-    ".github/workflows/release-windows.yml",
     "docs/OPS.md",
 )
 # Stale / leaked / promotional tokens that must not survive in agent-facing docs.
@@ -122,7 +125,7 @@ def check_repo_hygiene_and_docs_truth(errors: list[str]) -> None:
             errors.append(fail(
                 "RETIRED_FILES_ABSENT",
                 f"Retired path is still tracked: `{rel}`.",
-                "Delete it (AGENTS.md §0): the site, registry, relay, public releases, updater and OPS diary are gone for good.",
+                "Delete retired site/registry/relay/SKILL/OPS files (AGENTS.md §0).",
             ))
         if rel.endswith(".DS_Store") or "/.cc-writes/" in f"/{rel}/":
             errors.append(fail(
@@ -141,7 +144,7 @@ def check_repo_hygiene_and_docs_truth(errors: list[str]) -> None:
                 errors.append(fail(
                     "DOCS_TRUTH_NO_STALE_REFS",
                     f"{path.relative_to(ROOT).as_posix()}:{idx} contains stale token `{hit}`.",
-                    "Remove retired-service, sideload, auto-updater, badge, IP and deleted-asset references; docs must match the current source-only build.",
+                    "Remove retired-service, sideload, badge, IP and deleted-asset references so docs match the current build.",
                 ))
             legal_hit = next((t for t in _DOC_LEGAL_BANNED_TOKENS if t in line), None)
             if legal_hit:

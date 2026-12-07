@@ -11,8 +11,10 @@ VERSION="${1:-${CARGO_VERSION}}"
 ARCH="${TOOLCHAIN_ARCH}"
 DIST_DIR="${REPO_ROOT}/dist"
 APP_NAME="Claude Shield.app"
-APP_DIR="${DIST_DIR}/${APP_NAME}"
-DMG_STAGING="${DIST_DIR}/dmg-staging"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/claude-shield-release.XXXXXX")"
+trap 'rm -rf "${WORK_DIR}"' EXIT
+APP_DIR="${WORK_DIR}/${APP_NAME}"
+DMG_STAGING="${WORK_DIR}/dmg-staging"
 DMG_OUT="${DIST_DIR}/Claude-Shield-v${VERSION}-macOS-${ARCH}.dmg"
 ZIP_OUT="${DIST_DIR}/Claude-Shield-v${VERSION}-macOS-${ARCH}.zip"
 
@@ -52,8 +54,8 @@ notarize_and_staple() {
 
 if [[ -n "${NOTARY_PROFILE}" ]]; then
   echo "🔏 [3/4] Notarizing Claude Shield.app (fail closed: nothing half-notarized ships)..."
-  APP_SUBMIT_ZIP="${DIST_DIR}/notary-submit.zip"
-  (cd "${DIST_DIR}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${APP_SUBMIT_ZIP}")
+  APP_SUBMIT_ZIP="${WORK_DIR}/notary-submit.zip"
+  (cd "${WORK_DIR}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${APP_SUBMIT_ZIP}")
   notarize_and_staple "${APP_SUBMIT_ZIP}" "${APP_DIR}"
   rm -f "${APP_SUBMIT_ZIP}"
   spctl -a -vv --type execute "${APP_DIR}"
@@ -80,9 +82,8 @@ if [[ -n "${NOTARY_PROFILE}" ]]; then
   spctl -a -vv --type open --context context:primary-signature "${DMG_OUT}"
 fi
 
-(cd "${DIST_DIR}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${ZIP_OUT}")
+(cd "${WORK_DIR}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${ZIP_OUT}")
 (cd "${DIST_DIR}" && shasum -a 256 "$(basename "${DMG_OUT}")" "$(basename "${ZIP_OUT}")" > SHA256SUMS.txt)
 
-rm -rf "${DMG_STAGING}"
 echo "✅ Release artifacts ready in ${DIST_DIR}:"
 ls -lh "${DMG_OUT}" "${ZIP_OUT}" "${DIST_DIR}/SHA256SUMS.txt"

@@ -37,12 +37,19 @@ const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_HEAD_DEADLINE: Duration = Duration::from_secs(10);
 
+const IPC_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const ERROR_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn write_error_reply(client: &mut TcpStream, bytes: &[u8]) {
+    let _ = tokio::time::timeout(ERROR_REPLY_TIMEOUT, client.write_all(bytes)).await;
+}
+
 pub struct GateRuntime {
     gate_port: u16,
     packed_ctrl: AtomicU64,
+    mode_seq: AtomicU64,
     reason: RwLock<Option<String>>,
     mode_state_path: Option<PathBuf>,
-    /// Serialises `set_mode` (CAS + reason + disk) so disk order == memory order; hot path stays lock-free.
     mode_write: Mutex<()>,
     persist_worker: Mutex<Option<ModePersistWorker>>,
     cut_tx: watch::Sender<u64>,
@@ -54,7 +61,6 @@ pub struct GateRuntime {
     blocked_fail_closed: AtomicU64,
     upstream_errors: AtomicU64,
     upstream_failing: AtomicBool,
-    /// Bumped on every mode change and upstream health flip; `watch` subscribers push on change.
     signal_tx: watch::Sender<u64>,
     watchers: AtomicUsize,
     audit_log: Mutex<VecDeque<RawAuditEntry>>,
@@ -99,6 +105,7 @@ impl GateRuntime {
         Arc::new(Self {
             gate_port,
             packed_ctrl: AtomicU64::new(pack_ctrl(initial_mode, upstream_port, telemetry_block_enabled)),
+            mode_seq: AtomicU64::new(0),
             reason: RwLock::new(initial_reason),
             mode_state_path,
             mode_write: Mutex::new(()),
@@ -118,7 +125,6 @@ impl GateRuntime {
         })
     }
 
-    /// Lock-free, allocation-free hot-path control snapshot.
     #[inline]
     pub(crate) fn fast_control(&self) -> (GateMode, u16, bool) {
         unpack_ctrl(self.packed_ctrl.load(Ordering::Acquire))
@@ -128,8 +134,6 @@ impl GateRuntime {
         self.reason.read().ok().and_then(|g| g.clone())
     }
 
-    /// Lock-free read-modify-write of the packed control word. Every mutation goes through a
-    /// single CAS loop so a concurrent `reload` can never resurrect `Open` over a `trip`.
     #[inline]
     fn update_ctrl(&self, f: impl Fn(GateMode, u16, bool) -> (GateMode, u16, bool)) -> GateMode {
         let mut cur = self.packed_ctrl.load(Ordering::Acquire);
@@ -143,12 +147,9 @@ impl GateRuntime {
         }
     }
 
-    /// Switch gate mode. Ordering is latency-critical: (1) atomically publish the new mode so
-    /// every new handshake is refused, (2) broadcast the cut so live tunnels get TCP RST in the
-    /// same instant, and only then (3) persist atomically (tmp + rename, 0600) so a crash
-    /// mid-write can never leave an empty file that would re-open as `Open`.
     pub fn set_mode(&self, mode: GateMode, reason: Option<String>) {
         let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+        self.mode_seq.fetch_add(1, Ordering::AcqRel);
         let prev = self.update_ctrl(|_, up, tb| (mode, up, tb));
         if !mode.is_open() {
             self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
@@ -183,33 +184,93 @@ impl GateRuntime {
     /// Async mode transition for the single-threaded gate reactor: publishes CAS + broadcasts
     /// 0ms TCP RST, yields so live tunnels abort immediately, then awaits FIFO off-thread `fsync`.
     pub async fn set_mode_async(&self, mode: GateMode, reason: Option<String>) -> std::io::Result<()> {
+        if mode.is_open() {
+            let (seq, rx) = {
+                let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+                let seq = self.mode_seq.fetch_add(1, Ordering::AcqRel) + 1;
+                let rx = self.mode_state_path.as_ref().map(|path| {
+                    let boot = crate::pf_guard::current_boot_session_uuid();
+                    let bytes = format_mode_state_line(&boot, mode, None).into_bytes();
+                    ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, false)
+                });
+                (seq, rx)
+            };
+            if let Some(rx) = rx {
+                rx.await.map_err(std::io::Error::other)??;
+            }
+            let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+            if self.mode_seq.load(Ordering::Acquire) != seq {
+                return Ok(());
+            }
+            let prev = self.update_ctrl(|_, up, tb| (GateMode::Open, up, tb));
+            if let Ok(mut g) = self.reason.write() { *g = None; }
+            crate::shield_events::record_gate_transition(prev.is_open(), true, None);
+            self.event_notify.notify_one();
+            self.bump_signal();
+            return Ok(());
+        }
         let rx = {
             let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+            self.mode_seq.fetch_add(1, Ordering::AcqRel);
             let prev = self.update_ctrl(|_, up, tb| (mode, up, tb));
-            if !mode.is_open() {
-                self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
-            }
-            let stored_reason = if mode.is_open() { None } else { reason };
+            self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
+            let stored_reason = reason;
             if let Ok(mut g) = self.reason.write() { g.clone_from(&stored_reason); }
-            crate::shield_events::record_gate_transition(prev.is_open(), mode.is_open(), stored_reason.as_deref());
+            crate::shield_events::record_gate_transition(prev.is_open(), false, stored_reason.as_deref());
             self.event_notify.notify_one();
             self.bump_signal();
             self.mode_state_path.as_ref().map(|path| {
                 let boot = crate::pf_guard::current_boot_session_uuid();
                 let bytes = format_mode_state_line(&boot, mode, stored_reason.as_deref()).into_bytes();
-                ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, !mode.is_open())
+                ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, true)
             })
         };
-        if !mode.is_open() {
-            tokio::task::yield_now().await;
-        }
+        tokio::task::yield_now().await;
         if let Some(rx) = rx {
             rx.await.map_err(std::io::Error::other)??;
         }
         Ok(())
     }
 
+    /// Auto-reopen from radar/Aegis after a fresh clean probe. Atomically refuses when the gate is
+    /// explicitly `Paused` (manual pause, space switch, purify, node switch) or superseded mid-fsync.
+    pub async fn try_open_auto_async(
+        &self,
+        upstream_port: Option<u16>,
+        telemetry_block: Option<bool>,
+    ) -> std::io::Result<bool> {
+        let (seq, rx) = {
+            let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+            if self.fast_control().0 == GateMode::Paused {
+                return Ok(false);
+            }
+            let seq = self.mode_seq.fetch_add(1, Ordering::AcqRel) + 1;
+            let rx = self.mode_state_path.as_ref().map(|path| {
+                let boot = crate::pf_guard::current_boot_session_uuid();
+                let bytes = format_mode_state_line(&boot, GateMode::Open, None).into_bytes();
+                ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, false)
+            });
+            (seq, rx)
+        };
+        if let Some(rx) = rx {
+            rx.await.map_err(std::io::Error::other)??;
+        }
+        let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+        if self.mode_seq.load(Ordering::Acquire) != seq || self.fast_control().0 == GateMode::Paused {
+            return Ok(false);
+        }
+        self.reload_policy(upstream_port, telemetry_block);
+        let prev = self.update_ctrl(|_, up, tb| (GateMode::Open, up, tb));
+        if let Ok(mut g) = self.reason.write() { *g = None; }
+        crate::shield_events::record_gate_transition(prev.is_open(), true, None);
+        self.event_notify.notify_one();
+        self.bump_signal();
+        Ok(true)
+    }
+
     pub(crate) fn event_notify(&self) -> Arc<Notify> { Arc::clone(&self.event_notify) }
+
+    pub(crate) fn subscribe_shutdown(&self) -> watch::Receiver<bool> { self.shutdown_tx.subscribe() }
 
     pub(crate) fn subscribe_signal(&self) -> watch::Receiver<u64> { self.signal_tx.subscribe() }
 
@@ -218,15 +279,12 @@ impl GateRuntime {
     #[inline]
     fn bump_signal(&self) { self.signal_tx.send_modify(|g| *g = g.wrapping_add(1)); }
 
-    /// Real Claude traffic is the cheapest health probe: a failed upstream dial is pushed to the
-    /// radar at once (it re-verifies the exit instead of waiting for its next poll tick).
     fn note_upstream_error(&self) {
         self.upstream_errors.fetch_add(1, Ordering::Relaxed);
         self.upstream_failing.store(true, Ordering::Relaxed);
         self.bump_signal();
     }
 
-    /// First node reply after failures: the exit carries Claude again, push so the radar recovers now.
     #[inline]
     fn note_upstream_ok(&self) {
         if self.upstream_failing.swap(false, Ordering::Relaxed) {
@@ -240,9 +298,9 @@ impl GateRuntime {
     #[inline]
     fn inc_telemetry_blocked(&self) { self.blocked_telemetry.fetch_add(1, Ordering::Relaxed); self.event_notify.notify_one(); }
 
-    /// Tear down live tunnels immediately without overwriting `gate_mode.state` with `paused:shutdown`
-    /// (which would permanently lock out the gate on next restart since radar never auto-opens `Paused`).
+    // Tear down live tunnels without overwriting `gate_mode.state` with `paused:shutdown`.
     pub fn trigger_shutdown(&self) {
+        self.mode_seq.fetch_add(1, Ordering::AcqRel);
         let _ = self.update_ctrl(|_, up, tb| (GateMode::Paused, up, tb));
         self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         self.bump_signal();
@@ -352,7 +410,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
 
     if !is_valid_proxy_host(&host) || is_self_loop_target(&host, port, rt.gate_port) {
         rt.record_audit(&host, port, protocol, "blocked_invalid");
-        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nX-Claude-Shield: invalid-target\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+        write_error_reply(&mut client, b"HTTP/1.1 403 Forbidden\r\nX-Claude-Shield: invalid-target\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
         return;
     }
 
@@ -363,14 +421,14 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         rt.record_audit(&host, port, protocol, mode.as_str());
         let why = sanitize_header_value(&rt.current_reason().unwrap_or_else(|| mode.as_str().to_string()));
         let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
-        let _ = client.write_all(resp.as_bytes()).await;
+        write_error_reply(&mut client, resp.as_bytes()).await;
         return;
     }
 
     if telemetry_block && is_blocked_telemetry_host(&host) {
         rt.inc_telemetry_blocked();
         rt.record_audit(&host, port, protocol, "blocked_telemetry");
-        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nX-Claude-Shield: telemetry-blocked\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+        write_error_reply(&mut client, b"HTTP/1.1 403 Forbidden\r\nX-Claude-Shield: telemetry-blocked\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
         return;
     }
 
@@ -421,13 +479,13 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             }
             Some(Err(_)) => {
                 rt.record_audit(&host, port, "CONNECT", "upstream_error");
-                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+                write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
             }
         }
     } else {
         let Some(body_len) = http_request_body_len(&head_str) else {
             rt.record_audit(&host, port, "HTTP", "blocked_invalid");
-            let _ = client.write_all(b"HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+            write_error_reply(&mut client, b"HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
             return;
         };
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
@@ -440,7 +498,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             Some(Ok(Ok(s))) => s,
             _ => {
                 rt.record_audit(&host, port, "HTTP", "upstream_error");
-                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+                write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
                 return;
             }
         };
@@ -584,6 +642,14 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
                     rt.reload_policy(req.upstream_port, req.telemetry_block_enabled);
                     persisted = rt.set_mode_async(GateMode::Open, None).await;
                 }
+                "open_auto" => match rt.try_open_auto_async(req.upstream_port, req.telemetry_block_enabled).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        ok = false;
+                        err = Some("断线保护当前处于暂停或已切换状态，未自动恢复".to_string());
+                    }
+                    Err(e) => persisted = Err(e),
+                },
                 "reload" => {
                     let fresh = tokio::task::spawn_blocking(ShieldConfig::load).await.unwrap_or_else(|_| ShieldConfig::load());
                     rt.reload_policy(
@@ -617,8 +683,12 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
     };
 
     if let Ok(json) = serde_json::to_string(&resp) {
-        let _ = write_half.write_all(format!("{}\n", json).as_bytes()).await;
-        let _ = write_half.flush().await;
+        let payload = format!("{}\n", json);
+        let _ = tokio::time::timeout(IPC_WRITE_TIMEOUT, async {
+            let _ = write_half.write_all(payload.as_bytes()).await;
+            let _ = write_half.flush().await;
+        })
+        .await;
     }
 }
 

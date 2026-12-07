@@ -36,6 +36,8 @@ struct SpaceEditorSheet: View {
     @StateObject private var draftPort: LocalState<String>
     @StateObject private var draftTZ: LocalState<String>
     @StateObject private var measured = LocalState<SpaceExitMeasurementModel?>(nil)
+    @StateObject private var measureGen = LocalState<UInt64>(0)
+    @StateObject private var measuredBinding = LocalState<(port: Int, group: String?, node: String?)?>(nil)
     @StateObject private var isDetecting = LocalState(false)
     @StateObject private var showAdvanced = LocalState(false)
     @StateObject private var errorMessage = LocalState<String?>(nil)
@@ -102,27 +104,44 @@ struct SpaceEditorSheet: View {
         return map
     }
 
-    /// True whenever the exit IP has not yet been measured for the current node/port selection.
     private var parsedDraftPort: Int? {
         Int(draftPort.value.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private var needsMeasure: Bool {
-        if let m = measured.value, m.ok, m.proxy_port == parsedDraftPort { return false }
+        if currentMeasurement != nil { return false }
         guard let prof = editing else { return true }
-        let nodeChanged = draftNode.value != nil && draftNode.value != prof.mihomo_node
+        let nodeChanged = draftNode.value != prof.mihomo_node
+        let groupChanged = draftNode.value != nil && (resolvedGroup ?? draftGroup.value) != prof.mihomo_group
         let portChanged = parsedDraftPort != prof.proxy_port
         let ipMissing = prof.expected_ip.isEmpty || prof.expected_ip == "未配置"
-        return nodeChanged || portChanged || ipMissing
+        return nodeChanged || groupChanged || portChanged || ipMissing
+    }
+
+    private var currentMeasurement: SpaceExitMeasurementModel? {
+        guard let port = parsedDraftPort, let target = measuredBinding.value,
+              target == (port, resolvedGroup, draftNode.value),
+              let m = measured.value, m.ok, m.proxy_port == port, !m.exit_ip.isEmpty else { return nil }
+        return m
+    }
+
+    private var portBinding: Binding<String> {
+        Binding(get: { draftPort.value }, set: { port in
+            guard port != draftPort.value else { return }
+            draftPort.value = port
+            invalidateMeasurement()
+        })
+    }
+
+    private func invalidateMeasurement() {
+        measureGen.value &+= 1
+        measured.value = nil
+        measuredBinding.value = nil
+        isDetecting.value = false
     }
 
     private var sharedExitPeerNames: [String] {
-        let candidateIP: String = {
-            if let m = measured.value, m.ok, m.proxy_port == parsedDraftPort, !m.exit_ip.isEmpty {
-                return m.exit_ip
-            }
-            return draftProfileIP.value.trimmingCharacters(in: .whitespacesAndNewlines)
-        }()
+        let candidateIP = currentMeasurement?.exit_ip ?? (needsMeasure ? "" : draftProfileIP.value)
         guard !candidateIP.isEmpty, candidateIP != "未配置" else { return [] }
         return (vm.profileStore?.profiles ?? [])
             .filter { $0.id != editing?.id && $0.expected_ip == candidateIP }
@@ -187,11 +206,7 @@ struct SpaceEditorSheet: View {
                 presented.value = true
             }
         }
-        .onChange(of: draftPort.value) { _ in
-            if let m = measured.value, m.proxy_port != parsedDraftPort {
-                measured.value = nil
-            }
-        }
+        .onChange(of: resolvedGroup) { _ in invalidateMeasurement() }
     }
 
     private var editorCard: some View {
@@ -327,23 +342,18 @@ struct SpaceEditorSheet: View {
                         allowUnbound: true,
                         isLoading: nodeSwitcher.isLoadingGroups,
                         palette: palette,
-                        onSelectGroup: { groupName in
+                         onSelectGroup: { groupName in
+                            if draftGroup.value != groupName { invalidateMeasurement() }
                             draftGroup.value = groupName
                             if let cur = draftNode.value, !(nodeSwitcher.groupNodes[groupName] ?? []).contains(cur) {
                                 draftNode.value = nil
-                                measured.value = nil
-                                if !isCreating, let prof = editing { draftProfileIP.value = prof.expected_ip }
+                                invalidateMeasurement()
                             }
                         },
-                        onSelectNode: { node in
+                         onSelectNode: { node in
+                            if draftNode.value != node { invalidateMeasurement() }
                             draftNode.value = node
-                            measured.value = nil
                             errorMessage.value = nil
-                            if isCreating {
-                                draftProfileIP.value = ""
-                            } else if node == nil, let prof = editing {
-                                draftProfileIP.value = prof.expected_ip
-                            }
                         },
                         onRefreshNodes: { nodeSwitcher.refreshSelectorGroups() }
                     )
@@ -352,7 +362,7 @@ struct SpaceEditorSheet: View {
                         Text("端口")
                             .font(ShieldType.captionMedium)
                             .foregroundColor(palette.subtleLabelColor)
-                        ShieldTextField(placeholder: "7897", text: $draftPort.value, height: 40, palette: palette)
+                        ShieldTextField(placeholder: "7897", text: portBinding, height: 40, palette: palette)
                             .frame(width: 110)
                         Spacer(minLength: 0)
                     }
@@ -372,7 +382,7 @@ struct SpaceEditorSheet: View {
 
             exitVerificationStrip
 
-            if let m = measured.value, m.ok, m.proxy_port == parsedDraftPort,
+            if let m = currentMeasurement,
                let burnedMatch = m.burned_match, let burnedDetail = m.burned_detail {
                 ShieldAnnouncementBanner(
                     icon: burnedMatch == "exact" ? "flame.fill" : "exclamationmark.triangle.fill",
@@ -386,8 +396,8 @@ struct SpaceEditorSheet: View {
             if !sharedExitPeerNames.isEmpty {
                 ShieldAnnouncementBanner(
                     icon: "person.2.fill",
-                    title: "与「\(sharedExitPeerNames.joined(separator: "、"))」共用出口 IP",
-                    detail: "浏览器、桌面版与终端登录互相隔离，切换空间时会自动关闭旧空间进程防止并发。请确保该出口干净独享，且不要与历史异常或已停用的出口共用。",
+                    title: "共用出口",
+                    detail: "与「\(sharedExitPeerNames.joined(separator: "、"))」共用出口 IP。浏览器、桌面版与终端登录互相隔离，切换空间时会自动关闭旧空间进程防止并发。请确保该出口干净独享，且不要与历史异常或已停用的出口共用。",
                     tone: .warn,
                     palette: palette
                 )
@@ -397,7 +407,7 @@ struct SpaceEditorSheet: View {
 
     @ViewBuilder
     private var exitVerificationStrip: some View {
-        if let m = measured.value, m.ok, m.proxy_port == parsedDraftPort {
+        if let m = currentMeasurement {
             let place = [m.country_code, m.city].filter { !$0.isEmpty }.joined(separator: " · ")
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.seal.fill")
@@ -501,7 +511,7 @@ struct SpaceEditorSheet: View {
                                 .font(ShieldType.captionSemibold)
                                 .foregroundColor(palette.labelColor)
                             Spacer()
-                            ShieldTextField(placeholder: "7897", text: $draftPort.value, height: 34, palette: palette)
+                            ShieldTextField(placeholder: "7897", text: portBinding, height: 34, palette: palette)
                                 .frame(width: 110)
                         }
                     }
@@ -548,29 +558,37 @@ struct SpaceEditorSheet: View {
 
     private func measureExit() {
         guard !isDetecting.value else { return }
-        guard let port = Int(draftPort.value.trimmingCharacters(in: .whitespacesAndNewlines)), (1...65535).contains(port) else {
+        guard let port = parsedDraftPort, (1...65535).contains(port) else {
             errorMessage.value = "请输入有效的本地代理端口（1–65535）"
             return
         }
+        let node = draftNode.value
+        let target = (port: port, group: resolvedGroup, node: node)
+        let group = node == nil ? nil : (target.group ?? draftGroup.value)
+        guard node == nil || (node?.isEmpty == false && group?.isEmpty == false) else {
+            errorMessage.value = "无法确认所选节点的策略组，请刷新节点列表后重试"
+            return
+        }
+        invalidateMeasurement()
+        let gen = measureGen.value
         errorMessage.value = nil
         isDetecting.value = true
-        let node = draftNode.value
-        let group = node == nil ? nil : (resolvedGroup ?? draftGroup.value)
         SpaceTransition.shared.measure(port: port, group: group, node: node, editingID: editing?.id) { m in
+            guard gen == measureGen.value else { return }
             isDetecting.value = false
-            guard let m else {
+            guard parsedDraftPort == port, resolvedGroup == target.group, draftNode.value == node else { return }
+            guard let m, m.proxy_port == port else {
                 errorMessage.value = "出口核验失败，请确认代理软件运行正常"
                 return
             }
-            if m.ok {
+            if m.ok && !m.exit_ip.isEmpty {
+                measuredBinding.value = target
                 measured.value = m
-                draftProfileIP.value = m.exit_ip
                 if !m.detected_tz.isEmpty { draftTZ.value = m.detected_tz }
                 if draftName.value.trimmingCharacters(in: .whitespaces).isEmpty, !m.city.isEmpty {
                     draftName.value = "空间 · \(m.city)"
                 }
             } else {
-                measured.value = nil
                 errorMessage.value = m.message
             }
         }
@@ -582,7 +600,7 @@ struct SpaceEditorSheet: View {
             errorMessage.value = "请填写空间名称（例如：工作账号）"
             return
         }
-        guard let port = Int(draftPort.value.trimmingCharacters(in: .whitespacesAndNewlines)), (1...65535).contains(port) else {
+        guard let port = parsedDraftPort, (1...65535).contains(port) else {
             errorMessage.value = "请输入有效的本地代理端口（1–65535）"
             return
         }
@@ -595,7 +613,7 @@ struct SpaceEditorSheet: View {
             errorMessage.value = "请先点击「检测出口」核验节点真实出口 IP"
             return
         }
-        let finalIP = (measured.value?.proxy_port == port ? measured.value?.exit_ip : nil)
+        let finalIP = currentMeasurement?.exit_ip
             ?? draftProfileIP.value.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalPort = port
 

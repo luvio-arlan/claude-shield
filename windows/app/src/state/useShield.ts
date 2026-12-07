@@ -19,8 +19,9 @@ import type {
 } from "@/types/core";
 import type { GuardianBoardSnapshot } from "./eventsAnalytics";
 import type { MihomoNodeMeta } from "./nodeHelpers";
+import type { useUsageGuard } from "./useUsageGuard";
 
-export interface ShieldContextValue {
+export interface ShieldContextValue extends ReturnType<typeof useUsageGuard> {
   snapshot: TelemetryJson;
   purity: PurityReport | null;
   profileStore: ProfileStoreSnapshot | null;
@@ -89,7 +90,12 @@ export interface ShieldContextValue {
   updateOverlayOpen: boolean;
   setUpdateOverlayOpen: (open: boolean) => void;
   updatePreviewMode: boolean;
-  checkForUpdates: () => Promise<void>;
+  checkForUpdates: (manual?: boolean) => Promise<void>;
+  checkForUpdatesIfStale: (minIntervalMs?: number, delayMs?: number) => void;
+  lastUpdateCheckAt: number | null;
+  formattedLastUpdateCheck: string | null;
+  updateCheckHelpText: string;
+  dismissUpdateError: () => void;
   installUpdate: (info: AppUpdateInfo) => Promise<void>;
   dismissUpdateBanner: (version: string) => void;
 

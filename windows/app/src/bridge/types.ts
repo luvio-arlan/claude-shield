@@ -2,6 +2,7 @@ import type {
   AegisLaunchOutcome,
   AegisStatus,
   AppUpdateInfo,
+  UsageGuardActionResult,
   DashboardSection,
   DetectResult,
   GateJson,
@@ -67,6 +68,7 @@ export interface ShieldBridge {
 
   get_telemetry(params?: { light?: boolean; reset_pool?: boolean; skip_api?: boolean }): Promise<TelemetryJson>;
   get_defenses(): Promise<LocalDefenseAudit>;
+  usage_guard_action(params: { action: "set_strict" | "block" | "alert"; arg?: string | null }): Promise<UsageGuardActionResult>;
   evaluate_gate(params?: { reset_pool?: boolean }): Promise<GateJson>;
   run_purity_audit(): Promise<PurityReport>;
   run_patrol(params?: { notify?: boolean; auto_kill?: boolean }): Promise<PatrolReport>;

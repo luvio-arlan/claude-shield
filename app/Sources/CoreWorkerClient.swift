@@ -8,6 +8,12 @@ enum TelemetryProbeMode: String, Sendable {
     case full
 }
 
+enum TelemetryFetchOutcome: Sendable {
+    case snapshot(TelemetrySnapshot)
+    case superseded
+    case unavailable
+}
+
 final class CoreWorkerClient: @unchecked Sendable {
     static let shared = CoreWorkerClient()
 
@@ -22,8 +28,33 @@ final class CoreWorkerClient: @unchecked Sendable {
         return try? JSONDecoder().decode(type, from: data)
     }
 
+    private struct SupersededProbeReply: Decodable {
+        let superseded: Bool?
+    }
+
+    func fetchTelemetryOutcome(mode: TelemetryProbeMode, resetPool: Bool = false, skipApi: Bool = false) -> TelemetryFetchOutcome {
+        guard let ptr = claude_shield_telemetry_json(mode == .light, resetPool, skipApi) else {
+            return .unavailable
+        }
+        defer { claude_shield_free_string(ptr) }
+        let len = strlen(ptr)
+        guard len > 0 else { return .unavailable }
+        let data = Data(bytesNoCopy: ptr, count: len, deallocator: .none)
+        let decoder = JSONDecoder()
+        if let snap = try? decoder.decode(TelemetrySnapshot.self, from: data) {
+            return .snapshot(snap)
+        }
+        if let marker = try? decoder.decode(SupersededProbeReply.self, from: data), marker.superseded == true {
+            return .superseded
+        }
+        return .unavailable
+    }
+
     func fetchTelemetry(mode: TelemetryProbeMode, resetPool: Bool = false, skipApi: Bool = false) -> TelemetrySnapshot? {
-        decodeFFI(claude_shield_telemetry_json(mode == .light, resetPool, skipApi), as: TelemetrySnapshot.self)
+        if case .snapshot(let snap) = fetchTelemetryOutcome(mode: mode, resetPool: resetPool, skipApi: skipApi) {
+            return snap
+        }
+        return nil
     }
 
     func fetchDefenses() -> LocalDefenseModel? {

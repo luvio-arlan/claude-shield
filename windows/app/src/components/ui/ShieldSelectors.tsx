@@ -251,6 +251,7 @@ export function ShieldProxyNodePicker({
   currentProxyNode,
   nodeMeta,
   occupiedNodes,
+  allowOccupiedSelection = false,
   avoidNode,
   placeholder = "选择代理出口节点…",
   allowUnbound = true,
@@ -266,6 +267,7 @@ export function ShieldProxyNodePicker({
   currentProxyNode: string | null;
   nodeMeta: Record<string, MihomoNodeMeta>;
   occupiedNodes: Record<string, string>;
+  allowOccupiedSelection?: boolean;
   avoidNode?: string | null;
   placeholder?: string;
   allowUnbound?: boolean;
@@ -444,7 +446,7 @@ export function ShieldProxyNodePicker({
                   <button
                     key={node}
                     type="button"
-                    disabled={Boolean(occupiedBy)}
+                    disabled={Boolean(occupiedBy) && !allowOccupiedSelection}
                     onClick={() => {
                       onSelectNode(node);
                       setOpen(false);
@@ -462,7 +464,7 @@ export function ShieldProxyNodePicker({
                       </div>
                       <div className="flex items-center gap-2 text-[11px]">
                         {occupiedBy ? (
-                          <span style={{ color: "var(--subtle-label)" }}>已被「{occupiedBy}」绑定</span>
+                          <span style={{ color: "var(--subtle-label)" }}>{allowOccupiedSelection ? `可与「${occupiedBy}」共用出口` : `已被「${occupiedBy}」绑定`}</span>
                         ) : (
                           <>
                             {isCurrent && <span style={{ color: "var(--safe-green)" }}>代理当前正在用</span>}

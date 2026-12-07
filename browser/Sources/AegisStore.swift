@@ -127,11 +127,15 @@ final class AegisStore: ObservableObject {
 
     private var profileID: String = "primary"
     private var saveTask: Task<Void, Never>?
-    /// The profile whose file has been read; until then saves are held (see `finishLoad`).
+    private let ioQueue = DispatchQueue(label: "com.claudeshield.aegis.store.io", qos: .utility)
     private var loadedProfileID: String?
+    private var loadingProfileID: String?
+    private var loadToken = UUID()
+    private var isLoaded: Bool { loadedProfileID == profileID }
     private var changedBeforeLoad = false
+    private var clearedHistoryBeforeLoad = false
 
-    private struct Snapshot: Codable {
+    private struct Snapshot: Codable, Sendable {
         var searchEngine: AegisSearchEngine
         var favorites: [AegisFavorite]
         var bookmarks: [AegisBookmark]
@@ -158,28 +162,30 @@ final class AegisStore: ObservableObject {
     }
 
     func load(profileID pid: String) {
-        saveTask?.cancel()
-        saveTask = nil
+        guard loadedProfileID != pid, loadingProfileID != pid else { return }
+        flushSaveSync()
         profileID = pid
         loadedProfileID = nil
+        loadingProfileID = pid
+        let token = UUID()
+        loadToken = token
         changedBeforeLoad = false
-        // Always reset in-memory state first so a new profile never inherits another space's history/bookmarks.
+        clearedHistoryBeforeLoad = false
         searchEngine = .google
         favorites = Self.defaultFavorites
         bookmarks = []
         bookmarkURLs = []
         history = []
         let url = fileURL(for: pid)
-        Task.detached(priority: .utility) {
-            let snap = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
-            await MainActor.run { self.finishLoad(snap, profileID: pid) }
+        ioQueue.async {
+            let snap = Self.read(from: url)
+            DispatchQueue.main.async { self.finishLoad(snap, profileID: pid, token: token) }
         }
     }
 
-    /// Merge what is on disk with anything recorded while it was still loading (a visit, a new
-    /// bookmark), so an early save can never overwrite the saved history with a near-empty list.
-    private func finishLoad(_ snap: Snapshot?, profileID pid: String) {
-        guard profileID == pid else { return }
+    private func finishLoad(_ snap: Snapshot?, profileID pid: String, token: UUID) {
+        guard loadingProfileID == pid, loadToken == token else { return }
+        loadingProfileID = nil
         loadedProfileID = pid
         guard let snap else {
             if changedBeforeLoad { scheduleSave() }
@@ -193,8 +199,10 @@ final class AegisStore: ObservableObject {
             history = snap.history
             return
         }
-        let earlyHistory = Set(history.map(\.url))
-        history = Array((history + snap.history.filter { !earlyHistory.contains($0.url) }).prefix(300))
+        if !clearedHistoryBeforeLoad {
+            let earlyHistory = Set(history.map(\.url))
+            history = Array((history + snap.history.filter { !earlyHistory.contains($0.url) }).prefix(300))
+        }
         let earlyBookmarks = Set(bookmarks.map(\.url))
         bookmarks += snap.bookmarks.filter { !earlyBookmarks.contains($0.url) }
         bookmarkURLs = Set(bookmarks.map(\.url))
@@ -228,6 +236,7 @@ final class AegisStore: ObservableObject {
     }
 
     func clearHistory() {
+        if !isLoaded { clearedHistoryBeforeLoad = true }
         history.removeAll()
         scheduleSave()
     }
@@ -416,20 +425,17 @@ final class AegisStore: ObservableObject {
     }
 
     func flushSaveSync() {
-        guard saveTask != nil else { return }
+        if let pid = loadingProfileID, changedBeforeLoad {
+            let url = fileURL(for: pid)
+            let disk = ioQueue.sync { Self.read(from: url) }
+            finishLoad(disk, profileID: pid, token: loadToken)
+        }
+        guard saveTask != nil else { ioQueue.sync {}; return }
         saveTask?.cancel()
         saveTask = nil
-        let snap = Snapshot(
-            searchEngine: searchEngine,
-            favorites: favorites,
-            bookmarks: bookmarks,
-            history: history
-        )
+        let snap = snapshot
         let dst = fileURL(for: profileID)
-        if let data = try? JSONEncoder().encode(snap) {
-            try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: dst, options: .atomic)
-        }
+        ioQueue.sync { Self.write(snap, to: dst) }
     }
 
     private func scheduleSave() {
@@ -439,20 +445,27 @@ final class AegisStore: ObservableObject {
             saveTask = nil
             return
         }
-        let snap = Snapshot(
-            searchEngine: searchEngine,
-            favorites: favorites,
-            bookmarks: bookmarks,
-            history: history
-        )
+        let snap = snapshot
         let dst = fileURL(for: profileID)
-        saveTask = Task.detached(priority: .utility) {
+        saveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 400_000_000)
-            guard !Task.isCancelled else { return }
-            if let data = try? JSONEncoder().encode(snap) {
-                try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: dst, options: .atomic)
-            }
+            guard let self, !Task.isCancelled else { return }
+            self.saveTask = nil
+            self.ioQueue.async { Self.write(snap, to: dst) }
         }
+    }
+
+    private var snapshot: Snapshot {
+        Snapshot(searchEngine: searchEngine, favorites: favorites, bookmarks: bookmarks, history: history)
+    }
+
+    private nonisolated static func read(from url: URL) -> Snapshot? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
+    }
+
+    private nonisolated static func write(_ snapshot: Snapshot, to url: URL) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
     }
 }

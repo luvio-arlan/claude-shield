@@ -140,7 +140,8 @@ async fn fetch_json_guarded(client: &Client, url: &str, provider: Option<&'stati
     if !resp.status().is_success() {
         return None;
     }
-    resp.json::<Value>().await.ok()
+    let body = crate::probe::read_bounded_bytes(resp, crate::probe::MAX_INTEL_BODY_BYTES).await?;
+    serde_json::from_slice::<Value>(&body).ok()
 }
 
 pub(crate) async fn fetch_json(client: &Client, url: &str) -> Option<Value> {
@@ -156,7 +157,7 @@ async fn probe_ipv6_cf(client: &Client) -> Option<String> {
     if !resp.status().is_success() {
         return None;
     }
-    let body = resp.text().await.ok()?;
+    let body = crate::probe::read_bounded_text(resp, crate::probe::MAX_TRACE_BODY_BYTES).await?;
     let trace = parse_cf_trace(&body);
     if trace.ip.contains(':') && is_valid_ip_str(&trace.ip) {
         Some(trace.ip)
@@ -170,7 +171,7 @@ async fn probe_ipv6_ipify(client: &Client) -> Option<String> {
     if !resp.status().is_success() {
         return None;
     }
-    let ip = resp.text().await.ok()?.trim().to_string();
+    let ip = crate::probe::read_bounded_text(resp, crate::probe::MAX_TRACE_BODY_BYTES).await?.trim().to_string();
     if ip.contains(':') && is_valid_ip_str(&ip) {
         Some(ip)
     } else {

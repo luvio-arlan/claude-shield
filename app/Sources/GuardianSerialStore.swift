@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Guardian Pass Serial Number (personal-use build: local only, never touches the network)
+// MARK: - Local Guardian Pass Serial (offline, defaults to NO.0001)
 
 private struct GuardianSerialRecord: Codable {
     let serial: Int
@@ -8,8 +8,6 @@ private struct GuardianSerialRecord: Codable {
     let assigned_at: Int64
 }
 
-/// Personal-use build: the online registry is retired. A serial already saved on this Mac is kept
-/// as-is; a Mac without one is the owner's, so it is given the founder number `NO.0001` locally.
 @MainActor
 final class GuardianSerialStore: ObservableObject {
     static let shared = GuardianSerialStore()

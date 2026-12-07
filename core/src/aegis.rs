@@ -180,14 +180,21 @@ fn check_fresh_verified_telemetry(
     let Ok(meta) = fs::metadata(&path) else {
         return (false, None, None);
     };
-    let fresh = meta
-        .modified()
-        .ok()
+    let modified = meta.modified().ok();
+    let fresh = modified
         .and_then(|m| SystemTime::now().duration_since(m).ok())
         .map(|age| age <= FAST_VERIFY_TTL)
         .unwrap_or(false);
     if !fresh {
         return (false, None, None);
+    }
+    if let Some(mtime_ms) = modified
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+    {
+        if crate::exit_lease::is_timestamp_revoked(cfg, mtime_ms) {
+            return (false, None, None);
+        }
     }
     let Ok(raw) = fs::read_to_string(&path) else {
         return (false, None, None);

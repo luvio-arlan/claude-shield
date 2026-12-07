@@ -1,0 +1,116 @@
+name: Build Windows Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag (e.g. v5.1.5) to attach Windows assets to"
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows x64 Gate, NSIS + ZIP Packager & Live E2E
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: windows/app/pnpm-lock.yaml
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            windows/firewall-svc
+            windows/aegis
+            windows/app/src-tauri
+
+      - name: Install Windows frontend dependencies
+        working-directory: windows/app
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Windows Quality Gate
+        shell: pwsh
+        run: ./scripts/check.ps1
+
+      - name: Ensure NSIS (makensis) is on PATH
+        shell: pwsh
+        run: |
+          $nsisDir = 'C:\Program Files (x86)\NSIS'
+          if (Test-Path (Join-Path $nsisDir 'makensis.exe')) {
+            Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+          } elseif (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+          }
+
+      - name: Build NSIS Setup.exe & Portable ZIP
+        shell: pwsh
+        run: ./windows/installer/build-release.ps1
+
+      - name: Live Windows E2E Smoke Test (Install, WFP, Gate, Aegis, Upgrade, Uninstall)
+        shell: pwsh
+        run: ./windows/installer/e2e-smoke.ps1
+
+      - name: Upload Windows Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-shield-windows-x64
+          path: |
+            dist/Claude-Shield-v*-Windows-x64-Setup.exe
+            dist/Claude-Shield-v*-Windows-x64.zip
+            dist/SHA256SUMS-Windows.txt
+          if-no-files-found: error
+
+      - name: Attach Windows Assets to GitHub Release (Draft or Tagged)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } elseif ($env:REF_TYPE -eq 'tag') { $env:REF_NAME } else { '' }
+          if (-not $tag) {
+            Write-Host 'No release tag specified; skipping GitHub Release asset upload.'
+            exit 0
+          }
+          $null = gh release view $tag 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Release '$tag' does not exist yet; assets remain available as workflow artifacts."
+            exit 0
+          }
+          $files = @(
+            Get-ChildItem -Path 'dist' -Filter 'Claude-Shield-v*-Windows-x64-Setup.exe' | Select-Object -ExpandProperty FullName
+            Get-ChildItem -Path 'dist' -Filter 'Claude-Shield-v*-Windows-x64.zip' | Select-Object -ExpandProperty FullName
+            (Resolve-Path 'dist/SHA256SUMS-Windows.txt').Path
+          )
+          if ($files.Count -ne 3) {
+            throw "Expected 3 Windows release files to upload; found $($files.Count)."
+          }
+          gh release upload $tag @files --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $tag." }
+          Write-Host "Uploaded 3 verified Windows release assets to $tag."

@@ -37,8 +37,8 @@ extension ShieldDashboardView {
     var settingsUpdateCard: some View {
         if let info = vm.updatePhase.info {
             ShieldCard(palette: palette, padding: 18, radius: 16, tintBorder: titaniumAccent.opacity(0.32)) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .center, spacing: 12) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(palette.recessedTray)
@@ -48,28 +48,48 @@ extension ShieldDashboardView {
                                 .foregroundColor(titaniumAccent)
                         }
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text("发现新版本 \(info.tagName)")
                                     .font(ShieldType.bodyMedium)
                                     .foregroundColor(inkPrimary)
-                                Text("当前 \(AppReleaseConfig.shortDisplayVersion)")
-                                    .font(ShieldType.monoCaption)
-                                    .foregroundColor(subtleLabelColor)
-                            }
-                            Group {
-                                switch vm.updatePhase {
-                                case .downloading(_, let p):
-                                    Text("正在下载安装包… \(Int(p * 100))%")
-                                case .installing(_, let stage):
-                                    Text(stage)
-                                default:
-                                    Text(info.notesSummary)
+                                ShieldTitleBadge(
+                                    text: "\(AppReleaseConfig.shortDisplayVersion) → \(info.tagName)",
+                                    tone: .info,
+                                    dot: false,
+                                    palette: palette
+                                )
+                                if let size = info.formattedSize {
+                                    Text(size)
+                                        .font(ShieldType.caption2Medium)
+                                        .foregroundColor(subtleLabelColor)
                                 }
                             }
-                            .font(ShieldType.captionRegular)
-                            .foregroundColor(labelColor)
-                            .lineLimit(2)
+                            if vm.updatePhase.isBusy {
+                                Group {
+                                    switch vm.updatePhase {
+                                    case .downloading(_, let p):
+                                        Text("正在下载安装包… \(Int(p * 100))%")
+                                    case .installing(_, let stage):
+                                        Text(stage)
+                                    default:
+                                        Text("正在准备更新…")
+                                    }
+                                }
+                                .font(ShieldType.captionRegular)
+                                .foregroundColor(labelColor)
+                                .lineLimit(1)
+                            } else if info.highlights.isEmpty {
+                                Text(info.notesSummary)
+                                    .font(ShieldType.captionRegular)
+                                    .foregroundColor(labelColor)
+                                    .lineLimit(2)
+                            } else {
+                                Text("共 \(info.highlights.count) 项更新 · 自动校验签名与完整性后原位替换")
+                                    .font(ShieldType.captionRegular)
+                                    .foregroundColor(subtleLabelColor)
+                                    .lineLimit(1)
+                            }
                         }
 
                         Spacer(minLength: 10)
@@ -80,7 +100,7 @@ extension ShieldDashboardView {
                             }
                         } else {
                             HStack(spacing: 8) {
-                                ShieldSecondaryButton(title: "查看更新说明", palette: palette) {
+                                ShieldSecondaryButton(title: "完整日志", palette: palette) {
                                     vm.openReleasePage(info.htmlURL)
                                 }
                                 ShieldPrimaryButton(
@@ -92,6 +112,44 @@ extension ShieldDashboardView {
                                 }
                             }
                         }
+                    }
+
+                    if !vm.updatePhase.isBusy, !info.highlights.isEmpty {
+                        VStack(alignment: .leading, spacing: 9) {
+                            ForEach(Array(info.highlights.enumerated()), id: \.offset) { _, item in
+                                HStack(alignment: .top, spacing: 9) {
+                                    Circle()
+                                        .fill(titaniumAccent.opacity(0.8))
+                                        .frame(width: 5, height: 5)
+                                        .padding(.top, 6)
+                                    VStack(alignment: .leading, spacing: 2.5) {
+                                        Text(item.title)
+                                            .font(ShieldType.captionSemibold)
+                                            .foregroundColor(inkPrimary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        if let detail = item.detail, !detail.isEmpty {
+                                            Text(detail)
+                                                .font(ShieldType.captionRegular)
+                                                .foregroundColor(labelColor)
+                                                .lineSpacing(2)
+                                                .lineLimit(2)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(palette.recessedTray.opacity(isDark ? 0.55 : 0.72))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+                        )
                     }
 
                     if case .downloading(_, let progress) = vm.updatePhase {

@@ -95,6 +95,27 @@ const WARM_CONN_TTL: Duration = Duration::from_secs(165);
 const LIVE_TRACE_TOTAL_BUDGET: Duration = Duration::from_millis(4500);
 /// Hard total deadline for one-shot gate/detect/purity trace probing so offline networks fail fast.
 const ONE_SHOT_TRACE_TOTAL_BUDGET: Duration = Duration::from_secs(9);
+pub(crate) const MAX_TRACE_BODY_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_INTEL_BODY_BYTES: usize = 256 * 1024;
+
+pub(crate) async fn read_bounded_bytes(mut resp: reqwest::Response, max_bytes: usize) -> Option<Vec<u8>> {
+    if resp.content_length().is_some_and(|len| len > max_bytes as u64) {
+        return None;
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return None;
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Some(out)
+}
+
+pub(crate) async fn read_bounded_text(resp: reqwest::Response, max_bytes: usize) -> Option<String> {
+    let bytes = read_bounded_bytes(resp, max_bytes).await?;
+    String::from_utf8(bytes).ok()
+}
 
 fn configure_h2_client(builder: reqwest::ClientBuilder, timeout_secs: u64) -> Result<Client, reqwest::Error> {
     builder
@@ -192,7 +213,7 @@ fn trace_url_candidates(primary_url: &str) -> [&str; 2] {
 async fn sample_warm_get_ms(client: &Client, url: &str) -> Option<u64> {
     let t0 = Instant::now();
     let resp = client.get(url).send().await.ok()?;
-    let _ = resp.bytes().await;
+    let _ = read_bounded_bytes(resp, MAX_TRACE_BODY_BYTES).await;
     Some(t0.elapsed().as_millis().max(1) as u64)
 }
 
@@ -212,20 +233,25 @@ async fn sample_warm_head_ms(client: &Client, url: &str) -> Option<(u64, u16)> {
     let resp = client.head(url).send().await.ok()?;
     let ms = t0.elapsed().as_millis().max(1) as u64;
     let status = resp.status().as_u16();
-    let _ = resp.bytes().await;
+    let _ = read_bounded_bytes(resp, MAX_TRACE_BODY_BYTES).await;
     Some((ms, status))
 }
 
-/// Probe Cloudflare trace URLs in priority order (one-shot helper for gate/detect/purity):
-/// req1 fetches IP/metadata & warms HTTP/2 keep-alive;
-/// req2-3 (warmed GET on same HTTP/2 stream, ~196B payload, zero redirects) measure calibrated 1-RTT.
 pub async fn probe_trace_channel(
     client: &Client,
     primary_url: &str,
     measure_rtt: bool,
 ) -> ChannelProbe {
+    probe_trace_channel_with_provenance(client, primary_url, measure_rtt).await.0
+}
+
+pub(crate) async fn probe_trace_channel_with_provenance(
+    client: &Client,
+    primary_url: &str,
+    measure_rtt: bool,
+) -> (ChannelProbe, bool) {
     let deadline = Instant::now() + ONE_SHOT_TRACE_TOTAL_BUDGET;
-    for trace_url in trace_url_candidates(primary_url) {
+    for (cand_idx, trace_url) in trace_url_candidates(primary_url).into_iter().enumerate() {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
             break;
@@ -233,7 +259,12 @@ pub async fn probe_trace_channel(
         if let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(trace_url).send()).await {
             if resp.status().is_success() {
                 let rem_body = deadline.saturating_duration_since(Instant::now());
-                if let Ok(Ok(body)) = tokio::time::timeout(rem_body.max(Duration::from_millis(300)), resp.text()).await {
+                if let Ok(Some(body)) = tokio::time::timeout(
+                    rem_body.max(Duration::from_millis(300)),
+                    read_bounded_text(resp, MAX_TRACE_BODY_BYTES),
+                )
+                .await
+                {
                     let trace = parse_cf_trace(&body);
                     if is_valid_ip_str(&trace.ip) {
                         let rtt = if measure_rtt {
@@ -251,23 +282,25 @@ pub async fn probe_trace_channel(
                         } else {
                             None
                         };
-                        return ChannelProbe {
-                            ip: trace.ip,
-                            latency_ms: rtt,
-                            colo: trace.colo,
-                            loc: trace.loc,
-                            tls: trace.tls,
-                            http: trace.http,
-                            warp: trace.warp,
-                            reachable: true,
-                        };
+                        return (
+                            ChannelProbe {
+                                ip: trace.ip,
+                                latency_ms: rtt,
+                                colo: trace.colo,
+                                loc: trace.loc,
+                                tls: trace.tls,
+                                http: trace.http,
+                                warp: trace.warp,
+                                reachable: true,
+                            },
+                            cand_idx == 0,
+                        );
                     }
                 }
             }
         }
     }
 
-    // Fallback plain IP providers (bounded by remaining total deadline)
     for fallback in ["https://api.ipify.org", "https://ifconfig.me/ip"] {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
@@ -276,7 +309,12 @@ pub async fn probe_trace_channel(
         if let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(fallback).send()).await {
             if resp.status().is_success() {
                 let rem_body = deadline.saturating_duration_since(Instant::now());
-                if let Ok(Ok(text)) = tokio::time::timeout(rem_body.max(Duration::from_millis(300)), resp.text()).await {
+                if let Ok(Some(text)) = tokio::time::timeout(
+                    rem_body.max(Duration::from_millis(300)),
+                    read_bounded_text(resp, MAX_TRACE_BODY_BYTES),
+                )
+                .await
+                {
                     let ip = text.trim().to_string();
                     if is_valid_ip_str(&ip) {
                         let rtt = if measure_rtt {
@@ -284,23 +322,26 @@ pub async fn probe_trace_channel(
                         } else {
                             None
                         };
-                        return ChannelProbe {
-                            ip,
-                            latency_ms: rtt,
-                            colo: None,
-                            loc: None,
-                            tls: None,
-                            http: None,
-                            warp: None,
-                            reachable: true,
-                        };
+                        return (
+                            ChannelProbe {
+                                ip,
+                                latency_ms: rtt,
+                                colo: None,
+                                loc: None,
+                                tls: None,
+                                http: None,
+                                warp: None,
+                                reachable: true,
+                            },
+                            false,
+                        );
                     }
                 }
             }
         }
     }
 
-    ChannelProbe::unreachable()
+    (ChannelProbe::unreachable(), false)
 }
 
 struct CalibrateOpts {
@@ -390,12 +431,6 @@ async fn calibrate_live_get_rtt(
     }
 }
 
-/// Real-time spike-proof trace channel probe backed by a rolling `ChannelRttTracker`:
-/// - On a warm persistent HTTP/2 stream, a single ~196B trace GET verifies IP/colo AND measures 1-RTT.
-/// - On a cold socket (startup/wake/reset/node switch), req1 warms TCP+TLS and is NEVER emitted as RTT;
-///   instead 2 quick warm GETs bootstrap the tracker immediately.
-/// - On any suspect spike or sudden step drop, fires 1 immediate warm confirmation GET so isolated
-///   reconnects / retransmits NEVER spike the UI while genuine route shifts snap instantly.
 pub(crate) async fn probe_trace_channel_live(
     client: &Client,
     primary_url: &str,
@@ -403,9 +438,9 @@ pub(crate) async fn probe_trace_channel_live(
     tracker: &mut ChannelRttTracker,
     channel_tag: &str,
     burst_samples: usize,
-) -> ChannelProbe {
+) -> (ChannelProbe, bool) {
     let deadline = Instant::now() + LIVE_TRACE_TOTAL_BUDGET;
-    for trace_url in trace_url_candidates(primary_url) {
+    for (cand_idx, trace_url) in trace_url_candidates(primary_url).into_iter().enumerate() {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
             break;
@@ -413,7 +448,13 @@ pub(crate) async fn probe_trace_channel_live(
         let t0 = Instant::now();
         if let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(trace_url).send()).await {
             if resp.status().is_success() {
-                if let Ok(body) = resp.text().await {
+                let rem_body = deadline.saturating_duration_since(Instant::now());
+                if let Ok(Some(body)) = tokio::time::timeout(
+                    rem_body.max(Duration::from_millis(300)),
+                    read_bounded_text(resp, MAX_TRACE_BODY_BYTES),
+                )
+                .await
+                {
                     let first_ms = t0.elapsed().as_millis().max(1) as u64;
                     let trace = parse_cf_trace(&body);
                     if is_valid_ip_str(&trace.ip) {
@@ -431,23 +472,25 @@ pub(crate) async fn probe_trace_channel_live(
                         } else {
                             calibrate_live_get_rtt(client, trace_url, first_ms, tracker, CalibrateOpts { assume_warm, burst_samples, bootstrap_min: 2, deadline }).await;
                         }
-                        return ChannelProbe {
-                            ip: trace.ip,
-                            latency_ms: tracker.baseline_rtt(),
-                            colo: trace.colo,
-                            loc: trace.loc,
-                            tls: trace.tls,
-                            http: trace.http,
-                            warp: trace.warp,
-                            reachable: true,
-                        };
+                        return (
+                            ChannelProbe {
+                                ip: trace.ip,
+                                latency_ms: tracker.baseline_rtt(),
+                                colo: trace.colo,
+                                loc: trace.loc,
+                                tls: trace.tls,
+                                http: trace.http,
+                                warp: trace.warp,
+                                reachable: true,
+                            },
+                            cand_idx == 0,
+                        );
                     }
                 }
             }
         }
     }
 
-    // Fallback plain IP providers (bounded by remaining total deadline)
     for fallback in ["https://api.ipify.org", "https://ifconfig.me/ip"] {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
@@ -456,7 +499,13 @@ pub(crate) async fn probe_trace_channel_live(
         let t0 = Instant::now();
         if let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(fallback).send()).await {
             if resp.status().is_success() {
-                if let Ok(text) = resp.text().await {
+                let rem_body = deadline.saturating_duration_since(Instant::now());
+                if let Ok(Some(text)) = tokio::time::timeout(
+                    rem_body.max(Duration::from_millis(300)),
+                    read_bounded_text(resp, MAX_TRACE_BODY_BYTES),
+                )
+                .await
+                {
                     let ip = text.trim().to_string();
                     if is_valid_ip_str(&ip) {
                         let first_ms = t0.elapsed().as_millis().max(1) as u64;
@@ -469,23 +518,26 @@ pub(crate) async fn probe_trace_channel_live(
                         } else {
                             calibrate_live_get_rtt(client, fallback, first_ms, tracker, CalibrateOpts { assume_warm, burst_samples: 1, bootstrap_min: 1, deadline }).await;
                         }
-                        return ChannelProbe {
-                            ip,
-                            latency_ms: tracker.baseline_rtt(),
-                            colo: None,
-                            loc: None,
-                            tls: None,
-                            http: None,
-                            warp: None,
-                            reachable: true,
-                        };
+                        return (
+                            ChannelProbe {
+                                ip,
+                                latency_ms: tracker.baseline_rtt(),
+                                colo: None,
+                                loc: None,
+                                tls: None,
+                                http: None,
+                                warp: None,
+                                reachable: true,
+                            },
+                            false,
+                        );
                     }
                 }
             }
         }
     }
 
-    ChannelProbe::unreachable()
+    (ChannelProbe::unreachable(), false)
 }
 
 pub(crate) struct ApiWarmupState {
@@ -619,18 +671,21 @@ pub(crate) async fn sample_anthropic_api_live(
     (metrics, Some(warm))
 }
 
-/// Fast dual-channel gate verification for CLI/Desktop launch (<300ms typical)
+pub(crate) fn split_primary_edge_probe(proxy: &ChannelProbe, matched_primary: bool) -> ChannelProbe {
+    if matched_primary { proxy.clone() } else { ChannelProbe::unreachable() }
+}
+
 pub async fn quick_gate_probe(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
     let proxy_client = build_proxy_client(cfg, 5);
     let direct_client = build_direct_v4_client(5);
 
     match (proxy_client, direct_client) {
         (Ok(pc), Ok(dc)) => {
-            let (claude_edge, tun) = tokio::join!(
-                probe_trace_channel(&pc, "https://claude.ai/cdn-cgi/trace", false),
+            let ((proxy, matched_edge), tun) = tokio::join!(
+                probe_trace_channel_with_provenance(&pc, "https://claude.ai/cdn-cgi/trace", false),
                 probe_trace_channel(&dc, "https://1.1.1.1/cdn-cgi/trace", false)
             );
-            let proxy = claude_edge.clone();
+            let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
             (proxy, tun, claude_edge)
         }
         _ => {
@@ -689,5 +744,26 @@ mod tests {
         assert!(!is_valid_ip_str("45.77.12.34/bad"));
         assert!(!is_valid_ip_str("<html>error</html>"));
         assert_eq!(ChannelProbe::unreachable().ip, "无法连通");
+    }
+
+    #[test]
+    fn fallback_trace_answer_never_spoofs_claude_edge_probe() {
+        let fallback_proxy = ChannelProbe {
+            ip: "45.77.12.34".into(),
+            latency_ms: Some(42),
+            colo: Some("LAX".into()),
+            loc: Some("US".into()),
+            tls: Some("TLSv1.3".into()),
+            http: Some("http/2".into()),
+            warp: Some("off".into()),
+            reachable: true,
+        };
+        let verified_edge = super::split_primary_edge_probe(&fallback_proxy, true);
+        assert!(verified_edge.reachable);
+        assert_eq!(verified_edge.ip, "45.77.12.34");
+
+        let unverified_edge = super::split_primary_edge_probe(&fallback_proxy, false);
+        assert!(!unverified_edge.reachable);
+        assert_eq!(unverified_edge.ip, "无法连通");
     }
 }

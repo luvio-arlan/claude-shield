@@ -298,11 +298,12 @@ fn decode_chunked_complete(body: &[u8]) -> Option<Vec<u8>> {
             }
             return None;
         }
-        if rest.len() < size + 2 || &rest[size..size + 2] != b"\r\n" {
+        let end = size.checked_add(2)?;
+        if rest.get(size..end) != Some(b"\r\n") {
             return None;
         }
         out.extend_from_slice(&rest[..size]);
-        rest = &rest[size + 2..];
+        rest = &rest[end..];
     }
 }
 
@@ -373,6 +374,7 @@ fn send(c: &Controller, method: &str, path: &str, body: Option<&str>, timeout: D
                     }
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.to_string()),
         }
     }
@@ -470,10 +472,8 @@ pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>)
                 *g = None; // controller restarted / moved: rediscover once immediately
             }
             if let Some(fresh) = discover(cfg) {
-                if fresh != ctl {
-                    if let Ok((status, body)) = send(&fresh, method, path, body, IO_TIMEOUT) {
-                        return MihomoResponse { ok: (200..300).contains(&status), status, body, error: None };
-                    }
+                if let Ok((status, body)) = send(&fresh, method, path, body, IO_TIMEOUT) {
+                    return MihomoResponse { ok: (200..300).contains(&status), status, body, error: None };
                 }
             }
             MihomoResponse { ok: false, status: 0, body: String::new(), error: Some(e) }
@@ -549,6 +549,10 @@ mod tests {
         let sized = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
         assert_eq!(parse_response(sized), Some((204, Vec::new())));
         assert!(complete_enough(sized));
+        let overflow = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nabc\r\n0\r\n\r\n";
+        assert_eq!(parse_response(overflow), None);
+        let overflow2 = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffffe\r\nabc\r\n0\r\n\r\n";
+        assert_eq!(parse_response(overflow2), None);
     }
 
     #[test]

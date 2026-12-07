@@ -155,13 +155,15 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
 
-    if settings_path.exists() {
-        let orig_env = fs::read_to_string(config_dir.join("backup/settings.json.orig"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("env").and_then(|e| e.as_object()).cloned());
-        if let Ok(raw) = fs::read_to_string(&settings_path) {
-            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) {
+    let original = fs::read(config_dir.join("backup/settings.json.orig")).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok());
+    let mut preserve_backup = backup_meta.had_settings_file && original.is_none();
+    if preserve_backup {
+        warnings.push("无法读取原始终端配置，已保留备份目录".into());
+    } else if settings_path.try_exists().unwrap_or(true) {
+        let orig_env = original.as_ref().and_then(|v| v.get("env")).and_then(|env| env.as_object());
+        match fs::read(&settings_path).and_then(|bytes| Ok(serde_json::from_slice::<serde_json::Value>(&bytes)?)) {
+            Ok(mut val) if val.is_object() => {
                 let mut touched = false;
                 if let Some(obj) = val.as_object_mut() {
                     if let Some(env_obj) = obj.get_mut("env").and_then(|e| e.as_object_mut()) {
@@ -177,7 +179,7 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                             "DISABLE_BUG_COMMAND", "DISABLE_AUTOUPDATER",
                             "OTEL_SDK_DISABLED", "DO_NOT_TRACK",
                         ] {
-                            if let Some(prev) = orig_env.as_ref().and_then(|m| m.get(k)) {
+                            if let Some(prev) = orig_env.and_then(|m| m.get(k)) {
                                 if env_obj.get(k) != Some(prev) {
                                     env_obj.insert(k.to_string(), prev.clone());
                                     touched = true;
@@ -206,11 +208,21 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                     }
                 }
                 if touched {
-                    if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                        let _ = crate::fs_atomic::write_atomic(&settings_path, format!("{}\n", pretty).as_bytes(), 0o600);
+                    match serde_json::to_vec_pretty(&val).map_err(std::io::Error::from).and_then(|mut bytes| {
+                        bytes.push(b'\n');
+                        crate::fs_atomic::write_atomic(&settings_path, &bytes, 0o600)
+                    }) {
+                        Ok(()) => restored.push("已还原 ~/.claude/settings.json（恢复原有环境变量并清除注入项）".into()),
+                        Err(e) => {
+                            preserve_backup = true;
+                            warnings.push(format!("无法还原终端配置，已保留备份：{e}"));
+                        }
                     }
-                    restored.push("已还原 ~/.claude/settings.json（恢复原有环境变量并清除注入项）".to_string());
                 }
+            }
+            _ => {
+                preserve_backup = true;
+                warnings.push("当前终端配置无法读取或格式无效，已保留备份".into());
             }
         }
     }
@@ -327,7 +339,7 @@ if args.count >= 2 {
         }
     }
 
-    if config_dir.exists() && fs::remove_dir_all(config_dir).is_ok() {
+    if !preserve_backup && config_dir.exists() && fs::remove_dir_all(config_dir).is_ok() {
         restored.push("已清理 ~/.config/claude-guard 本地配置与缓存".to_string());
     }
 
@@ -338,7 +350,7 @@ if args.count >= 2 {
         }
     }
 
-    if restored.is_empty() {
+    if restored.is_empty() && warnings.is_empty() {
         restored.push("本机未发现残留的 Claude Shield 防护配置，系统已处于原始状态".to_string());
     }
 

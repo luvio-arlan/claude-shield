@@ -22,7 +22,9 @@ import {
   Zap,
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
-import { APP_SHORT_VERSION, type ThemePreference } from "@/types/core";
+import { APP_SHORT_VERSION, formatBytes, type ThemePreference } from "@/types/core";
+import { UpdateHighlights } from "@/components/ui/UpdateHighlights";
+import { UsageGuardSettingsCard } from "./UsageGuardCards";
 import {
   ShieldAnnouncementBanner,
   ShieldCard,
@@ -45,6 +47,7 @@ export function DashboardSettingsSection() {
   const fwOn = fw?.active ?? false;
   const hasArtifact = Boolean(fw && (fw.anchor_file_exists || fw.pf_conf_hooked || fw.launch_daemon_installed || fw.active));
   const ruleCount = fw?.active_rules_count ?? 0;
+  const available = shield.updatePhase.kind === "available" ? shield.updatePhase.info : null;
 
   return (
     <div className="space-y-4.5">
@@ -64,30 +67,31 @@ export function DashboardSettingsSection() {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <span className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
-                    发现新版本 {shield.updatePhase.info.tag_name}
+                    {shield.updatePhase.info.title || `发现新版本 ${shield.updatePhase.info.tag_name}`}
                   </span>
-                  <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>
-                    当前 {APP_SHORT_VERSION}
+                  <span className="font-mono-num rounded-full bg-[var(--recessed-tray)] px-2 text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                    {APP_SHORT_VERSION} → {shield.updatePhase.info.tag_name}
                   </span>
+                  {shield.updatePhase.info.installer_size !== undefined && shield.updatePhase.info.installer_size > 0 && (
+                    <small>{formatBytes(shield.updatePhase.info.installer_size)}</small>
+                  )}
                 </div>
                 <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--label-color)" }}>
                   {shield.updatePhase.kind === "downloading"
                     ? `正在下载安装包… ${Math.round(shield.updatePhase.progress * 100)}%`
                     : shield.updatePhase.kind === "installing"
                       ? shield.updatePhase.stage
-                      : shield.updatePhase.info.notes_summary}
+                      : shield.updatePhase.info.highlights?.length
+                        ? `共 ${shield.updatePhase.info.highlights.length} 项更新 · 自动校验 SHA-256 后安全替换`
+                        : shield.updatePhase.info.notes_summary}
                 </p>
               </div>
-              {shield.updatePhase.kind === "available" ? (
-                <ShieldPrimaryButton
-                  title="立即更新"
-                  height={34}
-                  onClick={() => {
-                    if (shield.updatePhase.kind === "available") {
-                      void shield.installUpdate(shield.updatePhase.info);
-                    }
-                  }}
-                />
+              {available ? (
+                <>
+                  <ShieldSecondaryButton title="完整日志" onClick={() => window.open(available.html_url, "_blank", "noopener,noreferrer")} />
+                  <ShieldPrimaryButton title={available.download_url ? "立即更新" : "前往下载"}
+                    height={34} onClick={() => void shield.installUpdate(available)} />
+                </>
               ) : (
                 <ShieldSecondaryButton
                   title="查看更新进度"
@@ -97,6 +101,7 @@ export function DashboardSettingsSection() {
                 />
               )}
             </div>
+            <UpdateHighlights highlights={available?.highlights} />
             {(shield.updatePhase.kind === "downloading" ||
               shield.updatePhase.kind === "installing") && (
               <button
@@ -123,7 +128,8 @@ export function DashboardSettingsSection() {
           detail={shield.updatePhase.message}
           tone="warn"
           actionTitle="重试"
-          onAction={() => void shield.checkForUpdates()}
+          onAction={() => void shield.checkForUpdates(true)}
+          onDismiss={shield.dismissUpdateError}
         />
       ) : null}
 
@@ -239,6 +245,8 @@ export function DashboardSettingsSection() {
           </span>
         </div>
       </ShieldCard>
+
+      <UsageGuardSettingsCard />
 
       {/* Same-Country Node Failover */}
       <ShieldCard padding="p-0">

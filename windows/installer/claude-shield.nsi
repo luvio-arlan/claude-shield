@@ -5,6 +5,8 @@ RequestExecutionLevel admin
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
+!insertmacro GetParameters
+!insertmacro GetOptions
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeShield"
 !define WEBVIEW_KEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -244,6 +246,14 @@ Section "$(MainSection)"
     DetailPrint "$(ServiceWarning) (exit: $0)"
     IfSilent +2
       MessageBox MB_OK|MB_ICONEXCLAMATION "$(ServiceWarning)"
+  ${EndIf}
+
+  ; Relaunch via Explorer (medium integrity) only on in-app auto-update (`/S /SILENT`), never bare CI `/S`.
+  ClearErrors
+  ${GetParameters} $R0
+  ${GetOptions} $R0 "/SILENT" $R1
+  ${IfNot} ${Errors}
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\Claude Shield.exe"'
   ${EndIf}
 SectionEnd
 

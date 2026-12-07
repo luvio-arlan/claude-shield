@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { UpdateHighlights } from "@/components/ui/UpdateHighlights";
 import { ArrowDownToLine, ExternalLink, Minimize2, RotateCw } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import {
@@ -196,6 +197,7 @@ export function AppUpdateView({
           {subtitle}
         </p>
 
+        {phase.kind === "available" && <UpdateHighlights highlights={phase.info.highlights} />}
         {targetTag && (
           <div
             className="font-mono-num mt-2 text-[11.5px] font-medium tracking-[0.01em]"

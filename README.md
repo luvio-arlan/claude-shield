@@ -2,7 +2,7 @@
 
 <h1 align="center">Claude Shield</h1>
 <p align="center">
-  <strong>macOS 本地网络一致性诊断、进程环境隔离与 Fail-Closed 出口闸门工具（Rust + Swift · MIT）</strong>
+  <strong>macOS &amp; Windows x64 本地网络一致性诊断、进程环境隔离与 Fail-Closed 出口闸门工具（Rust + Swift / Tauri · MIT）</strong>
 </p>
 
 > [!NOTE]
@@ -17,18 +17,18 @@ Claude Desktop / Claude Code CLI / Aegis (WebKit)
   0ms Fail-Closed 本地闸门 (127.0.0.1:17897 · 16 KiB TLS 对齐缓冲 · 漂移即 TCP RST)
         │
         ├──▶ 用户本地上游端口 (:7897) ──▶ 实测一致出口
-        └──▶ macOS pf 内核锚点 ──▶ 放行前阻断全球 IPv6 / 用户态 QUIC / WebRTC / 明文 DNS 旁路
+        └──▶ macOS pf / Windows WFP 内核防旁路 ──▶ 放行前阻断全球 IPv6 / QUIC / WebRTC / 明文 DNS 旁路
 ```
 
-## 核心能力（macOS Apple Silicon）
+## 核心能力（macOS Apple Silicon & Windows x64）
 
 | 模块 | 实现 | 说明 |
 |---|---|---|
 | **0ms Fail-Closed 出口闸门** | Rust Tokio 单线程反应堆 | 启动前与唤醒后强制核验出口；路由漂移或休眠切换时 `SO_LINGER(1,0)` 毫秒级断流，兼顾实时语音 WebSocket 低抖动与零泄漏。 |
-| **内核级协议防旁路** | macOS `pf` 独立锚点 | 在放行前拦截全局 IPv6、用户态 QUIC（UDP/443）、WebRTC STUN/TURN 与物理网卡 DoH/DNS 旁路，规则透明可查、支持一键无损还原。 |
-| **Aegis 独立沙箱浏览器** | macOS 14+ 原生 WebKit | 单一引擎零 JS 注入：进程池级时区覆盖、系统级语言锁定、`allowFailover = false` 绑定闸门、C++ 内容拦截器，按工作区隔离 Cookie。 |
-| **多工作区与环境重置** | Rust 原子写入 + 独立启动器 | 独立管理桌面端、CLI 与浏览器工作区（支持串行切换）；环境重置清理历史缓存并保留 `CLAUDE.md` / `skills/` 等个人资产。 |
-| **网络体检与自查更新** | 4 源加权 + Hampel-MAD RTT | 出口质量体检与双通道 EDNS 泄露验证；本地进程与调用频次自查（API Key 自动放行）；GitHub Releases SHA-256 校验自动更新。 |
+| **内核级协议防旁路** | macOS `pf` / Windows WFP 服务 | 在放行前拦截全局 IPv6、用户态 QUIC（UDP/443）、WebRTC STUN/TURN 与物理网卡 DoH/DNS 旁路，规则透明可查、支持一键无损还原。 |
+| **Aegis 独立沙箱浏览器** | WebKit (macOS) / WebView2 (Win) | 单一引擎零 JS 注入：引擎级时区覆盖、系统级语言锁定、强制绑定闸门、本地防探测拦截器，按工作区隔离 Cookie 与无痕容器。 |
+| **多工作区与环境重置** | Rust 原子写入 + 独立工作区 | 独立管理桌面端、CLI 与浏览器工作区（支持串行切换与共用出口）；环境重置清理历史缓存并保留 `CLAUDE.md` / `skills/` 等个人资产。 |
+| **网络体检与双端自动更新** | 4 源加权 + Hampel-MAD RTT | 出口质量体检与双通道 EDNS 泄露验证；双端本地进程与调用频次自查（API Key 自动放行）；GitHub Releases SHA-256 校验自动更新。 |
 
 ## 能力边界：只做一件事——本地网络与运行环境配置
 
@@ -41,7 +41,7 @@ Claude Desktop / Claude Code CLI / Aegis (WebKit)
 
 ## 快速开始与命令行
 
-> 源码构建需 Rust 工具链与 Xcode 命令行工具（当前仅维护 macOS 发布；`windows/` 保留跨平台适配供后续迁移，`mobile/` 已冻结归档）。
+> macOS 源码构建需 Rust 与 Xcode 命令行工具，Windows x64 构建需 Rust、pnpm 与 NSIS（见 `windows/installer/build-release.ps1`；`mobile/` 已冻结归档）。
 
 ```bash
 ./scripts/check.sh              # 统一质量门禁（Guardrails / Rust clippy & tests / Swift typecheck）

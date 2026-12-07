@@ -9,7 +9,7 @@
 
 #[cfg(unix)] use crate::aegis_install::is_real_home;
 use crate::config::ShieldConfig;
-use crate::profiles::{active_profile, desktop_user_data_dir, load_profiles, IdentityProfile};
+use crate::profiles::{active_profile, desktop_user_data_dir, IdentityProfile};
 use crate::space_purify::{
     claude_json_backup_paths, compute_contamination_score, load_last_purified_ip,
     load_pending_webkit_purges, measure_path_stats, primary_cli_aux_paths, scan_headline,
@@ -45,14 +45,12 @@ const AUDITED_ENV_VARS: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
 ];
 
-pub fn resolve_target_profile(cfg: &ShieldConfig, profile_id: Option<&str>) -> IdentityProfile {
-    let store = load_profiles(cfg);
-    if let Some(id) = profile_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(found) = store.profiles.into_iter().find(|p| p.id == id) {
-            return found;
-        }
-    }
-    active_profile(cfg)
+pub fn try_resolve_target_profile(cfg: &ShieldConfig, profile_id: Option<&str>) -> Result<IdentityProfile, String> {
+    let Some(id) = profile_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return Ok(active_profile(cfg));
+    };
+    crate::profiles::load_profiles_strict(cfg)?.profiles.into_iter().find(|p| p.id == id)
+        .ok_or_else(|| "未找到指定的身份空间".into())
 }
 
 pub fn cli_dir_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) -> PathBuf {
@@ -91,7 +89,13 @@ pub fn keychain_services_for_profile(cfg: &ShieldConfig, profile: &IdentityProfi
 }
 
 pub fn scan_space_traces(cfg: &ShieldConfig, profile_id: Option<&str>) -> PurifyScanReport {
-    let profile = resolve_target_profile(cfg, profile_id);
+    let profile = match try_resolve_target_profile(cfg, profile_id) {
+        Ok(profile) => profile,
+        Err(headline) => return PurifyScanReport {
+            profile_id: profile_id.unwrap_or_default().trim().into(), profile_name: "未知空间".into(),
+            headline, risk_grade: "unknown".into(), ..Default::default()
+        },
+    };
     let (aegis_cat, aegis_bookmark_count) = scan_aegis_category(cfg, &profile);
     let desktop_cat = scan_desktop_category(cfg, &profile);
     let (cli_cat, preservable_assets) = scan_cli_category(cfg, &profile);

@@ -37,6 +37,10 @@ final class AppUpdateOverlayState: ObservableObject {
             tagName: nextTag,
             title: "Claude Shield \(nextTag)",
             notesSummary: "包含最新安全防护优化与流光体验升级",
+            highlights: [
+                AppUpdateHighlight(title: "优化本地防护网关与唤醒恢复速度", detail: "缩短休眠唤醒后的网络校准等待时间"),
+                AppUpdateHighlight(title: "改进应用内自动更新与更新说明排版", detail: "分条展示核心改动，检查状态实时同步")
+            ],
             htmlURL: fallbackURL,
             zipDownloadURL: nil,
             zipAssetName: nil,
@@ -297,6 +301,36 @@ struct AppUpdateView: View {
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundColor(palette.subtleLabelColor.opacity(0.88))
                     .padding(.top, 7)
+
+                if !info.highlights.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(info.highlights.prefix(3).enumerated()), id: \.offset) { _, item in
+                            HStack(alignment: .top, spacing: 8) {
+                                Circle()
+                                    .fill(palette.titaniumAccent.opacity(0.75))
+                                    .frame(width: 4.5, height: 4.5)
+                                    .padding(.top, 5.5)
+                                Text(item.title)
+                                    .font(ShieldType.captionRegular)
+                                    .foregroundColor(palette.labelColor)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: 420, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(palette.recessedTray.opacity(palette.isDark ? 0.55 : 0.72))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.cardBorder, lineWidth: 0.75)
+                    )
+                    .padding(.top, 14)
+                }
             }
 
             if case .failed = effectivePhase {

@@ -1,12 +1,4 @@
-//! 身份空间 — entering a space is ONE fail-closed transaction with automatic return:
-//!   begin    → refuse if another switch is in flight, remember the node the proxy uses now,
-//!              PAUSE the gate (the radar never auto-reopens a pause), close the old space's
-//!              Claude Desktop + Aegis, make the target space active, select its bound node;
-//!   verify   → three-point probe until the target's exit verifies (≤ `VERIFY_BUDGET`), then
-//!              reopen and remember when this space last verified;
-//!   rollback → the target never verified: make the previous space active again, put the old
-//!              node back, verify it and reopen — or trip so the normal radar flow takes over.
-//! A crash mid-switch leaves the in-flight marker; the app calls `rollback` on next launch.
+//! Crash-recoverable identity switches: pause, change route, verify or roll back.
 
 use crate::config::ShieldConfig;
 use crate::gate_ipc::send_gate_control;
@@ -169,18 +161,41 @@ fn bound_selection(p: &IdentityProfile) -> Option<(String, String)> {
     }
 }
 
+pub(crate) fn acquire_route_op_lock(cfg: &ShieldConfig) -> Result<fs::File, String> {
+    let lock = crate::platform::open_private_lock(&cfg.config_dir.join("route-op.lock")).map_err(|e| e.to_string())?;
+    lock.try_lock().map_err(|e| format!("无法锁定路由操作：{e}"))?;
+    Ok(lock)
+}
+
 pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
+    let _route = match acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(e) => return outcome(cfg, false, "failed", e, ("", ""), (None, None)),
+    };
     let store = load_profiles(cfg);
     let Some(target) = profile(&store, to_id.trim()) else {
         return outcome(cfg, false, "failed", "没有找到这个身份空间".into(), ("", ""), (None, None));
     };
     let from = profile(&store, &store.active_profile_id).unwrap_or_else(|| target.clone());
     let names = (from.name.as_str(), target.name.as_str());
+    if crate::space_exit::probe_in_progress(cfg) || load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
+        return outcome(cfg, false, "failed", "上一次切换还没完成，请稍等几秒再试".into(), names, (None, None));
+    }
+    let path = cfg.config_dir.join(INFLIGHT_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => {
+            if serde_json::from_slice::<SpaceSwitchInflight>(&bytes).is_ok() {
+                return outcome(cfg, false, "failed", "上一次切换还没完成".into(), names, (None, None));
+            }
+            if let Err(e) = fs::remove_file(&path) {
+                return outcome(cfg, false, "failed", e.to_string(), names, (None, None));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return outcome(cfg, false, "failed", e.to_string(), names, (None, None)),
+    }
     if target.id == from.id {
         return outcome(cfg, true, "verified", format!("你已经在「{}」里了", target.name), names, (Some(target.expected_ip.clone()), None));
-    }
-    if load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
-        return outcome(cfg, false, "failed", "上一次切换还没完成，请稍等几秒再试".into(), names, (None, None));
     }
 
     // Remember what the proxy uses NOW so a failed entry can put it back exactly.
@@ -193,21 +208,10 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
         prev_node,
         started_at: crate::shield_events::now_ts(),
     };
-    let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
-    let marker_json = serde_json::to_string(&marker).unwrap_or_default();
-    let inflight_path = cfg.config_dir.join(INFLIGHT_FILE);
-    let created_lock = {
-        use std::io::Write;
-        crate::platform::create_private_new(&inflight_path, 0o600)
-            .and_then(|mut f| f.write_all(marker_json.as_bytes()))
-    };
-    if let Err(e) = created_lock {
-        let msg = if e.kind() == std::io::ErrorKind::AlreadyExists {
-            "上一次切换还没完成，请稍等几秒再试".into()
-        } else {
-            "无法记录切换状态，已取消".into()
-        };
-        return outcome(cfg, false, "failed", msg, names, (None, None));
+    let written = serde_json::to_vec(&marker).map_err(std::io::Error::from)
+        .and_then(|bytes| crate::fs_atomic::write_atomic(&path, &bytes, 0o600));
+    if let Err(e) = written {
+        return outcome(cfg, false, "failed", format!("无法记录切换状态：{e}"), names, (None, None));
     }
     if cfg.gate_enabled {
         if let Err(e) = send_gate_control(cfg, "pause", Some(PAUSE_REASON)) {
@@ -220,7 +224,6 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
 
     let switched = switch_active_profile_paused(cfg, &target.id);
     if !switched.ok {
-        // Nothing changed on disk: put the gate back the way the radar expects it.
         let _ = send_gate_control(cfg, "trip", Some("ip_drift"));
         clear_inflight(cfg);
         return outcome(cfg, false, "failed", switched.message, names, (None, None));
@@ -248,7 +251,7 @@ pub fn verify_active_exit(base_cfg: &ShieldConfig, budget: Duration) -> (bool, O
     loop {
         let cfg = ShieldConfig::from_home(base_cfg.home_dir.clone());
         let left = deadline.saturating_duration_since(Instant::now());
-        let reset = first;
+        let reset = !first;
         first = false;
         let probes: Option<(ChannelProbe, ChannelProbe, ChannelProbe)> = rt.block_on(async {
             tokio::time::timeout(left.max(Duration::from_secs(2)), pool.probe_gate(&cfg, reset))
@@ -308,12 +311,18 @@ pub fn rollback(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     let store = load_profiles(cfg);
     let to_name = profile(&store, &marker.to_id).map(|p| p.name).unwrap_or_default();
     let (expected, attempted) = (profile(&store, &marker.to_id).map(|p| p.expected_ip), to_name.clone());
-    let Some(from) = profile(&store, &marker.from_id).or_else(|| store.profiles.first().cloned()) else {
+    let Some(from) = profile(&store, &marker.from_id) else {
+        let _ = send_gate_control(cfg, "trip", Some("ip_drift"));
         clear_inflight(cfg);
         return outcome(cfg, false, "failed", "没有可以返回的身份空间".into(), ("", &attempted), (expected, None));
     };
     close_space_apps(cfg);
-    let _ = switch_active_profile_paused(cfg, &from.id);
+    let switched = switch_active_profile_paused(cfg, &from.id);
+    if !switched.ok {
+        let _ = send_gate_control(cfg, "trip", Some("ip_drift"));
+        clear_inflight(cfg);
+        return outcome(cfg, false, "failed", switched.message, (&from.name, &attempted), (expected, None));
+    }
     match (marker.prev_group.as_deref(), marker.prev_node.as_deref(), bound_selection(&from)) {
         (Some(g), Some(n), _) => {
             let _ = select_node(cfg, g, n);
@@ -326,8 +335,7 @@ pub fn rollback(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
     let (ok, _) = verify_active_exit(&fresh, Duration::from_secs(10));
     let names = (from.name.as_str(), attempted.as_str());
-    if ok {
-        let _ = send_gate_control(&fresh, "open", None);
+    if ok && send_gate_control(&fresh, "open", None).is_ok() {
         clear_inflight(cfg);
         remember_verified(cfg, &from.id);
         if !from.expected_ip.is_empty() && from.expected_ip != "未配置" {
@@ -338,7 +346,7 @@ pub fn rollback(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
         // Hand over to the radar: it reopens only after a verified exit.
         let _ = send_gate_control(&fresh, "trip", Some("ip_drift"));
         clear_inflight(cfg);
-        outcome(cfg, false, "returned", format!("已回到「{}」，它的出口暂时没通过核验，保持断开，恢复后会自动放行", from.name), names, (expected, None))
+        outcome(cfg, false, "returned", format!("已回到「{}」，无法确认访问已恢复，保持断开，恢复后会自动放行", from.name), names, (expected, None))
     }
 }
 
@@ -352,6 +360,24 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&home).expect("mkdir");
         (ShieldConfig::from_home(home.clone()), home)
+    }
+
+    #[test]
+    fn shared_route_lock_blocks_all_starters_and_invalid_marker_is_recoverable() {
+        let (cfg, home) = temp_cfg("route-lock");
+        let lock = acquire_route_op_lock(&cfg).unwrap();
+        assert!(!begin(&cfg, "primary").ok);
+        assert!(crate::node_switch_exec::begin(&cfg, "g", "a", "b", "US").message.contains("锁定"));
+        assert!(crate::space_exit::measure(&cfg, None, 7897, None, None).message.contains("锁定"));
+        drop(lock);
+        let path = cfg.config_dir.join(INFLIGHT_FILE);
+        fs::write(&path, "{").unwrap();
+        assert!(begin(&cfg, "primary").ok && !path.exists());
+        let marker = SpaceSwitchInflight { from_id: "primary".into(), to_id: "other".into(), prev_group: None, prev_node: None, started_at: 0 };
+        fs::write(path, serde_json::to_vec(&marker).unwrap()).unwrap();
+        fs::write(cfg.config_dir.join("profiles.json"), "{").unwrap();
+        assert!(!rollback(&cfg).ok);
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -373,6 +399,7 @@ mod tests {
         let marker = SpaceSwitchInflight { from_id: "primary".into(), to_id: target.clone(), prev_group: None, prev_node: None, started_at: 0 };
         fs::create_dir_all(&cfg.config_dir).expect("cfg dir");
         fs::write(cfg.config_dir.join(INFLIGHT_FILE), serde_json::to_string(&marker).expect("json")).expect("write");
+        assert!(!begin(&cfg, "primary").ok);
         let busy = begin(&cfg, &target);
         assert!(!busy.ok && busy.message.contains("还没完成"));
         assert_eq!(load_profiles(&cfg).active_profile_id, created.store.active_profile_id);

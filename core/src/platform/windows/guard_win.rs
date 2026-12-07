@@ -6,6 +6,7 @@ use crate::{
     profiles,
 };
 use std::{fs, io, path::PathBuf, process::Command};
+use windows_sys::Win32::{Foundation::{HWND, LPARAM}, UI::WindowsAndMessaging::*};
 pub const DESKTOP_LOCALE_PINNED_ACTION: &str = "已将 Claude 桌面版语言设为美国英语";
 fn shortcuts(cfg: &ShieldConfig) -> [(PathBuf, PathBuf); 2] {
     let vault = cfg.config_dir.join("vault/shortcuts");
@@ -143,6 +144,7 @@ pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
         .join("settings.json");
     let (sandbox_enabled, telemetry_disabled) = crate::guard::read_settings_flags_cached(&settings);
     LocalDefenseAudit {
+        usage: crate::usage_guard::evaluate(cfg, &p),
         oauth_locked: super::aegis_win::oauth_registered(cfg),
         original_hidden: !exposed && shortcuts.iter().any(|(_, b)| b.exists()),
         original_app_exposed: exposed,
@@ -175,14 +177,45 @@ pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
         gate_mode: gate.mode,
         pf_guard_configured: crate::aegis_install::is_real_home(cfg)
             && super::wfp_client::is_pf_kernel_verified(),
-        usage: crate::usage_guard::UsageReport::default(),
+    }
+}
+fn restore_desktop_window(pid: u32) -> bool {
+    struct Search {
+        pid: u32,
+        window: HWND,
+    }
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
+        // EnumWindows calls synchronously with the stack-owned search below.
+        let search = unsafe { &mut *(data as *mut Search) };
+        let mut owner_pid = 0;
+        unsafe { GetWindowThreadProcessId(window, &mut owner_pid) };
+        if owner_pid == search.pid && unsafe { GetWindowTextLengthW(window) } > 0
+            && unsafe { GetWindow(window, GW_OWNER) }.is_null() {
+            if unsafe { IsWindowVisible(window) } != 0 {
+                search.window = window;
+                return 0;
+            }
+            if search.window.is_null() {
+                search.window = window;
+            }
+        }
+        1
+    }
+    let mut search = Search { pid, window: std::ptr::null_mut() };
+    unsafe {
+        EnumWindows(Some(visit), (&mut search as *mut Search) as LPARAM);
+        if search.window.is_null() {
+            return false;
+        }
+        ShowWindow(search.window, SW_RESTORE);
+        SetForegroundWindow(search.window) != 0
     }
 }
 pub fn spawn_hardened_claude_desktop(
     cfg: &ShieldConfig,
     verified_ip: Option<&str>,
 ) -> LaunchDesktopOutcome {
-    let launch = || -> Result<u32, String> {
+    let launch = || -> Result<LaunchDesktopOutcome, String> {
         if !cfg.is_ip_configured() || !cfg.gate_enabled || !crate::aegis_install::is_real_home(cfg)
         {
             return Err("当前配置无法安全启动桌面版".into());
@@ -196,10 +229,20 @@ pub fn spawn_hardened_claude_desktop(
         {
             return Err("保护通道尚未核验".into());
         }
-        let exe = find_claude_desktop_exe(&cfg.home_dir).ok_or("未检测到 Claude 桌面版")?;
-        if !proc_win::find_all_claude_desktop_bundle_pids().is_empty() {
-            return Err("请先关闭正在运行的桌面版，再通过保护通道启动".into());
+        let existing = proc_win::inspect_claude_processes_ports(&[gate.gate_port]);
+        if !existing.desktop_pids.is_empty() {
+            let pid = existing.desktop_pid.as_deref().and_then(|s| s.parse().ok());
+            if pid.is_none() || !existing.desktop_proxy_bound || !existing.desktop_bypass_locked
+                || !existing.desktop_quic_disabled || !existing.desktop_webrtc_locked {
+                return Err("检测到未受保护的 Claude 桌面版正在运行，请先关闭后再通过保护通道启动".into());
+            }
+            let ok = pid.is_some_and(restore_desktop_window);
+            return Ok(LaunchDesktopOutcome {
+                ok, already_running: true, pid,
+                message: if ok { "已将受保护的 Claude 桌面版切至前台" } else { "受保护的 Claude 桌面版正在运行，未能将窗口切至前台" }.into(),
+            });
         }
+        let exe = find_claude_desktop_exe(&cfg.home_dir).ok_or("未检测到 Claude 桌面版")?;
         ensure_desktop_locale_pin(cfg)?;
         let mut cmd = Command::new(exe);
         crate::guard::apply_hardened_env(&mut cmd, cfg);
@@ -217,20 +260,18 @@ pub fn spawn_hardened_claude_desktop(
         if let Some(dir) = profiles::desktop_user_data_dir(cfg, &profiles::active_profile(cfg)) {
             cmd.arg(format!("--user-data-dir={}", dir.display()));
         }
-        cmd.spawn().map(|c| c.id()).map_err(|e| e.to_string())
-    };
-    match launch() {
-        Ok(pid) => LaunchDesktopOutcome {
+        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(LaunchDesktopOutcome {
             ok: true,
             already_running: false,
-            pid: Some(pid),
+            pid: Some(child.id()),
             message: "已启动受保护的桌面版".into(),
-        },
-        Err(message) => LaunchDesktopOutcome {
-            ok: false,
-            already_running: false,
-            pid: None,
-            message,
-        },
-    }
+        })
+    };
+    launch().unwrap_or_else(|message| LaunchDesktopOutcome {
+        ok: false,
+        already_running: false,
+        pid: None,
+        message,
+    })
 }

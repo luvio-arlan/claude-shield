@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -69,6 +69,7 @@ export function SpacePurifySheet({
   const [selectedNode, setSelectedNode] = useState<string | null>(profile.mihomo_node);
   const [measuredExit, setMeasuredExit] = useState<SpaceExitMeasurement | null>(null);
   const [isMeasuring, setIsMeasuring] = useState(false);
+  const measurementId = useRef(0);
   const [exitApplied, setExitApplied] = useState(false);
   const [exitFeedback, setExitFeedback] = useState<string | null>(null);
 
@@ -97,8 +98,9 @@ export function SpacePurifySheet({
   }, [profile.id]);
 
   const previousIP = execReport?.previous_expected_ip ?? scanReport?.last_purified_from_ip ?? scanReport?.expected_ip ?? profile.expected_ip;
-  const isMeasuredFresh = Boolean(measuredExit?.ok && measuredExit.exit_ip && measuredExit.exit_ip !== previousIP);
-  const isMeasuredSame = Boolean(measuredExit?.ok && previousIP && measuredExit.exit_ip === previousIP);
+  const isMeasuredSame = Boolean(measuredExit?.ok && ((previousIP && measuredExit.exit_ip === previousIP) || measuredExit.burned_match === "exact"));
+  const isMeasuredSubnetBurned = Boolean(measuredExit?.ok && measuredExit.burned_match === "subnet24");
+  const isMeasuredFresh = Boolean(measuredExit?.ok && measuredExit.exit_ip && !isMeasuredSame && !isMeasuredSubnetBurned);
 
   const resolvedGroup =
     (selectedGroup && shield.groupNodes[selectedGroup] ? selectedGroup : null) ??
@@ -139,9 +141,18 @@ export function SpacePurifySheet({
     }
   };
 
-  const measureCandidate = async (group: string | null, node: string | null) => {
-    setIsMeasuring(true);
+  const invalidateMeasurement = () => {
+    ++measurementId.current;
+    setMeasuredExit(null);
+    setCheckedNewIP(false);
     setExitFeedback(null);
+    setIsMeasuring(false);
+  };
+
+  const measureCandidate = async (group: string | null, node: string | null) => {
+    invalidateMeasurement();
+    const id = measurementId.current;
+    setIsMeasuring(true);
     try {
       const res = (await bridge.space_action({
         action: "measure",
@@ -150,23 +161,30 @@ export function SpacePurifySheet({
         c: node,
         d: profile.id,
       })) as SpaceExitMeasurement | null;
+      if (id !== measurementId.current) return;
+      if (res?.ok && res.proxy_port !== profile.proxy_port) {
+        setExitFeedback("检测端口已变化，请重新核验出口。");
+        return;
+      }
       setMeasuredExit(res);
       if (!res || !res.ok) {
         setExitFeedback(res?.message || "该节点未能通过出口校验，请换另一个支持地区的节点。");
-      } else if (previousIP && res.exit_ip === previousIP) {
-        setExitFeedback(`当前测出的出口仍是旧号使用过的 ${res.exit_ip}，建议在代理里换一个全新节点再测一次。`);
+      } else if ((previousIP && res.exit_ip === previousIP) || res.burned_match === "exact") {
+        setExitFeedback(res.burned_detail || `当前出口 ${res.exit_ip} 与近期重置记录相同，建议更换独立出口。`);
+      } else if (res.burned_match === "subnet24") {
+        setExitFeedback(res.burned_detail || `当前出口 ${res.exit_ip} 与近期重置出口同属 /24 网段，建议更换不同网段的出口。`);
       } else {
         setCheckedNewIP(true);
       }
     } catch {
-      setExitFeedback("暂时无法探测出口，请检查代理软件是否正在运行。");
+      if (id === measurementId.current) setExitFeedback("暂时无法探测出口，请检查代理软件是否正在运行。");
     } finally {
-      setIsMeasuring(false);
+      if (id === measurementId.current) setIsMeasuring(false);
     }
   };
 
   const applyRotatedExit = async () => {
-    if (!measuredExit?.ok || !measuredExit.exit_ip) return;
+    if (!measuredExit?.ok || !measuredExit.exit_ip || isMeasuredSame || isMeasuring) return;
     const out = await shield.upsertProfile({
       id: profile.id,
       name: profile.name,
@@ -179,7 +197,7 @@ export function SpacePurifySheet({
     });
     if (out.ok) {
       setExitApplied(true);
-      setCheckedNewIP(true);
+      setCheckedNewIP(isMeasuredFresh);
       soundEngine.play("successChime");
       setStage(3);
     } else {
@@ -339,7 +357,7 @@ export function SpacePurifySheet({
                     background: "var(--recessed-tray)",
                     borderColor: isMeasuredFresh
                       ? "var(--safe-green-border)"
-                      : isMeasuredSame
+                      : isMeasuredSame || isMeasuredSubnetBurned
                         ? "var(--warn-amber-border)"
                         : "transparent",
                   }}
@@ -386,6 +404,7 @@ export function SpacePurifySheet({
                       allowUnbound={false}
                       isLoading={shield.isLoadingGroups}
                       onSelectGroup={(g) => {
+                        invalidateMeasurement();
                         setSelectedGroup(g);
                         setSelectedNode(null);
                       }}
@@ -393,6 +412,7 @@ export function SpacePurifySheet({
                         setSelectedGroup(resolvedGroup);
                         setSelectedNode(n);
                         if (n) void measureCandidate(resolvedGroup, n);
+                        else invalidateMeasurement();
                       }}
                       onRefreshNodes={() => void shield.refreshSelectorGroups()}
                     />
@@ -425,7 +445,7 @@ export function SpacePurifySheet({
               {exitFeedback && (
                 <ShieldAnnouncementBanner
                   icon={<AlertTriangle className="h-4 w-4" />}
-                  title={isMeasuredSame ? "出口与净尘前相同" : "出口核验提示"}
+                  title={isMeasuredSame ? "近期已重置出口" : isMeasuredSubnetBurned ? "同 /24 网段提醒" : "出口核验提示"}
                   detail={exitFeedback}
                   tone="warn"
                 />
@@ -537,9 +557,9 @@ export function SpacePurifySheet({
             <>
               <ShieldGhostButton title="暂缓更换，先看清单" onClick={() => setStage(3)} />
               <ShieldPrimaryButton
-                title={isMeasuredFresh ? "绑定这个全新出口" : "先探测全新出口"}
+                title={isMeasuredSame ? "不能复用旧出口，请换节点" : isMeasuredSubnetBurned ? "仍要绑定这个同段出口" : isMeasuredFresh ? "绑定这个全新出口" : "先探测全新出口"}
                 icon={<ShieldCheck className="h-3.5 w-3.5" />}
-                disabled={!measuredExit?.ok || isMeasuring}
+                disabled={!measuredExit?.exit_ip || !measuredExit.ok || isMeasuredSame || isMeasuring}
                 height={34}
                 onClick={() => void applyRotatedExit()}
               />

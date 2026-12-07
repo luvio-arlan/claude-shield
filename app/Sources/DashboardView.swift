@@ -157,6 +157,9 @@ struct ShieldDashboardView: View {
             if nav.selectedSection == .purity && (vm.purity == nil || vm.purity?.needsRecoveryRefresh(against: vm.snapshot) == true) {
                 vm.refreshPurity(silent: true)
             }
+            if nav.selectedSection == .settings {
+                vm.checkForUpdatesIfStale(minInterval: ShieldViewModel.settingsOpenRecheckInterval)
+            }
             vm.refreshProtectionStatus()
         }
         .onChange(of: nav.selectedSection) { newSection in
@@ -169,6 +172,9 @@ struct ShieldDashboardView: View {
             }
             if newSection == .browser || newSection == .radar || newSection == .settings {
                 vm.refreshProtectionStatus()
+            }
+            if newSection == .settings {
+                vm.checkForUpdatesIfStale(minInterval: ShieldViewModel.settingsOpenRecheckInterval)
             }
         }
     }
@@ -480,6 +486,12 @@ struct ShieldDashboardView: View {
 
                 if nav.selectedSection == .settings && !state.isFirstRun {
                     updateCheckPill
+                    if vm.showsSafe && vm.availableUpdate == nil && !vm.updatePhase.isBusy {
+                        Text(vm.formattedLastUpdateCheck.map { "每 6 小时自动检查 · 上次\($0)" } ?? "每 6 小时自动检查")
+                            .font(ShieldType.caption2Medium)
+                            .foregroundColor(subtleLabelColor.opacity(0.85))
+                            .lineLimit(1)
+                    }
                 }
             }
 
@@ -589,7 +601,7 @@ struct ShieldDashboardView: View {
         .animation(ShieldMotion.hoverEase, value: updateHover.value)
         .onHover { updateHover.value = $0 }
         .disabled(isChecking)
-        .help(isUpdatingBusy ? "点击查看实时更新进度" : "检查并安装最新正式版")
+        .help(vm.updateCheckHelpText)
     }
 }
 

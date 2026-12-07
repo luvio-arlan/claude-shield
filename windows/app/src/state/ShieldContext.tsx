@@ -28,6 +28,7 @@ import {
 import { buildGuardianBoardSnapshot } from "./eventsAnalytics";
 import { INITIAL_TELEMETRY, type MihomoNodeMeta } from "./nodeHelpers";
 import { useAppUpdater } from "./useAppUpdater";
+import { useUsageGuard } from "./useUsageGuard";
 import { ShieldContext, type ShieldContextValue } from "./useShield";
 
 const THEME_KEY = "claude-shield.theme";
@@ -135,6 +136,11 @@ export function ShieldProvider({
   }, []);
 
   const updater = useAppUpdater(bridge, showToast);
+  const refreshUsage = useCallback(async () => {
+    const { usage } = await bridge.get_defenses();
+    setSnapshot((current) => ({ ...current, defenses: { ...current.defenses, usage } }));
+  }, [bridge]);
+  const usageGuard = useUsageGuard(bridge, snapshot.defenses.usage, refreshUsage, showToast);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -681,6 +687,7 @@ export function ShieldProvider({
     isLoadingGroups,
     refreshSelectorGroups,
     ...updater,
+    ...usageGuard,
     dismissedFirewallReminder,
     dismissFirewallReminder: () => setDismissedFirewallReminder(true),
     launchGuardContext,

@@ -118,6 +118,13 @@ struct SpacePurifySheet: View {
                 ShieldSoundEngine.shared.play(.successChime)
             }
         }
+        .onChange(of: resolvedGroup) { group in
+            if group != purify.selectedGroup, purify.selectedNode != nil { purify.invalidateMeasuredExit() }
+        }
+        .onChange(of: profile.proxy_port) { _ in
+            purify.targetProfile = profile
+            purify.invalidateMeasuredExit()
+        }
         .onDisappear {
             purify.releasePurifyPauseIfNeeded(vm: vm)
             purify.cancelTasks()
@@ -330,6 +337,7 @@ struct SpacePurifySheet: View {
                             onSelectGroup: { nextGroup in
                                 purify.selectedGroup = nextGroup
                                 purify.selectedNode = nil
+                                purify.invalidateMeasuredExit()
                             },
                             onSelectNode: { node in
                                 guard let node else { return }
@@ -347,7 +355,11 @@ struct SpacePurifySheet: View {
                             height: 40,
                             palette: palette
                         ) {
-                            purify.measureCandidateExit(port: profile.proxy_port, group: purify.selectedGroup, node: purify.selectedNode, otherProfiles: vm.profileStore?.profiles ?? [])
+                            if purify.selectedGroup != group, let node = purify.selectedNode, !availableNodes.contains(node) {
+                                purify.selectedNode = nil
+                            }
+                            purify.selectedGroup = group
+                            purify.measureCandidateExit(port: profile.proxy_port, group: group, node: purify.selectedNode, otherProfiles: vm.profileStore?.profiles ?? [])
                         }
                     }
                 }
@@ -365,6 +377,8 @@ struct SpacePurifySheet: View {
                         height: 34,
                         palette: palette
                     ) {
+                        purify.selectedGroup = nil
+                        purify.selectedNode = nil
                         purify.measureCandidateExit(port: profile.proxy_port, group: nil, node: nil, otherProfiles: vm.profileStore?.profiles ?? [])
                     }
                 }
@@ -528,6 +542,10 @@ struct SpacePurifySheet: View {
                     height: 34,
                     palette: palette
                 ) {
+                    if purify.selectedNode != nil, let group = resolvedGroup, group != purify.selectedGroup {
+                        purify.invalidateMeasuredExit()
+                        return
+                    }
                     purify.applyRotatedExit(vm: vm)
                 }
 

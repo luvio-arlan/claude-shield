@@ -142,17 +142,8 @@ impl CoreClient {
     }
 
     /// Send control command (`open`, `trip`, `freeze`, `pause`) to the 0ms gate daemon.
-    pub fn control_gate(
-        &self,
-        action: &str,
-        reason: Option<&str>,
-    ) -> Option<AegisGateStateModel> {
-        let mut args = vec!["gate-control", action, "--json"];
-        if let Some(r) = reason.filter(|s| !s.is_empty()) {
-            args.push("--reason");
-            args.push(r);
-        }
-        self.run_json::<AegisGateStateModel>(&args, self.timeout)
+    pub fn control_gate(&self, action: &str, reason: &str) -> bool {
+        self.run_json::<AegisGateStateModel>(&["gate-control", action, "--reason", reason, "--json"], self.timeout).is_some()
     }
 
     /// Notify core whether Aegis is running (`aegis-mark-running` / `aegis mark-running`).

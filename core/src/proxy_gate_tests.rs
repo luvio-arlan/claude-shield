@@ -111,4 +111,60 @@ pub(crate) mod suite {
         rt.trigger_shutdown();
         let _ = srv.await;
     }
+
+    #[tokio::test]
+    async fn open_fails_closed_when_mode_persistence_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "claude-shield-gate-persist-err-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocked_state_path = dir.join("mode_as_dir");
+        std::fs::create_dir_all(&blocked_state_path).unwrap();
+
+        let rt = GateRuntime::new_with_state(18080, 7897, true, GateMode::TrippedDrift, Some("ip_drift".into()), Some(blocked_state_path));
+        let res = rt.set_mode_async(GateMode::Open, None).await;
+        assert!(res.is_err());
+        assert_eq!(rt.status().mode, "tripped_drift");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn open_auto_ipc_refuses_paused_gate_but_reopens_tripped_gate() {
+        let (_gate_port, rt, srv, sock_path) = spawn_gate_with_socket("open-auto").await;
+        let send_cmd = |cmd: &str| {
+            let p = sock_path.clone();
+            let c = cmd.to_string();
+            tokio::task::spawn_blocking(move || {
+                crate::gate_ipc::ipc_roundtrip(
+                    &p,
+                    &GateControlRequest {
+                        cmd: c,
+                        reason: None,
+                        upstream_port: None,
+                        telemetry_block_enabled: None,
+                    },
+                )
+            })
+        };
+
+        let paused = send_cmd("pause").await.unwrap().unwrap();
+        assert!(paused.ok);
+        assert_eq!(paused.status.mode, "paused");
+
+        let denied = send_cmd("open_auto").await.unwrap().unwrap();
+        assert!(!denied.ok);
+        assert_eq!(denied.status.mode, "paused");
+
+        let tripped = send_cmd("trip").await.unwrap().unwrap();
+        assert!(tripped.ok);
+        assert_eq!(tripped.status.mode, "tripped_drift");
+
+        let reopened = send_cmd("open_auto").await.unwrap().unwrap();
+        assert!(reopened.ok);
+        assert_eq!(reopened.status.mode, "open");
+
+        rt.trigger_shutdown();
+        let _ = srv.await;
+    }
 }

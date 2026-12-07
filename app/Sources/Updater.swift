@@ -1,5 +1,7 @@
 import Foundation
 import CryptoKit
+import Darwin
+import os
 
 // MARK: - GitHub Auto-Updater (Zero-Dependency, Proxy-Aware, SHA-256 Verified)
 
@@ -51,16 +53,27 @@ struct GitHubRelease: Codable, Sendable {
     let assets: [GitHubReleaseAsset]
 }
 
+struct AppUpdateHighlight: Equatable, Sendable {
+    let title: String
+    let detail: String?
+}
+
 struct AppUpdateInfo: Equatable, Sendable {
     let version: String
     let tagName: String
     let title: String
     let notesSummary: String
+    let highlights: [AppUpdateHighlight]
     let htmlURL: URL
     let zipDownloadURL: URL?
     let zipAssetName: String?
     let zipSize: Int
     let checksumURL: URL?
+
+    var formattedSize: String? {
+        guard zipSize > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: Int64(zipSize), countStyle: .file)
+    }
 }
 
 enum AppUpdatePhase: Equatable {
@@ -74,19 +87,15 @@ enum AppUpdatePhase: Equatable {
 
     var info: AppUpdateInfo? {
         switch self {
-        case .available(let i), .downloading(let i, _), .installing(let i, _):
-            return i
-        default:
-            return nil
+        case .available(let i), .downloading(let i, _), .installing(let i, _): return i
+        default: return nil
         }
     }
 
     var isBusy: Bool {
         switch self {
-        case .checking, .downloading, .installing:
-            return true
-        default:
-            return false
+        case .checking, .downloading, .installing: return true
+        default: return false
         }
     }
 }
@@ -95,7 +104,7 @@ private final class DownloadProgressBridge: NSObject, URLSessionDownloadDelegate
     private let onProgress: @Sendable (Double) -> Void
     private let stateLock = NSLock()
     private var continuation: CheckedContinuation<URL, Error>?
-    private var finished = false
+    private var activeTask: URLSessionDownloadTask?
 
     init(onProgress: @escaping @Sendable (Double) -> Void) {
         self.onProgress = onProgress
@@ -104,22 +113,34 @@ private final class DownloadProgressBridge: NSObject, URLSessionDownloadDelegate
     private func takeContinuationOnce() -> CheckedContinuation<URL, Error>? {
         stateLock.lock()
         defer { stateLock.unlock() }
-        guard !finished else { return nil }
-        finished = true
         let cont = continuation
         continuation = nil
+        activeTask = nil
         return cont
     }
 
     func download(url: URL, session: URLSession) async throws -> URL {
-        try await withCheckedThrowingContinuation { cont in
-            stateLock.lock()
-            self.continuation = cont
-            stateLock.unlock()
-            var req = URLRequest(url: url)
-            req.setValue("Claude-Shield/\(AppReleaseConfig.currentVersion)", forHTTPHeaderField: "User-Agent")
-            let task = session.downloadTask(with: req)
-            task.resume()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                var req = URLRequest(url: url)
+                req.setValue("Claude-Shield/\(AppReleaseConfig.currentVersion)", forHTTPHeaderField: "User-Agent")
+                stateLock.lock()
+                guard !Task.isCancelled else {
+                    stateLock.unlock()
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                let task = session.downloadTask(with: req)
+                continuation = cont
+                activeTask = task
+                stateLock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            self.stateLock.lock()
+            let task = self.activeTask
+            self.stateLock.unlock()
+            task?.cancel()
         }
     }
 
@@ -144,7 +165,6 @@ private final class DownloadProgressBridge: NSObject, URLSessionDownloadDelegate
         let tempCopy = FileManager.default.temporaryDirectory
             .appendingPathComponent("claude-shield-dl-\(UUID().uuidString).zip")
         do {
-            try? FileManager.default.removeItem(at: tempCopy)
             try FileManager.default.moveItem(at: location, to: tempCopy)
             cont.resume(returning: tempCopy)
         } catch {
@@ -183,11 +203,7 @@ private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate, @
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        if let nextURL = request.url, GitHubUpdater.isTrustedGitHubURL(nextURL) {
-            completionHandler(request)
-        } else {
-            completionHandler(nil)
-        }
+        completionHandler(request.url.flatMap { GitHubUpdater.isTrustedGitHubURL($0) ? request : nil })
     }
 }
 
@@ -255,9 +271,7 @@ enum GitHubUpdater {
     private static func fetchDataWithFallback(url: URL, accept: String?, proxyPort: Int) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: url)
         req.setValue("Claude-Shield/\(AppReleaseConfig.currentVersion)", forHTTPHeaderField: "User-Agent")
-        if let accept = accept {
-            req.setValue(accept, forHTTPHeaderField: "Accept")
-        }
+        if let accept { req.setValue(accept, forHTTPHeaderField: "Accept") }
 
         func attempt(port: Int?) async throws -> (Data, HTTPURLResponse) {
             let redirectGuard = TrustedRedirectDelegate()
@@ -270,7 +284,6 @@ enum GitHubUpdater {
             return (data, http)
         }
 
-        // Prefer the local proxy first when configured (faster for proxied networks), falling back to direct.
         let order: [Int?] = proxyPort > 0 ? [proxyPort, nil] : [nil]
         var lastResult: (Data, HTTPURLResponse)?
         var lastError: Error?
@@ -282,6 +295,7 @@ enum GitHubUpdater {
                 }
                 lastResult = res
             } catch {
+                try Task.checkCancellation()
                 lastError = error
             }
         }
@@ -289,24 +303,126 @@ enum GitHubUpdater {
         throw lastError ?? UpdateError.httpStatus(0)
     }
 
-    private static func summarizeNotes(_ raw: String?) -> String {
-        guard let raw = raw, !raw.isEmpty else {
-            return "包含最新安全防护优化与体验改进"
+    private static let fallbackNotesSummary = "包含最新安全防护优化与体验改进"
+    private static let markdownLink = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^\)]+\)"#)
+
+    private static let stopHeadingKeywords = [
+        "发行文件", "安装镜像", "安装包", "校验", "下载说明", "assets", "checksum", "downloads", "sha256"
+    ]
+
+    static func cleanMarkdownInline(_ raw: String) -> String {
+        var s = raw
+        if let linkRe = markdownLink {
+            let range = NSRange(s.startIndex..<s.endIndex, in: s)
+            s = linkRe.stringByReplacingMatches(in: s, range: range, withTemplate: "$1")
         }
-        let lines = raw
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("#") && !$0.hasPrefix("---") }
-            .map { line -> String in
-                var s = line
-                for prefix in ["- ", "* ", "• "] {
-                    if s.hasPrefix(prefix) { s = String(s.dropFirst(prefix.count)) }
-                }
-                return s.replacingOccurrences(of: "**", with: "")
+        s = s.replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+        while s.contains("  ") {
+            s = s.replacingOccurrences(of: "  ", with: " ")
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func trimClause(_ text: String, maxChars: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxChars else { return trimmed }
+        let prefix = String(trimmed.prefix(maxChars))
+        for sep in ["。", "；", ";", ". "] {
+            if let idx = prefix.range(of: sep, options: .backwards)?.lowerBound,
+               prefix.distance(from: prefix.startIndex, to: idx) >= maxChars / 2 {
+                return String(prefix[..<idx]) + (sep == ". " ? "." : sep)
             }
-        let joined = lines.prefix(2).joined(separator: " · ")
-        if joined.isEmpty { return "包含最新安全防护优化与体验改进" }
-        return joined.count > 96 ? String(joined.prefix(94)) + "…" : joined
+        }
+        let clipped = prefix.trimmingCharacters(in: CharacterSet(charactersIn: "，,、：: "))
+        return clipped + "…"
+    }
+
+    private static func stripBulletPrefix(_ trimmed: String) -> String? {
+        for prefix in ["- ", "* ", "• "] {
+            if trimmed.hasPrefix(prefix) {
+                return String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    private static func splitHighlight(_ rawBullet: String) -> AppUpdateHighlight? {
+        if rawBullet.hasPrefix("**"),
+           let closeRange = rawBullet.range(of: "**", range: rawBullet.index(rawBullet.startIndex, offsetBy: 2)..<rawBullet.endIndex) {
+            let titlePart = String(rawBullet[rawBullet.index(rawBullet.startIndex, offsetBy: 2)..<closeRange.lowerBound])
+            let restPart = String(rawBullet[closeRange.upperBound...])
+            let title = cleanMarkdownInline(titlePart)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "：: "))
+            let detail = cleanMarkdownInline(restPart)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "：:—–- "))
+            guard !title.isEmpty else { return nil }
+            return AppUpdateHighlight(title: title, detail: detail.isEmpty ? nil : trimClause(detail, maxChars: 96))
+        }
+        let clean = cleanMarkdownInline(rawBullet)
+        guard !clean.isEmpty else { return nil }
+        for sep in ["：", ": "] {
+            if let r = clean.range(of: sep),
+               clean.distance(from: clean.startIndex, to: r.lowerBound) <= 28 {
+                let title = String(clean[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let detail = String(clean[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if !title.isEmpty {
+                    return AppUpdateHighlight(title: title, detail: detail.isEmpty ? nil : trimClause(detail, maxChars: 96))
+                }
+            }
+        }
+        return AppUpdateHighlight(title: trimClause(clean, maxChars: 64), detail: nil)
+    }
+
+    static func parseReleaseNotes(_ raw: String?) -> (highlights: [AppUpdateHighlight], summary: String) {
+        guard let raw, !raw.isEmpty else { return ([], fallbackNotesSummary) }
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
+        var highlights: [AppUpdateHighlight] = []
+        var fallbackLines: [String] = []
+        var inCodeFence = false
+
+        for line in normalized.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") { inCodeFence.toggle(); continue }
+            if inCodeFence || trimmed.isEmpty || trimmed.hasPrefix("---") || trimmed.hasPrefix("***") || trimmed.hasPrefix(">") {
+                continue
+            }
+            if trimmed.hasPrefix("#") {
+                let heading = trimmed.drop(while: { $0 == "#" || $0 == " " }).lowercased()
+                if stopHeadingKeywords.contains(where: { heading.contains($0) }) { break }
+                continue
+            }
+            let indent = line.prefix(while: { $0 == " " || $0 == "\t" })
+                .reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+
+            if let bulletBody = stripBulletPrefix(trimmed) {
+                if indent >= 2 {
+                    if let last = highlights.last, last.detail == nil {
+                        let sub = cleanMarkdownInline(bulletBody)
+                        if !sub.isEmpty {
+                            highlights[highlights.count - 1] = AppUpdateHighlight(
+                                title: last.title,
+                                detail: trimClause(sub, maxChars: 96)
+                            )
+                        }
+                    }
+                    continue
+                }
+                guard highlights.count < 4 else { continue }
+                if let item = splitHighlight(bulletBody) { highlights.append(item) }
+            } else if highlights.isEmpty && fallbackLines.count < 3 {
+                let clean = cleanMarkdownInline(trimmed)
+                if !clean.isEmpty { fallbackLines.append(clean) }
+            }
+        }
+
+        if highlights.isEmpty {
+            highlights = fallbackLines.map { AppUpdateHighlight(title: trimClause($0, maxChars: 64), detail: nil) }
+        }
+        let summary = highlights.isEmpty ? fallbackNotesSummary
+            : trimClause(highlights.prefix(2).map(\.title).joined(separator: " · "), maxChars: 72)
+        return (highlights, summary)
     }
 
     static func checkLatestRelease(proxyPort: Int) async throws -> AppUpdateInfo? {
@@ -318,29 +434,21 @@ enum GitHubUpdater {
             accept: "application/vnd.github+json",
             proxyPort: proxyPort
         )
-        if http.statusCode == 404 {
-            return nil
-        }
+        if http.statusCode == 404 { return nil }
         guard (200...299).contains(http.statusCode) else {
             throw UpdateError.httpStatus(http.statusCode)
         }
 
         let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
-        if release.draft == true || release.prerelease == true {
-            return nil
-        }
+        if release.draft == true || release.prerelease == true { return nil }
         guard AppReleaseConfig.isVersion(release.tag_name, newerThan: AppReleaseConfig.currentVersion) else {
             return nil
         }
 
         let arch = AppReleaseConfig.currentArch.lowercased()
         let zipAssets = release.assets.filter { $0.name.lowercased().hasSuffix(".zip") }
-        // Only a build for this CPU (or a universal one) may be installed: an arm64 bundle on an Intel
-        // Mac passes every check and then never launches. No match → the release page opens instead.
         let matchedZip = zipAssets.first(where: { $0.name.lowercased().contains(arch) })
             ?? zipAssets.first(where: { $0.name.lowercased().contains("universal") })
-        // Never fall back to another platform's list (SHA256SUMS-Android.txt has no macOS rows):
-        // that fallback is exactly what made every ≤ v4.5.8 client fail on multi-OS releases.
         let checksumAsset = release.assets.first(where: { $0.name.caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame })
             ?? release.assets.first(where: {
                 let upper = $0.name.uppercased()
@@ -351,11 +459,13 @@ enum GitHubUpdater {
             throw UpdateError.invalidURL
         }
 
+        let parsedNotes = parseReleaseNotes(release.body)
         return AppUpdateInfo(
             version: AppReleaseConfig.normalizedVersion(release.tag_name),
             tagName: release.tag_name,
             title: release.name.flatMap { $0.isEmpty ? nil : $0 } ?? release.tag_name,
-            notesSummary: summarizeNotes(release.body),
+            notesSummary: parsedNotes.summary,
+            highlights: parsedNotes.highlights,
             htmlURL: htmlURL,
             zipDownloadURL: matchedZip.flatMap { URL(string: $0.browser_download_url) },
             zipAssetName: matchedZip?.name,
@@ -395,21 +505,25 @@ enum GitHubUpdater {
                 }
                 logUpdate("checksum list \(url.lastPathComponent) HTTP \(http.statusCode) has no row for \(assetName)")
             } catch {
+                try Task.checkCancellation()
                 logUpdate("checksum list \(url.lastPathComponent) fetch failed: \(error.localizedDescription)")
             }
         }
         throw UpdateError.checksumVerificationFailed
     }
 
-    /// Plain-text trail for support (`~/.config/claude-guard/update.log`, last ~64 KB kept).
+    private static let logQueue = DispatchQueue(label: "com.claudeshield.updater.log", qos: .utility)
+    private static let logFormatter = ISO8601DateFormatter()
+
     static func logUpdate(_ message: String) {
-        let url = RustCoreBridge.cacheDir.appendingPathComponent("update.log")
-        let line = "\(ISO8601DateFormatter().string(from: Date())) v\(AppReleaseConfig.currentVersion) \(message)\n"
-        var data = (try? Data(contentsOf: url)) ?? Data()
-        data.append(Data(line.utf8))
-        if data.count > 65_536 { data = data.suffix(65_536) }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        logQueue.sync {
+            let url = RustCoreBridge.cacheDir.appendingPathComponent("update.log")
+            let line = "\(logFormatter.string(from: Date())) v\(AppReleaseConfig.currentVersion) \(message)\n"
+            var data = (try? Data(contentsOf: url)) ?? Data()
+            data.append(Data(line.utf8))
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.suffix(65_536).write(to: url, options: .atomic)
+        }
     }
 
     private static func archiveDigest(_ url: URL) throws -> String {
@@ -424,16 +538,58 @@ enum GitHubUpdater {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    private static func runTool(_ path: String, _ arguments: [String], timeout: TimeInterval) throws -> Bool {
+        let process = Process()
+        let stderr = Pipe()
+        let exited = DispatchSemaphore(value: 0)
+        let drained = DispatchSemaphore(value: 0)
+        let tail = OSAllocatedUnfairLock(initialState: Data())
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = stderr
+        process.terminationHandler = { _ in exited.signal() }
+        try process.run()
+        DispatchQueue.global(qos: .utility).async {
+            defer { drained.signal() }
+            while let chunk = try? stderr.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
+                tail.withLock { data in
+                    data.append(chunk)
+                    data = data.suffix(8192)
+                }
+            }
+        }
+        if exited.wait(timeout: .now() + timeout) == .timedOut {
+            if process.isRunning { process.terminate() }
+            if exited.wait(timeout: .now() + 1) == .timedOut, process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 1)
+            }
+            logUpdate("\(path) timed out")
+            return false
+        }
+        guard process.terminationStatus != 0 else { return true }
+        _ = drained.wait(timeout: .now() + 1)
+        logUpdate("\(path) exited \(process.terminationStatus): \(tail.withLock { String(decoding: $0, as: UTF8.self) })")
+        return false
+    }
+
     static func downloadAndInstall(
         info: AppUpdateInfo,
         proxyPort: Int,
         onProgress: @escaping @Sendable (Double) -> Void,
         onStage: @escaping @Sendable (String) -> Void
     ) async throws {
-        guard let zipURL = info.zipDownloadURL, let assetName = info.zipAssetName else {
+        guard let zipURL = info.zipDownloadURL, let rawAssetName = info.zipAssetName else {
             throw UpdateError.noZipAsset
         }
-        // Fail-closed supply-chain check: require SHA256SUMS.txt and trusted GitHub HTTPS origins
+        let safeVersion = info.version
+        let assetName = (rawAssetName as NSString).lastPathComponent
+        guard safeVersion.range(of: #"\A[0-9]+(\.[0-9]+){1,3}\z"#, options: .regularExpression) != nil,
+              assetName == rawAssetName, !assetName.isEmpty, assetName != ".", assetName != "..",
+              assetName.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:").union(.controlCharacters)) == nil else {
+            throw UpdateError.invalidURL
+        }
         guard let sumURL = info.checksumURL else {
             throw UpdateError.missingChecksumAsset
         }
@@ -452,12 +608,19 @@ enum GitHubUpdater {
         let cacheRoot = fm.urls(for: .cachesDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
         let stagingDir = cacheRoot
             .appendingPathComponent("ClaudeShieldUpdate", isDirectory: true)
-            .appendingPathComponent(info.version, isDirectory: true)
-        try? fm.removeItem(at: stagingDir)
-        try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+            .appendingPathComponent("\(safeVersion)-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var handedOffToHelper = false
+        defer {
+            if !handedOffToHelper {
+                try? fm.removeItem(at: stagingDir)
+            }
+        }
         let zipPath = stagingDir.appendingPathComponent(assetName)
 
         func stage(_ downloaded: URL) throws {
+            defer { try? fm.removeItem(at: downloaded) }
+            try Task.checkCancellation()
             try? fm.removeItem(at: zipPath)
             try fm.moveItem(at: downloaded, to: zipPath)
         }
@@ -467,6 +630,7 @@ enum GitHubUpdater {
             do {
                 try stage(try await downloadOnce(port: proxyPort))
             } catch {
+                try Task.checkCancellation()
                 onProgress(0)
                 usedProxy = false
                 try stage(try await downloadOnce(port: nil))
@@ -475,7 +639,6 @@ enum GitHubUpdater {
             try stage(try await downloadOnce(port: nil))
         }
 
-        // Mandatory fail-closed SHA-256 verification
         onStage("正在校验安装包完整性...")
         let expected = try await resolveExpectedDigest(
             assetName: assetName,
@@ -483,8 +646,6 @@ enum GitHubUpdater {
             proxyPort: proxyPort
         )
         if try archiveDigest(zipPath) != expected {
-            // A proxy that truncates or rewrites the transfer is far likelier than a tampered
-            // release: retry once over the direct route, then fail closed.
             guard usedProxy else { throw UpdateError.checksumMismatch }
             logUpdate("checksum mismatch via proxy \(proxyPort); retrying direct")
             onProgress(0)
@@ -496,12 +657,8 @@ enum GitHubUpdater {
         let extractDir = stagingDir.appendingPathComponent("extracted", isDirectory: true)
         try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
 
-        let unzip = Process()
-        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        unzip.arguments = ["-x", "-k", zipPath.path, extractDir.path]
-        try unzip.run()
-        unzip.waitUntilExit()
-        guard unzip.terminationStatus == 0 else {
+        try Task.checkCancellation()
+        guard try runTool("/usr/bin/ditto", ["-x", "-k", zipPath.path, extractDir.path], timeout: 60) else {
             throw UpdateError.extractFailed
         }
 
@@ -516,7 +673,8 @@ enum GitHubUpdater {
             throw UpdateError.appNotFoundInArchive
         }
 
-        guard fm.isExecutableFile(atPath: candidateApp.appendingPathComponent("Contents/MacOS/ClaudeShield").path) else {
+        guard (try candidateApp.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink == false,
+              fm.isExecutableFile(atPath: candidateApp.appendingPathComponent("Contents/MacOS/ClaudeShield").path) else {
             throw UpdateError.appNotFoundInArchive
         }
         let infoPlistURL = candidateApp.appendingPathComponent("Contents/Info.plist")
@@ -530,78 +688,77 @@ enum GitHubUpdater {
             throw UpdateError.bundleIdentifierMismatch
         }
 
-        let xattr = Process()
-        xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-        xattr.arguments = ["-cr", candidateApp.path]
-        xattr.runAndWait()
-
-        let verifySign = Process()
-        verifySign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        verifySign.arguments = ["--verify", "--deep", "--strict", candidateApp.path]
-        let signErr = Pipe()
-        verifySign.standardOutput = FileHandle.nullDevice
-        verifySign.standardError = signErr
-        let signStatus = verifySign.runAndWait()
-        guard signStatus == 0 else {
-            let detail = String(data: signErr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            logUpdate("codesign verify failed (\(signStatus.map(String.init) ?? "launch error")) for \(assetName): \(detail)")
+        try Task.checkCancellation()
+        guard (try? runTool("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidateApp.path], timeout: 20)) == true else {
             throw UpdateError.signatureVerificationFailed
         }
+        try Task.checkCancellation()
 
         onStage("正在替换应用并重启...")
 
-        let targetAppPath: String = {
-            if Bundle.main.bundleURL.pathExtension == "app" {
-                return Bundle.main.bundleURL.path
-            }
-            return "/Applications/Claude Shield.app"
-        }()
+        let targetAppPath = Bundle.main.bundleURL.pathExtension == "app"
+            ? Bundle.main.bundleURL.path : "/Applications/Claude Shield.app"
 
         let pid = ProcessInfo.processInfo.processIdentifier
         let scriptURL = stagingDir.appendingPathComponent("apply-update.sh")
         let script = """
         #!/usr/bin/env bash
         set -euo pipefail
+        export PATH=/usr/bin:/bin
         OLD_PID="$1"
         NEW_APP="$2"
         TARGET_APP="$3"
         STAGING_DIR="$4"
+        BACKUP_APP="${TARGET_APP}.bak.${STAGING_DIR##*/}"
+        trap 'rm -rf "$STAGING_DIR"' EXIT
 
         for _ in $(seq 1 150); do
-          if ! kill -0 "${OLD_PID}" 2>/dev/null; then
-            break
-          fi
+          if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi
           sleep 0.1
         done
+        if kill -0 "$OLD_PID" 2>/dev/null; then exit 1; fi
+        LOCK="${STAGING_DIR%/*}/.apply-lock"
+        mkdir "$LOCK" || exit 1
+        trap 'rmdir "$LOCK"; rm -rf "$STAGING_DIR"' EXIT
 
-        BACKUP_APP="${TARGET_APP}.bak.$$"
-        replace_direct() {
-          if [[ -d "${TARGET_APP}" ]]; then
-            mv "${TARGET_APP}" "${BACKUP_APP}"
+        replace_direct() (
+          local NEW_APP="$1" TARGET_APP="$2" BACKUP_APP="$3" PREPARED
+          [[ ! -e "$BACKUP_APP" && ! -L "$BACKUP_APP" ]] || return 2
+          # Prepare on the destination volume so a failed copy cannot strand the old app.
+          PREPARED=$(mktemp -d "${TARGET_APP}.update.XXXXXXXX") || return 1
+          trap 'rm -rf "$PREPARED"' EXIT
+          ditto "$NEW_APP" "$PREPARED/app" || return 1
+          [[ ! -L "$PREPARED/app" ]] || return 2
+          if [[ -e "$TARGET_APP" || -L "$TARGET_APP" ]]; then
+            mv "$TARGET_APP" "$BACKUP_APP" || return 1
           fi
-          if mv "${NEW_APP}" "${TARGET_APP}"; then
-            rm -rf "${BACKUP_APP}"
-            return 0
-          else
-            [[ -d "${BACKUP_APP}" ]] && mv "${BACKUP_APP}" "${TARGET_APP}" || true
-            return 1
+          if [ ! -e "$TARGET_APP" ] && [ ! -L "$TARGET_APP" ] && mv "$PREPARED/app" "$TARGET_APP"; then return 0; fi
+          if [[ -e "$BACKUP_APP" || -L "$BACKUP_APP" ]]; then
+            [[ ! -e "$TARGET_APP" && ! -L "$TARGET_APP" ]] || return 2
+            mv "$BACKUP_APP" "$TARGET_APP" || return 2
           fi
-        }
+          return 1
+        )
 
-        if ! replace_direct 2>/dev/null; then
-          if ! /usr/bin/osascript - "${NEW_APP}" "${TARGET_APP}" "${BACKUP_APP}" <<'APPLESCRIPT'
+        elevate() {
+          /usr/bin/osascript - "$@" <<'APPLESCRIPT'
         on run argv
-          set newApp to item 1 of argv
-          set targetApp to item 2 of argv
-          set backupApp to item 3 of argv
-          set cmd to "if [ -d " & quoted form of targetApp & " ]; then mv " & quoted form of targetApp & " " & quoted form of backupApp & "; fi; if mv " & quoted form of newApp & " " & quoted form of targetApp & "; then rm -rf " & quoted form of backupApp & "; else [ -d " & quoted form of backupApp & " ] && mv " & quoted form of backupApp & " " & quoted form of targetApp & "; exit 1; fi"
+          set cmd to "/bin/bash -c " & quoted form of (item 1 of argv) & " --"
+          repeat with arg in items 2 thru -1 of argv
+            set cmd to cmd & " " & quoted form of (contents of arg)
+          end repeat
           do shell script cmd with administrator privileges
         end run
         APPLESCRIPT
-          then
-            rm -rf "${STAGING_DIR}"
-            open -n "${TARGET_APP}" --args --radar-only
-            exit 0
+        }
+        if replace_direct "$NEW_APP" "$TARGET_APP" "$BACKUP_APP" 2>/dev/null; then
+          :
+        else
+          status=$?
+          REPLACE_COMMAND="$(declare -f replace_direct)"$'\\n''export PATH=/usr/bin:/bin; replace_direct "$@"'
+          if [[ "$status" != 1 ]] || ! elevate "$REPLACE_COMMAND" "$NEW_APP" "$TARGET_APP" "$BACKUP_APP"; then
+            [[ ! -d "$TARGET_APP" ]] || open -n "$TARGET_APP" --args --radar-only || true
+            exit 1
           fi
         fi
 
@@ -617,8 +774,8 @@ enum GitHubUpdater {
         LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
         [[ -x "${LSREG}" ]] && "${LSREG}" -f "${TARGET_APP}" >/dev/null 2>&1 || true
 
-        rm -rf "${STAGING_DIR}"
-        open -n "${TARGET_APP}" --args --radar-only
+        open -n "$TARGET_APP" --args --radar-only || exit 1
+        rm -rf "$BACKUP_APP" 2>/dev/null || elevate '/bin/rm -rf "$1"' "$BACKUP_APP"
         """
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
@@ -629,5 +786,6 @@ enum GitHubUpdater {
         helper.standardOutput = FileHandle.nullDevice
         helper.standardError = FileHandle.nullDevice
         try helper.run()
+        handedOffToHelper = true
     }
 }

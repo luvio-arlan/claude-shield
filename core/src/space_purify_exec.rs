@@ -25,7 +25,7 @@ use crate::space_purify::{
 };
 use crate::space_purify_scan::{
     cli_dir_for_profile, desktop_dir_for_profile,
-    primary_desktop_aux_paths, resolve_target_profile,
+    primary_desktop_aux_paths, try_resolve_target_profile,
     scan_space_traces, short_uuid,
 };
 use std::fs;
@@ -49,12 +49,27 @@ pub fn clear_inflight(cfg: &ShieldConfig) {
     }
 }
 
+fn preflight_failure(id: &str, name: &str, stage: &str, message: String, mut steps: Vec<PurifyStepResult>) -> PurifyExecutionReport {
+    steps.push(PurifyStepResult { id: stage.into(), title: "净尘已取消".into(), detail: message.clone(), ..Default::default() });
+    PurifyExecutionReport {
+        profile_id: id.into(), profile_name: name.into(), steps,
+        residuals: vec![PurifyResidual { category: stage.into(), label: name.into(), reason: message.clone(), hint: "排除问题后重试".into() }],
+        summary: message, ..Default::default()
+    }
+}
+
 pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyExecutionReport {
-    let profile = resolve_target_profile(cfg, Some(&opts.profile_id));
+    let profile = match try_resolve_target_profile(cfg, Some(&opts.profile_id)) {
+        Ok(profile) => profile,
+        Err(e) => return preflight_failure(opts.profile_id.trim(), "未知空间", "profile", e, Vec::new()),
+    };
     let is_active_space = profile.id == load_profiles(cfg).active_profile_id;
     let allowed_roots = allowed_roots_for_profile(cfg, &profile);
     let before = scan_space_traces(cfg, Some(&profile.id));
 
+    if before.risk_grade == "unknown" {
+        return preflight_failure(&profile.id, &profile.name, "profile", before.headline, Vec::new());
+    }
     let mut steps = Vec::new();
     let mut residuals = Vec::new();
     let mut total_freed = 0u64;
@@ -68,19 +83,24 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
         previous_expected_ip: profile.expected_ip.clone(),
         old_store_uuid: profile.store_uuid.clone(),
     };
-    let _ = ensure_dir_private(&cfg.config_dir);
-    if let Ok(json) = serde_json::to_string_pretty(&marker) {
-        let _ = write_atomic(
-            &cfg.config_dir.join(PURIFY_INFLIGHT_FILE),
-            format!("{}\n", json).as_bytes(),
-            0o600,
-        );
+    let written = ensure_dir_private(&cfg.config_dir).and_then(|()| {
+        write_atomic(&cfg.config_dir.join(PURIFY_INFLIGHT_FILE), &serde_json::to_vec(&marker)?, 0o600)
+    });
+    if let Err(e) = written {
+        return preflight_failure(&profile.id, &profile.name, "gate", format!("无法记录净尘状态：{e}"), steps);
     }
-    let gate_paused = if is_real_home(cfg) && (is_active_space || profile.is_primary) {
-        send_gate_control(cfg, "pause", Some(PAUSE_REASON)).is_ok()
-    } else {
-        false
-    };
+    let needs_quiescence = is_real_home(cfg) && (is_active_space || profile.is_primary);
+    let gate_paused = if needs_quiescence {
+        let running = crate::gate_ipc::query_gate_status_brief(cfg).running;
+        match send_gate_control(cfg, "pause", Some(PAUSE_REASON)) {
+            Ok(_) => true,
+            Err(e) if running => {
+                clear_inflight(cfg);
+                return preflight_failure(&profile.id, &profile.name, "gate", format!("无法暂停闸门：{e}"), steps);
+            }
+            Err(_) => false,
+        }
+    } else { false };
     steps.push(PurifyStepResult {
         id: "gate".to_string(),
         title: "拉下断流闸门".to_string(),
@@ -99,8 +119,15 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
 
     // Stage 2: Process quiescence barrier
     let t1 = Instant::now();
-    let stopped_count = if is_real_home(cfg) && (is_active_space || profile.is_primary) {
-        quiesce_claude_processes(cfg)
+    let stopped_count = if needs_quiescence {
+        let stopped = quiesce_claude_processes(cfg);
+        if is_aegis_running(cfg) || !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty()
+            || !crate::proc_audit::inspect_claude_processes(cfg.client_proxy_port()).active_cli_pids.is_empty() {
+            if gate_paused { let _ = send_gate_control(cfg, "trip", Some(PAUSE_REASON)); }
+            clear_inflight(cfg);
+            return preflight_failure(&profile.id, &profile.name, "processes", "仍有运行中的旧会话进程".into(), steps);
+        }
+        stopped
     } else {
         0
     };
@@ -187,7 +214,9 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
         );
     total_freed = total_freed.saturating_add(aegis_freed);
     total_removed = total_removed.saturating_add(aegis_removed);
-    let aegis_detail = if webkit_purged_immediately {
+    let aegis_detail = if !aegis_ok {
+        "未能换发新容器，旧容器已保留".into()
+    } else if webkit_purged_immediately {
         format!(
             "已签发新容器 {}，旧容器 {} 已即刻销毁",
             short_uuid(&new_store_uuid),
@@ -221,6 +250,10 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
     clear_inflight(cfg);
 
     let post_scan = scan_space_traces(cfg, Some(&profile.id));
+    if post_scan.risk_grade == "unknown" {
+        residuals.push(PurifyResidual { category: "verify".into(), label: profile.name.clone(),
+            reason: post_scan.headline.clone(), hint: "请检查身份空间配置".into() });
+    }
     for cat in &post_scan.categories {
         for item in &cat.items {
             if !residuals.iter().any(|r| r.label == item.label) {
@@ -384,6 +417,42 @@ fn purify_desktop(
     (freed, removed, ok)
 }
 
+pub(crate) fn stage_cli_assets(cli_dir: &Path, staging_dir: &Path, preserved: &mut Vec<String>) -> std::io::Result<()> {
+    for (name, directory) in PRESERVABLE_CLI_FILES.iter().map(|n| (*n, false))
+        .chain(PRESERVABLE_CLI_DIRS.iter().map(|n| (*n, true))) {
+        let src = cli_dir.join(name);
+        let meta = match fs::symlink_metadata(&src) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if !(directory && meta.is_dir() || !directory && meta.is_file()) { continue; }
+        if preserved.is_empty() {
+            fs::create_dir(staging_dir)?;
+            ensure_dir_private(staging_dir)?;
+        }
+        if directory {
+            copy_dir_non_symlink(&src, &staging_dir.join(name))?;
+            preserved.push(format!("{name}/"));
+        } else {
+            fs::copy(src, staging_dir.join(name))?;
+            preserved.push(name.to_string());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn restore_cli_assets(cli_dir: &Path, staging_dir: &Path, preserved: &[String]) -> std::io::Result<()> {
+    fs::create_dir_all(cli_dir)?;
+    for asset in preserved {
+        let name = asset.trim_end_matches('/');
+        let src = staging_dir.join(name);
+        if asset.ends_with('/') { copy_dir_non_symlink(&src, &cli_dir.join(name))?; }
+        else { fs::copy(src, cli_dir.join(name))?; }
+    }
+    Ok(())
+}
+
 fn purify_cli_and_keychain(
     cfg: &ShieldConfig,
     profile: &crate::profiles::IdentityProfile,
@@ -398,40 +467,18 @@ fn purify_cli_and_keychain(
     let cli_dir = cli_dir_for_profile(cfg, profile);
 
     // 1. Stage preservable engineering assets (strictly non-identity files/dirs)
-    let staging_dir = cfg.config_dir.join(format!("purify-staging-{}", now_ts()));
-    #[cfg(windows)] let staging_dir = staging_dir.with_extension(format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let staging_dir = cfg.config_dir.join(format!("purify-staging-{}-{}-{nanos}", now_ts(), std::process::id()));
     #[cfg(windows)] if cli_dir.ancestors().chain(staging_dir.ancestors()).any(crate::platform::windows::fs_win::is_reparse_point){
         residuals.push(PurifyResidual{category:"cli".into(),label:"命令行资产目录".into(),reason:"目标路径包含重解析点".into(),hint:"请检查目录指向后重试".into()});return (0,0,preserved,false);
     }
-    let mut staged_any = false;
-    if preserve_assets && cli_dir.is_dir() {
-        for f in PRESERVABLE_CLI_FILES {
-            let src = cli_dir.join(f);
-            if fs::symlink_metadata(&src).map(|m| m.is_file()).unwrap_or(false) {
-                let _ = ensure_dir_private(&staging_dir);
-                if fs::copy(&src, staging_dir.join(f)).is_ok() {
-                    preserved.push((*f).to_string());
-                    staged_any = true;
-                }
-            }
-        }
-        for d in PRESERVABLE_CLI_DIRS {
-            let src = cli_dir.join(d);
-            if fs::symlink_metadata(&src).map(|m| m.is_dir()).unwrap_or(false) {
-                let _ = ensure_dir_private(&staging_dir);
-                if copy_dir_non_symlink(&src, &staging_dir.join(d)).is_ok() {
-                    preserved.push(format!("{}/", d));
-                    staged_any = true;
-                }
-            }
+    if preserve_assets {
+        if let Err(e) = stage_cli_assets(&cli_dir, &staging_dir, &mut preserved) {
+            residuals.push(PurifyResidual { category: "cli".into(), label: "工程资产备份".into(),
+                reason: format!("无法备份，已保留原目录：{e}"), hint: cli_dir.display().to_string() });
+            return (0, 0, preserved, false);
         }
     }
-
-    // 2. Remove .claude.json & cli_dir through SafePurifyTarget jail
-    #[cfg(windows)] if preserve_assets && PRESERVABLE_CLI_FILES.iter().chain(PRESERVABLE_CLI_DIRS.iter()).any(|n| {
-        let source=cli_dir.join(n);
-        match fs::symlink_metadata(&source){Ok(_)=>!preserved.iter().any(|p|p.trim_end_matches('/')==*n),Err(e)=>e.kind()!=std::io::ErrorKind::NotFound}
-    }){residuals.push(PurifyResidual{category:"cli".into(),label:"命令行资产备份".into(),reason:"未能完整保存工程资产，已保留原目录".into(),hint:"检查文件访问权限后重试".into()});return (0,0,preserved,false);}
     let mut cli_targets = Vec::new();
     if profile.is_primary {
         cli_targets.push(cfg.home_dir.join(".claude.json"));
@@ -466,26 +513,15 @@ fn purify_cli_and_keychain(
     }
 
     // 3. Restore clean engineering assets & drop staging folder
-    #[cfg(windows)] if !ok{return (freed,removed,preserved,false);}
-    if staged_any {
-        let _ = fs::create_dir_all(&cli_dir);
-        for f in PRESERVABLE_CLI_FILES {
-            let src = staging_dir.join(f);
-            if src.is_file() {
-                let copied = fs::copy(&src, cli_dir.join(f));
-                #[cfg(windows)] if copied.is_err(){ok=false;}
-                #[cfg(unix)] let _=copied;
-            }
+    if !preserved.is_empty() {
+        if ok {
+            ok = restore_cli_assets(&cli_dir, &staging_dir, &preserved).is_ok();
         }
-        for d in PRESERVABLE_CLI_DIRS {
-            let src = staging_dir.join(d);
-            if src.is_dir() {
-                let copied = copy_dir_non_symlink(&src, &cli_dir.join(d));
-                #[cfg(windows)] if copied.is_err(){ok=false;}
-                #[cfg(unix)] let _=copied;
-            }
+        if !ok {
+            residuals.push(PurifyResidual { category: "cli".into(), label: "工程资产还原".into(),
+                reason: "未能完整还原，备份仍保留".into(), hint: staging_dir.display().to_string() });
+            return (freed, removed, preserved, false);
         }
-        #[cfg(windows)] if !ok{residuals.push(PurifyResidual{category:"cli".into(),label:"命令行资产还原".into(),reason:"未能完整还原，备份仍保留".into(),hint:staging_dir.display().to_string()});return (freed,removed,preserved,false);}
         if let Ok(t) = SafePurifyTarget::resolve(std::slice::from_ref(&cfg.config_dir), staging_dir) {
             let _ = t.remove_safely();
         }
@@ -495,7 +531,10 @@ fn purify_cli_and_keychain(
     // so defenses never regress to yellow after purification.
     if cfg.is_ip_configured() {
         let _ = fs::create_dir_all(&cli_dir);
-        crate::profiles::ensure_profile_cli_settings(&cli_dir, cfg, profile);
+        if let Err(reason) = crate::profiles::ensure_profile_cli_settings(&cli_dir, cfg, profile) {
+            ok = false;
+            residuals.push(PurifyResidual { category: "cli".into(), label: "终端配置".into(), reason, hint: cli_dir.display().to_string() });
+        }
     }
 
     // 4. Delete scoped macOS Keychain credentials (hermetic guard: real home only)
@@ -566,7 +605,7 @@ fn purify_aegis_container(
     };
 
     // 2. Enqueue old store_uuid for WebKit reclamation and try immediate headless Aegis purge
-    #[cfg(windows)] if !ok{return (freed,removed,new_uuid,false,false);}
+    if !ok { return (freed, removed, new_uuid, false, false); }
     enqueue_pending_webkit_purge(cfg, &profile.store_uuid);
     let webkit_purged_immediately = if is_real_home(cfg) {
         run_aegis_headless_purge(cfg, &profile.store_uuid)

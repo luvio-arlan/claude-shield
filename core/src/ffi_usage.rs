@@ -21,8 +21,8 @@ pub unsafe extern "C" fn claude_shield_usage_guard_json(action: *const c_char, a
                 _ => serde_json::json!({ "ok": false }),
             },
             "alert" if arg == crate::usage_guard::KIND_ORCHESTRATED || arg == crate::usage_guard::KIND_BURST => {
-                crate::shield_events::record_now(&cfg, crate::shield_events::KIND_USAGE_ALERT, &arg);
-                serde_json::json!({ "ok": true })
+                let ok = crate::shield_events::record_now(&cfg, crate::shield_events::KIND_USAGE_ALERT, &arg);
+                serde_json::json!({ "ok": ok })
             }
             "block" => {
                 let pids: Vec<String> = arg.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();

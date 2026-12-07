@@ -2,8 +2,9 @@ use crate::config::ShieldConfig;
 use crate::latency::ChannelRttTracker;
 use crate::probe::{
     build_direct_v4_client, build_proxy_client, is_connection_fresh, probe_trace_channel,
-    probe_trace_channel_live, sample_anthropic_api_live, warmup_anthropic_api, ApiLatencyMetrics,
-    ApiWarmupState, ChannelProbe, NetworkProbeResult,
+    probe_trace_channel_live, probe_trace_channel_with_provenance, sample_anthropic_api_live,
+    split_primary_edge_probe, warmup_anthropic_api, ApiLatencyMetrics, ApiWarmupState,
+    ChannelProbe, NetworkProbeResult,
 };
 use crate::purity_score::is_region_supported;
 use reqwest::Client;
@@ -163,9 +164,7 @@ impl ProbePool {
         let trace_burst = if full_burst { 2 } else if fast_exit_only { 0 } else { 1 };
         let cf_tag = format!("proxy:{}", cfg.proxy_port);
 
-        // Phase 1: ONLY verify Proxy/Cloudflare edge + TUN exit IP & region.
-        // Never touch api.anthropic.com until Phase 1 confirms a whitelisted, compliant exit IP!
-        let (mut claude_edge, mut tun) = match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
+        let ((mut proxy, matched_edge), (mut tun, _)) = match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
             (Some(pc_cf), Some(dc)) => {
                 let cf_tracker = &mut self.cf_tracker;
                 let tun_tracker = &mut self.tun_tracker;
@@ -189,22 +188,23 @@ impl ProbePool {
                     )
                 )
             }
-            _ => (ChannelProbe::unreachable(), ChannelProbe::unreachable()),
+            _ => ((ChannelProbe::unreachable(), false), (ChannelProbe::unreachable(), false)),
         };
 
         let phase1_done = Instant::now();
-        if claude_edge.reachable {
+        if proxy.reachable {
             self.last_cf_used = Some(phase1_done);
-            let cf_id = format!("{}|{}|{}", claude_edge.ip, claude_edge.colo.as_deref().unwrap_or(""), cf_tag);
-            if let Some(ms) = claude_edge.latency_ms {
+            let cf_id = format!("{}|{}|{}", proxy.ip, proxy.colo.as_deref().unwrap_or(""), cf_tag);
+            if let Some(ms) = proxy.latency_ms {
                 self.last_cf_rtt = Some((cf_id, phase1_done, ms));
             } else if fast_exit_only {
-                claude_edge.latency_ms = fresh_cached_rtt(&self.last_cf_rtt, &cf_id, phase1_done);
+                proxy.latency_ms = fresh_cached_rtt(&self.last_cf_rtt, &cf_id, phase1_done);
             }
         } else {
             self.last_cf_used = None;
             self.cf_tracker.clear();
         }
+        let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
         if tun.reachable {
             self.last_tun_used = Some(phase1_done);
             let tun_id = format!("{}|{}|tun", tun.ip, tun.colo.as_deref().unwrap_or(""));
@@ -281,7 +281,7 @@ impl ProbePool {
         };
 
         NetworkProbeResult {
-            proxy: claude_edge.clone(),
+            proxy,
             tun,
             claude_edge,
             api_latency,
@@ -336,11 +336,11 @@ impl ProbePool {
         self.ensure_clients(cfg, reset_pool, false);
         match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
             (Some(pc), Some(dc)) => {
-                let (claude_edge, tun) = tokio::join!(
-                    probe_trace_channel(pc, "https://claude.ai/cdn-cgi/trace", false),
+                let ((proxy, matched_edge), tun) = tokio::join!(
+                    probe_trace_channel_with_provenance(pc, "https://claude.ai/cdn-cgi/trace", false),
                     probe_trace_channel(dc, "https://1.1.1.1/cdn-cgi/trace", false)
                 );
-                let proxy = claude_edge.clone();
+                let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
                 (proxy, tun, claude_edge)
             }
             _ => {

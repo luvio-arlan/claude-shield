@@ -610,9 +610,11 @@ struct GuardianBoardSnapshot: Equatable {
         let step = days <= 14 ? 3 : 7
         let minTailGap = max(2, step / 2)
         return slots.enumerated().map { idx, s in
-            let title = cal.isDateInToday(s.start) ? "今天" : Self.shortMonthDayFormatter.string(from: s.start)
+            let md = cal.dateComponents([.month, .day], from: s.start)
+            let shortDate = "\(md.month ?? 0)/\(md.day ?? 0)"
+            let title = cal.isDateInToday(s.start) ? "今天" : shortDate
             let isEdge = idx == 0 || idx == slots.count - 1 || (idx % step == 0 && (slots.count - 1 - idx) >= minTailGap)
-            let axis: String? = isEdge ? (idx == slots.count - 1 ? "今天" : Self.shortMonthDayFormatter.string(from: s.start)) : nil
+            let axis: String? = isEdge ? (idx == slots.count - 1 ? "今天" : shortDate) : nil
             return GuardianPulseBucket(
                 id: idx,
                 title: title,
@@ -654,12 +656,6 @@ struct GuardianBoardSnapshot: Equatable {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "M月d日 EEEE"
-        return f
-    }()
-
-    private static let shortMonthDayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "M/d"
         return f
     }()
 

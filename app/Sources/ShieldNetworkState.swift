@@ -101,9 +101,9 @@ extension ShieldViewModel {
         }
     }
 
-    /// Deduplicated per-episode breach handler (never spams toasts or repeated gate-trip IPCs).
     func handleUnsafeTelemetry(_ result: TelemetrySnapshot) {
         let inGrace = isInNetworkGrace
+        let prevPhase = networkPhase
         if !isPathSatisfied {
             if networkPhase != .offline { networkPhase = .offline }
         } else if Date() < networkSettlingUntil {
@@ -111,7 +111,9 @@ extension ShieldViewModel {
         } else if networkPhase != .steady {
             networkPhase = .steady
         }
-        onStatusChange?(result, purity)
+        if networkPhase != prevPhase {
+            onStatusChange?(result, purity)
+        }
 
         // Always neutralize unprotected processes immediately (they bypass the 0ms gate).
         if result.desktopUnprotected {
@@ -397,6 +399,120 @@ extension ShieldViewModel {
             try? await Task.sleep(nanoseconds: 700_000_000)
             guard !Task.isCancelled, let self, !self.isSystemAsleep, !self.snapshot.isSafe else { return }
             self.refresh(force: true, mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
+        }
+    }
+
+    func refreshPurity(silent: Bool = false) {
+        if isAuditing {
+            if silent { pendingPurityRefreshAfterAudit = true }
+            return
+        }
+        isAuditing = true
+        pendingPurityRefreshAfterAudit = false
+        let rev = profileRevision
+        Task.detached(priority: silent ? .utility : .userInitiated) {
+            let report = RustCoreBridge.fetchPurity()
+            await MainActor.run {
+                self.isAuditing = false
+                if rev != self.profileRevision {
+                    let shouldFollowUp = self.pendingPurityRefreshAfterAudit || !self.isSystemAsleep
+                    self.pendingPurityRefreshAfterAudit = false
+                    if shouldFollowUp && !self.spaceTransitionActive {
+                        self.refreshPurity(silent: true)
+                    }
+                    return
+                }
+                if let report = report {
+                    self.purity = report
+                    self.onStatusChange?(self.snapshot, report)
+                    if !silent {
+                        self.showToast("全面体检完成：\(report.purity_score) 分（\(report.grade) 级）")
+                    }
+                } else if !silent {
+                    self.showToast("全面体检失败，请检查代理连通性")
+                }
+                if self.pendingPurityRefreshAfterAudit {
+                    self.pendingPurityRefreshAfterAudit = false
+                    if !self.isSystemAsleep && !self.spaceTransitionActive {
+                        self.refreshPurity(silent: true)
+                    }
+                }
+            }
+        }
+    }
+
+    func runFullCheckup(silent: Bool = false) {
+        guard !isAuditing else { return }
+        isAuditing = true
+        let autoKill = autoKillOnBreach
+        let rev = profileRevision
+        Task.detached(priority: silent ? .utility : .userInitiated) {
+            let report = RustCoreBridge.runPatrol(notify: silent, autoKill: autoKill)
+            await MainActor.run {
+                self.isAuditing = false
+                if rev != self.profileRevision {
+                    if !self.isSystemAsleep && !self.spaceTransitionActive {
+                        self.refreshPurity(silent: true)
+                    }
+                    return
+                }
+                if let report = report {
+                    let updatedSnap = self.snapshot.replacingDefenses(report.defenses)
+                    self.snapshot = updatedSnap
+                    self.loginAutoStart = report.defenses.login_item_enabled
+                    self.purity = report.purity
+                    self.onStatusChange?(updatedSnap, report.purity)
+                    self.rescheduleTimer()
+                    self.refresh(force: true)
+                    if !silent, report.status == "offline" {
+                        self.showToast("这次连不上网络，没有完成体检，请确认代理已开启后再试")
+                    } else if !silent {
+                        if report.passed {
+                            if !report.auto_healed.isEmpty {
+                                self.showToast("全面体检通过（已自动修复 \(report.auto_healed.count) 项）· \(report.purity_score) 分")
+                            } else {
+                                self.showToast("全面体检通过 · 纯净度 \(report.purity_score) 分（\(report.grade) 级）")
+                            }
+                        } else {
+                            self.showToast("体检发现 \(report.alerts.count) 项异常，请查看纯净度详情")
+                        }
+                    }
+                } else if !silent {
+                    self.showToast("全面体检失败，请检查代理连通性")
+                }
+            }
+        }
+    }
+
+    func triggerAutoHideOriginalAppIfNeeded() {
+        guard !isHidingOriginalApp, hideOriginalRetryCount < 12 else { return }
+        isHidingOriginalApp = true
+        Task.detached(priority: .utility) { [weak self] in
+            let actions = RustCoreBridge.hideOriginalApp()
+            let userAppsClaude = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Claude.app").path
+            let stillExposed = FileManager.default.fileExists(atPath: "/Applications/Claude.app")
+                || FileManager.default.fileExists(atPath: userAppsClaude)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isHidingOriginalApp = false
+                if !actions.isEmpty {
+                    self.hideOriginalRetryCount = 0
+                    self.hideOriginalRetryTask?.cancel()
+                    self.hideOriginalRetryTask = nil
+                    if self.isUIVisible {
+                        self.showToast("已将新安装的 Claude.app 移入安全隔离仓")
+                    }
+                    self.auditDefensesImmediately()
+                } else if stillExposed && self.hideOriginalRetryCount < 12 {
+                    self.hideOriginalRetryCount += 1
+                    self.hideOriginalRetryTask?.cancel()
+                    self.hideOriginalRetryTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        guard !Task.isCancelled, let self, !self.isSystemAsleep else { return }
+                        self.triggerAutoHideOriginalAppIfNeeded()
+                    }
+                }
+            }
         }
     }
 }

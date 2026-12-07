@@ -306,6 +306,7 @@ final class AegisEngine {
             let expectedUUID = storeUUIDString.flatMap(UUID.init(uuidString:)) ?? activeStoreUUID
             return tz == timezone && proxyPort == activeProxyPort && expectedUUID == activeStoreUUID
         }
+        guard (1...65535).contains(proxyPort), let port = NWEndpoint.Port(rawValue: UInt16(proxyPort)) else { return false }
         timezone = tz
         activeProxyPort = proxyPort
         if let raw = storeUUIDString, let parsed = UUID(uuidString: raw) {
@@ -317,16 +318,12 @@ final class AegisEngine {
             processPool = pool
             integrity.timezonePinned = true
         }
-        if let port = NWEndpoint.Port(rawValue: UInt16(clamping: proxyPort)), proxyPort > 0 {
-            var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: port), tlsOptions: nil)
-            proxy.allowFailover = false
-            // Loopback stays direct so verified Claude Code CLI OAuth callbacks (http://localhost:<port>/callback)
-            // reach the local CLI instead of leaking the auth code through Clash/VPS. Remote access to
-            // loopback is strictly blocked by both WKContentRuleList and decidePolicyFor.
-            proxy.excludedDomains = ["localhost", "127.0.0.1", "::1"]
-            store.proxyConfigurations = [proxy]
-            integrity.proxyPinned = true
-        }
+        var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: port), tlsOptions: nil)
+        proxy.allowFailover = false
+        // OAuth callbacks stay on loopback; navigation policy controls access.
+        proxy.excludedDomains = ["localhost", "127.0.0.1", "::1"]
+        store.proxyConfigurations = [proxy]
+        integrity.proxyPinned = true
         integrity.webrtcDisabled = WKPreferences.instancesRespond(to: NSSelectorFromString("_setPeerConnectionEnabled:"))
         integrity.httpsFirstEnabled = true
 
@@ -340,12 +337,7 @@ final class AegisEngine {
 
         installNativeContentBlocker()
         prewarmStandbyWebView()
-        // Stagger offline self-test after initial paint so its ephemeral WebContent XPC never competes
-        // with the user's first webpage load (still fails closed immediately if coherence fails).
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 900_000_000)
-            self?.runSelfTest()
-        }
+        runSelfTest()
         return true
     }
 

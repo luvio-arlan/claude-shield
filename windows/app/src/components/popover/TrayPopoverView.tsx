@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
+import { UsageGuardAlertCard } from "@/components/console/UsageGuardCards";
 import {
   APP_SHORT_VERSION,
   apiLatencyTone,
@@ -307,6 +308,8 @@ export function TrayPopoverView() {
             />
           </div>
         )}
+
+        <UsageGuardAlertCard />
 
         {/* Segmented Tab Bar */}
         <ShieldSegmentedControl<PopoverTab>
@@ -681,9 +684,9 @@ export function TrayPopoverView() {
         {/* Footer Bar */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="font-mono-num text-[11px]" style={{ color: "var(--subtle-label)" }}>
+            <button type="button" title={shield.updateCheckHelpText} onClick={() => void shield.checkForUpdates(true)} className="font-mono-num text-[11px]" style={{ color: "var(--subtle-label)" }}>
               {APP_SHORT_VERSION}
-            </span>
+            </button>
             {shield.firewallStatus?.active && (
               <span className="inline-flex items-center gap-1 text-[11px] font-medium" style={{ color: "var(--safe-green)" }}>
                 <ShieldCheck className="h-3 w-3" />

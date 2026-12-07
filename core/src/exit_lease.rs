@@ -17,15 +17,17 @@ use crate::purity_score::is_region_supported;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const FAST_VERIFY_LEASE_TTL: Duration = Duration::from_secs(45);
 const VERIFIED_LEASE_FILE: &str = "verified_exit_lease.json";
+const LEASE_REVOKED_FILE: &str = "verified_exit_lease.revoked";
 const LEASE_REWRITE_MIN_INTERVAL_MS: u64 = 8_000;
 
-/// Last lease written by this process: `(path|ip|port|loc|colo|boot, unix_ms)`.
 static LAST_WRITE: Mutex<Option<(String, u64)>> = Mutex::new(None);
+static LEASE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct VerifiedExitLease {
@@ -48,13 +50,51 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+pub fn current_lease_epoch() -> u64 {
+    LEASE_EPOCH.load(Ordering::Acquire)
+}
+
+pub fn current_unix_ms() -> u64 {
+    now_unix_ms()
+}
+
+fn revoked_path(cfg: &ShieldConfig) -> PathBuf {
+    cfg.config_dir.join(LEASE_REVOKED_FILE)
+}
+
+pub fn revoked_at_unix_ms(cfg: &ShieldConfig) -> Option<u64> {
+    fs::read_to_string(revoked_path(cfg))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+}
+
+pub fn is_timestamp_revoked(cfg: &ShieldConfig, unix_ms: u64) -> bool {
+    revoked_at_unix_ms(cfg).is_some_and(|revoked_ms| unix_ms <= revoked_ms)
+}
+
 /// Atomically persist a compact (~160B) verified exit lease after a live multi-channel probe passes.
 pub fn record_verified_exit_lease(cfg: &ShieldConfig, loc: Option<&str>, colo: Option<&str>) {
+    record_verified_exit_lease_checked(cfg, loc, colo, now_unix_ms(), None);
+}
+
+pub fn record_verified_exit_lease_checked(
+    cfg: &ShieldConfig,
+    loc: Option<&str>,
+    colo: Option<&str>,
+    observed_at_unix_ms: u64,
+    expected_epoch: Option<u64>,
+) {
     if !cfg.is_ip_configured() {
         return;
     }
+    if expected_epoch.is_some_and(|ep| LEASE_EPOCH.load(Ordering::Acquire) != ep) {
+        return;
+    }
+    if is_timestamp_revoked(cfg, observed_at_unix_ms) {
+        return;
+    }
     let lease = VerifiedExitLease {
-        verified_at_unix_ms: now_unix_ms(),
+        verified_at_unix_ms: observed_at_unix_ms,
         expected_ip: cfg.expected_ip.clone(),
         proxy_port: cfg.proxy_port,
         loc: loc.map(String::from),
@@ -71,12 +111,14 @@ pub fn record_verified_exit_lease(cfg: &ShieldConfig, loc: Option<&str>, colo: O
         lease.colo,
         lease.boot_session_uuid
     );
-    if let Ok(last) = LAST_WRITE.lock() {
-        if let Some((ref k, at)) = *last {
-            let fresh = lease.verified_at_unix_ms.saturating_sub(at) < LEASE_REWRITE_MIN_INTERVAL_MS;
-            if *k == key && fresh && dest.exists() {
-                return;
-            }
+    let mut last_guard = LAST_WRITE.lock().unwrap_or_else(|p| p.into_inner());
+    if expected_epoch.is_some_and(|ep| LEASE_EPOCH.load(Ordering::Acquire) != ep) {
+        return;
+    }
+    if let Some((ref k, at)) = *last_guard {
+        let fresh = lease.verified_at_unix_ms.saturating_sub(at) < LEASE_REWRITE_MIN_INTERVAL_MS;
+        if *k == key && fresh && dest.exists() {
+            return;
         }
     }
     let Ok(bytes) = serde_json::to_vec(&lease) else {
@@ -84,21 +126,32 @@ pub fn record_verified_exit_lease(cfg: &ShieldConfig, loc: Option<&str>, colo: O
     };
     let _ = ensure_dir_private(&cfg.config_dir);
     if write_atomic(&dest, &bytes, 0o600).is_ok() {
-        if let Ok(mut last) = LAST_WRITE.lock() {
-            *last = Some((key, lease.verified_at_unix_ms));
-        }
+        *last_guard = Some((key, lease.verified_at_unix_ms));
     }
 }
 
 /// Immediately invalidate any cached verified exit lease (drift, sleep, trip, or profile switch).
 pub fn invalidate_verified_exit_lease(cfg: &ShieldConfig) {
-    if let Ok(mut last) = LAST_WRITE.lock() {
-        *last = None;
-    }
+    LEASE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    let mut last_guard = LAST_WRITE.lock().unwrap_or_else(|p| p.into_inner());
+    *last_guard = None;
     let _ = fs::remove_file(verified_lease_path(cfg));
+    let _ = fs::remove_file(cfg.config_dir.join("last_telemetry.json"));
+    if cfg.config_dir.is_dir() {
+        let _ = write_atomic(&revoked_path(cfg), format!("{}\n", now_unix_ms()).as_bytes(), 0o600);
+    }
 }
 
 pub fn sync_verified_exit_lease_from_telemetry(cfg: &ShieldConfig, t: &crate::TelemetryJson) {
+    sync_verified_exit_lease_from_telemetry_at(cfg, t, now_unix_ms(), None);
+}
+
+pub fn sync_verified_exit_lease_from_telemetry_at(
+    cfg: &ShieldConfig,
+    t: &crate::TelemetryJson,
+    observed_at_unix_ms: u64,
+    expected_epoch: Option<u64>,
+) {
     let has_loc = t.claude_edge.loc.is_some() || t.tun.loc.is_some();
     let all_match = cfg.is_ip_configured()
         && t.expected_ip == cfg.expected_ip
@@ -121,10 +174,12 @@ pub fn sync_verified_exit_lease_from_telemetry(cfg: &ShieldConfig, t: &crate::Te
             .unwrap_or(true);
     let gate_ok = !cfg.gate_enabled || (t.defenses.gate_running && t.defenses.gate_mode == "open");
     if all_match && gate_ok {
-        record_verified_exit_lease(
+        record_verified_exit_lease_checked(
             cfg,
             t.claude_edge.loc.as_deref().or(t.tun.loc.as_deref()),
             t.claude_edge.colo.as_deref(),
+            observed_at_unix_ms,
+            expected_epoch,
         );
     } else {
         invalidate_verified_exit_lease(cfg);
@@ -132,13 +187,28 @@ pub fn sync_verified_exit_lease_from_telemetry(cfg: &ShieldConfig, t: &crate::Te
 }
 
 pub fn sync_verified_exit_lease_from_gate(cfg: &ShieldConfig, g: &crate::GateJson) {
+    sync_verified_exit_lease_from_gate_at(cfg, g, now_unix_ms(), None);
+}
+
+pub fn sync_verified_exit_lease_from_gate_at(
+    cfg: &ShieldConfig,
+    g: &crate::GateJson,
+    observed_at_unix_ms: u64,
+    expected_epoch: Option<u64>,
+) {
     let region_ok = g
         .claude_loc
         .as_deref()
         .map(is_region_supported)
         .unwrap_or(false);
     if g.ok && cfg.is_ip_configured() && g.expected_ip == cfg.expected_ip && region_ok {
-        record_verified_exit_lease(cfg, g.claude_loc.as_deref(), g.claude_colo.as_deref());
+        record_verified_exit_lease_checked(
+            cfg,
+            g.claude_loc.as_deref(),
+            g.claude_colo.as_deref(),
+            observed_at_unix_ms,
+            expected_epoch,
+        );
     } else {
         invalidate_verified_exit_lease(cfg);
     }
@@ -156,6 +226,9 @@ pub fn check_verified_exit_lease(cfg: &ShieldConfig) -> Option<(Option<String>, 
     }
     let loc = lease.loc.as_deref()?;
     if !is_region_supported(loc) {
+        return None;
+    }
+    if is_timestamp_revoked(cfg, lease.verified_at_unix_ms) {
         return None;
     }
     let now = now_unix_ms();
@@ -214,6 +287,15 @@ mod tests {
         record_verified_exit_lease(&cfg, Some("US"), Some("LAX"));
         assert!(check_verified_exit_lease(&cfg).is_some());
         invalidate_verified_exit_lease(&cfg);
+        assert!(check_verified_exit_lease(&cfg).is_none());
+
+        // Stale epoch/timestamp after invalidation must never resurrect a revoked lease.
+        let stale_epoch = current_lease_epoch();
+        let stale_ts = now_unix_ms().saturating_sub(500);
+        invalidate_verified_exit_lease(&cfg);
+        record_verified_exit_lease_checked(&cfg, Some("US"), Some("LAX"), now_unix_ms(), Some(stale_epoch));
+        assert!(check_verified_exit_lease(&cfg).is_none());
+        record_verified_exit_lease_checked(&cfg, Some("US"), Some("LAX"), stale_ts, None);
         assert!(check_verified_exit_lease(&cfg).is_none());
         let _ = fs::remove_dir_all(&home);
     }

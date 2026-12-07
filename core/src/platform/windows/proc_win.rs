@@ -49,13 +49,25 @@ fn processes(mut visit: impl FnMut(&PROCESSENTRY32W)) -> bool {
     unsafe { GetLastError() == ERROR_NO_MORE_FILES }
 }
 pub fn parent_pid() -> Option<u32> {
+    parent_pid_of(std::process::id())
+}
+pub fn parent_pid_of(pid: u32) -> Option<u32> {
     let mut parent = None;
     processes(|e| {
-        if e.th32ProcessID == std::process::id() {
+        if e.th32ProcessID == pid {
             parent = Some(e.th32ParentProcessID)
         }
     });
     parent
+}
+pub fn exec_path_of(pid: u32) -> Option<String> {
+    Some(image(&process(pid, 0)?)?.to_string_lossy().into_owned())
+}
+pub fn argv_of(pid: u32) -> Option<Vec<String>> {
+    arguments(&process(pid, 0)?)
+}
+pub fn env_lookup(pid: u32, key: &str) -> Option<Option<String>> {
+    Some(crate::usage_guard::env_value(&environment(pid)?, key).map(str::to_owned))
 }
 fn named(p: &Path, name: &str) -> bool {
     p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
@@ -168,7 +180,7 @@ fn environment(pid: u32) -> Option<Vec<String>> {
     };
     if ok != 0 && read >= 2 {
         wide.truncate(read / 2);
-        return Some(crate::proc_audit::parse_win_env_block(&wide));
+        return wide.windows(2).any(|w| w == [0, 0]).then(|| crate::proc_audit::parse_win_env_block(&wide));
     }
     // Fallback chunked read (4 KiB pages) if env region is smaller than guessed size.
     let mut chunked: Vec<u16> = Vec::new();
@@ -185,10 +197,10 @@ fn environment(pid: u32) -> Option<Vec<String>> {
         let words = n / 2;
         chunked.extend_from_slice(&buf[..words]);
         if chunked.windows(2).any(|w| w == [0, 0]) {
-            break;
+            return Some(crate::proc_audit::parse_win_env_block(&chunked));
         }
     }
-    (!chunked.is_empty()).then(|| crate::proc_audit::parse_win_env_block(&chunked))
+    None
 }
 #[cfg(not(target_pointer_width = "64"))]
 fn environment(_pid: u32) -> Option<Vec<String>> {
@@ -313,6 +325,9 @@ pub fn inspect_claude_processes_ports(ports: &[u16]) -> ClaudeProcessInspection 
             r.active_cli_pids.push(pid.clone());
             match environment(e.th32ProcessID) {
                 Some(envp) => {
+                    if crate::usage_guard::is_subscription_headless(&args, &envp) {
+                        r.headless_cli_pids.push(pid.clone());
+                    }
                     if let Err(reason) = crate::proc_audit::audit_proxy_env_entries_ports(&envp, ports) {
                         r.unprotected_cli_pids.push(pid.clone());
                         r.unprotected_cli_details

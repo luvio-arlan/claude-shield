@@ -79,7 +79,7 @@ pub async fn control_gate(
     action: String,
     reason: Option<String>,
 ) -> Reply<gate_ipc::ProxyGateStatus> {
-    let verified = if matches!(action.as_str(), "open" | "resume") {
+    let verified = if matches!(action.as_str(), "open" | "resume" | "open_auto") {
         let cfg = config();
         let gate = engine.gate(true).await?;
         if !gate.ok {
@@ -105,6 +105,41 @@ pub async fn control_gate(
 #[tauri::command]
 pub async fn get_firewall_status() -> Reply<pf_guard::PfGuardStatus> {
     blocking(pf_guard::pf_guard_status).await
+}
+#[tauri::command(rename_all = "snake_case")]
+pub async fn usage_guard_action(action: String, arg: Option<String>) -> Reply<serde_json::Value> {
+    use claude_shield_core::{shield_events, usage_guard};
+    blocking(move || {
+        let cfg = config();
+        match action.as_str() {
+            "set_strict" => {
+                let on = matches!(arg.as_deref(), Some("1" | "true"));
+                let ok = usage_guard::set_strict(&cfg, on).is_ok();
+                Ok(serde_json::json!({"ok":ok,"strict":on}))
+            }
+            "block" => {
+                let pids = arg
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|pid| !pid.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                Ok(serde_json::json!({"killed":usage_guard::block_orchestrated(&cfg, &pids)}))
+            }
+            "alert" => {
+                shield_events::record_now(
+                    &cfg,
+                    shield_events::KIND_USAGE_ALERT,
+                    arg.as_deref().unwrap_or("orchestrated"),
+                );
+                Ok(serde_json::json!({"ok":true}))
+            }
+            _ => Err("无效的用法守则操作".into()),
+        }
+    })
+    .await?
 }
 #[derive(Serialize)]
 pub struct FirewallOutcome {

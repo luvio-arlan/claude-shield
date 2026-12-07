@@ -1,14 +1,5 @@
 import SwiftUI
 
-// MARK: - 九品卡面 · 独有光效 (Bespoke Per-Card Light)
-//
-// 壹 烛影摇红  贰 雨丝流光  叁 暗香浮动
-// 肆 云破天光  伍 曜变虹彩  陆 山岚出岫
-// 柒 月涌大江  捌 泥金闪烁  玖 瑞鹤流金
-//
-// Idle: one static Canvas (no timeline, 0% CPU). Hover: follows the cursor; the time-driven parts
-// (flicker, rain, petals, glitter) run only while hovering and never under Reduce Motion.
-
 struct GuardianCardSheen: View {
     let level: Int
     let nx: CGFloat
@@ -50,8 +41,6 @@ struct GuardianCardSheen: View {
         }
     }
 
-    // MARK: 壹 烛影摇红 — 暖烛光随手而动、微微摇曳；瓷釉一抹高光反向游走
-
     private func candleFlicker(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
         let h = size.height
         let c = cursor(size)
@@ -61,8 +50,6 @@ struct GuardianCardSheen: View {
         glow(ctx, at: c, radius: h * 0.22, color: Color(red: 1.0, green: 0.92, blue: 0.70), opacity: 0.30 * k * flick)
         ellipseGlow(ctx, center: CGPoint(x: size.width * (0.5 - nx * 0.32), y: h * (0.20 - ny * 0.08)), rx: size.width * 0.42, ry: h * 0.12, color: .white, opacity: 0.55 * k)
     }
-
-    // MARK: 贰 雨丝流光 — 斜雨被手边的灯照亮；远处一层冷月光
 
     private func rainSilk(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
         let w = size.width, h = size.height
@@ -89,8 +76,6 @@ struct GuardianCardSheen: View {
         }
     }
 
-    // MARK: 叁 暗香浮动 — 月华随手，几片梅瓣悠悠飘落
-
     private func driftingFragrance(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
         let w = size.width, h = size.height
         let c = cursor(size)
@@ -112,8 +97,6 @@ struct GuardianCardSheen: View {
         }
     }
 
-    // MARK: 肆 云破天光 — 一束天光斜照，冰裂开片在光下逐条亮起
-
     private func lightThroughClouds(_ ctx: GraphicsContext, _ size: CGSize) {
         let w = size.width, h = size.height
         let c = cursor(size)
@@ -132,8 +115,6 @@ struct GuardianCardSheen: View {
             ctx.stroke(crack.path, with: shine, lineWidth: crack.gold ? 1.0 : 0.8)
         }
     }
-
-    // MARK: 伍 曜变虹彩 — 盏心蓝紫虹光随角度流转，星斑逐一亮起
 
     private func yohenIridescence(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
         let bowl = GuardianSceneGeometry.yohenBowl(size: size)
@@ -166,8 +147,6 @@ struct GuardianCardSheen: View {
         }
     }
 
-    // MARK: 陆 山岚出岫 — 两层云气随手横移，飞瀑一点水光自上而下
-
     private func mountainMist(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
         let w = size.width, h = size.height
         let c = cursor(size)
@@ -184,8 +163,6 @@ struct GuardianCardSheen: View {
         g.blendMode = .plusLighter
         glow(g, at: p, radius: 5, color: .white, opacity: 0.9 * CGFloat(sin(Double(fall) * .pi)))
     }
-
-    // MARK: 柒 月涌大江 — 明月生辉，江心一道碎金随手游移、粼粼闪动
 
     private func moonOnRiver(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
         let w = size.width, h = size.height
@@ -204,8 +181,6 @@ struct GuardianCardSheen: View {
         }
         glow(g, at: cursor(size), radius: h * 0.5, color: Color(red: 0.70, green: 0.78, blue: 1.0), opacity: 0.08 * k)
     }
-
-    // MARK: 捌 泥金闪烁 — 山间泥金随光线逐点闪耀，一道金色斜光扫过青绿
 
     private func goldLeafGlint(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
         let w = size.width, h = size.height
@@ -228,8 +203,6 @@ struct GuardianCardSheen: View {
             sparkle(g, at: p, r: 1.6 + 2.2 * a, color: Color(red: 1.0, green: 0.88, blue: 0.56), opacity: a)
         }
     }
-
-    // MARK: 玖 瑞鹤流金 — 泥金边框一道金光随手绕行，天光自云端洒落
 
     private func craneGoldRim(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
         let w = size.width, h = size.height
@@ -254,8 +227,6 @@ struct GuardianCardSheen: View {
             lineWidth: 2.6
         )
     }
-
-    // MARK: Primitives
 
     private func glow(_ ctx: GraphicsContext, at c: CGPoint, radius r: CGFloat, color: Color, opacity: CGFloat) {
         guard opacity > 0.001 else { return }
@@ -282,8 +253,6 @@ struct GuardianCardSheen: View {
         ctx.fill(star, with: .color(color.opacity(opacity)))
     }
 }
-
-// MARK: - Scene geometry shared by the painted layer and its light (so light lands exactly on the art)
 
 enum GuardianSceneGeometry {
     struct Crack { let path: Path; let gold: Bool }

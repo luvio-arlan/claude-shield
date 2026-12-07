@@ -322,7 +322,7 @@ struct ShieldPopoverView: View {
 
     private func updateBannerCard(_ info: AppUpdateInfo) -> some View {
         let accent = titaniumAccent
-        return VStack(alignment: .leading, spacing: 7) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -345,19 +345,26 @@ struct ShieldPopoverView: View {
                             .padding(.vertical, 1)
                             .background(Capsule().fill(accent.opacity(isDark ? 0.18 : 0.10)))
                     }
-                    Group {
-                        switch vm.updatePhase {
-                        case .downloading(_, let progress):
-                            Text("正在下载安装包… \(Int(progress * 100))%")
-                        case .installing(_, let stage):
-                            Text(stage)
-                        default:
-                            Text(info.notesSummary)
+                    if vm.updatePhase.isBusy {
+                        Group {
+                            switch vm.updatePhase {
+                            case .downloading(_, let progress):
+                                Text("正在下载安装包… \(Int(progress * 100))%")
+                            case .installing(_, let stage):
+                                Text(stage)
+                            default:
+                                Text("正在准备更新…")
+                            }
                         }
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(labelColor)
+                        .lineLimit(1)
+                    } else if let size = info.formattedSize {
+                        Text("当前 \(AppReleaseConfig.shortDisplayVersion) · \(size)")
+                            .font(ShieldType.caption2Medium)
+                            .foregroundColor(palette.subtleLabelColor)
+                            .lineLimit(1)
                     }
-                    .font(ShieldType.caption2Medium)
-                    .foregroundColor(labelColor)
-                    .lineLimit(1)
                 }
 
                 Spacer(minLength: 4)
@@ -394,6 +401,34 @@ struct ShieldPopoverView: View {
                     ShieldCloseButton(size: 22, helpText: "暂不提示此版本", palette: palette) {
                         vm.dismissUpdateBanner(info.version)
                     }
+                }
+            }
+
+            if !vm.updatePhase.isBusy {
+                let items = Array(info.highlights.prefix(2))
+                if !items.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                            HStack(alignment: .top, spacing: 6) {
+                                Circle()
+                                    .fill(accent.opacity(0.75))
+                                    .frame(width: 4.5, height: 4.5)
+                                    .padding(.top, 5)
+                                Text(item.title)
+                                    .font(ShieldType.caption2Medium)
+                                    .foregroundColor(labelColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                    }
+                    .padding(.leading, 2)
+                } else {
+                    Text(info.notesSummary)
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(labelColor)
+                        .lineLimit(2)
+                        .padding(.leading, 2)
                 }
             }
 

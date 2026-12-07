@@ -51,8 +51,8 @@ final class AegisGuard: ObservableObject {
     }
     var identity: AegisIdentityModel? { runtime?.identity }
 
-    private var verifying = false
-    private var queuedResetVerify = false
+    private var verifyTask: Task<Void, Never>?
+    private var verifying: Bool { verifyTask != nil }
     private var verifyCompletions: [(AegisExitCheckModel?) -> Void] = []
     private var preparing = false
     private var needsRuntime = false
@@ -67,8 +67,6 @@ final class AegisGuard: ObservableObject {
     private var lastHadUtun = false
     private var networkSettlingUntil: Date = .distantPast
     private var integrityObserver: NSObjectProtocol?
-    /// Monotonic epoch bumped on every pause/sleep/reconnect/profile-change so stale async awaits
-    /// can never overwrite a newer pause/sleep state back to `.ready`.
     private var phaseEpoch: UInt64 = 0
 
     init() {
@@ -90,6 +88,24 @@ final class AegisGuard: ObservableObject {
         }
     }
 
+    deinit {
+        verifyTask?.cancel()
+        recoveryTask?.cancel()
+        gateWatchdogTask?.cancel()
+        pathDebounce?.cancel()
+        pathMonitor?.cancel()
+        if let integrityObserver { NotificationCenter.default.removeObserver(integrityObserver) }
+    }
+
+    private func advancePhaseEpoch() {
+        phaseEpoch &+= 1
+        preparing = false
+        verifyTask?.cancel()
+        verifyTask = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
+    }
+
     private func drainVerifyCompletions(_ result: AegisExitCheckModel? = nil) {
         if isRefreshing { isRefreshing = false }
         guard !verifyCompletions.isEmpty else { return }
@@ -100,13 +116,15 @@ final class AegisGuard: ObservableObject {
 
     func start() {
         guard !isProfileChanged, !preparing else { return }
+        advancePhaseEpoch()
+        let startEpoch = phaseEpoch
         preparing = true
-        phaseEpoch &+= 1
         if case .ready = phase {} else { phase = .preparing }
-        Task.detached(priority: .userInitiated) {
+        Task.detached(priority: .userInitiated) { [weak self] in
             let rt = AegisCore.runtime()
             let profStore = AegisCore.profiles()
-            await MainActor.run {
+            await MainActor.run { [weak self] in
+                guard let self, self.phaseEpoch == startEpoch else { return }
                 if let profStore, self.profiles != profStore.profiles {
                     self.profiles = profStore.profiles
                 }
@@ -174,17 +192,17 @@ final class AegisGuard: ObservableObject {
 
     /// Enter terminal profile-changed state: never auto-recover, never load new IP under old cookies.
     private func lockForProfileChange(_ message: String) {
-        phaseEpoch &+= 1
-        recoveryTask?.cancel()
-        recoveryTask = nil
+        advancePhaseEpoch()
+        gateWatchdogTask?.cancel()
         pathDebounce?.cancel()
         pathDebounce = nil
-        drainVerifyCompletions(nil)
         phase = .profileChanged(message)
+        drainVerifyCompletions(nil)
     }
 
     func onWindowBecameActive() {
         guard !isProfileChanged else { return }
+        startGateWatchdog()
         let needsWake: Bool = {
             switch phase {
             case .paused, .reconnecting: return true
@@ -264,27 +282,29 @@ final class AegisGuard: ObservableObject {
             let epoch = self.phaseEpoch
             Task { @MainActor [weak self] in
                 await AegisEngine.shared.ensureContentRulesReady()
-                guard let self, !self.isProfileChanged, self.phaseEpoch == epoch,
-                      self.runtime?.identity.profile_id == rt.identity.profile_id else { return }
-                if self.integrity != AegisEngine.shared.integrity {
-                    self.integrity = AegisEngine.shared.integrity
-                }
-                guard AegisEngine.shared.hasCompiledRules else {
-                    self.drainVerifyCompletions(nil)
-                    self.pause("本地防探测规则加载失败，已暂停联网")
-                    return
-                }
-                self.recoveryAttempt = 0
-                if self.phase != .ready { self.phase = .ready }
-                self.drainVerifyCompletions(self.exit)
+                guard self?.finishFastPath(epoch: epoch) == true else { return }
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
-                guard !self.isProfileChanged, self.phaseEpoch == epoch, self.phase == .ready else { return }
+                guard let self, self.phaseEpoch == epoch, self.phase == .ready else { return }
                 self.verify(resetPool: false, silent: true)
             }
             return
         }
 
         verify()
+    }
+
+    private func finishFastPath(epoch: UInt64) -> Bool {
+        guard phaseEpoch == epoch, !isProfileChanged else { return false }
+        if integrity != AegisEngine.shared.integrity { integrity = AegisEngine.shared.integrity }
+        if let reason = engineBlockReason() {
+            pause(reason)
+            drainVerifyCompletions(nil)
+            return false
+        }
+        recoveryAttempt = 0
+        if phase != .ready { phase = .ready }
+        drainVerifyCompletions(exit)
+        return true
     }
 
     func verify(
@@ -305,23 +325,23 @@ final class AegisGuard: ObservableObject {
             start()
             return
         }
-        if verifying {
+        if preparing || (verifying && (!resetPool || silent)) {
             if !silent {
                 isRefreshing = true
-                if resetPool { queuedResetVerify = true }
             }
             return
         }
-        verifying = true
+        advancePhaseEpoch()
+        let startEpoch = phaseEpoch
         if !silent { isRefreshing = true }
         if phase == .preparing { phase = .verifying }
-        let startEpoch = self.phaseEpoch
-        Task.detached(priority: .userInitiated) {
-            // A cut that lands DURING the probe means this result may predate the drift: it must
-            // never reopen the gate. Only a probe that started on an already-cut gate may.
-            let cutBeforeProbe = AegisCore.gateState().map { !$0.isOpen } ?? true
-            let result = AegisCore.verifyExit(resetPool: resetPool)
-            await MainActor.run { self.finishVerify(result, mayReopenCut: cutBeforeProbe, startEpoch: startEpoch) }
+        verifyTask = Task { @MainActor [weak self] in
+            let (result, cutBeforeProbe) = await Task.detached(priority: .userInitiated) {
+                let cutBeforeProbe = AegisCore.gateState().map { $0.running && $0.isAutoCut } ?? false
+                return (AegisCore.verifyExit(resetPool: resetPool), cutBeforeProbe)
+            }.value
+            guard !Task.isCancelled else { return }
+            await self?.finishVerify(result, mayReopenCut: cutBeforeProbe, startEpoch: startEpoch)
         }
     }
 
@@ -334,39 +354,20 @@ final class AegisGuard: ObservableObject {
         verify(resetPool: false, silent: true)
     }
 
-    private func finishVerify(_ result: AegisExitCheckModel?, mayReopenCut: Bool, startEpoch: UInt64) {
-        if isProfileChanged {
-            verifying = false
-            drainVerifyCompletions(nil)
-            return
-        }
-        if queuedResetVerify {
-            verifying = false
-            queuedResetVerify = false
-            verify(resetPool: true, silent: false)
-            return
-        }
-        let callbacks = verifyCompletions
-        verifyCompletions.removeAll()
-
+    private func finishVerify(_ result: AegisExitCheckModel?, mayReopenCut: Bool, startEpoch: UInt64) async {
+        guard phaseEpoch == startEpoch, !isProfileChanged else { return }
         guard let result else {
-            verifying = false
-            if isRefreshing { isRefreshing = false }
             if Date() < networkSettlingUntil {
                 enterReconnecting("新网络仍在握手，稍后将自动重试验证")
             } else {
                 pause("出口验证暂不可用，正在自动重试")
             }
-            callbacks.forEach { $0(nil) }
+            drainVerifyCompletions(nil)
             return
         }
         exit = result
         guard result.ok else {
-            verifying = false
-            if isRefreshing { isRefreshing = false }
-            Task.detached(priority: .userInitiated) {
-                AegisCore.controlGate("trip", reason: "aegis_exit_check")
-            }
+            AegisCore.controlGate("trip", reason: "aegis_exit_check")
             let channelDown = result.proxy_ip.isEmpty
                 || result.proxy_ip == "无法连通"
                 || result.tun_ip == nil
@@ -376,105 +377,96 @@ final class AegisGuard: ObservableObject {
             } else {
                 pause(result.error ?? "当前出口 IP 与已绑定节点不一致")
             }
-            callbacks.forEach { $0(result) }
+            drainVerifyCompletions(result)
             return
         }
         let expectedPort = runtime?.proxy_port
         let expectedProfileID = runtime?.identity.profile_id
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                self.verifying = false
-                if self.isRefreshing { self.isRefreshing = false }
-            }
-            guard !self.isProfileChanged, self.phaseEpoch == startEpoch else {
-                callbacks.forEach { $0(result) }
-                return
-            }
-            await AegisEngine.shared.ensureContentRulesReady()
-            let (blocked, needRt, waitGate, activeID, gatePort, latestProxyMode) = await Task.detached(priority: .userInitiated) {
-                let (b, nr, wg, gp) = Self.checkGateStateOffMain(expectedPort: expectedPort, mayReopenCut: mayReopenCut)
-                let aid = AegisCore.profiles()?.active_profile_id
-                let mode = AegisCore.proxyMode()
-                return (b, nr, wg, aid, gp, mode)
-            }.value
-            guard !self.isProfileChanged, self.phaseEpoch == startEpoch else {
-                callbacks.forEach { $0(result) }
-                return
-            }
-            if self.proxyMode != latestProxyMode { self.proxyMode = latestProxyMode }
-            if let gp = gatePort, gp > 0 { Self.knownGatePort = gp }
-            if let activeID, let expectedProfileID, activeID != expectedProfileID {
-                self.lockForProfileChange("控制台已切换身份空间，请重启 Aegis 以进入独立环境")
-                callbacks.forEach { $0(result) }
-                return
-            }
-            if self.integrity != AegisEngine.shared.integrity {
-                self.integrity = AegisEngine.shared.integrity
-            }
-            guard AegisEngine.shared.hasCompiledRules else {
-                self.pause("本地防探测规则加载失败，已暂停联网")
-                callbacks.forEach { $0(result) }
-                return
-            }
-            if needRt { self.needsRuntime = true }
-            if waitGate { self.waitingForGate = true }
-            if let blocked {
-                self.pause(blocked)
-                callbacks.forEach { $0(result) }
-                return
-            }
-            if self.integrity.selfTest != nil,
-               let expectedTZ = self.runtime?.identity.timezone,
-               !expectedTZ.isEmpty,
-               !self.integrity.isCoherent(expectedTimezone: expectedTZ) {
-                self.pause("环境一致性自检未通过，已暂停联网以保护隐私")
-                callbacks.forEach { $0(result) }
-                return
-            }
-            self.recoveryTask?.cancel()
-            self.recoveryTask = nil
-            self.recoveryAttempt = 0
-            self.lastVerifiedAt = Date()
-            if self.phase != .ready { self.phase = .ready }
-            callbacks.forEach { $0(result) }
+        await AegisEngine.shared.ensureContentRulesReady()
+        guard phaseEpoch == startEpoch else { return }
+        let (gate, profileStore, latestProxyMode) = await Task.detached(priority: .userInitiated) {
+            (AegisCore.gateState(), AegisCore.profiles(), AegisCore.proxyMode())
+        }.value
+        guard phaseEpoch == startEpoch else { return }
+        if proxyMode != latestProxyMode { proxyMode = latestProxyMode }
+        if let gate, gate.gate_port > 0 { Self.knownGatePort = gate.gate_port }
+        let activeID = profileStore?.active_profile_id
+        if let activeID, let expectedProfileID, activeID != expectedProfileID {
+            lockForProfileChange("控制台已切换身份空间，请重启 Aegis 以进入独立环境")
+            return
         }
+        if let active = profileStore?.profiles.first(where: { $0.id == activeID }),
+           active.target_tz != runtime?.identity.timezone {
+            lockForProfileChange("当前空间的时区设置已变更，请重启 Aegis 以重新锁定")
+            return
+        }
+        if integrity != AegisEngine.shared.integrity { integrity = AegisEngine.shared.integrity }
+        if let reason = engineBlockReason() {
+            pause(reason)
+            drainVerifyCompletions(nil)
+            return
+        }
+        let canReopen = mayReopenCut && activeID != nil && activeID == expectedProfileID
+        if let blocked = checkGateState(gate, expectedPort: expectedPort, mayReopenCut: canReopen) {
+            pause(blocked)
+            drainVerifyCompletions(nil)
+            return
+        }
+        recoveryAttempt = 0
+        verifyTask = nil
+        lastVerifiedAt = Date()
+        if phase != .ready { phase = .ready }
+        drainVerifyCompletions(result)
     }
 
-    private nonisolated static func checkGateStateOffMain(expectedPort: Int?, mayReopenCut: Bool) -> (String?, Bool, Bool, Int?) {
-        guard let expectedPort, expectedPort > 0 else {
-            return ("缺少有效代理端口，已阻止联网", true, false, nil)
+    private func engineBlockReason() -> String? {
+        guard AegisEngine.shared.hasCompiledRules else { return "本地防探测规则加载失败，已暂停联网" }
+        if integrity.selfTest != nil, let expectedTZ = runtime?.identity.timezone,
+           !expectedTZ.isEmpty, !integrity.isCoherent(expectedTimezone: expectedTZ) {
+            return "环境一致性自检未通过，已暂停联网以保护隐私"
         }
-        guard var gate = AegisCore.gateState() else {
-            return ("无法连接断线保护服务，正在重试", true, false, nil)
+        return nil
+    }
+
+    private func checkGateState(_ status: AegisGateStateModel?, expectedPort: Int?, mayReopenCut: Bool) -> String? {
+        guard let expectedPort, expectedPort > 0 else {
+            needsRuntime = true
+            return "缺少有效代理端口，已阻止联网"
+        }
+        guard var gate = status else {
+            needsRuntime = true
+            return "无法连接断线保护服务，正在重试"
         }
         // Gate disabled (Aegis directly targets proxy_port != gate_port): do not block on gate daemon.
         guard expectedPort == gate.gate_port else {
-            return (nil, false, false, gate.gate_port)
+            return nil
         }
         if !gate.running {
-            return ("断线保护服务正在重启", true, false, gate.gate_port)
+            needsRuntime = true
+            return "断线保护服务正在重启"
         }
         if gate.isAutoCut, !mayReopenCut {
-            return ("出口刚发生变化，正在重新核验", false, false, gate.gate_port)
+            return "出口刚发生变化，正在重新核验"
         }
-        if gate.isAutoCut, let reopened = AegisCore.controlGate("open") {
+        // Order the open request with epoch changes on the main actor.
+        if gate.isAutoCut, let reopened = AegisCore.controlGate("open_auto") {
             gate = reopened
         }
-        if gate.isOpen { return (nil, false, false, gate.gate_port) }
-        return (Self.describeCut(gate), false, true, gate.gate_port)
+        if gate.running, gate.isOpen { return nil }
+        waitingForGate = true
+        return Self.describeCut(gate)
     }
 
     private func enterReconnecting(_ reason: String) {
         guard !isProfileChanged else { return }
-        phaseEpoch &+= 1
+        advancePhaseEpoch()
         phase = .reconnecting(reason)
         scheduleRecovery()
     }
 
     private func pause(_ reason: String) {
         guard !isProfileChanged else { return }
-        phaseEpoch &+= 1
+        advancePhaseEpoch()
         phase = .paused(reason)
         scheduleRecovery()
     }
@@ -494,12 +486,15 @@ final class AegisGuard: ObservableObject {
         recoveryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: backoffSecs * 1_000_000_000)
             guard let self, !Task.isCancelled, !self.isProfileChanged else { return }
+            let startEpoch = self.phaseEpoch
             guard self.lastPathSatisfied, !NSApp.windows.allSatisfy({ !$0.isVisible }) else {
                 self.recoveryTask = nil
+                self.drainVerifyCompletions(nil)
                 return
             }
             if self.waitingForGate {
                 let gate = await Task.detached(priority: .utility) { AegisCore.gateState() }.value
+                guard !Task.isCancelled, self.phaseEpoch == startEpoch else { return }
                 if let gate, gate.running, !gate.isOpen, !gate.isAutoCut {
                     self.scheduleRecovery()
                     return
@@ -517,10 +512,11 @@ final class AegisGuard: ObservableObject {
 
     func pageLoadFailed() {
         guard !isProfileChanged, let expectedPort = runtime?.proxy_port else { return }
-        Task.detached(priority: .utility) {
+        let startEpoch = phaseEpoch
+        Task.detached(priority: .utility) { [weak self] in
             let gate = AegisCore.gateState()
-            await MainActor.run {
-                guard !self.isProfileChanged else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.phaseEpoch == startEpoch, !self.isProfileChanged else { return }
                 guard let gate else {
                     self.needsRuntime = true
                     self.pause("无法连接断线保护服务")
@@ -548,16 +544,16 @@ final class AegisGuard: ObservableObject {
     }
 
     func systemWillSleep() {
-        phaseEpoch &+= 1
+        advancePhaseEpoch()
         Task.detached(priority: .userInitiated) {
             AegisCore.controlGate("freeze", reason: "system_sleep")
         }
-        recoveryTask?.cancel()
-        recoveryTask = nil
+        pathDebounce?.cancel()
         AegisEngine.shared.releaseStandbyWebView()
         if !isProfileChanged {
             phase = .paused("系统休眠期间已自动断网")
         }
+        drainVerifyCompletions(nil)
     }
 
     func systemDidWake() {
@@ -604,23 +600,26 @@ final class AegisGuard: ObservableObject {
         pathMonitor = monitor
     }
 
-    /// Lightweight 4s local Unix-socket IPC heartbeat (<0.5ms, zero network): pauses immediately
-    /// if the gate trips OR locks permanently if the active identity profile was switched from Console.
+    /// Check the gate and active profile while a window is visible.
     private func startGateWatchdog() {
-        guard gateWatchdogTask == nil else { return }
+        guard gateWatchdogTask == nil, !isProfileChanged else { return }
         gateWatchdogTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
                 guard let self, !Task.isCancelled else { return }
+                guard NSApp.windows.contains(where: \.isVisible) else {
+                    self.gateWatchdogTask = nil
+                    return
+                }
                 guard self.phase == .ready, let rt = self.runtime, rt.configured else { continue }
-                // Zero idle wakeups when Aegis has no visible windows open.
-                if NSApp.windows.allSatisfy({ !$0.isVisible }) { continue }
+                let startEpoch = self.phaseEpoch
                 let expectedPort = rt.proxy_port
                 let expectedProfileID = rt.identity.profile_id
                 let expectedTZ = rt.identity.timezone
                 let (gate, profStore) = await Task.detached(priority: .utility) {
                     (AegisCore.gateState(), AegisCore.profiles())
                 }.value
+                guard !Task.isCancelled, self.phaseEpoch == startEpoch, self.phase == .ready else { continue }
                 if let profStore {
                     if profStore.active_profile_id != expectedProfileID {
                         self.lockForProfileChange("控制台已切换身份空间，请重启 Aegis 以进入独立环境")

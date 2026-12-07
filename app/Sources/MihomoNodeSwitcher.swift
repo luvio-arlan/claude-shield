@@ -1,15 +1,6 @@
 import Combine
 import Foundation
 
-// MARK: - 同地区自动换节点 (executor; all decisions live in core/src/node_switch*.rs)
-//
-// Principles (AGENTS.md): only switch within the SAME country (a cross-country hop is itself a
-// risk signal), keep the gate closed until the new exit passes the three-point check, at most
-// 1 switch / 30 min and 3 / day per identity, and default to notify-only. All controller traffic
-// goes through core/src/mihomo_ctl.rs (per-user Unix socket or loopback TCP, GET/PUT whitelist),
-// and this file never picks a node itself: the target always comes from the Rust plan, which
-// applies the same-region filter (`same_region_candidates`).
-
 struct MihomoNodeMeta: Equatable, Sendable {
     let type: String
     let lastDelayMs: Int?
@@ -65,16 +56,12 @@ final class MihomoNodeSwitcher: ObservableObject {
     @Published var autoSwitchEnabled: Bool {
         didSet { UserDefaults.standard.set(autoSwitchEnabled, forKey: Self.autoKey) }
     }
-    /// Manual override when no live Claude connection reveals the group (nil = automatic).
     @Published var preferredGroup: String? {
         didSet { UserDefaults.standard.set(preferredGroup, forKey: Self.groupKey) }
     }
     @Published private(set) var selectorGroups: [String] = []
-    /// Members of every Selector group (filtered to real proxy nodes for UI pickers).
     @Published private(set) var groupNodes: [String: [String]] = [:]
-    /// Currently selected `now` member of every Selector group.
     @Published private(set) var groupCurrentNode: [String: String] = [:]
-    /// Protocol type & most recent delay reported by mihomo `/proxies`.
     @Published private(set) var nodeMeta: [String: MihomoNodeMeta] = [:]
     @Published private(set) var isLoadingGroups: Bool = false
     @Published private(set) var detectedGroup: String?
@@ -86,8 +73,6 @@ final class MihomoNodeSwitcher: ObservableObject {
     private var isEvaluating = false
     private var hadDegradedSignal = false
     private var currentNode: String?
-    /// Last verified country code per active profile ID so failover still knows the same-region
-    /// target country when the active node dies (`snap.claude_edge.loc == nil`).
     private var lastVerifiedCountryByProfile: [String: String] = [:]
 
     private init() {
@@ -262,14 +247,24 @@ final class MihomoNodeSwitcher: ObservableObject {
             }
             input["candidates"] = timed
             input["stage"] = "decide"
+            let originProfile = profileKey
+            let originNode = g.now
             guard let decision = await planAsync(input) else { return }
+            guard let currentVM = self.vm,
+                  (currentVM.profileStore?.active_profile_id ?? "primary") == originProfile,
+                  !currentVM.isSystemAsleep,
+                  !currentVM.spaceTransitionActive,
+                  !self.isSwitching else { return }
             switch decision.action {
             case "switch":
                 if let target = decision.target, let country = resolvedCountry {
-                    await performSwitch(group: g.group, from: g.now, to: target, country: country, announce: decision.message)
+                    if let freshGroup = await selector(g.group), freshGroup.now != originNode {
+                        return
+                    }
+                    await performSwitch(group: g.group, from: originNode, to: target, country: country, announce: decision.message)
                 }
             case "notify":
-                vm.showToast(decision.message)
+                currentVM.showToast(decision.message)
                 ShieldEventsStore.notifySystem(title: "Claude Shield 节点提醒", body: decision.message)
             default:
                 break

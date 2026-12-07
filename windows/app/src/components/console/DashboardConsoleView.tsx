@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { SETTINGS_OPEN_RECHECK_INTERVAL_MS } from "@/state/useAppUpdater";
 import {
   ArrowDownCircle,
   CheckCircle2,
@@ -67,6 +68,10 @@ const ALL_SECTIONS = [...PRIMARY_SECTIONS, ...UTILITY_SECTIONS];
 export function DashboardConsoleView() {
   const shield = useShield();
   const bridge = getShieldBridge();
+  const { section, checkForUpdatesIfStale } = shield;
+  useEffect(() => {
+    if (section === "settings") checkForUpdatesIfStale(SETTINGS_OPEN_RECHECK_INTERVAL_MS);
+  }, [section, checkForUpdatesIfStale]);
 
   const [phoneCheckOpen, setPhoneCheckOpen] = useState(false);
   const [promotionLevel, setPromotionLevel] = useState<number | null>(null);
@@ -296,6 +301,7 @@ export function DashboardConsoleView() {
               <button
                 type="button"
                 disabled={shield.updatePhase.kind === "checking"}
+                title={shield.updateCheckHelpText}
                 onClick={() => {
                   if (
                     shield.updatePhase.kind === "downloading" ||
@@ -305,7 +311,7 @@ export function DashboardConsoleView() {
                   } else if (shield.availableUpdate) {
                     void shield.installUpdate(shield.availableUpdate);
                   } else {
-                    void shield.checkForUpdates();
+                    void shield.checkForUpdates(true);
                   }
                 }}
                 className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-opacity hover:opacity-90"
@@ -486,7 +492,7 @@ export function DashboardConsoleView() {
             if (shield.availableUpdate) {
               void shield.installUpdate(shield.availableUpdate);
             } else {
-              void shield.checkForUpdates();
+              void shield.checkForUpdates(true);
             }
           }}
         />

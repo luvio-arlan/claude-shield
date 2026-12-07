@@ -292,7 +292,11 @@ pub async fn dial_upstream_connect(upstream_port: u16, host: &str, port: u16) ->
 }
 
 pub async fn send_socks5_reply(client: &mut TcpStream, rep: u8) {
-    let _ = client.write_all(&[0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.write_all(&[0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0]),
+    )
+    .await;
 }
 
 async fn read_exact_buffered(client: &mut TcpStream, buf: &mut Vec<u8>, pos: &mut usize, need: usize, deadline: Instant) -> bool {
@@ -331,10 +335,17 @@ pub async fn parse_socks5_connect_request(
     let has_no_auth = buf[pos..pos + nmethods].contains(&0x00);
     pos += nmethods;
     if !has_no_auth {
-        let _ = client.write_all(&[0x05, 0xFF]).await;
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if !rem.is_zero() {
+            let _ = tokio::time::timeout(rem, client.write_all(&[0x05, 0xFF])).await;
+        }
         return None;
     }
-    client.write_all(&[0x05, 0x00]).await.ok()?;
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        return None;
+    }
+    tokio::time::timeout(rem, client.write_all(&[0x05, 0x00])).await.ok()?.ok()?;
 
     if !read_exact_buffered(client, &mut buf, &mut pos, 4, deadline).await || buf[pos] != 0x05 {
         return None;

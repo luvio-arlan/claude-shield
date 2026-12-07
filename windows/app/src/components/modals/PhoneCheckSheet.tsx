@@ -241,7 +241,6 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
   };
 
   const phase = session?.phase ?? "starting";
-  const isRelay = Boolean(session?.url?.startsWith("https://"));
 
   return (
     <div
@@ -293,7 +292,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
             </div>
             <div className="flex flex-1 flex-col justify-center space-y-3">
               {[
-                isRelay ? "手机可直接用公司 Wi-Fi 或 4G/5G 扫码（无需同一局域网）" : "让手机连上与这台电脑相同的 Wi-Fi",
+                "让手机连上与这台电脑相同的 Wi-Fi",
                 "用手机相机扫描左侧二维码",
                 "在打开的页面停留约 10 秒，结果会同时显示在这里",
               ].map((step, i) => (
@@ -319,9 +318,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
                 />
               </div>
               <p className="text-[11.5px]" style={{ color: "var(--subtle-label)" }}>
-                {isRelay
-                  ? "通过一次性加密通道中转，不记录 IP 或日志，5 分钟后自动销毁。"
-                  : "当前为局域网直连模式：若公司 Wi-Fi 开启设备隔离或代理未放行局域网，手机可能打不开；Windows 防火墙询问时请选择“允许”。"}
+                当前为局域网直连模式：若 Wi-Fi 开启设备隔离或未放行局域网访问，手机可能打不开；Windows 防火墙询问时请选择“允许”。
               </p>
             </div>
           </div>

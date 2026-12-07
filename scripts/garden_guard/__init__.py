@@ -12,7 +12,8 @@ from .windows_rules import check_rust_ts_dto_and_scale_parity, check_windows_wfp
 from .mobile_rules import check_mobile_guardrails
 from .mobile_onetap_rules import check_mobile_onetap_and_honest_ui
 from .security_rules import check_root_runs_bundled_core_only, check_self_use_no_retired_endpoints, check_repo_hygiene_and_docs_truth
-from .ux_release_rules import check_default_browser_copy, check_design_system_spec
+from .ux_release_rules import check_default_browser_copy, check_design_system_spec, check_auto_update_honesty
+from .hardening_rules import check_hardening_and_hygiene
 
 CHECKS = [
     check_swift_guardrails,
@@ -57,6 +58,8 @@ CHECKS = [
     check_repo_hygiene_and_docs_truth,
     check_default_browser_copy,
     check_design_system_spec,
+    check_auto_update_honesty,
+    check_hardening_and_hygiene,
 ]
 
 

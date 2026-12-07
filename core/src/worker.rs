@@ -88,25 +88,72 @@ fn write_response_line<T: Serialize>(resp: &WorkerResponse<T>) -> bool {
     handle.flush().is_ok()
 }
 
+const MAX_WORKER_LINE_BYTES: usize = 256 * 1024;
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<Option<Result<String, ()>>> {
+    let mut buf = Vec::with_capacity(256);
+    let mut oversized = false;
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            if buf.is_empty() && !oversized {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            if !oversized {
+                if buf.len() + pos > max_bytes {
+                    oversized = true;
+                    buf.clear();
+                } else {
+                    buf.extend_from_slice(&avail[..pos]);
+                }
+            }
+            reader.consume(pos + 1);
+            break;
+        }
+        let n = avail.len();
+        if !oversized {
+            if buf.len() + n > max_bytes {
+                oversized = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(avail);
+            }
+        }
+        reader.consume(n);
+    }
+    if oversized {
+        return Ok(Some(Err(())));
+    }
+    Ok(Some(Ok(String::from_utf8_lossy(&buf).into_owned())))
+}
+
 /// Persistent single-threaded worker reading NDJSON requests on stdin and writing
 /// NDJSON responses on stdout. Keeps HTTP/2 + TLS 1.3 connection pools warm across
 /// cycles and exits cleanly when the parent process closes stdin.
 pub async fn run_worker_loop() {
-    // A slow probe applies backpressure to stdin instead of retaining the entire request backlog.
-    let (tx, mut rx) = mpsc::channel::<String>(32);
+    let (tx, mut rx) = mpsc::channel::<Result<String, ()>>(32);
     let _reader = std::thread::spawn(move || {
         let stdin = io::stdin();
-        for line in stdin.lock().lines() {
-            match line {
-                Ok(text) => {
+        let mut locked = stdin.lock();
+        loop {
+            match read_bounded_line(&mut locked, MAX_WORKER_LINE_BYTES) {
+                Ok(Some(Ok(text))) => {
                     if text.trim().is_empty() {
                         continue;
                     }
-                    if tx.blocking_send(text).is_err() {
+                    if tx.blocking_send(Ok(text)).is_err() {
                         break;
                     }
                 }
-                Err(_) => break,
+                Ok(Some(Err(()))) => {
+                    if tx.blocking_send(Err(())).is_err() {
+                        break;
+                    }
+                }
+                _ => break,
             }
         }
     });
@@ -116,7 +163,22 @@ pub async fn run_worker_loop() {
     let mut last_cache_sig: Option<String> = None;
     let mut last_cache_written: Option<Instant> = None;
 
-    while let Some(raw_line) = rx.recv().await {
+    while let Some(frame) = rx.recv().await {
+        let raw_line = match frame {
+            Ok(line) => line,
+            Err(()) => {
+                let resp: WorkerResponse<serde_json::Value> = WorkerResponse {
+                    id: 0,
+                    ok: false,
+                    data: None,
+                    error: Some("request frame exceeds size limit".to_string()),
+                };
+                if !write_response_line(&resp) {
+                    break;
+                }
+                continue;
+            }
+        };
         let req: WorkerRequest = match serde_json::from_str(raw_line.trim()) {
             Ok(r) => r,
             Err(err) => {
@@ -240,5 +302,16 @@ mod tests {
             Some(t0),
             t0 + CACHE_HEARTBEAT_INTERVAL
         ));
+    }
+
+    #[test]
+    fn bounded_line_reader_rejects_oversized_frame_and_recovers_next_frame() {
+        let mut cursor = io::Cursor::new(b"aaaaaaaaaaaa\n{\"id\":2,\"cmd\":\"ping\"}\n".to_vec());
+        assert_eq!(read_bounded_line(&mut cursor, 8).unwrap(), Some(Err(())));
+        assert_eq!(
+            read_bounded_line(&mut cursor, 64).unwrap(),
+            Some(Ok("{\"id\":2,\"cmd\":\"ping\"}".to_string()))
+        );
+        assert_eq!(read_bounded_line(&mut cursor, 64).unwrap(), None);
     }
 }

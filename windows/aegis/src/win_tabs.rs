@@ -21,7 +21,7 @@ use crate::self_test::SelfTestReport;
 use crate::store::{resolve_omnibox_input, AegisStore, SearchEngine, UiLanguage};
 use crate::win_smoke::{handle_smoke_probe_json, run_in_engine_self_test, SmokeRuntime};
 use crate::win_views::{push_chrome_state, refresh_overlay_visibility, refresh_start_pages, relayout_all_controllers, render_start_page};
-use crate::window::{win_shell::attach_settings_shortcut, TabDeck};
+use crate::window::{should_defer_pending_url, win_shell::attach_settings_shortcut, TabDeck};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -53,6 +53,7 @@ pub struct ShellState {
     pub client: CoreClient,
     pub profile_override: Option<String>,
     pub is_private: bool,
+    pub private_downloads: Vec<PathBuf>,
     pub ephemeral_tag: Option<String>,
     pub guard: AegisGuardState,
     pub store: AegisStore,
@@ -116,6 +117,9 @@ pub fn bootstrap_guard_and_webview(state: Rc<RefCell<ShellState>>) {
     let action = state.borrow_mut().guard.apply_runtime(rt, true, true, true);
     if matches!(action, GuardAction::NeedsExitVerify) {
         run_exit_verify(state.clone());
+    } else if matches!(action, GuardAction::AllowNavigation) {
+        let gate = state.borrow().client.gate_state();
+        state.borrow_mut().guard.apply_heartbeat(gate, None);
     }
 
     let state_env = state.clone();
@@ -375,7 +379,7 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
 
 pub fn navigate_active_tab(state: Rc<RefCell<ShellState>>, url: String) {
     let host = parse_url(&url).map(|p| normalize_host(&p.host));
-    let (aid, can_load) = {
+    let aid = {
         let mut st = state.borrow_mut();
         let aid = match st.deck.active_id {
             Some(id) => id,
@@ -385,25 +389,40 @@ pub fn navigate_active_tab(state: Rc<RefCell<ShellState>>, url: String) {
             tab.url = Some(url.clone());
             tab.pending_url = Some(url.clone());
             tab.is_start_page = false;
+            tab.pending_is_user_initiated = true;
             tab.explicit_user_load_host = host;
         }
-        (aid, st.guard.can_load_remote())
+        aid
     };
-    if !can_load {
+    load_pending_tab(state, aid);
+}
+
+fn load_pending_tab(state: Rc<RefCell<ShellState>>, aid: u64) {
+    if !state.borrow().guard.can_load_remote() {
         refresh_overlay_visibility(&state.borrow());
         push_chrome_state(&state.borrow());
         return;
     }
     let existing = state.borrow().live_tabs.get(&aid).map(|l| (l.webview.clone(), l.tz_pinned));
     if let Some((wv, true)) = existing {
-        let u = HSTRING::from(&url);
-        unsafe { let _ = wv.Navigate(PCWSTR(u.as_ptr())); }
-        if let Some(tab) = state.borrow_mut().deck.tab_mut(aid) {
-            tab.pending_url = None;
+        let url = state.borrow_mut().deck.tab_mut(aid).and_then(take_pending);
+        if let Some(url) = url {
+            let u = HSTRING::from(url);
+            unsafe { let _ = wv.Navigate(PCWSTR(u.as_ptr())); }
         }
     } else {
         materialize_active_tab(state);
     }
+}
+
+fn take_pending(tab: &mut crate::window::TabMeta) -> Option<String> {
+    let url = tab.pending_url.take()?;
+    tab.explicit_user_load_host = if std::mem::take(&mut tab.pending_is_user_initiated) {
+        parse_url(&url).map(|p| normalize_host(&p.host))
+    } else {
+        None
+    };
+    Some(url)
 }
 
 pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
@@ -472,7 +491,7 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
                     render_start_page(&st, &wv_tz);
                     None
                 } else if ready {
-                    tab.pending_url.take()
+                    take_pending(tab)
                 } else {
                     None
                 }
@@ -523,7 +542,12 @@ fn attach_tab_events(
             }
             if !st.guard.can_load_remote() {
                 if let Some(tab) = st.deck.tab_mut(tab_id) {
-                    tab.pending_url = Some(uri);
+                    if should_defer_pending_url(&uri, tab.explicit_user_load_host.as_deref()) {
+                        tab.pending_is_user_initiated = tab.explicit_user_load_host.as_deref()
+                            == Some(normalize_host(&parsed.host).as_str());
+                        tab.pending_url = Some(uri);
+                    }
+                    tab.explicit_user_load_host = None;
                 }
                 unsafe { let _ = args.SetCancel(true); }
                 return Ok(());
@@ -560,7 +584,14 @@ fn attach_tab_events(
                 }
             }
             let bypassed = st.deck.tab_mut(tab_id).and_then(|t| t.bypassed_http_host.clone());
-            if let Some(upgraded) = upgrade_https_first(&uri, bypassed.as_deref()) {
+            if let Some(upgraded) = upgrade_https_first(&uri, bypassed.as_deref()).filter(|_| {
+                unsafe { args.RequestHeaders() }.is_ok_and(|headers| {
+                    [windows::core::w!("Content-Length"), windows::core::w!("Content-Type")].iter().all(|name| {
+                        let mut present = windows::core::BOOL::default();
+                        unsafe { headers.Contains(*name, &mut present) }.is_ok() && !present.as_bool()
+                    })
+                })
+            }) {
                 unsafe { let _ = args.SetCancel(true); }
                 let u = HSTRING::from(&upgraded);
                 unsafe { let _ = wv_nav.Navigate(PCWSTR(u.as_ptr())); }
@@ -681,7 +712,14 @@ fn attach_tab_events(
                             None
                         }
                     });
-                    write_mark_of_the_web(&PathBuf::from(path_str), source_url.as_deref());
+                    let path = PathBuf::from(path_str);
+                    let mut st = state.borrow_mut();
+                    let is_private = st.is_private;
+                    if is_private {
+                        st.private_downloads.push(path.clone());
+                    }
+                    drop(st);
+                    write_mark_of_the_web(&path, if is_private { None } else { source_url.as_deref() });
                 }
                 Ok(())
             },
@@ -699,13 +737,9 @@ pub fn apply_guard_action(state: Rc<RefCell<ShellState>>, action: GuardAction) {
             }
         }
         GuardAction::AllowNavigation => {
-            let pending = state
-                .borrow_mut()
-                .deck
-                .active_tab_mut()
-                .and_then(|t| t.pending_url.take());
-            if let Some(url) = pending {
-                navigate_active_tab(state.clone(), url);
+            let pending = state.borrow().deck.active_tab().filter(|t| t.pending_url.is_some()).map(|t| t.id);
+            if let Some(id) = pending {
+                load_pending_tab(state.clone(), id);
             }
         }
         GuardAction::NeedsExitVerify | GuardAction::None => {}

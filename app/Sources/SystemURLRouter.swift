@@ -1,13 +1,5 @@
 import Cocoa
 
-// MARK: - System URL Router (Intercepts Claude Desktop & System OAuth -> Aegis)
-//
-// `Aegis.app` deliberately declares NO URL types so random links never enter the isolated
-// Claude identity. Instead, `Claude Shield.app` (LSUIElement, always resident in the menu bar)
-// acts as a transparent system http(s) router when enabled:
-//   - Claude / Anthropic login & OAuth URLs -> `RustCoreBridge.handleOAuthURL` (Aegis or clipboard)
-//   - All other URLs -> forwarded immediately (<5ms) to the user's saved daily browser
-
 enum SystemURLRouter {
     static let shieldBundleID = "com.local.claude.shield"
     static let aegisBundleID = "com.local.claude.shield.aegis"
@@ -44,8 +36,6 @@ enum SystemURLRouter {
         if isClaudeHost(host) {
             return true
         }
-        // Only inspect known SSO/OAuth IdPs when a query/fragment redirect (including nested
-        // Google ServiceLogin -> oauth2/auth -> redirect_uri=claude.ai chains) targets a Claude host.
         guard isKnownOAuthIdPHost(host) else {
             return false
         }
@@ -66,8 +56,6 @@ enum SystemURLRouter {
     }
 
     private static func valueTargetsClaude(_ rawVal: String, depth: Int) -> Bool {
-        // Note: URLComponents.queryItems already percent-decodes once. Try rawVal BEFORE decoding
-        // a second time so nested URLs with `%20` (e.g. `scope=openid%20email`) don't break URL(string:).
         var variants: [String] = [rawVal]
         if let once = rawVal.removingPercentEncoding, once != rawVal {
             variants.append(once)
@@ -179,8 +167,7 @@ enum SystemURLRouter {
             if activateApp {
                 NSApp.activate(ignoringOtherApps: true)
             }
-            // macOS 13+ applies both `http` and `https` once the user confirms the single default-browser sheet;
-            // chaining a second `"https"` call while the first dialog is pending causes duplicate system sheets.
+            // macOS 13+ applies both http/https from a single "http" prompt.
             NSWorkspace.shared.setDefaultApplication(at: appURL, toOpenURLsWithScheme: "http") { _ in
                 DispatchQueue.main.async { completion?(isDefaultForHTTPS()) }
             }

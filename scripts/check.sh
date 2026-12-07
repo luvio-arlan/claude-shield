@@ -47,6 +47,12 @@ else
   echo "⚠️  [Win-UI] SKIPPED (no windows/app/node_modules): run 'pnpm install' in windows/app to enable; scripts/check.ps1 always enforces it in Windows CI."
 fi
 
+if [[ -f "${REPO_ROOT}/windows/app/src-tauri/Cargo.toml" ]]; then
+  echo "🪟 [Win-Tauri] Clippy (-D warnings) & host tests for Windows Tauri backend..."
+  cargo clippy --manifest-path "${REPO_ROOT}/windows/app/src-tauri/Cargo.toml" --all-targets --quiet -- -D warnings
+  cargo test --manifest-path "${REPO_ROOT}/windows/app/src-tauri/Cargo.toml" --quiet
+fi
+
 if [[ -f "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" ]]; then
   echo "📱 [Mobile-FFI] Clippy (-D warnings) & tests for claude-shield-mobile-ffi..."
   cargo clippy --manifest-path "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" --all-targets --quiet -- -D warnings

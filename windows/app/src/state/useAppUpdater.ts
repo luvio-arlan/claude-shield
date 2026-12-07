@@ -1,10 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ShieldBridge } from "@/bridge/types";
+import { APP_SHORT_VERSION } from "@/types/core";
 import type {
   AppUpdateInfo,
   AppUpdateProgressEvent,
   UpdatePhase,
 } from "@/types/core";
+
+const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 3600 * 1000;
+const LAUNCH_UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
+export const SETTINGS_OPEN_RECHECK_INTERVAL_MS = 3600 * 1000;
+const SILENT_RETRY_COOLDOWN_MS = 10 * 60 * 1000;
+const UP_TO_DATE_RESET_MS = 10_000;
+const LAST_CHECK_KEY = "claude-shield.last-update-check-at";
+
+function storedLastCheck() {
+  try {
+    const value = Number(localStorage.getItem(LAST_CHECK_KEY));
+    return value > 0 && value <= Date.now() ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function relativeTime(timestamp: number) {
+  const minutes = Math.floor((Date.now() - timestamp) / 60_000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`;
+  return `${Math.floor(minutes / 1440)} 天前`;
+}
 
 const PREVIEW_UPDATE_INFO: AppUpdateInfo = {
   version: "5.1.0",
@@ -45,6 +70,7 @@ export function useAppUpdater(
   );
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [updateOverlayOpen, setUpdateOverlayOpen] = useState<boolean>(updatePreviewMode);
+  const installing = useRef(false);
   const activeUpdateInfoRef = useRef<AppUpdateInfo | null>(
     updatePreviewMode ? PREVIEW_UPDATE_INFO : null,
   );
@@ -54,7 +80,7 @@ export function useAppUpdater(
     let dispose: (() => void) | null = null;
     void bridge
       .subscribe<AppUpdateProgressEvent>("app-update-progress", (payload) => {
-        if (!active) return;
+        if (!active || !installing.current) return;
         const info = activeUpdateInfoRef.current;
         if (!info) return;
         const clamped = Math.max(
@@ -102,25 +128,105 @@ export function useAppUpdater(
     };
   }, [updatePreviewMode, updateOverlayOpen]);
 
-  const checkForUpdates = useCallback(async () => {
-    setUpdatePhase({ kind: "checking" });
+  const [lastUpdateCheckAt, setLastUpdateCheckAt] = useState(storedLastCheck);
+  const lastSuccess = useRef(lastUpdateCheckAt);
+  const lastAttempt = useRef(-Infinity);
+  const operation = useRef(0);
+  const busy = useRef(false);
+  const isSilentCheckInFlight = useRef(false);
+  const reset = useRef<number | undefined>(undefined);
+  const deferred = useRef<number | undefined>(undefined);
+  const checkForUpdates = useCallback(async (manual = true) => {
+    if (busy.current || updatePreviewMode || (!manual && isSilentCheckInFlight.current)) return;
+    const id = ++operation.current;
+    lastAttempt.current = Date.now();
+    window.clearTimeout(reset.current);
+    if (manual) {
+      busy.current = true;
+      setUpdatePhase({ kind: "checking" });
+    } else {
+      isSilentCheckInFlight.current = true;
+    }
     try {
       const info = await bridge.check_app_update();
+      if (id !== operation.current) return;
+      const now = Date.now();
+      lastSuccess.current = now;
+      setLastUpdateCheckAt(now);
+      try { localStorage.setItem(LAST_CHECK_KEY, String(now)); } catch { /* Storage can be unavailable. */ }
+      activeUpdateInfoRef.current = info;
+      setAvailableUpdate(info);
       if (info) {
-        activeUpdateInfoRef.current = info;
-        setAvailableUpdate(info);
         setUpdatePhase({ kind: "available", info });
-      } else {
-        setAvailableUpdate(null);
+        if (manual) {
+          setDismissedUpdateVersion(null);
+          showToast(`发现新版本 ${info.tag_name}`);
+        }
+      } else if (manual) {
         setUpdatePhase({ kind: "upToDate" });
+        showToast(`当前已是最新版本 ${APP_SHORT_VERSION}`);
+        reset.current = window.setTimeout(() => {
+          setUpdatePhase((phase) => phase.kind === "upToDate" ? { kind: "idle" } : phase);
+        }, UP_TO_DATE_RESET_MS);
+      } else {
+        setUpdatePhase({ kind: "idle" });
       }
     } catch {
-      setUpdatePhase({ kind: "failed", message: "无法连接更新服务，请检查网络" });
+      if (manual && id === operation.current) {
+        const message = "无法连接更新服务，请检查网络";
+        setUpdatePhase({ kind: "failed", message });
+        showToast(message);
+      }
+    } finally {
+      if (id === operation.current && manual) busy.current = false;
+      if (!manual) isSilentCheckInFlight.current = false;
     }
-  }, [bridge]);
+  }, [bridge, showToast, updatePreviewMode]);
+
+  const checkForUpdatesIfStale = useCallback((minIntervalMs = AUTO_UPDATE_CHECK_INTERVAL_MS, delayMs = 0) => {
+    if (!bridge.isTauriRuntime() || updatePreviewMode) return;
+    const run = async () => {
+      const now = Date.now();
+      if (activeUpdateInfoRef.current || now - lastAttempt.current < SILENT_RETRY_COOLDOWN_MS) return;
+      const last = lastSuccess.current;
+      if (!last || now - last >= minIntervalMs) await checkForUpdates(false);
+    };
+    if (delayMs) {
+      window.clearTimeout(deferred.current);
+      deferred.current = window.setTimeout(run, delayMs);
+    } else run();
+  }, [bridge, checkForUpdates, updatePreviewMode]);
+
+  useEffect(() => {
+    if (!bridge.isTauriRuntime() || updatePreviewMode) return;
+    checkForUpdatesIfStale(LAUNCH_UPDATE_CHECK_INTERVAL_MS, 3000);
+    const timer = window.setInterval(() => checkForUpdatesIfStale(), AUTO_UPDATE_CHECK_INTERVAL_MS);
+    const catchUp = () => checkForUpdatesIfStale(AUTO_UPDATE_CHECK_INTERVAL_MS, 4000);
+    const subscriptions = ["system-woke", "network-reconnected"].map((event) => bridge.subscribe(event, catchUp));
+    window.addEventListener("online", catchUp);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("online", catchUp);
+      subscriptions.forEach((pending) => void pending.then((unsubscribe) => unsubscribe()));
+    };
+  }, [bridge, checkForUpdatesIfStale, updatePreviewMode]);
+
+  useEffect(() => () => {
+    operation.current++;
+    window.clearTimeout(deferred.current);
+    window.clearTimeout(reset.current);
+  }, []);
 
   const installUpdate = useCallback(
     async (info: AppUpdateInfo) => {
+      if (busy.current) return;
+      if (!info.download_url) {
+        window.open(info.html_url, "_blank", "noopener,noreferrer");
+        return;
+      }
+      busy.current = true;
+      ++operation.current;
+      installing.current = true;
       activeUpdateInfoRef.current = info;
       setAvailableUpdate(info);
       setUpdateOverlayOpen(true);
@@ -136,9 +242,13 @@ export function useAppUpdater(
           setUpdatePhase({ kind: "installing", info, stage: res.message });
           showToast(res.message);
         } else {
+          installing.current = false;
+          busy.current = false;
           setUpdatePhase({ kind: "failed", message: res.message });
         }
       } catch (err) {
+        installing.current = false;
+        busy.current = false;
         const msg = err instanceof Error && err.message ? err.message : "更新安装失败，请稍后重试";
         setUpdatePhase({ kind: "failed", message: msg });
       }
@@ -146,7 +256,15 @@ export function useAppUpdater(
     [bridge, showToast],
   );
 
+  const formattedLastUpdateCheck = lastUpdateCheckAt ? relativeTime(lastUpdateCheckAt) : null;
+  const updateCheckHelpText = updatePhase.kind === "installing" || updatePhase.kind === "downloading"
+    ? "点击查看实时更新进度"
+    : availableUpdate ? `点击下载并安全升级至 ${availableUpdate.tag_name}`
+    : `每 6 小时自动检查更新${formattedLastUpdateCheck ? ` · 上次检查：${formattedLastUpdateCheck}` : ""}，点击立即检查`;
+
   return {
+    lastUpdateCheckAt, formattedLastUpdateCheck, updateCheckHelpText, checkForUpdatesIfStale,
+    dismissUpdateError: () => setUpdatePhase((phase) => phase.kind === "failed" ? { kind: "idle" } : phase),
     updatePhase,
     availableUpdate,
     dismissedUpdateVersion,

@@ -79,6 +79,7 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     await user.click(screen.getByRole("button", { name: /系统设置/ }));
     await waitFor(() => {
       expect(screen.getByText("WFP 内核防泄露")).toBeInTheDocument();
+      expect(screen.getByText("用法守则")).toBeInTheDocument();
     });
   });
 
@@ -226,6 +227,7 @@ describe("Multi-Window Surface Routing & Core Views", () => {
       version: "5.1.0",
       tag_name: "v5.1.0",
       notes_summary: "包含最新安全防护优化",
+      highlights: [{ title: "用法检测更新", detail: "支持严格模式" }],
       html_url: "https://github.com/luvio-arlan/claude-shield/releases/tag/v5.1.0",
       download_url: null,
     };
@@ -253,6 +255,10 @@ describe("Multi-Window Surface Routing & Core Views", () => {
 
     await user.click(screen.getByRole("button", { name: /后台继续/ }));
     expect(onMinimize).toHaveBeenCalledTimes(1);
+
+    rerender(<AppUpdateView phase={{ kind: "available", info: sampleInfo }} onMinimize={onMinimize} />);
+    expect(screen.getByText("用法检测更新")).toBeInTheDocument();
+    expect(screen.getByText("支持严格模式")).toBeInTheDocument();
 
     // Installing state
     rerender(

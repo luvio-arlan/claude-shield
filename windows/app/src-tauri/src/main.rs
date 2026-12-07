@@ -56,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hide_original,
             get_gate_status,
             control_gate,
+            usage_guard_action,
             get_firewall_status,
             toggle_firewall,
             get_aegis_status,

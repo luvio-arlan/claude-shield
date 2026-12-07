@@ -623,8 +623,31 @@ export function createMockBridge(): ShieldBridge {
       return { ok: true, message: `正在安装 ${params.info.tag_name}（当前 ${APP_VERSION}）` };
     },
 
+    async usage_guard_action({ action, arg }) {
+      const usage = telemetry.defenses.usage ?? { strict: false, findings: [], hourly_output_tokens: null, concurrent_sessions: 0 };
+      if (action === "alert") return { ok: true };
+      if (action === "set_strict") {
+        const strict = arg === "1" || arg === "true";
+        telemetry.defenses = { ...telemetry.defenses, usage: { ...usage, strict } };
+        return { ok: true, strict };
+      }
+      const targets = new Set(arg?.split(","));
+      const killed = new Set<string>();
+      const findings = usage.findings.flatMap((finding) => {
+        if (finding.kind !== "orchestrated") return [finding];
+        const pids = finding.pids.filter((pid) => {
+          if (!targets.has(pid)) return true;
+          killed.add(pid);
+          return false;
+        });
+        return pids.length ? [{ ...finding, pids }] : [];
+      });
+      telemetry.defenses = { ...telemetry.defenses, usage: { ...usage, findings } };
+      return { killed: killed.size };
+    },
+
     async claim_guardian_serial() {
-      return { serial: 2048, source: "guardian_registry" };
+      return { serial: 1, source: "founder" };
     },
 
     async window_hide() {},

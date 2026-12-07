@@ -4,6 +4,7 @@ import type {
   AegisLaunchOutcome,
   AegisStatus,
   AppUpdateInfo,
+  UsageGuardActionResult,
   DetectResult,
   GateJson,
   GuardianSerialClaimResult,
@@ -101,6 +102,7 @@ function createTauriBridge(): ShieldBridge {
     purify_execute: (params) => invoke<PurifyExecutionReport>("purify_execute", { ...params }),
 
     check_app_update: () => invoke<AppUpdateInfo | null>("check_app_update"),
+    usage_guard_action: (params) => invoke<UsageGuardActionResult>("usage_guard_action", { ...params }),
     install_app_update: (params) => invoke<{ ok: boolean; message: string }>("install_app_update", { ...params }),
     claim_guardian_serial: (params) => invoke<GuardianSerialClaimResult>("claim_guardian_serial", params ?? {}),
 

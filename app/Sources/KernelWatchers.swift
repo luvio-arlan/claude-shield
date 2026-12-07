@@ -11,22 +11,26 @@ final class VnodeWatcher: @unchecked Sendable {
     private let queue: DispatchQueue
     private let debounceInterval: TimeInterval
     private let onChange: @Sendable () -> Void
+    private let onExhausted: (@Sendable () -> Void)?
 
     private let lock = NSLock()
     private var source: DispatchSourceFileSystemObject?
     private var fileDescriptor: Int32 = -1
     private var pendingWork: DispatchWorkItem?
     private var isStopped = false
+    private var reattachGeneration: UInt64 = 0
 
     init(
         path: String,
         debounceInterval: TimeInterval = 0.30,
         queue: DispatchQueue = DispatchQueue(label: "com.local.claude.shield.vnode", qos: .background),
+        onExhausted: (@Sendable () -> Void)? = nil,
         onChange: @escaping @Sendable () -> Void
     ) {
         self.path = path
         self.debounceInterval = debounceInterval
         self.queue = queue
+        self.onExhausted = onExhausted
         self.onChange = onChange
     }
 
@@ -42,6 +46,7 @@ final class VnodeWatcher: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         isStopped = true
+        reattachGeneration &+= 1
         pendingWork?.cancel()
         pendingWork = nil
         detachLocked()
@@ -69,14 +74,17 @@ final class VnodeWatcher: @unchecked Sendable {
             let flags = src.data
             self.lock.lock()
             let stopped = self.isStopped
+            var reattachGen: UInt64?
             if !stopped {
                 self.scheduleDebouncedCallbackLocked()
+                if flags.contains(.delete) || flags.contains(.rename) {
+                    self.reattachGeneration &+= 1
+                    reattachGen = self.reattachGeneration
+                }
             }
             self.lock.unlock()
-            guard !stopped else { return }
-            if flags.contains(.delete) || flags.contains(.rename) {
-                // Re-arm with exponential backoff after atomic tmp -> rename replacement
-                self.reattachWithBackoff(delays: [0.15, 0.50, 1.50, 3.0])
+            if let gen = reattachGen {
+                self.reattachWithBackoff(delays: [0.15, 0.50, 1.50, 3.0], generation: gen)
             }
         }
         src.setCancelHandler {
@@ -87,17 +95,21 @@ final class VnodeWatcher: @unchecked Sendable {
         return true
     }
 
-    private func reattachWithBackoff(delays: [TimeInterval]) {
-        guard let next = delays.first else { return }
+    private func reattachWithBackoff(delays: [TimeInterval], generation: UInt64) {
+        guard let next = delays.first else {
+            let shouldNotify: Bool = lock.withLock { !isStopped && reattachGeneration == generation }
+            if shouldNotify { onExhausted?() }
+            return
+        }
         let rest = Array(delays.dropFirst())
         queue.asyncAfter(deadline: .now() + next) { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let stopped = self.isStopped
-            let ok = !stopped && self.attachLocked()
+            let active = !self.isStopped && self.reattachGeneration == generation
+            let ok = active && self.attachLocked()
             self.lock.unlock()
-            if !stopped && !ok {
-                self.reattachWithBackoff(delays: rest)
+            if active && !ok {
+                self.reattachWithBackoff(delays: rest, generation: generation)
             }
         }
     }
@@ -253,15 +265,14 @@ final class MihomoEventMonitor: @unchecked Sendable {
         }
     }
 
-    /// Which selector group carries Claude (active space binding) and whether Claude traffic is live:
-    /// live traffic tightens the controller check to 2s so silent URLTest/Fallback switches trip fast.
     func setRouteContext(boundGroup: String?, activeTraffic: Bool) {
-        let group = boundGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = boundGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedGroup = (trimmed?.isEmpty ?? true) ? nil : trimmed
         queue.async { [weak self] in
             guard let self, self.isActive else { return }
-            let groupChanged = self.boundGroup != group
+            let groupChanged = self.boundGroup != normalizedGroup
             let cadenceChanged = self.activeTraffic != activeTraffic
-            self.boundGroup = (group?.isEmpty ?? true) ? nil : group
+            self.boundGroup = normalizedGroup
             self.activeTraffic = activeTraffic
             if groupChanged { self.lastRouteKey = nil }
             if cadenceChanged && !self.isPaused { self.startControllerLoopLocked() }
@@ -302,8 +313,8 @@ final class MihomoEventMonitor: @unchecked Sendable {
     }
 
     func stop() {
-        queue.sync {
-            stopLocked()
+        queue.async { [weak self] in
+            self?.stopLocked()
         }
     }
 
@@ -456,32 +467,33 @@ final class MihomoEventMonitor: @unchecked Sendable {
                 self.startControllerLoopLocked()
             }
 
-            // Node latency histories can change every poll without changing the selected route.
+            let effectiveSelections = selections ?? self.lastSelections
             let cfgDigest = Self.digest(rawCfg)
             if self.lastControllerFingerprint != nil,
                let prevCfg = self.lastConfigDigest, prevCfg == cfgDigest,
-               self.lastSelections == selections {
+               self.lastSelections == effectiveSelections {
                 return
             }
             guard let json = Self.parseJSON(rawCfg) else { return }
             self.lastConfigDigest = cfgDigest
-            self.lastSelections = selections
+            if let selections {
+                self.lastSelections = selections
+            }
             let mode = ((json["mode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let tunDict = json["tun"] as? [String: Any]
             let tunEnabled = (tunDict?["enable"] as? Bool) ?? false
             let mixedPort = (json["mixed-port"] as? Int) ?? 0
 
-            // Include active Selector/URLTest/Fallback node selections so proxy switches trigger immediately
-            let selectedNodes = (selections ?? [:]).filter { !$0.value.isEmpty }
+            let selectedNodes = (effectiveSelections ?? [:]).filter { !$0.value.isEmpty }
                 .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
-            let globalNode = selections?["GLOBAL"]
+            let globalNode = effectiveSelections?["GLOBAL"]
             let proxyState = MihomoProxyState(mode: mode, globalNode: globalNode)
             if proxyState != self.lastProxyState {
                 self.lastProxyState = proxyState
                 self.onProxyInfoUpdated?(proxyState)
             }
             let fp = "\(mode)|\(tunEnabled)|\(mixedPort)|\(selectedNodes.joined(separator: ";"))"
-            let routeKey = Self.routeKey(config: json, selections: selections, boundGroup: self.boundGroup)
+            let routeKey = Self.routeKey(config: json, selections: effectiveSelections, boundGroup: self.boundGroup)
             let routeChanged = self.lastRouteKey.map { $0 != routeKey } ?? false
             self.lastRouteKey = routeKey
             if routeChanged, let onRoute = self.onRouteChanged {

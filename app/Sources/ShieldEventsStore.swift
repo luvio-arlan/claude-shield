@@ -24,6 +24,7 @@ final class ShieldEventsStore: ObservableObject {
 
     private var isRefreshing = false
     private var lastSnapshotHour: Int64 = Int64(Date().timeIntervalSince1970) / 3600
+    private var snapshotGeneration: UInt64 = 0
 
     private var wakeObserver: NSObjectProtocol?
 
@@ -45,13 +46,27 @@ final class ShieldEventsStore: ObservableObject {
     }
 
     func refreshSummary(checkDigest: Bool = false) {
+        let currentEvents = events
+        let currentDetails = patrolDetails
+        let gen = snapshotGeneration
         Task.detached(priority: .utility) {
             let s = CoreWorkerClient.shared.fetchWeeklyEventSummary()
+            let now = Date()
+            let rebuilt: GuardianBoardSnapshot? = s.map {
+                GuardianBoardSnapshot.build(events: PatrolDigest.normalize(currentEvents, details: currentDetails), summary: $0, now: now)
+            }
             await MainActor.run {
                 let store = ShieldEventsStore.shared
                 if let s, s != store.summary {
                     store.summary = s
-                    store.rebuildSnapshotIfNeeded(force: true)
+                    if let rebuilt, store.snapshotGeneration == gen {
+                        store.lastSnapshotHour = Int64(now.timeIntervalSince1970) / 3600
+                        if rebuilt != store.boardSnapshot {
+                            store.boardSnapshot = rebuilt
+                        }
+                    } else {
+                        store.rebuildSnapshotAsync(force: true)
+                    }
                 }
                 if checkDigest, let s { store.maybeSendWeeklyDigest(s) }
             }
@@ -62,42 +77,62 @@ final class ShieldEventsStore: ObservableObject {
         guard !isRefreshing else { return }
         isRefreshing = true
         let since = Int64(Date().addingTimeInterval(-Double(Self.timelineDays) * 86_400).timeIntervalSince1970)
+        let fallbackEvents = events
+        let prevSummary = summary
+        let prevDetails = patrolDetails
+        let prevHour = lastSnapshotHour
+        let hadLoaded = hasLoaded
+        snapshotGeneration &+= 1
+        let gen = snapshotGeneration
         Task.detached(priority: .userInitiated) {
             let list = CoreWorkerClient.shared.fetchEvents(since: since)
             let s = CoreWorkerClient.shared.fetchWeeklyEventSummary()
             let history = PatrolDigest.loadHistory()
+            let effectiveEvents = list ?? fallbackEvents
+            let effectiveSummary = s ?? prevSummary
+            let details = PatrolDigest.match(events: effectiveEvents, history: history)
+            let now = Date()
+            let curHour = Int64(now.timeIntervalSince1970) / 3600
+            let changed = details != prevDetails
+                || (list != nil && list != fallbackEvents)
+                || (s != nil && s != prevSummary)
+            let nextBoard: GuardianBoardSnapshot? = (changed || !hadLoaded || curHour != prevHour)
+                ? GuardianBoardSnapshot.build(events: PatrolDigest.normalize(effectiveEvents, details: details), summary: effectiveSummary, now: now)
+                : nil
             await MainActor.run {
                 let store = ShieldEventsStore.shared
-                var changed = false
-                let details = PatrolDigest.match(events: list ?? store.events, history: history)
-                if details != store.patrolDetails {
-                    store.patrolDetails = details
-                    changed = true
+                if details != store.patrolDetails { store.patrolDetails = details }
+                if let list, list != store.events { store.events = list }
+                if let s, s != store.summary { store.summary = s }
+                if let nextBoard, store.snapshotGeneration == gen {
+                    store.lastSnapshotHour = curHour
+                    if nextBoard != store.boardSnapshot {
+                        store.boardSnapshot = nextBoard
+                    }
                 }
-                // Keep on-disk (chronological) order: same-second trip → restore pairs stay ordered.
-                if let list, list != store.events {
-                    store.events = list
-                    changed = true
-                }
-                if let s, s != store.summary {
-                    store.summary = s
-                    changed = true
-                }
-                store.rebuildSnapshotIfNeeded(force: changed || !store.hasLoaded)
                 if !store.hasLoaded { store.hasLoaded = true }
                 store.isRefreshing = false
             }
         }
     }
 
-    private func rebuildSnapshotIfNeeded(force: Bool) {
+    private func rebuildSnapshotAsync(force: Bool) {
         let now = Date()
         let curHour = Int64(now.timeIntervalSince1970) / 3600
         guard force || curHour != lastSnapshotHour else { return }
         lastSnapshotHour = curHour
-        let next = GuardianBoardSnapshot.build(events: PatrolDigest.normalize(events, details: patrolDetails), summary: summary, now: now)
-        if next != boardSnapshot {
-            boardSnapshot = next
+        snapshotGeneration &+= 1
+        let gen = snapshotGeneration
+        let evs = events
+        let dets = patrolDetails
+        let sum = summary
+        Task.detached(priority: .utility) {
+            let next = GuardianBoardSnapshot.build(events: PatrolDigest.normalize(evs, details: dets), summary: sum, now: now)
+            await MainActor.run {
+                let store = ShieldEventsStore.shared
+                guard store.snapshotGeneration == gen, next != store.boardSnapshot else { return }
+                store.boardSnapshot = next
+            }
         }
     }
 

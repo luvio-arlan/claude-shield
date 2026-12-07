@@ -1,7 +1,5 @@
 import SwiftUI
 
-// MARK: - Pixel 小 C (Clawd) Mascot Renderer (Faithful to promo/pixel/sprites.js 14×8 silhouette)
-
 struct ClawdPixelMascot: View {
     let level: Int
     var pixelSize: CGFloat = 4.0
@@ -26,13 +24,13 @@ struct ClawdPixelMascot: View {
                 )
             }
 
-            let bodyMain = Color(red: 0.851, green: 0.467, blue: 0.341)   // #D97757
-            let bodyTop = Color(red: 0.925, green: 0.604, blue: 0.475)    // #EC9A79
-            let bodyShade = Color(red: 0.729, green: 0.369, blue: 0.247)  // #BA5E3F
+            let bodyMain = Color(red: 0.851, green: 0.467, blue: 0.341)
+            let bodyTop = Color(red: 0.925, green: 0.604, blue: 0.475)
+            let bodyShade = Color(red: 0.729, green: 0.369, blue: 0.247)
             let eyeDark = Color(red: 0.08, green: 0.08, blue: 0.08)
-            let jadeCore = Color(red: 0.220, green: 0.835, blue: 0.604)   // #38D59A
-            let jadeDeep = Color(red: 0.055, green: 0.478, blue: 0.322)   // #0E7A52
-            let goldMain = Color(red: 0.980, green: 0.788, blue: 0.310)   // #FAC94F
+            let jadeCore = Color(red: 0.220, green: 0.835, blue: 0.604)
+            let jadeDeep = Color(red: 0.055, green: 0.478, blue: 0.322)
+            let goldMain = Color(red: 0.980, green: 0.788, blue: 0.310)
             let goldLight = Color(red: 1.000, green: 0.945, blue: 0.720)
             let goldDark = Color(red: 0.785, green: 0.530, blue: 0.125)
             let lanternRed = Color(red: 0.835, green: 0.255, blue: 0.200)
@@ -42,11 +40,11 @@ struct ClawdPixelMascot: View {
             let strawDark = Color(red: 0.620, green: 0.470, blue: 0.260)
             let plumRed = Color(red: 0.870, green: 0.215, blue: 0.300)
             let plumPink = Color(red: 0.985, green: 0.700, blue: 0.735)
-            let celadon = Color(red: 0.640, green: 0.820, blue: 0.795)    // 汝窑天青
+            let celadon = Color(red: 0.640, green: 0.820, blue: 0.795)
             let celadonDeep = Color(red: 0.330, green: 0.545, blue: 0.560)
-            let starBlue = Color(red: 0.420, green: 0.760, blue: 1.000)   // 曜变星斑
+            let starBlue = Color(red: 0.420, green: 0.760, blue: 1.000)
             let tenmoku = Color(red: 0.090, green: 0.070, blue: 0.060)
-            let futouInk = Color(red: 0.100, green: 0.100, blue: 0.120)   // 幞头乌纱
+            let futouInk = Color(red: 0.100, green: 0.100, blue: 0.120)
             let ivory = Color(red: 0.960, green: 0.925, blue: 0.835)
             let vermilion = Color(red: 0.860, green: 0.270, blue: 0.190)
             let rainDrop = Color(red: 0.700, green: 0.820, blue: 0.880)
@@ -58,13 +56,11 @@ struct ClawdPixelMascot: View {
                 rect(ox + 2, oy + 8, 10, 1, Color.black.opacity(0.22))
             }
 
-            // Main 10×6 rectangular torso
             rect(ox + 2, oy, 10, 1, bodyTop)
             rect(ox + 2, oy + 1, 9, 4, bodyMain)
             rect(ox + 11, oy + 1, 1, 4, bodyShade)
             rect(ox + 2, oy + 5, 10, 1, bodyShade)
 
-            // Arms by level personality: 2/5 wave, 7+ raise both arms, others rest.
             if level >= 7 {
                 rect(ox, oy + 1, 2, 1, bodyMain)
                 px(ox, oy, bodyTop)
@@ -85,15 +81,12 @@ struct ClawdPixelMascot: View {
                 rect(ox + 12, oy + 3, 2, 2, bodyShade)
             }
 
-            // Two pairs of legs
             for lx in [2, 4, 9, 11] {
                 rect(ox + lx, oy + 6, 1, 2, lx >= 9 ? bodyShade : bodyMain)
             }
 
-            // Eyes
             switch level {
             case 3, 9:
-                // 含笑眼 ^ ^
                 px(ox + 4, oy + 2, eyeDark)
                 px(ox + 3, oy + 3, eyeDark)
                 px(ox + 5, oy + 3, eyeDark)
@@ -101,13 +94,11 @@ struct ClawdPixelMascot: View {
                 px(ox + 8, oy + 3, eyeDark)
                 px(ox + 10, oy + 3, eyeDark)
             case 5:
-                // 曜变星瞳
                 rect(ox + 4, oy + 2, 1, 2, starBlue)
                 rect(ox + 9, oy + 2, 1, 2, starBlue)
                 px(ox + 4, oy + 2, Color.white)
                 px(ox + 9, oy + 2, Color.white)
             case 7:
-                // 横眉
                 rect(ox + 3, oy + 1, 2, 1, bodyShade)
                 rect(ox + 9, oy + 1, 2, 1, bodyShade)
                 rect(ox + 4, oy + 2, 1, 2, eyeDark)
@@ -126,16 +117,13 @@ struct ClawdPixelMascot: View {
                 }
             }
 
-            // Headwear
             switch level {
             case 2:
-                // 斗笠
                 rect(ox + 6, oy - 4, 2, 1, straw)
                 rect(ox + 4, oy - 3, 6, 1, straw)
                 rect(ox + 2, oy - 2, 10, 1, straw)
                 rect(ox, oy - 1, 14, 1, strawDark)
             case 3:
-                // 簪花：鬓边一朵红梅
                 px(ox + 3, oy - 1, goldLight)
                 px(ox + 2, oy - 1, plumRed)
                 px(ox + 4, oy - 1, plumRed)
@@ -143,7 +131,6 @@ struct ClawdPixelMascot: View {
                 px(ox + 3, oy, plumRed)
                 px(ox + 5, oy - 2, plumPink)
             case 6...9:
-                // 展脚幞头：乌纱帽 + 两侧长翅
                 let cap: Color = level == 9 ? goldMain : futouInk
                 let wing: Color = level == 9 ? goldDark : futouInk
                 rect(ox + 4, oy - 3, 6, 3, cap)
@@ -165,10 +152,8 @@ struct ClawdPixelMascot: View {
                 break
             }
 
-            // Right-side level signature prop
             switch level {
             case 1:
-                // 提灯：一盏暖烛
                 rect(ox + 14, oy + 3, 2, 1, wood)
                 px(ox + 15, oy + 4, wood)
                 rect(ox + 14, oy + 5, 3, 1, goldDark)
@@ -181,7 +166,6 @@ struct ClawdPixelMascot: View {
                 px(ox + 17, oy + 3, rainDrop)
                 px(ox + 16, oy + 5, rainDrop)
             case 3:
-                // 一枝疏梅
                 px(ox + 14, oy + 5, wood)
                 px(ox + 15, oy + 4, wood)
                 px(ox + 16, oy + 3, wood)
@@ -192,7 +176,6 @@ struct ClawdPixelMascot: View {
             case 4:
                 drawPixelShield(ox: ox + 13, oy: oy + 1, rim: celadonDeep, core: celadon, glint: .white, px: px)
             case 5:
-                // 手捧建盏
                 rect(ox + 14, oy + 2, 4, 1, Color(red: 0.50, green: 0.32, blue: 0.18))
                 rect(ox + 14, oy + 3, 4, 1, tenmoku)
                 px(ox + 15, oy + 3, starBlue)
@@ -200,7 +183,6 @@ struct ClawdPixelMascot: View {
                 px(ox + 16, oy, starBlue)
                 px(ox + 15, oy - 1, Color.white)
             case 6:
-                // 手持笏板
                 rect(ox + 14, oy, 1, 5, ivory)
                 px(ox + 14, oy + 4, ivory.opacity(0.7))
             case 7:
@@ -246,8 +228,6 @@ struct ClawdPixelMascot: View {
     }
 }
 
-// MARK: - 九品宋韵卡面配色 (Song Dynasty Glaze & Silk Palettes)
-
 struct GuardianCardFinish {
     let bgGradient: [Color]
     let isLightFace: Bool
@@ -258,7 +238,6 @@ struct GuardianCardFinish {
     static func forLevel(_ level: Int) -> GuardianCardFinish {
         switch level {
         case 1:
-            // LV.1 定窑月白 — 牙白瓷面 · 暖烛 · 金扣芒口
             return GuardianCardFinish(
                 bgGradient: [
                     Color(red: 0.984, green: 0.973, blue: 0.941),
@@ -271,7 +250,6 @@ struct GuardianCardFinish {
                 rimAccent: Color(red: 0.780, green: 0.660, blue: 0.480)
             )
         case 2:
-            // LV.2 米家烟雨 — 水墨云山 · 斜风细雨
             return GuardianCardFinish(
                 bgGradient: [
                     Color(red: 0.102, green: 0.122, blue: 0.145),
@@ -284,7 +262,6 @@ struct GuardianCardFinish {
                 rimAccent: Color(red: 0.640, green: 0.700, blue: 0.720)
             )
         case 3:
-            // LV.3 孤山疏影 — 绢本 · 墨梅 · 一点朱红
             return GuardianCardFinish(
                 bgGradient: [
                     Color(red: 0.961, green: 0.925, blue: 0.867),
@@ -297,7 +274,6 @@ struct GuardianCardFinish {
                 rimAccent: Color(red: 0.740, green: 0.600, blue: 0.440)
             )
         case 4:
-            // LV.4 汝窑天青 — 雨过天青 · 冰裂开片
             return GuardianCardFinish(
                 bgGradient: [
                     Color(red: 0.863, green: 0.910, blue: 0.894),
@@ -310,7 +286,6 @@ struct GuardianCardFinish {
                 rimAccent: Color(red: 0.520, green: 0.680, blue: 0.680)
             )
         case 5:
-            // LV.5 建窑曜变 — 黑釉盏心 · 蓝紫星斑
             return GuardianCardFinish(
                 bgGradient: [
                     Color(red: 0.027, green: 0.031, blue: 0.047),
@@ -323,7 +298,6 @@ struct GuardianCardFinish {
                 rimAccent: Color(red: 0.440, green: 0.620, blue: 0.920)
             )
         case 6:
-            // LV.6 溪山行旅 — 古绢赭色 · 雨点皴巨嶂
             return GuardianCardFinish(
                 bgGradient: [
                     Color(red: 0.169, green: 0.137, blue: 0.098),
@@ -336,7 +310,6 @@ struct GuardianCardFinish {
                 rimAccent: Color(red: 0.760, green: 0.660, blue: 0.480)
             )
         case 7:
-            // LV.7 赤壁夜游 — 夜江明月 · 朱崖孤舟
             return GuardianCardFinish(
                 bgGradient: [
                     Color(red: 0.043, green: 0.071, blue: 0.141),
@@ -349,7 +322,6 @@ struct GuardianCardFinish {
                 rimAccent: Color(red: 0.900, green: 0.600, blue: 0.440)
             )
         case 8:
-            // LV.8 千里青绿 — 石青石绿 · 赭石山脚
             return GuardianCardFinish(
                 bgGradient: [
                     Color(red: 0.043, green: 0.165, blue: 0.243),
@@ -362,7 +334,6 @@ struct GuardianCardFinish {
                 rimAccent: Color(red: 0.520, green: 0.820, blue: 0.750)
             )
         default:
-            // LV.9 瑞鹤祥云 — 天青长空 · 群鹤 · 泥金
             return GuardianCardFinish(
                 bgGradient: [
                     Color(red: 0.051, green: 0.227, blue: 0.357),
@@ -377,7 +348,6 @@ struct GuardianCardFinish {
         }
     }
 
-    /// Surface-safe accent for text/progress controls outside the card face (high contrast in Light & Dark Mode).
     static func surfaceAccent(forLevel level: Int, palette: ShieldPalette) -> Color {
         switch level {
         case 1, 6: return palette.warnAmber
@@ -388,18 +358,14 @@ struct GuardianCardFinish {
         }
     }
 
-    /// 朱砂印泥：卡面品级印章。
     static let sealVermilion = Color(red: 0.745, green: 0.188, blue: 0.145)
 }
-
-// MARK: - 3D Floating Collector Art Pass (Zero Bank Chip, Zero Hard Stripe, Silky Parallax)
 
 struct GuardianIdCardView: View {
     let edition: GuardianRankEdition
     let serialText: String
     let holderLabel: String
     var isLocked: Bool = false
-    /// When set, the chip shows the holder's real level (a worn card never changes the level).
     var holderLevel: Int? = nil
     var cardWidth: CGFloat = 294
     var onTap: (() -> Void)? = nil
@@ -431,7 +397,6 @@ struct GuardianIdCardView: View {
         let pxScale: CGFloat = cardWidth >= 320 ? 4.4 : 3.8
 
         return ZStack {
-            // 1. Base painterly gradient sky
             RoundedRectangle(cornerRadius: corner, style: .continuous)
                 .fill(
                     LinearGradient(
@@ -441,12 +406,10 @@ struct GuardianIdCardView: View {
                     )
                 )
 
-            // 2. Bespoke artistic scenery per level (Silk hills, Kintsugi gold rivers, Dusk clouds, Aurora)
             GuardianCardArtworkLayer(level: edition.level)
                 .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
                 .allowsHitTesting(false)
 
-            // 3. 每张卡独有的光效（烛影、雨丝、暗香、云破天光、曜变虹彩、山岚、月涌、泥金、流金）
             GuardianCardSheen(
                 level: edition.level,
                 nx: nx,
@@ -457,7 +420,6 @@ struct GuardianIdCardView: View {
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             .allowsHitTesting(false)
 
-            // 4. Editorial Collector Pass Layout (Zero Bank-Card Chip)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center) {
                     Text("CLAUDE SHIELD")
@@ -486,7 +448,6 @@ struct GuardianIdCardView: View {
 
                 Spacer(minLength: 8)
 
-                // Center Art Composition: Editorial Title (Left) + Parallax Pixel 小 C (Right)
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 7) {
                         Capsule()
@@ -501,7 +462,6 @@ struct GuardianIdCardView: View {
 
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(alignment: .center, spacing: 7) {
-                                // 宋体标题 + 朱砂品级印
                                 Text(edition.title)
                                     .font(.custom("Songti SC", size: cardWidth >= 320 ? 25 : 22).weight(.heavy))
                                     .foregroundColor(primaryInk)
@@ -531,7 +491,6 @@ struct GuardianIdCardView: View {
 
                     Spacer(minLength: 4)
 
-                    // Pixel 小 C floating gently with 3D depth parallax on hover
                     ZStack {
                         Circle()
                             .fill(
@@ -558,7 +517,6 @@ struct GuardianIdCardView: View {
 
                 Spacer(minLength: 8)
 
-                // Bottom Collector Serial & Identity Line
                 HStack(alignment: .center) {
                     Text(serialText)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))

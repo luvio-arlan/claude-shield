@@ -1,14 +1,5 @@
 import Foundation
 
-// MARK: - 宋韵九品卡册 · 专属微声景合成器 (Pure Math PCM · 0 Audio Assets)
-//
-// Each Guardian Pass edition (LV.1 .. LV.9) has a bespoke 0.50s–0.72s organic acoustic signature:
-//   LV.1 定窑月白 · 温润瓷叩 + 暖烛微声       LV.2 米家烟雨 · 江南细雨 + 檐下滴水珠
-//   LV.3 孤山疏影 · 寒风拂枝 + 古琴清泛音     LV.4 汝窑天青 · 冰裂开片 + 天青玉磬
-//   LV.5 建窑曜变 · 星穹深鸣 + 琉璃星辉       LV.6 溪山行旅 · 远谷沉鼓 + 飞瀑水雾
-//   LV.7 赤壁夜游 · 大江轻浪 + 孤舟古韵       LV.8 千里青绿 · 宋韵编钟双音和鸣
-//   LV.9 瑞鹤晴空 · 晴空金磬三音清朗和鸣
-
 enum ShieldCardSounds {
     private static let sr = ShieldSoundDSP.sampleRate
 
@@ -28,7 +19,6 @@ enum ShieldCardSounds {
         return ShieldSoundDSP.encodeWAV(raw, applySoftLowpass: muted)
     }
 
-    // LV.1 秉烛巡夜 · 定窑月白: warm porcelain rim tap + gentle hearth air
     private static func lv1DingPorcelainCandle() -> [Double] {
         var buf = [Double](repeating: 0, count: Int(0.86 * sr))
         var warmth = ShieldSoundDSP.Biquad.bandpass(freq: 560, q: 0.85)
@@ -42,26 +32,21 @@ enum ShieldCardSounds {
         return buf
     }
 
-    // LV.2 听雨司更 · 米家烟雨: lush misty Jiangnan spring rain + 4 vivid roof-eave raindrops
     private static func lv2MiFamilySpringRain() -> [Double] {
         var buf = [Double](repeating: 0, count: Int(1.15 * sr))
-        // Lush layered spring rain shower (bright mist + warm roof patter)
         var rainHi = ShieldSoundDSP.Biquad.bandpass(freq: 2700, q: 0.62)
         var rainMid = ShieldSoundDSP.Biquad.bandpass(freq: 1180, q: 0.72)
         ShieldSoundDSP.addFilteredNoise(into: &buf, start: 0.0, duration: 1.12, seed: 2201, amp: 0.56, attack: 0.14, release: 0.44, filter: &rainHi)
         ShieldSoundDSP.addFilteredNoise(into: &buf, start: 0.02, duration: 1.06, seed: 2202, amp: 0.34, attack: 0.16, release: 0.42, filter: &rainMid)
-        // Four crisp, unmistakable Minnaert water droplets dripping off eaves
         ShieldSoundDSP.addDroplet(into: &buf, start: 0.10, startFreq: 740, endFreq: 1580, duration: 0.050, amp: 0.52)
         ShieldSoundDSP.addDroplet(into: &buf, start: 0.31, startFreq: 1060, endFreq: 1980, duration: 0.042, amp: 0.44)
         ShieldSoundDSP.addDroplet(into: &buf, start: 0.55, startFreq: 620, endFreq: 1340, duration: 0.054, amp: 0.48)
         ShieldSoundDSP.addDroplet(into: &buf, start: 0.79, startFreq: 880, endFreq: 1740, duration: 0.044, amp: 0.36)
-        // Delicate distant guqin overtone threading through the rain
         ShieldSoundDSP.addTone(into: &buf, start: 0.12, duration: 0.76, freq: 587.33, amp: 0.14, attack: 0.018, decay: 4.2)
         ShieldSoundDSP.addTone(into: &buf, start: 0.34, duration: 0.68, freq: 880.0, amp: 0.11, attack: 0.018, decay: 4.8)
         return buf
     }
 
-    // LV.3 寒梅守岁 · 孤山疏影: crisp winter silk breeze + crystalline guqin harmonic (泛音)
     private static func lv3PlumFrostGuqin() -> [Double] {
         var buf = [Double](repeating: 0, count: Int(0.96 * sr))
         var breeze = ShieldSoundDSP.Biquad.bandpass(freq: 1800, q: 1.4)
@@ -73,7 +58,6 @@ enum ShieldCardSounds {
         return buf
     }
 
-    // LV.4 天青执盾 · 汝窑天青: delicate glaze "ice-crackle" (开片) + luminous celadon fifth
     private static func lv4RuCeladonCrackle() -> [Double] {
         var buf = [Double](repeating: 0, count: Int(0.92 * sr))
         ShieldSoundDSP.addTone(into: &buf, start: 0.015, duration: 0.032, freq: 3240, endFreq: 3060, amp: 0.28, attack: 0.0005, decay: 105)
@@ -86,7 +70,6 @@ enum ShieldCardSounds {
         return buf
     }
 
-    // LV.5 曜变观星 · 建窑曜变: deep velvet obsidian bowl drone + cascading glass starlight glints
     private static func lv5YohenStarlight() -> [Double] {
         var buf = [Double](repeating: 0, count: Int(1.04 * sr))
         ShieldSoundDSP.addTone(into: &buf, start: 0.0, duration: 0.98, freq: 196.0, amp: 0.34, attack: 0.05, decay: 3.0)
@@ -105,7 +88,6 @@ enum ShieldCardSounds {
         return buf
     }
 
-    // LV.6 千仞镇岳 · 溪山行旅: dignified valley drum pulse + distant waterfall mist + bronze bedrock
     private static func lv6MountainWaterfallDrum() -> [Double] {
         var buf = [Double](repeating: 0, count: Int(1.02 * sr))
         var falls = ShieldSoundDSP.Biquad.bandpass(freq: 820, q: 0.62)
@@ -116,7 +98,6 @@ enum ShieldCardSounds {
         return buf
     }
 
-    // LV.7 赤壁横江 · 赤壁夜游: gentle night river wave swell + soulful ancient xiao/guqin sigh
     private static func lv7RedCliffRiver() -> [Double] {
         var buf = [Double](repeating: 0, count: Int(1.10 * sr))
         var wave = ShieldSoundDSP.Biquad.lowpass(freq: 580, q: 0.80)
@@ -133,7 +114,6 @@ enum ShieldCardSounds {
         return buf
     }
 
-    // LV.8 坐镇江山 · 千里青绿: regal Song bianzhong bronze bells (authentic 1 : 2.0 : 2.98 bronze partials)
     private static func lv8BronzeBianzhong() -> [Double] {
         var buf = [Double](repeating: 0, count: Int(1.06 * sr))
         ShieldSoundDSP.addTone(into: &buf, start: 0.01, duration: 0.96, freq: 261.63, amp: 0.38, attack: 0.003, decay: 3.4)
@@ -145,7 +125,6 @@ enum ShieldCardSounds {
         return buf
     }
 
-    // LV.9 海晏河清 · 瑞鹤晴空: luminous golden temple chime rising triad + serene sky shimmer
     private static func lv9AuspiciousCraneChime() -> [Double] {
         var buf = [Double](repeating: 0, count: Int(1.10 * sr))
         var sky = ShieldSoundDSP.Biquad.bandpass(freq: 2250, q: 1.1)

@@ -190,8 +190,7 @@ fn fail_start(msg: &str) -> PhoneCheckSession {
     snapshot()
 }
 
-/// Start (or restart) a session on a one-shot local LAN listener. Personal-use build: there is no
-/// cloud channel, so the phone must be on the same Wi‑Fi as this computer.
+/// Local LAN-only listener (no cloud relay; phone must share Wi-Fi).
 pub fn start(cfg: &ShieldConfig) -> PhoneCheckSession {
     stop();
     match lan_ipv4() {
@@ -291,12 +290,18 @@ struct RequestHead {
 }
 
 fn read_with_deadline(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Option<usize> {
-    let rem = deadline.saturating_duration_since(Instant::now());
-    if rem.is_zero() {
-        return None;
+    loop {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return None;
+        }
+        let _ = stream.set_read_timeout(Some(rem));
+        match stream.read(buf) {
+            Ok(n) => return Some(n),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
     }
-    let _ = stream.set_read_timeout(Some(rem));
-    stream.read(buf).ok()
 }
 
 fn read_request_head(stream: &mut TcpStream, deadline: Instant) -> Option<RequestHead> {
@@ -310,10 +315,14 @@ fn read_request_head(stream: &mut TcpStream, deadline: Instant) -> Option<Reques
         }
         buf.extend_from_slice(&chunk[..n]);
         if let Some(pos) = buf[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
-            break scan_from + pos + 4;
+            let found = scan_from + pos + 4;
+            if found > MAX_HEAD_BYTES {
+                return None;
+            }
+            break found;
         }
         scan_from = buf.len().saturating_sub(3);
-        if buf.len() > MAX_HEAD_BYTES {
+        if buf.len() >= MAX_HEAD_BYTES {
             return None;
         }
     };
@@ -321,17 +330,22 @@ fn read_request_head(stream: &mut TcpStream, deadline: Instant) -> Option<Reques
     let mut first = head.lines().next()?.split_whitespace();
     let method = first.next()?.to_string();
     let path = first.next()?.split('?').next()?.to_string();
-    let mut content_length = 0usize;
+    let mut content_length: Option<usize> = None;
     let mut chunked = false;
     for (k, v) in head.lines().skip(1).filter_map(|l| l.split_once(':')) {
         if k.trim().eq_ignore_ascii_case("content-length") {
-            content_length = v.trim().parse::<usize>().ok()?;
+            let n = v.trim().parse::<usize>().ok()?;
+            if content_length.is_some_and(|prev| prev != n) {
+                return None;
+            }
+            content_length = Some(n);
         } else if k.trim().eq_ignore_ascii_case("transfer-encoding")
             && v.to_ascii_lowercase().contains("chunked")
         {
             chunked = true;
         }
     }
+    let content_length = content_length.unwrap_or(0);
     if content_length > MAX_BODY_BYTES {
         return None;
     }

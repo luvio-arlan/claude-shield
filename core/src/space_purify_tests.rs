@@ -250,3 +250,72 @@ fn purify_wipes_claude_3p_caches_byhost_and_non_primary_scoped_nodejs_cache() {
     assert!(other_cache.exists(), "primary cache must remain untouched when purifying secondary space");
     let _ = fs::remove_dir_all(&cfg.home_dir);
 }
+
+#[test]
+fn unknown_target_and_failed_marker_preserve_primary() {
+    use crate::space_purify::{PurifyOptions, PURIFY_INFLIGHT_FILE};
+    use crate::space_purify_exec::execute_space_purify;
+    let cfg = temp_cfg("preflight");
+    let sentinel = cfg.home_dir.join(".claude.json");
+    fs::write(&sentinel, "keep").unwrap();
+    let opts = PurifyOptions { profile_id: "missing".into(), ..Default::default() };
+    let scan = scan_space_traces(&cfg, Some(&opts.profile_id));
+    assert_eq!((scan.profile_id.as_str(), scan.profile_name.as_str()), ("missing", "未知空间"));
+    assert!(scan.categories.is_empty());
+    let failed = execute_space_purify(&cfg, &opts);
+    assert!(!failed.ok && !failed.verified_clean && failed.summary == scan.headline);
+    let marker = cfg.config_dir.join(PURIFY_INFLIGHT_FILE);
+    assert!(!marker.exists());
+    fs::create_dir(marker).unwrap();
+    assert!(!execute_space_purify(&cfg, &PurifyOptions::default()).ok);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+    fs::remove_dir_all(cfg.home_dir).unwrap();
+}
+
+#[test]
+fn failed_asset_copies_keep_source_and_staging() {
+    use crate::space_purify_exec::{stage_cli_assets, restore_cli_assets};
+    let cfg = temp_cfg("copy");
+    let cli = cfg.home_dir.join(".claude");
+    let staging = cfg.config_dir.join("staging");
+    fs::create_dir(&cli).unwrap();
+    fs::write(cli.join("CLAUDE.md"), "original").unwrap();
+    fs::write(&staging, "occupied").unwrap();
+    let mut assets = Vec::new();
+    assert!(stage_cli_assets(&cli, &staging, &mut assets).is_err());
+    fs::remove_file(&staging).unwrap();
+    stage_cli_assets(&cli, &staging, &mut assets).unwrap();
+    fs::remove_file(cli.join("CLAUDE.md")).unwrap();
+    fs::create_dir(cli.join("CLAUDE.md")).unwrap();
+    assert!(restore_cli_assets(&cli, &staging, &assets).is_err());
+    assert_eq!(fs::read(staging.join("CLAUDE.md")).unwrap(), b"original");
+    fs::remove_dir_all(cfg.home_dir).unwrap();
+}
+
+#[test]
+fn failed_rotation_never_queues_live_container() {
+    let cfg = temp_cfg("rotation");
+    fs::create_dir(cfg.config_dir.join("profiles.lock")).unwrap();
+    let result = crate::space_purify_exec::execute_space_purify(&cfg, &Default::default());
+    assert!(!result.ok && result.residuals.iter().any(|r| r.category == "aegis"));
+    assert!(load_pending_webkit_purges(&cfg).is_empty());
+    fs::remove_dir_all(cfg.home_dir).unwrap();
+}
+
+#[test]
+fn concurrent_webkit_enqueues_preserve_every_uuid() {
+    let cfg = temp_cfg("webkit-queue");
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for n in 0..8 {
+            let (cfg, barrier) = (&cfg, &barrier);
+            scope.spawn(move || {
+                let uuid = format!("12345678-1234-4234-8234-{n:012x}");
+                barrier.wait();
+                crate::space_purify::enqueue_pending_webkit_purge(cfg, &uuid);
+            });
+        }
+    });
+    assert_eq!(load_pending_webkit_purges(&cfg).len(), 8);
+    fs::remove_dir_all(cfg.home_dir).unwrap();
+}

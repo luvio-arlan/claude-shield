@@ -73,12 +73,16 @@ enum RustCoreBridge {
     }
 
     static func fetchTelemetry(mode: TelemetryProbeMode = .full, resetPool: Bool = false, skipApi: Bool = false) -> TelemetrySnapshot? {
-        if let snap = CoreWorkerClient.shared.fetchTelemetry(mode: mode, resetPool: resetPool, skipApi: skipApi) {
+        switch CoreWorkerClient.shared.fetchTelemetryOutcome(mode: mode, resetPool: resetPool, skipApi: skipApi) {
+        case .snapshot(let snap):
             return snap
+        case .superseded:
+            return nil
+        case .unavailable:
+            let args = mode == .light ? ["telemetry", "--light"] : ["telemetry"]
+            guard let data = runCore(args) else { return nil }
+            return try? JSONDecoder().decode(TelemetrySnapshot.self, from: data)
         }
-        let args = mode == .light ? ["telemetry", "--light"] : ["telemetry"]
-        guard let data = runCore(args) else { return nil }
-        return try? JSONDecoder().decode(TelemetrySnapshot.self, from: data)
     }
 
     static func fetchLocalDefenses() -> LocalDefenseModel? {
@@ -417,12 +421,15 @@ enum RustCoreBridge {
                 let bootout = Process()
                 bootout.executableURL = URL(fileURLWithPath: "/bin/launchctl")
                 bootout.arguments = ["bootout", "gui/\(uid)", plistURL.path]
+                bootout.standardOutput = FileHandle.nullDevice
+                bootout.standardError = FileHandle.nullDevice
                 bootout.runAndWait()
                 let boot = Process()
                 boot.executableURL = URL(fileURLWithPath: "/bin/launchctl")
                 boot.arguments = ["bootstrap", "gui/\(uid)", plistURL.path]
-                boot.runAndWait()
-                return true
+                boot.standardOutput = FileHandle.nullDevice
+                boot.standardError = FileHandle.nullDevice
+                return boot.runAndWait() == 0
             } catch {
                 return false
             }
@@ -430,6 +437,8 @@ enum RustCoreBridge {
             let bootout = Process()
             bootout.executableURL = URL(fileURLWithPath: "/bin/launchctl")
             bootout.arguments = ["bootout", "gui/\(uid)", plistURL.path]
+            bootout.standardOutput = FileHandle.nullDevice
+            bootout.standardError = FileHandle.nullDevice
             bootout.runAndWait()
             try? FileManager.default.removeItem(at: plistURL)
             return false

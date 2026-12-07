@@ -104,15 +104,19 @@ fn exchange(mut stream: UnixStream, req: &GateControlRequest) -> Result<GateCont
 
     let mut reader = BufReader::new(stream.take(128 * 1024));
     let mut resp_line = String::new();
-    reader
-        .read_line(&mut resp_line)
-        .map_err(|e| format!("读取响应失败: {}", e))?;
+    loop {
+        match reader.read_line(&mut resp_line) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("读取响应失败: {}", e)),
+        }
+    }
     serde_json::from_str::<GateControlResponse>(resp_line.trim())
         .map_err(|e| format!("解析响应失败: {}", e))
 }
 
 #[cfg(unix)]
-fn ipc_roundtrip(socket_path: &Path, req: &GateControlRequest) -> Result<GateControlResponse, String> {
+pub(crate) fn ipc_roundtrip(socket_path: &Path, req: &GateControlRequest) -> Result<GateControlResponse, String> {
     // A failed connect cannot have delivered the command. After connecting, only reads
     // are safe to replay: a lost reply does not mean a transition wasn't applied.
     let connect = || UnixStream::connect(socket_path)
@@ -200,7 +204,13 @@ impl GateWatch {
         #[cfg(unix)]
         let line = {
             let mut line = String::new();
-            let n = (&mut self.reader).take(GATE_WATCH_LINE_CAP).read_line(&mut line).map_err(|e| e.to_string())?;
+            let n = loop {
+                match (&mut self.reader).take(GATE_WATCH_LINE_CAP).read_line(&mut line) {
+                    Ok(n) => break n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.to_string()),
+                }
+            };
             if n == 0 || !line.ends_with('\n') {
                 return Err("断线保护推送通道已关闭".into());
             }
@@ -423,7 +433,7 @@ pub fn install_gate_launch_agent(cfg: &ShieldConfig, keep_alive: bool) -> bool {
         keep_alive = keep_alive_tag,
         log = xml_escape(&log_path.display().to_string()),
     );
-    if fs::write(&plist_path, plist_xml).is_err() {
+    if crate::fs_atomic::write_atomic(&plist_path, plist_xml.as_bytes(), 0o644).is_err() {
         return false;
     }
     if !crate::aegis_install::is_real_home(cfg) {

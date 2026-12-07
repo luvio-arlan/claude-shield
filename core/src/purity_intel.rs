@@ -222,7 +222,7 @@ pub(crate) async fn fetch_scamalytics(client: &Client, ip: &str) -> Option<Scama
     if !resp.status().is_success() {
         return None;
     }
-    let html = resp.text().await.ok()?;
+    let html = crate::probe::read_bounded_text(resp, crate::probe::MAX_INTEL_BODY_BYTES).await?;
     let parsed = parse_scamalytics_html(&html);
     if parsed.is_none() && (html.contains("Just a moment") || html.contains("cf-challenge")) {
         trip_provider_circuit("scamalytics");

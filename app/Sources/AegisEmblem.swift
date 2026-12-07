@@ -1,23 +1,15 @@
 import SwiftUI
 
-// Shared by Claude Shield (app/Sources) and Aegis (browser/Sources): keep SwiftUI-only.
-
-// MARK: - Aegis Brand Constants (Single Source of Truth)
-
 enum AegisBrand {
     static let name = "Aegis"
     static let slogan = "一盾一身份，静默护航每一次访问"
 }
-
-// MARK: - Aegis Emblem (Faceted Emerald-Jade Shield + Precision Meridian Compass)
-// Geometrically identical to scripts/aegis-icon.swift (1024px macOS app icon generator).
 
 struct AegisEmblem: View {
     var size: CGFloat = 64
 
     var body: some View {
         ZStack {
-            // Base emerald-jade sculpted shield
             AegisShieldShape()
                 .fill(
                     LinearGradient(
@@ -31,7 +23,6 @@ struct AegisEmblem: View {
                     )
                 )
 
-            // Left skylight facet (precision-milled architectural plane)
             AegisLeftFacetShape()
                 .fill(
                     LinearGradient(
@@ -42,12 +33,10 @@ struct AegisEmblem: View {
                 )
                 .clipShape(AegisShieldShape())
 
-            // Inner chamfered hairline bevel
             AegisShieldShape()
                 .insetByScale(0.915)
                 .stroke(Color.white.opacity(0.24), lineWidth: max(0.6, size * 0.012))
 
-            // Outer specular edge
             AegisShieldShape()
                 .stroke(
                     LinearGradient(
@@ -58,7 +47,6 @@ struct AegisEmblem: View {
                     lineWidth: max(0.8, size * 0.015)
                 )
 
-            // Precision meridian compass + luminous center star
             AegisCompassMarkShape()
                 .stroke(
                     Color(red: 0.975, green: 0.975, blue: 0.945),
@@ -133,16 +121,13 @@ struct AegisLeftFacetShape: Shape {
     }
 }
 
-/// Precision meridian ring + subtle cardinal ticks (fixed coordinate browsing inside the shield).
 struct AegisCompassMarkShape: Shape {
     func path(in r: CGRect) -> Path {
         var p = Path()
         let d = min(r.width, r.height)
         let c = CGRect(x: r.midX - d / 2, y: r.midY - d / 2, width: d, height: d)
         p.addEllipse(in: c)
-        // Subtle inner meridian arc
         p.addEllipse(in: c.insetBy(dx: d * 0.26, dy: 0))
-        // Clean cardinal crosshair ticks extending from the outer ring inward
         let tick = d * 0.14
         p.move(to: CGPoint(x: c.midX, y: c.minY))
         p.addLine(to: CGPoint(x: c.midX, y: c.minY + tick))
@@ -156,7 +141,6 @@ struct AegisCompassMarkShape: Shape {
     }
 }
 
-/// Four-point precision compass core inside the meridian ring.
 struct AegisCompassDiamondShape: Shape {
     func path(in r: CGRect) -> Path {
         var p = Path()

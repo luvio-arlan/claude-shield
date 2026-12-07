@@ -42,7 +42,7 @@ pub struct HourlyUsageStats {
     pub turns: u32,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 const MAX_ANCESTRY_DEPTH: usize = 10;
 const BURST_WINDOW_SECS: i64 = 3600;
 const BURST_EVAL_EVERY: Duration = Duration::from_secs(60);
@@ -100,8 +100,11 @@ pub fn set_strict(cfg: &ShieldConfig, on: bool) -> std::io::Result<()> {
 
 // MARK: - Process classification (pure, tested)
 
-fn env_value<'a>(envp: &'a [String], key: &str) -> Option<&'a str> {
-    envp.iter().find_map(|e| e.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
+pub(crate) fn env_value<'a>(envp: &'a [String], key: &str) -> Option<&'a str> {
+    envp.iter().find_map(|entry| {
+        let (name, value) = entry.split_once('=')?;
+        (name == key || (cfg!(windows) && name.eq_ignore_ascii_case(key))).then_some(value)
+    })
 }
 
 /// Billed to the pay-as-you-go API (or a cloud provider), not the consumer subscription.
@@ -178,7 +181,21 @@ fn pid_is_api_billed_by_settings(cfg: &ShieldConfig, pid: i32) -> bool {
         _ => crate::proc_ancestry::env_lookup(pid, "HOME").flatten().filter(|h| !h.trim().is_empty())
             .map(|h| PathBuf::from(h.trim()).join(".claude")).unwrap_or_else(|| cfg.home_dir.join(".claude")),
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let dir = {
+        use crate::platform::windows::proc_win::env_lookup;
+        let mut dir = cfg.home_dir.join(".claude");
+        for key in ["CLAUDE_CONFIG_DIR", "USERPROFILE", "HOME"] {
+            let Some(value) = env_lookup(pid as u32, key) else { return true };
+            if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+                dir = PathBuf::from(value.trim());
+                if key != "CLAUDE_CONFIG_DIR" { dir.push(".claude"); }
+                break;
+            }
+        }
+        dir
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
     let dir = { let _ = pid; claude_config_dir(cfg) };
     is_api_billed_in_config_dir(&dir)
 }
@@ -196,7 +213,7 @@ pub enum Ancestor {
 }
 
 fn base_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 fn script_mentions_package_runner(args: &[String]) -> bool {
@@ -208,44 +225,48 @@ fn script_mentions_package_runner(args: &[String]) -> bool {
 
 /// Classify one ancestor by its executable path (and argv for script runtimes).
 pub fn classify_ancestor(exec_path: &str, argv: Option<&[String]>) -> Ancestor {
-    if exec_path.contains("/Claude.app/Contents/") {
+    let path = exec_path.replace('\\', "/").to_ascii_lowercase();
+    if exec_path.contains("/Claude.app/Contents/") || path.ends_with("/anthropicclaude/claude.exe")
+        || path.contains("/windowsapps/claude_") {
         return Ancestor::ClaudeDesktop;
     }
-    if exec_path.contains("/Claude Shield.app/") {
+    if exec_path.contains("/Claude Shield.app/") || path.contains("/claude shield/") || base_name(&path) == "claude shield.exe" {
         return Ancestor::Transparent;
     }
     let base = base_name(exec_path);
     let lower = base.to_ascii_lowercase();
-    match lower.as_str() {
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    match stem {
         "zsh" | "bash" | "sh" | "dash" | "fish" | "ksh" | "tcsh" | "csh" | "nu" | "login" | "sudo" | "su"
         | "env" | "nohup" | "timeout" | "gtimeout" | "time" | "tmux" | "screen" | "script" | "caffeinate"
-        | "make" | "gmake" | "just" | "xargs" | "watch" | "claude-shield-core" | "claudeshield" => {
+        | "make" | "gmake" | "just" | "xargs" | "watch" | "claude-shield-core" | "claudeshield"
+        | "cmd" | "powershell" | "pwsh" | "conhost" | "openconsole" | "wsl" | "wslhost" => {
             return Ancestor::Transparent
         }
         "terminal" | "iterm2" | "warp" | "stable" | "ghostty" | "kitty" | "wezterm-gui" | "alacritty" | "hyper"
         | "tabby" | "rio" | "sshd" | "sshd-session" | "mosh-server" | "zed" | "nova" | "emacs" | "nvim"
-        | "vim" => return Ancestor::Human,
+        | "vim" | "windowsterminal" | "wt" | "mintty" | "explorer" | "code" | "cursor" | "windsurf" => return Ancestor::Human,
         _ => {}
     }
     if lower.starts_with("code helper") || lower.starts_with("cursor helper") || lower.starts_with("windsurf helper")
-        || matches!(lower.as_str(), "idea" | "pycharm" | "webstorm" | "goland" | "clion" | "rustrover" | "fleet")
+        || matches!(stem, "idea" | "pycharm" | "webstorm" | "goland" | "clion" | "rustrover" | "fleet")
     {
         return Ancestor::Human;
     }
-    if exec_path.contains("/Antigravity.app/") {
+    if exec_path.contains("/Antigravity.app/") || path.contains("/antigravity/") {
         return if lower.starts_with("antigravity helper") {
             Ancestor::Human
         } else {
             Ancestor::Driver("Antigravity".into())
         };
     }
-    if exec_path.contains("/OpenCode.app/") || matches!(lower.as_str(), "opencode" | "opencode-cli") {
+    if exec_path.contains("/OpenCode.app/") || matches!(stem, "opencode" | "opencode-cli") {
         return Ancestor::Driver("OpenCode".into());
     }
     if exec_path.contains("/.local/share/claude/versions/") || exec_path.contains("/claude/versions/") {
         return Ancestor::Driver("另一个 Claude 会话".into());
     }
-    if matches!(lower.as_str(), "node" | "bun" | "deno") {
+    if matches!(stem, "node" | "bun" | "deno") {
         if argv.map(script_mentions_package_runner).unwrap_or(false) {
             return Ancestor::Transparent;
         }
@@ -271,10 +292,10 @@ pub fn classify_ancestor(exec_path: &str, argv: Option<&[String]>) -> Ancestor {
         }
         return Ancestor::Driver("Node 脚本".into());
     }
-    if lower.starts_with("python") {
+    if stem == "py" || stem.starts_with("python") {
         return Ancestor::Driver("Python 脚本".into());
     }
-    let label = match lower.as_str() {
+    let label = match stem {
         "gemini" => "Gemini",
         "codex" => "Codex",
         "cursor-agent" => "Cursor Agent",
@@ -282,8 +303,8 @@ pub fn classify_ancestor(exec_path: &str, argv: Option<&[String]>) -> Ancestor {
         "opencode" => "OpenCode",
         "goose" => "Goose",
         "claude" => "另一个 Claude 会话",
-        "cron" => "定时任务",
-        "launchd" => "后台任务",
+        "cron" | "taskeng" | "schtasks" => "定时任务",
+        "launchd" | "svchost" | "services" => "后台任务",
         "osascript" => "自动化脚本",
         "ruby" | "perl" | "php" => "脚本程序",
         _ if lower.contains("claude") && exec_path.contains("/claude-code/") => "另一个 Claude 会话",
@@ -305,19 +326,30 @@ pub fn decide_driver(chain: &[Ancestor]) -> Option<String> {
     None
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn launcher_chain(pid: i32) -> Vec<Ancestor> {
+    #[cfg(target_os = "macos")]
+    use crate::proc_ancestry::{argv_of, exec_path_of, parent_pid};
+    #[cfg(windows)]
+    use crate::platform::windows::proc_win::{argv_of, exec_path_of, parent_pid_of as parent_pid};
+    #[cfg(windows)]
+    let pid = pid as u32;
     let mut chain = Vec::new();
     let mut cur = pid;
     for _ in 0..MAX_ANCESTRY_DEPTH {
-        let Some(ppid) = crate::proc_ancestry::parent_pid(cur) else { break };
-        if ppid <= 1 {
+        let Some(ppid) = parent_pid(cur) else { break };
+        #[cfg(windows)]
+        let system = matches!(ppid, 0 | 4);
+        #[cfg(target_os = "macos")]
+        let system = ppid <= 1;
+        if system {
             chain.push(Ancestor::Driver("后台任务".into()));
             break;
         }
-        let Some(path) = crate::proc_ancestry::exec_path_of(ppid) else { break };
+        let Some(path) = exec_path_of(ppid) else { break };
         let base = base_name(&path).to_ascii_lowercase();
-        let argv = if matches!(base.as_str(), "node" | "bun" | "deno") { crate::proc_ancestry::argv_of(ppid) } else { None };
+        let stem = base.strip_suffix(".exe").unwrap_or(&base);
+        let argv = if matches!(stem, "node" | "bun" | "deno") { argv_of(ppid) } else { None };
         let a = classify_ancestor(&path, argv.as_deref());
         let decisive = a != Ancestor::Transparent;
         chain.push(a);
@@ -329,7 +361,7 @@ fn launcher_chain(pid: i32) -> Vec<Ancestor> {
     chain
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn launcher_chain(_pid: i32) -> Vec<Ancestor> {
     // Unknown ancestry is never reported as a finding (zero-fake).
     vec![Ancestor::Human]
@@ -591,16 +623,22 @@ fn recent_transcripts(root: &Path, cutoff: SystemTime) -> Vec<(PathBuf, u64)> {
     while let Some((dir, depth)) = stack.pop() {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
             let path = entry.path();
-            if meta.is_dir() {
+            if ft.is_dir() {
                 if depth < 3 {
                     stack.push((path, depth + 1));
                 }
-            } else if path.extension().map(|e| e == "jsonl").unwrap_or(false)
-                && meta.modified().map(|m| m >= cutoff).unwrap_or(false)
+            } else if ft.is_file()
+                && path.extension().map(|e| e == "jsonl").unwrap_or(false)
             {
-                out.push((path, meta.len()));
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.modified().map(|m| m >= cutoff).unwrap_or(false) {
+                    out.push((path, meta.len()));
+                }
             }
         }
     }
@@ -630,7 +668,7 @@ fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsa
         if f.take(want).read_to_end(&mut buf).is_err() {
             continue;
         }
-        budget -= buf.len() as u64;
+        budget = budget.saturating_sub(buf.len() as u64);
         // Only consume complete lines; a half-written last line is read next pass.
         let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else { continue };
         let mut body = &buf[..=last_nl];

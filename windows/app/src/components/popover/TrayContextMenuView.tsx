@@ -253,7 +253,7 @@ export function TrayContextMenuView({
           }
           onClick={() => {
             if (shield.availableUpdate) void shield.installUpdate(shield.availableUpdate);
-            else void shield.checkForUpdates();
+            else void shield.checkForUpdates(true);
           }}
         />
         {flags.anyClaudeRunning && (

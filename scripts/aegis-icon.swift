@@ -1,7 +1,4 @@
-// Renders assets/aegis-icon.png (1024×1024) — the Aegis app icon — from code, so the asset is
-// reproducible and stays geometrically identical to the in-app emblem (app/Sources/AegisEmblem.swift).
-//
-//   swift scripts/aegis-icon.swift assets/aegis-icon.png
+// swift scripts/aegis-icon.swift assets/aegis-icon.png
 import AppKit
 
 let outPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "assets/aegis-icon.png"
@@ -25,7 +22,6 @@ ctx.setAllowsAntialiasing(true)
 ctx.setShouldAntialias(true)
 ctx.interpolationQuality = .high
 
-// 1) Ivory porcelain squircle (Big Sur grid: 824pt body, 100pt margin) with crisp border & soft shadow.
 let body = CGRect(x: 100, y: 100, width: 824, height: 824)
 let squircle = CGPath(roundedRect: body, cornerWidth: 186, cornerHeight: 186, transform: nil)
 ctx.saveGState()
@@ -44,7 +40,6 @@ ctx.drawLinearGradient(
     end: CGPoint(x: 512, y: 100),
     options: []
 )
-// Subtle emerald top ambient glow inside the porcelain tile
 ctx.drawRadialGradient(
     gradient([rgb(0.12, 0.70, 0.50, 0.12), rgb(0.12, 0.70, 0.50, 0.0)]),
     startCenter: CGPoint(x: 512, y: 840),
@@ -62,7 +57,6 @@ ctx.setLineWidth(4)
 ctx.strokePath()
 ctx.restoreGState()
 
-// 2) Sculpted Faceted Emerald-Jade Shield — exact curve as AegisShieldShape (y-up).
 func makeShieldPath(sw: CGFloat, sh: CGFloat, centerYOffset: CGFloat = 0) -> CGPath {
     let sx = (size - sw) / 2
     let top = (size + sh) / 2 + 8 + centerYOffset
@@ -98,7 +92,6 @@ ctx.drawLinearGradient(
     end: CGPoint(x: 740, y: shieldTop - sh),
     options: []
 )
-// Left architectural skylight facet
 ctx.saveGState()
 ctx.clip(to: CGRect(x: 0, y: 0, width: size / 2, height: size))
 ctx.drawLinearGradient(
@@ -110,7 +103,6 @@ ctx.drawLinearGradient(
 ctx.restoreGState()
 ctx.restoreGState()
 
-// Inner chamfered bevel + outer rim
 ctx.saveGState()
 ctx.addPath(innerShield)
 ctx.setStrokeColor(rgb(1, 1, 1, 0.24))
@@ -125,7 +117,6 @@ ctx.setLineWidth(6)
 ctx.strokePath()
 ctx.restoreGState()
 
-// 3) Precision Meridian Compass + Luminous 4-Point Core
 let markCenterY = shieldTop - sh * 0.475
 let d: CGFloat = 248
 let globe = CGRect(x: 512 - d / 2, y: markCenterY - d / 2, width: d, height: d)
@@ -148,7 +139,6 @@ ctx.addLine(to: CGPoint(x: globe.maxX - tick * 1.4, y: globe.midY))
 ctx.strokePath()
 ctx.restoreGState()
 
-// Luminous 4-point center star/diamond
 let rx: CGFloat = 56, ry: CGFloat = 56, waist: CGFloat = 0.28
 let diamond = CGMutablePath()
 diamond.move(to: CGPoint(x: 512, y: markCenterY + ry))
