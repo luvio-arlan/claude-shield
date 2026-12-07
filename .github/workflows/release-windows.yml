@@ -18,6 +18,7 @@ jobs:
   build-windows:
     name: Windows x64 Gate, NSIS + ZIP Packager & Live E2E
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -73,6 +74,7 @@ jobs:
 
       - name: Live Windows E2E Smoke Test (Install, WFP, Gate, Aegis, Upgrade, Uninstall)
         shell: pwsh
+        timeout-minutes: 5
         run: ./windows/installer/e2e-smoke.ps1
 
       - name: Upload Windows Workflow Artifacts

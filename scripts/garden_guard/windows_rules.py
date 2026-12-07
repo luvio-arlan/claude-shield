@@ -342,6 +342,12 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
                 and "private_downloads" in win_aegis_tabs,
                 "Reject private/loopback deferred pending URLs and track private downloads eagerly in windows/aegis/src/win_tabs.rs.",
             ),
+            (
+                "WIN_GATE_SPAWN_NO_INHERIT",
+                "CreateProcessW" in _read(ROOT / "core" / "src" / "platform" / "windows" / "ipc_win.rs")
+                and "spawn_gate_daemon_detached" in _read(ROOT / "core" / "src" / "gate_ipc.rs"),
+                "Spawn Windows gate-daemon via CreateProcessW with bInheritHandles=0 so piped callers (Aegis.exe / PowerShell) never deadlock waiting for EOF.",
+            ),
         ]
         for code, ok, fix in parity_checks:
             if not ok:

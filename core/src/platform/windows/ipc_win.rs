@@ -3,10 +3,11 @@ use crate::{
     gate_ipc::{GateControlRequest, GateControlResponse},
 };
 use std::{
+    ffi::{OsStr, OsString},
     io,
-    os::windows::io::AsRawSocket,
+    os::windows::{ffi::OsStrExt, io::AsRawSocket},
     path::{Path, PathBuf},
-    ptr::null_mut,
+    ptr::{null, null_mut},
     time::Duration,
 };
 use tokio::net::{
@@ -14,12 +15,18 @@ use tokio::net::{
     TcpStream,
 };
 use windows_sys::Win32::{
-    Foundation::LocalFree,
+    Foundation::{CloseHandle, LocalFree},
     Networking::WinSock::*,
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
     },
-    System::Registry::*,
+    System::{
+        Registry::*,
+        Threading::{
+            CreateProcessW, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
+            PROCESS_INFORMATION, STARTUPINFOW,
+        },
+    },
 };
 
 pub fn pipe_path(dir: &Path) -> PathBuf {
@@ -174,6 +181,80 @@ pub fn enable_tcp_keepalive(stream: &TcpStream) {
         );
     }
 }
+fn build_unicode_env_block(
+    base: impl IntoIterator<Item = (OsString, OsString)>,
+    home_dir: &OsStr,
+) -> Vec<u16> {
+    let mut entries: Vec<(OsString, OsString)> = base
+        .into_iter()
+        .filter(|(k, v)| {
+            let ks = k.to_string_lossy();
+            !ks.eq_ignore_ascii_case("HOME")
+                && !ks.eq_ignore_ascii_case("USERPROFILE")
+                && !k.encode_wide().any(|u| u == 0)
+                && !v.encode_wide().any(|u| u == 0)
+        })
+        .collect();
+    entries.push((OsString::from("HOME"), home_dir.to_os_string()));
+    entries.push((OsString::from("USERPROFILE"), home_dir.to_os_string()));
+    entries.sort_by(|a, b| {
+        a.0.to_string_lossy()
+            .to_ascii_uppercase()
+            .cmp(&b.0.to_string_lossy().to_ascii_uppercase())
+    });
+    let mut block = Vec::new();
+    for (k, v) in entries {
+        block.extend(k.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(v.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+/// Spawn detached `gate-daemon` with `bInheritHandles = FALSE` so it NEVER inherits caller
+/// stdout/stderr pipes (Rust `Command::spawn` with `Stdio::null()` passes `bInheritHandles = TRUE`,
+/// causing `Aegis.exe` and PowerShell pipe readers to deadlock waiting for EOF).
+pub fn spawn_gate_daemon_detached(core_bin: &Path, home_dir: &Path) -> io::Result<()> {
+    let app: Vec<u16> = core_bin
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut cmd_os = OsString::from("\"");
+    cmd_os.push(core_bin.as_os_str());
+    cmd_os.push("\" gate-daemon");
+    let mut cmdline: Vec<u16> = cmd_os.encode_wide().chain(std::iter::once(0)).collect();
+    let env_block = build_unicode_env_block(std::env::vars_os(), home_dir.as_os_str());
+
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = size_of::<STARTUPINFOW>() as u32;
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        CreateProcessW(
+            app.as_ptr(),
+            cmdline.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
+            env_block.as_ptr().cast(),
+            null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    unsafe {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    Ok(())
+}
+
 pub fn resolve_core_binary_for_daemon(cfg: &ShieldConfig) -> Option<PathBuf> {
     let exe = "claude-shield-core.exe";
     std::env::current_exe()
@@ -218,4 +299,35 @@ pub fn remove_gate_launch_agent(cfg: &ShieldConfig) -> bool {
     let gate_ok = super::registry::restore(cfg, RUN, RUN_GATE).is_ok();
     let app_ok = super::registry::restore(cfg, RUN, RUN_APP).is_ok();
     gate_ok && app_ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_env_block_overrides_home_and_is_double_nul_terminated() {
+        let block = build_unicode_env_block(
+            [
+                (OsString::from("home"), OsString::from(r"C:\old")),
+                (OsString::from("USERPROFILE"), OsString::from(r"C:\old")),
+                (OsString::from("Path"), OsString::from(r"C:\Windows")),
+            ],
+            OsStr::new(r"C:\Users\new"),
+        );
+        assert!(block.ends_with(&[0, 0]));
+        let entries: Vec<String> = block[..block.len() - 1]
+            .split(|&u| u == 0)
+            .filter(|s| !s.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                r"HOME=C:\Users\new",
+                r"Path=C:\Windows",
+                r"USERPROFILE=C:\Users\new",
+            ]
+        );
+    }
 }

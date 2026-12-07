@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 use std::time::Duration;
 #[cfg(windows)]
@@ -505,27 +506,26 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
         return Err("未找到 claude-shield-core 可执行文件，无法启动本地 0ms 安全闸门".to_string());
     };
     let _ = fs::create_dir_all(&cfg.config_dir);
-    let mut command = Command::new(&core_bin);
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
-        command.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).env("USERPROFILE", &cfg.home_dir);
-    }
-    let mut child = command
-        .arg("gate-daemon")
-        .env("HOME", &cfg.home_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+    crate::platform::windows::ipc_win::spawn_gate_daemon_detached(&core_bin, &cfg.home_dir)
         .map_err(|e| format!("拉起本地安全闸门守护进程失败: {}", e))?;
-    // Reap fallback child asynchronously so ClaudeShield never accumulates zombie processes.
-    let _ = std::thread::Builder::new()
-        .name("shield-gate-reaper".into())
-        .spawn(move || {
-            let _ = child.wait();
-        });
+    #[cfg(not(windows))]
+    {
+        let mut child = Command::new(&core_bin)
+            .arg("gate-daemon")
+            .env("HOME", &cfg.home_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("拉起本地安全闸门守护进程失败: {}", e))?;
+        // Reap fallback child asynchronously so ClaudeShield never accumulates zombie processes.
+        let _ = std::thread::Builder::new()
+            .name("shield-gate-reaper".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
 
     for _ in 0..28 {
         std::thread::sleep(Duration::from_millis(25));

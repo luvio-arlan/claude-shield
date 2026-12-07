@@ -110,11 +110,14 @@ Write-Host "[E2E 6/8] Proving core CLI discovery + Aegis.exe headless --purge-st
 $rtRaw = & $coreExe aegis runtime --json
 Assert-True ($LASTEXITCODE -eq 0) "core aegis runtime exited $LASTEXITCODE"
 $rt = $rtRaw | ConvertFrom-Json
+Assert-True ($rt.ok -eq $true) "core aegis runtime returned ok=false: $($rt.message)"
 Assert-True ($rt.identity.language -eq 'en-US') "Expected en-US identity language"
+Write-Host "  OK: core aegis runtime returned ok=true with non-blocking detached gate-daemon"
 
 $defRaw = & $coreExe defenses
 Assert-True ($LASTEXITCODE -eq 0) "core defenses exited $LASTEXITCODE"
 $null = $defRaw | ConvertFrom-Json
+Write-Host "  OK: core defenses audit returned valid JSON"
 
 $purgeOut = Join-Path $env:TEMP "aegis-purge-e2e-$PID.json"
 Remove-Item -LiteralPath $purgeOut -Force -ErrorAction SilentlyContinue
