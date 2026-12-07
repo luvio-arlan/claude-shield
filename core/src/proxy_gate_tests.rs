@@ -6,7 +6,11 @@ pub(crate) mod suite {
 
     fn unique_sock(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        std::env::temp_dir().join(format!("claude-shield-gate-{}-{}.sock", tag, nanos))
+        let path = std::env::temp_dir().join(format!("claude-shield-gate-{}-{}.sock", tag, nanos));
+        #[cfg(windows)]
+        return crate::platform::windows::ipc_win::pipe_path(&path);
+        #[cfg(not(windows))]
+        path
     }
 
     async fn spawn_mock_upstream_proxy() -> u16 {

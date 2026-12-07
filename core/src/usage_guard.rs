@@ -650,17 +650,19 @@ fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsa
     let cutoff = SystemTime::now() - Duration::from_secs(BURST_WINDOW_SECS as u64 + 120);
     let files = recent_transcripts(root, cutoff);
     let mut budget = MAX_READ_PER_PASS;
-    for (path, len) in &files {
-        let fresh_read = !matches!(st.cursors.get(path), Some(&off) if off <= *len);
+    for (path, hint_len) in &files {
+        let Ok(mut f) = fs::File::open(path) else { continue };
+        // Query live handle size so Windows NTFS open-file writes are visible immediately.
+        let len = f.metadata().map(|m| m.len()).unwrap_or(*hint_len);
+        let fresh_read = !matches!(st.cursors.get(path), Some(&off) if off <= len);
         let start = match st.cursors.get(path) {
-            Some(&off) if off <= *len => off,
+            Some(&off) if off <= len => off,
             _ => len.saturating_sub(FIRST_READ_TAIL_BYTES),
         };
-        if start >= *len || budget == 0 {
+        if start >= len || budget == 0 {
             continue;
         }
         let want = (len - start).min(budget);
-        let Ok(mut f) = fs::File::open(path) else { continue };
         if f.seek(SeekFrom::Start(start)).is_err() {
             continue;
         }

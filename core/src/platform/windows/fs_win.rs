@@ -27,9 +27,15 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Owner-only + SYSTEM DACL (protected, so inherited ACEs cannot re-widen it).
 ///
-/// `OW` = owner rights, `SY` = LocalSystem. No Administrators/DUsers entry: another standard user
-/// on the same machine can never read Shield's config, gate state or event log.
-const OWNER_ONLY_SDDL: &str = "D:P(A;;GA;;;OW)(A;;GA;;;SY)";
+/// Uses the actual current user SID when available (elevated admins own files as `BA`, where bare
+/// `OW` can deny delete/write) plus `SY` (LocalSystem), with `(OI)(CI)` on directories.
+fn owner_only_sddl(inherit: bool) -> String {
+    let flags = if inherit { "OICI" } else { "" };
+    match super::pipe::current_user_sid_string() {
+        Some(sid) => format!("D:P(A;{flags};GA;;;{sid})(A;{flags};GA;;;SY)"),
+        None => format!("D:P(A;{flags};GA;;;OW)(A;{flags};GA;;;SY)"),
+    }
+}
 
 fn to_wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
@@ -59,10 +65,11 @@ pub(in crate::platform) fn open_private(
             }
         }
     }
+    let sddl = owner_only_sddl(false);
     let mut raw = std::ptr::null_mut();
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            to_wide(OsStr::new(OWNER_ONLY_SDDL)).as_ptr(),
+            to_wide(OsStr::new(&sddl)).as_ptr(),
             SDDL_REVISION_1,
             &mut raw,
             std::ptr::null_mut(),
@@ -129,7 +136,8 @@ pub(in crate::platform) fn open_private(
 /// Apply the owner-only DACL to `path` (file or directory). Best effort: a read-only or virtual
 /// filesystem that refuses the call is not turned into a spurious hard failure.
 pub fn restrict_to_current_user(path: &Path) -> bool {
-    let sddl = to_wide(OsStr::new(OWNER_ONLY_SDDL));
+    let sddl_text = owner_only_sddl(path.is_dir());
+    let sddl = to_wide(OsStr::new(&sddl_text));
     let mut descriptor = std::ptr::null_mut();
     let mut size: u32 = 0;
     let converted = unsafe {

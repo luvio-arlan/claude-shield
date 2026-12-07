@@ -239,6 +239,7 @@ fn hourly_scan_is_incremental_deduplicated_and_windowed() {
     let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
     use std::io::Write;
     write!(f, "{}\n{{\"type\":\"assist", line("b", now - 10, 700, 25_000)).unwrap();
+    f.flush().unwrap();
     assert_eq!(
         scan_projects(&mut st, &root, now),
         Some(HourlyUsageStats { output_tokens: 1200, cache_tokens: 35_000, turns: 2 })
