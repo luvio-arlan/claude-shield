@@ -1,6 +1,8 @@
 #[cfg(test)]
 use super::*;
-use crate::profiles::{upsert_profile, ProfileUpsertInput, DEFAULT_PRIMARY_STORE_UUID};
+#[cfg(target_os = "macos")]
+use crate::profiles::{upsert_profile, ProfileUpsertInput};
+use crate::profiles::DEFAULT_PRIMARY_STORE_UUID;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_cfg(tag: &str) -> ShieldConfig {
