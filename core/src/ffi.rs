@@ -219,6 +219,16 @@ impl FfiEngine {
                                     if !gate_proxy_ip.is_empty() && gate_proxy_ip != "无法连通" {
                                         approved_ip = Some(gate_proxy_ip);
                                     }
+                                    if cfg.gate_enabled {
+                                        let cfg_open = cfg.clone();
+                                        let _ = tokio::task::spawn_blocking(move || {
+                                            crate::gate_ipc::ensure_gate_open_after_verified_exit(
+                                                &cfg_open,
+                                                "launch_verified",
+                                            )
+                                        })
+                                        .await;
+                                    }
                                 }
                                 tokio::task::spawn_blocking(move || {
                                     let out =

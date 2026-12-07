@@ -259,6 +259,7 @@ export interface ProxyGateStatus {
   upstream_errors?: number;
   /** Latest upstream dial failed and nothing has succeeded since: the node looks down. */
   upstream_failing?: boolean;
+  core_version?: string | null;
 }
 
 // 17. PfGuardStatus (WFP Firewall Status on Windows)

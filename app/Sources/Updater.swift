@@ -770,6 +770,7 @@ enum GitHubUpdater {
             mv -f "${TMP_CORE}" "${HOME}/.local/bin/claude-shield-core" 2>/dev/null || rm -f "${TMP_CORE}"
           fi
         fi
+        "${HOME}/.local/bin/claude-shield-core" gate-control shutdown >/dev/null 2>&1 || true
         /bin/launchctl kickstart -k "gui/$(id -u)/com.local.claude.shield.gate" >/dev/null 2>&1 || true
         LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
         [[ -x "${LSREG}" ]] && "${LSREG}" -f "${TARGET_APP}" >/dev/null 2>&1 || true

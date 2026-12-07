@@ -181,6 +181,20 @@ fn bundles_identical(a: &Path, b: &Path) -> bool {
     }
 }
 
+pub(crate) fn files_identical(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+        return false;
+    }
+    let mtime = |m: &fs::Metadata| {
+        m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0)
+    };
+    match (cached_exe_hash(a, ma.len(), mtime(&ma)), cached_exe_hash(b, mb.len(), mtime(&mb))) {
+        (Some(ha), Some(hb)) => ha == hb,
+        _ => false,
+    }
+}
+
 /// Gracefully terminate running Aegis (waiting up to 1.5s, falling back to SIGKILL) so
 /// WebKit XPC helpers flush and exit before uninstall or profile switch.
 pub fn stop_running_aegis(cfg: &ShieldConfig) {

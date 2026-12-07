@@ -10,7 +10,8 @@ use claude_shield_core::detect::{
 };
 use claude_shield_core::exit_lease::check_verified_exit_lease;
 use claude_shield_core::gate_ipc::{
-    ensure_gate_daemon_started, query_gate_status, query_gate_status_brief, send_gate_control,
+    ensure_gate_daemon_started, ensure_gate_open_after_verified_exit, query_gate_status,
+    query_gate_status_brief, send_gate_control,
 };
 use claude_shield_core::guard::{
     apply_hardened_env, audit_local_defenses, escape_applescript, hide_original_claude_app,
@@ -706,7 +707,7 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
             std::process::exit(1);
         }
         if cfg.gate_enabled {
-            match ensure_gate_daemon_started(cfg) {
+            match ensure_gate_open_after_verified_exit(cfg, "cli_verified") {
                 Ok(st) if st.running && st.mode == "open" => {}
                 Ok(st) => {
                     eprintln!(
@@ -762,6 +763,9 @@ async fn cmd_launch_desktop(cfg: &ShieldConfig, force: bool) {
         }
         if !gate.proxy_ip.is_empty() && gate.proxy_ip != "无法连通" {
             verified_ip = Some(gate.proxy_ip);
+        }
+        if cfg.gate_enabled {
+            let _ = ensure_gate_open_after_verified_exit(cfg, "launch_verified");
         }
     }
 

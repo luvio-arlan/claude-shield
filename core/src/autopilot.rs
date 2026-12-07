@@ -7,7 +7,10 @@
 use crate::aegis_install::{find_aegis_app, find_embedded_aegis, sync_aegis_bundle};
 use crate::config::ShieldConfig;
 use crate::desktop_locale::{ensure_desktop_locale_pin, DESKTOP_LOCALE_PINNED_ACTION};
-use crate::gate_ipc::{ensure_gate_daemon_started, gate_plist_path, install_gate_launch_agent, query_gate_status_brief, send_gate_control};
+use crate::gate_ipc::{
+    ensure_gate_daemon_started, gate_plist_path, install_gate_launch_agent, query_gate_status_brief,
+    send_gate_control, ProxyGateStatus,
+};
 use crate::setup::{write_executable, OAUTH_INTERCEPTOR_SCRIPT};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -35,6 +38,18 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
     let configured = cfg.is_ip_configured();
     let mut gate_running = false;
 
+    let mut core_updated = false;
+    if configured {
+        match sync_core_binary(cfg, app_bundle) {
+            Ok(true) => {
+                core_updated = true;
+                actions.push("已同步本地安全核心引擎".to_string());
+            }
+            Ok(false) => {}
+            Err(e) => warnings.push(e),
+        }
+    }
+
     if configured && cfg.gate_enabled {
         let flag = cfg.config_dir.join("gate_enabled");
         if !flag.exists() && fs::write(&flag, "1\n").is_ok() {
@@ -42,6 +57,11 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
         }
         if cfg.gate_keep_alive && !gate_plist_path(&cfg.home_dir).exists() && install_gate_launch_agent(cfg, true) {
             actions.push("已部署断线保护常驻守护".to_string());
+        }
+        let before = query_gate_status_brief(cfg);
+        if is_stale_gate_daemon(&before, core_updated) {
+            restart_stale_gate_daemon(cfg, before.daemon_pid);
+            actions.push("已重启本地 0ms 断线保护以应用新版本内核".to_string());
         }
         match ensure_gate_daemon_started(cfg) {
             Ok(st) => gate_running = st.running,
@@ -85,6 +105,90 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
         actions,
         warnings,
     }
+}
+
+/// Pure rule: running gate daemon from an older build (missing or mismatched `core_version`)
+/// or after `~/.local/bin/claude-shield-core` changed must restart so new IPC commands work.
+pub(crate) fn is_stale_gate_daemon(st: &ProxyGateStatus, core_updated: bool) -> bool {
+    st.running && (core_updated || st.core_version.as_deref() != Some(env!("CARGO_PKG_VERSION")))
+}
+
+fn restart_stale_gate_daemon(cfg: &ShieldConfig, old_pid: Option<u32>) {
+    let _ = send_gate_control(cfg, "shutdown", Some("upgrade_restart"));
+    for _ in 0..32 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let cur = query_gate_status_brief(cfg);
+        if !cur.running
+            || (cur.daemon_pid != old_pid
+                && cur.core_version.as_deref() == Some(env!("CARGO_PKG_VERSION")))
+        {
+            break;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn find_embedded_core(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(bundle) = app_bundle {
+        candidates.push(bundle.join("Contents/MacOS/claude-shield-core"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("claude-shield-core");
+            if sibling != exe || dir.ends_with("Contents/MacOS") {
+                candidates.push(sibling);
+            }
+        }
+    }
+    if crate::aegis_install::is_real_home(cfg) {
+        candidates.push(std::path::PathBuf::from(
+            "/Applications/Claude Shield.app/Contents/MacOS/claude-shield-core",
+        ));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+#[cfg(unix)]
+pub(crate) fn sync_core_binary(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Result<bool, String> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let Some(src) = find_embedded_core(cfg, app_bundle) else {
+        return Ok(false);
+    };
+    let local_bin = cfg.home_dir.join(".local/bin");
+    let dst = local_bin.join("claude-shield-core");
+    if let (Ok(cs), Ok(cd)) = (fs::canonicalize(&src), fs::canonicalize(&dst)) {
+        if cs == cd {
+            return Ok(false);
+        }
+    }
+    if dst.is_file() && crate::aegis_install::files_identical(&src, &dst) {
+        return Ok(false);
+    }
+    fs::create_dir_all(&local_bin)
+        .map_err(|e| format!("无法创建 {}: {}", local_bin.display(), e))?;
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = local_bin.join(format!(".claude-shield-core.{}.{}.tmp", std::process::id(), seq));
+    if let Err(e) = fs::copy(&src, &tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("同步安全核心引擎失败: {}", e));
+    }
+    if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("设置核心引擎权限失败: {}", e));
+    }
+    if let Err(e) = fs::rename(&tmp, &dst) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("替换 ~/.local/bin/claude-shield-core 失败: {}", e));
+    }
+    Ok(true)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sync_core_binary(_cfg: &ShieldConfig, _app_bundle: Option<&Path>) -> Result<bool, String> {
+    Ok(false)
 }
 
 /// Pauses owned by a node switch, space switch, exit probe, or space purify. Unlike trips,
@@ -175,5 +279,47 @@ mod tests {
         assert!(fs::read_to_string(&path).expect("read").contains("aegis open-oauth"));
         assert!(!refresh_legacy_oauth_interceptor(&cfg));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn stale_gate_daemon_detects_missing_or_mismatched_version_and_core_update() {
+        let cfg = ShieldConfig::from_home(PathBuf::from("/tmp/nonexistent-stale-gate-test"));
+        let stopped = ProxyGateStatus::stopped(&cfg);
+        assert!(!is_stale_gate_daemon(&stopped, false));
+        assert!(!is_stale_gate_daemon(&stopped, true));
+
+        let mut running = stopped;
+        running.running = true;
+        assert!(is_stale_gate_daemon(&running, false));
+        running.core_version = Some("5.1.4".to_string());
+        assert!(is_stale_gate_daemon(&running, false));
+        running.core_version = Some(env!("CARGO_PKG_VERSION").to_string());
+        assert!(!is_stale_gate_daemon(&running, false));
+        assert!(is_stale_gate_daemon(&running, true));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn sync_core_binary_updates_stale_copy_and_skips_identical() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("cs-sync-core-{}-{}", std::process::id(), nanos));
+        let home = root.join("home");
+        let bundle = root.join("Claude Shield.app");
+        let embedded = bundle.join("Contents/MacOS/claude-shield-core");
+        fs::create_dir_all(embedded.parent().unwrap()).unwrap();
+        fs::write(&embedded, b"core-v5.1.6-payload").unwrap();
+
+        let cfg = ShieldConfig::from_home(home.clone());
+        let dst = home.join(".local/bin/claude-shield-core");
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::write(&dst, b"core-v5.1.4-old").unwrap();
+
+        assert!(sync_core_binary(&cfg, Some(&bundle)).unwrap());
+        assert_eq!(fs::read(&dst).unwrap(), b"core-v5.1.6-payload");
+        assert!(!sync_core_binary(&cfg, Some(&bundle)).unwrap());
+        let _ = fs::remove_dir_all(&root);
     }
 }

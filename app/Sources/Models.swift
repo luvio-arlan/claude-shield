@@ -507,6 +507,7 @@ struct ProxyGateStatusModel: Codable, Sendable, Equatable {
     /// Optional so an older gate daemon (pre push channel) still decodes.
     let upstream_errors: UInt64?
     let upstream_failing: Bool?
+    let core_version: String?
 
     var isOpen: Bool { running && mode == "open" }
     var isUpstreamFailing: Bool { upstream_failing ?? false }

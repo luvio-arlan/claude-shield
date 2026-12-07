@@ -167,6 +167,7 @@ pub(crate) mod suite {
         let reopened = send_cmd("open_auto").await.unwrap().unwrap();
         assert!(reopened.ok);
         assert_eq!(reopened.status.mode, "open");
+        assert_eq!(reopened.status.core_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
 
         rt.trigger_shutdown();
         let _ = srv.await;

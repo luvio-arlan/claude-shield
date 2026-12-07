@@ -50,6 +50,8 @@ pub struct ProxyGateStatus {
     /// The latest upstream dial failed and no tunnel has succeeded since: the node looks down.
     #[serde(default)]
     pub upstream_failing: bool,
+    #[serde(default)]
+    pub core_version: Option<String>,
 }
 
 impl ProxyGateStatus {
@@ -69,6 +71,7 @@ impl ProxyGateStatus {
             recent_audit: Vec::new(),
             upstream_errors: 0,
             upstream_failing: false,
+            core_version: None,
         }
     }
 }
@@ -359,10 +362,30 @@ pub fn send_gate_control(
     }
     let resp = ipc_roundtrip(&cfg.gate_socket_path(), &req)?;
     if resp.ok {
-        Ok(resp.status)
-    } else {
-        Err(resp.error.unwrap_or_else(|| "闸门执行控制指令失败".to_string()))
+        return Ok(resp.status);
     }
+    if cmd == "open_auto"
+        && resp.error.as_deref().is_some_and(|e| e.contains("未知控制指令"))
+        && resp.status.mode != "paused"
+    {
+        let compat = GateControlRequest { cmd: "open".to_string(), ..req };
+        let retry = ipc_roundtrip(&cfg.gate_socket_path(), &compat)?;
+        if retry.ok {
+            return Ok(retry.status);
+        }
+        return Err(retry.error.unwrap_or_else(|| "闸门执行控制指令失败".to_string()));
+    }
+    Err(resp.error.unwrap_or_else(|| "闸门执行控制指令失败".to_string()))
+}
+
+/// After a fresh live exit check passes (`gate.ok`), lift an automatic `frozen_sleep`/`tripped_drift`
+/// cut via `open_auto` (atomically refusing `paused`) before launching Claude.
+pub fn ensure_gate_open_after_verified_exit(cfg: &ShieldConfig, reason: &str) -> Result<ProxyGateStatus, String> {
+    let st = ensure_gate_daemon_started(cfg)?;
+    if st.running && matches!(st.mode.as_str(), "frozen_sleep" | "tripped_drift") {
+        return send_gate_control(cfg, "open_auto", Some(reason));
+    }
+    Ok(st)
 }
 
 pub fn gate_plist_path(home_dir: &Path) -> PathBuf {
@@ -573,5 +596,62 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn legacy_open_auto_falls_back_for_drift_but_never_reopens_paused() {
+        use std::os::unix::net::UnixListener;
+        let home = PathBuf::from(format!("/tmp/cs-lg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let cfg = ShieldConfig::from_home(home.clone());
+        fs::create_dir_all(&cfg.config_dir).unwrap();
+        let sock = cfg.gate_socket_path();
+
+        for (initial_mode, expect_open) in [("tripped_drift", true), ("paused", false)] {
+            let _ = fs::remove_file(&sock);
+            let listener = UnixListener::bind(&sock).unwrap();
+            let cfg_srv = cfg.clone();
+            let mode_owned = initial_mode.to_string();
+            let srv = std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                for _ in 0..(if expect_open { 2 } else { 1 }) {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut line = String::new();
+                    BufReader::new(&stream).read_line(&mut line).unwrap();
+                    let req: GateControlRequest = serde_json::from_str(line.trim()).unwrap();
+                    seen.push(req.cmd.clone());
+                    let mut st = ProxyGateStatus::stopped(&cfg_srv);
+                    st.running = true;
+                    let resp = match req.cmd.as_str() {
+                        "open" => {
+                            st.mode = "open".into();
+                            GateControlResponse { ok: true, error: None, status: st }
+                        }
+                        other => {
+                            st.mode = mode_owned.clone();
+                            GateControlResponse {
+                                ok: false,
+                                error: Some(format!("未知控制指令: {}", other)),
+                                status: st,
+                            }
+                        }
+                    };
+                    let out = format!("{}\n", serde_json::to_string(&resp).unwrap());
+                    stream.write_all(out.as_bytes()).unwrap();
+                }
+                seen
+            });
+            let res = send_gate_control(&cfg, "open_auto", None);
+            let seen = srv.join().unwrap();
+            if expect_open {
+                assert_eq!(res.unwrap().mode, "open");
+                assert_eq!(seen, vec!["open_auto", "open"]);
+            } else {
+                assert!(res.is_err());
+                assert_eq!(seen, vec!["open_auto"]);
+            }
+        }
+        let _ = fs::remove_dir_all(&home);
     }
 }

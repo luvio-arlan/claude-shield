@@ -350,6 +350,7 @@ impl GateRuntime {
             recent_audit,
             upstream_errors: self.upstream_errors.load(Ordering::Relaxed),
             upstream_failing: self.upstream_failing.load(Ordering::Relaxed),
+            core_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         }
     }
 

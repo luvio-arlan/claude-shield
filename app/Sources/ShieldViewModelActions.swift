@@ -221,6 +221,8 @@ extension ShieldViewModel {
         maybePromptSystemURLRouterBeforeDesktopLaunch()
 
         let skipGate = force || gateAlreadyPassed
+        let canAutoOpen = gateAlreadyPassed && !force
+            && !isSystemAsleep && !spaceTransitionActive && !MihomoNodeSwitcher.shared.isSwitching
         showToast(
             wasAlreadyRunning
                 ? "检测通过，正在将 Claude 桌面版拉至前台…"
@@ -228,6 +230,11 @@ extension ShieldViewModel {
         )
 
         Task.detached(priority: .userInitiated) {
+            if canAutoOpen,
+               let st = RustCoreBridge.fetchGateDaemonStatus(),
+               st.running, st.mode == "frozen_sleep" || st.mode == "tripped_drift" {
+                _ = RustCoreBridge.controlGateDaemon(action: "open_auto", reason: "launch_verified")
+            }
             let outcome = RustCoreBridge.launchDesktop(skipGate: skipGate, verifiedIP: recordIP)
             let alreadyRunning = outcome?.already_running == true
             await MainActor.run {
@@ -457,6 +464,11 @@ extension ShieldViewModel {
                 self.refreshSystemURLRouterStatus()
                 if let report, report.configured, report.gate_running, !report.actions.isEmpty, self.isUIVisible {
                     self.showToast(report.actions.joined(separator: " · "))
+                }
+                if let gate, gate.running,
+                   gate.mode == "frozen_sleep" || gate.mode == "tripped_drift",
+                   !self.isSystemAsleep, !self.spaceTransitionActive {
+                    self.refresh(force: true, mode: .light, resetPool: false, userInitiated: false)
                 }
             }
         }
