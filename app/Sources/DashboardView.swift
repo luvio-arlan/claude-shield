@@ -12,6 +12,7 @@ struct ShieldDashboardView: View {
     @ObservedObject var soundEngine = ShieldSoundEngine.shared
     @ObservedObject var glass = ShieldGlassAppearance.shared
     let onHideToMenuBar: () -> Void
+    let onToggleWindowZoom: () -> Void
     let onLaunchClaude: () -> Void
     let onUninstall: () -> Void
     let onApplied: () -> Void
@@ -160,7 +161,7 @@ struct ShieldDashboardView: View {
             )
             .ignoresSafeArea()
         )
-        .frame(minWidth: 820, maxWidth: .infinity, minHeight: 580, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             if state.isFirstRun || state.expectedIP.isEmpty {
                 state.runAutoDetect()
@@ -549,6 +550,12 @@ struct ShieldDashboardView: View {
                     .help("新建独立 Claude 身份空间")
                 }
 
+                DashboardWindowZoomButton(
+                    expanded: nav.isWindowExpanded,
+                    palette: palette,
+                    action: onToggleWindowZoom
+                )
+
                 ShieldSecondaryButton(
                     title: "收至状态栏",
                     icon: "menubar.arrow.up.rectangle",
@@ -563,6 +570,8 @@ struct ShieldDashboardView: View {
         .padding(.horizontal, 24)
         .padding(.top, 52)
         .padding(.bottom, 16)
+        .frame(maxWidth: 1040, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private var updateCheckPill: some View {
@@ -709,5 +718,30 @@ private struct DashboardSidebarNavButton: View {
         }
         .buttonStyle(.plain)
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
+    }
+}
+
+private struct DashboardWindowZoomButton: View {
+    let expanded: Bool
+    let palette: ShieldPalette
+    let action: () -> Void
+
+    @StateObject private var hover = LocalState(false)
+
+    var body: some View {
+        Button {
+            ShieldHapticSound.play?(.softTap)
+            action()
+        } label: {
+            Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(hover.value ? palette.inkPrimary : palette.labelColor)
+                .frame(width: 32, height: 32)
+                .shieldLiquidGlass(hovered: hover.value, radius: ShieldRadius.control, palette: palette)
+                .contentShape(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous))
+        }
+        .buttonStyle(ShieldLiquidPressStyle())
+        .onHover { h in withAnimation(ShieldGlass.hoverSpring) { hover.value = h } }
+        .help(expanded ? "恢复默认比例（⌘0）" : "放大窗口（⌘+）")
     }
 }

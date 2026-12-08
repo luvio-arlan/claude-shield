@@ -94,6 +94,8 @@ extension ShieldDashboardView {
                             Text(prof.expected_ip)
                                 .font(ShieldType.monoBody)
                                 .foregroundColor(inkPrimary.opacity(0.88))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .textSelection(.enabled)
 
                             Text("·")
@@ -103,6 +105,7 @@ extension ShieldDashboardView {
                                 .font(ShieldType.body2Medium)
                                 .foregroundColor(labelColor)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
 
                             Text("·")
                                 .foregroundColor(subtleLabelColor)
@@ -110,6 +113,8 @@ extension ShieldDashboardView {
                             Text("en-US")
                                 .font(ShieldType.monoCaption)
                                 .foregroundColor(subtleLabelColor)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
 
                             Text("·")
                                 .foregroundColor(subtleLabelColor)
@@ -117,6 +122,8 @@ extension ShieldDashboardView {
                             Text(":\(String(prof.proxy_port))")
                                 .font(ShieldType.monoCaption)
                                 .foregroundColor(subtleLabelColor)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
 
                         if let node = prof.mihomo_node, !node.isEmpty {
@@ -282,6 +289,8 @@ extension ShieldDashboardView {
                         Text(verified)
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(safeGreen)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(safeGreen.opacity(isDark ? 0.14 : 0.08)))
@@ -292,9 +301,13 @@ extension ShieldDashboardView {
                     Text(prof.expected_ip)
                         .font(ShieldType.monoCaption)
                         .foregroundColor(labelColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Text("· \(prof.cityName)")
                         .font(ShieldType.captionRegular)
                         .foregroundColor(subtleLabelColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     if let node = prof.mihomo_node, !node.isEmpty {
                         Text("· \(node)")
                             .font(ShieldType.captionRegular)

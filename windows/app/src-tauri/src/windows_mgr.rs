@@ -41,8 +41,8 @@ fn show(app: &AppHandle, label: &str, query: &str) -> tauri::Result<WebviewWindo
             .title("Claude Shield");
     match label {
         "console" => builder
-            .inner_size(960., 680.)
-            .min_inner_size(820., 580.)
+            .inner_size(1120., 784.)
+            .min_inner_size(1000., 700.)
             .center(),
         "launch-guard" => builder
             .inner_size(640., 540.)

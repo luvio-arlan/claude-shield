@@ -284,7 +284,8 @@ export function DashboardConsoleView() {
         />
 
         {/* Top Bar Header */}
-        <header className="relative flex items-center justify-between gap-3 px-6 pt-6 pb-4">
+        <header className="relative px-6 pt-6 pb-4">
+          <div className="mx-auto flex w-full max-w-[1020px] items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <h1 className="text-[20px] font-bold" style={{ color: "var(--ink-primary)" }}>
               {currentSectionTitle}
@@ -389,6 +390,7 @@ export function DashboardConsoleView() {
               titleAttr="隐藏控制台至系统托盘继续后台守护"
               onClick={() => void bridge.window_hide()}
             />
+          </div>
           </div>
         </header>
 

@@ -242,13 +242,15 @@ export function DashboardProfilesSection({
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px]">
-                        <span className="font-mono-num" style={{ color: "var(--label-color)" }}>
+                      <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px]">
+                        <span className="font-mono-num shrink-0 whitespace-nowrap" style={{ color: "var(--label-color)" }}>
                           {prof.expected_ip}
                         </span>
-                        <span style={{ color: "var(--subtle-label)" }}>· {cityFromTimezone(prof.target_tz)}</span>
+                        <span className="shrink-0 whitespace-nowrap" style={{ color: "var(--subtle-label)" }}>
+                          · {cityFromTimezone(prof.target_tz)}
+                        </span>
                         {prof.mihomo_node && (
-                          <span className="truncate" style={{ color: "var(--subtle-label)" }}>
+                          <span className="min-w-0 truncate" style={{ color: "var(--subtle-label)" }}>
                             · {prof.mihomo_node}
                           </span>
                         )}

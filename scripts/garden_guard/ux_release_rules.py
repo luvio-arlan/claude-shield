@@ -84,6 +84,27 @@ def check_design_system_spec(errors: list[str]) -> None:
     if "case .dialog, .hud: return palette.dialogGlassWash" not in glass_sw or "case .hover: return palette.hoverGlassWash" not in glass_sw:
         errors.append(fail("LIQUID_GLASS_LEGIBILITY", "ShieldGlassSurfaceBackground does not route `.hud` to `dialogGlassWash` and `.hover` to `hoverGlassWash`.", "Keep calibrated readability veils per surface role in ShieldGlassAppearance.swift."))
 
+    # Console window must preserve a proportional 10:7 floor and never use bare NSHostingController
+    # (macOS 26+ resets win.minSize to (0, 0) on first layout when sizingOptions = []).
+    dash_state_sw = (APP_SOURCES_DIR / "DashboardState.swift").read_text(encoding="utf-8")
+    if (
+        "NSHostingController(rootView: rootView)" in dash_state_sw
+        or "ConsoleWindowGeometry.aspectSize" not in dash_state_sw
+        or "func windowWillResize(" not in dash_state_sw
+        or not (APP_SOURCES_DIR / "ConsoleWindowGeometry.swift").exists()
+    ):
+        errors.append(fail(
+            "CONSOLE_WINDOW_PROPORTIONAL_FLOOR",
+            "DashboardState.swift lost container-hosted NSHostingView, 10:7 aspect lock, or windowWillResize clamping.",
+            "Keep ConsoleWindowGeometry + plain NSViewController/NSHostingView hosting so macOS 26+ never resets win.minSize to (0, 0).",
+        ))
+    if re.search(r"\.frame\(\s*minWidth:\s*\d+", dash_sw):
+        errors.append(fail(
+            "CONSOLE_WINDOW_PROPORTIONAL_FLOOR",
+            "DashboardView.swift hardcodes a root `.frame(minWidth: ...)` which clips all 4 sides if smaller than window bounds.",
+            "Enforce minimum window size solely in ShieldDashboardWindowController via ConsoleWindowGeometry.",
+        ))
+
 
 def check_auto_update_honesty(errors: list[str]) -> None:
     """Auto-update checks catch up after sleep/reconnect, never leave stale permanent '已是最新', and render structured highlights."""

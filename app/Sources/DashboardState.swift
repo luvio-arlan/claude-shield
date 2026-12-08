@@ -326,10 +326,15 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
 @MainActor
 final class ShieldDashboardNavState: ObservableObject {
     @Published var selectedSection: ShieldDashboardSection = .radar
+    @Published var isWindowExpanded: Bool = false
 }
 
 final class ShieldDashboardWindow: NSWindow {
     var suppressAutoFocusUntil: Date?
+    var onZoomStep: ((Int) -> Void)?
+    var onResetDefaultSize: (() -> Void)?
+    var onCloseToMenuBar: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -338,6 +343,33 @@ final class ShieldDashboardWindow: NSWindow {
             return super.makeFirstResponder(nil)
         }
         return super.makeFirstResponder(responder)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if mods == .command {
+            switch chars {
+            case "w":
+                onCloseToMenuBar?()
+                return true
+            case "=", "+":
+                onZoomStep?(1)
+                return true
+            case "-":
+                onZoomStep?(-1)
+                return true
+            case "0":
+                onResetDefaultSize?()
+                return true
+            default:
+                break
+            }
+        } else if mods == [.command, .shift], chars == "+" || chars == "=" {
+            onZoomStep?(1)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }
 
@@ -401,6 +433,9 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
             onHideToMenuBar: { [weak self] in
                 self?.hideToMenuBar(animated: true)
             },
+            onToggleWindowZoom: { [weak self] in
+                self?.toggleWindowZoom()
+            },
             onLaunchClaude: {
                 viewModel.launchClaudeSafe()
             },
@@ -414,29 +449,26 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
             }
         )
 
-        let hc = NSHostingController(rootView: rootView)
-        hc.sizingOptions = []
-        if #available(macOS 13.3, *) {
-            hc.safeAreaRegions = []
-        }
+        let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+        let initialFrame: NSRect = {
+            if let restored = savedWindowFrame {
+                return ConsoleWindowGeometry.clampedRestoredFrame(restored, in: screenFrame)
+            }
+            return ConsoleWindowGeometry.defaultFrame(in: screenFrame)
+        }()
 
-        let initialFrame: NSRect
-        if let restored = savedWindowFrame {
-            initialFrame = restored
-        } else if let screen = NSScreen.main ?? NSScreen.screens.first {
-            let vf = screen.visibleFrame
-            // Roomy enough that the 守护者卡册 and the 防护记录 board open fully without scrolling.
-            let w = min(1180, vf.width - 64)
-            let h = min(860, vf.height - 40)
-            initialFrame = NSRect(
-                x: vf.midX - w / 2.0,
-                y: vf.midY - h / 2.0 + 12,
-                width: w,
-                height: h
-            )
-        } else {
-            initialFrame = NSRect(x: 0, y: 0, width: 1180, height: 860)
+        // Plain NSViewController + child NSHostingView avoids macOS 26+ NSHostingController resetting win.minSize to (0, 0).
+        let containerVC = NSViewController()
+        let container = NSView(frame: NSRect(origin: .zero, size: initialFrame.size))
+        containerVC.view = container
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.sizingOptions = []
+        if #available(macOS 13.3, *) {
+            hostingView.safeAreaRegions = []
         }
+        hostingView.autoresizingMask = [.width, .height]
+        hostingView.frame = container.bounds
+        container.addSubview(hostingView)
 
         let win = ShieldDashboardWindow(
             contentRect: initialFrame,
@@ -455,24 +487,125 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         win.backgroundColor = .clear
         win.isMovableByWindowBackground = true
         win.isReleasedWhenClosed = false
-        win.minSize = NSSize(width: 820, height: 580)
         win.level = .normal
         win.collectionBehavior = [.fullScreenPrimary, .managed]
-        win.contentViewController = hc
+        win.contentViewController = containerVC
         win.delegate = self
+        win.onZoomStep = { [weak self] delta in
+            self?.stepWindowScale(delta: delta)
+        }
+        win.onResetDefaultSize = { [weak self] in
+            self?.resetWindowToDefaultSize()
+        }
+        win.onCloseToMenuBar = { [weak self] in
+            self?.hideToMenuBar(animated: true)
+        }
         win.suppressAutoFocusUntil = Date().addingTimeInterval(0.24)
+        applyProportionalConstraints(to: win, visibleFrame: screenFrame)
         win.setFrame(initialFrame, display: false)
-        if savedWindowFrame == nil && NSScreen.main == nil && NSScreen.screens.isEmpty {
+        if savedWindowFrame == nil && screenFrame == nil {
             win.center()
         }
         win.contentView?.layoutSubtreeIfNeeded()
 
         self.window = win
+        syncExpandedState(for: win)
         presentSmoothly(win)
     }
 
+    private func applyExactMinSize(_ target: NSSize, to win: NSWindow) {
+        win.minSize = target
+        // Unified toolbars add titlebar height on top of assigned minSize; compensate once so the floor is exact.
+        let deltaW = win.minSize.width - target.width
+        let deltaH = win.minSize.height - target.height
+        if deltaW > 0.5 || deltaH > 0.5 {
+            win.minSize = NSSize(width: max(1, target.width - deltaW), height: max(1, target.height - deltaH))
+        }
+    }
+
+    private func applyProportionalConstraints(to win: NSWindow, visibleFrame: NSRect?) {
+        let minS = ConsoleWindowGeometry.effectiveMinSize(for: visibleFrame)
+        applyExactMinSize(minS, to: win)
+        if !win.styleMask.contains(.fullScreen) {
+            win.aspectRatio = ConsoleWindowGeometry.aspectSize
+        }
+    }
+
+    private func syncExpandedState(for win: NSWindow) {
+        let expanded = ConsoleWindowGeometry.isExpanded(
+            win.frame,
+            isFullScreen: win.styleMask.contains(.fullScreen),
+            visibleFrame: win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        )
+        if navState.isWindowExpanded != expanded {
+            navState.isWindowExpanded = expanded
+        }
+    }
+
+    private func animateWindow(to frame: NSRect, on win: NSWindow) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        win.setFrame(frame, display: true, animate: !reduceMotion)
+        if !win.styleMask.contains(.fullScreen) {
+            savedWindowFrame = win.frame
+        }
+        syncExpandedState(for: win)
+    }
+
+    func toggleWindowZoom() {
+        guard let win = window else { return }
+        if win.styleMask.contains(.fullScreen) {
+            win.toggleFullScreen(nil)
+            return
+        }
+        let vf = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        let defFrame = ConsoleWindowGeometry.defaultFrame(in: vf)
+        if ConsoleWindowGeometry.isExpanded(win.frame, isFullScreen: false, visibleFrame: vf) {
+            animateWindow(to: defFrame, on: win)
+            return
+        }
+        if let vf {
+            let enlarged = ConsoleWindowGeometry.enlargedStandardFrame(in: vf)
+            if enlarged.width > win.frame.width + 40 {
+                animateWindow(to: enlarged, on: win)
+            } else {
+                win.toggleFullScreen(nil)
+            }
+        } else {
+            win.toggleFullScreen(nil)
+        }
+    }
+
+    func stepWindowScale(delta: Int) {
+        guard let win = window, !win.styleMask.contains(.fullScreen) else { return }
+        let vf = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        let nextSize = ConsoleWindowGeometry.steppedSize(from: win.frame.size, delta: delta, visibleFrame: vf)
+        guard abs(nextSize.width - win.frame.width) >= 1 else { return }
+        let target = ConsoleWindowGeometry.clampedRestoredFrame(
+            NSRect(
+                x: win.frame.midX - nextSize.width / 2,
+                y: win.frame.midY - nextSize.height / 2,
+                width: nextSize.width,
+                height: nextSize.height
+            ),
+            in: vf
+        )
+        animateWindow(to: target, on: win)
+    }
+
+    func resetWindowToDefaultSize() {
+        guard let win = window else { return }
+        if win.styleMask.contains(.fullScreen) {
+            win.toggleFullScreen(nil)
+            return
+        }
+        let vf = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        animateWindow(to: ConsoleWindowGeometry.defaultFrame(in: vf), on: win)
+    }
+
     private func releaseHiddenWindow(_ win: ShieldDashboardWindow) {
-        savedWindowFrame = win.frame
+        if !win.styleMask.contains(.fullScreen) {
+            savedWindowFrame = win.frame
+        }
         win.orderOut(nil)
         win.alphaValue = 1.0
         win.delegate = nil
@@ -527,6 +660,60 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         hideToMenuBar(animated: true)
         return false
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard sender === window, !sender.styleMask.contains(.fullScreen) else { return frameSize }
+        let vf = sender.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        let minS = ConsoleWindowGeometry.effectiveMinSize(for: vf)
+        return ConsoleWindowGeometry.clampedResize(frameSize, current: sender.frame.size, minSize: minS, visibleFrame: vf)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow, win === window else { return }
+        if !win.styleMask.contains(.fullScreen) {
+            savedWindowFrame = win.frame
+        }
+        syncExpandedState(for: win)
+    }
+
+    func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
+        let vf = window.screen?.visibleFrame ?? newFrame
+        if ConsoleWindowGeometry.isExpanded(window.frame, isFullScreen: false, visibleFrame: vf) {
+            return ConsoleWindowGeometry.defaultFrame(in: vf)
+        }
+        return ConsoleWindowGeometry.enlargedStandardFrame(in: vf)
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow, win === window else { return }
+        savedWindowFrame = win.frame
+        // Release fixed aspect ratio so native Full Screen fills the display cleanly without bars.
+        win.resizeIncrements = NSSize(width: 1, height: 1)
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow, win === window else { return }
+        syncExpandedState(for: win)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow, win === window else { return }
+        let vf = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        applyProportionalConstraints(to: win, visibleFrame: vf)
+        let target = ConsoleWindowGeometry.clampedRestoredFrame(savedWindowFrame ?? win.frame, in: vf)
+        win.setFrame(target, display: true)
+        syncExpandedState(for: win)
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow, win === window, !win.styleMask.contains(.fullScreen) else { return }
+        let vf = win.screen?.visibleFrame
+        applyProportionalConstraints(to: win, visibleFrame: vf)
+        if let vf, win.frame.width > vf.width || win.frame.height > vf.height {
+            win.setFrame(ConsoleWindowGeometry.clampedRestoredFrame(win.frame, in: vf), display: true)
+        }
+        syncExpandedState(for: win)
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
