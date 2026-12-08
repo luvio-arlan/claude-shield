@@ -103,8 +103,16 @@ extension View {
 
 struct ShieldPalette {
     let isDark: Bool
+    let glassTransparency: Double
 
-    // MARK: Surfaces (BoardUI Neutral Architecture: Crisp Pure Cards on Quiet Alabaster / Graphite)
+    init(isDark: Bool, glassTransparency: Double = 0.0) {
+        self.isDark = isDark
+        self.glassTransparency = min(1.0, max(0.0, glassTransparency))
+    }
+
+    var isGlassActive: Bool { glassTransparency > 0.02 }
+
+    // MARK: Surfaces (BoardUI Neutral Architecture + Adaptive Liquid Glass)
     var canvasBg: Color {
         isDark ? Color(red: 0.067, green: 0.071, blue: 0.078) : Color(red: 0.969, green: 0.969, blue: 0.961)
     }
@@ -113,58 +121,169 @@ struct ShieldPalette {
         isDark ? Color(red: 0.082, green: 0.090, blue: 0.102) : Color(red: 0.945, green: 0.945, blue: 0.935)
     }
 
+    /// Adaptive tint veil over native Liquid Glass (0% at full clarity → near-solid at 0%).
+    var glassVeilAlpha: Double {
+        pow(1.0 - glassTransparency, 1.45) * (isDark ? 0.92 : 0.96)
+    }
+
+    /// Slightly calmer veil for reading-heavy floating dialogs over arbitrary desktop content.
+    var dialogVeilAlpha: Double {
+        (isDark ? 0.22 : 0.26) + pow(1.0 - glassTransparency, 1.35) * (isDark ? 0.74 : 0.72)
+    }
+
+    var sidebarVeilAlpha: Double {
+        (isDark ? 0.03 : 0.04) + pow(1.0 - glassTransparency, 1.55) * (isDark ? 0.97 : 0.96)
+    }
+
+    var consoleCanvasVeilAlpha: Double {
+        (isDark ? 0.04 : 0.05) + pow(1.0 - glassTransparency, 1.55) * (isDark ? 0.96 : 0.95)
+    }
+
     var popoverGlassWash: Color {
-        isDark
-            ? Color(red: 0.082, green: 0.090, blue: 0.102).opacity(0.84)
-            : Color(red: 0.972, green: 0.972, blue: 0.965).opacity(0.90)
+        let base = isDark
+            ? Color(red: 0.082, green: 0.090, blue: 0.102)
+            : Color(red: 0.972, green: 0.972, blue: 0.965)
+        return base.opacity(glassTransparency > 0.001 ? glassVeilAlpha : (isDark ? 0.84 : 0.90))
+    }
+
+    var dialogGlassWash: Color {
+        let base = isDark
+            ? Color(red: 0.078, green: 0.084, blue: 0.094)
+            : Color(red: 0.972, green: 0.972, blue: 0.965)
+        return base.opacity(dialogVeilAlpha)
+    }
+
+    var sidebarGlassWash: Color {
+        sidebarBg.opacity(sidebarVeilAlpha)
+    }
+
+    var consoleCanvasGlassWash: Color {
+        canvasBg.opacity(consoleCanvasVeilAlpha)
     }
 
     var cardSurface: Color {
-        isDark ? Color(red: 0.106, green: 0.114, blue: 0.129) : Color.white
+        if isDark {
+            return Color(red: 0.135, green: 0.146, blue: 0.168).opacity(1.0 - glassTransparency * 0.56)
+        }
+        return Color.white.opacity(1.0 - glassTransparency * 0.54)
     }
 
     var cardSurfaceHover: Color {
-        isDark ? Color(red: 0.133, green: 0.145, blue: 0.165) : Color(red: 0.988, green: 0.988, blue: 0.984)
+        if isDark {
+            return Color(red: 0.168, green: 0.182, blue: 0.208).opacity(1.0 - glassTransparency * 0.48)
+        }
+        return Color.white.opacity(1.0 - glassTransparency * 0.44)
+    }
+
+    /// High-legibility frosted glass fill for in-window modal sheets over live page content.
+    var modalSheetSurface: Color {
+        if isDark {
+            return Color(red: 0.112, green: 0.120, blue: 0.136).opacity(0.97 - glassTransparency * 0.10)
+        }
+        return Color.white.opacity(0.97 - glassTransparency * 0.11)
+    }
+
+    var cardGlassSheen: LinearGradient {
+        let strength = glassTransparency
+        return LinearGradient(
+            colors: isDark
+                ? [Color.white.opacity(0.095 * strength), Color.white.opacity(0.015 * strength), .clear]
+                : [Color.white.opacity(0.58 * strength), Color.white.opacity(0.10 * strength), .clear],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    var cardGlassRim: LinearGradient {
+        LinearGradient(
+            stops: isDark
+                ? [
+                    .init(color: Color.white.opacity(0.14 + glassTransparency * 0.22), location: 0.0),
+                    .init(color: Color.white.opacity(0.08 + glassTransparency * 0.06), location: 0.45),
+                    .init(color: Color.white.opacity(0.055), location: 1.0),
+                ]
+                : [
+                    .init(color: Color.white.opacity(isGlassActive ? (0.45 + glassTransparency * 0.50) : 0.0), location: 0.0),
+                    .init(color: Color.white.opacity(isGlassActive ? (0.18 + glassTransparency * 0.24) : 0.0), location: 0.42),
+                    .init(color: Color.black.opacity(0.095 - glassTransparency * 0.015), location: 1.0),
+                ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 
     var popoverCardSurface: Color {
-        isDark ? Color(red: 0.145, green: 0.157, blue: 0.176).opacity(0.86) : Color.white.opacity(0.95)
+        if isDark {
+            return Color(red: 0.165, green: 0.178, blue: 0.200).opacity(0.86 - glassTransparency * 0.46)
+        }
+        return Color.white.opacity(0.95 - glassTransparency * 0.50)
     }
 
-    /// Opaque BoardUI secondary surface (`neutral-100` light / `#22252B` dark) — crisp & 100% hit-testable.
+    var glassHoverFill: Color {
+        if isDark {
+            return Color.white.opacity(0.085 + glassTransparency * 0.075)
+        }
+        return isGlassActive
+            ? Color.white.opacity(0.42 + glassTransparency * 0.24)
+            : Color.black.opacity(0.055)
+    }
+
+    var glassHoverBorder: Color {
+        if isDark {
+            return Color.white.opacity(0.14 + glassTransparency * 0.10)
+        }
+        return isGlassActive ? Color.white.opacity(0.65) : Color.clear
+    }
+
+    /// BoardUI secondary well surface (`neutral-100` light / `#22252B` dark), adapting gently to glass.
     var recessedTray: Color {
-        isDark ? Color(red: 0.141, green: 0.153, blue: 0.176) : Color(red: 0.949, green: 0.949, blue: 0.938)
+        let alpha = 1.0 - glassTransparency * 0.42
+        return isDark
+            ? Color(red: 0.141, green: 0.153, blue: 0.176).opacity(alpha)
+            : Color(red: 0.949, green: 0.949, blue: 0.938).opacity(alpha)
     }
 
     var recessedHover: Color {
-        isDark ? Color(red: 0.180, green: 0.196, blue: 0.224) : Color(red: 0.914, green: 0.914, blue: 0.898)
+        let alpha = 1.0 - glassTransparency * 0.34
+        return isDark
+            ? Color(red: 0.180, green: 0.196, blue: 0.224).opacity(alpha)
+            : Color(red: 0.914, green: 0.914, blue: 0.898).opacity(alpha)
     }
 
     var activeSegmentFill: Color {
-        isDark ? Color(red: 0.212, green: 0.227, blue: 0.255) : Color.white
+        isDark
+            ? Color(red: 0.212, green: 0.227, blue: 0.255).opacity(1.0 - glassTransparency * 0.22)
+            : Color.white.opacity(1.0 - glassTransparency * 0.16)
     }
 
-    // MARK: Borders & Elevation (BoardUI 1px Hairline + Subtle Contact Shadow)
+    // MARK: Borders & Elevation (BoardUI 1px Hairline + Optical Glass Rim)
     var cardBorder: Color {
-        isDark ? Color.white.opacity(0.095) : Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.085)
+        isDark
+            ? Color.white.opacity(0.095 + glassTransparency * 0.055)
+            : Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.085)
     }
 
     var borderHover: Color {
-        isDark ? Color.white.opacity(0.18) : Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.165)
+        isDark ? Color.white.opacity(0.18 + glassTransparency * 0.06) : Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.165)
     }
 
     var cardSpecularBorder: LinearGradient {
         LinearGradient(
             colors: isDark
-                ? [Color.white.opacity(0.14), Color.white.opacity(0.055)]
-                : [Color.black.opacity(0.065), Color.black.opacity(0.095)],
+                ? [Color.white.opacity(0.14 + glassTransparency * 0.16), Color.white.opacity(0.055)]
+                : [
+                    isGlassActive ? Color.white.opacity(0.32 + glassTransparency * 0.56) : Color.black.opacity(0.065),
+                    Color.black.opacity(0.095 - glassTransparency * 0.015)
+                ],
             startPoint: .top,
             endPoint: .bottom
         )
     }
 
     var dividerColor: Color {
-        isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.065)
+        isDark
+            ? Color.white.opacity(0.075 + glassTransparency * 0.035)
+            : Color.black.opacity(0.065 + glassTransparency * 0.02)
     }
 
     var cardShadow: Color {

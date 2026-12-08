@@ -89,17 +89,10 @@ struct UsageReportModel: Codable, Sendable, Equatable {
     let strict: Bool
     let findings: [UsageFindingModel]?
     let hourly_output_tokens: Int?
+    let hourly_cache_tokens: Int?
+    let hourly_turns: Int?
+    let warmup_elapsed_hours: Int?
     let concurrent_sessions: Int?
-
-    var allFindings: [UsageFindingModel] { findings ?? [] }
-    var sessions: Int { concurrent_sessions ?? 0 }
-    /// Plain-Chinese hourly output, `nil` while not measured (never shown as zero).
-    var hourlyOutputText: String? {
-        guard let t = hourly_output_tokens else { return nil }
-        if t < 10_000 { return "\(t) token" }
-        let wan = Double(t) / 10_000
-        return wan < 10 ? String(format: "%.1f 万 token", wan) : "\(Int(wan.rounded())) 万 token"
-    }
 }
 
 struct LaunchDesktopOutcomeModel: Codable, Sendable {

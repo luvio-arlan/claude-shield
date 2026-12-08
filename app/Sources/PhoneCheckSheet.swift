@@ -89,8 +89,7 @@ struct PhoneCheckSheet: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                Color.black.opacity(0.28)
-                    .ignoresSafeArea()
+                ShieldModalBackdropScrim(palette: palette)
                 card(
                     width: min(760, max(560, geo.size.width - 48)),
                     listMaxHeight: max(220, geo.size.height - 190)
@@ -115,13 +114,7 @@ struct PhoneCheckSheet: View {
             }
             .padding(24)
             .frame(width: width)
-            // Shadow on the card SHAPE only — on the container it haloes every child view.
-            .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(palette.cardSurface)
-                    .shadow(color: Color.black.opacity(0.18), radius: 30, y: 12)
-            )
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.9))
+            .shieldModalSheetSurface(radius: 22, shadowRadius: 30, shadowY: 12, palette: palette)
     }
 
     private var header: some View {

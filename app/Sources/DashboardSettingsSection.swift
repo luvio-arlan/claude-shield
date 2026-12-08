@@ -17,6 +17,7 @@ extension ShieldDashboardView {
             }
 
             protectionOptionsCard
+            ShieldGlassSettingsCard(palette: palette)
             UsageGuardSettingsCard(vm: vm, palette: palette)
             nodeFailoverCard
             systemFirewallCard
@@ -327,7 +328,7 @@ extension ShieldDashboardView {
                 policyRow(
                     icon: "speaker.wave.2.fill",
                     title: "界面交互与卡册音效",
-                    subtitle: "微动触感与九品宋韵卡册专属声景，闲置自动释放零内存",
+                    subtitle: "清脆液态玻璃微动触感与九品宋韵卡册声景，闲置自动释放零内存",
                     isOn: soundEngine.isEnabled
                 ) {
                     soundEngine.toggleEnabled()

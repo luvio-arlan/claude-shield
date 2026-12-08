@@ -416,6 +416,9 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
 
         let hc = NSHostingController(rootView: rootView)
         hc.sizingOptions = []
+        if #available(macOS 13.3, *) {
+            hc.safeAreaRegions = []
+        }
 
         let initialFrame: NSRect
         if let restored = savedWindowFrame {
@@ -444,6 +447,12 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         win.title = "Claude Shield"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
+        let toolbar = NSToolbar(identifier: "ShieldConsoleToolbar")
+        win.toolbar = toolbar
+        win.toolbarStyle = .unified
+        win.titlebarSeparatorStyle = .none
+        win.isOpaque = false
+        win.backgroundColor = .clear
         win.isMovableByWindowBackground = true
         win.isReleasedWhenClosed = false
         win.minSize = NSSize(width: 820, height: 580)

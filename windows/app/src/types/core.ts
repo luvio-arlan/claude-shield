@@ -76,6 +76,9 @@ export interface UsageReport {
   strict: boolean;
   findings: UsageFinding[];
   hourly_output_tokens: number | null;
+  hourly_cache_tokens?: number | null;
+  hourly_turns?: number | null;
+  warmup_elapsed_hours?: number | null;
   concurrent_sessions: number;
 }
 

@@ -260,9 +260,10 @@ final class SpaceTransition: ObservableObject {
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: SpaceTransitionHUD(transition: self))
+        let useNativeGlass = ShieldGlassPanelHost.supportsNativePanelGlass
+        let host = NSHostingView(rootView: SpaceTransitionHUD(transition: self, usesNativeGlass: useNativeGlass))
         host.frame = panel.contentRect(forFrameRect: panel.frame)
-        panel.contentView = host
+        ShieldGlassPanelHost.install(hostingView: host, in: panel, cornerRadius: 20)
         if let screen = NSScreen.main?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: screen.midX - 200, y: screen.midY - 60))
         }
@@ -318,10 +319,13 @@ struct SpaceGlyph: View {
 
 struct SpaceTransitionHUD: View {
     @ObservedObject var transition: SpaceTransition
+    var usesNativeGlass: Bool = false
+    @ObservedObject private var glass = ShieldGlassAppearance.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        let palette = ShieldPalette(isDark: colorScheme == .dark)
+        let palette = glass.palette(isDark: colorScheme == .dark, reduceTransparency: reduceTransparency)
         let t = transition.target
         VStack(spacing: 14) {
             SpaceGlyph(colorToken: t?.color ?? "jade", name: t?.name ?? "", isPrimary: t?.is_primary ?? false, size: 58)
@@ -346,8 +350,15 @@ struct SpaceTransitionHUD: View {
         }
         .padding(22)
         .frame(width: 400)
-        .background(VisualEffectView(material: .hudWindow, blendingMode: .behindWindow).clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous)))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.8))
+        .background(
+            ShieldGlassSurfaceBackground(
+                role: .hud,
+                palette: palette,
+                usesNativePanelGlass: usesNativeGlass
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        )
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.8))
         .animation(ShieldMotion.modalEase, value: transition.phase)
     }
 

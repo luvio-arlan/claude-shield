@@ -247,3 +247,27 @@ fn hourly_scan_is_incremental_deduplicated_and_windowed() {
     assert_eq!(scan_projects(&mut BurstState::default(), &root.join("missing"), now), None);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn usage_report_serde_handles_legacy_and_structured_hourly_fields() {
+    let legacy: UsageReport = serde_json::from_str(
+        r#"{"strict":false,"findings":[],"hourly_output_tokens":200000,"concurrent_sessions":2}"#,
+    )
+    .expect("legacy UsageReport without cache/turns fields must still deserialize");
+    assert_eq!(legacy.hourly_output_tokens, Some(200_000));
+    assert_eq!(legacy.hourly_cache_tokens, None);
+    assert_eq!(legacy.hourly_turns, None);
+    assert_eq!(legacy.warmup_elapsed_hours, None);
+
+    let full = UsageReport {
+        strict: true,
+        findings: vec![],
+        hourly_output_tokens: Some(200_000),
+        hourly_cache_tokens: Some(64_470_000),
+        hourly_turns: Some(269),
+        warmup_elapsed_hours: Some(6),
+        concurrent_sessions: 4,
+    };
+    let roundtrip: UsageReport = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+    assert_eq!(roundtrip, full);
+}

@@ -5,12 +5,14 @@ import SwiftUI
 
 struct ShieldPopoverView: View {
     @ObservedObject var vm: ShieldViewModel
+    @ObservedObject var glass = ShieldGlassAppearance.shared
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) var reduceTransparency
     @StateObject private var showSpaceSwitcher = LocalState(false)
 
     var isDark: Bool { colorScheme == .dark }
-    var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
+    var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
 
     var safeGreen: Color { palette.safeGreen }
     var dangerRed: Color { palette.dangerRed }
@@ -121,17 +123,13 @@ struct ShieldPopoverView: View {
         .frame(width: 420)
         .fixedSize(horizontal: false, vertical: true)
         .background(
-            ZStack(alignment: .top) {
-                if ShieldSnapshot.isRendering {
-                    palette.canvasBg // offscreen README renderer cannot draw NSVisualEffectView
-                } else {
-                    VisualEffectView(material: .popover, blendingMode: .behindWindow)
-                }
-                palette.popoverGlassWash
-                palette.topAtmosphereGlow(isSafe: vm.showsSafe)
-                    .frame(height: 150)
-                    .allowsHitTesting(false)
-            }
+            ShieldGlassSurfaceBackground(
+                role: .popover,
+                palette: palette,
+                accentGlow: palette.topAtmosphereGlow(isSafe: vm.showsSafe),
+                glowHeight: 150
+            )
+            .ignoresSafeArea()
         )
     }
 
@@ -300,24 +298,38 @@ struct ShieldPopoverView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 11)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(cardSurface)
-                .overlay(
+            ZStack(alignment: .top) {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(cardSurface)
+                    .shadow(color: cardShadow, radius: 7, y: 2)
+                if palette.isGlassActive {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [accentColor.opacity(isDark ? 0.12 : 0.06), Color.clear],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
+                        .fill(palette.cardGlassSheen)
+                }
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [accentColor.opacity(isDark ? 0.12 : 0.06), Color.clear],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         )
-                )
+                    )
+            }
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(accentColor.opacity(isDark ? 0.28 : 0.22), lineWidth: 0.85)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            isDark ? Color.white.opacity(0.24) : Color.white.opacity(palette.isGlassActive ? 0.85 : 0.25),
+                            accentColor.opacity(isDark ? 0.30 : 0.24)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.85
+                )
         )
-        .shadow(color: cardShadow, radius: 8, y: 2.5)
     }
 
     private func updateBannerCard(_ info: AppUpdateInfo) -> some View {

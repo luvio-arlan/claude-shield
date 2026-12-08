@@ -643,15 +643,7 @@ struct PurifyConfirmDialog: View {
             }
             .padding(22)
             .frame(width: 452)
-            .background(
-                RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
-                    .fill(palette.cardSurface)
-                    .shadow(color: Color.black.opacity(palette.isDark ? 0.50 : 0.18), radius: 30, y: 14)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
-                    .strokeBorder(palette.cardBorder, lineWidth: 0.9)
-            )
+            .shieldModalSheetSurface(radius: ShieldRadius.sheet, shadowRadius: 30, shadowY: 14, palette: palette)
             .shieldBlurCondense(appeared.value, scale: 0.96, blur: 2.5)
         }
         .animation(reduceMotion ? nil : ShieldMotion.modalEase, value: appeared.value)

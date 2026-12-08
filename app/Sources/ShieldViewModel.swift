@@ -89,6 +89,7 @@ final class ShieldViewModel: ObservableObject {
     var onStatusChange: ((TelemetrySnapshot, PurityReport?) -> Void)?
     var onRequestClosePopover: (() -> Void)?
     var onShowLaunchGuard: ((LaunchGuardContext) -> Void)?
+    var onShowUsageAdvice: ((UsageFindingModel, Bool) -> Void)?
     var onShowDashboard: ((ShieldDashboardSection, Bool) -> Void)?
 
     private var timer: Timer?

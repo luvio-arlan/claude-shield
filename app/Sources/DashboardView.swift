@@ -10,15 +10,16 @@ struct ShieldDashboardView: View {
     @ObservedObject var serialStore = GuardianSerialStore.shared
     @ObservedObject var nodeSwitcher = MihomoNodeSwitcher.shared
     @ObservedObject var soundEngine = ShieldSoundEngine.shared
+    @ObservedObject var glass = ShieldGlassAppearance.shared
     let onHideToMenuBar: () -> Void
     let onLaunchClaude: () -> Void
     let onUninstall: () -> Void
     let onApplied: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Namespace private var navNamespace
     @StateObject var updateHover = LocalState(false)
-    @StateObject private var hideBarHover = LocalState(false)
     @StateObject private var launchHover = LocalState(false)
     @StateObject var showPfRules = LocalState(false)
     @StateObject var phoneCheckOpen = LocalState(false)
@@ -31,7 +32,7 @@ struct ShieldDashboardView: View {
     @ObservedObject var updateOverlay = AppUpdateOverlayState.shared
 
     var isDark: Bool { colorScheme == .dark }
-    var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
+    var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
 
     var canvasBg: Color { palette.canvasBg }
     var sidebarBg: Color { palette.sidebarBg }
@@ -82,9 +83,11 @@ struct ShieldDashboardView: View {
                         sidebarColumn
                             .frame(width: 236)
 
-                        Rectangle()
-                            .fill(dividerColor)
-                            .frame(width: 1)
+                        if !palette.isGlassActive || reduceTransparency || ShieldSnapshot.isRendering {
+                            Rectangle()
+                                .fill(dividerColor)
+                                .frame(width: 1)
+                        }
 
                         mainCanvasColumn
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -148,7 +151,15 @@ struct ShieldDashboardView: View {
                 }
             }
         }
-        .background(canvasBg.ignoresSafeArea())
+        .background(
+            ShieldGlassSurfaceBackground(
+                role: .consoleCanvas,
+                palette: palette,
+                accentGlow: palette.topAtmosphereGlow(isSafe: vm.showsSafe),
+                glowHeight: 168
+            )
+            .ignoresSafeArea()
+        )
         .frame(minWidth: 820, maxWidth: .infinity, minHeight: 580, maxHeight: .infinity)
         .onAppear {
             if state.isFirstRun || state.expectedIP.isEmpty {
@@ -182,8 +193,13 @@ struct ShieldDashboardView: View {
     // MARK: - Sidebar
 
     private var sidebarColumn: some View {
-        ZStack {
-            sidebarBg.ignoresSafeArea()
+        let isFloatingGlass = palette.isGlassActive && !reduceTransparency && !ShieldSnapshot.isRendering
+        let sidebarShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return ZStack {
+            if !isFloatingGlass {
+                ShieldGlassSurfaceBackground(role: .sidebar, palette: palette)
+                    .ignoresSafeArea()
+            }
 
             VStack(alignment: .leading, spacing: 16) {
                 // Brand Identity — aligned on H1 baseline (y: 34..78, height 44) with right topBarHeader
@@ -208,7 +224,7 @@ struct ShieldDashboardView: View {
                     Spacer(minLength: 0)
                 }
                 .frame(height: 44)
-                .padding(.top, 34)
+                .padding(.top, isFloatingGlass ? 42 : 52)
                 .padding(.horizontal, 16)
 
                 // Navigation Items — starts on H2 baseline matching right content top
@@ -294,7 +310,10 @@ struct ShieldDashboardView: View {
                     }
                     .padding(.horizontal, 4)
 
-                    Button(action: onLaunchClaude) {
+                    Button {
+                        ShieldHapticSound.play?(.primaryTap)
+                        onLaunchClaude()
+                    } label: {
                         HStack(spacing: 6.5) {
                             if vm.isCheckingLaunch {
                                 ProgressView()
@@ -316,32 +335,48 @@ struct ShieldDashboardView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 36)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(launchHover.value ? palette.cardSurfaceHover : cardSurface)
+                        .shieldLiquidGlass(
+                            hovered: launchHover.value,
+                            enabled: !vm.isCheckingLaunch,
+                            radius: 11,
+                            palette: palette
                         )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(
-                                    launchHover.value
-                                        ? AnyShapeStyle(accentColor.opacity(isDark ? 0.36 : 0.28))
-                                        : AnyShapeStyle(palette.cardSpecularBorder),
-                                    lineWidth: 0.8
-                                )
-                        )
-                        .shadow(
-                            color: launchHover.value ? accentColor.opacity(isDark ? 0.14 : 0.09) : cardShadow,
-                            radius: launchHover.value ? 7 : 5,
-                            y: 1.5
-                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
-                    .buttonStyle(ShieldTonalPressStyle())
-                    .animation(.easeOut(duration: 0.14), value: launchHover.value)
-                    .onHover { launchHover.value = $0 }
+                    .buttonStyle(ShieldLiquidPressStyle())
+                    .onHover { h in withAnimation(ShieldGlass.hoverSpring) { launchHover.value = h } }
                     .disabled(vm.isCheckingLaunch)
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 18)
+                .padding(.bottom, isFloatingGlass ? 14 : 18)
+            }
+            .background(floatingSidebarGlassBackdrop(isFloatingGlass: isFloatingGlass, shape: sidebarShape))
+            .clipShape(RoundedRectangle(cornerRadius: isFloatingGlass ? 16 : 0, style: .continuous))
+            .overlay(
+                Group {
+                    if isFloatingGlass {
+                        sidebarShape.strokeBorder(palette.cardGlassRim, lineWidth: 0.95)
+                    }
+                }
+            )
+            .padding(isFloatingGlass ? EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 4) : EdgeInsets())
+        }
+    }
+
+    @ViewBuilder
+    private func floatingSidebarGlassBackdrop(isFloatingGlass: Bool, shape: RoundedRectangle) -> some View {
+        if isFloatingGlass {
+            if #available(macOS 26.0, *) {
+                ZStack {
+                    Color.clear
+                        .glassEffect(glass.prefersClearNativeGlass ? .clear : .regular, in: shape)
+                    shape.fill(palette.sidebarGlassWash)
+                }
+            } else {
+                ZStack(alignment: .top) {
+                    ShieldGlassSurfaceBackground(role: .sidebar, palette: palette)
+                    shape.fill(palette.cardGlassSheen)
+                }
             }
         }
     }
@@ -376,15 +411,7 @@ struct ShieldDashboardView: View {
 
     private var mainCanvasColumn: some View {
         ZStack(alignment: .bottom) {
-            canvasBg.ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                palette.topAtmosphereGlow(isSafe: vm.showsSafe)
-                    .frame(height: 160)
-                Spacer()
-            }
-            .allowsHitTesting(false)
-            .ignoresSafeArea()
+            Color.clear.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBarHeader
@@ -522,37 +549,19 @@ struct ShieldDashboardView: View {
                     .help("新建独立 Claude 身份空间")
                 }
 
-                Button(action: onHideToMenuBar) {
-                    HStack(spacing: 5.5) {
-                        Image(systemName: "menubar.arrow.up.rectangle")
-                            .font(.system(size: 11.5, weight: .medium))
-                        Text("收至状态栏")
-                            .font(ShieldType.captionSemibold)
-                    }
-                    .foregroundColor(hideBarHover.value ? titaniumAccent : inkPrimary.opacity(0.84))
-                    .padding(.horizontal, 12.5)
-                    .frame(height: 32)
-                    .background(
-                        RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(
-                            hideBarHover.value ? titaniumAccent.opacity(isDark ? 0.16 : 0.09) : cardSurface
-                        )
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).strokeBorder(
-                            hideBarHover.value ? titaniumAccent.opacity(0.32) : cardBorder,
-                            lineWidth: 0.8
-                        )
-                    )
-                }
-                .buttonStyle(ShieldTonalPressStyle())
-                .animation(ShieldMotion.hoverEase, value: hideBarHover.value)
-                .onHover { hideBarHover.value = $0 }
+                ShieldSecondaryButton(
+                    title: "收至状态栏",
+                    icon: "menubar.arrow.up.rectangle",
+                    height: 32,
+                    palette: palette,
+                    action: onHideToMenuBar
+                )
                 .help("隐藏控制台至顶部状态栏继续后台守护（⌘W）")
             }
         }
         .frame(height: 44)
         .padding(.horizontal, 24)
-        .padding(.top, 34)
+        .padding(.top, 52)
         .padding(.bottom, 16)
     }
 
@@ -665,14 +674,25 @@ private struct DashboardSidebarNavButton: View {
             .background(
                 ZStack {
                     if active {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(palette.cardSurface)
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
-                            .shadow(color: palette.cardShadow, radius: 4, y: 1)
-                            .matchedGeometryEffect(id: "dashboardNavPill", in: namespace)
+                        let pillShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        ZStack(alignment: .top) {
+                            pillShape
+                                .fill(palette.cardSurface)
+                                .shadow(color: palette.cardShadow, radius: 5, y: 1.5)
+                            if palette.isGlassActive {
+                                pillShape.fill(palette.cardGlassSheen)
+                            }
+                        }
+                        .overlay(
+                            pillShape.strokeBorder(
+                                palette.isGlassActive ? AnyShapeStyle(palette.cardGlassRim) : AnyShapeStyle(palette.cardBorder),
+                                lineWidth: 0.9
+                            )
+                        )
+                        .matchedGeometryEffect(id: "dashboardNavPill", in: namespace)
                     } else if hover.value {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(palette.isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035))
+                            .fill(palette.glassHoverFill)
                     }
                 }
             )

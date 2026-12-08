@@ -68,7 +68,7 @@ struct GuardianPromotionSheet: View {
             let wide = modalW >= 720
             ZStack {
                 Button(action: dismissAnimated) {
-                    Color.black.opacity(palette.isDark ? 0.46 : 0.28).ignoresSafeArea()
+                    ShieldModalBackdropScrim(palette: palette)
                 }
                 .buttonStyle(.plain)
                 .opacity(presented.value ? 1 : 0)
@@ -137,15 +137,7 @@ struct GuardianPromotionSheet: View {
             gallery(wide: wide)
         }
         .padding(28)
-        .background(
-            RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
-                .fill(palette.cardSurface)
-                .shadow(color: Color.black.opacity(palette.isDark ? 0.40 : 0.16), radius: 40, y: 18)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
-                .strokeBorder(palette.cardBorder, lineWidth: 0.8)
-        )
+        .shieldModalSheetSurface(radius: ShieldRadius.sheet, shadowRadius: 40, shadowY: 18, palette: palette)
     }
 
     private var header: some View {

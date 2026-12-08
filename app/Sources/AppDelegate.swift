@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var contextMenuHostingController: NSHostingController<StatusBarContextMenuView>?
     private let viewModel = ShieldViewModel()
     private let launchGuardController = LaunchGuardWindowController()
+    private let usageAdviceController = UsageAdviceWindowController()
+    private let hoverTooltipController = StatusBarHoverController()
     private let dashboardController = ShieldDashboardWindowController()
     private var hasCompletedInitialLaunch = false
     private var launchedForIncomingURL = false
@@ -123,12 +125,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.action = #selector(handleStatusBarClick(_:))
             button.target = self
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            hoverTooltipController.isSuppressed = { [weak self] in
+                self?.activePopover != nil
+            }
+            hoverTooltipController.attach(to: button)
             applyStatusButtonFromSnapshot(viewModel.snapshot, purity: viewModel.purity)
         }
 
         viewModel.onStatusChange = { [weak self] snap, purity in
             guard let self = self else { return }
             self.applyStatusButtonFromSnapshot(snap, purity: purity)
+            self.usageAdviceController.refreshIfOpen(viewModel: self.viewModel)
         }
 
         viewModel.onRequestClosePopover = { [weak self] in
@@ -138,6 +145,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         viewModel.onShowLaunchGuard = { [weak self] context in
             guard let self = self else { return }
             self.launchGuardController.show(context: context, viewModel: self.viewModel)
+        }
+
+        viewModel.onShowUsageAdvice = { [weak self] finding, userInitiated in
+            guard let self = self else { return }
+            if userInitiated {
+                self.closeAllPopovers(nil)
+            }
+            self.usageAdviceController.show(finding: finding, viewModel: self.viewModel, userInitiated: userInitiated)
         }
 
         viewModel.onShowDashboard = { [weak self] section, isFirstRun in
@@ -245,21 +260,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func applyStatusButtonFromSnapshot(_ snap: TelemetrySnapshot, purity: PurityReport?) {
+        let activeSpace: IdentityProfileModel? = {
+            guard let store = viewModel.profileStore, store.profiles.count > 1 else { return nil }
+            return store.activeProfile
+        }()
+        let usageAlertTitle = viewModel.visibleUsageFindings.first.map {
+            $0.isAIDriven ? "检测到后台代跑调用" : "最近一小时用量偏高"
+        }
+        let validIP: String? = (!snap.expected_ip.isEmpty && snap.expected_ip != "检测中..." && snap.expected_ip != "未配置")
+            ? snap.expected_ip : nil
+        let region: String? = snap.region_full.isEmpty ? nil : snap.region_full
+
+        func hoverModel(
+            tone: ShieldTone,
+            badge: String,
+            showDot: Bool = true,
+            isSafe: Bool = false,
+            detail: String? = nil,
+            summary: String
+        ) -> StatusBarHoverModel {
+            StatusBarHoverModel(
+                tone: tone,
+                badge: badge,
+                showDot: showDot,
+                isSafe: isSafe,
+                exitIP: validIP,
+                regionFull: region,
+                spaceName: activeSpace?.name,
+                spaceColor: activeSpace?.color,
+                apiWarmMs: isSafe ? snap.api_latency.warm_rtt_ms : nil,
+                apiP95Ms: isSafe ? snap.api_latency.p95_rtt_ms : nil,
+                apiJitterMs: isSafe ? snap.api_latency.jitter_ms : nil,
+                purityScore: isSafe ? purity?.purity_score : nil,
+                purityGrade: isSafe ? purity?.grade : nil,
+                statusDetail: detail,
+                usageAlertTitle: isSafe ? usageAlertTitle : nil,
+                accessibilitySummary: summary
+            )
+        }
+
         if snap.expected_ip == "检测中..." {
-            updateStatusButton(state: .loading, text: "Shield", baseKey: "loading", latencyMs: nil, tooltip: "Claude Shield 正在检测网络出口…")
+            let msg = "Claude Shield 正在检测网络出口…"
+            updateStatusButton(
+                state: .loading, text: "Shield", baseKey: "loading", latencyMs: nil,
+                hover: hoverModel(tone: .info, badge: "检测中", detail: msg, summary: msg)
+            )
             return
         }
         if viewModel.liveExit.verifying && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
-            updateStatusButton(state: .loading, text: "核验出口…", baseKey: "verifying", latencyMs: nil, tooltip: "检测到代理线路变化，已先暂停 Claude 访问，正在核验新出口…")
+            let msg = "检测到代理线路变化，已先暂停 Claude 访问，正在核验新出口…"
+            updateStatusButton(
+                state: .loading, text: "核验出口…", baseKey: "verifying", latencyMs: nil,
+                hover: hoverModel(tone: .info, badge: "核验中", detail: msg, summary: msg)
+            )
             return
         }
         if !snap.isSafe && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
             if viewModel.networkPhase == .offline {
-                updateStatusButton(state: .loading, text: "未联网", baseKey: "offline", latencyMs: nil, tooltip: "当前无网络连接，已静默暂停 Claude 访问，联网后自动恢复")
+                let msg = "当前无网络连接，已静默暂停 Claude 访问，联网后自动恢复"
+                updateStatusButton(
+                    state: .loading, text: "未联网", baseKey: "offline", latencyMs: nil,
+                    hover: hoverModel(tone: .warn, badge: "未联网", detail: msg, summary: msg)
+                )
                 return
             }
             if viewModel.networkPhase == .settling {
-                updateStatusButton(state: .loading, text: "切换网络…", baseKey: "settling", latencyMs: nil, tooltip: "检测到网络变动，已保护通道并等待新网络就绪…")
+                let msg = "检测到网络变动，已保护通道并等待新网络就绪…"
+                updateStatusButton(
+                    state: .loading, text: "切换网络…", baseKey: "settling", latencyMs: nil,
+                    hover: hoverModel(tone: .info, badge: "重连中", detail: msg, summary: msg)
+                )
                 return
             }
         }
@@ -285,17 +355,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 text: "\(snap.region_short)\(msText)\(gradeText)",
                 baseKey: baseKey,
                 latencyMs: bestMs,
-                tooltip: tipParts.joined(separator: "\n")
+                hover: hoverModel(tone: .good, badge: "守护正常", isSafe: true, summary: tipParts.joined(separator: "\n"))
             )
         } else if snap.regionBanned {
             let codeSuffix = snap.bannedRegionCode.map { "（\($0)）" } ?? ""
-            updateStatusButton(state: .alert, text: "地区受限", baseKey: "alert-region", latencyMs: nil, tooltip: "当前出口地区\(codeSuffix)不支持 Claude，已自动保护")
+            let msg = "当前出口地区\(codeSuffix)不支持 Claude，已自动保护"
+            updateStatusButton(
+                state: .alert, text: "地区受限", baseKey: "alert-region", latencyMs: nil,
+                hover: hoverModel(tone: .danger, badge: "地区受限", detail: msg, summary: msg)
+            )
         } else if snap.desktopUnprotected || snap.hasUnprotectedCLI {
-            updateStatusButton(state: .alert, text: "进程异常", baseKey: "alert-proc", latencyMs: nil, tooltip: "检测到未受保护的 Claude 进程，点击查看详情")
+            let msg = "检测到未受保护的 Claude 进程，点击查看详情"
+            updateStatusButton(
+                state: .alert, text: "进程异常", baseKey: "alert-proc", latencyMs: nil,
+                hover: hoverModel(tone: .danger, badge: "进程异常", detail: msg, summary: msg)
+            )
         } else if !snap.anyClaudeRunning && snap.defenses.isGateRunning && snap.defenses.gateModeValue != "open" {
-            updateStatusButton(state: .loading, text: "已暂停保护", baseKey: "paused-idle", latencyMs: nil, tooltip: "当前出口与绑定节点不一致，已静默暂停 Claude 访问；切回节点后自动恢复")
+            let msg = "当前出口与绑定节点不一致，已静默暂停 Claude 访问；切回节点后自动恢复"
+            updateStatusButton(
+                state: .loading, text: "已暂停保护", baseKey: "paused-idle", latencyMs: nil,
+                hover: hoverModel(tone: .warn, badge: "已暂停", showDot: false, detail: msg, summary: msg)
+            )
         } else {
-            updateStatusButton(state: .alert, text: "出口异常", baseKey: "alert-ip", latencyMs: nil, tooltip: "当前出口与已绑定节点不一致，已自动拦截")
+            let msg = "当前出口与已绑定节点不一致，已自动拦截"
+            updateStatusButton(
+                state: .alert, text: "出口异常", baseKey: "alert-ip", latencyMs: nil,
+                hover: hoverModel(tone: .danger, badge: "出口异常", detail: msg, summary: msg)
+            )
         }
     }
 
@@ -409,10 +495,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         AppUpdateOverlayState.shared.startPreview()
     }
 
-    private func updateStatusButton(state: MenuBarShieldState, text: String, baseKey: String, latencyMs: Int?, tooltip: String? = nil) {
-        if let tooltip, statusItem.button?.toolTip != tooltip {
-            statusItem.button?.toolTip = tooltip
-        }
+    private func updateStatusButton(state: MenuBarShieldState, text: String, baseKey: String, latencyMs: Int?, hover: StatusBarHoverModel) {
+        hoverTooltipController.update(hover)
         if lastStatusState == state && lastStatusText == text {
             return
         }
@@ -440,6 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func showPopoverNow() {
         guard let button = statusItem.button else { return }
+        hoverTooltipController.hide(animated: false)
         closeContextMenuPopover(nil)
         let pop = ensurePopover()
         viewModel.setPopoverVisible(true)
@@ -451,6 +536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func showContextMenuPopoverNow() {
         guard let button = statusItem.button else { return }
+        hoverTooltipController.hide(animated: false)
         closeMainPopover(nil)
         let pop = ensureContextMenuPopover()
         NSApp.activate(ignoringOtherApps: true)
@@ -460,6 +546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func handleStatusBarClick(_ sender: AnyObject?) {
+        hoverTooltipController.hide(animated: false)
         let event = NSApp.currentEvent
         let isContextClick = event?.type == .rightMouseDown
             || (event?.type == .leftMouseDown && event?.modifierFlags.contains(.control) == true)

@@ -1,17 +1,20 @@
 import Cocoa
 import SwiftUI
 
-// MARK: - Status Bar Right-Click Context Menu Popover (BoardUI-Aligned · >= 11pt Floor)
+// MARK: - Status Bar Right-Click Context Menu Popover (Apple Liquid Glass · >= 11pt Floor)
 
 struct StatusBarContextMenuView: View {
     @ObservedObject var vm: ShieldViewModel
     let onClose: () -> Void
     let onQuit: () -> Void
 
+    @ObservedObject private var glass = ShieldGlassAppearance.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isDark: Bool { colorScheme == .dark }
-    private var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
+    private var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
     private var isLoadingInitial: Bool { vm.snapshot.expected_ip == "检测中..." }
 
     private var statusTitle: String {
@@ -73,12 +76,16 @@ struct StatusBarContextMenuView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
-                statusHeaderCard.padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 8)
+                statusHeaderCard
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+                    .padding(.bottom, 9)
+
                 sectionDivider
 
-                VStack(spacing: 2) {
+                VStack(spacing: 2.5) {
                     sectionLabel("快捷入口")
-                    StatusBarMenuRow(icon: "macwindow", title: "打开控制台", tint: palette.titaniumAccent, palette: palette) {
+                    StatusBarMenuRow(icon: "macwindow", title: "打开控制台", tint: palette.titaniumAccent, showsDisclosure: true, palette: palette) {
                         runAfterClose { vm.openDashboard(section: .radar, isFirstRun: false) }
                     }
                     StatusBarMenuRow(
@@ -94,11 +101,12 @@ struct StatusBarContextMenuView: View {
                         runAfterClose { vm.openAegis(url: "https://claude.ai/") }
                     }
                 }
-                .padding(.horizontal, 6).padding(.vertical, 6)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 7)
 
                 sectionDivider
 
-                VStack(spacing: 2) {
+                VStack(spacing: 2.5) {
                     sectionLabel("常用运维")
                     StatusBarMenuRow(
                         icon: "arrow.clockwise",
@@ -138,36 +146,42 @@ struct StatusBarContextMenuView: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
-                .padding(.horizontal, 6).padding(.vertical, 6)
-                .animation(ShieldMotion.decelEase, value: vm.snapshot.anyClaudeRunning)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 7)
+                .animation(reduceMotion ? nil : ShieldMotion.decelEase, value: vm.snapshot.anyClaudeRunning)
 
                 sectionDivider
 
-                VStack(spacing: 6) {
+                VStack(spacing: 7) {
                     StatusBarMenuRow(icon: "power", title: "退出 Claude Shield", tint: palette.labelColor, dangerOnHover: true, palette: palette) {
                         runAfterClose(onQuit)
                     }
                     footerStrip.padding(.horizontal, 8)
                 }
-                .padding(.horizontal, 6).padding(.top, 6).padding(.bottom, 9)
+                .padding(.horizontal, 7)
+                .padding(.top, 7)
+                .padding(.bottom, 10)
             }
 
             if let toast = vm.toastMessage {
                 let isWarn = toast.contains("失败") || toast.contains("异常") || toast.contains("拦截") || toast.contains("中断") || toast.contains("受限")
                 ShieldToastBanner(message: toast, tone: isWarn ? .warn : .good, palette: palette)
-                    .padding(.horizontal, 10).padding(.bottom, 10)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
-        .animation(ShieldMotion.modalEase, value: vm.toastMessage)
-        .frame(width: 256)
+        .animation(reduceMotion ? nil : ShieldMotion.modalEase, value: vm.toastMessage)
+        .frame(width: 268)
         .fixedSize(horizontal: false, vertical: true)
         .background(
-            ZStack(alignment: .top) {
-                if ShieldSnapshot.isRendering { palette.canvasBg } else { VisualEffectView(material: .popover, blendingMode: .behindWindow) }
-                palette.popoverGlassWash
-                palette.topAtmosphereGlow(isSafe: vm.showsSafe).frame(height: 112).allowsHitTesting(false)
-            }
+            ShieldGlassSurfaceBackground(
+                role: .popover,
+                palette: palette,
+                accentGlow: palette.topAtmosphereGlow(isSafe: vm.showsSafe),
+                glowHeight: 112
+            )
+            .ignoresSafeArea()
         )
     }
 
@@ -211,48 +225,52 @@ struct StatusBarContextMenuView: View {
             StatusBarMenuRow(icon: icon, title: title, tint: tint, badge: badge, isLoading: isLoading, isDisabled: isLoading, palette: palette, action: action)
             if let progress = downloadProgress {
                 ShieldMeterBar(value: progress, tint: palette.titaniumAccent, palette: palette, height: 3.5)
-                    .padding(.horizontal, 10).padding(.bottom, 3)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 3)
             }
         }
-        .animation(ShieldMotion.decelEase, value: vm.updatePhase)
+        .animation(reduceMotion ? nil : ShieldMotion.decelEase, value: vm.updatePhase)
     }
 
     private var statusHeaderCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
-                Circle().fill(statusColor).frame(width: 8, height: 8)
-                    .shadow(color: statusColor.opacity(0.45), radius: 3)
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: statusColor.opacity(0.50), radius: 3.5)
                 Text(statusTitle)
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
                     .foregroundColor(palette.inkPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let purity = vm.purity {
                     metricPill("\(purity.grade) · \(purity.purity_score)", color: purityTint(purity.purity_score))
-                        .animation(.easeOut(duration: 0.22), value: purity.purity_score)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: purity.purity_score)
                 } else if let ms = bestLatencyMs {
                     metricPill("\(ms)ms", color: latencyTint(ms))
-                        .animation(.easeOut(duration: 0.22), value: ms)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: ms)
                 }
             }
 
             HStack(spacing: 6) {
                 Text(exitLocationText)
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundColor(palette.labelColor)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .contentTransition(.numericText())
-                    .animation(.easeOut(duration: 0.22), value: exitLocationText)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: exitLocationText)
                 Spacer(minLength: 4)
                 if vm.purity != nil, let ms = bestLatencyMs {
                     Text(verbatim: "\(ms)ms")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .foregroundColor(latencyTint(ms))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .contentTransition(.numericText())
-                        .animation(.easeOut(duration: 0.22), value: ms)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: ms)
                 }
             }
 
@@ -265,43 +283,77 @@ struct StatusBarContextMenuView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                .padding(.horizontal, 7).padding(.vertical, 2.5)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
                 .background(Capsule().fill(palette.recessedTray))
-                .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 0.6))
+                .overlay(Capsule().strokeBorder(palette.cardSpecularBorder, lineWidth: 0.65))
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 9)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(palette.popoverCardSurface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous).fill(
-                        LinearGradient(colors: [statusColor.opacity(isDark ? 0.11 : 0.06), .clear], startPoint: .topLeading, endPoint: .bottomTrailing)
+            ZStack(alignment: .top) {
+                shape
+                    .fill(palette.popoverCardSurface)
+                    .shadow(color: palette.cardShadow, radius: 6, y: 2)
+                if palette.isGlassActive {
+                    shape.fill(palette.cardGlassSheen)
+                }
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            statusColor.opacity(isDark ? 0.13 : 0.07),
+                            statusColor.opacity(isDark ? 0.03 : 0.015),
+                            .clear
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
                 )
+            }
         )
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(statusColor.opacity(isDark ? 0.26 : 0.20), lineWidth: 0.8))
-        .shadow(color: palette.cardShadow, radius: 5, y: 1.5)
+        .overlay(
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        isDark ? Color.white.opacity(0.24) : Color.white.opacity(palette.isGlassActive ? 0.85 : 0.25),
+                        statusColor.opacity(isDark ? 0.28 : 0.22)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.85
+            )
+        )
     }
 
     private func metricPill(_ text: String, color: Color) -> some View {
         Text(verbatim: text)
-            .font(.system(size: 11, weight: .bold, design: .monospaced))
+            .font(.system(size: 11, weight: .bold))
+            .monospacedDigit()
             .foregroundColor(color)
             .contentTransition(.numericText())
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Capsule().fill(color.opacity(isDark ? 0.18 : 0.11)))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(color.opacity(isDark ? 0.20 : 0.12)))
+            .overlay(Capsule().strokeBorder(color.opacity(isDark ? 0.30 : 0.20), lineWidth: 0.6))
             .fixedSize(horizontal: true, vertical: false)
     }
 
     private var sectionDivider: some View {
-        Rectangle().fill(palette.dividerColor).frame(height: 1).padding(.horizontal, 12)
+        Rectangle()
+            .fill(palette.dividerColor)
+            .frame(height: 0.75)
+            .padding(.horizontal, 13)
     }
 
     private func sectionLabel(_ title: String) -> some View {
         HStack {
-            Text(title).font(ShieldType.caption2Semibold).foregroundColor(palette.subtleLabelColor)
-                .padding(.horizontal, 8).padding(.vertical, 2)
+            Text(title)
+                .font(ShieldType.caption2Semibold)
+                .foregroundColor(palette.subtleLabelColor)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 2)
             Spacer(minLength: 0)
         }
     }
@@ -323,11 +375,15 @@ struct StatusBarContextMenuView: View {
     }
 
     private func footerTag(icon: String, text: String, color: Color) -> some View {
-        HStack(spacing: 3.5) {
+        HStack(spacing: 4) {
             Image(systemName: icon).font(.system(size: 11, weight: .semibold))
-            Text(text).font(ShieldType.caption2Medium)
+            Text(text).font(ShieldType.caption2Semibold)
         }
-        .foregroundColor(color).lineLimit(1)
+        .foregroundColor(color)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(Capsule().fill(color.opacity(isDark ? 0.16 : 0.10)))
+        .lineLimit(1)
         .fixedSize(horizontal: true, vertical: false)
     }
 }
@@ -343,6 +399,7 @@ private struct StatusBarMenuRow: View {
     let title: String
     let tint: Color
     var badge: StatusBarMenuBadge? = nil
+    var showsDisclosure: Bool = false
     var prominentDanger: Bool = false
     var dangerOnHover: Bool = false
     var isLoading: Bool = false
@@ -359,12 +416,17 @@ private struct StatusBarMenuRow: View {
         let iconColor = isDanger ? palette.dangerRed : (isHovered ? activeTint : tint)
         let titleColor = isDanger ? palette.dangerRed : (isDisabled ? palette.labelColor : palette.inkPrimary)
         let iconBg: Color = isDanger
-            ? palette.dangerRed.opacity(palette.isDark ? 0.20 : 0.11)
-            : (isHovered ? activeTint.opacity(palette.isDark ? 0.18 : 0.11) : palette.recessedTray)
+            ? palette.dangerRed.opacity(palette.isDark ? 0.22 : 0.12)
+            : (isHovered ? activeTint.opacity(palette.isDark ? 0.22 : 0.13) : palette.recessedTray)
         let rowBg: Color = !isHovered ? .clear : (
             isDanger
-                ? palette.dangerRed.opacity(palette.isDark ? 0.16 : 0.09)
-                : (palette.isDark ? Color.white.opacity(0.085) : Color.black.opacity(0.055))
+                ? palette.dangerRed.opacity(palette.isDark ? 0.18 : 0.10)
+                : palette.glassHoverFill
+        )
+        let rowBorder: Color = !isHovered ? .clear : (
+            isDanger
+                ? palette.dangerRed.opacity(palette.isDark ? 0.28 : 0.20)
+                : palette.glassHoverBorder
         )
 
         Button {
@@ -372,17 +434,21 @@ private struct StatusBarMenuRow: View {
             ShieldHapticSound.play?(.softTap)
             action()
         } label: {
-            HStack(spacing: 8.5) {
+            HStack(spacing: 9) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(iconBg).frame(width: 22, height: 22)
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .fill(iconBg)
+                        .frame(width: 24, height: 24)
                     if isLoading {
                         ProgressView().controlSize(.mini).scaleEffect(0.75)
                     } else {
-                        Image(systemName: icon).font(.system(size: 11.5, weight: .semibold)).foregroundColor(iconColor)
+                        Image(systemName: icon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(iconColor)
                     }
                 }
                 Text(title)
-                    .font(.system(size: 12.5, weight: prominentDanger ? .semibold : .medium))
+                    .font(.system(size: 13, weight: prominentDanger ? .semibold : .medium))
                     .foregroundColor(titleColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -390,22 +456,30 @@ private struct StatusBarMenuRow: View {
                 Spacer(minLength: 4)
                 if let badge, !isLoading {
                     HStack(spacing: 4) {
-                        if badge.showDot { Circle().fill(badge.color).frame(width: 6, height: 6) }
+                        if badge.showDot { Circle().fill(badge.color).frame(width: 5.5, height: 5.5) }
                         Text(badge.text)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
                             .foregroundColor(badge.color)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 6.5).padding(.vertical, 2)
-                    .background(Capsule().fill(badge.color.opacity(palette.isDark ? 0.18 : 0.11)))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(badge.color.opacity(palette.isDark ? 0.20 : 0.12)))
+                } else if showsDisclosure && !isLoading {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(palette.subtleLabelColor.opacity(isHovered ? 0.95 : 0.65))
                 }
             }
-            .padding(.horizontal, 8).padding(.vertical, 5.5)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(rowBg))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(RoundedRectangle(cornerRadius: 9.5, style: .continuous).fill(rowBg))
+            .overlay(RoundedRectangle(cornerRadius: 9.5, style: .continuous).strokeBorder(rowBorder, lineWidth: 0.65))
+            .contentShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
         }
         .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.025))
         .disabled(isDisabled)

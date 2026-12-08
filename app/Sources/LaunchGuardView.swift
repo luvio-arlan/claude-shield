@@ -1,4 +1,5 @@
 import Cocoa
+import Combine
 import SwiftUI
 
 // MARK: - Launch Guard Interception Modal (640pt Wide · Ivory Porcelain & Brushed Titanium)
@@ -16,15 +17,18 @@ final class LaunchGuardState: ObservableObject {
 
 struct LaunchGuardView: View {
     @ObservedObject var state: LaunchGuardState
+    var usesNativeGlass: Bool = false
     let onCancel: () -> Void
     let onRecheck: () -> Void
     let onForceLaunch: () -> Void
 
+    @ObservedObject private var glass = ShieldGlassAppearance.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @StateObject private var appeared = LocalState(false)
 
     private var isDark: Bool { colorScheme == .dark }
-    private var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
+    private var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
     private var ctx: LaunchGuardContext { state.context }
 
     private var accentColor: Color {
@@ -38,7 +42,11 @@ struct LaunchGuardView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            palette.canvasBg
+            ShieldGlassSurfaceBackground(
+                role: .dialog,
+                palette: palette,
+                usesNativePanelGlass: usesNativeGlass
+            )
 
             // Restrained top atmosphere wash (clean decay, zero muddy pink block)
             LinearGradient(
@@ -631,6 +639,8 @@ final class LaunchGuardPanel: NSPanel {
 final class LaunchGuardWindowController {
     private var panel: LaunchGuardPanel?
     private var state: LaunchGuardState?
+    private var hostingView: NSHostingView<LaunchGuardView>?
+    private var glassCancellable: AnyCancellable?
     private var recheckTask: Task<Void, Never>?
     private var showGeneration: UInt64 = 0
 
@@ -645,8 +655,10 @@ final class LaunchGuardWindowController {
         let guardState = LaunchGuardState(context: context)
         self.state = guardState
 
+        let useNativeGlass = ShieldGlassPanelHost.supportsNativePanelGlass
         let view = LaunchGuardView(
             state: guardState,
+            usesNativeGlass: useNativeGlass,
             onCancel: { [weak self] in
                 guard self?.state?.passedAndLaunching != true else { return }
                 self?.dismiss()
@@ -685,14 +697,17 @@ final class LaunchGuardWindowController {
             }
         )
 
-        let hc = NSHostingController(rootView: view)
         let panel = LaunchGuardPanel(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
             styleMask: [.borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        panel.contentViewController = hc
+        let host = NSHostingView(rootView: view)
+        self.hostingView = host
+        ShieldGlassPanelHost.install(hostingView: host, in: panel, cornerRadius: ShieldRadius.sheet)
+        self.glassCancellable = ShieldGlassAppearance.shared.$transparency
+            .sink { [weak panel] _ in ShieldGlassPanelHost.syncNativeGlassStyle(in: panel) }
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -712,11 +727,15 @@ final class LaunchGuardWindowController {
     }
 
     private func resizeAndCenter() {
-        guard let panel = panel, let contentView = panel.contentView else { return }
-        contentView.layoutSubtreeIfNeeded()
-        let fitting = contentView.fittingSize
+        guard let panel = panel, let host = hostingView else { return }
+        host.frame = NSRect(x: 0, y: 0, width: 640, height: 10)
+        host.layoutSubtreeIfNeeded()
+        let fitting = host.fittingSize
         if fitting.width > 0 && fitting.height > 0 {
-            panel.setContentSize(NSSize(width: 640, height: ceil(fitting.height)))
+            let size = NSSize(width: 640, height: ceil(fitting.height))
+            panel.setContentSize(size)
+            panel.contentView?.frame = NSRect(origin: .zero, size: size)
+            host.frame = NSRect(origin: .zero, size: size)
         }
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let vf = screen.visibleFrame
@@ -734,9 +753,13 @@ final class LaunchGuardWindowController {
     func dismiss() {
         recheckTask?.cancel()
         recheckTask = nil
+        glassCancellable?.cancel()
+        glassCancellable = nil
         panel?.orderOut(nil)
+        panel?.contentView = nil
         panel?.close()
         panel = nil
+        hostingView = nil
         state = nil
     }
 }

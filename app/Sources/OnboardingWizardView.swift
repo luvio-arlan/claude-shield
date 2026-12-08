@@ -9,20 +9,22 @@ struct OnboardingWizardView: View {
     let onFinishToConsole: () -> Void
     let onLaunchClaude: () -> Void
 
+    @ObservedObject private var glass = ShieldGlassAppearance.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @StateObject private var showKernelPaths = LocalState(false)
     @StateObject private var appeared = LocalState(false)
     @StateObject private var purify = SpacePurifyState()
     @StateObject private var confirmingPurify = LocalState(false)
 
     private var isDark: Bool { colorScheme == .dark }
-    private var palette: ShieldPalette { ShieldPalette(isDark: isDark) }
+    private var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
     private let stepLabels = ["欢迎", "空间净尘", "出口与身份", "防护策略", "准备就绪"]
 
     var body: some View {
         ZStack(alignment: .top) {
-            palette.canvasBg.ignoresSafeArea()
+            Color.clear.ignoresSafeArea()
             palette.topAtmosphereGlow(isSafe: true)
                 .frame(height: 240)
                 .allowsHitTesting(false)
@@ -41,7 +43,7 @@ struct OnboardingWizardView: View {
                         ShieldGhostButton(title: "返回控制台", palette: palette, action: onFinishToConsole)
                     }
                 }
-                .padding(.top, 38)
+                .padding(.top, 56)
 
                 ShieldStepIndicator(
                     steps: stepLabels,

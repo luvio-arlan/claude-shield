@@ -40,6 +40,127 @@ extension ShieldPalette {
 
 // MARK: - Card & Containers
 
+struct ShieldGlassCardSurface: ViewModifier {
+    var radius: CGFloat = ShieldRadius.card
+    var fill: Color? = nil
+    var border: AnyShapeStyle? = nil
+    var shadowRadius: CGFloat? = nil
+    var shadowY: CGFloat? = nil
+    let palette: ShieldPalette
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let r = shadowRadius ?? (palette.isGlassActive ? 9 : 5)
+        let y = shadowY ?? (palette.isGlassActive ? 3 : 1.5)
+        content
+            .background(
+                ZStack(alignment: .top) {
+                    // Shadow strictly on the card shape — never on the container with children (120fps scroll).
+                    shape
+                        .fill(fill ?? palette.cardSurface)
+                        .shadow(color: palette.cardShadow, radius: r, y: y)
+                    if palette.isGlassActive {
+                        shape.fill(palette.cardGlassSheen)
+                    }
+                }
+            )
+            .overlay(
+                shape.strokeBorder(
+                    border ?? (palette.isGlassActive ? AnyShapeStyle(palette.cardGlassRim) : AnyShapeStyle(palette.cardBorder)),
+                    lineWidth: palette.isGlassActive ? 0.95 : 0.85
+                )
+            )
+    }
+}
+
+extension View {
+    func shieldGlassCard(
+        radius: CGFloat = ShieldRadius.card,
+        fill: Color? = nil,
+        border: AnyShapeStyle? = nil,
+        shadowRadius: CGFloat? = nil,
+        shadowY: CGFloat? = nil,
+        palette: ShieldPalette
+    ) -> some View {
+        modifier(ShieldGlassCardSurface(
+            radius: radius,
+            fill: fill,
+            border: border,
+            shadowRadius: shadowRadius,
+            shadowY: shadowY,
+            palette: palette
+        ))
+    }
+
+    func shieldModalSheetSurface(
+        radius: CGFloat = ShieldRadius.sheet,
+        shadowRadius: CGFloat = 32,
+        shadowY: CGFloat = 14,
+        palette: ShieldPalette
+    ) -> some View {
+        modifier(ShieldModalSheetSurface(
+            radius: radius,
+            shadowRadius: shadowRadius,
+            shadowY: shadowY,
+            palette: palette
+        ))
+    }
+}
+
+/// Frosted optical glass container for in-window modal overlays (Gaussian blur + crisp veil prevent text bleed-through).
+struct ShieldModalSheetSurface: ViewModifier {
+    var radius: CGFloat = ShieldRadius.sheet
+    var shadowRadius: CGFloat = 32
+    var shadowY: CGFloat = 14
+    let palette: ShieldPalette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(
+                ZStack(alignment: .top) {
+                    if !reduceTransparency && palette.isGlassActive {
+                        shape.fill(.thickMaterial)
+                    }
+                    shape
+                        .fill(reduceTransparency ? palette.canvasBg : palette.modalSheetSurface)
+                        .shadow(
+                            color: Color.black.opacity(palette.isDark ? 0.46 : 0.18),
+                            radius: shadowRadius,
+                            y: shadowY
+                        )
+                    if !reduceTransparency && palette.isGlassActive {
+                        shape.fill(palette.cardGlassSheen)
+                    }
+                }
+            )
+            .overlay(
+                shape.strokeBorder(
+                    palette.isGlassActive && !reduceTransparency
+                        ? AnyShapeStyle(palette.cardGlassRim)
+                        : AnyShapeStyle(palette.cardBorder),
+                    lineWidth: 0.95
+                )
+            )
+    }
+}
+
+struct ShieldModalBackdropScrim: View {
+    let palette: ShieldPalette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        ZStack {
+            if !reduceTransparency && palette.isGlassActive {
+                Rectangle().fill(.ultraThinMaterial).opacity(0.55)
+            }
+            Color.black.opacity(palette.isDark ? 0.48 : 0.28)
+        }
+        .ignoresSafeArea()
+    }
+}
+
 struct ShieldCard<Content: View>: View {
     let palette: ShieldPalette
     var padding: CGFloat = 22
@@ -51,9 +172,11 @@ struct ShieldCard<Content: View>: View {
         content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(palette.cardSurface))
-            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(tintBorder.map { AnyShapeStyle($0) } ?? AnyShapeStyle(palette.cardBorder), lineWidth: 0.9))
-            .shadow(color: palette.cardShadow, radius: 5, y: 1.5)
+            .shieldGlassCard(
+                radius: radius,
+                border: tintBorder.map { AnyShapeStyle($0) },
+                palette: palette
+            )
     }
 }
 
@@ -153,10 +276,32 @@ struct ShieldSwitch: View {
             action()
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule().fill(isOn ? palette.safeGreen : palette.switchTrackOff).frame(width: size.trackWidth, height: size.trackHeight)
-                Circle().fill(Color.white).frame(width: size.thumbSize, height: size.thumbSize).shadow(color: Color.black.opacity(0.18), radius: 1.5, y: 0.8).padding(2)
+                Capsule()
+                    .fill(isOn ? palette.safeGreen : palette.switchTrackOff)
+                    .overlay(
+                        Capsule().strokeBorder(
+                            Color.white.opacity(palette.isGlassActive ? (isOn ? 0.30 : 0.22) : 0),
+                            lineWidth: 0.65
+                        )
+                    )
+                    .frame(width: size.trackWidth, height: size.trackHeight)
+                Circle()
+                    .fill(Color.white)
+                    .overlay(
+                        Circle().strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.9), Color.black.opacity(0.08)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.5
+                        )
+                    )
+                    .frame(width: size.thumbSize, height: size.thumbSize)
+                    .shadow(color: Color.black.opacity(0.18), radius: 1.8, y: 0.9)
+                    .padding(2)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: ShieldMotion.toggle), value: isOn)
+            .animation(reduceMotion ? nil : ShieldGlass.pressSpring, value: isOn)
             .contentShape(Capsule())
         }
         .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.03))

@@ -170,8 +170,7 @@ struct SpaceEditorSheet: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                Color.black.opacity(palette.isDark ? 0.48 : 0.28)
-                    .ignoresSafeArea()
+                ShieldModalBackdropScrim(palette: palette)
                     .opacity(presented.value ? 1 : 0)
                     .animation(presented.value ? .easeOut(duration: 0.22) : .easeIn(duration: 0.17), value: presented.value)
 
@@ -230,15 +229,7 @@ struct SpaceEditorSheet: View {
         }
         .padding(24)
         .frame(width: 552)
-        .background(
-            RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
-                .fill(palette.cardSurface)
-                .shadow(color: Color.black.opacity(palette.isDark ? 0.42 : 0.18), radius: 28, y: 12)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: ShieldRadius.sheet, style: .continuous)
-                .strokeBorder(palette.cardBorder, lineWidth: 0.9)
-        )
+        .shieldModalSheetSurface(radius: ShieldRadius.sheet, shadowRadius: 28, shadowY: 12, palette: palette)
         .animation(ShieldMotion.modalEase, value: showAdvanced.value)
         .animation(ShieldMotion.modalEase, value: measured.value)
         .animation(ShieldMotion.modalEase, value: errorMessage.value)

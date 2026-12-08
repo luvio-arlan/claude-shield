@@ -47,9 +47,7 @@ extension ShieldDashboardView {
                     .frame(width: 150)
                 }
                 .padding(22)
-                .background(RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous).fill(cardSurface))
-                .overlay(RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.9))
-                .shadow(color: cardShadow, radius: 5, y: 1.5)
+                .shieldGlassCard(radius: ShieldRadius.card, palette: palette)
 
                 LazyVGrid(columns: fourCols, spacing: 12) {
                     dashboardLeakCard(title: "Claude 连通", value: p.claude_edge_match ? (p.claude_colo ?? "一致") : "异常", tone: p.claude_edge_match ? .safe : .danger)
@@ -163,9 +161,7 @@ extension ShieldDashboardView {
                                 }
                             }
                         }
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.75))
-                        .shadow(color: cardShadow, radius: 5, y: 1.5)
+                        .shieldGlassCard(radius: 14, shadowRadius: 5, shadowY: 1.5, palette: palette)
                     }
                 }
             } else {
@@ -206,9 +202,7 @@ extension ShieldDashboardView {
         .padding(.horizontal, 15)
         .padding(.vertical, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.85))
-        .shadow(color: cardShadow, radius: 4, y: 1.5)
+        .shieldGlassCard(radius: 14, shadowRadius: 5, shadowY: 1.5, palette: palette)
     }
 
     /// "家庭宽带 / 机房 IP · 原生静态 ISP · 🇺🇸 美国 · Los Angeles" — what kind of exit this is, at a glance.

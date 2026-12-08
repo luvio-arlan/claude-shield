@@ -72,6 +72,12 @@ pub struct UsageReport {
     /// `None` = not measured yet (no session logs / first minute). Never shown as zero.
     #[serde(default)]
     pub hourly_output_tokens: Option<u64>,
+    #[serde(default)]
+    pub hourly_cache_tokens: Option<u64>,
+    #[serde(default)]
+    pub hourly_turns: Option<u32>,
+    #[serde(default)]
+    pub warmup_elapsed_hours: Option<u32>,
     /// Claude sessions running right now (desktop app counts once, each CLI process once).
     #[serde(default)]
     pub concurrent_sessions: u32,
@@ -433,7 +439,7 @@ pub fn burst_finding_for_stats(stats: HourlyUsageStats, warmup_elapsed_hours: Op
             driver: String::new(),
             title: "最近一小时用量明显偏高".into(),
             detail: format!(
-                "最近一小时 Claude 已达 {}，明显高于正常手动使用的强度。建议放慢节奏，避免多个会话同时满负荷运行或连续触发上下文压缩。",
+                "最近一小时 Claude 已达{}，明显高于正常手动使用的强度。建议放慢节奏，避免多个会话同时满负荷运行或连续触发上下文压缩。",
                 summary
             ),
         }
@@ -469,9 +475,9 @@ pub fn evaluate(cfg: &ShieldConfig, procs: &ClaudeProcessInspection) -> UsageRep
         }
     }
     let stats = hourly_usage_stats(&projects_dir(cfg));
+    let warmup_h = crate::purify_history::warmup_elapsed_hours(cfg, &active.id);
     if !settings_billed {
         if let Some(s) = stats {
-            let warmup_h = crate::purify_history::warmup_elapsed_hours(cfg, &active.id);
             if let Some(finding) = check_burst_usage(s, warmup_h) {
                 findings.push(finding);
             }
@@ -481,6 +487,9 @@ pub fn evaluate(cfg: &ShieldConfig, procs: &ClaudeProcessInspection) -> UsageRep
         strict: strict_enabled(cfg),
         findings,
         hourly_output_tokens: stats.map(|s| s.output_tokens),
+        hourly_cache_tokens: stats.map(|s| s.cache_tokens),
+        hourly_turns: stats.map(|s| s.turns),
+        warmup_elapsed_hours: warmup_h,
         concurrent_sessions: concurrent,
     }
 }

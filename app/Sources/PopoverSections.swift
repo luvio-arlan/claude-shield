@@ -69,9 +69,7 @@ extension ShieldPopoverView {
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.8))
-        .shadow(color: cardShadow, radius: 5, y: 1.5)
+        .shieldGlassCard(radius: 12, fill: cardSurface, shadowRadius: 5, shadowY: 1.5, palette: palette)
     }
 
     var defenseMatrixGrid: some View {
@@ -172,9 +170,7 @@ extension ShieldPopoverView {
         .padding(.horizontal, 9.5)
         .padding(.vertical, 7.5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.75))
-        .shadow(color: cardShadow, radius: 4, y: 1.5)
+        .shieldGlassCard(radius: 11, fill: cardSurface, shadowRadius: 4, shadowY: 1.5, palette: palette)
     }
 
     var togglesPanel: some View {
@@ -204,13 +200,8 @@ extension ShieldPopoverView {
                 }
             }
         }
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.cardSpecularBorder, lineWidth: 0.8)
-        )
-        .shadow(color: cardShadow, radius: 4.5, y: 1.5)
+        .shieldGlassCard(radius: 12, fill: cardSurface, shadowRadius: 4.5, shadowY: 1.5, palette: palette)
     }
 
     private func compactToggleRow(

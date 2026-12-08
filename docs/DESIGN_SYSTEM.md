@@ -24,3 +24,8 @@
 - `ShieldPrimaryButton`：有色玻璃（墨色本体 + 顶部高光 + 指针光斑 + 渐变边缘），每区最多一个主操作。
 - `ShieldSecondaryButton`：透明玻璃（macOS 26+ 原生 `glassEffect(.regular.interactive())`，更早分层还原），`tone:` 叠加语义色。
 统一经 `.shieldLiquidGlass(tint:hovered:enabled:palette:)` 绘制，按压用 `ShieldLiquidPressStyle`（0.972 回弹 + 提亮）。有色玻璃必须分层还原，禁用系统 `Glass.regular.tint(...)`（非活动窗口会洗灰墨色）。指针光斑仅悬停出现；不可用态降到 45% 不透明度。简体中文商用口吻，不写术语、缩写或感叹号前缀；提到日常浏览器统一写「你的默认浏览器」。`ShieldGhostButton` 不用玻璃，用于低强调或破坏性操作。
+
+## 4. 全局液态玻璃与通透度
+
+- 统一由 `ShieldGlassAppearance.shared`（持久化 `0%–100%`，默认 `65%`「标准玻璃」，提供「经典瓷白 / 柔雾磨砂 / 标准玻璃 / 极致通透」四档预设）驱动 `ShieldPalette(isDark:glassTransparency:)`。
+- 菜单栏雷达弹窗、右键菜单（macOS 26+ 原生 `NSPopover` 液态玻璃）、悬浮预览卡、调节建议与拦截对话框（`NSGlassEffectView`）、空间切换 HUD 与控制台窗口均同步响应通透度调节；系统「降低透明度」开启时自动回退至纯色高对比度。

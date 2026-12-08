@@ -153,24 +153,28 @@ extension ShieldDashboardView {
             .padding(.horizontal, 22)
             .padding(.vertical, 20)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(cardSurface)
-                    .overlay(
+                ZStack(alignment: .top) {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(cardSurface)
+                        .shadow(color: cardShadow, radius: palette.isGlassActive ? 10 : 8, y: palette.isGlassActive ? 3 : 2)
+                    if palette.isGlassActive {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [accentColor.opacity(isDark ? 0.11 : 0.055), Color.clear],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
+                            .fill(palette.cardGlassSheen)
+                    }
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [accentColor.opacity(isDark ? 0.11 : 0.055), Color.clear],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
                             )
-                    )
+                        )
+                }
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(accentColor.opacity(isDark ? 0.24 : 0.18), lineWidth: 0.85)
+                    .strokeBorder(accentColor.opacity(isDark ? 0.28 : 0.22), lineWidth: 0.9)
             )
-            .shadow(color: cardShadow, radius: 8, y: 2)
 
             // Dual-Channel Exit Cards
             LazyVGrid(columns: twoEqualCols, spacing: 14) {
@@ -383,9 +387,7 @@ extension ShieldDashboardView {
         .padding(.horizontal, 18)
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.85))
-        .shadow(color: cardShadow, radius: 6, y: 2)
+        .shieldGlassCard(radius: 14, shadowRadius: 6, shadowY: 2, palette: palette)
     }
 
     private func dashboardToggleCard(icon: String, title: String, subtitle: String, isOn: Bool, action: @escaping () -> Void) -> some View {
@@ -418,9 +420,7 @@ extension ShieldDashboardView {
         .padding(.horizontal, 18)
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.85))
-        .shadow(color: cardShadow, radius: 4, y: 1.5)
+        .shieldGlassCard(radius: 14, shadowRadius: 5, shadowY: 1.5, palette: palette)
     }
 }
 
@@ -462,12 +462,14 @@ private struct DashboardDefenseTile: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hover.value ? palette.cardSurfaceHover : palette.cardSurface))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(hover.value ? AnyShapeStyle(palette.borderHover) : AnyShapeStyle(palette.cardSpecularBorder), lineWidth: 0.8)
+            .shieldGlassCard(
+                radius: 12,
+                fill: hover.value ? palette.cardSurfaceHover : palette.cardSurface,
+                border: hover.value ? AnyShapeStyle(palette.borderHover) : nil,
+                shadowRadius: 5,
+                shadowY: 1.5,
+                palette: palette
             )
-            .shadow(color: palette.cardShadow, radius: 5, y: 1.5)
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))

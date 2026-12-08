@@ -210,6 +210,7 @@ struct ShieldGhostButton: View {
     var icon: String? = nil
     var tone: ShieldTone = .neutral
     var isEnabled = true
+    var height: CGFloat = 34
     let palette: ShieldPalette
     let action: () -> Void
 
@@ -239,7 +240,7 @@ struct ShieldGhostButton: View {
             }
             .foregroundColor(fg.opacity(isEnabled ? 1 : 0.45))
             .padding(.horizontal, 11)
-            .frame(height: 34)
+            .frame(height: height)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(bg))
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
