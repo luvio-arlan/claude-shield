@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aegis"
-version = "5.1.7"
+version = "5.1.8"
 dependencies = [
  "chrono",
  "serde",
