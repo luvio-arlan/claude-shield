@@ -351,11 +351,13 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
             (
                 "WIN_GATE_AND_AEGIS_AUTO_RECOVERY",
                 'matches!(status.mode.as_str(), "tripped_drift" | "frozen_sleep")' in watchers_rs
+                and 'Some("ip_drift" |' not in watchers_rs
+                and "watchers::kick" in _read(tauri_src / "commands" / "spaces.rs")
                 and "ensure_gate_open_after_verified_exit" in _read(tauri_src / "commands" / "telemetry.rs")
                 and 'control_gate("open_auto"' in win_aegis_tabs
                 and "can_auto_reopen_gate" in win_aegis_tabs
                 and "tick_recovery" in win_aegis_tabs,
-                "Lift all automatic `tripped_drift`/`frozen_sleep` cuts (incl. `space_purify_done`) via `open_auto` in Windows radar, desktop launch, and Aegis recovery without reopening `paused`.",
+                "Lift all automatic `tripped_drift`/`frozen_sleep` cuts (incl. `space_purify_done`) via `open_auto` in Windows radar (no narrow reason allowlist), wake radar after space purify/upsert, reopen on desktop launch, and auto-recover in Aegis without reopening `paused`.",
             ),
             (
                 "WIN_AEGIS_SELF_TEST_HTTPS_ORIGIN",
@@ -363,9 +365,13 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
                 and "NavigateToString" not in _read(WIN_AEGIS_DIR / "win_smoke.rs")
                 and "Target.attachedToTarget" in _read(WIN_AEGIS_DIR / "engine.rs")
                 and "CallDevToolsProtocolMethodForSession" in _read(WIN_AEGIS_DIR / "engine.rs")
+                and "ICoreWebView2DevToolsProtocolEventReceiver" in _read(WIN_AEGIS_DIR / "engine.rs")
+                and "_cdp_target_receiver" in win_aegis_tabs
                 and "is_mdns_obfuscated_ice_host" in _read(WIN_AEGIS_DIR / "self_test.rs")
-                and "--self-test" in _read(WIN_INSTALLER_DIR / "e2e-smoke.ps1"),
-                "Serve Windows Aegis self-test on synthetic https://aegis.invalid/ origin, keep CDP receiver alive, allow W3C <uuid>.local mDNS tokens (still blocking raw IPs & non-UUID .local), and verify live 6/6 in e2e-smoke.ps1.",
+                and "failure_summary" in _read(WIN_AEGIS_DIR / "guard.rs")
+                and "--self-test" in _read(WIN_INSTALLER_DIR / "e2e-smoke.ps1")
+                and "--self-test" in _read(ROOT / ".github" / "workflows" / "ci.yml"),
+                "Serve Windows Aegis self-test on synthetic https://aegis.invalid/ origin, retain CDP event receiver COM handle, allow only canonical <uuid>.local W3C mDNS tokens, report exact failure_summary, and enforce live 6/6 `--self-test` in both e2e-smoke.ps1 and ci.yml.",
             ),
         ]
         for code, ok, fix in parity_checks:

@@ -269,12 +269,17 @@ impl AegisGuardState {
         Ok(())
     }
 
+    fn self_test_failure_message(&self) -> Option<String> {
+        let (report, tz) = self.integrity.self_test.as_ref().zip(self.active_timezone.as_deref())?;
+        if tz.is_empty() || report.is_coherent(tz) {
+            return None;
+        }
+        let issues = report.failure_summary(tz).join("；");
+        Some(format!("环境一致性自检未通过（{}），已暂停联网以保护隐私", issues))
+    }
+
     fn self_test_failed(&self) -> bool {
-        self.integrity
-            .self_test
-            .as_ref()
-            .zip(self.active_timezone.as_deref())
-            .is_some_and(|(report, tz)| !tz.is_empty() && !report.is_coherent(tz))
+        self.self_test_failure_message().is_some()
     }
 
     /// True only when an automatic gate cut (`tripped_drift` / `frozen_sleep`) existed BEFORE a
@@ -362,8 +367,8 @@ impl AegisGuardState {
             return self.pause("无法连接断线保护服务");
         }
 
-        if self.self_test_failed() {
-            return self.pause("环境一致性自检未通过，已暂停联网以保护隐私");
+        if let Some(msg) = self.self_test_failure_message() {
+            return self.pause(&msg);
         }
 
         self.recovery_ticks = 0;
@@ -377,16 +382,8 @@ impl AegisGuardState {
         if self.is_profile_changed() {
             return GuardAction::None;
         }
-        let expected_tz = self.active_timezone.clone().unwrap_or_default();
-        let coherent = report.is_coherent(&expected_tz);
-        let detail = if !coherent && !expected_tz.is_empty() {
-            let issues = report.failure_summary(&expected_tz).join("；");
-            Some(format!("环境一致性自检未通过（{}），已暂停联网以保护隐私", issues))
-        } else {
-            None
-        };
         self.integrity.self_test = Some(report);
-        if let Some(msg) = detail {
+        if let Some(msg) = self.self_test_failure_message() {
             return self.pause(&msg);
         }
         GuardAction::None
