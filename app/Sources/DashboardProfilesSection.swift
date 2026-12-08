@@ -235,16 +235,6 @@ extension ShieldDashboardView {
                     .font(ShieldType.monoCaption)
                     .foregroundColor(subtleLabelColor)
                 Spacer()
-                if vm.snapshot.hasActiveCLI {
-                    HStack(spacing: 5) {
-                        Image(systemName: "terminal")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(warnAmber)
-                        Text("切换后请在终端重启 claude")
-                            .font(ShieldType.caption2Medium)
-                            .foregroundColor(warnAmber)
-                    }
-                }
             }
             .padding(.horizontal, 2)
 

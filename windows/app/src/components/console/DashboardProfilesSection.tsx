@@ -10,7 +10,6 @@ import {
   Plus,
   SlidersHorizontal,
   Sparkles,
-  Terminal,
   Trash2,
   Users,
 } from "lucide-react";
@@ -218,12 +217,6 @@ export function DashboardProfilesSection({
                 {others.length}
               </span>
             </div>
-            {flags.hasActiveCLI && (
-              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium" style={{ color: "var(--warn-amber)" }}>
-                <Terminal className="h-3.5 w-3.5" />
-                切换后请在终端重启 claude
-              </span>
-            )}
           </div>
 
           <ShieldCard padding="p-0">

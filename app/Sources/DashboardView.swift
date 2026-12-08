@@ -630,45 +630,55 @@ private struct DashboardSidebarNavButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 0) {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .fill(active ? palette.safeGreen : Color.clear)
                     .frame(width: 3, height: 18)
+                    .padding(.trailing, 9)
 
                 Image(systemName: section.icon)
                     .font(.system(size: 14.5, weight: active ? .semibold : .medium))
                     .foregroundColor(active ? palette.inkPrimary : palette.labelColor)
                     .frame(width: 20, alignment: .center)
+                    .padding(.trailing, 9)
 
                 Text(section.title)
                     .font(.system(size: 13.5, weight: active ? .semibold : .medium))
                     .foregroundColor(active ? palette.inkPrimary : palette.inkPrimary.opacity(hover.value ? 0.94 : 0.78))
                     .lineLimit(1)
+                    .layoutPriority(1)
 
                 Spacer(minLength: 4)
 
-                if let score = purityScore, let pc = purityColor {
-                    Text("\(score)")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(pc)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(pc.opacity(palette.isDark ? 0.18 : 0.10)))
-                } else if aegisRunning {
-                    Circle().fill(palette.safeGreen).frame(width: 7, height: 7)
-                } else if profileCount > 1 {
-                    Text("\(profileCount)")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(palette.labelColor)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(palette.recessedTray))
-                } else if let badgeColor = settingsBadgeColor {
-                    Circle().fill(badgeColor).frame(width: 7, height: 7)
+                ZStack {
+                    if let score = purityScore, let pc = purityColor {
+                        Text("\(score)")
+                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                            .foregroundColor(pc)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(pc.opacity(palette.isDark ? 0.18 : 0.10)))
+                    } else if aegisRunning {
+                        Circle().fill(palette.safeGreen).frame(width: 7, height: 7)
+                    } else if profileCount > 1 {
+                        Text("\(profileCount)")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundColor(palette.labelColor)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(palette.recessedTray))
+                    } else if let badgeColor = settingsBadgeColor {
+                        Circle().fill(badgeColor).frame(width: 7, height: 7)
+                    }
                 }
+                .frame(width: 38, alignment: .center)
             }
             .padding(.leading, 8)
-            .padding(.trailing, 12)
+            .padding(.trailing, 10)
             .padding(.vertical, 10)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .background(

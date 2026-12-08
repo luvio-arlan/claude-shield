@@ -133,7 +133,7 @@ export function DashboardConsoleView() {
           if (!active) soundEngine.play("softTap");
           shield.setSection(item.id);
         }}
-        className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] border py-2.5 pr-3 pl-2 text-left transition-all"
+        className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] border py-2.5 pr-2.5 pl-2 text-left transition-all"
         style={{
           background: active ? "var(--card-surface)" : "transparent",
           borderColor: active ? "var(--card-border)" : "transparent",
@@ -158,7 +158,7 @@ export function DashboardConsoleView() {
           {item.title}
         </span>
 
-        <div className="ml-auto flex items-center">
+        <div className="ml-auto flex w-[38px] shrink-0 items-center justify-center">
           {score !== null && scoreTone && (
             <span
               className="font-mono-num rounded-full px-2 py-0.5 text-[11.5px] font-bold"
