@@ -260,6 +260,154 @@ extension ShieldDashboardView {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var dailyPatrolPolicyRow: some View {
+        let isOn = state.enableDailyPatrol
+        let perm = vm.patrolPermission
+        let iconColor: Color = !isOn ? subtleLabelColor : (perm.isFullyVerified ? safeGreen : (perm.needsAttention ? warnAmber : subtleLabelColor))
+        let subtitleText: String = {
+            if isOn, perm.isFullyVerified, let summary = perm.lastPatrolSummary {
+                return "检测出口纯净度与本地防线，异常时发送通知 · \(summary)"
+            }
+            return "检测出口纯净度与本地防线，异常时发送通知"
+        }()
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(palette.recessedTray)
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "sparkle.magnifyingglass")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(iconColor)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("每日 09:30 自动巡检")
+                            .font(ShieldType.bodyMedium)
+                            .foregroundColor(inkPrimary)
+                            .lineLimit(1)
+
+                        if isOn {
+                            ShieldTitleBadge(
+                                text: perm.badgeText,
+                                tone: perm.badgeTone,
+                                dot: perm.background != .checking && perm.notifications != .checking,
+                                palette: palette
+                            )
+                        }
+                    }
+
+                    Text(subtitleText)
+                        .font(ShieldType.captionRegular)
+                        .foregroundColor(labelColor)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 14)
+
+                ShieldSwitch(isOn: isOn, palette: palette) {
+                    guard !state.isSavingPreferences else { return }
+                    let prev = state.enableDailyPatrol
+                    state.enableDailyPatrol.toggle()
+                    state.applyPreferences(
+                        vm: vm,
+                        toast: state.enableDailyPatrol ? "已开启每日 09:30 自动巡检" : "已关闭每日自动巡检"
+                    ) {
+                        state.enableDailyPatrol = prev
+                    }
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 15)
+
+            if isOn, let detail = perm.calloutDetail {
+                HStack(alignment: .center, spacing: 10) {
+                    Circle()
+                        .fill(warnAmber)
+                        .frame(width: 6.5, height: 6.5)
+
+                    Text(detail)
+                        .font(ShieldType.captionRegular)
+                        .foregroundColor(labelColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(1.8)
+
+                    Spacer(minLength: 10)
+
+                    patrolPermissionActions(for: perm)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .background(
+                    RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous)
+                        .fill(palette.amberBannerBg)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous)
+                        .strokeBorder(palette.amberBannerBorder, lineWidth: 0.85)
+                )
+                .padding(.leading, 70)
+                .padding(.trailing, 22)
+                .padding(.bottom, 14)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(ShieldMotion.decelEase, value: perm)
+    }
+
+    @ViewBuilder
+    private func patrolPermissionActions(for perm: PatrolPermissionStatus) -> some View {
+        switch perm.background {
+        case .backgroundDisallowed:
+            ShieldGhostButton(title: "重新检查", palette: palette) {
+                vm.refreshPatrolPermissionStatus()
+            }
+            ShieldPrimaryButton(title: "打开登录项设置", icon: "gearshape.fill", height: 30, palette: palette) {
+                PatrolPermissionMonitor.openLoginItemsSettings()
+            }
+        case .scheduleNotLoaded:
+            ShieldGhostButton(title: "登录项设置", palette: palette) {
+                PatrolPermissionMonitor.openLoginItemsSettings()
+            }
+            ShieldPrimaryButton(
+                title: state.isSavingPreferences ? "注册中…" : "重新注册",
+                icon: "arrow.clockwise",
+                isLoading: state.isSavingPreferences,
+                height: 30,
+                palette: palette
+            ) {
+                state.applyPreferences(vm: vm, toast: "已重新注册每日 09:30 自动巡检")
+            }
+        case .ready:
+            if perm.notifications == .notDetermined {
+                ShieldGhostButton(title: "通知设置", palette: palette) {
+                    PatrolPermissionMonitor.openNotificationSettings()
+                }
+                ShieldPrimaryButton(
+                    title: vm.isRequestingPatrolNotification ? "授权中…" : "一键授权通知",
+                    icon: "bell.badge.fill",
+                    isLoading: vm.isRequestingPatrolNotification,
+                    height: 30,
+                    palette: palette
+                ) {
+                    vm.requestPatrolNotificationPermission()
+                }
+            } else if perm.notifications == .denied {
+                ShieldGhostButton(title: "重新检查", palette: palette) {
+                    vm.refreshPatrolPermissionStatus()
+                }
+                ShieldPrimaryButton(title: "打开通知设置", icon: "bell.badge.fill", height: 30, palette: palette) {
+                    PatrolPermissionMonitor.openNotificationSettings()
+                }
+            }
+        case .checking:
+            EmptyView()
+        }
+    }
+
     private var protectionOptionsCard: some View {
         ShieldCard(palette: palette, padding: 0, radius: 18) {
             VStack(spacing: 0) {
@@ -295,22 +443,7 @@ extension ShieldDashboardView {
 
                 Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
 
-                policyRow(
-                    icon: "sparkle.magnifyingglass",
-                    title: "每日 09:30 自动巡检",
-                    subtitle: "检测出口纯净度与本地防线，异常时发送通知",
-                    isOn: state.enableDailyPatrol
-                ) {
-                    guard !state.isSavingPreferences else { return }
-                    let prev = state.enableDailyPatrol
-                    state.enableDailyPatrol.toggle()
-                    state.applyPreferences(
-                        vm: vm,
-                        toast: state.enableDailyPatrol ? "已开启每日 09:30 自动巡检" : "已关闭每日自动巡检"
-                    ) {
-                        state.enableDailyPatrol = prev
-                    }
-                }
+                dailyPatrolPolicyRow
 
                 Rectangle().fill(dividerColor).frame(height: 1).padding(.leading, 70)
 

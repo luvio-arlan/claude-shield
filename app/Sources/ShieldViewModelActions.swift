@@ -276,27 +276,34 @@ extension ShieldViewModel {
     }
 
     nonisolated static func postSystemNotificationAsync(title: String, body: String, sound: String? = "Sosumi") {
-        let safeTitle = title
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "'")
-            .replacingOccurrences(of: "\r", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-        let safeBody = body
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "'")
-            .replacingOccurrences(of: "\r", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-        let script: String
-        if let sound = sound {
-            script = "display notification \"\(safeBody)\" with title \"\(safeTitle)\" sound name \"\(sound)\""
-        } else {
-            script = "display notification \"\(safeBody)\" with title \"\(safeTitle)\""
+        PatrolPermissionMonitor.postNotification(title: title, body: body, sound: sound)
+    }
+
+    func refreshPatrolPermissionStatus() {
+        guard !isCheckingPatrolPermission else { return }
+        isCheckingPatrolPermission = true
+        Task { @MainActor [weak self] in
+            let status = await PatrolPermissionMonitor.inspect()
+            guard let self else { return }
+            self.patrolPermission = status
+            self.isCheckingPatrolPermission = false
         }
-        Task.detached(priority: .utility) {
-            let alert = Process()
-            alert.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            alert.arguments = ["-e", script]
-            alert.runAndWait()
+    }
+
+    func requestPatrolNotificationPermission() {
+        guard !isRequestingPatrolNotification else { return }
+        isRequestingPatrolNotification = true
+        Task { @MainActor [weak self] in
+            let notifState = await PatrolPermissionMonitor.requestNotificationAuthorization()
+            let full = await PatrolPermissionMonitor.inspect()
+            guard let self else { return }
+            self.patrolPermission = full
+            self.isRequestingPatrolNotification = false
+            if notifState == .authorized {
+                self.showToast("已开启系统通知权限，每日巡检异常将第一时间提醒")
+            } else if notifState == .denied {
+                self.showToast("通知权限被拒绝，可在「系统设置 → 通知 → Claude Shield」中开启")
+            }
         }
     }
 

@@ -156,21 +156,7 @@ final class ShieldEventsStore: ObservableObject {
     }
 
     nonisolated private static func postNotification(title: String, body: String) {
-        func esc(_ s: String) -> String {
-            s.replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "'")
-                .replacingOccurrences(of: "\r", with: " ")
-                .replacingOccurrences(of: "\n", with: " ")
-        }
-        let script = "display notification \"\(esc(body))\" with title \"\(esc(title))\""
-        Task.detached(priority: .utility) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            proc.arguments = ["-e", script]
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            proc.runAndWait()
-        }
+        PatrolPermissionMonitor.postNotification(title: title, body: body, sound: nil)
     }
 }
 

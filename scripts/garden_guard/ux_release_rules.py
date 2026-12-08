@@ -105,6 +105,22 @@ def check_design_system_spec(errors: list[str]) -> None:
             "Enforce minimum window size solely in ShieldDashboardWindowController via ConsoleWindowGeometry.",
         ))
 
+    # Daily 09:30 patrol switch must surface real macOS background + notification permission state (never blind green).
+    settings_sw = (APP_SOURCES_DIR / "DashboardSettingsSection.swift").read_text(encoding="utf-8")
+    patrol_mon = (APP_SOURCES_DIR / "PatrolPermissionMonitor.swift").read_text(encoding="utf-8") if (APP_SOURCES_DIR / "PatrolPermissionMonitor.swift").exists() else ""
+    if (
+        "vm.patrolPermission" not in settings_sw
+        or "dailyPatrolPolicyRow" not in settings_sw
+        or "UNUserNotificationCenter" not in patrol_mon
+        or "dumpbtm" not in patrol_mon
+        or "com.apple.launchd.calendarinterval" not in patrol_mon
+    ):
+        errors.append(fail(
+            "PATROL_PERMISSION_HONEST_UI",
+            "Daily patrol settings row no longer verifies real macOS background (BTM/launchd) and notification permissions.",
+            "Keep PatrolPermissionMonitor + dailyPatrolPolicyRow surfacing real permission badges and System Settings actions.",
+        ))
+
 
 def check_auto_update_honesty(errors: list[str]) -> None:
     """Auto-update checks catch up after sleep/reconnect, never leave stale permanent '已是最新', and render structured highlights."""

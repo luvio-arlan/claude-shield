@@ -267,6 +267,7 @@ final class SetupWizardState: ObservableObject {
                 if let report, report.ok {
                     vm.showToast(toast)
                     vm.refresh(force: true)
+                    vm.refreshPatrolPermissionStatus()
                 } else {
                     onFailure?()
                     vm.showToast(report?.warnings.first ?? "保存设置失败，请重试")

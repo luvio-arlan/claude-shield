@@ -52,6 +52,9 @@ final class ShieldViewModel: ObservableObject {
     @Published var networkPhase: NetworkTransitionPhase = .steady
     @Published var mihomoProxyState: MihomoProxyState = .unknown
     @Published var isSystemURLRouterActive: Bool = SystemURLRouter.isDefaultForHTTPS()
+    @Published var patrolPermission: PatrolPermissionStatus = .checking
+    @Published var isCheckingPatrolPermission: Bool = false
+    @Published var isRequestingPatrolNotification: Bool = false
     /// True only when both CLI OAuth shim and macOS default http(s) routing (when Aegis takeover is ON) are live.
     var isDesktopLoginTakeoverVerified: Bool {
         guard snapshot.defenses.oauth_locked else { return false }
@@ -274,6 +277,7 @@ final class ShieldViewModel: ObservableObject {
         refresh(force: true, mode: initialFullProbe ? .full : .light)
         rescheduleTimer()
         runAutopilot()
+        refreshPatrolPermissionStatus()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             guard let self = self else { return }
@@ -533,8 +537,12 @@ final class ShieldViewModel: ObservableObject {
                 }
             ) { [weak self] in
                 let newStamp = Self.captureConfigFilesStamp(configDir: configDir)
+                let deliveredPatrol = PatrolPermissionMonitor.deliverPendingPatrolNotificationIfAny()
                 Task { @MainActor in
                     guard let self = self, !self.isSystemAsleep else { return }
+                    if deliveredPatrol {
+                        self.refreshPatrolPermissionStatus()
+                    }
                     guard newStamp != self.lastConfigFilesStamp else { return }
                     self.lastConfigFilesStamp = newStamp
                     self.refresh(force: true, mode: .light, resetPool: true)

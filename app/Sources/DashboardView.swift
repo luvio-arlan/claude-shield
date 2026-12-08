@@ -171,6 +171,7 @@ struct ShieldDashboardView: View {
             }
             if nav.selectedSection == .settings {
                 vm.checkForUpdatesIfStale(minInterval: ShieldViewModel.settingsOpenRecheckInterval)
+                vm.refreshPatrolPermissionStatus()
             }
             vm.refreshProtectionStatus()
         }
@@ -187,6 +188,7 @@ struct ShieldDashboardView: View {
             }
             if newSection == .settings {
                 vm.checkForUpdatesIfStale(minInterval: ShieldViewModel.settingsOpenRecheckInterval)
+                vm.refreshPatrolPermissionStatus()
             }
         }
     }
@@ -391,7 +393,10 @@ struct ShieldDashboardView: View {
             aegisRunning: section == .browser && (vm.aegisStatus?.running == true),
             profileCount: section == .spaces ? (vm.profileStore?.profiles.count ?? 0) : 0,
             settingsBadgeColor: section == .settings
-                ? (vm.availableUpdate != nil ? titaniumAccent : ((vm.pfStatus != nil && !(vm.pfStatus?.active ?? true)) ? warnAmber : nil))
+                ? (vm.availableUpdate != nil
+                    ? titaniumAccent
+                    : (((vm.pfStatus != nil && !(vm.pfStatus?.active ?? true))
+                        || (state.enableDailyPatrol && vm.patrolPermission.needsAttention)) ? warnAmber : nil))
                 : nil,
             palette: palette,
             namespace: navNamespace

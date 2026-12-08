@@ -295,6 +295,56 @@ pub fn patrol_event_detail(r: &PatrolReport) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn handoff_native_patrol_notification(
+    cfg: &ShieldConfig,
+    unix_ts: i64,
+    title: &str,
+    body: &str,
+    sound: Option<&str>,
+) -> bool {
+    if !crate::aegis_install::is_real_home(cfg) {
+        return false;
+    }
+    let ready = std::fs::read_to_string(cfg.config_dir.join("native_notify_ready"))
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false);
+    if !ready {
+        return false;
+    }
+    let app_running = std::process::Command::new("/usr/bin/pgrep")
+        .args(["-x", "ClaudeShield"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !app_running {
+        return false;
+    }
+    let payload = serde_json::json!({
+        "unix_ts": unix_ts,
+        "title": title,
+        "body": body,
+        "sound": sound,
+    });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return false;
+    };
+    crate::fs_atomic::write_atomic(&cfg.config_dir.join("pending_patrol_notify.json"), &bytes, 0o600).is_ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn handoff_native_patrol_notification(
+    _cfg: &ShieldConfig,
+    _unix_ts: i64,
+    _title: &str,
+    _body: &str,
+    _sound: Option<&str>,
+) -> bool {
+    false
+}
+
 fn persist(cfg: &ShieldConfig, report: &PatrolReport, notify: bool) {
     cfg.write_cache_json("last_patrol.json", report);
     cfg.append_jsonl_capped("patrol-history.jsonl", report, 200);
@@ -303,16 +353,20 @@ fn persist(cfg: &ShieldConfig, report: &PatrolReport, notify: bool) {
     // An unmeasured run is not news: never wake the user with it.
     let real_alerts: Vec<&String> = report.alerts.iter().filter(|a| a.as_str() != OFFLINE_NOTE).collect();
     if notify && (!real_alerts.is_empty() || !report.auto_healed.is_empty()) {
+        let title = if real_alerts.is_empty() {
+            "Claude Shield 自动巡检修复"
+        } else {
+            "Claude Shield 巡检发现需要注意的问题"
+        };
         let summary = if !real_alerts.is_empty() {
             real_alerts.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("；")
         } else {
             report.auto_healed.join("；")
         };
-        send_macos_notification(
-            if real_alerts.is_empty() { "Claude Shield 自动巡检修复" } else { "Claude Shield 巡检发现需要注意的问题" },
-            &summary,
-            if real_alerts.is_empty() { None } else { Some("Sosumi") },
-        );
+        let sound = if real_alerts.is_empty() { None } else { Some("Sosumi") };
+        if !handoff_native_patrol_notification(cfg, report.unix_ts, title, &summary, sound) {
+            send_macos_notification(title, &summary, sound);
+        }
     }
 }
 

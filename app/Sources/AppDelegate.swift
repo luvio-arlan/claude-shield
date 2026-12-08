@@ -86,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         ShieldEventsStore.shared.start()
+        PatrolPermissionMonitor.installNotificationDelegateIfSupported()
         ShieldHapticSound.play = { ShieldSoundEngine.shared.playHook($0) }
 
         DistributedNotificationCenter.default().addObserver(
@@ -113,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.viewModel.refreshSystemURLRouterStatus()
+                self?.viewModel.refreshPatrolPermissionStatus()
                 if self?.viewModel.isDashboardVisible == true {
                     self?.viewModel.refreshAegisStatus()
                 }
