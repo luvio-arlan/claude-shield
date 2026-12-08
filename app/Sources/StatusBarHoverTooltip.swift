@@ -359,7 +359,12 @@ struct StatusBarHoverCardView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.warnAmber.opacity(isDark ? 0.16 : 0.10)))
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tileFill)
+                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.warnAmber.opacity(isDark ? 0.16 : 0.10))
+            }
+        )
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.warnAmber.opacity(isDark ? 0.34 : 0.24), lineWidth: 0.65))
     }
 
@@ -487,7 +492,6 @@ final class StatusBarHoverController: NSResponder {
 
         let targetPanel: NSPanel
         if let existing = panel {
-            ShieldGlassPanelHost.syncNativeGlassStyle(in: existing)
             targetPanel = existing
         } else {
             let p = NSPanel(

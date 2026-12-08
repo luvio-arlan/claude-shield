@@ -219,7 +219,7 @@ struct ShieldGhostButton: View {
     var body: some View {
         let fg: Color = {
             switch tone {
-            case .danger: return hover.value ? palette.dangerRed : palette.subtleLabelColor
+            case .danger: return hover.value ? palette.dangerRed : palette.labelColor
             case .warn: return hover.value ? palette.warnAmber : palette.labelColor
             default: return hover.value ? palette.inkPrimary : palette.labelColor
             }

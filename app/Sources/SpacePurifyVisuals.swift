@@ -578,8 +578,7 @@ struct PurifyConfirmDialog: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(palette.isDark ? 0.42 : 0.22)
-                .ignoresSafeArea()
+            ShieldModalBackdropScrim(palette: palette)
                 .opacity(appeared.value ? 1 : 0)
 
             VStack(alignment: .leading, spacing: 18) {

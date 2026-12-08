@@ -113,7 +113,7 @@ struct LaunchGuardView: View {
                     lineWidth: 1.0
                 )
         )
-        .shadow(color: Color.black.opacity(isDark ? 0.56 : 0.20), radius: 28, y: 12)
+        .shadow(color: usesNativeGlass ? .clear : Color.black.opacity(isDark ? 0.56 : 0.20), radius: 28, y: 12)
         .shieldBlurCondense(appeared.value, scale: 0.95, blur: 2.5)
         .onAppear { appeared.value = true }
     }
@@ -247,7 +247,7 @@ struct LaunchGuardView: View {
             }
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(palette.recessedTray.opacity(isDark ? 0.52 : 0.58))
+                    .fill(palette.recessedTray.opacity(isDark ? 0.84 : 0.88))
             )
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
@@ -279,9 +279,7 @@ struct LaunchGuardView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: stretchHeight ? .infinity : nil, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
-        .shadow(color: palette.cardShadow, radius: 4, y: 1.5)
+        .shieldGlassCard(radius: ShieldRadius.subcard, fill: palette.dialogCardSurface, shadowRadius: 5, shadowY: 1.5, palette: palette)
     }
 
     private func ipDriftComparisonStrip(lastIP: String, currentIP: String) -> some View {
@@ -360,7 +358,7 @@ struct LaunchGuardView: View {
                 .background(
                     Capsule().fill(
                         tone == .neutral
-                            ? palette.cardSurface
+                            ? palette.dialogCardSurface
                             : badgeColor.opacity(isDark ? 0.18 : 0.11)
                     )
                 )
@@ -427,14 +425,15 @@ struct LaunchGuardView: View {
                     .overlay(Capsule().strokeBorder(floorColor.opacity(isDark ? 0.30 : 0.20), lineWidth: 0.6))
             }
 
-            HStack(alignment: .center, spacing: 14) {
-                ShieldScoreRing(score: p.purity_score, level: p.riskLevel, size: 64, palette: palette)
+            HStack(alignment: .center, spacing: 11) {
+                ShieldScoreRing(score: p.purity_score, level: p.riskLevel, size: 58, palette: palette)
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 4.5) {
                     Text(p.verdict)
                         .font(ShieldType.body2Semibold)
                         .foregroundColor(palette.inkPrimary)
                         .lineLimit(2)
+                        .minimumScaleFactor(0.92)
                         .fixedSize(horizontal: false, vertical: true)
                         .lineSpacing(1.5)
 
@@ -481,7 +480,9 @@ struct LaunchGuardView: View {
                                 Text(f.detail)
                                     .font(.system(size: 11.5))
                                     .foregroundColor(palette.labelColor)
-                                    .lineLimit(2)
+                                    .lineLimit(4)
+                                    .lineSpacing(2)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 4)
                             if f.penalty < 0 {
@@ -529,9 +530,7 @@ struct LaunchGuardView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.85))
-        .shadow(color: palette.cardShadow, radius: 4, y: 1.5)
+        .shieldGlassCard(radius: ShieldRadius.subcard, fill: palette.dialogCardSurface, shadowRadius: 5, shadowY: 1.5, palette: palette)
     }
 
     private func verifiedSignalsStrip(_ p: PurityReport) -> some View {
@@ -579,8 +578,14 @@ struct LaunchGuardView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 7.5)
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(tone == .good ? palette.recessedTray.opacity(isDark ? 0.58 : 0.65) : color.opacity(isDark ? 0.14 : 0.08))
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(tone == .good ? palette.recessedTray.opacity(isDark ? 0.84 : 0.88) : palette.dialogCardSurface)
+                if tone != .good {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(color.opacity(isDark ? 0.16 : 0.09))
+                }
+            }
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -640,7 +645,6 @@ final class LaunchGuardWindowController {
     private var panel: LaunchGuardPanel?
     private var state: LaunchGuardState?
     private var hostingView: NSHostingView<LaunchGuardView>?
-    private var glassCancellable: AnyCancellable?
     private var recheckTask: Task<Void, Never>?
     private var showGeneration: UInt64 = 0
 
@@ -706,8 +710,6 @@ final class LaunchGuardWindowController {
         let host = NSHostingView(rootView: view)
         self.hostingView = host
         ShieldGlassPanelHost.install(hostingView: host, in: panel, cornerRadius: ShieldRadius.sheet)
-        self.glassCancellable = ShieldGlassAppearance.shared.$transparency
-            .sink { [weak panel] _ in ShieldGlassPanelHost.syncNativeGlassStyle(in: panel) }
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -753,8 +755,6 @@ final class LaunchGuardWindowController {
     func dismiss() {
         recheckTask?.cancel()
         recheckTask = nil
-        glassCancellable?.cancel()
-        glassCancellable = nil
         panel?.orderOut(nil)
         panel?.contentView = nil
         panel?.close()

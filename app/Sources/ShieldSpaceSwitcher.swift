@@ -270,6 +270,7 @@ private struct ShieldSpaceSwitcherPopover: View {
             .padding(.vertical, 6)
         }
         .frame(width: 304)
+        .background(ShieldGlassSurfaceBackground(role: .popover, palette: palette).ignoresSafeArea())
     }
 
     private func verifiedLabel(for id: String) -> String? {
@@ -550,6 +551,7 @@ struct ShieldPolicyGroupPicker: View {
             }
             .padding(12)
             .frame(width: 304)
+            .background(ShieldGlassSurfaceBackground(role: .popover, palette: palette).ignoresSafeArea())
         }
     }
 }

@@ -153,9 +153,9 @@ struct ShieldModalBackdropScrim: View {
     var body: some View {
         ZStack {
             if !reduceTransparency && palette.isGlassActive {
-                Rectangle().fill(.ultraThinMaterial).opacity(0.55)
+                Rectangle().fill(.regularMaterial).opacity(0.72)
             }
-            Color.black.opacity(palette.isDark ? 0.48 : 0.28)
+            Color.black.opacity(palette.isDark ? 0.56 : 0.34)
         }
         .ignoresSafeArea()
     }

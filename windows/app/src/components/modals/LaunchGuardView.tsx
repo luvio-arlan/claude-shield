@@ -278,7 +278,7 @@ export function LaunchGuardView({
                       {f.title}
                     </div>
                     <div
-                      className="line-clamp-2 text-[11.5px]"
+                      className="line-clamp-4 text-[11.5px] leading-relaxed"
                       style={{ color: "var(--label-color)" }}
                     >
                       {f.detail}

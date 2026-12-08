@@ -121,29 +121,41 @@ struct ShieldPalette {
         isDark ? Color(red: 0.082, green: 0.090, blue: 0.102) : Color(red: 0.945, green: 0.945, blue: 0.935)
     }
 
-    /// Adaptive tint veil over native Liquid Glass (0% at full clarity → near-solid at 0%).
+    /// Adaptive tint veil over native Liquid Glass (calibrated legibility floor even at 100%).
     var glassVeilAlpha: Double {
-        pow(1.0 - glassTransparency, 1.45) * (isDark ? 0.92 : 0.96)
+        (isDark ? 0.44 : 0.46) + pow(1.0 - glassTransparency, 1.40) * 0.50
     }
 
-    /// Slightly calmer veil for reading-heavy floating dialogs over arbitrary desktop content.
+    /// Calmer optical frost for menu-bar hover cards over dense browser tabs or toolbars.
+    var hoverVeilAlpha: Double {
+        (isDark ? 0.56 : 0.58) + pow(1.0 - glassTransparency, 1.38) * 0.39
+    }
+
+    /// High-legibility optical frost for reading-heavy floating dialogs and HUDs over arbitrary windows.
     var dialogVeilAlpha: Double {
-        (isDark ? 0.22 : 0.26) + pow(1.0 - glassTransparency, 1.35) * (isDark ? 0.74 : 0.72)
+        (isDark ? 0.72 : 0.74) + pow(1.0 - glassTransparency, 1.35) * (isDark ? 0.25 : 0.24)
     }
 
     var sidebarVeilAlpha: Double {
-        (isDark ? 0.03 : 0.04) + pow(1.0 - glassTransparency, 1.55) * (isDark ? 0.97 : 0.96)
+        (isDark ? 0.40 : 0.42) + pow(1.0 - glassTransparency, 1.45) * (isDark ? 0.57 : 0.56)
     }
 
     var consoleCanvasVeilAlpha: Double {
-        (isDark ? 0.04 : 0.05) + pow(1.0 - glassTransparency, 1.55) * (isDark ? 0.96 : 0.95)
+        (isDark ? 0.36 : 0.38) + pow(1.0 - glassTransparency, 1.45) * (isDark ? 0.61 : 0.60)
     }
 
     var popoverGlassWash: Color {
         let base = isDark
             ? Color(red: 0.082, green: 0.090, blue: 0.102)
             : Color(red: 0.972, green: 0.972, blue: 0.965)
-        return base.opacity(glassTransparency > 0.001 ? glassVeilAlpha : (isDark ? 0.84 : 0.90))
+        return base.opacity(glassVeilAlpha)
+    }
+
+    var hoverGlassWash: Color {
+        let base = isDark
+            ? Color(red: 0.082, green: 0.090, blue: 0.102)
+            : Color(red: 0.972, green: 0.972, blue: 0.965)
+        return base.opacity(hoverVeilAlpha)
     }
 
     var dialogGlassWash: Color {
@@ -163,24 +175,32 @@ struct ShieldPalette {
 
     var cardSurface: Color {
         if isDark {
-            return Color(red: 0.135, green: 0.146, blue: 0.168).opacity(1.0 - glassTransparency * 0.56)
+            return Color(red: 0.135, green: 0.146, blue: 0.168).opacity(1.0 - glassTransparency * 0.26)
         }
-        return Color.white.opacity(1.0 - glassTransparency * 0.54)
+        return Color.white.opacity(1.0 - glassTransparency * 0.24)
     }
 
     var cardSurfaceHover: Color {
         if isDark {
-            return Color(red: 0.168, green: 0.182, blue: 0.208).opacity(1.0 - glassTransparency * 0.48)
+            return Color(red: 0.168, green: 0.182, blue: 0.208).opacity(1.0 - glassTransparency * 0.20)
         }
-        return Color.white.opacity(1.0 - glassTransparency * 0.44)
+        return Color.white.opacity(1.0 - glassTransparency * 0.18)
+    }
+
+    /// Elevated porcelain-glass fill for inner cards inside floating dialogs (zero text bleed-through).
+    var dialogCardSurface: Color {
+        if isDark {
+            return Color(red: 0.145, green: 0.156, blue: 0.180).opacity(0.96 - glassTransparency * 0.12)
+        }
+        return Color.white.opacity(0.98 - glassTransparency * 0.10)
     }
 
     /// High-legibility frosted glass fill for in-window modal sheets over live page content.
     var modalSheetSurface: Color {
         if isDark {
-            return Color(red: 0.112, green: 0.120, blue: 0.136).opacity(0.97 - glassTransparency * 0.10)
+            return Color(red: 0.112, green: 0.120, blue: 0.136).opacity(0.97 - glassTransparency * 0.08)
         }
-        return Color.white.opacity(0.97 - glassTransparency * 0.11)
+        return Color.white.opacity(0.98 - glassTransparency * 0.08)
     }
 
     var cardGlassSheen: LinearGradient {
@@ -214,9 +234,9 @@ struct ShieldPalette {
 
     var popoverCardSurface: Color {
         if isDark {
-            return Color(red: 0.165, green: 0.178, blue: 0.200).opacity(0.86 - glassTransparency * 0.46)
+            return Color(red: 0.155, green: 0.168, blue: 0.192).opacity(0.92 - glassTransparency * 0.24)
         }
-        return Color.white.opacity(0.95 - glassTransparency * 0.50)
+        return Color.white.opacity(0.96 - glassTransparency * 0.24)
     }
 
     var glassHoverFill: Color {
@@ -237,14 +257,14 @@ struct ShieldPalette {
 
     /// BoardUI secondary well surface (`neutral-100` light / `#22252B` dark), adapting gently to glass.
     var recessedTray: Color {
-        let alpha = 1.0 - glassTransparency * 0.42
+        let alpha = 1.0 - glassTransparency * 0.24
         return isDark
             ? Color(red: 0.141, green: 0.153, blue: 0.176).opacity(alpha)
             : Color(red: 0.949, green: 0.949, blue: 0.938).opacity(alpha)
     }
 
     var recessedHover: Color {
-        let alpha = 1.0 - glassTransparency * 0.34
+        let alpha = 1.0 - glassTransparency * 0.18
         return isDark
             ? Color(red: 0.180, green: 0.196, blue: 0.224).opacity(alpha)
             : Color(red: 0.914, green: 0.914, blue: 0.898).opacity(alpha)
@@ -296,11 +316,17 @@ struct ShieldPalette {
     }
 
     var labelColor: Color {
-        isDark ? Color(red: 0.665, green: 0.695, blue: 0.735) : Color(red: 0.365, green: 0.392, blue: 0.428)
+        let t = glassTransparency
+        return isDark
+            ? Color(red: 0.665 + 0.090 * t, green: 0.695 + 0.087 * t, blue: 0.735 + 0.083 * t)
+            : Color(red: 0.365 - 0.100 * t, green: 0.392 - 0.100 * t, blue: 0.428 - 0.098 * t)
     }
 
     var subtleLabelColor: Color {
-        isDark ? Color(red: 0.565, green: 0.596, blue: 0.642) : Color(red: 0.455, green: 0.482, blue: 0.518)
+        let t = glassTransparency
+        return isDark
+            ? Color(red: 0.565 + 0.100 * t, green: 0.596 + 0.098 * t, blue: 0.642 + 0.093 * t)
+            : Color(red: 0.455 - 0.110 * t, green: 0.482 - 0.110 * t, blue: 0.518 - 0.108 * t)
     }
 
     // MARK: Input & Control Surfaces

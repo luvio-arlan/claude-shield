@@ -343,8 +343,14 @@ struct UsageAdviceDialogView: View {
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(elevated ? palette.warnAmber.opacity(isDark ? 0.14 : 0.08) : palette.cardSurface)
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(palette.dialogCardSurface)
+                if elevated {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.warnAmber.opacity(isDark ? 0.16 : 0.09))
+                }
+            }
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -399,8 +405,7 @@ struct UsageAdviceDialogView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.cardSurface))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
+        .shieldGlassCard(radius: 12, fill: palette.dialogCardSurface, shadowRadius: 4, shadowY: 1.5, palette: palette)
     }
 
     private var footerBar: some View {
@@ -443,7 +448,6 @@ final class UsageAdviceWindowController {
     private var panel: UsageAdvicePanel?
     private var state: UsageAdviceState?
     private var hostingView: NSHostingView<UsageAdviceDialogView>?
-    private var glassCancellable: AnyCancellable?
 
     func show(finding: UsageFindingModel, viewModel: ShieldViewModel, userInitiated: Bool) {
         if let existing = panel, let existingState = state {
@@ -512,8 +516,6 @@ final class UsageAdviceWindowController {
         let host = NSHostingView(rootView: view)
         self.hostingView = host
         ShieldGlassPanelHost.install(hostingView: host, in: p, cornerRadius: ShieldRadius.sheet)
-        self.glassCancellable = ShieldGlassAppearance.shared.$transparency
-            .sink { [weak p] _ in ShieldGlassPanelHost.syncNativeGlassStyle(in: p) }
 
         self.panel = p
         resize(p, recenter: true)
@@ -540,8 +542,6 @@ final class UsageAdviceWindowController {
         if panel != nil {
             ShieldSoundEngine.shared.play(.sheetClose)
         }
-        glassCancellable?.cancel()
-        glassCancellable = nil
         panel?.orderOut(nil)
         panel?.contentView = nil
         panel?.close()

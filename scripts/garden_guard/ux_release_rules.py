@@ -70,6 +70,20 @@ def check_design_system_spec(errors: list[str]) -> None:
         if any("ShieldChip(" in ln for ln in window) and not any("ShieldTitleBadge(" in ln for ln in window):
             errors.append(fail("DESIGN_TITLE_BADGE", "The `当前使用` title badge uses ShieldChip.", "Title badges use `ShieldTitleBadge`; `ShieldChip` is only for standalone tag rows, counts and countdowns."))
 
+    # Text-bearing Liquid Glass surfaces must never use unblurred `.clear` glass or let floating dialog cards drop to low opacity.
+    glass_sw = (APP_SOURCES_DIR / "ShieldGlassAppearance.swift").read_text(encoding="utf-8")
+    palette_sw = (APP_SOURCES_DIR / "ShieldPalette.swift").read_text(encoding="utf-8")
+    dash_sw = (APP_SOURCES_DIR / "DashboardView.swift").read_text(encoding="utf-8")
+    if "prefersClearNativeGlass" in glass_sw or ".glassEffect(.clear" in glass_sw or ".glassEffect(.clear" in dash_sw or "glass.style = .clear" in glass_sw:
+        errors.append(fail("LIQUID_GLASS_LEGIBILITY", "Text-bearing Liquid Glass surface uses unblurred `.clear` glass style.", "Always use `.regular` frosted Liquid Glass so underlying window text never bleeds through."))
+    if "var dialogCardSurface:" not in palette_sw or "var hoverGlassWash:" not in palette_sw:
+        errors.append(fail("LIQUID_GLASS_LEGIBILITY", "ShieldPalette.swift is missing `dialogCardSurface` or `hoverGlassWash` readability tokens.", "Keep dedicated high-legibility tokens for floating dialogs and hover cards."))
+    for rel in ("LaunchGuardView.swift", "UsageAdviceDialog.swift"):
+        if "palette.dialogCardSurface" not in (APP_SOURCES_DIR / rel).read_text(encoding="utf-8"):
+            errors.append(fail("LIQUID_GLASS_LEGIBILITY", f"{rel} inner cards do not use `palette.dialogCardSurface`.", "Back floating dialog inner cards with `palette.dialogCardSurface` to prevent text bleed-through at 88%–100% transparency."))
+    if "case .dialog, .hud: return palette.dialogGlassWash" not in glass_sw or "case .hover: return palette.hoverGlassWash" not in glass_sw:
+        errors.append(fail("LIQUID_GLASS_LEGIBILITY", "ShieldGlassSurfaceBackground does not route `.hud` to `dialogGlassWash` and `.hover` to `hoverGlassWash`.", "Keep calibrated readability veils per surface role in ShieldGlassAppearance.swift."))
+
 
 def check_auto_update_honesty(errors: list[str]) -> None:
     """Auto-update checks catch up after sleep/reconnect, never leave stale permanent '已是最新', and render structured highlights."""

@@ -29,3 +29,4 @@
 
 - 统一由 `ShieldGlassAppearance.shared`（持久化 `0%–100%`，默认 `65%`「标准玻璃」，提供「经典瓷白 / 柔雾磨砂 / 标准玻璃 / 极致通透」四档预设）驱动 `ShieldPalette(isDark:glassTransparency:)`。
 - 菜单栏雷达弹窗、右键菜单（macOS 26+ 原生 `NSPopover` 液态玻璃）、悬浮预览卡、调节建议与拦截对话框（`NSGlassEffectView`）、空间切换 HUD 与控制台窗口均同步响应通透度调节；系统「降低透明度」开启时自动回退至纯色高对比度。
+- 文字可读性底线：所有承载文字的浮层、对话框、HUD、悬浮卡与侧边栏始终使用 `.regular` 光学磨砂液态玻璃（禁用无模糊的 `.clear` 风格），并为浮层底色（`dialogGlassWash` / `hoverGlassWash` / `popoverGlassWash`）、浮层内卡片（`dialogCardSurface`）及次级文字墨色保留最低对比度底线，即使在 88%–100% 极致通透下也绝不透字。

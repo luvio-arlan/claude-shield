@@ -369,7 +369,7 @@ struct ShieldDashboardView: View {
             if #available(macOS 26.0, *) {
                 ZStack {
                     Color.clear
-                        .glassEffect(glass.prefersClearNativeGlass ? .clear : .regular, in: shape)
+                        .glassEffect(.regular, in: shape)
                     shape.fill(palette.sidebarGlassWash)
                 }
             } else {

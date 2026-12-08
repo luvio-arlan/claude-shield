@@ -81,10 +81,6 @@ final class ShieldGlassAppearance: ObservableObject {
         matchedPreset?.rawValue ?? "自定义 \(percent)%"
     }
 
-    var prefersClearNativeGlass: Bool {
-        transparency >= 0.85
-    }
-
     func effectiveTransparency(reduceTransparency: Bool) -> Double {
         reduceTransparency ? 0.0 : transparency
     }
@@ -140,7 +136,21 @@ struct ShieldGlassSurfaceBackground: View {
         if reduceTransparency || ShieldSnapshot.isRendering {
             opaqueSurface
         } else if isNativePopoverGlass || usesNativePanelGlass {
-            veilColor
+            ZStack(alignment: .top) {
+                veilColor
+                if palette.isGlassActive && (role == .dialog || role == .hover || role == .hud) {
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(palette.isDark ? 0.08 * palette.glassTransparency : 0.34 * palette.glassTransparency),
+                            .clear
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: role == .dialog ? 88 : 64)
+                    .allowsHitTesting(false)
+                }
+            }
         } else {
             ZStack(alignment: .top) {
                 VisualEffectView(material: fallbackMaterial, blendingMode: .behindWindow)
@@ -168,8 +178,9 @@ struct ShieldGlassSurfaceBackground: View {
 
     private var veilColor: Color {
         switch role {
-        case .popover, .hover, .hud: return palette.popoverGlassWash
-        case .dialog: return palette.dialogGlassWash
+        case .popover: return palette.popoverGlassWash
+        case .hover: return palette.hoverGlassWash
+        case .dialog, .hud: return palette.dialogGlassWash
         case .sidebar: return palette.sidebarGlassWash
         case .consoleCanvas: return palette.consoleCanvasGlassWash
         }
@@ -194,21 +205,20 @@ enum ShieldGlassPanelHost {
         return false
     }
 
+    /// Always uses Apple's `.regular` frosted Liquid Glass — never `.clear`, which leaves underlying text unblurred.
     @discardableResult
     static func install<V: View>(
         hostingView: NSHostingView<V>,
         in panel: NSPanel,
-        cornerRadius: CGFloat,
-        appearance: ShieldGlassAppearance? = nil
+        cornerRadius: CGFloat
     ) -> Bool {
-        let resolved = appearance ?? .shared
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         hostingView.autoresizingMask = [.width, .height]
 
         if #available(macOS 26.0, *), !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
             let glass = NSGlassEffectView()
-            glass.style = resolved.prefersClearNativeGlass ? .clear : .regular
+            glass.style = .regular
             glass.cornerRadius = cornerRadius
             glass.contentView = hostingView
             panel.contentView = glass
@@ -216,16 +226,6 @@ enum ShieldGlassPanelHost {
         }
         panel.contentView = hostingView
         return false
-    }
-
-    static func syncNativeGlassStyle(in panel: NSPanel?, appearance: ShieldGlassAppearance? = nil) {
-        let resolved = appearance ?? .shared
-        if #available(macOS 26.0, *), let glass = panel?.contentView as? NSGlassEffectView {
-            let target: NSGlassEffectView.Style = resolved.prefersClearNativeGlass ? .clear : .regular
-            if glass.style != target {
-                glass.style = target
-            }
-        }
     }
 }
 
@@ -350,7 +350,7 @@ struct ShieldGlassSettingsCard: View {
                     Text(
                         reduceTransparency
                             ? "系统辅助功能已开启「降低透明度」，当前自动保持纯色高对比度外观。"
-                            : "菜单栏雷达、右键菜单、悬浮预览、调节建议对话框与控制台均会实时同步生效。"
+                            : "菜单栏雷达、右键菜单、悬浮预览、拦截与调节对话框及控制台均会实时同步生效，高通透下仍自动保持文字清晰可读。"
                     )
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.subtleLabelColor)
@@ -481,7 +481,7 @@ struct ShieldGlassSettingsCard: View {
         } else if !ShieldSnapshot.isRendering, #available(macOS 26.0, *) {
             ZStack {
                 Color.clear
-                    .glassEffect(glass.prefersClearNativeGlass ? .clear : .regular, in: shape)
+                    .glassEffect(.regular, in: shape)
                 shape.fill(palette.popoverGlassWash)
             }
         } else {

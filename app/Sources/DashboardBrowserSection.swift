@@ -23,9 +23,7 @@ extension ShieldDashboardView {
         let chipTone: ShieldTone = isDirect ? .warn : .neutral
         let iconTint = isDirect ? palette.warnAmber : palette.profileColor("slate")
         let iconBg = isDirect ? palette.warnAmber.opacity(palette.isDark ? 0.20 : 0.12) : palette.recessedTray
-        let bg = isDirect
-            ? palette.amberBannerBg
-            : (palette.isDark ? palette.cardSurface.opacity(0.92) : palette.cardSurface.opacity(0.78))
+        let bg = isDirect ? palette.amberBannerBg : palette.cardSurface
         let border = isDirect ? palette.amberBannerBorder : palette.cardBorder
 
         return HStack(alignment: .center, spacing: 14) {

@@ -402,7 +402,12 @@ extension ShieldPopoverView {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(color.opacity(isDark ? 0.13 : 0.08)))
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(cardSurface)
+                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(color.opacity(isDark ? 0.14 : 0.085))
+            }
+        )
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(color.opacity(0.28), lineWidth: 0.7))
     }
 
