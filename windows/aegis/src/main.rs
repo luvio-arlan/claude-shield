@@ -68,6 +68,22 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        LaunchMode::SelfTest { tz } => {
+            #[cfg(windows)]
+            {
+                let code = win_smoke::run_standalone_self_test(tz);
+                std::process::exit(code);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = tz;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Aegis WebView2 self-test requires Windows."
+                );
+                std::process::exit(1);
+            }
+        }
         LaunchMode::Normal {
             profile,
             urls,

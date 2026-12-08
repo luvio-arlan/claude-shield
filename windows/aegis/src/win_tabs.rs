@@ -27,10 +27,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2DownloadStartingEventArgs,
-    ICoreWebView2Environment, ICoreWebView2NavigationCompletedEventArgs,
-    ICoreWebView2NavigationStartingEventArgs, ICoreWebView2WebMessageReceivedEventArgs,
-    ICoreWebView2_4,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2DevToolsProtocolEventReceiver,
+    ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
+    ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationStartingEventArgs,
+    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2_4,
 };
 use webview2_com::{
     DownloadStartingEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
@@ -46,6 +46,7 @@ pub struct LiveTab {
     pub webview: ICoreWebView2,
     pub top_url: Rc<RefCell<String>>,
     pub tz_pinned: bool,
+    pub _cdp_target_receiver: Option<ICoreWebView2DevToolsProtocolEventReceiver>,
 }
 
 pub struct ShellState {
@@ -82,38 +83,22 @@ pub fn bootstrap_guard_and_webview(state: Rc<RefCell<ShellState>>) {
     let (rt, profile_id, store_uuid, tz, proxy_port, is_private, ephemeral_tag) = {
         let st = state.borrow();
         let rt = st.client.aegis_runtime(st.profile_override.as_deref());
-        let pid = rt
-            .as_ref()
-            .map(|r| r.identity.profile_id.clone())
-            .unwrap_or_else(|| "primary".to_string());
-        let uuid = rt
-            .as_ref()
-            .map(|r| r.identity.store_uuid.clone())
-            .unwrap_or_else(|| DEFAULT_PRIMARY_STORE_UUID.to_string());
-        let tz = rt
-            .as_ref()
-            .map(|r| r.identity.timezone.clone())
-            .unwrap_or_default();
-        let port = rt.as_ref().map(|r| r.proxy_port).unwrap_or(0);
+        let pid = rt.as_ref().map_or_else(|| "primary".to_string(), |r| r.identity.profile_id.clone());
+        let uuid = rt.as_ref().map_or_else(|| DEFAULT_PRIMARY_STORE_UUID.to_string(), |r| r.identity.store_uuid.clone());
+        let tz = rt.as_ref().map_or_default(|r| r.identity.timezone.clone());
+        let port = rt.as_ref().map_or(0, |r| r.proxy_port);
         (rt, pid, uuid, tz, port, st.is_private, st.ephemeral_tag.clone())
     };
-
     state.borrow_mut().store.load_profile(&profile_id);
-
     let cfg = if is_private {
-        let tag = ephemeral_tag.as_deref().unwrap_or("");
-        WebView2LaunchConfig::build_private(&tz, proxy_port, tag)
+        WebView2LaunchConfig::build_private(&tz, proxy_port, ephemeral_tag.as_deref().unwrap_or(""))
     } else {
         WebView2LaunchConfig::build(&store_uuid, &tz, proxy_port)
     };
-    let cfg = match cfg {
-        Ok(c) => c,
-        Err(_) => {
-            state.borrow_mut().guard.apply_runtime(rt, false, false, false);
-            return;
-        }
+    let Ok(cfg) = cfg else {
+        state.borrow_mut().guard.apply_runtime(rt, false, false, false);
+        return;
     };
-
     let action = state.borrow_mut().guard.apply_runtime(rt, true, true, true);
     if matches!(action, GuardAction::NeedsExitVerify) {
         run_exit_verify(state.clone());
@@ -121,7 +106,6 @@ pub fn bootstrap_guard_and_webview(state: Rc<RefCell<ShellState>>) {
         let gate = state.borrow().client.gate_state();
         state.borrow_mut().guard.apply_heartbeat(gate, None);
     }
-
     let state_env = state.clone();
     if let Err(err) = win_webview::create_hardened_environment(&cfg, move |res| match res {
         Ok(env) => {
@@ -131,16 +115,10 @@ pub fn bootstrap_guard_and_webview(state: Rc<RefCell<ShellState>>) {
             run_in_engine_self_test(state_env);
         }
         Err(e) => {
-            state_env
-                .borrow_mut()
-                .guard
-                .pause(&format!("WebView2 安全环境初始化失败：{}", e));
+            state_env.borrow_mut().guard.pause(&format!("WebView2 安全环境初始化失败：{}", e));
         }
     }) {
-        state
-            .borrow_mut()
-            .guard
-            .pause(&format!("WebView2 启动失败：{}", err));
+        state.borrow_mut().guard.pause(&format!("WebView2 启动失败：{}", err));
     }
 }
 
@@ -484,6 +462,7 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
                 webview: wv.clone(),
                 top_url: top_url_cell,
                 tz_pinned: false,
+                _cdp_target_receiver: None,
             },
         );
         relayout_all_controllers(&st_cb.borrow());
@@ -491,7 +470,7 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
         // Pin Blink C++ timezone via CDP BEFORE first navigation (zero JS shims)!
         let st_tz = st_cb.clone();
         let wv_tz = wv.clone();
-        let _ = win_webview::pin_cdp_timezone(&wv, &tz, move |tz_res| {
+        if let Ok(receiver) = win_webview::pin_cdp_timezone(&wv, &tz, move |tz_res| {
             if let Err(err) = tz_res {
                 st_tz.borrow_mut().guard.pause(&format!("时区引擎锁定失败（{}），已阻止联网", err));
                 refresh_overlay_visibility(&st_tz.borrow());
@@ -517,7 +496,11 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
                 unsafe { let _ = wv_tz.Navigate(PCWSTR(u.as_ptr())); }
             }
             push_chrome_state(&st_tz.borrow());
-        });
+        }) {
+            if let Some(live) = st_cb.borrow_mut().live_tabs.get_mut(&aid) {
+                live._cdp_target_receiver = receiver;
+            }
+        }
     }) {
         if is_private {
             state.borrow_mut().guard.pause(&format!("无痕容器初始化失败（{}），已阻止联网", err));

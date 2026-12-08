@@ -13,11 +13,24 @@
 //!      0ms WebResourceRequested filter.
 //! - Never count a shield as verified green before the in-engine self-test completes!
 
+use crate::cli::is_canonical_uuid;
 use crate::rules::is_private_or_loopback_host;
 use crate::tz_alias::same_tz;
 use serde::{Deserialize, Serialize};
 
 pub const PINNED_LANGUAGE: &str = "en-US";
+
+/// Chromium's W3C mDNS ICE host obfuscation (`<canonical-uuid>.local`) conceals real LAN IPs
+/// with a random per-connection UUIDv4 (zero IP/hostname bits). Real private IPs and non-UUID
+/// `.local` hostnames (e.g. `my-pc.local`) remain flagged as leaks.
+pub fn is_mdns_obfuscated_ice_host(candidate_ip: &str) -> bool {
+    let clean = candidate_ip.trim().trim_end_matches('.').to_ascii_lowercase();
+    clean.strip_suffix(".local").is_some_and(is_canonical_uuid)
+}
+
+pub fn is_leaked_ice_candidate(ip: &str) -> bool {
+    !is_mdns_obfuscated_ice_host(ip) && is_private_or_loopback_host(ip)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SelfTestReport {
@@ -34,15 +47,40 @@ pub struct SelfTestReport {
 }
 
 impl SelfTestReport {
-    /// Evaluate leaked IPs conservatively: if raw candidates contain any private/loopback IPv4/IPv6
-    /// OR `webrtc_local_ip_leaked` was flagged in-page, consider WebRTC NOT verified safe.
+    /// Evaluate leaked IPs conservatively: flag any raw private/loopback/link-local IP or non-UUID
+    /// hostname (allowing only Chromium's randomized W3C `<uuid>.local` mDNS concealment tokens).
     pub fn has_webrtc_leak(&self) -> bool {
         if self.webrtc_local_ip_leaked {
             return true;
         }
         self.ice_candidate_ips
             .iter()
-            .any(|ip| is_private_or_loopback_host(ip))
+            .any(|ip| is_leaked_ice_candidate(ip))
+    }
+
+    pub fn failure_summary(&self, expected_timezone: &str) -> Vec<String> {
+        let mut issues = Vec::new();
+        if expected_timezone.is_empty() || !same_tz(&self.timezone, expected_timezone) {
+            issues.push(format!("主时区={}≠{}", self.timezone, expected_timezone));
+        }
+        if expected_timezone.is_empty() || !same_tz(&self.worker_timezone, expected_timezone) {
+            issues.push(format!("Worker时区={}≠{}", self.worker_timezone, expected_timezone));
+        }
+        if self.language != PINNED_LANGUAGE {
+            issues.push(format!("语言={}≠{}", self.language, PINNED_LANGUAGE));
+        }
+        let locale_ok = self.intl_locale.is_empty()
+            || self.intl_locale.to_ascii_lowercase().starts_with("en-us");
+        if !locale_ok {
+            issues.push(format!("区域={}", self.intl_locale));
+        }
+        if self.has_webrtc_leak() {
+            issues.push(format!("WebRTC候选={:?}", self.ice_candidate_ips));
+        }
+        if !self.local_port_scan_blocked {
+            issues.push("本地端口探测未拦截".to_string());
+        }
+        issues
     }
 
     pub fn is_coherent(&self, expected_timezone: &str) -> bool {
@@ -363,7 +401,7 @@ pub fn evaluate_smoke_payload(
         .unwrap_or_default()
         .to_string();
 
-    let leaked = ice_ips.iter().any(|ip| is_private_or_loopback_host(ip));
+    let leaked = ice_ips.iter().any(|ip| is_leaked_ice_candidate(ip));
     let report = SelfTestReport {
         timezone: tz.clone(),
         worker_timezone: worker_tz.clone(),
@@ -477,6 +515,22 @@ mod tests {
         };
         assert!(report.has_webrtc_leak());
         assert!(!report.is_coherent("America/New_York"));
+
+        // Chromium's random UUIDv4 mDNS concealment token (`<uuid>.local`) is NOT a local IP leak,
+        // while a non-UUID hostname (`my-pc.local`) or any private IP MUST still fail closed.
+        let mdns_report = SelfTestReport {
+            ice_candidate_ips: vec!["d3599ab8-fc3d-463b-a66a-f0fe574dc083.local".to_string()],
+            ..report.clone()
+        };
+        assert!(!mdns_report.has_webrtc_leak());
+        assert!(mdns_report.is_coherent("America/New_York"));
+
+        let host_local_report = SelfTestReport {
+            ice_candidate_ips: vec!["desktop-home.local".to_string()],
+            ..report
+        };
+        assert!(host_local_report.has_webrtc_leak());
+        assert!(!host_local_report.is_coherent("America/New_York"));
     }
 
     #[test]

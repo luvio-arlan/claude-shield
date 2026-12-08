@@ -67,3 +67,8 @@ jobs:
       - name: Run Single Quality Gate (Windows)
         shell: pwsh
         run: ./scripts/check.ps1
+
+      - name: Live Edge WebView2 Self-Test (6/6 Shields Proof)
+        shell: pwsh
+        run: |
+          cargo run --manifest-path windows/aegis/Cargo.toml -- --self-test --tz America/New_York

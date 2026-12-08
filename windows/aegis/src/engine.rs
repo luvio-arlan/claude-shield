@@ -188,7 +188,8 @@ pub mod win_webview {
     use std::rc::Rc;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-        ICoreWebView2DevToolsProtocolEventReceivedEventArgs, ICoreWebView2Environment,
+        ICoreWebView2DevToolsProtocolEventReceivedEventArgs,
+        ICoreWebView2DevToolsProtocolEventReceiver, ICoreWebView2Environment,
         ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions, ICoreWebView2Settings4,
         ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2_11,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
@@ -361,14 +362,18 @@ pub mod win_webview {
     /// 2. Subscribe to `Target.attachedToTarget` and push `Emulation.setTimezoneOverride` to every
     ///    child session (Web Workers / iframes) via `ICoreWebView2_11::CallDevToolsProtocolMethodForSession`
     /// 3. `Target.setAutoAttach` (`autoAttach: true, waitForDebuggerOnStart: false, flatten: true`)
-    pub fn pin_cdp_timezone<F>(webview: &ICoreWebView2, timezone: &str, on_done: F) -> Result<(), String>
+    pub fn pin_cdp_timezone<F>(
+        webview: &ICoreWebView2,
+        timezone: &str,
+        on_done: F,
+    ) -> Result<Option<ICoreWebView2DevToolsProtocolEventReceiver>, String>
     where
         F: FnOnce(Result<(), String>) + 'static,
     {
         let tz_params_str = cdp_set_timezone_params(timezone);
         let tz_method = HSTRING::from("Emulation.setTimezoneOverride");
         let tz_params = HSTRING::from(&tz_params_str);
-        attach_child_target_timezone_pin(webview, &tz_params_str);
+        let receiver = attach_child_target_timezone_pin(webview, &tz_params_str);
         let webview_clone = webview.clone();
         let done_cb = RefCell::new(Some(on_done));
 
@@ -417,18 +422,21 @@ pub mod win_webview {
                     PCWSTR(tz_params.as_ptr()),
                     &tz_handler,
                 )
-                .map_err(|e| format!("CallDevToolsProtocolMethod failed: {}", e))
+                .map_err(|e| format!("CallDevToolsProtocolMethod failed: {}", e))?;
         }
+        Ok(receiver)
     }
 
-    fn attach_child_target_timezone_pin(webview: &ICoreWebView2, tz_params_json: &str) {
-        let Ok(wv11) = webview.cast::<ICoreWebView2_11>() else {
-            return;
-        };
+    fn attach_child_target_timezone_pin(
+        webview: &ICoreWebView2,
+        tz_params_json: &str,
+    ) -> Option<ICoreWebView2DevToolsProtocolEventReceiver> {
+        let wv11 = webview.cast::<ICoreWebView2_11>().ok()?;
         let event_name = HSTRING::from("Target.attachedToTarget");
-        let Ok(receiver) = (unsafe { webview.GetDevToolsProtocolEventReceiver(PCWSTR(event_name.as_ptr())) }) else {
-            return;
-        };
+        let receiver = unsafe {
+            webview.GetDevToolsProtocolEventReceiver(PCWSTR(event_name.as_ptr()))
+        }
+        .ok()?;
         let tz_params = HSTRING::from(tz_params_json);
         let tz_method = HSTRING::from("Emulation.setTimezoneOverride");
         let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(
@@ -456,8 +464,11 @@ pub mod win_webview {
         ));
         let mut token = 0i64;
         unsafe {
-            let _ = receiver.add_DevToolsProtocolEventReceived(&handler, &mut token);
+            receiver
+                .add_DevToolsProtocolEventReceived(&handler, &mut token)
+                .ok()?;
         }
+        Some(receiver)
     }
 
     /// Attach the 0ms `WebResourceRequested` content blocker to `webview`.

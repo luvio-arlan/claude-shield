@@ -379,9 +379,15 @@ impl AegisGuardState {
         }
         let expected_tz = self.active_timezone.clone().unwrap_or_default();
         let coherent = report.is_coherent(&expected_tz);
+        let detail = if !coherent && !expected_tz.is_empty() {
+            let issues = report.failure_summary(&expected_tz).join("；");
+            Some(format!("环境一致性自检未通过（{}），已暂停联网以保护隐私", issues))
+        } else {
+            None
+        };
         self.integrity.self_test = Some(report);
-        if !coherent && !expected_tz.is_empty() {
-            return self.pause("环境一致性自检未通过（时区、语言、WebRTC 或本地防探测未对齐），已暂停联网以保护隐私");
+        if let Some(msg) = detail {
+            return self.pause(&msg);
         }
         GuardAction::None
     }

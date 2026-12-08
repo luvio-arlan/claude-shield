@@ -362,8 +362,10 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
                 "https://aegis.invalid/__aegis_self_test" in _read(WIN_AEGIS_DIR / "win_smoke.rs")
                 and "NavigateToString" not in _read(WIN_AEGIS_DIR / "win_smoke.rs")
                 and "Target.attachedToTarget" in _read(WIN_AEGIS_DIR / "engine.rs")
-                and "CallDevToolsProtocolMethodForSession" in _read(WIN_AEGIS_DIR / "engine.rs"),
-                "Serve Windows Aegis self-test on synthetic https://aegis.invalid/ origin (not opaque NavigateToString) and push CDP timezone to attached child worker sessions.",
+                and "CallDevToolsProtocolMethodForSession" in _read(WIN_AEGIS_DIR / "engine.rs")
+                and "is_mdns_obfuscated_ice_host" in _read(WIN_AEGIS_DIR / "self_test.rs")
+                and "--self-test" in _read(WIN_INSTALLER_DIR / "e2e-smoke.ps1"),
+                "Serve Windows Aegis self-test on synthetic https://aegis.invalid/ origin, keep CDP receiver alive, allow W3C <uuid>.local mDNS tokens (still blocking raw IPs & non-UUID .local), and verify live 6/6 in e2e-smoke.ps1.",
             ),
         ]
         for code, ok, fix in parity_checks:

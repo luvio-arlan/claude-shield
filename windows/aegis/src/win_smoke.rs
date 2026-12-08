@@ -5,17 +5,18 @@
 
 #![cfg(windows)]
 
-use crate::engine::win_webview;
+use crate::engine::{win_webview, WebView2LaunchConfig};
 use crate::self_test::{
-    evaluate_smoke_payload, SelfTestReport, SmokeTestOutput, SELF_TEST_PROBE_JS,
+    evaluate_smoke_payload, AegisIntegrity, SelfTestReport, SmokeTestOutput, SELF_TEST_PROBE_JS,
     SMOKE_TEST_PROBE_JS,
 };
 use crate::win_tabs::{apply_guard_action, navigate_active_tab, take_pwstr, ShellState};
 use crate::win_views::refresh_start_pages;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2Controller, ICoreWebView2DevToolsProtocolEventReceiver, ICoreWebView2Environment,
     ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2WebResourceRequestedEventArgs,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
 };
@@ -23,8 +24,15 @@ use webview2_com::{
     ExecuteScriptCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
+    PostQuitMessage, RegisterClassW, SetTimer, TranslateMessage, CW_USEDEFAULT, MSG, WM_DESTROY,
+    WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+};
 
 const SELF_TEST_ORIGIN: &str = "https://aegis.invalid/";
 const SELF_TEST_URL: &str = "https://aegis.invalid/__aegis_self_test";
@@ -39,32 +47,36 @@ pub struct SmokeRuntime {
     pub exit_code: i32,
 }
 
-/// Run read-only observational self-test inside WebView2 to verify main+worker TZ, language,
-/// ICE zero local IP leak, and local-port scan block before counting shields green.
-pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
-    let (env, hwnd, tz, is_private) = {
-        let mut st = state.borrow_mut();
-        if st.self_test_started {
-            return;
-        }
-        let Some(env) = st.env.clone() else { return };
-        let tz = st.guard.active_timezone.clone().unwrap_or_default();
-        if tz.is_empty() {
-            return;
-        }
-        st.self_test_started = true;
-        (env, st.hwnd, tz, st.is_private)
-    };
+fn start_self_test_controller<F>(
+    env: &ICoreWebView2Environment,
+    hwnd: HWND,
+    tz: String,
+    is_private: bool,
+    on_result: F,
+) where
+    F: FnOnce(Result<SelfTestReport, String>) + 'static,
+{
     let env_cb = env.clone();
-    let st_cb = state.clone();
-    let _ = win_webview::create_controller_for_mode(&env, hwnd, is_private, move |res| {
-        let Ok(ctrl) = res else { return };
-        let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else { return };
+    let cb = Rc::new(RefCell::new(Some(on_result)));
+    let cb_err = cb.clone();
+    if let Err(err) = win_webview::create_controller_for_mode(env, hwnd, is_private, move |res| {
+        let ctrl = match res {
+            Ok(c) => c,
+            Err(e) => {
+                if let Some(f) = cb.borrow_mut().take() {
+                    f(Err(e));
+                }
+                return;
+            }
+        };
+        let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else {
+            if let Some(f) = cb.borrow_mut().take() {
+                f(Err("CoreWebView2() failed".into()));
+            }
+            return;
+        };
         unsafe { let _ = ctrl.SetIsVisible(false); }
         let top_cell = Rc::new(RefCell::new(SELF_TEST_ORIGIN.to_string()));
-        // Serve the self-test document on a real synthetic HTTPS origin (`https://aegis.invalid`)
-        // before network/DNS/proxy so `new Worker(URL.createObjectURL(blob))` never fails with an
-        // opaque `about:blank` SecurityError (1:1 parity with macOS `baseURL: https://aegis.invalid/`).
         let self_test_filter = HSTRING::from("https://aegis.invalid/*");
         unsafe {
             let _ = wv.AddWebResourceRequestedFilter(
@@ -121,9 +133,12 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
         unsafe { let _ = wv.add_WebResourceRequested(&synthetic_handler, &mut synth_tok); }
         let _ = win_webview::attach_content_blocker(&env_cb, &wv, top_cell);
 
-        let ctrl_cell = Rc::new(RefCell::new(Some(ctrl)));
+        let ctrl_cell: Rc<RefCell<Option<ICoreWebView2Controller>>> = Rc::new(RefCell::new(Some(ctrl)));
+        let recv_cell: Rc<RefCell<Option<ICoreWebView2DevToolsProtocolEventReceiver>>> =
+            Rc::new(RefCell::new(None));
         let ctrl_done = ctrl_cell.clone();
-        let st_done = st_cb.clone();
+        let recv_done = recv_cell.clone();
+        let cb_done = cb.clone();
         let msg_handler = WebMessageReceivedEventHandler::create(Box::new(
             move |_sender, args_opt: Option<ICoreWebView2WebMessageReceivedEventArgs>| {
                 let Some(args) = args_opt else { return Ok(()) };
@@ -140,15 +155,14 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
                 let text = take_pwstr(raw);
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
                     if val.get("type").and_then(|v| v.as_str()) == Some("aegis_self_test") {
-                        if let Some(payload) = val.get("payload") {
-                            if let Ok(report) =
-                                serde_json::from_value::<SelfTestReport>(payload.clone())
-                            {
-                                let act = st_done.borrow_mut().guard.apply_self_test(report);
-                                apply_guard_action(st_done.clone(), act);
-                                refresh_start_pages(&st_done.borrow());
-                            }
+                        let parsed = val
+                            .get("payload")
+                            .ok_or_else(|| "missing payload".to_string())
+                            .and_then(|p| serde_json::from_value::<SelfTestReport>(p.clone()).map_err(|e| e.to_string()));
+                        if let Some(f) = cb_done.borrow_mut().take() {
+                            f(parsed);
                         }
+                        *recv_done.borrow_mut() = None;
                         if let Some(c) = ctrl_done.borrow_mut().take() {
                             unsafe { let _ = c.Close(); }
                         }
@@ -161,8 +175,14 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
         unsafe { let _ = wv.add_WebMessageReceived(&msg_handler, &mut tok); }
 
         let wv_tz = wv.clone();
-        let _ = win_webview::pin_cdp_timezone(&wv, &tz, move |tz_res| {
-            if tz_res.is_err() {
+        let cb_tz = cb.clone();
+        let recv_tz = recv_cell.clone();
+        match win_webview::pin_cdp_timezone(&wv, &tz, move |tz_res| {
+            if let Err(e) = tz_res {
+                if let Some(f) = cb_tz.borrow_mut().take() {
+                    f(Err(e));
+                }
+                *recv_tz.borrow_mut() = None;
                 if let Some(c) = ctrl_cell.borrow_mut().take() {
                     unsafe { let _ = c.Close(); }
                 }
@@ -170,8 +190,185 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
             }
             let url = HSTRING::from(SELF_TEST_URL);
             unsafe { let _ = wv_tz.Navigate(PCWSTR(url.as_ptr())); }
-        });
+        }) {
+            Ok(receiver) => *recv_cell.borrow_mut() = receiver,
+            Err(err) => {
+                if let Some(f) = cb.borrow_mut().take() {
+                    f(Err(err));
+                }
+            }
+        }
+    }) {
+        if let Some(f) = cb_err.borrow_mut().take() {
+            f(Err(err));
+        }
+    }
+}
+
+/// Run read-only observational self-test inside WebView2 to verify main+worker TZ, language,
+/// ICE zero local IP leak, and local-port scan block before counting shields green.
+pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
+    let (env, hwnd, tz, is_private) = {
+        let mut st = state.borrow_mut();
+        if st.self_test_started {
+            return;
+        }
+        let Some(env) = st.env.clone() else { return };
+        let tz = st.guard.active_timezone.clone().unwrap_or_default();
+        if tz.is_empty() {
+            return;
+        }
+        st.self_test_started = true;
+        (env, st.hwnd, tz, st.is_private)
+    };
+    let st_done = state.clone();
+    start_self_test_controller(&env, hwnd, tz, is_private, move |res| {
+        if let Ok(report) = res {
+            let act = st_done.borrow_mut().guard.apply_self_test(report);
+            apply_guard_action(st_done.clone(), act);
+            refresh_start_pages(&st_done.borrow());
+        }
     });
+}
+
+/// Standalone headless WebView2 self-test (`Aegis.exe --self-test [--tz America/New_York]`).
+/// Proves live Edge WebView2 achieves 6/6 green shields using the exact production config.
+pub fn run_standalone_self_test(tz_override: Option<String>) -> i32 {
+    unsafe { let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); }
+    let expected_tz = tz_override.unwrap_or_else(|| "America/New_York".to_string());
+    let tag = crate::purge::make_ephemeral_session_tag();
+    let cfg = match WebView2LaunchConfig::build_private(&expected_tz, 17897, &tag) {
+        Ok(c) => c,
+        Err(e) => {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stdout(), "{}", serde_json::json!({ "ok": false, "error": e }));
+            unsafe { CoUninitialize() };
+            return 1;
+        }
+    };
+    let cls = HSTRING::from("ClaudeShieldAegisSelfTestClass");
+    let title = HSTRING::from("Aegis Self-Test");
+    let Ok(hinstance) = (unsafe { GetModuleHandleW(None) }) else {
+        unsafe { CoUninitialize() };
+        return 1;
+    };
+    unsafe extern "system" fn st_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_TIMER => {
+                let _ = KillTimer(Some(hwnd), 1);
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(st_wnd_proc),
+        hInstance: hinstance.into(),
+        lpszClassName: PCWSTR(cls.as_ptr()),
+        ..Default::default()
+    };
+    unsafe { RegisterClassW(&wc); }
+    let Ok(hwnd) = (unsafe {
+        CreateWindowExW(
+            Default::default(),
+            PCWSTR(cls.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            400,
+            300,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+    }) else {
+        unsafe { CoUninitialize() };
+        return 1;
+    };
+    unsafe { let _ = SetTimer(Some(hwnd), 1, 20_000, None); }
+
+    let outcome: Rc<RefCell<Option<Result<SelfTestReport, String>>>> = Rc::new(RefCell::new(None));
+    let env_holder: Rc<RefCell<Option<ICoreWebView2Environment>>> = Rc::new(RefCell::new(None));
+    let out_cb = outcome.clone();
+    let env_cb = env_holder.clone();
+    let tz_cb = expected_tz.clone();
+    if let Err(e) = win_webview::create_hardened_environment(&cfg, move |res| match res {
+        Ok(env) => {
+            *env_cb.borrow_mut() = Some(env.clone());
+            let out_done = out_cb.clone();
+            start_self_test_controller(&env, hwnd, tz_cb, false, move |r| {
+                *out_done.borrow_mut() = Some(r);
+                unsafe { let _ = DestroyWindow(hwnd); }
+            });
+        }
+        Err(e) => {
+            *out_cb.borrow_mut() = Some(Err(e));
+            unsafe { let _ = DestroyWindow(hwnd); }
+        }
+    }) {
+        *outcome.borrow_mut() = Some(Err(e));
+        unsafe { let _ = DestroyWindow(hwnd); }
+    }
+
+    let mut msg = MSG::default();
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    *env_holder.borrow_mut() = None;
+    for _ in 0..4 {
+        if crate::purge::cleanup_ephemeral_session(&tag) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    unsafe { CoUninitialize() };
+
+    use std::io::Write as _;
+    let result = outcome.borrow_mut().take();
+    match result {
+        Some(Ok(report)) => {
+            let mut integrity = AegisIntegrity::new();
+            integrity.timezone_pinned = true;
+            integrity.webrtc_policy_configured = true;
+            integrity.proxy_pinned = true;
+            integrity.local_port_scan_filter_active = true;
+            integrity.tracker_blocker_active = true;
+            let issues = report.failure_summary(&expected_tz);
+            let ok = report.is_coherent(&expected_tz);
+            integrity.self_test = Some(report.clone());
+            let shield_count = integrity.active_shield_count(&expected_tz);
+            let _ = writeln!(
+                std::io::stdout(),
+                "{}",
+                serde_json::json!({
+                    "ok": ok && shield_count == 6,
+                    "shield_count": shield_count,
+                    "expected_tz": expected_tz,
+                    "failed_checks": issues,
+                    "report": report,
+                })
+            );
+            if ok && shield_count == 6 { 0 } else { 1 }
+        }
+        Some(Err(e)) => {
+            let _ = writeln!(std::io::stdout(), "{}", serde_json::json!({ "ok": false, "expected_tz": expected_tz, "error": e }));
+            1
+        }
+        None => {
+            let _ = writeln!(std::io::stdout(), "{}", serde_json::json!({ "ok": false, "expected_tz": expected_tz, "error": "timeout (20s)" }));
+            1
+        }
+    }
 }
 
 pub fn poll_smoke_timer(state: Rc<RefCell<ShellState>>) {

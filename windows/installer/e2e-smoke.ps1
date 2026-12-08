@@ -132,7 +132,20 @@ try {
 } finally {
     Remove-Item -LiteralPath $purgeOut -Force -ErrorAction SilentlyContinue
 }
-Write-Host "  OK: core runtime/defenses & Aegis.exe --purge-store verified"
+$selfTestOut = Join-Path $env:TEMP "aegis-selftest-e2e-$PID.json"
+Remove-Item -LiteralPath $selfTestOut -Force -ErrorAction SilentlyContinue
+try {
+    $stProc = Start-Process -FilePath $aegisExe `
+        -ArgumentList @('--self-test', '--tz', 'America/New_York') `
+        -RedirectStandardOutput $selfTestOut -Wait -PassThru
+    $stRaw = if (Test-Path -LiteralPath $selfTestOut) { Get-Content -LiteralPath $selfTestOut -Raw } else { '' }
+    Assert-True ($stProc.ExitCode -eq 0) "Aegis.exe --self-test exited $($stProc.ExitCode): $stRaw"
+    $stObj = $stRaw | ConvertFrom-Json
+    Assert-True ($stObj.ok -eq $true -and $stObj.shield_count -eq 6) "Aegis.exe --self-test did not pass 6/6: $stRaw"
+} finally {
+    Remove-Item -LiteralPath $selfTestOut -Force -ErrorAction SilentlyContinue
+}
+Write-Host "  OK: core runtime/defenses, Aegis.exe --purge-store & live Edge WebView2 6/6 --self-test verified"
 
 Write-Host "[E2E 7/8] Proving silent in-place upgrade over existing install & running firewall service..."
 $upgProc = Start-Process -FilePath $SetupPath -ArgumentList '/S' -Wait -PassThru

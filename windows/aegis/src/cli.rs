@@ -28,6 +28,9 @@ pub enum LaunchMode {
         settle_secs: f64,
         private: bool,
     },
+    SelfTest {
+        tz: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,11 +97,28 @@ where
     let mut purge_uuid: Option<String> = None;
     let mut smoke_url: Option<String> = None;
     let mut smoke_settle: f64 = 0.0;
+    let mut self_test = false;
+    let mut self_test_tz: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
         match arg {
+            "--self-test" => {
+                self_test = true;
+                i += 1;
+            }
+            "--tz" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| CliError::new("--tz requires an IANA timezone"))?;
+                let trimmed = val.trim();
+                if trimmed.is_empty() || !crate::engine::is_safe_timezone_id(trimmed) {
+                    return Err(CliError::new(format!("invalid timezone: {}", trimmed)));
+                }
+                self_test_tz = Some(trimmed.to_string());
+                i += 2;
+            }
             "--private" => {
                 private = true;
                 i += 1;
@@ -171,6 +191,15 @@ where
                 }
             }
         }
+    }
+
+    if self_test {
+        if purge_uuid.is_some() || smoke_url.is_some() {
+            return Err(CliError::new(
+                "--self-test cannot be combined with --purge-store or --smoke-test",
+            ));
+        }
+        return Ok(LaunchMode::SelfTest { tz: self_test_tz });
     }
 
     if let Some(store_uuid) = purge_uuid {
