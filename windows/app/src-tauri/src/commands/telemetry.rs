@@ -187,7 +187,8 @@ pub async fn launch_desktop(
     skip_gate: Option<bool>,
     verified_ip: Option<String>,
 ) -> Reply<guard::LaunchDesktopOutcome> {
-    let ip = if skip_gate == Some(true) {
+    let freshly_verified = skip_gate != Some(true);
+    let ip = if !freshly_verified {
         verified_ip
     } else {
         let gate = engine.gate(false).await?;
@@ -201,5 +202,12 @@ pub async fn launch_desktop(
         }
         Some(gate.proxy_ip)
     };
-    blocking(move || guard::spawn_hardened_claude_desktop(&config(), ip.as_deref())).await
+    blocking(move || {
+        let cfg = config();
+        if freshly_verified && cfg.gate_enabled && ip.as_deref() == Some(cfg.expected_ip.as_str()) {
+            let _ = core::gate_ipc::ensure_gate_open_after_verified_exit(&cfg, "launch_verified");
+        }
+        guard::spawn_hardened_claude_desktop(&cfg, ip.as_deref())
+    })
+    .await
 }

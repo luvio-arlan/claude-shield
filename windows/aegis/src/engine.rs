@@ -138,6 +138,17 @@ pub fn cdp_auto_attach_params() -> String {
     .to_string()
 }
 
+/// Extract attached child target `sessionId` from a CDP `Target.attachedToTarget` event payload.
+pub fn extract_cdp_attached_session_id(event_json: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(event_json)
+        .ok()?
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
 /// Set `TZ` environment variable before WebView2 environment creation so child utility/renderer
 /// processes start with the pinned timezone even prior to CDP attachment.
 pub fn pin_process_timezone_env(timezone: &str) {
@@ -177,14 +188,16 @@ pub mod win_webview {
     use std::rc::Rc;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-        ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
-        ICoreWebView2Settings4, ICoreWebView2WebResourceRequestedEventArgs,
+        ICoreWebView2DevToolsProtocolEventReceivedEventArgs, ICoreWebView2Environment,
+        ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions, ICoreWebView2Settings4,
+        ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2_11,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
     };
     use webview2_com::{
         CallDevToolsProtocolMethodCompletedHandler, CoreWebView2EnvironmentOptions,
         CreateCoreWebView2ControllerCompletedHandler,
-        CreateCoreWebView2EnvironmentCompletedHandler, WebResourceRequestedEventHandler,
+        CreateCoreWebView2EnvironmentCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
+        WebResourceRequestedEventHandler,
     };
     use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::HWND;
@@ -344,15 +357,18 @@ pub mod win_webview {
     }
 
     /// Pin Chromium/Blink C++ timezone via CDP BEFORE first navigation:
-    /// 1. `Emulation.setTimezoneOverride` (`{"timezoneId": "<target_tz>"}`)
-    /// 2. `Target.setAutoAttach` (`autoAttach: true, waitForDebuggerOnStart: false, flatten: true`)
-    ///    so iframes & Web Workers inherit the exact timezone override without any JS shims.
+    /// 1. `Emulation.setTimezoneOverride` (`{"timezoneId": "<target_tz>"}`) on the page session
+    /// 2. Subscribe to `Target.attachedToTarget` and push `Emulation.setTimezoneOverride` to every
+    ///    child session (Web Workers / iframes) via `ICoreWebView2_11::CallDevToolsProtocolMethodForSession`
+    /// 3. `Target.setAutoAttach` (`autoAttach: true, waitForDebuggerOnStart: false, flatten: true`)
     pub fn pin_cdp_timezone<F>(webview: &ICoreWebView2, timezone: &str, on_done: F) -> Result<(), String>
     where
         F: FnOnce(Result<(), String>) + 'static,
     {
+        let tz_params_str = cdp_set_timezone_params(timezone);
         let tz_method = HSTRING::from("Emulation.setTimezoneOverride");
-        let tz_params = HSTRING::from(cdp_set_timezone_params(timezone));
+        let tz_params = HSTRING::from(&tz_params_str);
+        attach_child_target_timezone_pin(webview, &tz_params_str);
         let webview_clone = webview.clone();
         let done_cb = RefCell::new(Some(on_done));
 
@@ -402,6 +418,45 @@ pub mod win_webview {
                     &tz_handler,
                 )
                 .map_err(|e| format!("CallDevToolsProtocolMethod failed: {}", e))
+        }
+    }
+
+    fn attach_child_target_timezone_pin(webview: &ICoreWebView2, tz_params_json: &str) {
+        let Ok(wv11) = webview.cast::<ICoreWebView2_11>() else {
+            return;
+        };
+        let event_name = HSTRING::from("Target.attachedToTarget");
+        let Ok(receiver) = (unsafe { webview.GetDevToolsProtocolEventReceiver(PCWSTR(event_name.as_ptr())) }) else {
+            return;
+        };
+        let tz_params = HSTRING::from(tz_params_json);
+        let tz_method = HSTRING::from("Emulation.setTimezoneOverride");
+        let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(
+            move |_sender, args_opt: Option<ICoreWebView2DevToolsProtocolEventReceivedEventArgs>| {
+                let Some(args) = args_opt else { return Ok(()) };
+                let mut raw = PWSTR::null();
+                if unsafe { args.ParameterObjectAsJson(&mut raw) }.is_err() || raw.is_null() {
+                    return Ok(());
+                }
+                let json = unsafe { raw.to_string().unwrap_or_default() };
+                unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(raw.0 as *const _)) };
+                if let Some(session_id) = extract_cdp_attached_session_id(&json) {
+                    let sid = HSTRING::from(session_id);
+                    unsafe {
+                        let _ = wv11.CallDevToolsProtocolMethodForSession(
+                            PCWSTR(sid.as_ptr()),
+                            PCWSTR(tz_method.as_ptr()),
+                            PCWSTR(tz_params.as_ptr()),
+                            None,
+                        );
+                    }
+                }
+                Ok(())
+            },
+        ));
+        let mut token = 0i64;
+        unsafe {
+            let _ = receiver.add_DevToolsProtocolEventReceived(&handler, &mut token);
         }
     }
 
@@ -497,6 +552,11 @@ mod tests {
         assert_eq!(attach_json["autoAttach"], true);
         assert_eq!(attach_json["waitForDebuggerOnStart"], false);
         assert_eq!(attach_json["flatten"], true);
+        assert_eq!(
+            extract_cdp_attached_session_id(r#"{"sessionId":"ABC-123","targetInfo":{"type":"worker"}}"#).as_deref(),
+            Some("ABC-123")
+        );
+        assert_eq!(extract_cdp_attached_session_id(r#"{"sessionId":"  "}"#), None);
     }
 
     #[test]

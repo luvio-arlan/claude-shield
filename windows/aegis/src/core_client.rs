@@ -141,9 +141,12 @@ impl CoreClient {
         self.run_json::<AegisGateStateModel>(&["gate-control", "status", "--json"], self.timeout)
     }
 
-    /// Send control command (`open`, `trip`, `freeze`, `pause`) to the 0ms gate daemon.
-    pub fn control_gate(&self, action: &str, reason: &str) -> bool {
-        self.run_json::<AegisGateStateModel>(&["gate-control", action, "--reason", reason, "--json"], self.timeout).is_some()
+    /// Send control command (`open_auto`, `trip`, `freeze`, `pause`) to the 0ms gate daemon.
+    pub fn control_gate(&self, action: &str, reason: &str) -> Option<AegisGateStateModel> {
+        self.run_json::<AegisGateStateModel>(
+            &["gate-control", action, "--reason", reason, "--json"],
+            self.timeout,
+        )
     }
 
     /// Notify core whether Aegis is running (`aegis-mark-running` / `aegis mark-running`).

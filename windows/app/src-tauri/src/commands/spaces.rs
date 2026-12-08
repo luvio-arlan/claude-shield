@@ -19,7 +19,7 @@ pub async fn upsert_profile(
     mihomo_group: Option<String>,
     mihomo_node: Option<String>,
 ) -> Reply<ProfileActionOutcome> {
-    blocking(move || {
+    let out = blocking(move || {
         let cfg = config();
         if let Err(message) = space_exit::guard_upsert(&cfg, id.as_deref(), &expected_ip) {
             return ProfileActionOutcome {
@@ -42,7 +42,11 @@ pub async fn upsert_profile(
             },
         )
     })
-    .await
+    .await?;
+    if out.ok {
+        crate::watchers::kick(false);
+    }
+    Ok(out)
 }
 #[tauri::command]
 pub async fn switch_profile(id: String) -> Reply<ProfileActionOutcome> {
@@ -81,7 +85,7 @@ pub async fn purify_execute(
     preserve_cli_assets: bool,
     preserve_aegis_bookmarks: bool,
 ) -> Reply<PurifyExecutionReport> {
-    blocking(move || {
+    let report = blocking(move || {
         space_purify_exec::execute_space_purify(
             &config(),
             &PurifyOptions {
@@ -91,5 +95,7 @@ pub async fn purify_execute(
             },
         )
     })
-    .await
+    .await?;
+    crate::watchers::kick(false);
+    Ok(report)
 }

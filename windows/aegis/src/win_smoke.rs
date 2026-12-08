@@ -11,13 +11,23 @@ use crate::self_test::{
     SMOKE_TEST_PROBE_JS,
 };
 use crate::win_tabs::{apply_guard_action, navigate_active_tab, take_pwstr, ShellState};
+use crate::win_views::refresh_start_pages;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2WebMessageReceivedEventArgs;
-use webview2_com::{ExecuteScriptCompletedHandler, WebMessageReceivedEventHandler};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2WebResourceRequestedEventArgs,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+};
+use webview2_com::{
+    ExecuteScriptCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+const SELF_TEST_ORIGIN: &str = "https://aegis.invalid/";
+const SELF_TEST_URL: &str = "https://aegis.invalid/__aegis_self_test";
 
 pub struct SmokeRuntime {
     pub target_url: String,
@@ -51,7 +61,64 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
         let Ok(ctrl) = res else { return };
         let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else { return };
         unsafe { let _ = ctrl.SetIsVisible(false); }
-        let top_cell = Rc::new(RefCell::new("https://aegis.invalid/".to_string()));
+        let top_cell = Rc::new(RefCell::new(SELF_TEST_ORIGIN.to_string()));
+        // Serve the self-test document on a real synthetic HTTPS origin (`https://aegis.invalid`)
+        // before network/DNS/proxy so `new Worker(URL.createObjectURL(blob))` never fails with an
+        // opaque `about:blank` SecurityError (1:1 parity with macOS `baseURL: https://aegis.invalid/`).
+        let self_test_filter = HSTRING::from("https://aegis.invalid/*");
+        unsafe {
+            let _ = wv.AddWebResourceRequestedFilter(
+                PCWSTR(self_test_filter.as_ptr()),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            );
+        }
+        let env_st = env_cb.clone();
+        let self_test_html = format!(
+            "<!doctype html><html><body><script>{}</script></body></html>",
+            SELF_TEST_PROBE_JS
+        );
+        let synthetic_handler = WebResourceRequestedEventHandler::create(Box::new(
+            move |_sender, args_opt: Option<ICoreWebView2WebResourceRequestedEventArgs>| {
+                let Some(args) = args_opt else { return Ok(()) };
+                let Ok(req) = (unsafe { args.Request() }) else { return Ok(()) };
+                let mut uri_raw = PWSTR::null();
+                if unsafe { req.Uri(&mut uri_raw) }.is_err() || uri_raw.is_null() {
+                    return Ok(());
+                }
+                let uri = take_pwstr(uri_raw);
+                if uri == SELF_TEST_URL {
+                    let stream = unsafe { SHCreateMemStream(Some(self_test_html.as_bytes())) };
+                    let phrase = HSTRING::from("OK");
+                    let headers = HSTRING::from("Content-Type: text/html; charset=utf-8");
+                    if let Ok(resp) = unsafe {
+                        env_st.CreateWebResourceResponse(
+                            stream.as_ref(),
+                            200,
+                            PCWSTR(phrase.as_ptr()),
+                            PCWSTR(headers.as_ptr()),
+                        )
+                    } {
+                        unsafe { let _ = args.SetResponse(&resp); }
+                    }
+                } else if uri.starts_with(SELF_TEST_ORIGIN) {
+                    let phrase = HSTRING::from("No Content");
+                    let headers = HSTRING::from("");
+                    if let Ok(resp) = unsafe {
+                        env_st.CreateWebResourceResponse(
+                            None,
+                            204,
+                            PCWSTR(phrase.as_ptr()),
+                            PCWSTR(headers.as_ptr()),
+                        )
+                    } {
+                        unsafe { let _ = args.SetResponse(&resp); }
+                    }
+                }
+                Ok(())
+            },
+        ));
+        let mut synth_tok = 0i64;
+        unsafe { let _ = wv.add_WebResourceRequested(&synthetic_handler, &mut synth_tok); }
         let _ = win_webview::attach_content_blocker(&env_cb, &wv, top_cell);
 
         let ctrl_cell = Rc::new(RefCell::new(Some(ctrl)));
@@ -60,6 +127,12 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
         let msg_handler = WebMessageReceivedEventHandler::create(Box::new(
             move |_sender, args_opt: Option<ICoreWebView2WebMessageReceivedEventArgs>| {
                 let Some(args) = args_opt else { return Ok(()) };
+                let mut src_raw = PWSTR::null();
+                if unsafe { args.Source(&mut src_raw) }.is_err()
+                    || !take_pwstr(src_raw).starts_with(SELF_TEST_ORIGIN)
+                {
+                    return Ok(());
+                }
                 let mut raw = PWSTR::null();
                 if unsafe { args.WebMessageAsJson(&mut raw) }.is_err() {
                     return Ok(());
@@ -73,6 +146,7 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
                             {
                                 let act = st_done.borrow_mut().guard.apply_self_test(report);
                                 apply_guard_action(st_done.clone(), act);
+                                refresh_start_pages(&st_done.borrow());
                             }
                         }
                         if let Some(c) = ctrl_done.borrow_mut().take() {
@@ -94,11 +168,8 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
                 }
                 return;
             }
-            let html = HSTRING::from(format!(
-                "<!doctype html><html><body><script>{}</script></body></html>",
-                SELF_TEST_PROBE_JS
-            ));
-            unsafe { let _ = wv_tz.NavigateToString(PCWSTR(html.as_ptr())); }
+            let url = HSTRING::from(SELF_TEST_URL);
+            unsafe { let _ = wv_tz.Navigate(PCWSTR(url.as_ptr())); }
         });
     });
 }

@@ -53,6 +53,7 @@ pub struct AegisGuardState {
     pub active_store_uuid: Option<String>,
     pub last_verified_at: Option<Instant>,
     pub phase_epoch: u64,
+    pub recovery_ticks: u32,
 }
 
 impl Default for AegisGuardState {
@@ -76,6 +77,7 @@ impl AegisGuardState {
             active_store_uuid: None,
             last_verified_at: None,
             phase_epoch: 0,
+            recovery_ticks: 0,
         }
     }
 
@@ -252,15 +254,88 @@ impl AegisGuardState {
         GuardAction::NeedsExitVerify
     }
 
+    fn profile_matches_active(&self, profiles: &AegisProfileStoreModel) -> Result<(), &'static str> {
+        let Some(expected_pid) = self.active_profile_id.as_deref() else {
+            return Err("缺少当前身份空间配置");
+        };
+        if profiles.active_profile_id != expected_pid {
+            return Err("控制台已切换身份空间，请重启 Aegis 以进入独立环境");
+        }
+        if let Some(active) = profiles.profiles.iter().find(|p| p.id == expected_pid) {
+            if self.active_timezone.as_deref() != Some(active.target_tz.as_str()) {
+                return Err("当前空间的时区设置已变更，请重启 Aegis 以重新锁定");
+            }
+        }
+        Ok(())
+    }
+
+    fn self_test_failed(&self) -> bool {
+        self.integrity
+            .self_test
+            .as_ref()
+            .zip(self.active_timezone.as_deref())
+            .is_some_and(|(report, tz)| !tz.is_empty() && !report.is_coherent(tz))
+    }
+
+    /// True only when an automatic gate cut (`tripped_drift` / `frozen_sleep`) existed BEFORE a
+    /// clean exit probe and the active space/timezone & self-test are still coherent.
+    pub fn can_auto_reopen_gate(
+        &self,
+        exit: Option<&AegisExitCheckModel>,
+        gate: Option<&AegisGateStateModel>,
+        profiles: Option<&AegisProfileStoreModel>,
+        cut_before_probe: bool,
+    ) -> bool {
+        !self.is_profile_changed()
+            && cut_before_probe
+            && !self.self_test_failed()
+            && exit.is_some_and(|e| e.ok)
+            && gate.is_some_and(|g| g.gate_port == self.active_proxy_port && g.is_auto_cut())
+            && profiles.is_some_and(|p| self.profile_matches_active(p).is_ok())
+    }
+
+    /// Background recovery cadence while `Paused` / `Reconnecting` (called every 4s).
+    /// Immediately recovers if the gate is already open, retries automatic cuts with backoff,
+    /// and never probes while explicitly `paused` or after a local self-test failure.
+    pub fn tick_recovery(&mut self, gate: Option<&AegisGateStateModel>) -> bool {
+        if !self.engine_configured
+            || self.is_profile_changed()
+            || !matches!(self.phase, GuardPhase::Paused(_) | GuardPhase::Reconnecting(_))
+            || self.self_test_failed()
+        {
+            return false;
+        }
+        if let Some(g) = gate {
+            self.known_gate_port = g.gate_port;
+            if g.gate_port == self.active_proxy_port {
+                if g.is_open() {
+                    self.recovery_ticks = 0;
+                    return true;
+                }
+                if g.running && !g.is_auto_cut() {
+                    return false;
+                }
+            }
+        }
+        self.recovery_ticks = self.recovery_ticks.saturating_add(1);
+        self.recovery_ticks == 1 || self.recovery_ticks.is_multiple_of(3)
+    }
+
     /// Apply result of an active `gate --json` probe + current gate status.
     pub fn apply_exit_check(
         &mut self,
         result: Option<AegisExitCheckModel>,
         gate: Option<AegisGateStateModel>,
+        profiles: Option<AegisProfileStoreModel>,
         start_epoch: u64,
     ) -> GuardAction {
         if self.is_profile_changed() || start_epoch != self.phase_epoch {
             return GuardAction::None;
+        }
+        if let Some(ref prof_store) = profiles {
+            if let Err(msg) = self.profile_matches_active(prof_store) {
+                return self.lock_profile_change(msg);
+            }
         }
         let Some(res) = result else {
             return self.pause("出口验证暂不可用，正在自动重试");
@@ -287,14 +362,11 @@ impl AegisGuardState {
             return self.pause("无法连接断线保护服务");
         }
 
-        if let Some(ref report) = self.integrity.self_test {
-            if let Some(ref expected_tz) = self.active_timezone {
-                if !report.is_coherent(expected_tz) {
-                    return self.pause("环境一致性自检未通过，已暂停联网以保护隐私");
-                }
-            }
+        if self.self_test_failed() {
+            return self.pause("环境一致性自检未通过，已暂停联网以保护隐私");
         }
 
+        self.recovery_ticks = 0;
         self.last_verified_at = Some(Instant::now());
         self.phase = GuardPhase::Ready;
         GuardAction::AllowNavigation
@@ -325,14 +397,9 @@ impl AegisGuardState {
             return GuardAction::None;
         }
 
-        if let (Some(prof_store), Some(expected_pid)) = (profiles, self.active_profile_id.as_deref()) {
-            if prof_store.active_profile_id != expected_pid {
-                return self.lock_profile_change("控制台已切换身份空间，请重启 Aegis 以进入独立环境");
-            }
-            if let Some(active) = prof_store.profiles.iter().find(|p| p.id == expected_pid) {
-                if self.active_timezone.as_deref() != Some(active.target_tz.as_str()) {
-                    return self.lock_profile_change("当前空间的时区设置已变更，请重启 Aegis 以重新锁定");
-                }
+        if let Some(ref prof_store) = profiles {
+            if let Err(msg) = self.profile_matches_active(prof_store) {
+                return self.lock_profile_change(msg);
             }
         }
 
@@ -435,9 +502,58 @@ mod tests {
     fn missing_gate_refuses_verified_exit() {
         let mut guard = AegisGuardState::new();
         guard.apply_runtime(Some(sample_runtime(true, true, 17897)), true, true, true);
-        let action = guard.apply_exit_check(guard.exit.clone(), None, guard.phase_epoch);
+        let action = guard.apply_exit_check(guard.exit.clone(), None, None, guard.phase_epoch);
         assert!(matches!(action, GuardAction::FreezeActiveTabs(_)));
         assert!(!guard.can_load_remote());
+    }
+
+    #[test]
+    fn auto_reopen_and_recovery_lift_purify_trip_but_never_manual_pause() {
+        let mut g = AegisGuardState::new();
+        g.apply_runtime(Some(sample_runtime(true, false, 17897)), true, true, true);
+        let clean_exit = AegisExitCheckModel {
+            ok: true,
+            error: None,
+            expected_ip: "203.0.113.10".into(),
+            proxy_ip: "203.0.113.10".into(),
+            tun_ip: Some("203.0.113.10".into()),
+            claude_loc: Some("US".into()),
+            claude_colo: Some("LAX".into()),
+            elapsed_ms: 120,
+        };
+        let same_profiles = AegisProfileStoreModel {
+            active_profile_id: "primary".into(),
+            profiles: vec![],
+        };
+        let purify_trip = AegisGateStateModel {
+            running: true,
+            mode: "tripped_drift".into(),
+            reason: Some("space_purify_done".into()),
+            gate_port: 17897,
+        };
+        assert!(g.can_auto_reopen_gate(Some(&clean_exit), Some(&purify_trip), Some(&same_profiles), true));
+        assert!(!g.can_auto_reopen_gate(Some(&clean_exit), Some(&purify_trip), Some(&same_profiles), false));
+        let manual_pause = AegisGateStateModel {
+            running: true,
+            mode: "paused".into(),
+            reason: Some("space_purify".into()),
+            gate_port: 17897,
+        };
+        assert!(!g.can_auto_reopen_gate(Some(&clean_exit), Some(&manual_pause), Some(&same_profiles), true));
+        let open_gate = AegisGateStateModel {
+            running: true,
+            mode: "open".into(),
+            reason: None,
+            gate_port: 17897,
+        };
+        g.pause("检测到出口 IP 或网络变化，已自动断网保护");
+        assert!(!g.tick_recovery(Some(&manual_pause)));
+        assert!(g.tick_recovery(Some(&purify_trip)));
+        assert!(!g.tick_recovery(Some(&purify_trip)));
+        assert!(g.tick_recovery(Some(&open_gate)));
+        let act = g.apply_exit_check(Some(clean_exit), Some(open_gate), Some(same_profiles), g.phase_epoch);
+        assert_eq!(act, GuardAction::AllowNavigation);
+        assert!(g.can_load_remote());
     }
 
     #[test]

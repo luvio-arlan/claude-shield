@@ -283,21 +283,11 @@ fn decide(
     if status.mode == "open" && !verified {
         return (GateAction::Freeze, None);
     }
-    // A probe that started after the trip-first hold verified the exit: reopen now. Settling only
-    // postpones drift alarms during a handshake; it never keeps a verified exit closed.
-    // Back on the bound node: a trip THIS loop made (always on an earlier probe) reopens as soon as a
-    // fresh probe verifies the exit — switching back restores Claude with no manual step.
-    let own_trip = status.mode == "tripped_drift"
-        && matches!(
-            status.reason.as_deref(),
-            Some("ip_drift" | "blocked_region" | "unprotected_process")
-        );
-    let held = status.mode == "frozen_sleep"
-        && matches!(
-            status.reason.as_deref(),
-            Some("network_unverified" | "boot_unverified" | "system_sleep" | "exit_verifying")
-        );
-    if verified && !asleep && (held || own_trip) {
+    // A verified exit lifts any automatic fail-closed cut (`tripped_drift` / `frozen_sleep`,
+    // including `space_purify_done`, `switch_interrupted`, and `state_corrupt`); explicit `paused`
+    // modes already returned `Keep` above and are also refused atomically by `open_auto`.
+    let auto_cut = status.running && matches!(status.mode.as_str(), "tripped_drift" | "frozen_sleep");
+    if verified && !asleep && auto_cut {
         return (GateAction::Resume, None);
     }
     (GateAction::Keep, None)
@@ -539,9 +529,18 @@ mod tests {
             assert_eq!(decide(&cfg, &ok, &held, settling, true).0, GateAction::Keep);
             let own = gate("tripped_drift", Some("ip_drift"));
             assert_eq!(decide(&cfg, &ok, &own, settling, false).0, GateAction::Resume);
+            for reason in ["space_purify_done", "switch_interrupted", "state_corrupt", "aegis_exit_check"] {
+                let trip = gate("tripped_drift", Some(reason));
+                assert_eq!(decide(&cfg, &ok, &trip, settling, false).0, GateAction::Resume);
+                assert_eq!(decide(&cfg, &ok, &trip, settling, true).0, GateAction::Keep);
+            }
         }
-        // A pause someone else asked for (space switch) is never reopened by the radar.
+        // Stopped gate or explicit pause (space switch / purify / manual) is never reopened by the radar.
+        let mut stopped = gate("tripped_drift", Some("space_purify_done"));
+        stopped.running = false;
+        assert_eq!(decide(&cfg, &ok, &stopped, false, false).0, GateAction::Keep);
         assert_eq!(decide(&cfg, &ok, &gate("paused", Some("space_switch")), false, false).0, GateAction::Keep);
+        assert_eq!(decide(&cfg, &ok, &gate("paused", Some("space_purify")), false, false).0, GateAction::Keep);
         assert_eq!(decide(&cfg, &ok, &gate("open", None), false, false).0, GateAction::Keep);
     }
 

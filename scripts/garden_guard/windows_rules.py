@@ -348,6 +348,23 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
                 and "spawn_gate_daemon_detached" in _read(ROOT / "core" / "src" / "gate_ipc.rs"),
                 "Spawn Windows gate-daemon via CreateProcessW with bInheritHandles=0 so piped callers (Aegis.exe / PowerShell) never deadlock waiting for EOF.",
             ),
+            (
+                "WIN_GATE_AND_AEGIS_AUTO_RECOVERY",
+                'matches!(status.mode.as_str(), "tripped_drift" | "frozen_sleep")' in watchers_rs
+                and "ensure_gate_open_after_verified_exit" in _read(tauri_src / "commands" / "telemetry.rs")
+                and 'control_gate("open_auto"' in win_aegis_tabs
+                and "can_auto_reopen_gate" in win_aegis_tabs
+                and "tick_recovery" in win_aegis_tabs,
+                "Lift all automatic `tripped_drift`/`frozen_sleep` cuts (incl. `space_purify_done`) via `open_auto` in Windows radar, desktop launch, and Aegis recovery without reopening `paused`.",
+            ),
+            (
+                "WIN_AEGIS_SELF_TEST_HTTPS_ORIGIN",
+                "https://aegis.invalid/__aegis_self_test" in _read(WIN_AEGIS_DIR / "win_smoke.rs")
+                and "NavigateToString" not in _read(WIN_AEGIS_DIR / "win_smoke.rs")
+                and "Target.attachedToTarget" in _read(WIN_AEGIS_DIR / "engine.rs")
+                and "CallDevToolsProtocolMethodForSession" in _read(WIN_AEGIS_DIR / "engine.rs"),
+                "Serve Windows Aegis self-test on synthetic https://aegis.invalid/ origin (not opaque NavigateToString) and push CDP timezone to attached child worker sessions.",
+            ),
         ]
         for code, ok, fix in parity_checks:
             if not ok:

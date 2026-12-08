@@ -146,12 +146,28 @@ pub fn bootstrap_guard_and_webview(state: Rc<RefCell<ShellState>>) {
 
 pub fn run_exit_verify(state: Rc<RefCell<ShellState>>) {
     let (client, epoch) = {
-        let st = state.borrow();
+        let mut st = state.borrow_mut();
+        st.guard.recovery_ticks = 0;
         (st.client.clone(), st.guard.phase_epoch)
     };
+    let cut_before_probe = client.gate_state().is_some_and(|g| g.is_auto_cut());
     let exit = client.verify_exit();
-    let gate = client.gate_state();
-    let action = state.borrow_mut().guard.apply_exit_check(exit, gate, epoch);
+    if exit.as_ref().is_some_and(|e| !e.ok) {
+        let _ = client.control_gate("trip", "aegis_exit_check");
+    }
+    let profiles = client.profiles();
+    let mut gate = client.gate_state();
+    if state.borrow().guard.can_auto_reopen_gate(
+        exit.as_ref(),
+        gate.as_ref(),
+        profiles.as_ref(),
+        cut_before_probe,
+    ) {
+        if let Some(reopened) = client.control_gate("open_auto", "aegis_verified") {
+            gate = Some(reopened);
+        }
+    }
+    let action = state.borrow_mut().guard.apply_exit_check(exit, gate, profiles, epoch);
     apply_guard_action(state, action);
 }
 
@@ -749,14 +765,17 @@ pub fn apply_guard_action(state: Rc<RefCell<ShellState>>, action: GuardAction) {
 }
 
 pub fn poll_heartbeat_timer(state: Rc<RefCell<ShellState>>) {
-    let (client, ready) = {
+    let (client, ready, configured) = {
         let st = state.borrow();
-        (st.client.clone(), st.guard.is_ready())
+        (st.client.clone(), st.guard.is_ready(), st.guard.engine_configured)
     };
+    let gate = client.gate_state();
     if !ready {
+        if configured && state.borrow_mut().guard.tick_recovery(gate.as_ref()) {
+            run_exit_verify(state);
+        }
         return;
     }
-    let gate = client.gate_state();
     let profiles = client.profiles();
     let act = state.borrow_mut().guard.apply_heartbeat(gate, profiles);
     apply_guard_action(state, act);
