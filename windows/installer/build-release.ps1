@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([string]$Version)
+param(
+    [string]$Version,
+    [switch]$SkipFrontendBuild
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -63,7 +66,7 @@ if (!(Test-Path -LiteralPath (Join-Path $repo $tauriManifest) -PathType Leaf)) {
     throw "Required Tauri backend manifest is missing: $tauriManifest."
 }
 $cargo = Get-Tool 'cargo.exe'
-$pnpm = Get-Tool 'pnpm'
+$pnpm = if ($SkipFrontendBuild) { $null } else { Get-Tool 'pnpm' }
 $makensis = Get-Tool 'makensis.exe'
 
 $azureMetadata = $env:WINDOWS_AZURE_SIGN_METADATA
@@ -129,8 +132,14 @@ try {
         Write-Host '[4/4] Building the console and tray...'
         Push-Location -LiteralPath (Join-Path $repo 'windows/app')
         try {
-            Invoke-Checked $pnpm @('install', '--frozen-lockfile')
-            Invoke-Checked $pnpm @('run', 'build')
+            if ($SkipFrontendBuild) {
+                if (!(Test-Path -LiteralPath (Join-Path $repo 'windows/app/dist/index.html') -PathType Leaf)) {
+                    throw '-SkipFrontendBuild specified but windows/app/dist/index.html is missing.'
+                }
+            } else {
+                Invoke-Checked $pnpm @('install', '--frozen-lockfile')
+                Invoke-Checked $pnpm @('run', 'build')
+            }
             $app = Build-Binary $tauriManifest -ExtraArguments @('--features', 'tauri/custom-protocol')
         } finally {
             Pop-Location

@@ -19,9 +19,22 @@ jobs:
     name: Windows x64 Gate, NSIS + ZIP Packager & Live E2E
     runs-on: windows-latest
     timeout-minutes: 35
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target-win
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Exclude build directories from Windows Defender (runner-only)
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, (Join-Path $env:USERPROFILE '.cargo'), (Join-Path $env:LOCALAPPDATA 'pnpm')
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -43,11 +56,12 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
+          shared-key: windows-x64
           workspaces: |
-            core
-            windows/firewall-svc
-            windows/aegis
-            windows/app/src-tauri
+            core -> ../target-win
+            windows/firewall-svc -> ../../target-win
+            windows/aegis -> ../../target-win
+            windows/app/src-tauri -> ../../../target-win
 
       - name: Install Windows frontend dependencies
         working-directory: windows/app
@@ -70,7 +84,7 @@ jobs:
 
       - name: Build NSIS Setup.exe & Portable ZIP
         shell: pwsh
-        run: ./windows/installer/build-release.ps1
+        run: ./windows/installer/build-release.ps1 -SkipFrontendBuild
 
       - name: Live Windows E2E Smoke Test (Install, WFP, Gate, Aegis, Upgrade, Uninstall)
         shell: pwsh

@@ -30,9 +30,20 @@ jobs:
   verify-windows:
     name: Windows Quality Gate
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target-win
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Exclude build directories from Windows Defender (runner-only)
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, (Join-Path $env:USERPROFILE '.cargo'), (Join-Path $env:LOCALAPPDATA 'pnpm')
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -58,11 +69,12 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
+          shared-key: windows-x64
           workspaces: |
-            core
-            windows/firewall-svc
-            windows/aegis
-            windows/app/src-tauri
+            core -> ../target-win
+            windows/firewall-svc -> ../../target-win
+            windows/aegis -> ../../target-win
+            windows/app/src-tauri -> ../../../target-win
 
       - name: Run Single Quality Gate (Windows)
         shell: pwsh
