@@ -2,7 +2,7 @@ use crate::config::ShieldConfig;
 use serde::{Deserialize, Serialize};
 use std::{io, ptr::null_mut};
 use windows_sys::Win32::{
-    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND},
     System::Registry::*,
 };
 
@@ -21,7 +21,7 @@ fn check(rc: u32) -> io::Result<()> {
         Err(io::Error::from_raw_os_error(rc as i32))
     }
 }
-pub fn read(key: &str, name: &str) -> io::Result<Option<Value>> {
+pub fn read_from(root: HKEY, key: &str, name: &str) -> io::Result<Option<Value>> {
     let key = wide(key);
     let name = wide(name);
     let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
@@ -29,7 +29,7 @@ pub fn read(key: &str, name: &str) -> io::Result<Option<Value>> {
     let mut kind = 0;
     let rc = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             key.as_ptr(),
             name.as_ptr(),
             flags,
@@ -48,7 +48,7 @@ pub fn read(key: &str, name: &str) -> io::Result<Option<Value>> {
     let mut data = vec![0u16; (bytes as usize).div_ceil(2)];
     check(unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             key.as_ptr(),
             name.as_ptr(),
             flags,
@@ -62,6 +62,46 @@ pub fn read(key: &str, name: &str) -> io::Result<Option<Value>> {
         kind,
         text: s.trim_end_matches('\0').into(),
     }))
+}
+pub fn read(key: &str, name: &str) -> io::Result<Option<Value>> {
+    read_from(HKEY_CURRENT_USER, key, name)
+}
+pub fn subkeys(root: HKEY, key: &str) -> Vec<String> {
+    const MAX_SUBKEYS: u32 = 4096;
+    let key = wide(key);
+    let mut hkey: HKEY = null_mut();
+    if unsafe { RegOpenKeyExW(root, key.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 || hkey.is_null() {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    let mut buf = [0u16; 260];
+    for idx in 0..MAX_SUBKEYS {
+        let mut len = buf.len() as u32;
+        let rc = unsafe {
+            RegEnumKeyExW(
+                hkey,
+                idx,
+                buf.as_mut_ptr(),
+                &mut len,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if rc == 0 {
+            names.push(String::from_utf16_lossy(&buf[..len as usize]));
+        } else if rc != ERROR_MORE_DATA {
+            break;
+        }
+    }
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    names
 }
 fn write(key: &str, name: &str, value: Option<&Value>) -> io::Result<()> {
     let key = wide(key);

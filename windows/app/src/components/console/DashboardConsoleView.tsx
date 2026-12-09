@@ -23,9 +23,10 @@ import {
   APP_SHORT_VERSION,
   computeTelemetryFlags,
   purityTone,
+  resolveShieldStatusPresentation,
+  resolveToastTone,
   type DashboardSection,
   type IdentityProfile,
-  type ShieldTone,
 } from "@/types/core";
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
 import {
@@ -88,26 +89,19 @@ export function DashboardConsoleView() {
   }
 
   const flags = computeTelemetryFlags(shield.snapshot);
+  const status = resolveShieldStatusPresentation(shield.snapshot, flags);
   const activeProfile =
     shield.profileStore?.profiles.find((p) => p.id === shield.profileStore?.active_profile_id) ??
     shield.profileStore?.profiles[0] ??
     null;
 
-  const accentTone: ShieldTone = flags.isSafe
-    ? "good"
-    : flags.regionBanned || flags.desktopUnprotected || flags.hasUnprotectedCLI || (flags.isConfirmedIPDrift && flags.anyClaudeRunning)
-      ? "danger"
-      : "warn";
+  const accentTone = status.tone;
 
   const currentSectionTitle = ALL_SECTIONS.find((s) => s.id === shield.section)?.title ?? "实时雷达";
   const fw = shield.firewallStatus;
   const fwHasArtifact = Boolean(fw && (fw.anchor_file_exists || fw.pf_conf_hooked || fw.launch_daemon_installed || fw.active));
 
-  const toastTone: ShieldTone =
-    shield.toastMessage &&
-    ["失败", "异常", "取消", "仍为", "暂未"].some((k) => shield.toastMessage?.includes(k))
-      ? "warn"
-      : "good";
+  const toastTone = resolveToastTone(shield.toastMessage);
 
   const renderNavButton = (item: { id: DashboardSection; title: string; icon: typeof Shield }) => {
     const active = shield.section === item.id;
@@ -290,9 +284,9 @@ export function DashboardConsoleView() {
             <h1 className="text-[20px] font-bold" style={{ color: "var(--ink-primary)" }}>
               {currentSectionTitle}
             </h1>
-            {!flags.isSafe && (
+            {status.headerChip && (
               <ShieldChip
-                text={flags.regionBanned ? "地区受限" : "出口异常"}
+                text={status.headerChip}
                 tone={accentTone}
               />
             )}

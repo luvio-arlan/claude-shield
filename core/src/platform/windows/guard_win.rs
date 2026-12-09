@@ -1,4 +1,4 @@
-use super::{app_data, detect_win::find_claude_desktop_exe, proc_win, registry};
+use super::{app_data, detect_win::find_claude_desktop_candidates, proc_win, registry};
 use crate::{
     config::ShieldConfig,
     gate_ipc,
@@ -8,16 +8,21 @@ use crate::{
 use std::{fs, io, path::PathBuf, process::Command};
 use windows_sys::Win32::{Foundation::{HWND, LPARAM}, UI::WindowsAndMessaging::*};
 pub const DESKTOP_LOCALE_PINNED_ACTION: &str = "已将 Claude 桌面版语言设为美国英语";
-fn shortcuts(cfg: &ShieldConfig) -> [(PathBuf, PathBuf); 2] {
+fn shortcuts(cfg: &ShieldConfig) -> [(PathBuf, PathBuf); 3] {
     let vault = cfg.config_dir.join("vault/shortcuts");
+    let programs = app_data(&cfg.home_dir, false).join("Microsoft/Windows/Start Menu/Programs");
     [
         (
             cfg.home_dir.join("Desktop/Claude.lnk"),
             vault.join("Desktop/Claude.lnk"),
         ),
         (
-            app_data(&cfg.home_dir, false).join("Microsoft/Windows/Start Menu/Programs/Claude.lnk"),
+            programs.join("Claude.lnk"),
             vault.join("Programs/Claude.lnk"),
+        ),
+        (
+            programs.join("Anthropic/Claude.lnk"),
+            vault.join("Programs/Anthropic/Claude.lnk"),
         ),
     ]
 }
@@ -102,6 +107,20 @@ fn locale(cfg: &ShieldConfig, restore: bool) -> Result<bool, String> {
     let primary_path = app_data(&cfg.home_dir, false).join("Claude/Preferences");
     let primary_backup = cfg.config_dir.join("backup/desktop-locale.json");
     let mut changed = pin_pref_file(&primary_path, &primary_backup, restore)?;
+    // Pin/restore MSIX virtualized Roaming\Claude\Preferences when the package container exists.
+    if let Ok(rd) = fs::read_dir(app_data(&cfg.home_dir, true).join("Packages")) {
+        for e in rd.flatten() {
+            let pkg = e.file_name().to_string_lossy().into_owned();
+            if !crate::platform::windows_contract::is_claude_desktop_package_name(&pkg) {
+                continue;
+            }
+            let msix_dir = e.path().join("LocalCache/Roaming/Claude");
+            if msix_dir.is_dir() {
+                let bak = cfg.config_dir.join(format!("backup/desktop-locale-msix-{pkg}.json"));
+                changed |= pin_pref_file(&msix_dir.join("Preferences"), &bak, restore)?;
+            }
+        }
+    }
     // Also pin active secondary space's isolated `--user-data-dir/Preferences` so non-primary spaces match en-US.
     if !restore {
         let active = profiles::active_profile(cfg);
@@ -120,7 +139,14 @@ pub fn restore_desktop_locale(cfg: &ShieldConfig) -> Result<bool, String> {
 }
 pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
     let gate = gate_ipc::query_gate_status_brief(cfg);
-    let p = proc_win::inspect_claude_processes_ports(&[cfg.client_proxy_port()]);
+    let allowed_ports: Vec<u16> = if cfg.gate_enabled && gate.running {
+        vec![cfg.gate_port]
+    } else if cfg.client_proxy_port() != cfg.proxy_port {
+        vec![cfg.client_proxy_port(), cfg.proxy_port]
+    } else {
+        vec![cfg.proxy_port]
+    };
+    let p = proc_win::inspect_claude_processes_ports(&allowed_ports);
     let shortcuts = shortcuts(cfg);
     let exposed = shortcuts.iter().any(|(a, _)| a.is_file());
     let bin = cfg.home_dir.join(".local/bin");
@@ -242,31 +268,43 @@ pub fn spawn_hardened_claude_desktop(
                 message: if ok { "已将受保护的 Claude 桌面版切至前台" } else { "受保护的 Claude 桌面版正在运行，未能将窗口切至前台" }.into(),
             });
         }
-        let exe = find_claude_desktop_exe(&cfg.home_dir).ok_or("未检测到 Claude 桌面版")?;
-        ensure_desktop_locale_pin(cfg)?;
-        let mut cmd = Command::new(exe);
-        crate::guard::apply_hardened_env(&mut cmd, cfg);
-        cmd.arg(format!(
-            "--proxy-server=http://127.0.0.1:{}",
-            gate.gate_port
-        ))
-        .args([
-            "--proxy-bypass-list=localhost;127.0.0.1;[::1]",
-            "--disable-quic",
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            "--disable-features=DnsOverHttps",
-            "--lang=en-US",
-        ]);
-        if let Some(dir) = profiles::desktop_user_data_dir(cfg, &profiles::active_profile(cfg)) {
-            cmd.arg(format!("--user-data-dir={}", dir.display()));
+        let candidates = find_claude_desktop_candidates(&cfg.home_dir);
+        if candidates.is_empty() {
+            return Err("未检测到 Claude 桌面版".into());
         }
-        let child = cmd.spawn().map_err(|e| e.to_string())?;
-        Ok(LaunchDesktopOutcome {
-            ok: true,
-            already_running: false,
-            pid: Some(child.id()),
-            message: "已启动受保护的桌面版".into(),
-        })
+        ensure_desktop_locale_pin(cfg)?;
+        let active_dir = profiles::desktop_user_data_dir(cfg, &profiles::active_profile(cfg));
+        let mut last_err = None;
+        for exe in candidates {
+            let mut cmd = Command::new(&exe);
+            crate::guard::apply_hardened_env(&mut cmd, cfg);
+            cmd.arg(format!(
+                "--proxy-server=http://127.0.0.1:{}",
+                gate.gate_port
+            ))
+            .args([
+                "--proxy-bypass-list=localhost;127.0.0.1;[::1]",
+                "--disable-quic",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                "--disable-features=DnsOverHttps",
+                "--lang=en-US",
+            ]);
+            if let Some(ref dir) = active_dir {
+                cmd.arg(format!("--user-data-dir={}", dir.display()));
+            }
+            match cmd.spawn() {
+                Ok(child) => {
+                    return Ok(LaunchDesktopOutcome {
+                        ok: true,
+                        already_running: false,
+                        pid: Some(child.id()),
+                        message: "已启动受保护的桌面版".into(),
+                    });
+                }
+                Err(e) => last_err = Some(e.to_string()),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| "启动 Claude 桌面版失败".into()))
     };
     launch().unwrap_or_else(|message| LaunchDesktopOutcome {
         ok: false,

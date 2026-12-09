@@ -18,6 +18,7 @@ import {
   isTimezoneVerified,
   latencyTone,
   purityTone,
+  resolveShieldStatusPresentation,
   type ShieldTone,
 } from "@/types/core";
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
@@ -44,25 +45,10 @@ export function DashboardRadarSection({
   const shield = useShield();
   const { snapshot, purity, profileStore, weeklySummary } = shield;
   const flags = computeTelemetryFlags(snapshot);
-
-  const heroTone: ShieldTone = flags.isSafe
-    ? "good"
-    : flags.regionBanned || flags.desktopUnprotected || flags.hasUnprotectedCLI || (flags.isConfirmedIPDrift && flags.anyClaudeRunning)
-      ? "danger"
-      : "warn";
-
-  const heroHeading = (() => {
-    if (flags.isSafe) return "防护正常运行";
-    if (flags.regionBanned) return flags.bannedRegionCode ? `出口地区受限（${flags.bannedRegionCode}）` : "出口地区受限";
-    if (!flags.anyClaudeRunning && flags.isGateRunning && flags.gateModeValue !== "open") return "已静默暂停 Claude 访问";
-    return "检测到出口异常";
-  })();
-
-  const heroChipText = flags.isSafe
-    ? "一切正常"
-    : !flags.anyClaudeRunning && flags.isGateRunning && flags.gateModeValue !== "open"
-      ? "等待绑定节点"
-      : "已自动拦截";
+  const status = resolveShieldStatusPresentation(snapshot, flags);
+  const heroTone = status.tone;
+  const heroHeading = status.heroHeading;
+  const heroChipText = status.heroChip;
 
   const activeProfile = profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id) ?? profileStore?.profiles[0];
   const tzKnown = purity?.ip_timezone != null;
@@ -90,7 +76,7 @@ export function DashboardRadarSection({
     {
       icon: EyeOff,
       title: "原版防误触",
-      value: d.original_hidden ? "已安全隐藏" : d.original_app_exposed ? "暴露在桌面" : "未安装原版",
+      value: d.original_hidden ? "已安全隐藏" : d.original_app_exposed ? "暴露在桌面" : "无桌面快捷方式",
       ok: d.original_hidden || !d.original_app_exposed,
       dim: false,
       onClick: () => {
@@ -126,6 +112,7 @@ export function DashboardRadarSection({
             : "待配置",
       ok: d.cli_ready && !flags.hasUnprotectedCLI,
       dim: false,
+      tooltip: d.unprotected_cli_details?.length ? d.unprotected_cli_details.join("\n") : undefined,
       onClick: () => shield.setSection("settings"),
     },
   ];
@@ -318,6 +305,7 @@ export function DashboardRadarSection({
               <button
                 key={tile.title}
                 type="button"
+                title={tile.tooltip}
                 onClick={tile.onClick}
                 className="flex cursor-pointer items-center gap-3 rounded-[12px] border px-3.5 py-3.5 text-left transition-colors"
                 style={{

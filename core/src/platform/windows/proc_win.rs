@@ -250,13 +250,22 @@ fn arguments(h: &Handle) -> Option<Vec<String>> {
     }
     Some(args)
 }
-fn desktop(path: &Path) -> bool {
-    let s = path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    named(path, "claude.exe")
-        && (s.contains("/anthropicclaude/") || s.contains("/windowsapps/claude_"))
+fn has_electron_desktop_siblings(path: &Path) -> bool {
+    path.parent().is_some_and(|dir| {
+        dir.join("resources/app.asar").is_file() || dir.join("icudtl.dat").is_file()
+    })
+}
+fn desktop(path: Option<&Path>, args: &[String]) -> bool {
+    if let Some(p) = path {
+        if !named(p, "claude.exe") {
+            return false;
+        }
+        return crate::platform::windows_contract::is_windows_desktop_process_path(
+            &p.to_string_lossy(),
+        ) || has_electron_desktop_siblings(p)
+            || crate::platform::windows_contract::is_electron_desktop_args(args);
+    }
+    crate::platform::windows_contract::is_electron_desktop_args(args)
 }
 fn cli(path: &Path, args: &[String]) -> bool {
     let name = path
@@ -294,7 +303,7 @@ pub fn inspect_claude_processes_ports(ports: &[u16]) -> ClaudeProcessInspection 
         let h = process(e.th32ProcessID, 0);
         let path = h.as_ref().and_then(image);
         let args = h.as_ref().and_then(arguments).unwrap_or_default();
-        if path.as_deref().is_some_and(desktop) {
+        if desktop(path.as_deref(), &args) {
             r.desktop_pids.push(pid.clone());
             if args.iter().any(|a| a.starts_with("--type=")) {
                 return;
@@ -362,8 +371,9 @@ pub fn kill_pids(pids: &[String]) -> usize {
         .filter(|&pid| pid > 4 && pid != std::process::id())
         .filter(|&pid| {
             process(pid, PROCESS_TERMINATE).is_some_and(|h| {
+                let args = arguments(&h).unwrap_or_default();
                 image(&h)
-                    .is_some_and(|p| desktop(&p) || cli(&p, &arguments(&h).unwrap_or_default()))
+                    .is_some_and(|p| desktop(Some(&p), &args) || cli(&p, &args))
                     && unsafe { TerminateProcess(h.0, 1) } != 0
             })
         })

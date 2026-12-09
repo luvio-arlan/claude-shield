@@ -33,6 +33,7 @@ import {
   cityFromTimezone,
   computeTelemetryFlags,
   getDnsAuditStatus,
+  resolveShieldStatusPresentation,
   getDnsCompactLabel,
   getDnsTone,
   isTimezoneVerified,
@@ -61,39 +62,10 @@ export function TrayPopoverView() {
 
   const { snapshot, purity, profileStore, weeklySummary } = shield;
   const flags = computeTelemetryFlags(snapshot);
-  const isInitialLoading = snapshot.expected_ip === "检测中...";
-
-  const accentTone: ShieldTone = isInitialLoading
-    ? "info"
-    : flags.isSafe
-      ? "good"
-      : flags.regionBanned || flags.desktopUnprotected || flags.hasUnprotectedCLI || (flags.isConfirmedIPDrift && flags.anyClaudeRunning)
-        ? "danger"
-        : "warn";
-
-  const headerTitle = isInitialLoading
-    ? "正在检测出口"
-    : flags.isSafe
-      ? "防护正常运行"
-      : flags.regionBanned
-        ? flags.bannedRegionCode
-          ? `出口地区受限（${flags.bannedRegionCode}）`
-          : "出口地区受限"
-        : !flags.isConfirmedIPDrift && (flags.desktopUnprotected || flags.hasUnprotectedCLI)
-          ? "发现未保护进程"
-          : !flags.anyClaudeRunning && flags.isGateRunning && flags.gateModeValue !== "open"
-            ? "已静默暂停访问"
-            : "检测到出口异常";
-
-  const headerBadge = isInitialLoading
-    ? "检测中"
-    : flags.isSafe
-      ? "正常"
-      : !flags.isConfirmedIPDrift && !flags.regionBanned && (flags.desktopUnprotected || flags.hasUnprotectedCLI)
-        ? "需处理"
-        : !flags.anyClaudeRunning && flags.isGateRunning && flags.gateModeValue !== "open"
-          ? "等待节点"
-          : "已拦截";
+  const status = resolveShieldStatusPresentation(snapshot, flags);
+  const accentTone = status.tone;
+  const headerTitle = status.popoverTitle;
+  const headerBadge = status.popoverBadge;
 
   const activeProfile =
     profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id) ?? profileStore?.profiles[0] ?? null;
@@ -415,7 +387,7 @@ export function TrayPopoverView() {
                 {
                   icon: EyeOff,
                   title: "原版防误触",
-                  value: d.original_hidden ? "已安全隐藏" : d.original_app_exposed ? "暴露在桌面" : "未安装原版",
+                  value: d.original_hidden ? "已安全隐藏" : d.original_app_exposed ? "暴露在桌面" : "无桌面快捷方式",
                   ok: d.original_hidden || !d.original_app_exposed,
                   dim: false,
                 },

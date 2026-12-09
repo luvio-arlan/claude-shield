@@ -671,6 +671,8 @@ export {
   resolveApiGrade,
   cityFromTimezone,
   computeTelemetryFlags,
+  resolveShieldStatusPresentation,
+  resolveToastTone,
   isLaunchGuardCritical,
   launchGuardMeta,
   formatBytes,
@@ -678,4 +680,5 @@ export {
   formatProxyModeName,
   flagAndPlace,
   type DnsAuditStatus,
+  type ShieldStatusPresentation,
 } from "./helpers";

@@ -18,7 +18,7 @@ import {
   computeTelemetryFlags,
   latencyTone,
   purityTone,
-  type ShieldTone,
+  resolveShieldStatusPresentation,
 } from "@/types/core";
 import { profileColorVar, toneBorderVar, toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
 
@@ -32,28 +32,9 @@ export function TrayContextMenuView({
   const { snapshot, purity, profileStore } = shield;
   const flags = computeTelemetryFlags(snapshot);
   const isInitialLoading = snapshot.expected_ip === "检测中...";
-
-  const statusTone: ShieldTone = isInitialLoading
-    ? "info"
-    : flags.isSafe
-      ? "good"
-      : flags.regionBanned || flags.desktopUnprotected || flags.hasUnprotectedCLI || (flags.isConfirmedIPDrift && flags.anyClaudeRunning)
-        ? "danger"
-        : "warn";
-
-  const statusTitle = isInitialLoading
-    ? "检测中"
-    : flags.isSafe
-      ? "守护正常"
-      : flags.regionBanned
-        ? flags.bannedRegionCode
-          ? `地区受限（${flags.bannedRegionCode}）`
-          : "地区受限"
-        : !flags.isConfirmedIPDrift && (flags.desktopUnprotected || flags.hasUnprotectedCLI)
-          ? "进程异常"
-          : !flags.anyClaudeRunning && flags.isGateRunning && flags.gateModeValue !== "open"
-            ? "已暂停保护"
-            : "出口异常";
+  const status = resolveShieldStatusPresentation(snapshot, flags);
+  const statusTone = status.tone;
+  const statusTitle = status.trayTitle;
 
   const bestLatency = snapshot.api_latency.warm_rtt_ms;
   const activeSpace =

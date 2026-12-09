@@ -373,6 +373,21 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
                 and "--self-test" in _read(ROOT / ".github" / "workflows" / "ci.yml"),
                 "Serve Windows Aegis self-test on synthetic https://aegis.invalid/ origin, retain CDP event receiver COM handle, allow only canonical <uuid>.local W3C mDNS tokens, report exact failure_summary, and enforce live 6/6 `--self-test` in both e2e-smoke.ps1 and ci.yml.",
             ),
+            (
+                "WIN_DESKTOP_MSIX_AND_STATUS_PARITY",
+                all(
+                    tok in _read(ROOT / "core" / "src" / "platform" / "windows" / "detect_win.rs")
+                    for tok in ("GetPackagesByPackageFamily", r"AppModel\Repository\Packages", "exe_exists", "is_windows_desktop_process_path")
+                )
+                and all(
+                    tok in _read(ROOT / "core" / "src" / "platform" / "windows" / "proc_win.rs")
+                    for tok in ("is_windows_desktop_process_path", "has_electron_desktop_siblings", "is_electron_desktop_args")
+                )
+                and "resolveShieldStatusPresentation" in _read(WIN_APP_SRC / "components" / "console" / "DashboardRadarSection.tsx")
+                and "resolveShieldStatusPresentation" in _read(WIN_APP_SRC / "components" / "console" / "DashboardConsoleView.tsx")
+                and "resolveToastTone" in _read(WIN_APP_SRC / "components" / "console" / "DashboardConsoleView.tsx"),
+                "Resolve MSIX Claude Desktop via AppModel API + HKCU repository registry (never relying solely on TrustedInstaller-locked WindowsApps read_dir), classify custom/Electron desktop processes accurately, and drive Windows console/radar/tray status from resolveShieldStatusPresentation.",
+            ),
         ]
         for code, ok, fix in parity_checks:
             if not ok:

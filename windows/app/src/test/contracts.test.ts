@@ -5,13 +5,18 @@ import {
   FRAUD_SOURCE_WEIGHTS,
   RISK_GRADE_THRESHOLDS,
   SAFE_PURITY_THRESHOLD,
+  computeTelemetryFlags,
   getDnsAuditStatus,
   isDnsVerified,
   isRegionBlocked,
   isTimezoneVerified,
+  resolveShieldStatusPresentation,
+  resolveToastTone,
   riskLevelForScore,
   type PurityReport,
 } from "@/types/core";
+import { defaultTelemetry } from "@/bridge/mockFixtures";
+import { INITIAL_TELEMETRY } from "@/state/nodeHelpers";
 import { GUARDIAN_RANK_EDITIONS, realmForLevel } from "@/state/guardianCatalog";
 import { buildGuardianBoardSnapshot, resolveGuardianTier } from "@/state/eventsAnalytics";
 
@@ -170,5 +175,46 @@ describe("DTO Parity & Honesty Contracts", () => {
     const emptySnap = buildGuardianBoardSnapshot([], null);
     expect(emptySnap.guardSinceTs).toBeNull();
     expect(emptySnap.guardedDays).toBe(0);
+  });
+
+  it("reports unprotected processes without mislabeling a healthy exit as exit drift", () => {
+    const base = defaultTelemetry();
+    const unprotectedSnap = {
+      ...base,
+      defenses: {
+        ...base.defenses,
+        original_hidden: false,
+        original_app_exposed: false,
+        active_cli_pids: ["4242"],
+        unprotected_cli_pids: ["4242"],
+        unprotected_cli_details: ["进程 4242：缺少代理环境变量"],
+      },
+    };
+    const flags = computeTelemetryFlags(unprotectedSnap);
+    expect(flags.proxyOK).toBe(true);
+    expect(flags.tunOK).toBe(true);
+    expect(flags.isConfirmedIPDrift).toBe(false);
+    // MSIX / no exposed shortcut still earns shortcut-safety score once configured (only CLI loses 1 point).
+    expect(flags.defenseScore).toBe(7);
+    expect(computeTelemetryFlags(INITIAL_TELEMETRY).defenseScore).toBe(0);
+
+    const status = resolveShieldStatusPresentation(unprotectedSnap, flags);
+    expect(status.tone).toBe("danger");
+    expect(status.heroHeading).toBe("发现未保护进程");
+    expect(status.heroChip).toBe("需处理");
+    expect(status.headerChip).toBe("未保护进程");
+    expect(status.popoverTitle).toBe("发现未保护进程");
+    expect(status.trayTitle).toBe("进程异常");
+
+    const driftedSnap = {
+      ...base,
+      proxy: { ...base.proxy, ip: "203.0.113.99" },
+    };
+    const drifted = resolveShieldStatusPresentation(driftedSnap);
+    expect(drifted.heroHeading).toBe("检测到出口异常");
+    expect(drifted.headerChip).toBe("出口异常");
+
+    expect(resolveToastTone("未检测到 Claude 桌面版")).toBe("warn");
+    expect(resolveToastTone("已启动受保护的桌面版")).toBe("good");
   });
 });

@@ -222,7 +222,9 @@ export function computeTelemetryFlags(snap: TelemetryJson) {
   if (proxyOK && !regionBanned) defenseScore += 1;
   if (tunOK && !regionBanned) defenseScore += 1;
   if (snap.defenses.oauth_locked) defenseScore += 1;
-  if (snap.defenses.original_hidden) defenseScore += 1;
+  if (hasExpected && (snap.defenses.original_hidden || !snap.defenses.original_app_exposed)) {
+    defenseScore += 1;
+  }
   if (snap.defenses.sandbox_enabled && snap.defenses.telemetry_disabled) defenseScore += 1;
   if (!desktopUnprotected && !hasUnprotectedCLI && (snap.defenses.cli_ready || desktopRunning)) {
     defenseScore += 1;
@@ -246,6 +248,102 @@ export function computeTelemetryFlags(snap: TelemetryJson) {
     isGateRunning: snap.defenses.gate_running ?? false,
     gateModeValue: snap.defenses.gate_mode ?? "stopped",
   };
+}
+
+export interface ShieldStatusPresentation {
+  tone: ShieldTone;
+  heroHeading: string;
+  heroChip: string;
+  headerChip: string | null;
+  popoverTitle: string;
+  popoverBadge: string;
+  trayTitle: string;
+}
+
+/** Single source of truth mirroring macOS `ShieldStatusPresentation` (`ThemeAndComponents.swift`). */
+export function resolveShieldStatusPresentation(
+  snap: TelemetryJson,
+  computed?: ReturnType<typeof computeTelemetryFlags>,
+): ShieldStatusPresentation {
+  const flags = computed ?? computeTelemetryFlags(snap);
+  if (snap.expected_ip === "检测中...") {
+    return {
+      tone: "info",
+      heroHeading: "正在检测出口",
+      heroChip: "检测中",
+      headerChip: null,
+      popoverTitle: "正在检测出口",
+      popoverBadge: "检测中",
+      trayTitle: "检测中",
+    };
+  }
+  if (flags.isSafe) {
+    return {
+      tone: "good",
+      heroHeading: "防护正常运行",
+      heroChip: "一切正常",
+      headerChip: null,
+      popoverTitle: "防护正常运行",
+      popoverBadge: "正常",
+      trayTitle: "守护正常",
+    };
+  }
+  if (flags.regionBanned) {
+    const suffix = flags.bannedRegionCode ? `（${flags.bannedRegionCode}）` : "";
+    return {
+      tone: "danger",
+      heroHeading: `出口地区受限${suffix}`,
+      heroChip: "已自动拦截",
+      headerChip: "地区受限",
+      popoverTitle: `出口地区受限${suffix}`,
+      popoverBadge: "地区受限",
+      trayTitle: `地区受限${suffix}`,
+    };
+  }
+  if (!flags.isConfirmedIPDrift && (flags.desktopUnprotected || flags.hasUnprotectedCLI)) {
+    return {
+      tone: "danger",
+      heroHeading: "发现未保护进程",
+      heroChip: "需处理",
+      headerChip: "未保护进程",
+      popoverTitle: "发现未保护进程",
+      popoverBadge: "需处理",
+      trayTitle: "进程异常",
+    };
+  }
+  if (!flags.anyClaudeRunning && flags.isGateRunning && flags.gateModeValue !== "open") {
+    return {
+      tone: "warn",
+      heroHeading: "已静默暂停 Claude 访问",
+      heroChip: "等待绑定节点",
+      headerChip: "已暂停",
+      popoverTitle: "已静默暂停访问",
+      popoverBadge: "等待节点",
+      trayTitle: "已暂停保护",
+    };
+  }
+  const isCritical =
+    flags.desktopUnprotected ||
+    flags.hasUnprotectedCLI ||
+    (flags.isConfirmedIPDrift && flags.anyClaudeRunning);
+  return {
+    tone: isCritical ? "danger" : "warn",
+    heroHeading: "检测到出口异常",
+    heroChip: "已自动拦截",
+    headerChip: "出口异常",
+    popoverTitle: "检测到出口异常",
+    popoverBadge: "已拦截",
+    trayTitle: "出口异常",
+  };
+}
+
+export function resolveToastTone(message: string | null): ShieldTone {
+  return message &&
+    ["失败", "异常", "取消", "仍为", "暂未", "未检测到", "未能", "无法", "尚未", "请先"].some((k) =>
+      message.includes(k),
+    )
+    ? "warn"
+    : "good";
 }
 
 export function isLaunchGuardCritical(ctx: LaunchGuardContext): boolean {
