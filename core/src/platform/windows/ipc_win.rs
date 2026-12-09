@@ -36,9 +36,14 @@ pub(crate) fn ipc_roundtrip(
     path: &Path,
     req: &GateControlRequest,
 ) -> Result<GateControlResponse, String> {
+    let timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "open_auto") {
+        Duration::from_millis(6500)
+    } else {
+        Duration::from_millis(800)
+    };
     let mut pipe = super::pipe::Pipe::connect(
         path.to_str().ok_or("管道名无效")?,
-        Duration::from_millis(800),
+        timeout,
     )
     .map_err(|e| e.to_string())?;
     pipe.require_local_owner().map_err(|e| e.to_string())?;

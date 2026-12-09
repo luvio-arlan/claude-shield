@@ -151,7 +151,7 @@ pub fn aegis_identity(cfg: &ShieldConfig) -> AegisIdentity {
 }
 
 /// Fail-closed fast-path check: only returns `(true, loc, colo)` when the live 0ms gate is open
-/// AND either a fresh boot-bound verified exit lease (<= 45s) or a fresh telemetry snapshot (<= 5s)
+/// AND either a fresh boot-bound verified exit lease (<= 12s) or a fresh telemetry snapshot (<= 5s)
 /// proves Proxy + TUN + Claude-edge IPs all match `cfg.expected_ip` in supported regions.
 fn check_fresh_verified_telemetry(
     cfg: &ShieldConfig,

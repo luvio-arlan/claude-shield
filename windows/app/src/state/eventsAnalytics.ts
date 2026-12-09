@@ -216,6 +216,9 @@ export function formatEventTitle(ev: ShieldEvent): string {
     case "gate_trip":
       if (ev.detail === "wake") return "电脑进入睡眠，已暂停访问";
       if (ev.detail === "drift") return "出口 IP 变化，已自动断开 Claude 流量";
+      if (ev.detail === "direct_mode") return "代理切入直连模式，已立即断开 Claude 流量";
+      if (ev.detail === "backend_restart") return "代理后端断开或重启，已立即暂停访问";
+      if (ev.detail === "utun_changed") return "虚拟网卡状态变化，已立即暂停访问";
       if (ev.detail === "offline") return "代理中断，已自动暂停访问防止裸连";
       return "出口无法核验，已自动暂停访问";
     case "gate_restore":

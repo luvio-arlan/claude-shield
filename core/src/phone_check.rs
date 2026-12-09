@@ -79,77 +79,15 @@ fn csprng_token() -> Option<String> {
 /// (prefers `en0..en15`, skips `utun*`/`lo*`/`bridge*`, never returns a public IP).
 #[cfg(target_os = "macos")]
 fn lan_ipv4() -> Option<Ipv4Addr> {
-    use std::ffi::{c_char, c_void, CStr};
-
-    #[repr(C)]
-    struct SockAddr {
-        sa_len: u8,
-        sa_family: u8,
-        sa_data: [c_char; 14],
-    }
-
-    #[repr(C)]
-    struct SockAddrIn {
-        sin_len: u8,
-        sin_family: u8,
-        sin_port: u16,
-        sin_addr: u32,
-        sin_zero: [c_char; 8],
-    }
-
-    #[repr(C)]
-    struct IfAddrs {
-        ifa_next: *mut IfAddrs,
-        ifa_name: *mut c_char,
-        ifa_flags: u32,
-        ifa_addr: *mut SockAddr,
-        ifa_netmask: *mut SockAddr,
-        ifa_dstaddr: *mut SockAddr,
-        ifa_data: *mut c_void,
-    }
-
-    extern "C" {
-        fn getifaddrs(ifap: *mut *mut IfAddrs) -> i32;
-        fn freeifaddrs(ifa: *mut IfAddrs);
-    }
-
-    const AF_INET: u8 = 2;
-    const IFF_UP: u32 = 0x1;
-    const IFF_RUNNING: u32 = 0x40;
-
-    let mut head: *mut IfAddrs = std::ptr::null_mut();
-    if unsafe { getifaddrs(&mut head) } != 0 || head.is_null() {
-        return None;
-    }
-
     let mut best: Option<(u32, Ipv4Addr)> = None;
-    let mut cur = head;
-    while !cur.is_null() {
-        let ifa = unsafe { &*cur };
-        cur = ifa.ifa_next;
-        if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() {
-            continue;
-        }
-        if (ifa.ifa_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING) {
-            continue;
-        }
-        let sa = unsafe { &*ifa.ifa_addr };
-        if sa.sa_family != AF_INET {
-            continue;
-        }
-        let Ok(name) = unsafe { CStr::from_ptr(ifa.ifa_name) }.to_str() else {
-            continue;
-        };
+    for (name, ip) in crate::gate_net_watch::active_ipv4_interfaces() {
         let Some(en_idx) = name.strip_prefix("en").and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
-        let sin = unsafe { &*(ifa.ifa_addr as *const SockAddrIn) };
-        let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr));
         if ip.is_private() && best.map(|(b, _)| en_idx < b).unwrap_or(true) {
             best = Some((en_idx, ip));
         }
     }
-    unsafe { freeifaddrs(head) };
     best.map(|(_, ip)| ip)
 }
 

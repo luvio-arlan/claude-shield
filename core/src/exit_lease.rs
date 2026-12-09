@@ -5,26 +5,26 @@
 //! every passing multi-channel probe writes a compact (~160B, 0600, atomic) lease bound to:
 //!   - `expected_ip` + `proxy_port`
 //!   - live `kern.bootsessionuuid` (reboots never reuse old leases)
-//!   - supported Claude region + 45s TTL (covers 15s/25s radar polling cadence)
+//!   - supported Claude region + 12s TTL (tightened to shrink heartbeat window)
 //!
 //! Any probe failure, drift, sleep freeze, gate trip, or profile switch deletes the lease immediately.
-//! Identical re-verifications within `LEASE_REWRITE_MIN_INTERVAL` skip the disk write (3s UI ticks
-//! would otherwise rename a file 1200x/hour) while staying far inside the 45s TTL.
+//! Identical re-verifications within `LEASE_REWRITE_MIN_INTERVAL` skip the disk write while staying
+//! well inside the 12s TTL.
 
 use crate::config::ShieldConfig;
 use crate::fs_atomic::{ensure_dir_private, write_atomic};
 use crate::purity_score::is_region_supported;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const FAST_VERIFY_LEASE_TTL: Duration = Duration::from_secs(45);
+pub const FAST_VERIFY_LEASE_TTL: Duration = Duration::from_secs(12);
 const VERIFIED_LEASE_FILE: &str = "verified_exit_lease.json";
 const LEASE_REVOKED_FILE: &str = "verified_exit_lease.revoked";
-const LEASE_REWRITE_MIN_INTERVAL_MS: u64 = 8_000;
+const LEASE_REWRITE_MIN_INTERVAL_MS: u64 = 3_000;
 
 static LAST_WRITE: Mutex<Option<(String, u64)>> = Mutex::new(None);
 static LEASE_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -130,16 +130,29 @@ pub fn record_verified_exit_lease_checked(
     }
 }
 
-/// Immediately invalidate any cached verified exit lease (drift, sleep, trip, or profile switch).
-pub fn invalidate_verified_exit_lease(cfg: &ShieldConfig) {
+/// Immediately invalidate any cached verified exit lease in `config_dir` (drift, sleep, trip, or switch).
+pub fn invalidate_verified_exit_lease_in_dir(config_dir: &Path) -> std::io::Result<()> {
     LEASE_EPOCH.fetch_add(1, Ordering::AcqRel);
     let mut last_guard = LAST_WRITE.lock().unwrap_or_else(|p| p.into_inner());
     *last_guard = None;
-    let _ = fs::remove_file(verified_lease_path(cfg));
-    let _ = fs::remove_file(cfg.config_dir.join("last_telemetry.json"));
-    if cfg.config_dir.is_dir() {
-        let _ = write_atomic(&revoked_path(cfg), format!("{}\n", now_unix_ms()).as_bytes(), 0o600);
+    let remove_res = match fs::remove_file(config_dir.join(VERIFIED_LEASE_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        res => res,
+    };
+    let _ = fs::remove_file(config_dir.join("last_telemetry.json"));
+    if config_dir.is_dir() {
+        let _ = write_atomic(
+            &config_dir.join(LEASE_REVOKED_FILE),
+            format!("{}\n", now_unix_ms()).as_bytes(),
+            0o600,
+        );
     }
+    remove_res
+}
+
+/// Immediately invalidate any cached verified exit lease (drift, sleep, trip, or profile switch).
+pub fn invalidate_verified_exit_lease(cfg: &ShieldConfig) {
+    let _ = invalidate_verified_exit_lease_in_dir(&cfg.config_dir);
 }
 
 pub fn sync_verified_exit_lease_from_telemetry(cfg: &ShieldConfig, t: &crate::TelemetryJson) {
@@ -297,6 +310,16 @@ mod tests {
         assert!(check_verified_exit_lease(&cfg).is_none());
         record_verified_exit_lease_checked(&cfg, Some("US"), Some("LAX"), stale_ts, None);
         assert!(check_verified_exit_lease(&cfg).is_none());
+
+        // Tightened 12s TTL must reject leases older than FAST_VERIFY_LEASE_TTL.
+        let expired_ts = now_unix_ms().saturating_sub(FAST_VERIFY_LEASE_TTL.as_millis() as u64 + 1_000);
+        let expired_home = temp_home("expired");
+        let mut expired_cfg = ShieldConfig::from_home(expired_home.clone());
+        expired_cfg.expected_ip = "192.220.27.106".to_string();
+        expired_cfg.proxy_port = 7897;
+        record_verified_exit_lease_checked(&expired_cfg, Some("US"), Some("LAX"), expired_ts, None);
+        assert!(check_verified_exit_lease(&expired_cfg).is_none());
+        let _ = fs::remove_dir_all(&expired_home);
         let _ = fs::remove_dir_all(&home);
     }
 }

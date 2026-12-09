@@ -264,7 +264,7 @@ final class AegisGuard: ObservableObject {
             return
         }
 
-        // Fast-path: radar holds a live boot-bound verified exit lease (<= 45s) and 0ms gate is open.
+        // Fast-path: radar holds a live boot-bound verified exit lease (<= 12s) and 0ms gate is open.
         // Hydrate exit metadata synchronously, await cached C++ content rules (~2-5ms) before `.ready`,
         // then run a staggered background live probe (SWR) so first paint is completely uncontested.
         if rt.fast_verified {

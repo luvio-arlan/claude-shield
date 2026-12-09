@@ -85,6 +85,8 @@ pub struct GateControlRequest {
     pub upstream_port: Option<u16>,
     #[serde(default)]
     pub telemetry_block_enabled: Option<bool>,
+    #[serde(default)]
+    pub observed_exit_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,9 +98,13 @@ pub struct GateControlResponse {
 
 #[cfg(unix)]
 fn exchange(mut stream: UnixStream, req: &GateControlRequest) -> Result<GateControlResponse, String> {
-    let timeout = Some(Duration::from_millis(800));
-    let _ = stream.set_read_timeout(timeout);
-    let _ = stream.set_write_timeout(timeout);
+    let read_timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "open_auto") {
+        Duration::from_millis(6500)
+    } else {
+        Duration::from_millis(800)
+    };
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
 
     let line = serde_json::to_string(req).map_err(|e| format!("序列化指令失败: {}", e))?;
     stream
@@ -146,6 +152,7 @@ pub fn query_gate_status(cfg: &ShieldConfig) -> ProxyGateStatus {
         reason: None,
         upstream_port: None,
         telemetry_block_enabled: None,
+        observed_exit_ip: None,
     };
     match ipc_roundtrip(&cfg.gate_socket_path(), &req) {
         Ok(resp) => resp.status,
@@ -161,6 +168,7 @@ pub fn query_gate_status_brief(cfg: &ShieldConfig) -> ProxyGateStatus {
         reason: None,
         upstream_port: None,
         telemetry_block_enabled: None,
+        observed_exit_ip: None,
     };
     match ipc_roundtrip(&cfg.gate_socket_path(), &req) {
         Ok(resp) if resp.ok => resp.status,
@@ -184,7 +192,7 @@ pub const GATE_WATCH_STALE_AFTER: Duration = Duration::from_secs(45);
 const GATE_WATCH_LINE_CAP: u64 = 64 * 1024;
 
 fn watch_request() -> GateControlRequest {
-    GateControlRequest { cmd: "watch".to_string(), reason: None, upstream_port: None, telemetry_block_enabled: None }
+    GateControlRequest { cmd: "watch".to_string(), reason: None, upstream_port: None, telemetry_block_enabled: None, observed_exit_ip: None }
 }
 
 impl GateWatch {
@@ -288,16 +296,13 @@ pub(crate) struct PersistModeJob {
 
 impl PersistModeJob {
     fn finish(self) {
-        let written = crate::gate_policy::persist_mode_atomic(&self.path, &self.bytes);
         let mut cleared = Ok(());
         if self.clear_lease {
             if let Some(dir) = self.path.parent() {
-                cleared = match fs::remove_file(dir.join("verified_exit_lease.json")) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    result => result,
-                };
+                cleared = crate::exit_lease::invalidate_verified_exit_lease_in_dir(dir);
             }
         }
+        let written = crate::gate_policy::persist_mode_atomic(&self.path, &self.bytes);
         let _ = self.done.send(written.and(cleared));
     }
 }
@@ -356,6 +361,7 @@ pub fn send_gate_control(
         reason: reason.map(String::from),
         upstream_port: Some(cfg.proxy_port),
         telemetry_block_enabled: Some(cfg.gate_block_telemetry),
+        observed_exit_ip: None,
     };
     if matches!(cmd, "freeze" | "freeze_sleep" | "trip" | "trip_drift" | "pause" | "shutdown") {
         crate::aegis::invalidate_verified_exit_lease(cfg);
@@ -590,7 +596,7 @@ mod tests {
             assert_eq!(serde_json::from_str::<GateControlRequest>(&line).unwrap().cmd, "open");
             listener
         });
-        let req = GateControlRequest { cmd: "open".into(), reason: None, upstream_port: None, telemetry_block_enabled: None };
+        let req = GateControlRequest { cmd: "open".into(), reason: None, upstream_port: None, telemetry_block_enabled: None, observed_exit_ip: None };
         assert!(ipc_roundtrip(&path, &req).is_err());
         let listener = peer.join().unwrap();
         listener.set_nonblocking(true).unwrap();

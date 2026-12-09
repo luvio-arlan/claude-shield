@@ -31,6 +31,7 @@ const MAX_AUDIT_ENTRIES: usize = 120;
 const STATUS_AUDIT_RETURN_LIMIT: usize = 30;
 const MAX_CONCURRENT_TUNNELS: usize = 512;
 const MAX_CONCURRENT_IPC: usize = 32;
+const MAX_CONCURRENT_PEER_LOOKUPS: usize = 4;
 /// Aligned with TLS 1.3 max record size (16 KiB) for low per-tunnel RAM and tight L1/L2 cache locality on real-time WS frames.
 const COPY_BUF_SIZE: usize = 16 * 1024;
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -55,6 +56,7 @@ pub struct GateRuntime {
     cut_tx: watch::Sender<u64>,
     shutdown_tx: watch::Sender<bool>,
     event_notify: Arc<Notify>,
+    supervisor_wake: Arc<Notify>,
     active_tunnels: AtomicUsize,
     total_allowed: AtomicU64,
     blocked_telemetry: AtomicU64,
@@ -64,6 +66,9 @@ pub struct GateRuntime {
     signal_tx: watch::Sender<u64>,
     watchers: AtomicUsize,
     audit_log: Mutex<VecDeque<RawAuditEntry>>,
+    audit_ring: Arc<crate::gate_audit::GateAuditRing>,
+    verifier: RwLock<Option<Arc<crate::gate_supervisor::GateVerifierConfig>>>,
+    peer_lookup_sem: Arc<Semaphore>,
 }
 
 impl GateRuntime {
@@ -76,19 +81,10 @@ impl GateRuntime {
         let boot_uuid = crate::pf_guard::current_boot_session_uuid();
         let (mode, reason) = match fs::read_to_string(&state_path) {
             Ok(raw) => GateMode::from_persisted_for_boot(&raw, &boot_uuid),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                (GateMode::FrozenSleep, Some("boot_unverified".to_string()))
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (GateMode::FrozenSleep, Some("boot_unverified".to_string())),
             Err(_) => (GateMode::TrippedDrift, Some("state_corrupt".to_string())),
         };
-        Self::new_with_state(
-            cfg.gate_port,
-            cfg.proxy_port,
-            cfg.gate_block_telemetry,
-            mode,
-            reason,
-            Some(state_path),
-        )
+        Self::new_with_state(cfg.gate_port, cfg.proxy_port, cfg.gate_block_telemetry, mode, reason, Some(state_path))
     }
 
     fn new_with_state(
@@ -113,6 +109,7 @@ impl GateRuntime {
             cut_tx,
             shutdown_tx,
             event_notify: Arc::new(Notify::new()),
+            supervisor_wake: Arc::new(Notify::new()),
             active_tunnels: AtomicUsize::new(0),
             total_allowed: AtomicU64::new(0),
             blocked_telemetry: AtomicU64::new(0),
@@ -122,8 +119,23 @@ impl GateRuntime {
             signal_tx,
             watchers: AtomicUsize::new(0),
             audit_log: Mutex::new(VecDeque::with_capacity(MAX_AUDIT_ENTRIES)),
+            audit_ring: Arc::new(crate::gate_audit::GateAuditRing::new()),
+            verifier: RwLock::new(None),
+            peer_lookup_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_PEER_LOOKUPS)),
         })
     }
+
+    pub fn gate_port(&self) -> u16 { self.gate_port }
+    pub fn audit_ring(&self) -> &Arc<crate::gate_audit::GateAuditRing> { &self.audit_ring }
+    pub fn set_verifier(&self, v: Arc<crate::gate_supervisor::GateVerifierConfig>) {
+        if let Ok(mut g) = self.verifier.write() { *g = Some(v); }
+    }
+    pub(crate) fn verifier(&self) -> Option<Arc<crate::gate_supervisor::GateVerifierConfig>> {
+        self.verifier.read().ok().and_then(|g| g.clone())
+    }
+    pub(crate) fn current_mode_seq(&self) -> u64 { self.mode_seq.load(Ordering::Acquire) }
+    pub(crate) fn supervisor_wake(&self) -> Arc<Notify> { Arc::clone(&self.supervisor_wake) }
+    pub(crate) fn peer_lookup_sem(&self) -> &Arc<Semaphore> { &self.peer_lookup_sem }
 
     #[inline]
     pub(crate) fn fast_control(&self) -> (GateMode, u16, bool) {
@@ -164,7 +176,7 @@ impl GateRuntime {
             let _ = persist_mode_atomic(path, line.as_bytes());
             if !mode.is_open() {
                 if let Some(dir) = path.parent() {
-                    let _ = fs::remove_file(dir.join("verified_exit_lease.json"));
+                    let _ = crate::exit_lease::invalidate_verified_exit_lease_in_dir(dir);
                 }
             }
         }
@@ -232,31 +244,32 @@ impl GateRuntime {
         Ok(())
     }
 
-    /// Auto-reopen from radar/Aegis after a fresh clean probe. Atomically refuses when the gate is
-    /// explicitly `Paused` (manual pause, space switch, purify, node switch) or superseded mid-fsync.
-    pub async fn try_open_auto_async(
+    pub async fn try_open_auto_async(&self, upstream_port: Option<u16>, telemetry_block: Option<bool>) -> std::io::Result<bool> {
+        self.try_open_checked_async(None, true, upstream_port, telemetry_block).await
+    }
+
+    pub(crate) async fn try_open_checked_async(
         &self,
+        expected_seq: Option<u64>,
+        refuse_paused: bool,
         upstream_port: Option<u16>,
         telemetry_block: Option<bool>,
     ) -> std::io::Result<bool> {
         let (seq, rx) = {
             let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
-            if self.fast_control().0 == GateMode::Paused {
-                return Ok(false);
-            }
+            if expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
+                || (refuse_paused && self.fast_control().0 == GateMode::Paused)
+            { return Ok(false); }
             let seq = self.mode_seq.fetch_add(1, Ordering::AcqRel) + 1;
             let rx = self.mode_state_path.as_ref().map(|path| {
-                let boot = crate::pf_guard::current_boot_session_uuid();
-                let bytes = format_mode_state_line(&boot, GateMode::Open, None).into_bytes();
+                let bytes = format_mode_state_line(&crate::pf_guard::current_boot_session_uuid(), GateMode::Open, None).into_bytes();
                 ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, false)
             });
             (seq, rx)
         };
-        if let Some(rx) = rx {
-            rx.await.map_err(std::io::Error::other)??;
-        }
+        if let Some(rx) = rx { rx.await.map_err(std::io::Error::other)??; }
         let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
-        if self.mode_seq.load(Ordering::Acquire) != seq || self.fast_control().0 == GateMode::Paused {
+        if self.mode_seq.load(Ordering::Acquire) != seq || (refuse_paused && self.fast_control().0 == GateMode::Paused) {
             return Ok(false);
         }
         self.reload_policy(upstream_port, telemetry_block);
@@ -282,6 +295,7 @@ impl GateRuntime {
     fn note_upstream_error(&self) {
         self.upstream_errors.fetch_add(1, Ordering::Relaxed);
         self.upstream_failing.store(true, Ordering::Relaxed);
+        self.supervisor_wake.notify_one();
         self.bump_signal();
     }
 
@@ -316,29 +330,20 @@ impl GateRuntime {
         push_audit(&self.audit_log, MAX_AUDIT_ENTRIES, host, port, protocol, action);
     }
 
-    pub fn status(&self) -> ProxyGateStatus {
-        self.build_status(true)
-    }
-
-    pub fn status_brief(&self) -> ProxyGateStatus {
-        self.build_status(false)
-    }
+    pub fn status(&self) -> ProxyGateStatus { self.build_status(true) }
+    pub fn status_brief(&self) -> ProxyGateStatus { self.build_status(false) }
 
     fn build_status(&self, include_audit: bool) -> ProxyGateStatus {
         let (mode, upstream_port, telemetry_block_enabled) = self.fast_control();
-        let reason = self.current_reason();
         let recent_audit = if include_audit {
-            self.audit_log
-                .lock()
-                .map(|q| format_recent_audit(&q, STATUS_AUDIT_RETURN_LIMIT))
-                .unwrap_or_default()
+            self.audit_log.lock().map(|q| format_recent_audit(&q, STATUS_AUDIT_RETURN_LIMIT)).unwrap_or_default()
         } else {
             Vec::new()
         };
         ProxyGateStatus {
             running: true,
             mode: mode.as_str().to_string(),
-            reason,
+            reason: self.current_reason(),
             gate_port: self.gate_port,
             upstream_port,
             active_tunnels: self.active_tunnels.load(Ordering::Relaxed),
@@ -354,9 +359,7 @@ impl GateRuntime {
         }
     }
 
-    fn subscribe_cut(&self) -> watch::Receiver<u64> {
-        self.cut_tx.subscribe()
-    }
+    fn subscribe_cut(&self) -> watch::Receiver<u64> { self.cut_tx.subscribe() }
 
     fn finish_write_err(&self, cut: bool, client: TcpStream, upstream: TcpStream) {
         if cut {
@@ -420,7 +423,9 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
     if !mode.is_open() {
         rt.inc_fail_closed();
         rt.record_audit(&host, port, protocol, mode.as_str());
-        let why = sanitize_header_value(&rt.current_reason().unwrap_or_else(|| mode.as_str().to_string()));
+        let why_raw = rt.current_reason();
+        crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, protocol, client.peer_addr().ok(), why_raw.clone()).await;
+        let why = sanitize_header_value(&why_raw.unwrap_or_else(|| mode.as_str().to_string()));
         let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
         write_error_reply(&mut client, resp.as_bytes()).await;
         return;
@@ -478,8 +483,11 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
                 }
                 relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty()).await;
             }
-            Some(Err(_)) => {
+            Some(Err(err)) => {
                 rt.record_audit(&host, port, "CONNECT", "upstream_error");
+                if crate::gate_supervisor::is_local_backend_connect_error(&err) {
+                    crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
+                }
                 write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
             }
         }
@@ -499,6 +507,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             Some(Ok(Ok(s))) => s,
             _ => {
                 rt.record_audit(&host, port, "HTTP", "upstream_error");
+                crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
                 write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
                 return;
             }
@@ -544,6 +553,7 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
     if !mode.is_open() {
         rt.inc_fail_closed();
         rt.record_audit(&host, port, "SOCKS5", mode.as_str());
+        crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "SOCKS5", client.peer_addr().ok(), rt.current_reason()).await;
         send_socks5_reply(&mut client, 0x02).await;
         return;
     }
@@ -592,8 +602,11 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
             }
             relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty()).await;
         }
-        Some(Err(_)) => {
+        Some(Err(err)) => {
             rt.record_audit(&host, port, "SOCKS5", "upstream_error");
+            if crate::gate_supervisor::is_local_backend_connect_error(&err) {
+                crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
+            }
             send_socks5_reply(&mut client, 0x04).await;
         }
     }
@@ -636,21 +649,19 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
             let mut persisted = Ok(());
             match req.cmd.as_str() {
                 "status" | "status_brief" => {}
-                "freeze" | "freeze_sleep" => persisted = rt.set_mode_async(GateMode::FrozenSleep, Some(req.reason.unwrap_or_else(|| "system_sleep".to_string()))).await,
-                "trip" | "trip_drift" => persisted = rt.set_mode_async(GateMode::TrippedDrift, Some(req.reason.unwrap_or_else(|| "ip_drift".to_string()))).await,
-                "pause" => persisted = rt.set_mode_async(GateMode::Paused, Some(req.reason.unwrap_or_else(|| "manual_pause".to_string()))).await,
-                "open" | "resume" => {
-                    rt.reload_policy(req.upstream_port, req.telemetry_block_enabled);
-                    persisted = rt.set_mode_async(GateMode::Open, None).await;
+                "freeze" | "freeze_sleep" => {
+                    let rsn = req.reason.unwrap_or_else(|| "system_sleep".to_string());
+                    persisted = rt.set_mode_async(GateMode::FrozenSleep, Some(rsn.clone())).await;
+                    crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(rsn), req.observed_exit_ip);
                 }
-                "open_auto" => match rt.try_open_auto_async(req.upstream_port, req.telemetry_block_enabled).await {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        ok = false;
-                        err = Some("断线保护当前处于暂停或已切换状态，未自动恢复".to_string());
-                    }
-                    Err(e) => persisted = Err(e),
-                },
+                "trip" | "trip_drift" => {
+                    let rsn = req.reason.unwrap_or_else(|| "ip_drift".to_string());
+                    persisted = rt.set_mode_async(GateMode::TrippedDrift, Some(rsn.clone())).await;
+                    crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(rsn), req.observed_exit_ip);
+                }
+                "pause" => persisted = rt.set_mode_async(GateMode::Paused, Some(req.reason.unwrap_or_else(|| "manual_pause".to_string()))).await,
+                "open" | "resume" => (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, false).await,
+                "open_auto" => (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, true).await,
                 "reload" => {
                     let fresh = tokio::task::spawn_blocking(ShieldConfig::load).await.unwrap_or_else(|_| ShieldConfig::load());
                     rt.reload_policy(
@@ -670,17 +681,9 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
                 ok = false;
                 err = Some(format!("断线保护状态已切换，但本地状态未完整保存：{}", e));
             }
-            GateControlResponse {
-                ok,
-                error: err,
-                status: if brief { rt.status_brief() } else { rt.status() },
-            }
+            GateControlResponse { ok, error: err, status: if brief { rt.status_brief() } else { rt.status() } }
         }
-        Err(e) => GateControlResponse {
-            ok: false,
-            error: Some(format!("无效 IPC JSON: {}", e)),
-            status: rt.status(),
-        },
+        Err(e) => GateControlResponse { ok: false, error: Some(format!("无效 IPC JSON: {}", e)), status: rt.status() },
     };
 
     if let Ok(json) = serde_json::to_string(&resp) {
@@ -688,17 +691,11 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
         let _ = tokio::time::timeout(IPC_WRITE_TIMEOUT, async {
             let _ = write_half.write_all(payload.as_bytes()).await;
             let _ = write_half.flush().await;
-        })
-        .await;
+        }).await;
     }
 }
 
-pub async fn run_gate_daemon_with_listeners(
-    tcp_listener: TcpListener,
-    ipc_listener: ControlListener,
-    socket_path: &Path,
-    rt: Arc<GateRuntime>,
-) {
+pub async fn run_gate_daemon_with_listeners(tcp_listener: TcpListener, ipc_listener: ControlListener, socket_path: &Path, rt: Arc<GateRuntime>) {
     #[cfg(unix)] let sock_ino = {
         use std::os::unix::fs::MetadataExt;
         fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino()))
@@ -708,19 +705,12 @@ pub async fn run_gate_daemon_with_listeners(
     let mut shutdown_rx = rt.shutdown_tx.subscribe();
     loop {
         tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    break;
-                }
-            }
+            _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
             accept_tcp = tcp_listener.accept() => {
                 if let Ok((stream, _)) = accept_tcp {
                     if let Ok(permit) = Arc::clone(&tcp_sem).try_acquire_owned() {
                         let rt_clone = Arc::clone(&rt);
-                        tokio::spawn(async move {
-                            let _permit = permit;
-                            dispatch_client(stream, rt_clone).await;
-                        });
+                        tokio::spawn(async move { let _permit = permit; dispatch_client(stream, rt_clone).await; });
                     } else {
                         rt.inc_fail_closed();
                         abort_tcp_stream(stream);
@@ -733,10 +723,7 @@ pub async fn run_gate_daemon_with_listeners(
                 if let Ok((stream, _)) = accept_ipc {
                     if let Ok(permit) = Arc::clone(&ipc_sem).try_acquire_owned() {
                         let rt_clone = Arc::clone(&rt);
-                        tokio::spawn(async move {
-                            let _permit = permit;
-                            handle_ipc_client(stream, rt_clone).await;
-                        });
+                        tokio::spawn(async move { let _permit = permit; handle_ipc_client(stream, rt_clone).await; });
                     }
                 } else {
                     accept_error_backoff().await;
@@ -747,8 +734,7 @@ pub async fn run_gate_daemon_with_listeners(
     #[cfg(windows)] let _ = socket_path;
     #[cfg(unix)] if let Some(bound_id) = sock_ino {
         use std::os::unix::fs::MetadataExt;
-        let cur_id = fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino()));
-        if cur_id == Some(bound_id) {
+        if fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino())) == Some(bound_id) {
             let _ = fs::remove_file(socket_path);
         }
     }
@@ -771,6 +757,9 @@ pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
     #[cfg(unix)] crate::platform::set_file_private_mode(&sock_path, 0o600);
 
     let rt = GateRuntime::new_for_config(cfg);
+    let verifier = Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg.clone()));
+    rt.set_verifier(Arc::clone(&verifier));
+    crate::gate_supervisor::spawn_gate_supervisor(Arc::clone(&rt), verifier, Duration::from_secs(1));
     crate::shield_events::spawn_gate_flusher(cfg.clone(), Arc::clone(&rt));
     run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_path, rt).await;
     Ok(())

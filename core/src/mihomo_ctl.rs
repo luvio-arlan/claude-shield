@@ -138,7 +138,6 @@ fn candidates(cfg: &ShieldConfig) -> Vec<Controller> {
     let verge = home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev");
     let yamls = [verge.join("clash-verge.yaml"), verge.join("config.yaml"), home.join(".config/mihomo/config.yaml"), home.join(".config/clash/config.yaml")];
     let mut out = Vec::new();
-    let service_sock = PathBuf::from(format!("/var/run/clash-verge-service/users/{}/verge-mihomo.sock", current_uid()));
     let mut secret_any = None;
     let parsed: Vec<_> = yamls.iter().filter_map(|p| std::fs::read_to_string(p).ok()).map(|t| parse_controller_yaml(&t)).collect();
     for (_, _, s) in &parsed {
@@ -146,7 +145,10 @@ fn candidates(cfg: &ShieldConfig) -> Vec<Controller> {
             secret_any.clone_from(s);
         }
     }
-    out.push(Controller { transport: Transport::Unix(service_sock), secret: secret_any.clone() });
+    if crate::aegis_install::is_real_home(cfg) {
+        let service_sock = PathBuf::from(format!("/var/run/clash-verge-service/users/{}/verge-mihomo.sock", current_uid()));
+        out.push(Controller { transport: Transport::Unix(service_sock), secret: secret_any.clone() });
+    }
     for (tcp, unix, secret) in &parsed {
         let secret = secret.clone().or_else(|| secret_any.clone());
         if let Some(u) = unix {
@@ -460,6 +462,127 @@ pub fn route_chain(selections: &BTreeMap<String, String>, bound_group: Option<&s
     chain
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MihomoControlState {
+    pub mode: String,
+    pub selections: BTreeMap<String, String>,
+    pub peer_pid: Option<u32>,
+    pub direct_claude_connection: bool,
+}
+
+#[cfg(unix)]
+fn peer_pid_for_controller(c: &Controller) -> Option<u32> {
+    use std::os::unix::io::AsRawFd;
+    match &c.transport {
+        Transport::Unix(p) => {
+            let s = UnixStream::connect(p).ok()?;
+            crate::gate_net_watch::unix_peer_pid(s.as_raw_fd())
+        }
+        Transport::Tcp(_) => None,
+    }
+}
+
+#[cfg(not(unix))]
+fn peer_pid_for_controller(_c: &Controller) -> Option<u32> {
+    None
+}
+
+/// Detect whether any active mihomo connection to a Claude service host is routed via `DIRECT`.
+pub fn has_direct_claude_connection(body: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let Some(conns) = val.get("connections").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    for conn in conns {
+        let host = conn
+            .pointer("/metadata/host")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !crate::gate_policy::is_claude_service_host(host) {
+            continue;
+        }
+        let Some(chains) = conn.get("chains").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        if chains
+            .iter()
+            .filter_map(|v| v.as_str())
+            .any(|hop| hop.trim().eq_ignore_ascii_case("DIRECT"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Read mihomo mode + selected nodes (+ optional `/connections` DIRECT check and Unix peer PID)
+/// using only whitelisted local-only endpoints.
+pub fn fetch_control_state(
+    cfg: &ShieldConfig,
+    controller_override: Option<&Controller>,
+    check_connections: bool,
+) -> Option<MihomoControlState> {
+    let discovered;
+    let ctl = match controller_override {
+        Some(c) => c,
+        None => {
+            discovered = discover(cfg)?;
+            &discovered
+        }
+    };
+    let cfg_body = match send(ctl, "GET", "/configs", None, PROBE_TIMEOUT) {
+        Ok((st, body)) if (200..300).contains(&st) => body,
+        _ => {
+            if controller_override.is_none() {
+                if let Ok(mut g) = cache().lock() {
+                    *g = None;
+                }
+                let fresh = discover(cfg)?;
+                let (st, body) = send(&fresh, "GET", "/configs", None, PROBE_TIMEOUT).ok()?;
+                if !(200..300).contains(&st) {
+                    return None;
+                }
+                let selections = send(&fresh, "GET", "/proxies", None, PROBE_TIMEOUT)
+                    .ok()
+                    .filter(|(s, _)| (200..300).contains(s))
+                    .and_then(|(_, b)| parse_selected_nodes(&b))
+                    .unwrap_or_default();
+                let direct_claude_connection = check_connections
+                    && send(&fresh, "GET", "/connections", None, PROBE_TIMEOUT)
+                        .ok()
+                        .filter(|(s, _)| (200..300).contains(s))
+                        .is_some_and(|(_, b)| has_direct_claude_connection(&b));
+                return Some(MihomoControlState {
+                    mode: parse_mode_from_configs(&body)?,
+                    selections,
+                    peer_pid: peer_pid_for_controller(&fresh),
+                    direct_claude_connection,
+                });
+            }
+            return None;
+        }
+    };
+    let mode = parse_mode_from_configs(&cfg_body)?;
+    let selections = send(ctl, "GET", "/proxies", None, PROBE_TIMEOUT)
+        .ok()
+        .filter(|(s, _)| (200..300).contains(s))
+        .and_then(|(_, b)| parse_selected_nodes(&b))
+        .unwrap_or_default();
+    let direct_claude_connection = check_connections
+        && send(ctl, "GET", "/connections", None, PROBE_TIMEOUT)
+            .ok()
+            .filter(|(s, _)| (200..300).contains(s))
+            .is_some_and(|(_, b)| has_direct_claude_connection(&b));
+    Some(MihomoControlState {
+        mode,
+        selections,
+        peer_pid: peer_pid_for_controller(ctl),
+        direct_claude_connection,
+    })
+}
+
 /// FFI entry: one whitelisted request to the user's own mihomo controller.
 pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>) -> MihomoResponse {
     let Some(ctl) = discover(cfg) else {
@@ -586,5 +709,16 @@ mod tests {
         assert_eq!(parse_mode_from_configs(r#"{"mode":"custom"}"#), None);
         assert_eq!(parse_mode_from_configs(r#"{"port":7897}"#), None);
         assert_eq!(parse_mode_from_configs("not json"), None);
+    }
+
+    #[test]
+    fn direct_claude_connection_detector_flags_only_claude_direct_chains() {
+        let leaked = r#"{"connections":[{"metadata":{"host":"api.anthropic.com"},"chains":["DIRECT"]}]}"#;
+        let proxied = r#"{"connections":[{"metadata":{"host":"api.anthropic.com"},"chains":["PROXY","US-LA-01"]}]}"#;
+        let unrelated = r#"{"connections":[{"metadata":{"host":"example.com"},"chains":["DIRECT"]}]}"#;
+        assert!(has_direct_claude_connection(leaked));
+        assert!(!has_direct_claude_connection(proxied));
+        assert!(!has_direct_claude_connection(unrelated));
+        assert!(!has_direct_claude_connection("not json"));
     }
 }

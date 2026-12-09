@@ -1,0 +1,778 @@
+//! Event-driven gate supervisor and mandatory pre-restore proxy exit verification.
+//!
+//! Eliminates the radar polling gap by running inside `gate-daemon` itself:
+//! - Reacts immediately to `utun` changes (`PF_ROUTE`), proxy backend exit (`EVFILT_PROC NOTE_EXIT`),
+//!   backend PID/socket/port rebuilds, and Clash/Mihomo `direct` / `DIRECT` switches;
+//! - Enforces a live exit-IP check strictly through `127.0.0.1:proxy_port` before any `gate_restore`;
+//! - Populates full forensic audit records (`gate-audit.jsonl`) off the 0ms data path.
+
+use crate::config::ShieldConfig;
+use crate::gate_audit::{ProxyBackendInfo, SourceProcessInfo};
+use crate::gate_net_watch::{
+    find_tcp_listener_process, lookup_tcp_client_process, pid_identity, snapshot_utun_ipv4,
+    BackendListenerIdentity, KernelEventPump,
+};
+use crate::gate_policy::GateMode;
+use crate::mihomo_ctl::{self, Controller, MihomoControlState};
+use crate::probe::{is_valid_ip_str, parse_cf_trace, read_bounded_text, MAX_TRACE_BODY_BYTES};
+use crate::profiles::active_profile;
+use crate::proxy_gate::GateRuntime;
+use crate::purity_score::is_region_supported;
+use reqwest::{Client, Proxy};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpStream;
+
+const RESTORE_VERIFY_TIMEOUT: Duration = Duration::from_millis(4500);
+const POST_TRIP_OBSERVE_TIMEOUT: Duration = Duration::from_millis(1800);
+const BACKEND_TCP_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
+const PEER_LOOKUP_TIMEOUT: Duration = Duration::from_millis(60);
+
+pub type UtunSnapshotFn = Arc<dyn Fn() -> BTreeMap<String, Vec<Ipv4Addr>> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct GateVerifierConfig {
+    pub home_dir: PathBuf,
+    pub trace_url_override: Option<String>,
+    pub mihomo_override: Option<Controller>,
+    pub utun_override: Option<UtunSnapshotFn>,
+}
+
+impl GateVerifierConfig {
+    pub fn live(cfg: ShieldConfig) -> Self {
+        Self {
+            home_dir: cfg.home_dir,
+            trace_url_override: None,
+            mihomo_override: None,
+            utun_override: None,
+        }
+    }
+
+    pub fn fresh_config(&self) -> ShieldConfig {
+        ShieldConfig::from_home(self.home_dir.clone())
+    }
+
+    fn snapshot_utun(&self) -> BTreeMap<String, Vec<Ipv4Addr>> {
+        if let Some(ref f) = self.utun_override {
+            f()
+        } else {
+            snapshot_utun_ipv4()
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifiedExit {
+    pub exit_ip: String,
+    pub expected_ip: String,
+    pub loc: Option<String>,
+    pub colo: Option<String>,
+    pub backend: ProxyBackendInfo,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExitVerifyFailure {
+    pub reason: &'static str,
+    pub observed_exit_ip: Option<String>,
+    pub expected_ip: Option<String>,
+    pub backend: ProxyBackendInfo,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MihomoBaseline {
+    pub mode: String,
+    pub chain: Vec<String>,
+}
+
+fn is_direct_token(s: &str) -> bool {
+    s.trim().eq_ignore_ascii_case("direct")
+}
+
+/// Selector group names that typically steer Claude / main proxy traffic in rule mode when no
+/// explicit `mihomo_group` is bound on the active profile.
+fn is_primary_proxy_group(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    let excluded = ["direct", "直连", "国内", "reject", "广告", "apple", "苹果", "局域网", "lan"];
+    if excluded.iter().any(|k| lower.contains(k)) {
+        return false;
+    }
+    let included = [
+        "claude", "anthropic", "openai", "proxy", "proxies",
+        "节点选择", "手动切换", "选择节点", "默认代理", "代理",
+    ];
+    included.iter().any(|k| lower.contains(k))
+}
+
+fn resolve_leaf_chain(selections: &BTreeMap<String, String>, start: &str) -> Vec<String> {
+    let mut chain = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut cur = start;
+    while let Some(next) = selections.get(cur).filter(|n| !n.is_empty()) {
+        if !seen.insert(cur) || chain.len() >= 8 {
+            break;
+        }
+        chain.push(format!("{}={}", cur, next));
+        cur = next;
+    }
+    chain
+}
+
+fn chain_hits_direct(chain: &[String]) -> bool {
+    chain
+        .iter()
+        .filter_map(|hop| hop.split_once('=').map(|(_, target)| target))
+        .any(is_direct_token)
+}
+
+pub fn active_mihomo_chain(state: &MihomoControlState, bound_group: Option<&str>) -> Vec<String> {
+    mihomo_ctl::route_chain(&state.selections, bound_group, state.mode == "global")
+}
+
+/// Evaluate mihomo mode/selections against fail-closed anti-DIRECT and route-change invariants.
+pub fn check_mihomo_violation(
+    state: &MihomoControlState,
+    bound_group: Option<&str>,
+    baseline: Option<&MihomoBaseline>,
+) -> Option<&'static str> {
+    if state.mode == "direct" || state.direct_claude_connection {
+        return Some("direct_mode");
+    }
+    let chain = active_mihomo_chain(state, bound_group);
+    if chain_hits_direct(&chain) {
+        return Some("direct_mode");
+    }
+    if state.mode != "global" && bound_group.filter(|g| !g.is_empty()).is_none() {
+        for group in state.selections.keys() {
+            if is_primary_proxy_group(group) {
+                let g_chain = resolve_leaf_chain(&state.selections, group);
+                if chain_hits_direct(&g_chain) {
+                    return Some("direct_mode");
+                }
+            }
+        }
+    }
+    if let Some(prev) = baseline {
+        if state.mode != prev.mode {
+            return Some("route_changed");
+        }
+        if !chain.is_empty() && !prev.chain.is_empty() && chain != prev.chain {
+            return Some("route_changed");
+        }
+    }
+    None
+}
+
+fn format_selected_node(state: &MihomoControlState, bound_group: Option<&str>) -> Option<String> {
+    let chain = active_mihomo_chain(state, bound_group);
+    if !chain.is_empty() {
+        return Some(chain.join(" -> "));
+    }
+    state
+        .selections
+        .get("GLOBAL")
+        .map(|n| format!("GLOBAL={}", n))
+}
+
+fn port_only_backend(upstream_port: u16, mihomo_mode: Option<String>) -> ProxyBackendInfo {
+    ProxyBackendInfo { upstream_port, pid: None, process: None, mihomo_mode, selected_node: None }
+}
+
+fn capture_backend_snapshot(
+    upstream_port: u16,
+    mihomo_state: Option<&MihomoControlState>,
+    bound_group: Option<&str>,
+) -> (ProxyBackendInfo, Option<BackendListenerIdentity>) {
+    let mut listener = find_tcp_listener_process(upstream_port);
+    if listener.is_none() {
+        if let Some(pid) = mihomo_state.and_then(|s| s.peer_pid) {
+            let (sec, usec, process) = pid_identity(pid).unwrap_or_else(|| (0, 0, format!("pid:{}", pid)));
+            listener = Some(BackendListenerIdentity { pid, process, start_tvsec: sec, start_tvusec: usec, socket_id: 0 });
+        }
+    }
+    let info = ProxyBackendInfo {
+        upstream_port,
+        pid: listener.as_ref().map(|l| l.pid),
+        process: listener.as_ref().map(|l| l.process.clone()),
+        mihomo_mode: mihomo_state.map(|s| s.mode.clone()),
+        selected_node: mihomo_state.and_then(|s| format_selected_node(s, bound_group)),
+    };
+    (info, listener)
+}
+
+fn build_proxy_verify_client(upstream_port: u16, timeout: Duration) -> Result<Client, reqwest::Error> {
+    let proxy_url = format!("http://127.0.0.1:{}", upstream_port);
+    let proxy = Proxy::all(&proxy_url)?.no_proxy(None);
+    Client::builder()
+        .proxy(proxy)
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .user_agent("curl/8.7.1")
+        .timeout(timeout)
+        .connect_timeout(timeout.min(Duration::from_secs(3)))
+        .tcp_nodelay(true)
+        .build()
+}
+
+fn build_direct_observe_client(timeout: Duration) -> Result<Client, reqwest::Error> {
+    Client::builder()
+        .no_proxy()
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .user_agent("curl/8.7.1")
+        .timeout(timeout)
+        .connect_timeout(timeout.min(Duration::from_secs(2)))
+        .tcp_nodelay(true)
+        .build()
+}
+
+async fn fetch_trace_with_client(
+    client: &Client,
+    urls: &[&str],
+    deadline: std::time::Instant,
+) -> Option<(String, Option<String>, Option<String>)> {
+    for &url in urls {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(url).send()).await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let rem_body = deadline.saturating_duration_since(std::time::Instant::now());
+        let Ok(Some(body)) = tokio::time::timeout(
+            rem_body.max(Duration::from_millis(250)),
+            read_bounded_text(resp, MAX_TRACE_BODY_BYTES),
+        )
+        .await
+        else {
+            continue;
+        };
+        let trace = parse_cf_trace(&body);
+        if is_valid_ip_str(&trace.ip) {
+            return Some((trace.ip, trace.loc, trace.colo));
+        }
+        let plain = body.trim();
+        if is_valid_ip_str(plain) {
+            return Some((plain.to_string(), None, None));
+        }
+    }
+    None
+}
+
+async fn fetch_trace_for_verifier(
+    client: &Client,
+    override_url: Option<&str>,
+    default_urls: &[&str],
+    deadline: std::time::Instant,
+) -> Option<(String, Option<String>, Option<String>)> {
+    if let Some(url) = override_url {
+        fetch_trace_with_client(client, &[url], deadline).await
+    } else {
+        fetch_trace_with_client(client, default_urls, deadline).await
+    }
+}
+
+/// Mandatory live exit-IP check strictly through `127.0.0.1:<upstream_port>` before `gate_restore`.
+pub async fn verify_exit_for_restore(
+    verifier: &GateVerifierConfig,
+    upstream_port: u16,
+) -> Result<VerifiedExit, Box<ExitVerifyFailure>> {
+    let cfg = verifier.fresh_config();
+    let bound_group = active_profile(&cfg).mihomo_group;
+    let ctl_override = verifier.mihomo_override.clone();
+    let cfg_bg = cfg.clone();
+    let mihomo_state = tokio::task::spawn_blocking(move || {
+        mihomo_ctl::fetch_control_state(&cfg_bg, ctl_override.as_ref(), false)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let bg = bound_group.clone();
+    let m_clone = mihomo_state.clone();
+    let (backend, _) = tokio::task::spawn_blocking(move || {
+        capture_backend_snapshot(upstream_port, m_clone.as_ref(), bg.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| (port_only_backend(upstream_port, mihomo_state.as_ref().map(|s| s.mode.clone())), None));
+
+    let fail = |reason: &'static str, observed: Option<String>, exp: Option<String>, msg: String| {
+        Err(Box::new(ExitVerifyFailure { reason, observed_exit_ip: observed, expected_ip: exp, backend: backend.clone(), message: msg }))
+    };
+    if !cfg.is_ip_configured() {
+        return fail("unknown_exit", None, None, "未配置期望出口 IP，拒绝恢复放行".to_string());
+    }
+    if let Some(ref state) = mihomo_state {
+        if check_mihomo_violation(state, bound_group.as_deref(), None) == Some("direct_mode") {
+            let observed = observe_exit_ip_after_trip(verifier, upstream_port).await;
+            return fail("direct_mode", observed, Some(cfg.expected_ip), "代理当前处于直连模式或指向 DIRECT，拒绝恢复放行".to_string());
+        }
+    }
+
+    let deadline = std::time::Instant::now() + RESTORE_VERIFY_TIMEOUT;
+    let Ok(client) = build_proxy_verify_client(upstream_port, RESTORE_VERIFY_TIMEOUT) else {
+        return fail("unknown_exit", None, Some(cfg.expected_ip), "无法初始化代理出口校验客户端，拒绝恢复放行".to_string());
+    };
+    let probed = fetch_trace_for_verifier(
+        &client,
+        verifier.trace_url_override.as_deref(),
+        &["https://claude.ai/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace", "https://api.ipify.org"],
+        deadline,
+    )
+    .await;
+    let Some((exit_ip, loc, colo)) = probed else {
+        return fail("offline", Some("unreachable".into()), Some(cfg.expected_ip), format!("无法经由本地代理 127.0.0.1:{} 校验真实出口 IP，拒绝恢复放行", upstream_port));
+    };
+    if exit_ip != cfg.expected_ip {
+        let msg = format!("出口 IP 校验未通过（实际: {}，期望: {}），拒绝恢复放行", exit_ip, cfg.expected_ip);
+        return fail("drift", Some(exit_ip), Some(cfg.expected_ip), msg);
+    }
+    if let Some(ref country) = loc {
+        if !is_region_supported(country) {
+            return fail("drift", Some(exit_ip), Some(cfg.expected_ip), format!("代理出口地区 ({}) 不受支持，拒绝恢复放行", country));
+        }
+    }
+    Ok(VerifiedExit { exit_ip, expected_ip: cfg.expected_ip, loc, colo, backend })
+}
+
+/// Best-effort post-cut observation of the real exit IP (always called AFTER 0ms TCP RST).
+pub async fn observe_exit_ip_after_trip(
+    verifier: &GateVerifierConfig,
+    upstream_port: u16,
+) -> Option<String> {
+    let deadline = std::time::Instant::now() + POST_TRIP_OBSERVE_TIMEOUT;
+    let fallback_urls = ["https://1.1.1.1/cdn-cgi/trace", "https://api.ipify.org"];
+    if let Ok(pc) = build_proxy_verify_client(upstream_port, Duration::from_millis(1000)) {
+        if let Some((ip, _, _)) = fetch_trace_for_verifier(&pc, verifier.trace_url_override.as_deref(), &fallback_urls, deadline).await {
+            return Some(ip);
+        }
+    }
+    if let Ok(dc) = build_direct_observe_client(Duration::from_millis(900)) {
+        if let Some((ip, _, _)) = fetch_trace_for_verifier(&dc, verifier.trace_url_override.as_deref(), &fallback_urls, deadline).await {
+            return Some(ip);
+        }
+    }
+    Some("unreachable".to_string())
+}
+
+pub async fn record_leak_blocked_for_peer(
+    rt: &Arc<GateRuntime>,
+    host: &str,
+    port: u16,
+    protocol: &'static str,
+    peer_addr: Option<SocketAddr>,
+    reason: Option<String>,
+) {
+    let target = crate::gate_policy::format_connect_authority(host, port);
+    let gate_port = rt.gate_port();
+    let fallback_peer = |addr: SocketAddr| SourceProcessInfo { pid: 0, process: "unknown".into(), peer_addr: Some(addr.to_string()) };
+    let source = match peer_addr {
+        Some(addr) => match rt.peer_lookup_sem().try_acquire() {
+            Ok(_permit) => {
+                let client_port = addr.port();
+                tokio::time::timeout(
+                    PEER_LOOKUP_TIMEOUT,
+                    tokio::task::spawn_blocking(move || lookup_tcp_client_process(client_port, gate_port, Some(addr))),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .flatten()
+                .or_else(|| Some(fallback_peer(addr)))
+            }
+            Err(_) => Some(fallback_peer(addr)),
+        },
+        None => None,
+    };
+    rt.audit_ring().record_leak_blocked(reason.as_deref(), target, protocol, source);
+    rt.event_notify().notify_one();
+}
+
+pub fn spawn_post_trip_audit(
+    rt: Arc<GateRuntime>,
+    raw_reason: Option<String>,
+    provided_observed_ip: Option<String>,
+) {
+    tokio::spawn(async move {
+        let (_, upstream_port, _) = rt.fast_control();
+        let verifier = rt.verifier();
+        let (expected_ip, backend, observed) = if let Some(v) = verifier {
+            let cfg = v.fresh_config();
+            let expected = cfg.is_ip_configured().then_some(cfg.expected_ip.clone());
+            let prof = active_profile(&cfg);
+            let bg = prof.mihomo_group;
+            let ctl_ov = v.mihomo_override.clone();
+            let cfg_snap = cfg.clone();
+            let backend = tokio::task::spawn_blocking(move || {
+                let m = mihomo_ctl::fetch_control_state(&cfg_snap, ctl_ov.as_ref(), false);
+                capture_backend_snapshot(upstream_port, m.as_ref(), bg.as_deref()).0
+            })
+            .await
+            .ok();
+            let is_sleep = raw_reason.as_deref() == Some("system_sleep");
+            let observed = if provided_observed_ip.is_some() || is_sleep {
+                provided_observed_ip
+            } else {
+                observe_exit_ip_after_trip(&v, upstream_port).await
+            };
+            (expected, backend, observed)
+        } else {
+            (None, None, provided_observed_ip)
+        };
+        rt.audit_ring()
+            .record_trip(raw_reason.as_deref(), observed, expected_ip, backend);
+        rt.event_notify().notify_one();
+    });
+}
+
+fn mihomo_vnode_watch_paths(cfg: &ShieldConfig) -> Vec<PathBuf> {
+    if !crate::aegis_install::is_real_home(cfg) {
+        return Vec::new();
+    }
+    let home = &cfg.home_dir;
+    let verge = home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev");
+    let candidates = [
+        verge.clone(),
+        verge.join("clash-verge.yaml"),
+        verge.join("verge.yaml"),
+        verge.join("cache.db"),
+        verge.join("config.yaml"),
+        home.join(".config/mihomo"),
+        home.join(".config/mihomo/config.yaml"),
+        home.join(".config/mihomo/cache.db"),
+        home.join(".config/clash/config.yaml"),
+    ];
+    candidates.into_iter().filter(|p| p.exists()).collect()
+}
+
+async fn tcp_port_reachable(port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    matches!(
+        tokio::time::timeout(BACKEND_TCP_PROBE_TIMEOUT, TcpStream::connect(addr)).await,
+        Ok(Ok(_))
+    )
+}
+
+struct OpenBaseline {
+    upstream_port: u16,
+    listener: Option<BackendListenerIdentity>,
+    utun: BTreeMap<String, Vec<Ipv4Addr>>,
+    mihomo: Option<MihomoBaseline>,
+}
+
+async fn trip_from_supervisor(
+    rt: &Arc<GateRuntime>,
+    verifier: &GateVerifierConfig,
+    reason: &'static str,
+    upstream_port: u16,
+    backend: ProxyBackendInfo,
+) {
+    let _ = rt
+        .set_mode_async(GateMode::TrippedDrift, Some(reason.to_string()))
+        .await;
+    let cfg = verifier.fresh_config();
+    let expected = cfg.is_ip_configured().then_some(cfg.expected_ip);
+    let observed = observe_exit_ip_after_trip(verifier, upstream_port).await;
+    rt.audit_ring()
+        .record_trip(Some(reason), observed, expected, Some(backend));
+    rt.event_notify().notify_one();
+}
+
+/// Spawn the event-driven fail-closed supervisor inside `gate-daemon`.
+pub fn spawn_gate_supervisor(
+    rt: Arc<GateRuntime>,
+    verifier: Arc<GateVerifierConfig>,
+    poll_interval: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let wake = rt.supervisor_wake();
+        let mut shutdown_rx = rt.subscribe_shutdown();
+        let mut signal_rx = rt.subscribe_signal();
+        let vnode_paths = mihomo_vnode_watch_paths(&verifier.fresh_config());
+        let pump = KernelEventPump::start(Arc::clone(&wake), vnode_paths);
+
+        let mut baseline: Option<OpenBaseline> = None;
+
+        loop {
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            let (mode, upstream_port, _) = rt.fast_control();
+            if !mode.is_open() {
+                baseline = None;
+                if let Some(ref p) = pump {
+                    p.watch_pid(None);
+                }
+                tokio::select! {
+                    _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
+                    _ = signal_rx.changed() => {}
+                }
+                continue;
+            }
+
+            let cfg = verifier.fresh_config();
+            let bound_group = active_profile(&cfg).mihomo_group;
+            let active_tunnels = rt.status_brief().active_tunnels;
+            let ctl_override = verifier.mihomo_override.clone();
+            let v_utun = Arc::clone(&verifier);
+            let cfg_snap = cfg.clone();
+            let bg_snap = bound_group.clone();
+            let (cur_utun, mihomo_state, backend_info, cur_listener) =
+                tokio::task::spawn_blocking(move || {
+                    let utun = v_utun.snapshot_utun();
+                    let m = mihomo_ctl::fetch_control_state(
+                        &cfg_snap,
+                        ctl_override.as_ref(),
+                        active_tunnels > 0,
+                    );
+                    let (info, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
+                    (utun, m, info, listener)
+                })
+                .await
+                .unwrap_or_else(|_| (BTreeMap::new(), None, port_only_backend(upstream_port, None), None));
+
+            if let Some(ref state) = mihomo_state {
+                let prev_m = baseline.as_ref().and_then(|b| b.mihomo.as_ref());
+                if let Some(reason) = check_mihomo_violation(state, bound_group.as_deref(), prev_m) {
+                    trip_from_supervisor(&rt, &verifier, reason, upstream_port, backend_info).await;
+                    baseline = None;
+                    continue;
+                }
+            }
+
+            if let Some(ref prev) = baseline {
+                if prev.upstream_port != upstream_port {
+                    trip_from_supervisor(&rt, &verifier, "backend_restart", upstream_port, backend_info).await;
+                    baseline = None;
+                    continue;
+                }
+                if cur_utun != prev.utun {
+                    trip_from_supervisor(&rt, &verifier, "utun_changed", upstream_port, backend_info).await;
+                    baseline = None;
+                    continue;
+                }
+                let backend_broken = match (&prev.listener, &cur_listener) {
+                    (Some(a), Some(b)) => {
+                        if a != b {
+                            true
+                        } else if a.socket_id == 0 {
+                            !tcp_port_reachable(upstream_port).await
+                        } else {
+                            false
+                        }
+                    }
+                    (Some(_), None) => true,
+                    (None, _) => !tcp_port_reachable(upstream_port).await,
+                };
+                if backend_broken {
+                    trip_from_supervisor(&rt, &verifier, "backend_restart", upstream_port, backend_info).await;
+                    baseline = None;
+                    continue;
+                }
+            } else {
+                let reachable = cur_listener
+                    .as_ref()
+                    .is_some_and(|l| l.socket_id != 0)
+                    || tcp_port_reachable(upstream_port).await;
+                if !reachable {
+                    trip_from_supervisor(&rt, &verifier, "backend_restart", upstream_port, backend_info).await;
+                    baseline = None;
+                    continue;
+                }
+                if let Some(ref p) = pump {
+                    p.watch_pid(cur_listener.as_ref().map(|l| l.pid));
+                }
+                let mihomo_base = mihomo_state.as_ref().map(|s| MihomoBaseline {
+                    mode: s.mode.clone(),
+                    chain: active_mihomo_chain(s, bound_group.as_deref()),
+                });
+                baseline = Some(OpenBaseline {
+                    upstream_port,
+                    listener: cur_listener,
+                    utun: cur_utun,
+                    mihomo: mihomo_base,
+                });
+            }
+
+            tokio::select! {
+                _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
+                _ = signal_rx.changed() => {}
+                _ = wake.notified() => {}
+                _ = tokio::time::sleep(poll_interval) => {}
+            }
+        }
+        drop(pump);
+    })
+}
+
+/// Sync lease & record forensic `gate_restore` after mandatory exit verification succeeded.
+pub fn commit_verified_restore(
+    rt: &GateRuntime,
+    verifier: &GateVerifierConfig,
+    verified: VerifiedExit,
+    reason: Option<&str>,
+) {
+    if let Some(ref loc) = verified.loc {
+        if is_region_supported(loc) {
+            let cfg = verifier.fresh_config();
+            crate::exit_lease::record_verified_exit_lease(
+                &cfg,
+                Some(loc.as_str()),
+                verified.colo.as_deref(),
+            );
+        }
+    }
+    rt.audit_ring().record_restore(
+        reason,
+        verified.exit_ip,
+        verified.expected_ip,
+        verified.backend,
+    );
+    rt.event_notify().notify_one();
+}
+
+/// Returns true when an upstream dial error indicates the local proxy backend itself is down or restarting.
+pub fn is_local_backend_connect_error(err: &str) -> bool {
+    err.contains("无法连接上游代理") || err.contains("上游代理连接超时") || err.contains("上游代理提前关闭连接")
+}
+
+/// Immediate 0ms fail-closed trip triggered from the data plane when local `proxy_port` refuses/drops TCP.
+pub async fn trip_on_backend_connect_loss(rt: &Arc<GateRuntime>, upstream_port: u16) {
+    let Some(v) = rt.verifier() else {
+        return;
+    };
+    if !rt.fast_control().0.is_open() {
+        return;
+    }
+    let backend = port_only_backend(upstream_port, None);
+    trip_from_supervisor(rt, &v, "backend_restart", upstream_port, backend).await;
+}
+
+/// Enforce mandatory proxy-port exit IP verification and execute `"open"` / `"resume"` / `"open_auto"`.
+pub async fn apply_ipc_open(
+    rt: &Arc<GateRuntime>,
+    req: &crate::gate_ipc::GateControlRequest,
+    is_auto: bool,
+) -> (bool, Option<String>, std::io::Result<()>) {
+    match verify_before_ipc_open(rt, req.upstream_port, is_auto).await {
+        Ok(Some((seq, v, verified))) => match rt.try_open_checked_async(Some(seq), is_auto, req.upstream_port, req.telemetry_block_enabled).await {
+            Ok(true) => {
+                commit_verified_restore(rt, &v, verified, req.reason.as_deref());
+                (true, None, Ok(()))
+            }
+            Ok(false) => {
+                let msg = if is_auto { "断线保护当前处于暂停或已切换状态，未自动恢复" } else { "出口校验期间保护状态已变化，已中止恢复放行" };
+                (false, Some(msg.to_string()), Ok(()))
+            }
+            Err(e) => (true, None, Err(e)),
+        },
+        Ok(None) if is_auto => match rt.try_open_auto_async(req.upstream_port, req.telemetry_block_enabled).await {
+            Ok(true) => (true, None, Ok(())),
+            Ok(false) => (false, Some("断线保护当前处于暂停或已切换状态，未自动恢复".to_string()), Ok(())),
+            Err(e) => (true, None, Err(e)),
+        },
+        Ok(None) => {
+            rt.reload_policy(req.upstream_port, req.telemetry_block_enabled);
+            (true, None, rt.set_mode_async(GateMode::Open, None).await)
+        }
+        Err(msg) => (false, Some(msg), Ok(())),
+    }
+}
+
+/// Enforce mandatory proxy-port exit IP verification before `"open"` / `"resume"` / `"open_auto"`.
+pub async fn verify_before_ipc_open(
+    rt: &Arc<GateRuntime>,
+    req_upstream_port: Option<u16>,
+    is_auto: bool,
+) -> Result<Option<(u64, Arc<GateVerifierConfig>, VerifiedExit)>, String> {
+    let Some(verifier) = rt.verifier() else {
+        return Ok(None);
+    };
+    let (mode, cur_up, _) = rt.fast_control();
+    if is_auto && mode == GateMode::Paused {
+        return Err("断线保护当前处于暂停或已切换状态，未自动恢复".to_string());
+    }
+    let start_seq = rt.current_mode_seq();
+    let fresh_port = verifier.fresh_config().proxy_port;
+    let target_port = req_upstream_port
+        .filter(|&p| p > 0 && p != rt.gate_port())
+        .or_else(|| (fresh_port > 0 && fresh_port != rt.gate_port()).then_some(fresh_port))
+        .unwrap_or(cur_up);
+    match verify_exit_for_restore(&verifier, target_port).await {
+        Ok(verified) => {
+            if rt.current_mode_seq() != start_seq {
+                return Err("出口校验期间保护状态已变化，已中止恢复放行".to_string());
+            }
+            Ok(Some((start_seq, verifier, verified)))
+        }
+        Err(fail) => {
+            if rt.fast_control().0.is_open() {
+                let _ = rt.set_mode_async(GateMode::TrippedDrift, Some(fail.reason.to_string())).await;
+            }
+            rt.audit_ring().record_trip(Some(fail.reason), fail.observed_exit_ip, fail.expected_ip, Some(fail.backend));
+            rt.event_notify().notify_one();
+            Err(fail.message)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(mode: &str, pairs: &[(&str, &str)], direct_conn: bool) -> MihomoControlState {
+        MihomoControlState {
+            mode: mode.to_string(),
+            selections: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            peer_pid: None,
+            direct_claude_connection: direct_conn,
+        }
+    }
+
+    #[test]
+    fn mihomo_violation_catches_direct_mode_selected_direct_and_route_change() {
+        assert_eq!(check_mihomo_violation(&state("direct", &[], false), None, None), Some("direct_mode"));
+        assert_eq!(
+            check_mihomo_violation(&state("global", &[("GLOBAL", "DIRECT")], false), None, None),
+            Some("direct_mode")
+        );
+        assert_eq!(
+            check_mihomo_violation(&state("rule", &[("Claude", "DIRECT")], false), Some("Claude"), None),
+            Some("direct_mode")
+        );
+        // Unbound rule mode ignores unrelated domestic DIRECT groups, catches Claude/Proxy DIRECT.
+        assert_eq!(
+            check_mihomo_violation(
+                &state("rule", &[("🎯 全球直连", "DIRECT"), ("PROXY", "US-LA-01")], false),
+                None,
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            check_mihomo_violation(
+                &state("rule", &[("🎯 全球直连", "DIRECT"), ("PROXY", "DIRECT")], false),
+                None,
+                None
+            ),
+            Some("direct_mode")
+        );
+        assert_eq!(
+            check_mihomo_violation(&state("rule", &[("PROXY", "US-LA-01")], true), Some("PROXY"), None),
+            Some("direct_mode")
+        );
+        let base = MihomoBaseline { mode: "rule".into(), chain: vec!["PROXY=US-LA-01".into()] };
+        assert_eq!(
+            check_mihomo_violation(&state("rule", &[("PROXY", "HK-02")], false), Some("PROXY"), Some(&base)),
+            Some("route_changed")
+        );
+    }
+}

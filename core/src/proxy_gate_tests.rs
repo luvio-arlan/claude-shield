@@ -147,6 +147,7 @@ pub(crate) mod suite {
                         reason: None,
                         upstream_port: None,
                         telemetry_block_enabled: None,
+                        observed_exit_ip: None,
                     },
                 )
             })

@@ -116,9 +116,12 @@ fn push_bounded(q: &mut VecDeque<ShieldEvent>, ev: ShieldEvent, cap: usize) {
 /// (manual pause, shutdown, uninstall, identity switch — the last one is logged as `profile_switch`).
 pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
     match reason.unwrap_or("") {
-        "system_sleep" => Some("wake"),
-        "ip_drift" | "region_banned" => Some("drift"),
-        "upstream_down" | "tun_lost" => Some("offline"),
+        "wake" | "system_sleep" => Some("wake"),
+        "drift" | "ip_drift" | "region_banned" | "route_changed" | "aegis_exit_check" => Some("drift"),
+        "direct_mode" => Some("direct_mode"),
+        "backend_restart" => Some("backend_restart"),
+        "utun_changed" => Some("utun_changed"),
+        "offline" | "upstream_down" | "tun_lost" => Some("offline"),
         // `exit_verifying`: trip-first hold while a just-changed route is re-verified (~1 RTT). Not an
         // incident by itself; if the probe confirms drift, the escalation below logs the real trip.
         "profile_switch" | "node_switch" | "space_switch" | "space_probe" | "space_purify" | "shutdown" | "uninstall" | "manual_pause"
@@ -131,7 +134,7 @@ pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
 // A restore is only meaningful after a protective trip (not after a manual pause or an identity
 // switch), otherwise the timeline would show "已恢复" with no cause.
 static LOGGED_TRIP_PENDING: AtomicBool = AtomicBool::new(false);
-/// Coarse cause of the most recent non-open transition (0=none, 1=wake, 2=drift, 3=offline, 4=unknown_exit, 5=paused).
+/// Coarse cause of the most recent non-open transition.
 static LAST_PAUSE_CAUSE: AtomicU8 = AtomicU8::new(0);
 
 fn encode_cause(c: &str) -> u8 {
@@ -141,6 +144,9 @@ fn encode_cause(c: &str) -> u8 {
         "offline" => 3,
         "unknown_exit" => 4,
         "paused" => 5,
+        "direct_mode" => 6,
+        "backend_restart" => 7,
+        "utun_changed" => 8,
         _ => 0,
     }
 }
@@ -152,6 +158,9 @@ fn decode_cause(v: u8) -> &'static str {
         3 => "offline",
         4 => "unknown_exit",
         5 => "paused",
+        6 => "direct_mode",
+        7 => "backend_restart",
+        8 => "utun_changed",
         _ => "",
     }
 }
@@ -514,7 +523,8 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
         loop {
             let st = rt.status_brief();
             let dirty_counters = st.blocked_fail_closed > last_leak || st.blocked_telemetry > last_tel;
-            if !dirty_counters && !has_pending_events() {
+            let audit_pending = rt.audit_ring().has_pending();
+            if !dirty_counters && !has_pending_events() && !audit_pending {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
                         if *shutdown_rx.borrow() { break; }
@@ -559,9 +569,14 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
             } else if !cur_cause.is_empty() {
                 last_cause = cur_cause;
             }
-            if has_pending_events() {
+            if has_pending_events() || rt.audit_ring().has_pending() {
                 let c = cfg.clone();
-                let _ = tokio::task::spawn_blocking(move || flush(&c)).await;
+                let audit_ring = Arc::clone(rt.audit_ring());
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = flush(&c);
+                    let _ = audit_ring.flush(&c);
+                })
+                .await;
             }
             if shutting_down {
                 break;
@@ -683,6 +698,9 @@ mod tests {
     fn trip_mapping_and_purity_threshold() {
         assert_eq!(trip_detail(Some("system_sleep")), Some("wake"));
         assert_eq!(trip_detail(Some("region_banned")), Some("drift"));
+        assert_eq!(trip_detail(Some("direct_mode")), Some("direct_mode"));
+        assert_eq!(trip_detail(Some("backend_restart")), Some("backend_restart"));
+        assert_eq!(trip_detail(Some("utun_changed")), Some("utun_changed"));
         assert_eq!(trip_detail(Some("tun_lost")), Some("offline"));
         assert_eq!(trip_detail(Some("profile_switch")), None);
         assert_eq!(trip_detail(Some("space_switch")), None);
