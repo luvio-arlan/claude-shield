@@ -181,6 +181,29 @@ def _check_probe_budget_and_transient_ui_resilience(errors: list[str]) -> None:
             "Keep HTTP2_KEEPALIVE_TIMEOUT < LIVE_TRACE_ATTEMPT_BUDGET and 2 * LIVE_TRACE_ATTEMPT_BUDGET <= LIVE_TRACE_TOTAL_BUDGET, enforced via `fetch_trace_body` + `live_trace_attempt_timeout`.",
         ))
 
+    sup_rs = _read(ROOT / "core" / "src" / "gate_supervisor.rs").split("#[cfg(test)]", 1)[0]
+    gate_rs = _read(ROOT / "core" / "src" / "proxy_gate.rs").split("#[cfg(test)]", 1)[0]
+    probe_code = "\n".join(ln for ln in probe_rs.splitlines() if not ln.lstrip().startswith("//"))
+    sup_code = "\n".join(ln for ln in sup_rs.splitlines() if not ln.lstrip().startswith("//"))
+    split_bad = [
+        bad for bad in ("www.cloudflare.com", "api.ipify.org", "ifconfig.me")
+        if bad in probe_code or bad in sup_code
+    ]
+    if split_bad or _missing(probe_code, ('"https://claude.ai/cdn-cgi/trace"', '"https://claude.com/cdn-cgi/trace"')):
+        errors.append(fail(
+            "SPLIT_EGRESS_SAFE_LIVE_TRACE",
+            f"core/src/probe.rs or gate_supervisor.rs falls back to non-Claude third-party IP echo hosts ({split_bad}), causing false `ip_drift` kills on split-egress nodes.",
+            "Keep trace fallbacks strictly on Claude-aligned endpoints (`claude.ai`, `claude.com`, `1.1.1.1`) and never fall back to `www.cloudflare.com` / `api.ipify.org` / `ifconfig.me`.",
+        ))
+
+    err_fn = sup_code.split("fn is_local_backend_connect_error(", 1)[-1].split("\n}", 1)[0]
+    if "上游代理提前关闭连接" in err_fn or "supervisor_wake().notify_one()" not in gate_rs:
+        errors.append(fail(
+            "BACKEND_CONNECT_ERROR_LOCAL_ONLY",
+            "is_local_backend_connect_error treats post-connect remote EOF (`上游代理提前关闭连接`) as a local proxy crash, or proxy_gate.rs fails to wake the supervisor on EOF.",
+            "Match only local loopback connect failures (`无法连接上游代理` / `上游代理连接超时`) in `is_local_backend_connect_error` and wake `supervisor_wake().notify_one()` on CONNECT EOF.",
+        ))
+
     cycle_body = pool_rs.split("fn run_telemetry_cycle", 1)[-1]
     if _missing(cycle_body, ("self.rebuild_proxy_client(", "self.rebuild_direct_client(")) or cycle_body.count("LiveTraceBudget::FRESH_RETRY") < 2:
         errors.append(fail(

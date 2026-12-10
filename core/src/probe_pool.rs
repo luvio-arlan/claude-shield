@@ -578,7 +578,6 @@ mod tests {
         let (probe, matched_primary) = crate::probe::probe_trace_candidates_live(
             &client,
             &[u0.as_str(), u1.as_str()],
-            &[],
             true,
             &mut tracker,
             "proxy:7897",

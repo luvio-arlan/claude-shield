@@ -392,7 +392,9 @@ async fn utun_interface_state_change_trips_immediately_and_revokes_lease() {
         "utun1024".to_string(),
         vec![Ipv4Addr::new(198, 18, 0, 1)],
     )])));
+    let utun_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let utun_reader = Arc::clone(&utun_state);
+    let utun_seen_cb = Arc::clone(&utun_seen);
 
     let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gate_port = tcp_listener.local_addr().unwrap().port();
@@ -405,7 +407,10 @@ async fn utun_interface_state_change_trips_immediately_and_revokes_lease() {
         home_dir: cfg.home_dir.clone(),
         trace_url_override: Some(format!("http://127.0.0.1:{}/cdn-cgi/trace", trace_port)),
         mihomo_override: None,
-        utun_override: Some(Arc::new(move || utun_reader.lock().unwrap().clone())),
+        utun_override: Some(Arc::new(move || {
+            utun_seen_cb.store(true, std::sync::atomic::Ordering::Release);
+            utun_reader.lock().unwrap().clone()
+        })),
     });
     rt.set_verifier(Arc::clone(&verifier));
 
@@ -418,6 +423,11 @@ async fn utun_interface_state_change_trips_immediately_and_revokes_lease() {
 
     assert_eq!(send_ipc_async(cfg.clone(), "open_auto", None).await.unwrap().mode, "open");
     assert!(check_verified_exit_lease(&cfg).is_some());
+    // Wait until the supervisor captures the initial open baseline before mutating utun.
+    let wait_deadline = Instant::now() + Duration::from_secs(1);
+    while !utun_seen.load(std::sync::atomic::Ordering::Acquire) && Instant::now() < wait_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     // Simulate utun1024 going down (Clash TUN turned off or interface recreated).
     utun_state.lock().unwrap().clear();
@@ -499,5 +509,74 @@ async fn data_plane_connect_refused_trips_at_zero_ms_without_waiting_for_poll() 
     rt.trigger_shutdown();
     let _ = srv.await;
     trace_task.abort();
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn remote_connect_eof_returns_502_without_tripping_live_gate() {
+    // Proxy stays alive: serves trace GET cleanly, but immediately closes CONNECT tunnels with EOF
+    // (simulating Clash/Mihomo dropping a failed remote dial such as `registry.npmjs.org:443`).
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy_listener.local_addr().unwrap().port();
+    let proxy_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = proxy_listener.accept().await else { break };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let Ok(n) = sock.read(&mut buf).await else { return };
+                if n == 0 {
+                    return;
+                }
+                let head = String::from_utf8_lossy(&buf[..n]);
+                if head.starts_with("CONNECT ") {
+                    drop(sock); // Immediate EOF on CONNECT while proxy remains alive
+                    return;
+                }
+                let body = format!("ip={}\ncolo=LAX\nloc=US\n", EXPECTED_IP);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = tcp_listener.local_addr().unwrap().port();
+    let (cfg, home) = temp_cfg("eof", proxy_port, gate_port);
+    let sock_path = cfg.gate_socket_path();
+    let ipc_listener = ControlListener::bind(&sock_path).unwrap();
+
+    let rt = GateRuntime::new_for_config(&cfg);
+    let verifier = Arc::new(GateVerifierConfig {
+        home_dir: cfg.home_dir.clone(),
+        trace_url_override: Some("http://claude.ai/cdn-cgi/trace".to_string()),
+        mihomo_override: None,
+        utun_override: Some(Arc::new(BTreeMap::new)),
+    });
+    rt.set_verifier(Arc::clone(&verifier));
+
+    let rt_srv = Arc::clone(&rt);
+    let srv_sock = sock_path.clone();
+    let srv = tokio::spawn(async move {
+        run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &srv_sock, rt_srv).await;
+    });
+
+    assert_eq!(send_ipc_async(cfg.clone(), "open_auto", None).await.unwrap().mode, "open");
+    assert!(check_verified_exit_lease(&cfg).is_some());
+
+    let mut c = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
+    c.write_all(b"CONNECT registry.npmjs.org:443 HTTP/1.1\r\nHost: registry.npmjs.org:443\r\n\r\n").await.unwrap();
+    let mut resp = [0u8; 256];
+    let n = c.read(&mut resp).await.unwrap();
+    assert!(String::from_utf8_lossy(&resp[..n]).contains("502 Bad Gateway"));
+    assert_eq!(rt.status_brief().mode, "open", "single remote CONNECT EOF must NOT trip live gate");
+    assert!(check_verified_exit_lease(&cfg).is_some(), "exit lease must remain intact on remote EOF");
+
+    rt.trigger_shutdown();
+    let _ = srv.await;
+    proxy_task.abort();
     let _ = fs::remove_dir_all(&home);
 }

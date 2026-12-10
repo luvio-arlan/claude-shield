@@ -321,7 +321,7 @@ pub async fn verify_exit_for_restore(
     let probed = fetch_trace_for_verifier(
         &client,
         verifier.trace_url_override.as_deref(),
-        &["https://claude.ai/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace", "https://api.ipify.org"],
+        &["https://claude.ai/cdn-cgi/trace", "https://claude.com/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace"],
         deadline,
     )
     .await;
@@ -346,7 +346,7 @@ pub async fn observe_exit_ip_after_trip(
     upstream_port: u16,
 ) -> Option<String> {
     let deadline = std::time::Instant::now() + POST_TRIP_OBSERVE_TIMEOUT;
-    let fallback_urls = ["https://1.1.1.1/cdn-cgi/trace", "https://api.ipify.org"];
+    let fallback_urls = ["https://claude.ai/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace"];
     if let Ok(pc) = build_proxy_verify_client(upstream_port, Duration::from_millis(1000)) {
         if let Some((ip, _, _)) = fetch_trace_for_verifier(&pc, verifier.trace_url_override.as_deref(), &fallback_urls, deadline).await {
             return Some(ip);
@@ -609,7 +609,6 @@ pub fn spawn_gate_supervisor(
                 _ = tokio::time::sleep(poll_interval) => {}
             }
         }
-        drop(pump);
     })
 }
 
@@ -639,9 +638,11 @@ pub fn commit_verified_restore(
     rt.event_notify().notify_one();
 }
 
-/// Returns true when an upstream dial error indicates the local proxy backend itself is down or restarting.
+/// Returns true ONLY when local loopback `TcpStream::connect` to `127.0.0.1:upstream_port` failed.
+/// Post-connect `CONNECT` EOF (`"上游代理提前关闭连接"`) happens normally in Mihomo/Clash when a
+/// remote target fails to dial and must wake the supervisor rather than tripping all live tunnels.
 pub fn is_local_backend_connect_error(err: &str) -> bool {
-    err.contains("无法连接上游代理") || err.contains("上游代理连接超时") || err.contains("上游代理提前关闭连接")
+    err.contains("无法连接上游代理") || err.contains("上游代理连接超时")
 }
 
 /// Immediate 0ms fail-closed trip triggered from the data plane when local `proxy_port` refuses/drops TCP.
@@ -774,5 +775,14 @@ mod tests {
             check_mihomo_violation(&state("rule", &[("PROXY", "HK-02")], false), Some("PROXY"), Some(&base)),
             Some("route_changed")
         );
+    }
+
+    #[test]
+    fn remote_connect_eof_is_not_classified_as_local_backend_crash() {
+        assert!(is_local_backend_connect_error("无法连接上游代理 127.0.0.1:7897: Connection refused"));
+        assert!(is_local_backend_connect_error("上游代理连接超时"));
+        assert!(!is_local_backend_connect_error("上游代理提前关闭连接"));
+        assert!(!is_local_backend_connect_error("读取上游 CONNECT 响应超时"));
+        assert!(!is_local_backend_connect_error("上游代理拒绝隧道: HTTP/1.1 502 Bad Gateway"));
     }
 }

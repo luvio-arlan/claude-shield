@@ -487,6 +487,8 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
                 rt.record_audit(&host, port, "CONNECT", "upstream_error");
                 if crate::gate_supervisor::is_local_backend_connect_error(&err) {
                     crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
+                } else if err.contains("上游代理提前关闭连接") {
+                    rt.supervisor_wake().notify_one();
                 }
                 write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
             }
@@ -606,6 +608,8 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
             rt.record_audit(&host, port, "SOCKS5", "upstream_error");
             if crate::gate_supervisor::is_local_backend_connect_error(&err) {
                 crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
+            } else if err.contains("上游代理提前关闭连接") {
+                rt.supervisor_wake().notify_one();
             }
             send_socks5_reply(&mut client, 0x04).await;
         }

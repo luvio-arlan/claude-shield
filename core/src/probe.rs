@@ -92,9 +92,9 @@ const HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(2);
 const WARM_CONN_TTL: Duration = Duration::from_secs(165);
 /// Bounded live trace budgets: keep keepalive timeout < per-attempt cap and 2x attempt <= total
 /// so one half-dead pooled H2 socket cannot starve fallback trace URLs into false unreachable.
-pub(crate) const LIVE_TRACE_TOTAL_BUDGET: Duration = Duration::from_millis(5000);
-pub(crate) const LIVE_TRACE_ATTEMPT_BUDGET: Duration = Duration::from_millis(2400);
-pub(crate) const LIVE_TRACE_FRESH_RETRY_BUDGET: Duration = Duration::from_millis(2600);
+pub(crate) const LIVE_TRACE_TOTAL_BUDGET: Duration = Duration::from_millis(6000);
+pub(crate) const LIVE_TRACE_ATTEMPT_BUDGET: Duration = Duration::from_millis(2800);
+pub(crate) const LIVE_TRACE_FRESH_RETRY_BUDGET: Duration = Duration::from_millis(3000);
 /// Hard total deadline for one-shot gate/detect/purity trace probing so offline networks fail fast.
 const ONE_SHOT_TRACE_TOTAL_BUDGET: Duration = Duration::from_secs(9);
 const ONE_SHOT_TRACE_ATTEMPT_BUDGET: Duration = Duration::from_millis(4200);
@@ -220,11 +220,14 @@ pub(crate) fn is_valid_ip_str(s: &str) -> bool {
         && s.parse::<IpAddr>().is_ok()
 }
 
-fn trace_url_candidates(primary_url: &str) -> [&str; 2] {
+/// Strictly Claude-aligned trace fallback pairs: never fall back to third-party domains
+/// (`www.cloudflare.com`, `api.ipify.org`, `ifconfig.me`) whose traffic exits a transit IP
+/// on split-egress residential nodes and causes false `ip_drift` kills.
+pub(crate) fn trace_url_candidates(primary_url: &str) -> [&str; 2] {
     if primary_url.contains("1.1.1.1") {
-        [primary_url, "https://www.cloudflare.com/cdn-cgi/trace"]
+        [primary_url, "https://claude.ai/cdn-cgi/trace"]
     } else {
-        [primary_url, "https://1.1.1.1/cdn-cgi/trace"]
+        [primary_url, "https://claude.com/cdn-cgi/trace"]
     }
 }
 
@@ -332,34 +335,6 @@ pub(crate) async fn probe_trace_channel_with_provenance(
         }
     }
 
-    for fallback in ["https://api.ipify.org", "https://ifconfig.me/ip"] {
-        let Some((text, _)) = fetch_trace_body(client, fallback, deadline, ONE_SHOT_TRACE_ATTEMPT_BUDGET).await else {
-            if Instant::now() >= deadline { break; }
-            continue;
-        };
-        let ip = text.trim().to_string();
-        if is_valid_ip_str(&ip) {
-            let rtt = if measure_rtt {
-                sample_warm_get_ms_bounded(client, fallback, deadline).await
-            } else {
-                None
-            };
-            return (
-                ChannelProbe {
-                    ip,
-                    latency_ms: rtt,
-                    colo: None,
-                    loc: None,
-                    tls: None,
-                    http: None,
-                    warp: None,
-                    reachable: true,
-                },
-                false,
-            );
-        }
-    }
-
     (ChannelProbe::unreachable(), false)
 }
 
@@ -460,14 +435,12 @@ pub(crate) async fn probe_trace_channel_live(
     budget: LiveTraceBudget,
 ) -> (ChannelProbe, bool) {
     let candidates = trace_url_candidates(primary_url);
-    probe_trace_candidates_live(client, &candidates, &["https://api.ipify.org", "https://ifconfig.me/ip"], assume_warm, tracker, channel_tag, burst_samples, budget).await
+    probe_trace_candidates_live(client, &candidates, assume_warm, tracker, channel_tag, burst_samples, budget).await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn probe_trace_candidates_live(
     client: &Client,
     cf_urls: &[&str],
-    fallback_urls: &[&str],
     assume_warm: bool,
     tracker: &mut ChannelRttTracker,
     channel_tag: &str,
@@ -508,38 +481,6 @@ pub(crate) async fn probe_trace_candidates_live(
                     reachable: true,
                 },
                 cand_idx == 0,
-            );
-        }
-    }
-
-    for &fallback in fallback_urls {
-        let Some((text, first_ms)) = fetch_trace_body(client, fallback, deadline, budget.attempt).await else {
-            if Instant::now() >= deadline { break; }
-            continue;
-        };
-        let ip = text.trim().to_string();
-        if is_valid_ip_str(&ip) {
-            let identity = format!("{}|fallback|{}", ip, channel_tag);
-            tracker.sync_identity(&identity);
-            if burst_samples == 0 {
-                if assume_warm && !tracker.is_suspect_spike(first_ms) {
-                    tracker.record_sample(Instant::now(), first_ms);
-                }
-            } else {
-                calibrate_live_get_rtt(client, fallback, first_ms, tracker, CalibrateOpts { assume_warm, burst_samples: 1, bootstrap_min: 1, deadline }).await;
-            }
-            return (
-                ChannelProbe {
-                    ip,
-                    latency_ms: tracker.baseline_rtt(),
-                    colo: None,
-                    loc: None,
-                    tls: None,
-                    http: None,
-                    warp: None,
-                    reachable: true,
-                },
-                false,
             );
         }
     }
@@ -764,6 +705,18 @@ mod tests {
         assert_eq!(
             super::live_trace_attempt_timeout(Duration::from_millis(500), super::LIVE_TRACE_ATTEMPT_BUDGET),
             Duration::from_millis(500)
+        );
+        for primary in ["https://claude.ai/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace"] {
+            let cands = super::trace_url_candidates(primary);
+            assert!(cands.iter().all(|u| !u.contains("www.cloudflare.com") && !u.contains("ipify") && !u.contains("ifconfig")));
+        }
+        assert_eq!(
+            super::trace_url_candidates("https://1.1.1.1/cdn-cgi/trace"),
+            ["https://1.1.1.1/cdn-cgi/trace", "https://claude.ai/cdn-cgi/trace"]
+        );
+        assert_eq!(
+            super::trace_url_candidates("https://claude.ai/cdn-cgi/trace"),
+            ["https://claude.ai/cdn-cgi/trace", "https://claude.com/cdn-cgi/trace"]
         );
     }
 
