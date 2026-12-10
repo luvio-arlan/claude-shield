@@ -117,7 +117,9 @@ pub fn oauth_registered(cfg: &ShieldConfig) -> bool {
 pub fn set_oauth(cfg: &ShieldConfig, on: bool) -> Result<(), String> {
     let shim = oauth_shim_path(cfg);
     if on {
-        let core = super::ipc_win::resolve_core_binary_for_daemon(cfg).ok_or("未找到核心程序")?;
+        let core = super::ipc_win::resolve_core_binary_for_daemon(cfg)
+            .or_else(|| (!is_real_home(cfg)).then(|| cfg.home_dir.join(".local/bin/claude-shield-core.exe")))
+            .ok_or("未找到核心程序")?;
         if let Some(parent) = shim.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
