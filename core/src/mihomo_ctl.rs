@@ -390,14 +390,40 @@ fn complete_enough(raw: &[u8]) -> bool {
     parse_response(raw).is_some()
 }
 
+/// Mode and TUN state parsed from mihomo's `GET /configs`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MihomoRuntimeConfig {
+    pub mode: Option<String>,
+    pub tun_enabled: Option<bool>,
+}
+
+/// Parse normalized `mode` (`global` | `rule` | `direct` | `script`) and `tun.enable` from `/configs`.
+pub(crate) fn parse_runtime_config(body: &str) -> MihomoRuntimeConfig {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return MihomoRuntimeConfig::default();
+    };
+    let mode = val
+        .get("mode")
+        .and_then(|m| m.as_str())
+        .map(|m| m.trim().to_ascii_lowercase())
+        .filter(|m| matches!(m.as_str(), "global" | "rule" | "direct" | "script"));
+    let tun_enabled = val.pointer("/tun/enable").and_then(|v| v.as_bool());
+    MihomoRuntimeConfig { mode, tun_enabled }
+}
+
 /// Normalize mihomo's `GET /configs` `mode` field (`global` | `rule` | `direct` | `script`).
 pub(crate) fn parse_mode_from_configs(body: &str) -> Option<String> {
-    let val: serde_json::Value = serde_json::from_str(body).ok()?;
-    let mode = val.get("mode")?.as_str()?.trim().to_ascii_lowercase();
-    match mode.as_str() {
-        "global" | "rule" | "direct" | "script" => Some(mode),
-        _ => None,
+    parse_runtime_config(body).mode
+}
+
+/// Best-effort read of mihomo `mode` and `tun.enable` via the discovered local controller.
+pub fn runtime_config(cfg: &ShieldConfig) -> Option<MihomoRuntimeConfig> {
+    let r = request(cfg, "GET", "/configs", None);
+    if !r.ok {
+        return None;
     }
+    let parsed = parse_runtime_config(&r.body);
+    (parsed.mode.is_some() || parsed.tun_enabled.is_some()).then_some(parsed)
 }
 
 /// Fast, best-effort read of the user's mihomo routing mode (`global` / `rule` / `direct` / `script`).
@@ -709,6 +735,14 @@ mod tests {
         assert_eq!(parse_mode_from_configs(r#"{"mode":"custom"}"#), None);
         assert_eq!(parse_mode_from_configs(r#"{"port":7897}"#), None);
         assert_eq!(parse_mode_from_configs("not json"), None);
+        assert_eq!(
+            parse_runtime_config(r#"{"mode":"rule","tun":{"enable":true}}"#),
+            MihomoRuntimeConfig { mode: Some("rule".into()), tun_enabled: Some(true) }
+        );
+        assert_eq!(
+            parse_runtime_config(r#"{"mode":"global","tun":{"enable":false}}"#),
+            MihomoRuntimeConfig { mode: Some("global".into()), tun_enabled: Some(false) }
+        );
     }
 
     #[test]

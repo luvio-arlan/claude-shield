@@ -317,8 +317,8 @@ enum ShieldBrandGraphics {
         return image
     }
 
-    static func makePopoverBadgeEmblem(isSafe: Bool, isDark: Bool) -> NSImage {
-        let cacheKey = "\(isSafe)-\(isDark)"
+    static func makePopoverBadgeEmblem(isSafe: Bool, tone: ShieldTone = .danger, isDark: Bool) -> NSImage {
+        let cacheKey = "\(isSafe)-\(tone)-\(isDark)"
         if let cached = badgeEmblemCache[cacheKey] {
             return cached
         }
@@ -349,6 +349,7 @@ enum ShieldBrandGraphics {
         let ulColor: CGColor
         let lrColor: CGColor
         let sparkTint: CGColor
+        let showSpark: Bool
 
         if isSafe {
             ulColor = isDark
@@ -358,14 +359,37 @@ enum ShieldBrandGraphics {
                 ? CGColor(srgbRed: 0.72, green: 0.69, blue: 0.65, alpha: 1.0)
                 : CGColor(srgbRed: 0.239, green: 0.227, blue: 0.212, alpha: 1.0)
             sparkTint = CGColor(srgbRed: 0.851, green: 0.463, blue: 0.333, alpha: 1.0)
+            showSpark = true
         } else {
-            ulColor = isDark
-                ? CGColor(srgbRed: 0.98, green: 0.42, blue: 0.44, alpha: 1.0)
-                : CGColor(srgbRed: 0.84, green: 0.16, blue: 0.16, alpha: 1.0)
-            lrColor = isDark
-                ? CGColor(srgbRed: 0.82, green: 0.26, blue: 0.28, alpha: 1.0)
-                : CGColor(srgbRed: 0.68, green: 0.12, blue: 0.12, alpha: 1.0)
-            sparkTint = ulColor
+            switch tone {
+            case .warn:
+                ulColor = isDark
+                    ? CGColor(srgbRed: 0.945, green: 0.725, blue: 0.305, alpha: 1.0)
+                    : CGColor(srgbRed: 0.765, green: 0.475, blue: 0.075, alpha: 1.0)
+                lrColor = isDark
+                    ? CGColor(srgbRed: 0.785, green: 0.565, blue: 0.205, alpha: 1.0)
+                    : CGColor(srgbRed: 0.595, green: 0.355, blue: 0.055, alpha: 1.0)
+                sparkTint = ulColor
+                showSpark = false
+            case .info:
+                ulColor = isDark
+                    ? CGColor(srgbRed: 0.320, green: 0.805, blue: 0.640, alpha: 1.0)
+                    : CGColor(srgbRed: 0.110, green: 0.515, blue: 0.410, alpha: 1.0)
+                lrColor = isDark
+                    ? CGColor(srgbRed: 0.220, green: 0.645, blue: 0.500, alpha: 1.0)
+                    : CGColor(srgbRed: 0.080, green: 0.395, blue: 0.315, alpha: 1.0)
+                sparkTint = ulColor
+                showSpark = true
+            case .danger, .good, .neutral:
+                ulColor = isDark
+                    ? CGColor(srgbRed: 0.98, green: 0.42, blue: 0.44, alpha: 1.0)
+                    : CGColor(srgbRed: 0.84, green: 0.16, blue: 0.16, alpha: 1.0)
+                lrColor = isDark
+                    ? CGColor(srgbRed: 0.82, green: 0.26, blue: 0.28, alpha: 1.0)
+                    : CGColor(srgbRed: 0.68, green: 0.12, blue: 0.12, alpha: 1.0)
+                sparkTint = ulColor
+                showSpark = false
+            }
         }
 
         drawTwinWingShield(
@@ -382,7 +406,7 @@ enum ShieldBrandGraphics {
             lowerRightColor: lrColor
         )
 
-        if isSafe {
+        if showSpark {
             let sparkSize: CGFloat = 11.8
             let sparkRect = CGRect(x: cx - sparkSize / 2.0, y: sparkCy - sparkSize / 2.0, width: sparkSize, height: sparkSize)
             drawClaudeSpark(in: ctx, rect: sparkRect, tint: sparkTint)
@@ -451,6 +475,7 @@ struct PulsingOpacityView<Content: View>: View {
 
 struct ShieldStatusBadge: View {
     let isSafe: Bool
+    var tone: ShieldTone = .danger
     let accentColor: Color
     let isDark: Bool
     var isActive: Bool = true
@@ -493,7 +518,7 @@ struct ShieldStatusBadge: View {
                 )
                 .shadow(color: Color.black.opacity(isDark ? 0.30 : 0.075), radius: 5, y: 2)
 
-            Image(nsImage: ShieldBrandGraphics.makePopoverBadgeEmblem(isSafe: isSafe, isDark: isDark))
+            Image(nsImage: ShieldBrandGraphics.makePopoverBadgeEmblem(isSafe: isSafe, tone: tone, isDark: isDark))
                 .resizable()
                 .interpolation(.high)
                 .frame(width: 38, height: 38)

@@ -91,6 +91,13 @@ describe("Multi-Window Surface Routing & Core Views", () => {
       expect(screen.getByText("防护正常运行")).toBeInTheDocument();
     });
 
+    const spaceBtn = screen.getByTitle("点击切换身份空间");
+    expect(spaceBtn).toHaveTextContent("身份空间");
+    expect(spaceBtn).toHaveTextContent("切换");
+    await user.click(spaceBtn);
+    expect(screen.getByText("快速切换身份空间")).toBeInTheDocument();
+    expect(spaceBtn).toHaveTextContent("收起");
+
     await user.click(screen.getByRole("button", { name: /纯净度体检/ }));
     await waitFor(() => {
       expect(screen.getByText(/重新全面体检/)).toBeInTheDocument();

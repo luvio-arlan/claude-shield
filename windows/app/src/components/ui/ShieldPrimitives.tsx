@@ -734,7 +734,7 @@ export function ShieldAnnouncementBanner({
         <div className="text-[13px] font-semibold" style={{ color: "var(--ink-primary)" }}>
           {title}
         </div>
-        <div className="mt-0.5 text-[12px] leading-relaxed" style={{ color: "var(--label-color)" }}>
+        <div className="mt-0.5 whitespace-pre-line text-[12px] leading-relaxed" style={{ color: "var(--label-color)" }}>
           {detail}
         </div>
       </div>

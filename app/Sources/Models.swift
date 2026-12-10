@@ -659,6 +659,7 @@ struct SpaceSwitchInflightModel: Codable, Sendable, Equatable {
     let to_id: String
     let prev_group: String?
     let prev_node: String?
+    let prev_global: String?
     let started_at: Int64
 }
 

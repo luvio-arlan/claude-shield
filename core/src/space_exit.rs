@@ -5,7 +5,10 @@ use crate::gate_ipc::send_gate_control;
 use crate::probe::ChannelProbe;
 use crate::profiles::load_profiles;
 use crate::purity_score::is_region_supported;
-use crate::space_switch::{select_node, selected_node, verify_active_exit};
+use crate::space_switch::{
+    apply_node_selection, restore_node_selection, selected_node, selection_already_active,
+    verify_active_exit,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -79,21 +82,65 @@ fn fail(message: impl Into<String>, port: u16) -> SpaceExitMeasurement {
     SpaceExitMeasurement { ok: false, message: message.into(), exit_ip: String::new(), country_code: String::new(), city: String::new(), detected_tz: String::new(), isp: String::new(), proxy_port: port, burned_match: None, burned_detail: None }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExitJudgeContext<'a> {
+    pub mihomo_mode: Option<&'a str>,
+    pub tun_enabled: Option<bool>,
+    pub selected_group: Option<&'a str>,
+}
+
 /// Pure judgement of a measurement (unit-tested): reachable, the three points agree, and a
 /// supported region. Shared exits across spaces are permitted (surfaced in `measure`).
 pub fn judge(port: u16, probes: (ChannelProbe, ChannelProbe, ChannelProbe)) -> Result<(String, String), String> {
+    judge_with_context(port, probes, ExitJudgeContext::default())
+}
+
+pub fn judge_with_context(
+    port: u16,
+    probes: (ChannelProbe, ChannelProbe, ChannelProbe),
+    ctx: ExitJudgeContext<'_>,
+) -> Result<(String, String), String> {
     let (proxy, tun, edge) = probes;
     if !proxy.reachable || proxy.ip.is_empty() {
-        return Err(format!("通过本地端口 {} 连不上 Claude。请确认代理软件已打开、这个节点可用", port));
+        return Err(format!("通过本地代理端口 {} 无法连通 Claude。请确认代理软件正在运行，且所选节点可以正常联网。", port));
     }
     if !tun.reachable || tun.ip.is_empty() {
-        return Err("系统全局 / TUN 通道无法连通。请先在代理软件里打开全局或 TUN 模式再检测".into());
+        if ctx.tun_enabled == Some(false) {
+            return Err("代理软件尚未开启「TUN 模式」，系统默认网络无法连通。请先在代理软件中打开「TUN 模式」，再重新检测。".into());
+        }
+        return Err("系统默认网络（TUN 通道）无法连通。请确认代理软件已开启「TUN 模式」并运行正常，再重新检测。".into());
     }
     if tun.ip != proxy.ip {
-        return Err(format!("系统全局出口是 {}，和这个节点的出口 {} 不一致。请让代理软件的全局 / TUN 模式也走这个节点组，否则进入空间时核验不会通过", tun.ip, proxy.ip));
+        if ctx.tun_enabled == Some(false) {
+            return Err(format!(
+                "代理软件未开启「TUN 模式」，导致两路出口不一致：所选节点出口为 {}，但系统默认流量未走代理（出口为 {}），进入空间时会触发安全拦截。\n解决办法：在代理软件中打开「TUN 模式」并切换为「全局模式」，再回来重新检测。",
+                proxy.ip, tun.ip
+            ));
+        }
+        if ctx.mihomo_mode == Some("rule") {
+            let group_note = ctx
+                .selected_group
+                .filter(|g| !g.is_empty())
+                .map(|g| format!("访问 Claude 走了策略组「{}」的出口 {}", g, proxy.ip))
+                .unwrap_or_else(|| format!("代理端口（:{}）出口为 {}", port, proxy.ip));
+            return Err(format!(
+                "代理软件当前处于「规则模式」，导致两路出口不一致：{}，但系统默认流量仍走另一条线路 {}，进入空间时会触发安全拦截。\n解决办法：在代理软件中切换为「全局模式」（保持 TUN 开启），再回来重新检测即可自动完成切换与核验。",
+                group_note, tun.ip
+            ));
+        }
+        if ctx.mihomo_mode == Some("global") {
+            return Err(format!(
+                "两路出口不一致：代理端口（:{}）出口为 {}，系统默认出口为 {}，进入空间时会触发安全拦截。请确认代理软件已开启「TUN 模式」，且没有同时开启其他代理工具造成分流，再重新检测。",
+                port, proxy.ip, tun.ip
+            ));
+        }
+        return Err(format!(
+            "两路出口不一致：代理端口（:{}）出口为 {}，系统默认出口为 {}，进入空间时会触发安全拦截。请在代理软件中开启「全局模式 + TUN 模式」，让系统默认流量与所选节点走同一出口后再重新检测。",
+            port, proxy.ip, tun.ip
+        ));
     }
     if !edge.reachable || edge.ip != proxy.ip {
-        return Err(format!("Claude 看到的出口是 {}，和代理出口 {} 不一致，这个节点不稳定，换一个试试", edge.ip, proxy.ip));
+        return Err(format!("Claude 边缘看到的出口是 {}，和代理端口出口 {} 不一致，说明这个节点出口不稳定，请换一个节点再试。", edge.ip, proxy.ip));
     }
     let country = edge
         .loc
@@ -103,10 +150,10 @@ pub fn judge(port: u16, probes: (ChannelProbe, ChannelProbe, ChannelProbe)) -> R
         .unwrap_or_default()
         .to_ascii_uppercase();
     if country.is_empty() {
-        return Err("无法确认这个节点的所属国家/地区，安全起见已拒绝保存，请重试或更换节点".into());
+        return Err("无法确认这个节点的所属国家/地区，安全起见暂不保存，请重试或更换节点。".into());
     }
     if !is_region_supported(&country) {
-        return Err(format!("这个节点在 {}，Claude 不支持这个地区，请换一个节点", country));
+        return Err(format!("这个节点归属地区为 {}，Claude 不支持该地区，请更换其他地区的节点。", country));
     }
     Ok((proxy.ip, country))
 }
@@ -131,12 +178,23 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     if crate::space_exit::probe_in_progress(cfg) || crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
         return fail("正在切换空间或节点，请等当前切换完成后再检测出口", port);
     }
+    let runtime = crate::mihomo_ctl::runtime_config(cfg);
+    let mihomo_mode = runtime.as_ref().and_then(|r| r.mode.as_deref());
+    let tun_enabled = runtime.as_ref().and_then(|r| r.tun_enabled);
+    if mihomo_mode == Some("direct") {
+        return fail("代理软件当前处于「直连模式」，流量不会走任何代理节点。请先在代理软件中切换为「全局模式」并开启 TUN 后，再重新检测。", port);
+    }
+    let global_mode = mihomo_mode == Some("global");
     let selection = group.zip(node).filter(|(g, n)| !g.is_empty() && !n.is_empty());
     let prev = selection.and_then(|(g, _)| selected_node(cfg, g));
-    let must_route = matches!((selection, prev.as_deref()), (Some((_, n)), Some(p)) if p != n);
-    if selection.is_some() && prev.is_none() {
-        return fail("连不上代理软件的节点组，没法检测这个节点。请确认 Clash Verge / mihomo 正在运行", port);
+    let prev_global = if selection.is_some() && global_mode { selected_node(cfg, "GLOBAL") } else { None };
+    if selection.is_some() && (prev.is_none() || (global_mode && prev_global.is_none())) {
+        return fail("连不上代理软件的策略组，没法检测这个节点。请确认代理软件（如 Clash Verge）正在运行。", port);
     }
+    let must_route = match (selection, prev.as_deref()) {
+        (Some((g, n)), Some(p)) => !selection_already_active(g, n, Some(p), global_mode, prev_global.as_deref()),
+        _ => false,
+    };
     let marker = cfg.config_dir.join(PROBE_MARKER);
     if must_route {
         // Marks the pause as ours so launch/wake recovery can tell a live probe from a crashed one.
@@ -149,8 +207,8 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         }
         crate::exit_lease::invalidate_verified_exit_lease(cfg);
         if let Some((g, n)) = selection {
-            if !select_node(cfg, g, n) {
-                restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref());
+            if !apply_node_selection(cfg, g, n, global_mode) {
+                restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref(), prev_global.as_deref());
                 let _ = std::fs::remove_file(&marker);
                 return fail(format!("没能在代理软件里选中节点「{}」", n), port);
             }
@@ -185,14 +243,19 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         })
     });
     if must_route {
-        restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref());
+        restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref(), prev_global.as_deref());
         let _ = std::fs::remove_file(&marker);
     }
 
     let Some((probes, (tz_opt, _, city, isp))) = result else {
         return fail("检测超时，这个节点可能不可用", port);
     };
-    match judge(port, probes) {
+    let judge_ctx = ExitJudgeContext {
+        mihomo_mode,
+        tun_enabled,
+        selected_group: selection.map(|(g, _)| g),
+    };
+    match judge_with_context(port, probes, judge_ctx) {
         Ok((ip, country)) => {
             remember_measured(&ip);
             let tz = tz_opt.unwrap_or_default();
@@ -220,10 +283,8 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
 }
 
 /// Put the node in use before the probe back and reopen only once the active exit verifies.
-fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&str>) {
-    if let (Some(g), Some(p)) = (group, prev) {
-        let _ = select_node(cfg, g, p);
-    }
+fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&str>, prev_global: Option<&str>) {
+    restore_node_selection(cfg, group, prev, prev_global);
     let (ok, _) = verify_active_exit(cfg, Duration::from_secs(8));
     let _ = send_gate_control(cfg, if ok { "open" } else { "trip" }, if ok { None } else { Some("ip_drift") });
 }
@@ -297,6 +358,31 @@ mod tests {
         assert!(guard_upsert(&cfg, Some(&primary.id), &primary.expected_ip).is_ok());
         assert!(guard_upsert(&cfg, Some(&primary.id), "192.0.2.78").is_err());
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn judge_context_explains_rule_mode_and_disabled_tun_split_exits_plainly() {
+        let split = (probe("48.46.17.2", "US"), probe("38.58.57.78", "US"), probe("48.46.17.2", "US"));
+        let rule_err = judge_with_context(
+            7897,
+            split.clone(),
+            ExitJudgeContext { mihomo_mode: Some("rule"), tun_enabled: Some(true), selected_group: Some("IpEqual") },
+        ).unwrap_err();
+        assert!(rule_err.contains("规则模式") && rule_err.contains("IpEqual") && rule_err.contains("全局模式"));
+
+        let tun_off_err = judge_with_context(
+            7897,
+            split.clone(),
+            ExitJudgeContext { mihomo_mode: Some("rule"), tun_enabled: Some(false), selected_group: Some("IpEqual") },
+        ).unwrap_err();
+        assert!(tun_off_err.contains("未开启「TUN 模式」") && tun_off_err.contains("全局模式"));
+
+        let global_err = judge_with_context(
+            7897,
+            split,
+            ExitJudgeContext { mihomo_mode: Some("global"), tun_enabled: Some(true), selected_group: Some("IpEqual") },
+        ).unwrap_err();
+        assert!(global_err.contains("两路出口不一致") && global_err.contains("分流"));
     }
 
     #[test]

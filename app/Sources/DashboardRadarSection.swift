@@ -19,6 +19,7 @@ extension ShieldDashboardView {
             HStack(spacing: 16) {
                 ShieldStatusBadge(
                     isSafe: vm.showsSafe,
+                    tone: vm.statusPresentation.tone,
                     accentColor: accentColor,
                     isDark: isDark,
                     isActive: vm.isDashboardVisible

@@ -15,7 +15,27 @@ enum SpaceEditorMode: Equatable {
     }
 }
 
+private struct SpaceEditorTopChromeKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct SpaceEditorBodyHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct SpaceEditorBottomChromeKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 struct SpaceEditorSheet: View {
+    private struct SheetError: Equatable {
+        let title: String
+        let detail: String
+        let retryTitle: String?
+    }
     let mode: SpaceEditorMode
     @ObservedObject var vm: ShieldViewModel
     @ObservedObject var nodeSwitcher: MihomoNodeSwitcher
@@ -40,7 +60,10 @@ struct SpaceEditorSheet: View {
     @StateObject private var measuredBinding = LocalState<(port: Int, group: String?, node: String?)?>(nil)
     @StateObject private var isDetecting = LocalState(false)
     @StateObject private var showAdvanced = LocalState(false)
-    @StateObject private var errorMessage = LocalState<String?>(nil)
+    @StateObject private var errorState = LocalState<SheetError?>(nil)
+    @StateObject private var topChromeHeight = LocalState<CGFloat>(0)
+    @StateObject private var bodyContentHeight = LocalState<CGFloat>(0)
+    @StateObject private var bottomChromeHeight = LocalState<CGFloat>(0)
     @StateObject private var presented = LocalState(ShieldSnapshot.isRendering)
     @StateObject private var isDismissing = LocalState(false)
 
@@ -174,26 +197,16 @@ struct SpaceEditorSheet: View {
                     .opacity(presented.value ? 1 : 0)
                     .animation(presented.value ? .easeOut(duration: 0.22) : .easeIn(duration: 0.17), value: presented.value)
 
-                Group {
-                    if ShieldSnapshot.isRendering {
-                        editorCard
-                    } else {
-                        ScrollView(.vertical, showsIndicators: false) {
-                            editorCard
-                        }
-                        .frame(maxHeight: min(640, geo.size.height - 56))
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-                .opacity(presented.value ? 1 : 0)
-                .scaleEffect(presented.value || reduceMotion ? 1.0 : (isDismissing.value ? 0.968 : 0.955))
-                .offset(y: presented.value || reduceMotion ? 0 : (isDismissing.value ? 6 : 10))
-                .animation(
-                    presented.value
-                        ? .timingCurve(0.16, 1.0, 0.30, 1.0, duration: 0.28)
-                        : .easeIn(duration: 0.17),
-                    value: presented.value
-                )
+                editorCard(availableHeight: geo.size.height)
+                    .opacity(presented.value ? 1 : 0)
+                    .scaleEffect(presented.value || reduceMotion ? 1.0 : (isDismissing.value ? 0.968 : 0.955))
+                    .offset(y: presented.value || reduceMotion ? 0 : (isDismissing.value ? 6 : 10))
+                    .animation(
+                        presented.value
+                            ? .timingCurve(0.16, 1.0, 0.30, 1.0, duration: 0.28)
+                            : .easeIn(duration: 0.17),
+                        value: presented.value
+                    )
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -208,31 +221,94 @@ struct SpaceEditorSheet: View {
         .onChange(of: resolvedGroup) { _ in invalidateMeasurement() }
     }
 
-    private var editorCard: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            headerRow
+    private func heightReader<K: PreferenceKey>(_ key: K.Type) -> some View where K.Value == CGFloat {
+        GeometryReader { proxy in
+            Color.clear.preference(key: key, value: proxy.size.height)
+        }
+    }
+
+    private var formBody: some View {
+        VStack(alignment: .leading, spacing: 18) {
             nameAndColorSection
             exitSection
             advancedDisclosure
+        }
+    }
 
-            if let err = errorMessage.value {
+    private func editorCard(availableHeight: CGFloat) -> some View {
+        let maxCardHeight = max(360, availableHeight - 48)
+        let measuredChrome = topChromeHeight.value + bottomChromeHeight.value
+        let reservedChrome = measuredChrome > 0 ? measuredChrome : 164
+        let maxBodyHeight = max(140, maxCardHeight - reservedChrome)
+        let isOverflowing = bodyContentHeight.value > maxBodyHeight + 1
+
+        return VStack(alignment: .leading, spacing: 0) {
+            headerRow
+                .padding(.horizontal, 24)
+                .padding(.top, 24)
+                .padding(.bottom, 16)
+                .background(heightReader(SpaceEditorTopChromeKey.self))
+
+            if ShieldSnapshot.isRendering {
+                formBody
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 16)
+            } else {
+                ScrollView(.vertical, showsIndicators: isOverflowing) {
+                    formBody
+                        .padding(.horizontal, 24)
+                        .padding(.top, 2)
+                        .padding(.bottom, 14)
+                        .background(heightReader(SpaceEditorBodyHeightKey.self))
+                }
+                .frame(height: bodyContentHeight.value > 0 ? min(bodyContentHeight.value, maxBodyHeight) : nil)
+                .frame(maxHeight: maxBodyHeight)
+            }
+
+            bottomChrome(showTopDivider: isOverflowing)
+                .background(heightReader(SpaceEditorBottomChromeKey.self))
+        }
+        .frame(width: 552)
+        .shieldModalSheetSurface(radius: ShieldRadius.sheet, shadowRadius: 28, shadowY: 12, palette: palette)
+        .onPreferenceChange(SpaceEditorTopChromeKey.self) { h in
+            if abs(h - topChromeHeight.value) > 0.5 { topChromeHeight.value = h }
+        }
+        .onPreferenceChange(SpaceEditorBodyHeightKey.self) { h in
+            if abs(h - bodyContentHeight.value) > 0.5 { bodyContentHeight.value = h }
+        }
+        .onPreferenceChange(SpaceEditorBottomChromeKey.self) { h in
+            if abs(h - bottomChromeHeight.value) > 0.5 { bottomChromeHeight.value = h }
+        }
+        .animation(ShieldMotion.modalEase, value: showAdvanced.value)
+        .animation(ShieldMotion.modalEase, value: measured.value)
+        .animation(ShieldMotion.modalEase, value: errorState.value)
+    }
+
+    private func bottomChrome(showTopDivider: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Rectangle()
+                .fill(palette.dividerColor)
+                .frame(height: 1)
+                .opacity(showTopDivider ? 1 : 0)
+
+            if let err = errorState.value {
                 ShieldAnnouncementBanner(
                     icon: "exclamationmark.triangle.fill",
-                    title: isCreating ? "暂不能创建" : "暂不能保存",
-                    detail: err,
+                    title: err.title,
+                    detail: err.detail,
                     tone: .warn,
-                    palette: palette
+                    actionTitle: err.retryTitle,
+                    isBusy: err.retryTitle != nil && isDetecting.value,
+                    palette: palette,
+                    onAction: err.retryTitle != nil ? { measureExit() } : nil
                 )
+                .padding(.horizontal, 24)
             }
 
             footerRow
+                .padding(.horizontal, 24)
+                .padding(.bottom, 22)
         }
-        .padding(24)
-        .frame(width: 552)
-        .shieldModalSheetSurface(radius: ShieldRadius.sheet, shadowRadius: 28, shadowY: 12, palette: palette)
-        .animation(ShieldMotion.modalEase, value: showAdvanced.value)
-        .animation(ShieldMotion.modalEase, value: measured.value)
-        .animation(ShieldMotion.modalEase, value: errorMessage.value)
     }
 
     private var headerRow: some View {
@@ -344,7 +420,7 @@ struct SpaceEditorSheet: View {
                          onSelectNode: { node in
                             if draftNode.value != node { invalidateMeasurement() }
                             draftNode.value = node
-                            errorMessage.value = nil
+                            errorState.value = nil
                         },
                         onRefreshNodes: { nodeSwitcher.refreshSelectorGroups() }
                     )
@@ -547,29 +623,37 @@ struct SpaceEditorSheet: View {
         .padding(.top, 2)
     }
 
+    private func setSaveError(_ detail: String, title: String? = nil, retryTitle: String? = nil) {
+        errorState.value = SheetError(
+            title: title ?? (isCreating ? "暂不能创建" : "暂不能保存"),
+            detail: detail,
+            retryTitle: retryTitle
+        )
+    }
+
     private func measureExit() {
         guard !isDetecting.value else { return }
         guard let port = parsedDraftPort, (1...65535).contains(port) else {
-            errorMessage.value = "请输入有效的本地代理端口（1–65535）"
+            errorState.value = SheetError(title: "出口核验未通过", detail: "请输入有效的本地代理端口（1–65535）", retryTitle: nil)
             return
         }
         let node = draftNode.value
         let target = (port: port, group: resolvedGroup, node: node)
         let group = node == nil ? nil : (target.group ?? draftGroup.value)
         guard node == nil || (node?.isEmpty == false && group?.isEmpty == false) else {
-            errorMessage.value = "无法确认所选节点的策略组，请刷新节点列表后重试"
+            errorState.value = SheetError(title: "出口核验未通过", detail: "无法确认所选节点的策略组，请刷新节点列表后重试", retryTitle: nil)
             return
         }
         invalidateMeasurement()
         let gen = measureGen.value
-        errorMessage.value = nil
+        errorState.value = nil
         isDetecting.value = true
         SpaceTransition.shared.measure(port: port, group: group, node: node, editingID: editing?.id) { m in
             guard gen == measureGen.value else { return }
             isDetecting.value = false
             guard parsedDraftPort == port, resolvedGroup == target.group, draftNode.value == node else { return }
             guard let m, m.proxy_port == port else {
-                errorMessage.value = "出口核验失败，请确认代理软件运行正常"
+                errorState.value = SheetError(title: "出口核验未通过", detail: "出口核验失败，请确认代理软件运行正常", retryTitle: "重新检测")
                 return
             }
             if m.ok && !m.exit_ip.isEmpty {
@@ -580,7 +664,7 @@ struct SpaceEditorSheet: View {
                     draftName.value = "空间 · \(m.city)"
                 }
             } else {
-                errorMessage.value = m.message
+                errorState.value = SheetError(title: "出口核验未通过", detail: m.message, retryTitle: "重新检测")
             }
         }
     }
@@ -588,20 +672,20 @@ struct SpaceEditorSheet: View {
     private func saveSpace() {
         let trimmedName = draftName.value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedName.isEmpty {
-            errorMessage.value = "请填写空间名称（例如：工作账号）"
+            setSaveError("请填写空间名称（例如：工作账号）")
             return
         }
         guard let port = parsedDraftPort, (1...65535).contains(port) else {
-            errorMessage.value = "请输入有效的本地代理端口（1–65535）"
+            setSaveError("请输入有效的本地代理端口（1–65535）")
             return
         }
         let tz = draftTZ.value.trimmingCharacters(in: .whitespacesAndNewlines)
         if tz.isEmpty {
-            errorMessage.value = "请填写目标时区（例如 America/Los_Angeles）"
+            setSaveError("请填写目标时区（例如 America/Los_Angeles）")
             return
         }
         if needsMeasure {
-            errorMessage.value = "请先点击「检测出口」核验节点真实出口 IP"
+            setSaveError("请先点击「检测出口」核验节点真实出口 IP，确认一致后再保存。", title: "需要先检测出口", retryTitle: "立即检测")
             return
         }
         let finalIP = currentMeasurement?.exit_ip
@@ -635,7 +719,7 @@ struct SpaceEditorSheet: View {
             if ok {
                 dismissAnimated()
             } else {
-                errorMessage.value = msg
+                setSaveError(msg)
             }
         }
     }

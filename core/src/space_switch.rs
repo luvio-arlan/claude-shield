@@ -22,6 +22,9 @@ pub struct SpaceSwitchInflight {
     /// Selector group + node in effect BEFORE the switch (restored on rollback).
     pub prev_group: Option<String>,
     pub prev_node: Option<String>,
+    /// `GLOBAL` selection before the switch (restored on rollback when switching in global mode).
+    #[serde(default)]
+    pub prev_global: Option<String>,
     pub started_at: i64,
 }
 
@@ -101,6 +104,46 @@ pub fn selected_node(cfg: &ShieldConfig, group: &str) -> Option<String> {
 pub fn select_node(cfg: &ShieldConfig, group: &str, node: &str) -> bool {
     let body = serde_json::json!({ "name": node }).to_string();
     crate::mihomo_ctl::request(cfg, "PUT", &format!("/proxies/{}", encode_segment(group)), Some(&body)).ok
+}
+
+/// True when the active selector state already steers traffic to `(group, node)`.
+pub(crate) fn selection_already_active(
+    group: &str,
+    node: &str,
+    prev_node: Option<&str>,
+    global_mode: bool,
+    prev_global: Option<&str>,
+) -> bool {
+    let group_same = prev_node == Some(node);
+    let global_same = !global_mode
+        || prev_global == Some(node)
+        || (prev_global == Some(group) && group_same);
+    group_same && global_same
+}
+
+/// Switch `(group, node)` and, in Mihomo `global` mode, also update `GLOBAL` so traffic rides it.
+pub(crate) fn apply_node_selection(cfg: &ShieldConfig, group: &str, node: &str, global_mode: bool) -> bool {
+    let group_ok = select_node(cfg, group, node);
+    if global_mode {
+        select_node(cfg, "GLOBAL", node) || (group_ok && select_node(cfg, "GLOBAL", group))
+    } else {
+        group_ok
+    }
+}
+
+/// Restore previous selector state (`group` first so `GLOBAL -> group` sees the restored leaf).
+pub(crate) fn restore_node_selection(
+    cfg: &ShieldConfig,
+    group: Option<&str>,
+    prev_node: Option<&str>,
+    prev_global: Option<&str>,
+) {
+    if let (Some(g), Some(p)) = (group, prev_node) {
+        let _ = select_node(cfg, g, p);
+    }
+    if let Some(pg) = prev_global {
+        let _ = select_node(cfg, "GLOBAL", pg);
+    }
 }
 
 fn bound_selection(p: &IdentityProfile) -> Option<(String, String)> {
@@ -199,13 +242,19 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
     }
 
     // Remember what the proxy uses NOW so a failed entry can put it back exactly.
+    let global_mode = crate::mihomo_ctl::runtime_config(cfg)
+        .and_then(|r| r.mode)
+        .as_deref()
+        == Some("global");
     let group = bound_selection(&target).map(|(g, _)| g).or_else(|| bound_selection(&from).map(|(g, _)| g));
     let prev_node = group.as_deref().and_then(|g| selected_node(cfg, g));
+    let prev_global = if global_mode { selected_node(cfg, "GLOBAL") } else { None };
     let marker = SpaceSwitchInflight {
         from_id: from.id.clone(),
         to_id: target.id.clone(),
         prev_group: group.filter(|_| prev_node.is_some()),
         prev_node,
+        prev_global,
         started_at: crate::shield_events::now_ts(),
     };
     let written = serde_json::to_vec(&marker).map_err(std::io::Error::from)
@@ -229,8 +278,14 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
         return outcome(cfg, false, "failed", switched.message, names, (None, None));
     }
     if let Some((g, n)) = bound_selection(&target) {
-        if marker.prev_node.as_deref() != Some(n.as_str()) {
-            let _ = select_node(cfg, &g, &n);
+        if !selection_already_active(
+            &g,
+            &n,
+            marker.prev_node.as_deref(),
+            global_mode,
+            marker.prev_global.as_deref(),
+        ) {
+            let _ = apply_node_selection(cfg, &g, &n, global_mode);
         }
     }
     outcome(cfg, true, "begun", format!("正在进入「{}」", target.name), names, (Some(target.expected_ip.clone()), None))
@@ -324,13 +379,19 @@ pub fn rollback(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
         return outcome(cfg, false, "failed", switched.message, (&from.name, &attempted), (expected, None));
     }
     match (marker.prev_group.as_deref(), marker.prev_node.as_deref(), bound_selection(&from)) {
-        (Some(g), Some(n), _) => {
-            let _ = select_node(cfg, g, n);
-        }
+        (Some(g), Some(n), _) => restore_node_selection(cfg, Some(g), Some(n), marker.prev_global.as_deref()),
         (_, _, Some((g, n))) => {
-            let _ = select_node(cfg, &g, &n);
+            if let Some(pg) = marker.prev_global.as_deref() {
+                restore_node_selection(cfg, Some(&g), Some(&n), Some(pg));
+            } else {
+                let global_mode = crate::mihomo_ctl::runtime_config(cfg)
+                    .and_then(|r| r.mode)
+                    .as_deref()
+                    == Some("global");
+                let _ = apply_node_selection(cfg, &g, &n, global_mode);
+            }
         }
-        _ => {}
+        _ => restore_node_selection(cfg, None, None, marker.prev_global.as_deref()),
     }
     let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
     let (ok, _) = verify_active_exit(&fresh, Duration::from_secs(10));
@@ -373,7 +434,7 @@ mod tests {
         let path = cfg.config_dir.join(INFLIGHT_FILE);
         fs::write(&path, "{").unwrap();
         assert!(begin(&cfg, "primary").ok && !path.exists());
-        let marker = SpaceSwitchInflight { from_id: "primary".into(), to_id: "other".into(), prev_group: None, prev_node: None, started_at: 0 };
+        let marker = SpaceSwitchInflight { from_id: "primary".into(), to_id: "other".into(), prev_group: None, prev_node: None, prev_global: None, started_at: 0 };
         fs::write(path, serde_json::to_vec(&marker).unwrap()).unwrap();
         fs::write(cfg.config_dir.join("profiles.json"), "{").unwrap();
         assert!(!rollback(&cfg).ok);
@@ -396,7 +457,7 @@ mod tests {
         assert!(created.ok);
         assert_eq!(created.store.profiles[1].color, "violet");
         let target = created.store.profiles[1].id.clone();
-        let marker = SpaceSwitchInflight { from_id: "primary".into(), to_id: target.clone(), prev_group: None, prev_node: None, started_at: 0 };
+        let marker = SpaceSwitchInflight { from_id: "primary".into(), to_id: target.clone(), prev_group: None, prev_node: None, prev_global: None, started_at: 0 };
         fs::create_dir_all(&cfg.config_dir).expect("cfg dir");
         fs::write(cfg.config_dir.join(INFLIGHT_FILE), serde_json::to_string(&marker).expect("json")).expect("write");
         assert!(!begin(&cfg, "primary").ok);
@@ -417,6 +478,20 @@ mod tests {
         let after = load_verified(&cfg);
         assert!(after.contains_key("primary") && !after.contains_key("id-gone"));
         let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn selection_active_check_accounts_for_global_mode_and_inflight_backcompat() {
+        assert!(selection_already_active("IpEqual", "NodeA", Some("NodeA"), false, None));
+        assert!(!selection_already_active("IpEqual", "NodeB", Some("NodeA"), false, None));
+        assert!(!selection_already_active("IpEqual", "NodeA", Some("NodeA"), true, Some("OtherNode")));
+        assert!(selection_already_active("IpEqual", "NodeA", Some("NodeA"), true, Some("NodeA")));
+        assert!(selection_already_active("IpEqual", "NodeA", Some("NodeA"), true, Some("IpEqual")));
+        assert!(!selection_already_active("IpEqual", "NodeB", Some("NodeA"), true, Some("IpEqual")));
+
+        let legacy = r#"{"from_id":"primary","to_id":"s2","prev_group":"IpEqual","prev_node":"NodeA","started_at":1}"#;
+        let parsed: SpaceSwitchInflight = serde_json::from_str(legacy).expect("legacy inflight");
+        assert_eq!(parsed.prev_global, None);
     }
 
     #[test]

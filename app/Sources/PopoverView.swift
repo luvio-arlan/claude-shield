@@ -172,131 +172,132 @@ struct ShieldPopoverView: View {
 
     var headerCard: some View {
         let status = vm.statusPresentation
-        return HStack(spacing: 11) {
-            ShieldStatusBadge(
-                isSafe: vm.showsSafe,
-                accentColor: accentColor,
-                isDark: isDark,
-                isActive: vm.isPopoverVisible
-            )
+        let activeSpace: IdentityProfileModel? = {
+            guard let store = vm.profileStore, store.profiles.count > 1 else { return nil }
+            return store.activeProfile
+        }()
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                ShieldStatusBadge(
+                    isSafe: vm.showsSafe,
+                    tone: status.tone,
+                    accentColor: accentColor,
+                    isDark: isDark,
+                    isActive: vm.isPopoverVisible
+                )
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(status.title)
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundColor(inkPrimary)
-                        .lineLimit(1)
-                        .fixedSize() // the title never wraps; the identity name truncates instead
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(status.title)
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .foregroundColor(inkPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.9)
+                            .layoutPriority(1)
 
-                    ShieldTitleBadge(
-                        text: status.badge,
-                        tone: status.tone,
-                        dot: status.dot,
-                        palette: palette
-                    )
+                        ShieldTitleBadge(
+                            text: status.badge,
+                            tone: status.tone,
+                            dot: status.dot,
+                            palette: palette
+                        )
+                    }
 
-                    if let store = vm.profileStore, store.profiles.count > 1, let prof = store.activeProfile {
-                        let pColor = palette.profileColor(prof.color)
-                        Button {
-                            withAnimation(reduceMotion ? nil : ShieldMotion.snappySpring) {
-                                showSpaceSwitcher.value.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Circle().fill(pColor).frame(width: 6.5, height: 6.5)
-                                Text(prof.name)
-                                    .font(ShieldType.caption2Semibold)
-                                    .foregroundColor(inkPrimary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Image(systemName: showSpaceSwitcher.value ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(labelColor)
-                            }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(showSpaceSwitcher.value ? pColor.opacity(isDark ? 0.22 : 0.14) : palette.recessedTray))
-                            .overlay(Capsule().strokeBorder(showSpaceSwitcher.value ? pColor.opacity(0.42) : palette.cardBorder, lineWidth: 0.6))
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(vm.snapshot.expected_ip)
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundColor(inkPrimary.opacity(0.84))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .layoutPriority(1)
+                        if let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
+                            let jitter = vm.snapshot.api_latency.jitter_ms
+                            let jitterText = jitter.map { " ±\($0)" } ?? ""
+                            Text(verbatim: "· API \(apiMs)ms\(jitterText)")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundColor(apiLatencyColor(apiMs, jitter: jitter))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(-1)
+                                .contentTransition(.numericText())
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: apiMs)
+                                .help("Claude API 日常延迟（已滤除偶发卡顿）± 网络抖动")
+                        } else if let colo = vm.snapshot.claude_edge.colo {
+                            Text("· 机房 \(colo)")
+                                .font(ShieldType.caption2Medium)
+                                .foregroundColor(labelColor)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(-1)
                         }
-                        .buttonStyle(ShieldTonalPressStyle())
-                        .layoutPriority(-1)
-                        .help("点击切换身份空间")
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack(spacing: 5) {
-                    Text(vm.snapshot.expected_ip)
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundColor(inkPrimary.opacity(0.84))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .layoutPriority(1) // the IP keeps its full width; the secondary info yields
-                    if let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
-                        let jitter = vm.snapshot.api_latency.jitter_ms
-                        let jitterText = jitter.map { " ±\($0)" } ?? ""
-                        Text(verbatim: "· API \(apiMs)ms\(jitterText)")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(apiLatencyColor(apiMs, jitter: jitter))
-                            .lineLimit(1)
-                            .layoutPriority(-1)
-                            .contentTransition(.numericText())
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: apiMs)
-                            .help("Claude API 日常延迟（已滤除偶发卡顿）± 网络抖动")
-                    } else if let colo = vm.snapshot.claude_edge.colo {
-                        Text("· 机房 \(colo)")
+                if let p = vm.purity {
+                    let pc = purityColor(p.purity_score)
+                    let pTone: ShieldTone = p.purity_score >= LaunchGuardContext.safePurityThreshold ? .good : (p.purity_score >= 60 ? .warn : .danger)
+                    Button(action: {
+                        selectTab(vm.selectedTab == .radar ? .purity : .radar)
+                    }) {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            HStack(spacing: 4) {
+                                Text("\(p.purity_score)")
+                                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                                    .foregroundColor(pc)
+                                    .monospacedDigit()
+                                Text(p.grade)
+                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                    .foregroundColor(palette.solidFillForeground(for: pTone))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(RoundedRectangle(cornerRadius: 4.5, style: .continuous).fill(pc))
+                            }
+                            Text("IP 纯净度")
+                                .font(ShieldType.caption2Medium)
+                                .foregroundColor(labelColor)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(pc.opacity(isDark ? 0.13 : 0.08)))
+                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(ShieldTonalPressStyle())
+                    .help("切换到 IP 纯净度深度体检面板")
+                } else {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("\(vm.snapshot.defenseScore)/8")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundColor(accentColor)
+                        Text("防线就绪")
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(labelColor)
-                            .lineLimit(1)
-                            .layoutPriority(-1)
                     }
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.top, 11)
+            .padding(.bottom, activeSpace == nil ? 11 : 9)
 
-            Spacer(minLength: 4)
+            if let prof = activeSpace {
+                Rectangle()
+                    .fill(palette.dividerColor)
+                    .frame(height: 0.75)
+                    .padding(.horizontal, 10)
 
-            if let p = vm.purity {
-                let pc = purityColor(p.purity_score)
-                let pTone: ShieldTone = p.purity_score >= LaunchGuardContext.safePurityThreshold ? .good : (p.purity_score >= 60 ? .warn : .danger)
-                Button(action: {
-                    selectTab(vm.selectedTab == .radar ? .purity : .radar)
-                }) {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text("\(p.purity_score)")
-                                .font(.system(size: 16, weight: .bold, design: .rounded))
-                                .foregroundColor(pc)
-                                .monospacedDigit()
-                            Text(p.grade)
-                                .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                .foregroundColor(palette.solidFillForeground(for: pTone))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(RoundedRectangle(cornerRadius: 4.5, style: .continuous).fill(pc))
-                        }
-                        Text("IP 纯净度")
-                            .font(ShieldType.caption2Medium)
-                            .foregroundColor(labelColor)
+                PopoverHeaderSpaceBar(
+                    profile: prof,
+                    isExpanded: showSpaceSwitcher.value,
+                    palette: palette
+                ) {
+                    withAnimation(reduceMotion ? nil : ShieldMotion.snappySpring) {
+                        showSpaceSwitcher.value.toggle()
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(pc.opacity(isDark ? 0.13 : 0.08)))
-                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
-                .buttonStyle(ShieldTonalPressStyle())
-                .help("切换到 IP 纯净度深度体检面板")
-            } else {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text("\(vm.snapshot.defenseScore)/8")
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .foregroundColor(accentColor)
-                    Text("防线就绪")
-                        .font(ShieldType.caption2Medium)
-                        .foregroundColor(labelColor)
-                }
+                .padding(.horizontal, 5)
+                .padding(.vertical, 4)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 11)
         .background(
             ZStack(alignment: .top) {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

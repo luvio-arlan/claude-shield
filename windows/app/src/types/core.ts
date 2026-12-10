@@ -372,6 +372,7 @@ export interface SpaceSwitchInflight {
   to_id: string;
   prev_group: string | null;
   prev_node: string | null;
+  prev_global?: string | null;
   started_at: number;
 }
 

@@ -52,7 +52,7 @@ export function SpaceEditorSheet({
   const [isDetecting, setIsDetecting] = useState(false);
   const measurementId = useRef(0);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ title: string; detail: string; retryTitle?: string } | null>(null);
 
   useEffect(() => {
     soundEngine.play("sheetOpen");
@@ -102,12 +102,16 @@ export function SpaceEditorSheet({
     setPortText(value);
   };
 
+  const setSaveError = (detail: string, title?: string, retryTitle?: string) => {
+    setErrorState({ title: title ?? (isCreating ? "暂不能创建" : "暂不能保存"), detail, retryTitle });
+  };
+
   const measureExit = async () => {
     if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-      setErrorMsg("请输入有效的本地代理端口（1–65535）");
+      setErrorState({ title: "出口核验未通过", detail: "请输入有效的本地代理端口（1–65535）" });
       return;
     }
-    setErrorMsg(null);
+    setErrorState(null);
     invalidateMeasurement();
     const id = measurementId.current;
     setIsDetecting(true);
@@ -122,7 +126,11 @@ export function SpaceEditorSheet({
       if (measurementId.current !== id) return;
       if (!m?.ok || m.proxy_port !== parsedPort) {
         setMeasured(null);
-        setErrorMsg(m?.message || "出口核验失败，请确认代理软件运行正常");
+        setErrorState({
+          title: "出口核验未通过",
+          detail: m?.message || "出口核验失败，请确认代理软件运行正常",
+          retryTitle: "重新检测",
+        });
       } else {
         setMeasured(m);
         setExpectedIP(m.exit_ip);
@@ -130,7 +138,9 @@ export function SpaceEditorSheet({
         if (!name.trim() && m.city) setName(`空间 · ${m.city}`);
       }
     } catch {
-      if (measurementId.current === id) setErrorMsg("出口核验失败，请确认代理软件运行正常");
+      if (measurementId.current === id) {
+        setErrorState({ title: "出口核验未通过", detail: "出口核验失败，请确认代理软件运行正常", retryTitle: "重新检测" });
+      }
     } finally {
       if (measurementId.current === id) setIsDetecting(false);
     }
@@ -139,19 +149,19 @@ export function SpaceEditorSheet({
   const handleSave = async () => {
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setErrorMsg("请填写空间名称（例如：工作账号）");
+      setSaveError("请填写空间名称（例如：工作账号）");
       return;
     }
     if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-      setErrorMsg("请输入有效的本地代理端口（1–65535）");
+      setSaveError("请输入有效的本地代理端口（1–65535）");
       return;
     }
     if (!tz.trim()) {
-      setErrorMsg("请填写目标时区（例如 America/Los_Angeles）");
+      setSaveError("请填写目标时区（例如 America/Los_Angeles）");
       return;
     }
     if (needsMeasure) {
-      setErrorMsg("请先点击「检测出口」核验节点真实出口 IP");
+      setSaveError("请先点击「检测出口」核验节点真实出口 IP，确认一致后再保存。", "需要先检测出口", "立即检测");
       return;
     }
     const finalIP = (measured?.proxy_port === parsedPort ? measured.exit_ip : expectedIP).trim();
@@ -166,7 +176,7 @@ export function SpaceEditorSheet({
       mihomo_node: node ?? (editing?.mihomo_node ? "" : null),
     });
     if (out.ok) handleClose();
-    else setErrorMsg(out.message);
+    else setSaveError(out.message);
   };
 
   return (
@@ -179,7 +189,7 @@ export function SpaceEditorSheet({
       onClick={handleClose}
     >
       <div
-        className="animate-condense-in max-h-[88vh] w-full max-w-[552px] space-y-5 overflow-y-auto rounded-[22px] border p-6"
+        className="animate-condense-in flex max-h-[88vh] w-full max-w-[552px] flex-col overflow-hidden rounded-[22px] border"
         style={{
           background: "var(--card-surface)",
           borderColor: "var(--card-border)",
@@ -188,7 +198,7 @@ export function SpaceEditorSheet({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center gap-3.5">
+        <div className="flex shrink-0 items-center gap-3.5 px-6 pt-6 pb-4">
           <SpaceGlyph
             colorToken={color}
             name={name || (isCreating ? "新" : "主")}
@@ -205,6 +215,9 @@ export function SpaceEditorSheet({
           </div>
           <ShieldCloseButton onClick={handleClose} disabled={isDetecting} />
         </div>
+
+        {/* Scrollable Form Body */}
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 pb-4">
 
         {/* Name & Color */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_auto]">
@@ -277,7 +290,7 @@ export function SpaceEditorSheet({
                 onSelectNode={(n) => {
                   setNode(n);
                   invalidateMeasurement();
-                  setErrorMsg(null);
+                  setErrorState(null);
                   if (isCreating) setExpectedIP("");
                   else if (n === null && editing) setExpectedIP(editing.expected_ip);
                 }}
@@ -394,27 +407,33 @@ export function SpaceEditorSheet({
             </div>
           )}
         </div>
+        </div>
 
-        {errorMsg && (
-          <ShieldAnnouncementBanner
-            icon={<AlertTriangle className="h-4 w-4" />}
-            title={isCreating ? "暂不能创建" : "暂不能保存"}
-            detail={errorMsg}
-            tone="warn"
-          />
-        )}
+        {/* Pinned Error & Footer */}
+        <div className="shrink-0 space-y-3.5 border-t px-6 pt-3.5 pb-6" style={{ borderColor: "var(--divider-color)" }}>
+          {errorState && (
+            <ShieldAnnouncementBanner
+              icon={<AlertTriangle className="h-4 w-4" />}
+              title={errorState.title}
+              detail={errorState.detail}
+              tone="warn"
+              actionTitle={errorState.retryTitle}
+              isBusy={Boolean(errorState.retryTitle) && isDetecting}
+              onAction={errorState.retryTitle ? () => void measureExit() : undefined}
+            />
+          )}
 
-        {/* Footer */}
-        <div className="flex items-center justify-end gap-2.5 pt-1">
-          <ShieldGhostButton title="取消" disabled={isDetecting} onClick={handleClose} />
-          <ShieldPrimaryButton
-            title={isCreating ? "创建空间" : "保存修改"}
-            icon={<Check className="h-3.5 w-3.5" />}
-            isLoading={shield.isMutatingProfile}
-            disabled={isDetecting}
-            height={36}
-            onClick={() => void handleSave()}
-          />
+          <div className="flex items-center justify-end gap-2.5">
+            <ShieldGhostButton title="取消" disabled={isDetecting} onClick={handleClose} />
+            <ShieldPrimaryButton
+              title={isCreating ? "创建空间" : "保存修改"}
+              icon={<Check className="h-3.5 w-3.5" />}
+              isLoading={shield.isMutatingProfile}
+              disabled={isDetecting}
+              height={36}
+              onClick={() => void handleSave()}
+            />
+          </div>
         </div>
       </div>
     </div>

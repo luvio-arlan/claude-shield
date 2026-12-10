@@ -207,9 +207,11 @@ struct ShieldDashboardView: View {
             VStack(alignment: .leading, spacing: 16) {
                 // Brand Identity — aligned on H1 baseline (y: 34..78, height 44) with right topBarHeader
                 HStack(spacing: 11) {
+                    let sidebarTone: ShieldTone = vm.showsSafe ? .good : (state.isFirstRun ? .info : vm.statusPresentation.tone)
                     ShieldStatusBadge(
                         isSafe: vm.showsSafe || state.setupReport != nil,
-                        accentColor: vm.showsSafe ? safeGreen : (state.isFirstRun ? titaniumAccent : dangerRed),
+                        tone: sidebarTone,
+                        accentColor: palette.color(for: sidebarTone),
                         isDark: isDark,
                         isActive: vm.isDashboardVisible
                     )

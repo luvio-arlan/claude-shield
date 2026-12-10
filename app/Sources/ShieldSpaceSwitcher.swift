@@ -374,6 +374,59 @@ private struct ShieldSpaceOptionRow: View {
 
 // MARK: - Inline Menu Bar Popover Space Switcher Drawer (Zero nested-popover dismiss risk)
 
+struct PopoverHeaderSpaceBar: View {
+    let profile: IdentityProfileModel
+    let isExpanded: Bool
+    let palette: ShieldPalette
+    let action: () -> Void
+    @StateObject private var hovered = LocalState(false)
+
+    var body: some View {
+        let pColor = palette.profileColor(profile.color)
+        let rowFill: Color = isExpanded
+            ? pColor.opacity(palette.isDark ? 0.16 : 0.10)
+            : (hovered.value ? palette.recessedTray : Color.clear)
+
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text("身份空间")
+                    .font(ShieldType.caption2Medium)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .fixedSize()
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(pColor)
+                        .frame(width: 6.5, height: 6.5)
+                    Text(profile.name)
+                        .font(ShieldType.captionSemibold)
+                        .foregroundColor(palette.inkPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 3.5) {
+                    Text(isExpanded ? "收起" : "切换")
+                        .font(ShieldType.caption2Medium)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundColor(isExpanded ? pColor : palette.labelColor)
+                .fixedSize()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5.5)
+            .background(RoundedRectangle(cornerRadius: 8.5, style: .continuous).fill(rowFill))
+            .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        }
+        .buttonStyle(ShieldTonalPressStyle())
+        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hovered.value = h } }
+        .help("点击切换身份空间")
+    }
+}
+
 struct PopoverSpaceSwitcherTray: View {
     let active: IdentityProfileModel
     let profiles: [IdentityProfileModel]

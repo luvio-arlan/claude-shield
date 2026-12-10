@@ -97,110 +97,129 @@ export function TrayPopoverView() {
       <div className="relative space-y-2.5">
         {/* Header Card */}
         <div
-          className="flex items-center gap-2.5 rounded-[14px] border px-3 py-2.5"
+          className="rounded-[14px] border"
           style={{
             background: `linear-gradient(135deg, ${toneSoftBgVar(accentTone)}, var(--popover-card-surface) 60%)`,
             borderColor: toneBorderVar(accentTone),
             boxShadow: "var(--card-shadow)",
           }}
         >
-          <ShieldStatusBadge isSafe={flags.isSafe} tone={accentTone} size={36} />
+          <div className="flex items-center gap-2.5 px-3 py-2.5">
+            <ShieldStatusBadge isSafe={flags.isSafe} tone={accentTone} size={36} />
 
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-[14.5px] font-bold" style={{ color: "var(--ink-primary)" }}>
-                {headerTitle}
-              </span>
-              <span
-                className="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
-                style={{
-                  color: toneColorVar(accentTone),
-                  background: toneSoftBgVar(accentTone),
-                  borderColor: toneBorderVar(accentTone),
-                }}
-              >
-                {headerBadge}
-              </span>
-
-              {profileStore && profileStore.profiles.length > 1 && activeProfile && (
-                <button
-                  type="button"
-                  onClick={() => setShowSpaceTray((v) => !v)}
-                  className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
-                  style={{
-                    background: "var(--recessed-tray)",
-                    borderColor: "var(--card-border)",
-                    color: "var(--ink-primary)",
-                  }}
-                >
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ background: profileColorVar(activeProfile.color) }}
-                  />
-                  <span className="truncate">{activeProfile.name}</span>
-                  {showSpaceTray ? <ChevronUp className="h-3 w-3 shrink-0" /> : <ChevronDown className="h-3 w-3 shrink-0" />}
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 text-[11.5px]">
-              <span className="font-mono-num font-semibold" style={{ color: "var(--ink-primary)" }}>
-                {snapshot.expected_ip}
-              </span>
-              {snapshot.api_latency.warm_rtt_ms !== null ? (
-                <span
-                  className="font-mono-num font-semibold"
-                  style={{
-                    color: toneColorVar(
-                      apiLatencyTone(snapshot.api_latency.warm_rtt_ms, snapshot.api_latency.jitter_ms),
-                    ),
-                  }}
-                >
-                  · API {snapshot.api_latency.warm_rtt_ms}ms
-                  {snapshot.api_latency.jitter_ms !== null ? ` ±${snapshot.api_latency.jitter_ms}` : ""}
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-[14.5px] font-bold" style={{ color: "var(--ink-primary)" }}>
+                  {headerTitle}
                 </span>
-              ) : snapshot.claude_edge.colo ? (
-                <span style={{ color: "var(--label-color)" }}>· 机房 {snapshot.claude_edge.colo}</span>
-              ) : null}
+                <span
+                  className="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                  style={{
+                    color: toneColorVar(accentTone),
+                    background: toneSoftBgVar(accentTone),
+                    borderColor: toneBorderVar(accentTone),
+                  }}
+                >
+                  {headerBadge}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-[11.5px]">
+                <span className="font-mono-num shrink-0 font-semibold" style={{ color: "var(--ink-primary)" }}>
+                  {snapshot.expected_ip}
+                </span>
+                {snapshot.api_latency.warm_rtt_ms !== null ? (
+                  <span
+                    className="font-mono-num truncate font-semibold"
+                    style={{
+                      color: toneColorVar(
+                        apiLatencyTone(snapshot.api_latency.warm_rtt_ms, snapshot.api_latency.jitter_ms),
+                      ),
+                    }}
+                  >
+                    · API {snapshot.api_latency.warm_rtt_ms}ms
+                    {snapshot.api_latency.jitter_ms !== null ? ` ±${snapshot.api_latency.jitter_ms}` : ""}
+                  </span>
+                ) : snapshot.claude_edge.colo ? (
+                  <span className="truncate" style={{ color: "var(--label-color)" }}>
+                    · 机房 {snapshot.claude_edge.colo}
+                  </span>
+                ) : null}
+              </div>
             </div>
+
+            {purity ? (
+              <button
+                type="button"
+                onClick={() => setTab((cur) => (cur === "radar" ? "purity" : "radar"))}
+                className="flex shrink-0 cursor-pointer flex-col items-end rounded-[9px] px-2 py-1"
+                style={{ background: toneSoftBgVar(purityTone(purity.purity_score)) }}
+              >
+                <div className="flex items-center gap-1">
+                  <span
+                    className="font-mono-num text-[15px] font-bold leading-none"
+                    style={{ color: toneColorVar(purityTone(purity.purity_score)) }}
+                  >
+                    {purity.purity_score}
+                  </span>
+                  <span
+                    className="rounded-[4px] px-1 py-0.5 text-[10.5px] font-extrabold leading-none"
+                    style={{
+                      background: toneColorVar(purityTone(purity.purity_score)),
+                      color: "var(--solid-fill-fg)",
+                    }}
+                  >
+                    {purity.grade}
+                  </span>
+                </div>
+                <span className="mt-0.5 text-[10.5px] font-medium" style={{ color: "var(--label-color)" }}>
+                  IP 纯净度
+                </span>
+              </button>
+            ) : (
+              <div className="shrink-0 text-right">
+                <div className="font-mono-num text-[15px] font-bold" style={{ color: toneColorVar(accentTone) }}>
+                  {flags.defenseScore}/8
+                </div>
+                <div className="text-[10.5px]" style={{ color: "var(--label-color)" }}>
+                  防线就绪
+                </div>
+              </div>
+            )}
           </div>
 
-          {purity ? (
-            <button
-              type="button"
-              onClick={() => setTab((cur) => (cur === "radar" ? "purity" : "radar"))}
-              className="flex shrink-0 cursor-pointer flex-col items-end rounded-[9px] px-2 py-1"
-              style={{ background: toneSoftBgVar(purityTone(purity.purity_score)) }}
-            >
-              <div className="flex items-center gap-1">
-                <span
-                  className="font-mono-num text-[15px] font-bold leading-none"
-                  style={{ color: toneColorVar(purityTone(purity.purity_score)) }}
-                >
-                  {purity.purity_score}
+          {profileStore && profileStore.profiles.length > 1 && activeProfile && (
+            <div className="px-1.5 pb-1">
+              <div className="mx-1.5 mb-1 h-px" style={{ background: "var(--divider-color)" }} />
+              <button
+                type="button"
+                onClick={() => setShowSpaceTray((v) => !v)}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[8.5px] px-2 py-1.5 text-left transition-colors"
+                style={{
+                  background: showSpaceTray ? "var(--recessed-tray)" : "transparent",
+                }}
+                title="点击切换身份空间"
+              >
+                <span className="shrink-0 text-[11px] font-medium" style={{ color: "var(--subtle-label)" }}>
+                  身份空间
+                </span>
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <span
+                    className="h-[6.5px] w-[6.5px] shrink-0 rounded-full"
+                    style={{ background: profileColorVar(activeProfile.color) }}
+                  />
+                  <span className="min-w-0 truncate text-[12px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                    {activeProfile.name}
+                  </span>
                 </span>
                 <span
-                  className="rounded-[4px] px-1 py-0.5 text-[10.5px] font-extrabold leading-none"
-                  style={{
-                    background: toneColorVar(purityTone(purity.purity_score)),
-                    color: "var(--solid-fill-fg)",
-                  }}
+                  className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] font-medium"
+                  style={{ color: showSpaceTray ? profileColorVar(activeProfile.color) : "var(--label-color)" }}
                 >
-                  {purity.grade}
+                  {showSpaceTray ? "收起" : "切换"}
+                  {showSpaceTray ? <ChevronUp className="h-3 w-3 shrink-0" /> : <ChevronDown className="h-3 w-3 shrink-0" />}
                 </span>
-              </div>
-              <span className="mt-0.5 text-[10.5px] font-medium" style={{ color: "var(--label-color)" }}>
-                IP 纯净度
-              </span>
-            </button>
-          ) : (
-            <div className="shrink-0 text-right">
-              <div className="font-mono-num text-[15px] font-bold" style={{ color: toneColorVar(accentTone) }}>
-                {flags.defenseScore}/8
-              </div>
-              <div className="text-[10.5px]" style={{ color: "var(--label-color)" }}>
-                防线就绪
-              </div>
+              </button>
             </div>
           )}
         </div>
