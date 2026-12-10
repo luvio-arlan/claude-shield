@@ -31,6 +31,20 @@ function relativeTime(timestamp: number) {
   return `${Math.floor(minutes / 1440)} 天前`;
 }
 
+function isVersionNewer(remote: string, local: string): boolean {
+  const parse = (raw: string) =>
+    (raw.trim().replace(/^v/i, "").split(/[-+]/)[0] ?? "").split(".").map((n) => Number(n) || 0);
+  const r = parse(remote);
+  const l = parse(local);
+  const len = Math.max(r.length, l.length);
+  for (let i = 0; i < len; i += 1) {
+    const rv = r[i] ?? 0;
+    const lv = l[i] ?? 0;
+    if (rv !== lv) return rv > lv;
+  }
+  return false;
+}
+
 const PREVIEW_UPDATE_INFO: AppUpdateInfo = {
   version: "5.1.0",
   tag_name: "v5.1.0",
@@ -138,6 +152,7 @@ export function useAppUpdater(
   const deferred = useRef<number | undefined>(undefined);
   const checkForUpdates = useCallback(async (manual = true) => {
     if (busy.current || updatePreviewMode || (!manual && isSilentCheckInFlight.current)) return;
+    const prev = activeUpdateInfoRef.current;
     const id = ++operation.current;
     lastAttempt.current = Date.now();
     window.clearTimeout(reset.current);
@@ -157,10 +172,17 @@ export function useAppUpdater(
       activeUpdateInfoRef.current = info;
       setAvailableUpdate(info);
       if (info) {
+        const advanced = prev ? isVersionNewer(info.version, prev.version) : false;
         setUpdatePhase({ kind: "available", info });
+        if (manual || advanced) setDismissedUpdateVersion(null);
         if (manual) {
-          setDismissedUpdateVersion(null);
-          showToast(`发现新版本 ${info.tag_name}`);
+          showToast(
+            advanced
+              ? `已刷新至最新版本 ${info.tag_name}`
+              : prev?.tag_name === info.tag_name
+                ? `已是最新可更新版本 ${info.tag_name}`
+                : `发现新版本 ${info.tag_name}`,
+          );
         }
       } else if (manual) {
         setUpdatePhase({ kind: "upToDate" });
@@ -174,7 +196,7 @@ export function useAppUpdater(
     } catch {
       if (manual && id === operation.current) {
         const message = "无法连接更新服务，请检查网络";
-        setUpdatePhase({ kind: "failed", message });
+        setUpdatePhase(prev ? { kind: "available", info: prev } : { kind: "failed", message });
         showToast(message);
       }
     } finally {
@@ -187,7 +209,7 @@ export function useAppUpdater(
     if (!bridge.isTauriRuntime() || updatePreviewMode) return;
     const run = async () => {
       const now = Date.now();
-      if (activeUpdateInfoRef.current || now - lastAttempt.current < SILENT_RETRY_COOLDOWN_MS) return;
+      if (busy.current || isSilentCheckInFlight.current || now - lastAttempt.current < SILENT_RETRY_COOLDOWN_MS) return;
       const last = lastSuccess.current;
       if (!last || now - last >= minIntervalMs) await checkForUpdates(false);
     };
@@ -200,7 +222,10 @@ export function useAppUpdater(
   useEffect(() => {
     if (!bridge.isTauriRuntime() || updatePreviewMode) return;
     checkForUpdatesIfStale(LAUNCH_UPDATE_CHECK_INTERVAL_MS, 3000);
-    const timer = window.setInterval(() => checkForUpdatesIfStale(), AUTO_UPDATE_CHECK_INTERVAL_MS);
+    const timer = window.setInterval(
+      () => checkForUpdatesIfStale(AUTO_UPDATE_CHECK_INTERVAL_MS - 30_000),
+      AUTO_UPDATE_CHECK_INTERVAL_MS,
+    );
     const catchUp = () => checkForUpdatesIfStale(AUTO_UPDATE_CHECK_INTERVAL_MS, 4000);
     const subscriptions = ["system-woke", "network-reconnected"].map((event) => bridge.subscribe(event, catchUp));
     window.addEventListener("online", catchUp);
@@ -220,26 +245,48 @@ export function useAppUpdater(
   const installUpdate = useCallback(
     async (info: AppUpdateInfo) => {
       if (busy.current) return;
-      if (!info.download_url) {
-        window.open(info.html_url, "_blank", "noopener,noreferrer");
-        return;
-      }
       busy.current = true;
       ++operation.current;
       installing.current = true;
-      activeUpdateInfoRef.current = info;
-      setAvailableUpdate(info);
+      let target = info;
+      activeUpdateInfoRef.current = target;
+      setAvailableUpdate(target);
       setUpdateOverlayOpen(true);
       setUpdatePhase({
         kind: "downloading",
-        info,
+        info: target,
         progress: 0.0,
-        stage: "正在连接下载服务器…",
+        stage: "正在核对最新版本并连接下载服务器…",
       });
       try {
-        const res = await bridge.install_app_update({ info });
+        const latest = await bridge.check_app_update();
+        if (latest && isVersionNewer(latest.version, info.version)) {
+          target = latest;
+          activeUpdateInfoRef.current = latest;
+          setAvailableUpdate(latest);
+          setDismissedUpdateVersion(null);
+          setUpdatePhase({
+            kind: "downloading",
+            info: latest,
+            progress: 0.0,
+            stage: `发现最新版本 ${latest.tag_name}，正在连接下载服务器…`,
+          });
+        }
+      } catch {
+        /* Fall back to cached release info if pre-install refresh fails. */
+      }
+      if (!target.download_url) {
+        installing.current = false;
+        busy.current = false;
+        setUpdateOverlayOpen(false);
+        setUpdatePhase({ kind: "available", info: target });
+        window.open(target.html_url, "_blank", "noopener,noreferrer");
+        return;
+      }
+      try {
+        const res = await bridge.install_app_update({ info: target });
         if (res.ok) {
-          setUpdatePhase({ kind: "installing", info, stage: res.message });
+          setUpdatePhase({ kind: "installing", info: target, stage: res.message });
           showToast(res.message);
         } else {
           installing.current = false;

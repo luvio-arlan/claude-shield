@@ -287,6 +287,16 @@ export function TrayPopoverView() {
                 {shield.availableUpdate.notes_summary}
               </div>
             </div>
+            <button
+              type="button"
+              title="重新检测最新版本"
+              aria-label="重新检测最新版本"
+              onClick={() => void shield.checkForUpdates(true)}
+              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-80"
+              style={{ background: "var(--recessed-tray)", color: "var(--label-color)" }}
+            >
+              <RefreshCw className="h-3 w-3" />
+            </button>
             <ShieldPrimaryButton
               title="立即更新"
               height={26}

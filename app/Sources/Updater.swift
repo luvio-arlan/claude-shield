@@ -269,8 +269,9 @@ enum GitHubUpdater {
     }
 
     private static func fetchDataWithFallback(url: URL, accept: String?, proxyPort: Int) async throws -> (Data, HTTPURLResponse) {
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
         req.setValue("Claude-Shield/\(AppReleaseConfig.currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         if let accept { req.setValue(accept, forHTTPHeaderField: "Accept") }
 
         func attempt(port: Int?) async throws -> (Data, HTTPURLResponse) {

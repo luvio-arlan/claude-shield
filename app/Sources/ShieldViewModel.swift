@@ -296,7 +296,7 @@ final class ShieldViewModel: ObservableObject {
         checkForUpdatesIfStale(minInterval: Self.launchUpdateCheckInterval, delaySeconds: 8.0)
         updateTimer?.invalidate()
         let uTimer = Timer.scheduledTimer(withTimeInterval: Self.autoUpdateCheckInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.checkForUpdatesIfStale(minInterval: Self.autoUpdateCheckInterval) }
+            Task { @MainActor in self?.checkForUpdatesIfStale(minInterval: Self.autoUpdateCheckInterval - 30) }
         }
         uTimer.tolerance = 900.0
         updateTimer = uTimer

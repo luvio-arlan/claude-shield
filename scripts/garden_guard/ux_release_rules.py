@@ -134,6 +134,21 @@ def check_auto_update_honesty(errors: list[str]) -> None:
             "ShieldViewModelUpdateActions.swift lacks transient `.upToDate` auto-reset, persisted `lastUpdateCheckAt`, or `checkForUpdatesIfStale`.",
             "Auto-expire `.upToDate` back to `.idle`, persist `lastUpdateCheckAt`, and check stale updates on wake/network/Settings open.",
         ))
+    stale_fn = actions.split("func checkForUpdatesIfStale(", 1)[-1].split("private func recordSuccessfulUpdateCheck", 1)[0]
+    perform_fn = actions.split("func performUpdate(", 1)[-1]
+    win_updater_ts = (ROOT / "windows" / "app" / "src" / "state" / "useAppUpdater.ts").read_text(encoding="utf-8")
+    win_stale_fn = win_updater_ts.split("const checkForUpdatesIfStale =", 1)[-1].split("useEffect(", 1)[0]
+    if (
+        "availableUpdate == nil" in stale_fn
+        or "activeUpdateInfoRef.current" in win_stale_fn
+        or 'title: "重新检测"' not in settings
+        or "GitHubUpdater.checkLatestRelease(" not in perform_fn
+    ):
+        errors.append(fail(
+            "HONEST_AUTO_UPDATE_CADENCE",
+            "Stale cached update blocks future re-checks, lacks explicit `重新检测` button, or installs cached release without pre-install latest refresh.",
+            "Keep `checkForUpdatesIfStale` re-checking even when an older update is cached, expose `重新检测` on `settingsUpdateCard`, and refresh against `checkLatestRelease` inside `performUpdate`.",
+        ))
     wake_idx = vm.find("didWakeNotification")
     if wake_idx == -1 or "checkForUpdatesIfStale(" not in vm[wake_idx:wake_idx + 1200]:
         errors.append(fail(

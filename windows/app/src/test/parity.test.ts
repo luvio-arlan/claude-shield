@@ -49,3 +49,44 @@ it("throttles repeated usage alerts by driver and strict block attempts by findi
   expect(action).toHaveBeenCalledTimes(3);
   expect(action).toHaveBeenLastCalledWith({ action: "block", arg: "72" });
 });
+
+it("rechecks stale cached updates and upgrades installUpdate target to true latest", async () => {
+  vi.useFakeTimers();
+  const bridge = createMockBridge();
+  bridge.isTauriRuntime = () => true;
+  const v14: AppUpdateInfo = {
+    version: "5.1.14",
+    tag_name: "v5.1.14",
+    notes_summary: "old",
+    html_url: "https://github.com/luvio-arlan/claude-shield/releases/tag/v5.1.14",
+    download_url: "https://github.com/luvio-arlan/claude-shield/releases/download/v5.1.14/setup.exe",
+  };
+  const v19: AppUpdateInfo = {
+    version: "5.1.19",
+    tag_name: "v5.1.19",
+    notes_summary: "latest",
+    html_url: "https://github.com/luvio-arlan/claude-shield/releases/tag/v5.1.19",
+    download_url: "https://github.com/luvio-arlan/claude-shield/releases/download/v5.1.19/setup.exe",
+  };
+  const check = vi
+    .spyOn(bridge, "check_app_update")
+    .mockResolvedValueOnce(v14)
+    .mockResolvedValueOnce(v19)
+    .mockResolvedValueOnce(v19);
+  const install = vi.spyOn(bridge, "install_app_update").mockResolvedValue({ ok: true, message: "ok" });
+  const toast = vi.fn();
+  const { result } = renderHook(() => useAppUpdater(bridge, toast));
+
+  // Initial launch check caches v5.1.14
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(result.current.availableUpdate?.tag_name).toBe("v5.1.14");
+
+  // 6h later, automatic stale check must NOT bail out even though v5.1.14 is cached -> advances to v5.1.19
+  await act(() => vi.advanceTimersByTimeAsync(6 * 3600 * 1000));
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(result.current.availableUpdate?.tag_name).toBe("v5.1.19");
+
+  // Even if caller passes stale v5.1.14 into installUpdate, it refreshes and installs v5.1.19
+  await act(() => result.current.installUpdate(v14));
+  expect(install).toHaveBeenCalledWith({ info: v19 });
+});

@@ -27,7 +27,7 @@ extension ShieldDashboardView {
 
     var shouldShowSettingsUpdateCard: Bool {
         switch vm.updatePhase {
-        case .available, .downloading, .installing, .failed:
+        case .checking, .available, .downloading, .installing, .failed:
             return true
         default:
             return false
@@ -101,6 +101,10 @@ extension ShieldDashboardView {
                             }
                         } else {
                             HStack(spacing: 8) {
+                                ShieldSecondaryButton(title: "重新检测", icon: "arrow.clockwise", palette: palette) {
+                                    vm.checkForUpdates(manual: true)
+                                }
+                                .help("忽略本地缓存，立即向 GitHub 拉取最新版本")
                                 ShieldSecondaryButton(title: "完整日志", palette: palette) {
                                     vm.openReleasePage(info.htmlURL)
                                 }
@@ -176,6 +180,21 @@ extension ShieldDashboardView {
                             isActive: vm.isDashboardVisible
                         )
                     }
+                }
+            }
+        } else if case .checking = vm.updatePhase {
+            ShieldCard(palette: palette, padding: 16, radius: 16, tintBorder: titaniumAccent.opacity(0.24)) {
+                HStack(spacing: 12) {
+                    ProgressView().controlSize(.small)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("正在检测最新版本…")
+                            .font(ShieldType.bodyMedium)
+                            .foregroundColor(inkPrimary)
+                        Text("当前版本 \(AppReleaseConfig.shortDisplayVersion) · 正在从 GitHub 拉取最新正式版")
+                            .font(ShieldType.captionRegular)
+                            .foregroundColor(subtleLabelColor)
+                    }
+                    Spacer()
                 }
             }
         } else if case .failed(let msg) = vm.updatePhase {

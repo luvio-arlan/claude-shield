@@ -67,7 +67,7 @@ extension ShieldViewModel {
             }
             return
         }
-        guard !updatePhase.isBusy, !updateScheduler.isSilentCheckInFlight, availableUpdate == nil, !isSystemAsleep, isPathSatisfied else { return }
+        guard !updatePhase.isBusy, !updateScheduler.isSilentCheckInFlight, !isSystemAsleep, isPathSatisfied else { return }
         let now = Date()
         guard now.timeIntervalSince(updateScheduler.lastAttemptAt) >= Self.silentUpdateRetryCooldown else { return }
         if let last = lastUpdateCheckAt, now.timeIntervalSince(last) < minInterval {
@@ -96,6 +96,7 @@ extension ShieldViewModel {
     func checkForUpdates(manual: Bool = false) {
         guard !updatePhase.isBusy else { return }
         if !manual && updateScheduler.isSilentCheckInFlight { return }
+        let previousAvailable = availableUpdate
         updateScheduler.upToDateResetTask?.cancel()
         updateScheduler.lastAttemptAt = Date()
         updateScheduler.updateOpID &+= 1
@@ -115,21 +116,26 @@ extension ShieldViewModel {
                     guard opID == self.updateScheduler.updateOpID else { return }
                     if !manual && self.updatePhase.isBusy { return }
                     if let info = info {
-                        if manual {
+                        let advanced = previousAvailable.map { AppReleaseConfig.isVersion(info.version, newerThan: $0.version) } ?? false
+                        if manual || advanced {
                             self.dismissedUpdateVersion = nil
                         }
                         self.updatePhase = .available(info)
                         self.onStatusChange?(self.snapshot, self.purity)
                         if manual {
-                            self.showToast("发现新版本 \(info.tagName)，可一键更新")
+                            if advanced {
+                                self.showToast("已刷新至最新版本 \(info.tagName)，可一键更新")
+                            } else if previousAvailable?.tagName == info.tagName {
+                                self.showToast("已是最新可更新版本 \(info.tagName)")
+                            } else {
+                                self.showToast("发现新版本 \(info.tagName)，可一键更新")
+                            }
                         }
                     } else if manual {
                         self.updatePhase = .upToDate(AppReleaseConfig.shortDisplayVersion)
                         self.scheduleUpToDateReset()
                         self.showToast("当前已是最新版本 \(AppReleaseConfig.shortDisplayVersion)")
-                    } else if case .failed = self.updatePhase {
-                        self.updatePhase = .idle
-                    } else if case .upToDate = self.updatePhase {
+                    } else {
                         self.updatePhase = .idle
                     }
                 }
@@ -139,7 +145,7 @@ extension ShieldViewModel {
                     guard opID == self.updateScheduler.updateOpID else { return }
                     if manual {
                         let msg = (error as? LocalizedError)?.errorDescription ?? "检查更新失败，请确认网络连接"
-                        self.updatePhase = .failed(msg)
+                        self.updatePhase = previousAvailable.map { .available($0) } ?? .failed(msg)
                         self.showToast(msg)
                     }
                 }
@@ -150,29 +156,48 @@ extension ShieldViewModel {
     func performUpdate(_ info: AppUpdateInfo) {
         guard !updatePhase.isBusy else { return }
         updateScheduler.upToDateResetTask?.cancel()
-        if info.zipDownloadURL == nil {
-            NSWorkspace.shared.open(info.htmlURL); return
-        }
         updateScheduler.updateOpID &+= 1
         let opID = updateScheduler.updateOpID
         let proxyPort = snapshot.proxy_port
         updatePhase = .downloading(info, 0.0)
         AppUpdateOverlayState.shared.present()
         Task.detached(priority: .userInitiated) {
+            let latest = try? await GitHubUpdater.checkLatestRelease(proxyPort: proxyPort)
+            let resolved: AppUpdateInfo
+            if let latest, AppReleaseConfig.isVersion(latest.version, newerThan: info.version) {
+                resolved = latest
+                await MainActor.run {
+                    self.recordSuccessfulUpdateCheck()
+                    guard opID == self.updateScheduler.updateOpID else { return }
+                    self.dismissedUpdateVersion = nil
+                    self.updatePhase = .downloading(latest, 0.0)
+                }
+            } else {
+                resolved = info
+            }
+            if resolved.zipDownloadURL == nil {
+                await MainActor.run {
+                    guard opID == self.updateScheduler.updateOpID else { return }
+                    self.updatePhase = .available(resolved)
+                    AppUpdateOverlayState.shared.dismiss()
+                    NSWorkspace.shared.open(resolved.htmlURL)
+                }
+                return
+            }
             do {
                 try await GitHubUpdater.downloadAndInstall(
-                    info: info,
+                    info: resolved,
                     proxyPort: proxyPort,
                     onProgress: { progress in
                         Task { @MainActor in
                             guard opID == self.updateScheduler.updateOpID, case .downloading = self.updatePhase else { return }
-                            self.updatePhase = .downloading(info, progress)
+                            self.updatePhase = .downloading(resolved, progress)
                         }
                     },
                     onStage: { stage in
                         Task { @MainActor in
                             guard opID == self.updateScheduler.updateOpID else { return }
-                            self.updatePhase = .installing(info, stage)
+                            self.updatePhase = .installing(resolved, stage)
                         }
                     }
                 )

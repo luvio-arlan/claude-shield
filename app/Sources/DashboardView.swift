@@ -169,8 +169,8 @@ struct ShieldDashboardView: View {
             if nav.selectedSection == .purity && (vm.purity == nil || vm.purity?.needsRecoveryRefresh(against: vm.snapshot) == true) {
                 vm.refreshPurity(silent: true)
             }
+            vm.checkForUpdatesIfStale(minInterval: ShieldViewModel.settingsOpenRecheckInterval)
             if nav.selectedSection == .settings {
-                vm.checkForUpdatesIfStale(minInterval: ShieldViewModel.settingsOpenRecheckInterval)
                 vm.refreshPatrolPermissionStatus()
             }
             vm.refreshProtectionStatus()

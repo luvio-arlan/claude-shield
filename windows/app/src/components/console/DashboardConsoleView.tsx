@@ -71,7 +71,7 @@ export function DashboardConsoleView() {
   const bridge = getShieldBridge();
   const { section, checkForUpdatesIfStale } = shield;
   useEffect(() => {
-    if (section === "settings") checkForUpdatesIfStale(SETTINGS_OPEN_RECHECK_INTERVAL_MS);
+    checkForUpdatesIfStale(SETTINGS_OPEN_RECHECK_INTERVAL_MS);
   }, [section, checkForUpdatesIfStale]);
 
   const [phoneCheckOpen, setPhoneCheckOpen] = useState(false);

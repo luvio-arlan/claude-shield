@@ -397,6 +397,18 @@ struct ShieldPopoverView: View {
                     .buttonStyle(ShieldTonalPressStyle())
                 } else {
                     Button(action: {
+                        vm.checkForUpdates(manual: true)
+                    }) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(labelColor)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(palette.recessedTray))
+                    }
+                    .buttonStyle(ShieldTonalPressStyle())
+                    .help("重新检测最新版本")
+
+                    Button(action: {
                         if info.zipDownloadURL != nil {
                             vm.openDashboard(section: .settings, isFirstRun: false)
                         }

@@ -11,6 +11,7 @@ import {
   Maximize2,
   Monitor,
   Moon,
+  RefreshCw,
   RotateCcw,
   SearchCheck,
   Shield,
@@ -88,6 +89,11 @@ export function DashboardSettingsSection() {
               </div>
               {available ? (
                 <>
+                  <ShieldSecondaryButton
+                    title="重新检测"
+                    icon={<RefreshCw className="h-3.5 w-3.5" />}
+                    onClick={() => void shield.checkForUpdates(true)}
+                  />
                   <ShieldSecondaryButton title="完整日志" onClick={() => window.open(available.html_url, "_blank", "noopener,noreferrer")} />
                   <ShieldPrimaryButton title={available.download_url ? "立即更新" : "前往下载"}
                     height={34} onClick={() => void shield.installUpdate(available)} />
@@ -119,6 +125,20 @@ export function DashboardSettingsSection() {
                 />
               </button>
             )}
+          </div>
+        </ShieldCard>
+      ) : shield.updatePhase.kind === "checking" ? (
+        <ShieldCard padding="p-4" tintBorder="var(--titanium-accent-border)">
+          <div className="flex items-center gap-3">
+            <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--titanium-accent)" }} />
+            <div className="min-w-0 flex-1">
+              <div className="text-[13.5px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                正在检测最新版本…
+              </div>
+              <p className="text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                当前版本 {APP_SHORT_VERSION} · 正在从 GitHub 拉取最新正式版
+              </p>
+            </div>
           </div>
         </ShieldCard>
       ) : shield.updatePhase.kind === "failed" ? (

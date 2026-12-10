@@ -68,7 +68,12 @@ async fn github_get(url: &str, proxy_port: u16, timeout: Duration) -> Reply<(Res
             }
         });
         let (client, proxied) = client(port, policy, timeout).await?;
-        match client.get(url.clone()).send().await {
+        match client
+            .get(url.clone())
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .send()
+            .await
+        {
             Ok(response) if response.status().is_success() || response.status() == 404 => {
                 return Ok((response, proxied))
             }
