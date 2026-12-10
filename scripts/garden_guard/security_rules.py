@@ -6,8 +6,8 @@ import re
 
 from .common import *  # noqa: F401,F403
 
-# Open-source macOS build (AGENTS.md §0): the claudeshield.cn site, Guardian registry and
-# phone-check relay are permanently retired. GitHub Releases is active for macOS auto-updates only.
+# Open-source macOS & Windows build (AGENTS.md §0): the claudeshield.cn site, Guardian registry and
+# phone-check relay are permanently retired. GitHub Releases is active for dual-OS auto-updates only.
 _RETIRED_ENDPOINTS = (
     "claudeshield.cn",
     "luvio8888.workers.dev",
@@ -20,14 +20,19 @@ _ACTIVE_TREES = (
     (ROOT / "windows" / "app" / "src-tauri" / "src", ("*.rs",)),
     (ROOT / "windows" / "app" / "src", ("*.ts", "*.tsx")),
     (ROOT / "windows" / "aegis" / "src", ("*.rs",)),
+    (ROOT / "windows" / "firewall-svc" / "src", ("*.rs",)),
+    (ROOT / "windows" / "installer", ("*.ps1", "*.nsi")),
+    (ROOT / "scripts", ("*.sh", "*.ps1")),
     (ROOT / "mobile" / "core-ffi" / "src", ("*.rs",)),
     (ROOT / "mobile" / "android" / "app" / "src", ("*.kt", "*.xml")),
+    (ROOT / "mobile" / "ios", ("*.swift",)),
     (ROOT / ".github" / "workflows", ("*.yml",)),
 )
 _LOCAL_SERIAL_STORES = (
     APP_SOURCES_DIR / "GuardianSerialStore.swift",
     ROOT / "windows" / "app" / "src-tauri" / "src" / "serial.rs",
     ROOT / "mobile" / "android" / "app" / "src" / "main" / "java" / "com" / "claudeshield" / "mobile" / "core" / "GuardianSerialStore.kt",
+    ROOT / "mobile" / "ios" / "ClaudeShieldMobile" / "Core" / "MobileGuardianSerialStore.swift",
 )
 
 

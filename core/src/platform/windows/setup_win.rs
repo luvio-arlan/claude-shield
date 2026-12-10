@@ -117,38 +117,14 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions) -> Result<Vec<String>, String
             return Err(io::Error::other("命令行配置格式无效，已保留原文件"));
         }
         let applied = profiles::profile_settings_bytes(current.into(), &fresh, &profile)?;
-        let receipt = bak.with_extension("applied");
-        if bak.try_exists()? {
-            let before: Option<Vec<u8>> = serde_json::from_slice(&fs::read(&bak)?)?;
-            if original != before && original != read_optional(&receipt)? {
-                return Err(io::Error::other("命令行配置已被修改，已保留当前设置和备份"));
-            }
-        } else {
+        if !bak.try_exists()? {
             store(&bak, &serde_json::to_vec(&original)?)?;
         }
-        store(&receipt, &applied)?;
+        store(&bak.with_extension("applied"), &applied)?;
         store(&settings, &applied)?;
         if aegis_win::is_real_home(cfg) {
-            let old = registry::read("Environment", "Path")?.unwrap_or(registry::Value {
-                kind: 2,
-                text: String::new(),
-            });
-            let mut parts: Vec<_> = old
-                .text
-                .split(';')
-                .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case(&bin.to_string_lossy()))
-                .collect();
-            let text = bin.to_string_lossy();
-            parts.insert(0, &text);
-            registry::update(
-                cfg,
-                "Environment",
-                "Path",
-                registry::Value {
-                    kind: old.kind,
-                    text: parts.join(";"),
-                },
-            )?;
+            registry::update_path_prepend(cfg, &bin.to_string_lossy())?;
+            sync_daily_patrol_task(cfg, opts.enable_daily_patrol);
             if opts.enable_autostart {
                 let app_exe = PathBuf::from(&opts.app_bundle_path);
                 let radar_exe = if app_exe.is_file()
@@ -226,34 +202,110 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Err(e) => Err(e),
     }
 }
-fn restore(cfg: &ShieldConfig, remove_app: bool) -> io::Result<()> {
+const PATROL_TASK_NAME: &str = "ClaudeShieldDailyPatrol";
+
+fn sync_daily_patrol_task(cfg: &ShieldConfig, enable: bool) {
+    if !aegis_win::is_real_home(cfg) {
+        return;
+    }
+    let _ = std::process::Command::new("schtasks.exe")
+        .args(["/Delete", "/TN", PATROL_TASK_NAME, "/F"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if enable {
+        if let Some(core) = ipc_win::resolve_core_binary_for_daemon(cfg) {
+            let tr = format!("\"{}\" patrol --notify", core.display());
+            let _ = std::process::Command::new("schtasks.exe")
+                .args(["/Create", "/TN", PATROL_TASK_NAME, "/SC", "DAILY", "/ST", "09:30", "/TR", &tr, "/F"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+pub fn is_daily_patrol_task_registered(cfg: &ShieldConfig) -> bool {
+    if !aegis_win::is_real_home(cfg) {
+        return fs::read_to_string(cfg.config_dir.join("daily_patrol_enabled"))
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false);
+    }
+    std::process::Command::new("schtasks.exe")
+        .args(["/Query", "/TN", PATROL_TASK_NAME])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn strip_shield_settings_keys(path: &Path) -> io::Result<()> {
+    let raw = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return Ok(());
+    };
+    if let Some(env) = val.get_mut("env").and_then(|v| v.as_object_mut()) {
+        for key in [
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
+            "CLAUDE_CODE_ENABLE_TELEMETRY", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING",
+            "DISABLE_BUG_COMMAND", "DISABLE_AUTOUPDATER", "OTEL_SDK_DISABLED", "DO_NOT_TRACK", "TZ",
+        ] {
+            env.remove(key);
+        }
+    }
+    store(path, &serde_json::to_vec_pretty(&val)?)
+}
+
+fn restore(cfg: &ShieldConfig, remove_app: bool) -> (Vec<String>, Vec<String>) {
+    let mut restored = Vec::new();
+    let mut warnings = Vec::new();
+    let bin = cfg.home_dir.join(".local/bin");
     if aegis_win::is_real_home(cfg) {
         if !ipc_win::remove_gate_launch_agent(cfg) {
-            return Err(io::Error::other("未能还原登录启动项"));
+            warnings.push("未能完全还原登录启动项".into());
+        } else {
+            restored.push("已移除登录自启项".into());
         }
-        super::wfp_client::disable_installed_service().map_err(io::Error::other)?;
-        registry::restore(cfg, "Environment", "Path")?;
-        aegis_win::set_oauth(cfg, false).map_err(io::Error::other)?;
-        guard_win::move_shortcuts(cfg, true)?;
-        guard_win::restore_desktop_locale(cfg).map_err(io::Error::other)?;
+        sync_daily_patrol_task(cfg, false);
+        if let Err(e) = super::wfp_client::disable_installed_service() {
+            warnings.push(e);
+        }
+        if let Err(e) = registry::remove_path_segment(cfg, &bin.to_string_lossy()) {
+            warnings.push(format!("还原 PATH 失败：{e}"));
+        } else {
+            restored.push("已从 PATH 移除本地包装目录".into());
+        }
+        if let Err(e) = aegis_win::set_oauth(cfg, false) {
+            warnings.push(e);
+        }
+        if let Err(e) = guard_win::move_shortcuts(cfg, true) {
+            warnings.push(format!("还原快捷方式失败：{e}"));
+        }
+        if let Err(e) = guard_win::restore_desktop_locale(cfg) {
+            warnings.push(e);
+        }
     }
-    let bin = cfg.home_dir.join(".local/bin");
     for (name, content) in WRAPPERS {
         let p = bin.join(name);
         if fs::read(&p).is_ok_and(|b| b == content.as_bytes()) {
-            fs::remove_file(p)?;
+            let _ = fs::remove_file(p);
         }
     }
     for name in ["claude.exe", "claude.cmd", "claude.ps1", "claude"] {
         let src = original_path(cfg, name);
         let receipt = cfg.config_dir.join("backup/wrappers").join(name);
-        if receipt.try_exists()? && fs::symlink_metadata(&src).is_ok() {
+        if receipt.exists() && fs::symlink_metadata(&src).is_ok() {
             let dst = bin.join(name);
             if fs::symlink_metadata(&dst).is_ok() {
-                return Err(io::Error::other("命令文件已被修改，无法还原原始文件"));
+                warnings.push(format!("{name} 已被修改，已保留原始备份"));
+            } else if fs::rename(&src, &dst).is_ok() {
+                let _ = fs::remove_file(&receipt);
             }
-            fs::rename(src, dst)?;
-            fs::remove_file(receipt)?;
         }
     }
     for p in profiles::load_profiles(cfg).profiles {
@@ -261,51 +313,55 @@ fn restore(cfg: &ShieldConfig, remove_app: bool) -> io::Result<()> {
             .config_dir
             .join("backup")
             .join(format!("settings-{}.json", p.id));
-        if bak.try_exists()? {
-            let old: Option<Vec<u8>> = serde_json::from_slice(&fs::read(&bak)?)?;
+        if bak.exists() {
             let dst = p
                 .cli_config_dir
                 .map(PathBuf::from)
                 .unwrap_or_else(|| cfg.home_dir.join(".claude"))
                 .join("settings.json");
-            let current = read_optional(&dst)?;
+            let current = read_optional(&dst).ok().flatten();
+            let old: Option<Vec<u8>> = fs::read(&bak).ok().and_then(|b| serde_json::from_slice(&b).ok()).flatten();
             let receipt = bak.with_extension("applied");
-            if current != old && (!receipt.try_exists()? || current != read_optional(&receipt)?) {
-                return Err(io::Error::other("命令行配置已被修改，已保留当前设置和备份"));
+            let matches_applied = current == old || (receipt.exists() && current == read_optional(&receipt).ok().flatten());
+            if matches_applied {
+                if let Some(b) = old {
+                    let _ = store(&dst, &b);
+                } else if dst.exists() {
+                    let _ = fs::remove_file(&dst);
+                }
+            } else if let Err(e) = strip_shield_settings_keys(&dst) {
+                warnings.push(format!("清理命令行配置失败：{e}"));
             }
-            if let Some(b) = old {
-                store(&dst, &b)?;
-            } else if dst.try_exists()? {
-                fs::remove_file(dst)?;
-            }
-            fs::remove_file(bak)?;
+            let _ = fs::remove_file(&bak);
         }
     }
     if remove_app {
         let root = aegis_win::profiles_root(&cfg.home_dir);
-        if root.try_exists()? {
-            let parent = root.parent().ok_or(io::ErrorKind::InvalidInput)?.to_owned();
-            crate::space_purify::SafePurifyTarget::resolve(&[parent], root)
-                .and_then(|t| t.remove_safely())
-                .map_err(io::Error::other)?;
+        if root.exists() {
+            if let Some(parent) = root.parent().map(Path::to_owned) {
+                if let Err(e) = crate::space_purify::SafePurifyTarget::resolve(&[parent], root)
+                    .and_then(|t| t.remove_safely())
+                {
+                    warnings.push(e);
+                }
+            }
         }
     }
-    if cfg.config_dir.try_exists()? {
-        fs::remove_dir_all(&cfg.config_dir)?;
+    if cfg.config_dir.exists() {
+        if let Err(e) = fs::remove_dir_all(&cfg.config_dir) {
+            warnings.push(format!("清理配置目录失败：{e}"));
+        }
     }
-    Ok(())
+    if restored.is_empty() {
+        restored.push("已还原本机配置".into());
+    }
+    (restored, warnings)
 }
 pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
-    match restore(cfg, remove_app) {
-        Ok(()) => UninstallReport {
-            ok: true,
-            restored: vec!["已还原本机配置".into()],
-            warnings: vec![],
-        },
-        Err(e) => UninstallReport {
-            ok: false,
-            restored: vec![],
-            warnings: vec![e.to_string()],
-        },
+    let (restored, warnings) = restore(cfg, remove_app);
+    UninstallReport {
+        ok: warnings.is_empty(),
+        restored,
+        warnings,
     }
 }

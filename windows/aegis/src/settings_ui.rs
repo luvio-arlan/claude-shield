@@ -102,7 +102,16 @@ pub(crate) const SEARCH_PLACEHOLDER: [&str; 2] =
 pub(crate) const NEW_TAB: [&str; 2] = ["新标签页", "New tab"];
 
 #[cfg(any(windows, test))]
-pub fn render_settings_html(store: &AegisStore, dark_mode: bool) -> String {
+fn esc(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+#[cfg(any(windows, test))]
+pub fn render_settings_html(store: &AegisStore, guard: &AegisGuardState, dark_mode: bool) -> String {
     let lang = store.ui_language;
     let copy = |zh, en| text(lang, zh, en);
     let (zh_selected, en_selected) = match lang {
@@ -120,6 +129,34 @@ pub fn render_settings_html(store: &AegisStore, dark_mode: bool) -> String {
     } else {
         copy("恢复默认快捷方式会替换此空间的自定义快捷方式。清除操作仅移除此空间的本地浏览历史。",
              "Restoring defaults replaces custom shortcuts. Clearing history removes only this space’s local browsing history.")
+    };
+    let tz = guard.active_timezone.as_deref().unwrap_or("");
+    let shield_count = guard.integrity.active_shield_count(tz);
+    let space_name = guard
+        .runtime
+        .as_ref()
+        .map(|r| r.identity.profile_name.as_str())
+        .unwrap_or_else(|| copy("主力空间", "Primary space"));
+    let exit_ip = guard
+        .exit
+        .as_ref()
+        .map(|e| e.proxy_ip.as_str())
+        .or_else(|| guard.runtime.as_ref().map(|r| r.expected_ip.as_str()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("—");
+    let bookmarks_html = if store.bookmarks.is_empty() {
+        format!("<p>{}</p>", copy("暂无本地书签，点击地址栏星标即可收藏。", "No local bookmarks yet. Click the star in the address bar to save one."))
+    } else {
+        let mut rows = String::from(r#"<div class="bm-list">"#);
+        for bm in store.bookmarks.iter().take(24) {
+            rows.push_str(&format!(
+                r#"<button type="button" class="bm" data-url="{u}" onclick="send({{cmd:'toggle_settings'}});send({{cmd:'navigate',input:this.dataset.url}})"><span>{t}</span><small>{u}</small></button>"#,
+                u = esc(&bm.url),
+                t = esc(&bm.title),
+            ));
+        }
+        rows.push_str("</div>");
+        rows
     };
     format!(r#"<!doctype html>
 <html lang="{lang_id}" data-theme="{theme_attr}">
@@ -147,11 +184,25 @@ pub fn render_settings_html(store: &AegisStore, dark_mode: bool) -> String {
   button:not(:disabled), select:not(:disabled) {{ cursor: pointer; }}
   button:disabled, select:disabled {{ color: var(--muted); }}
   :focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+  .bm-list {{ display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }}
+  .bm {{ display: flex; justify-content: space-between; gap: 12px; text-align: left; width: 100%; }}
+  .bm small {{ color: var(--muted); max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
 </style>
 </head>
 <body>
 <main>
   <header><h1>{title}</h1><button type="button" onclick="send({{cmd:'toggle_settings'}})">{close}</button></header>
+  <section>
+    <div class="row"><h2>{identity_title}</h2><button type="button" onclick="send({{cmd:'recheck_exit'}})">{recheck}</button></div>
+    <dl>
+      <dt>{space_label}</dt><dd>{space_val} · {shield_label} {shield_count}/6</dd>
+      <dt>{exit_label}</dt><dd><code>{exit_ip}</code> · <code>{tz_val}</code></dd>
+    </dl>
+  </section>
+  <section>
+    <h2>{bookmarks_title}</h2>
+    {bookmarks_html}
+  </section>
   <section>
     <div class="row"><label for="ui-language">{ui_language}</label>
       <select id="ui-language" aria-describedby="language-note" onchange="send({{cmd:'set_ui_language',language:this.value}})"{disabled}>
@@ -183,13 +234,23 @@ pub fn render_settings_html(store: &AegisStore, dark_mode: bool) -> String {
 </main>
 <script>
   function send(msg) {{ window.chrome?.webview?.postMessage(msg); }}
+  window.addEventListener('keydown', e => {{ if (e.key === 'Escape') send({{ cmd: 'toggle_settings' }}); }});
 </script>
 </body>
 </html>"#,
         lang_id = lang.id(),
         theme_attr = theme(dark_mode),
-        title = copy("设置", "Settings"),
+        title = copy("设置与护盾", "Settings & Shield"),
         close = copy("关闭", "Close"),
+        identity_title = copy("当前空间与护盾状态", "Space & Shield Identity"),
+        recheck = copy("重新核验出口", "Re-verify Exit"),
+        space_label = copy("身份空间", "Identity Space"),
+        space_val = esc(space_name),
+        shield_label = copy("防关联护盾", "Shield"),
+        exit_label = copy("出口 IP 与内核时区", "Exit IP & Engine Time Zone"),
+        exit_ip = esc(exit_ip),
+        tz_val = esc(if tz.is_empty() { "—" } else { tz }),
+        bookmarks_title = copy("本地书签", "Local Bookmarks"),
         ui_language = copy("界面语言", "UI Language"),
         language_note = copy(
             "仅切换浏览器界面显示语言，网页内核始终锁定 English (US)，不会影响防关联环境。",
@@ -218,14 +279,15 @@ mod tests {
     #[test]
     fn settings_render_both_languages_with_the_engine_lock_notice() {
         let mut store = AegisStore::new_default();
-        let zh = render_settings_html(&store, false);
+        let guard = AegisGuardState::new();
+        let zh = render_settings_html(&store, &guard, false);
         assert!(zh.contains(r#"lang="zh-CN" data-theme="light""#));
         assert!(zh.contains(
             "仅切换浏览器界面显示语言，网页内核始终锁定 English (US)，不会影响防关联环境。"
         ));
         store.ui_language = UiLanguage::En;
         store.search_engine = SearchEngine::Bing;
-        let en = render_settings_html(&store, true);
+        let en = render_settings_html(&store, &guard, true);
         assert!(en.contains(r#"lang="en" data-theme="dark""#));
         assert!(en.contains("Changes browser UI text only. The web engine stays locked to English (US) to protect your isolated environment."));
         assert!(en.contains(r#"<option value="bing" selected>Bing</option>"#));
@@ -243,10 +305,11 @@ mod tests {
     #[test]
     fn private_settings_disable_history_clear() {
         let mut store = AegisStore::new_default();
+        let guard = AegisGuardState::new();
         let button = r#"id="clear-history" onclick="send({cmd:'clear_history'})" disabled"#;
-        assert!(!render_settings_html(&store, false).contains(button));
+        assert!(!render_settings_html(&store, &guard, false).contains(button));
         store.set_read_only(true);
-        assert!(render_settings_html(&store, false).contains(button));
+        assert!(render_settings_html(&store, &guard, false).contains(button));
     }
 
     #[test]

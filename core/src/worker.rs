@@ -199,12 +199,17 @@ pub async fn run_worker_loop() {
         let wrote = match req.cmd.as_str() {
             "telemetry" => {
                 let is_light = req.mode.as_deref() == Some("light");
-                let net = if is_light {
-                    pool.probe_light_opts(&cfg, req.reset_pool, req.skip_api).await
-                } else {
-                    pool.probe_full(&cfg, req.reset_pool).await
+                let cfg_def = cfg.clone();
+                let defenses_task = tokio::task::spawn_blocking(move || audit_local_defenses(&cfg_def));
+                let net_fut = async {
+                    if is_light {
+                        pool.probe_light_opts(&cfg, req.reset_pool, req.skip_api).await
+                    } else {
+                        pool.probe_full(&cfg, req.reset_pool).await
+                    }
                 };
-                let defenses = audit_local_defenses(&cfg);
+                let (net, defenses_res) = tokio::join!(net_fut, defenses_task);
+                let defenses = defenses_res.unwrap_or_else(|_| audit_local_defenses(&cfg));
                 let payload = build_telemetry_payload(&cfg, net, defenses);
                 let sig = telemetry_cache_signature(&payload);
                 let now = Instant::now();

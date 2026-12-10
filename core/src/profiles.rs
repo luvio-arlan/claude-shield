@@ -607,31 +607,21 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
     // whose login data is already gone.
     crate::space_purify::enqueue_pending_webkit_purge(cfg, &removed.store_uuid);
     if is_safe_profile_id(&removed.id) {
-        if let Some(ref cli_dir) = removed.cli_config_dir {
-            let dir_path = PathBuf::from(cli_dir);
-            let safe_root = cfg.config_dir.join("profiles");
-            let has_parent_dir = dir_path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir));
-            if !has_parent_dir && dir_path.starts_with(&safe_root) {
-                if let Some(parent) = dir_path.parent() {
-                    if parent != safe_root && parent.starts_with(&safe_root) {
-                        let _ = fs::remove_dir_all(parent);
-                    }
-                }
-            }
+        let allowed = crate::space_purify::allowed_roots_for_profile(cfg, &removed);
+        let profile_root = cfg.config_dir.join("profiles").join(&removed.id);
+        if let Ok(t) = crate::space_purify::SafePurifyTarget::resolve(&allowed, profile_root) {
+            let _ = t.remove_safely();
         }
-        let aegis_prof_dir = cfg
-            .home_dir
-            .join("Library/Application Support/Aegis/profiles")
-            .join(&removed.id);
-        if aegis_prof_dir.exists() {
-            let _ = fs::remove_dir_all(&aegis_prof_dir);
+        #[cfg(windows)]
+        let aegis_prof_dir = cfg.config_dir.join("aegis/profiles").join(&removed.id);
+        #[cfg(unix)]
+        let aegis_prof_dir = cfg.home_dir.join("Library/Application Support/Aegis/profiles").join(&removed.id);
+        if let Ok(t) = crate::space_purify::SafePurifyTarget::resolve(&allowed, aegis_prof_dir) {
+            let _ = t.remove_safely();
         }
-        let cache_roots = crate::space_purify::allowed_roots_for_profile(cfg, &removed);
         for cache_entry in crate::space_purify::scoped_cli_cache_entries(&cfg.home_dir, &removed.id) {
-            if let Ok(target) = crate::space_purify::SafePurifyTarget::resolve(&cache_roots, cache_entry) {
-                let _ = target.remove_safely();
+            if let Ok(t) = crate::space_purify::SafePurifyTarget::resolve(&allowed, cache_entry) {
+                let _ = t.remove_safely();
             }
         }
     }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { SETTINGS_OPEN_RECHECK_INTERVAL_MS } from "@/state/useAppUpdater";
 import {
   ArrowDownCircle,
@@ -38,19 +38,44 @@ import {
 } from "@/components/ui/ShieldPrimitives";
 import { ShieldSpaceSwitcher } from "@/components/ui/ShieldSelectors";
 import { toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
-import { GuardianPromotionSheet } from "@/components/guardian/GuardianPromotionSheet";
-import { AppUpdateView } from "@/components/modals/AppUpdateView";
-import { PhoneCheckSheet } from "@/components/modals/PhoneCheckSheet";
-import { SpaceEditorSheet } from "@/components/modals/SpaceEditorSheet";
-import { SpacePurifySheet } from "@/components/modals/SpacePurifySheet";
-import { OnboardingWizardView } from "@/components/onboarding/OnboardingWizardView";
-import { LaunchGuardView } from "@/components/modals/LaunchGuardView";
-import { DashboardBrowserSection } from "./DashboardBrowserSection";
-import { DashboardEventsSection } from "./DashboardEventsSection";
-import { DashboardProfilesSection } from "./DashboardProfilesSection";
-import { DashboardPuritySection } from "./DashboardPuritySection";
 import { DashboardRadarSection } from "./DashboardRadarSection";
-import { DashboardSettingsSection } from "./DashboardSettingsSection";
+
+const GuardianPromotionSheet = lazy(() =>
+  import("@/components/guardian/GuardianPromotionSheet").then((m) => ({ default: m.GuardianPromotionSheet })),
+);
+const AppUpdateView = lazy(() =>
+  import("@/components/modals/AppUpdateView").then((m) => ({ default: m.AppUpdateView })),
+);
+const PhoneCheckSheet = lazy(() =>
+  import("@/components/modals/PhoneCheckSheet").then((m) => ({ default: m.PhoneCheckSheet })),
+);
+const SpaceEditorSheet = lazy(() =>
+  import("@/components/modals/SpaceEditorSheet").then((m) => ({ default: m.SpaceEditorSheet })),
+);
+const SpacePurifySheet = lazy(() =>
+  import("@/components/modals/SpacePurifySheet").then((m) => ({ default: m.SpacePurifySheet })),
+);
+const OnboardingWizardView = lazy(() =>
+  import("@/components/onboarding/OnboardingWizardView").then((m) => ({ default: m.OnboardingWizardView })),
+);
+const LaunchGuardView = lazy(() =>
+  import("@/components/modals/LaunchGuardView").then((m) => ({ default: m.LaunchGuardView })),
+);
+const DashboardBrowserSection = lazy(() =>
+  import("./DashboardBrowserSection").then((m) => ({ default: m.DashboardBrowserSection })),
+);
+const DashboardEventsSection = lazy(() =>
+  import("./DashboardEventsSection").then((m) => ({ default: m.DashboardEventsSection })),
+);
+const DashboardProfilesSection = lazy(() =>
+  import("./DashboardProfilesSection").then((m) => ({ default: m.DashboardProfilesSection })),
+);
+const DashboardPuritySection = lazy(() =>
+  import("./DashboardPuritySection").then((m) => ({ default: m.DashboardPuritySection })),
+);
+const DashboardSettingsSection = lazy(() =>
+  import("./DashboardSettingsSection").then((m) => ({ default: m.DashboardSettingsSection })),
+);
 
 const PRIMARY_SECTIONS: ReadonlyArray<{ id: DashboardSection; title: string; icon: typeof Shield }> = [
   { id: "radar", title: "实时雷达", icon: Shield },
@@ -81,15 +106,17 @@ export function DashboardConsoleView() {
 
   if (shield.showOnboarding) {
     return (
-      <OnboardingWizardView
-        onFinishToConsole={shield.completeOnboarding}
-        onLaunchClaude={() => void shield.launchClaudeSafe()}
-      />
+      <Suspense fallback={null}>
+        <OnboardingWizardView
+          onFinishToConsole={shield.completeOnboarding}
+          onLaunchClaude={() => void shield.launchClaudeSafe()}
+        />
+      </Suspense>
     );
   }
 
   const flags = computeTelemetryFlags(shield.snapshot);
-  const status = resolveShieldStatusPresentation(shield.snapshot, flags);
+  const status = resolveShieldStatusPresentation(shield.snapshot, flags, shield.networkPhase);
   const activeProfile =
     shield.profileStore?.profiles.find((p) => p.id === shield.profileStore?.active_profile_id) ??
     shield.profileStore?.profiles[0] ??
@@ -413,21 +440,23 @@ export function DashboardConsoleView() {
                 onCreateSpace={() => setSpaceEditorMode({ open: true, editing: null })}
               />
             )}
-            {shield.section === "spaces" && (
-              <DashboardProfilesSection
-                onCreateSpace={() => setSpaceEditorMode({ open: true, editing: null })}
-                onEditSpace={(prof) => setSpaceEditorMode({ open: true, editing: prof })}
-                onPurifySpace={(prof) => setPurifyingProfile(prof)}
-              />
-            )}
-            {shield.section === "browser" && <DashboardBrowserSection />}
-            {shield.section === "purity" && (
-              <DashboardPuritySection onOpenPhoneCheck={() => setPhoneCheckOpen(true)} />
-            )}
-            {shield.section === "events" && (
-              <DashboardEventsSection onOpenPromotionRoad={(lv) => setPromotionLevel(lv)} />
-            )}
-            {shield.section === "settings" && <DashboardSettingsSection />}
+            <Suspense fallback={null}>
+              {shield.section === "spaces" && (
+                <DashboardProfilesSection
+                  onCreateSpace={() => setSpaceEditorMode({ open: true, editing: null })}
+                  onEditSpace={(prof) => setSpaceEditorMode({ open: true, editing: prof })}
+                  onPurifySpace={(prof) => setPurifyingProfile(prof)}
+                />
+              )}
+              {shield.section === "browser" && <DashboardBrowserSection />}
+              {shield.section === "purity" && (
+                <DashboardPuritySection onOpenPhoneCheck={() => setPhoneCheckOpen(true)} />
+              )}
+              {shield.section === "events" && (
+                <DashboardEventsSection onOpenPromotionRoad={(lv) => setPromotionLevel(lv)} />
+              )}
+              {shield.section === "settings" && <DashboardSettingsSection />}
+            </Suspense>
           </div>
         </div>
 
@@ -442,57 +471,59 @@ export function DashboardConsoleView() {
       </main>
 
       {/* Modals */}
-      {phoneCheckOpen && <PhoneCheckSheet onClose={() => setPhoneCheckOpen(false)} />}
-      {spaceEditorMode && (
-        <SpaceEditorSheet
-          editing={spaceEditorMode.editing}
-          onClose={() => setSpaceEditorMode(null)}
-        />
-      )}
-      {promotionLevel !== null && (
-        <GuardianPromotionSheet
-          snapshot={shield.boardSnapshot}
-          serialText={shield.serialFormatted}
-          holderLabel={activeProfile?.name ?? "主力身份"}
-          initialLevel={promotionLevel}
-          equippedCardLevel={shield.equippedCardLevel}
-          onEquipLevel={shield.equipCardLevel}
-          onClose={() => setPromotionLevel(null)}
-        />
-      )}
-      {purifyingProfile && (
-        <SpacePurifySheet
-          profile={purifyingProfile}
-          onClose={() => setPurifyingProfile(null)}
-        />
-      )}
-      {shield.launchGuardContext && (
-        <div
-          className="fixed inset-0 flex items-center justify-center p-4"
-          style={{ zIndex: "var(--z-overlay)", background: "var(--backdrop-scrim)" }}
-        >
-          <LaunchGuardView
-            context={shield.launchGuardContext}
-            onCancel={() => shield.setLaunchGuardContext(null)}
-            onForceLaunch={() => void shield.forceLaunchClaude()}
+      <Suspense fallback={null}>
+        {phoneCheckOpen && <PhoneCheckSheet onClose={() => setPhoneCheckOpen(false)} />}
+        {spaceEditorMode && (
+          <SpaceEditorSheet
+            editing={spaceEditorMode.editing}
+            onClose={() => setSpaceEditorMode(null)}
           />
-        </div>
-      )}
-      {shield.updateOverlayOpen && (
-        <AppUpdateView
-          phase={shield.updatePhase}
-          info={shield.availableUpdate}
-          previewMode={shield.updatePreviewMode}
-          onMinimize={() => shield.setUpdateOverlayOpen(false)}
-          onRetry={() => {
-            if (shield.availableUpdate) {
-              void shield.installUpdate(shield.availableUpdate);
-            } else {
-              void shield.checkForUpdates(true);
-            }
-          }}
-        />
-      )}
+        )}
+        {promotionLevel !== null && (
+          <GuardianPromotionSheet
+            snapshot={shield.boardSnapshot}
+            serialText={shield.serialFormatted}
+            holderLabel={activeProfile?.name ?? "主力身份"}
+            initialLevel={promotionLevel}
+            equippedCardLevel={shield.equippedCardLevel}
+            onEquipLevel={shield.equipCardLevel}
+            onClose={() => setPromotionLevel(null)}
+          />
+        )}
+        {purifyingProfile && (
+          <SpacePurifySheet
+            profile={purifyingProfile}
+            onClose={() => setPurifyingProfile(null)}
+          />
+        )}
+        {shield.launchGuardContext && (
+          <div
+            className="fixed inset-0 flex items-center justify-center p-4"
+            style={{ zIndex: "var(--z-overlay)", background: "var(--backdrop-scrim)" }}
+          >
+            <LaunchGuardView
+              context={shield.launchGuardContext}
+              onCancel={() => shield.setLaunchGuardContext(null)}
+              onForceLaunch={() => void shield.forceLaunchClaude()}
+            />
+          </div>
+        )}
+        {shield.updateOverlayOpen && (
+          <AppUpdateView
+            phase={shield.updatePhase}
+            info={shield.availableUpdate}
+            previewMode={shield.updatePreviewMode}
+            onMinimize={() => shield.setUpdateOverlayOpen(false)}
+            onRetry={() => {
+              if (shield.availableUpdate) {
+                void shield.installUpdate(shield.availableUpdate);
+              } else {
+                void shield.checkForUpdates(true);
+              }
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

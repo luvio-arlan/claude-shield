@@ -1,24 +1,112 @@
 use crate::{
-    control, service,
+    config, control, service,
     win::{success, wide, LocalMemory},
 };
 use claude_shield_fw::protocol::*;
 use std::{
+    ffi::OsString,
     fs::{File, OpenOptions},
     io::{Read, Write},
     os::windows::{
+        ffi::OsStringExt,
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle},
     },
+    path::PathBuf,
     ptr::null_mut,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::Pipes::*};
+use windows_sys::Win32::{
+    Foundation::*,
+    Security::{
+        GetTokenInformation, IsWellKnownSid, TokenElevation, TokenUser, WinLocalSystemSid,
+        TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    },
+    Storage::FileSystem::*,
+    System::{
+        Pipes::*,
+        Threading::{
+            OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+    },
+};
 
 const POLL: Duration = Duration::from_millis(20);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const READ_TIMEOUT: Duration = Duration::from_millis(2500);
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(1200);
+
+fn authorize_mutation(handle: HANDLE) -> Result<(), String> {
+    let mut pid = 0u32;
+    if unsafe { GetNamedPipeClientProcessId(handle, &mut pid) } == 0 || pid == 0 {
+        return Err("无法验证防火墙调用方身份".into());
+    }
+    let proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if proc.is_null() {
+        return Err("无法核验防火墙调用方权限".into());
+    }
+    let authorized = unsafe {
+        let mut elevated = false;
+        let mut token = null_mut();
+        if OpenProcessToken(proc, TOKEN_QUERY, &mut token) != 0 {
+            let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
+            let mut used = 0u32;
+            if GetTokenInformation(
+                token,
+                TokenElevation,
+                (&raw mut elev).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut used,
+            ) != 0
+                && elev.TokenIsElevated != 0
+            {
+                elevated = true;
+            } else {
+                let mut size = 0u32;
+                GetTokenInformation(token, TokenUser, null_mut(), 0, &mut size);
+                let mut buf = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+                if size as usize >= size_of::<TOKEN_USER>()
+                    && GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), size, &mut size)
+                        != 0
+                {
+                    let sid = (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+                    elevated = IsWellKnownSid(sid, WinLocalSystemSid) != 0;
+                }
+            }
+            CloseHandle(token);
+        }
+        let trusted_binary = if elevated {
+            true
+        } else {
+            let mut img = vec![0u16; 1024];
+            let mut len = img.len() as u32;
+            if QueryFullProcessImageNameW(proc, 0, img.as_mut_ptr(), &mut len) != 0 && len > 0 {
+                let path = PathBuf::from(OsString::from_wide(&img[..len as usize]));
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                matches!(
+                    name.as_str(),
+                    "claude shield.exe" | "claude-shield-core.exe" | "claude-shield-fw.exe"
+                ) && config::verify_program(&path).is_ok()
+            } else {
+                false
+            }
+        };
+        CloseHandle(proc);
+        trusted_binary
+    };
+    if authorized {
+        Ok(())
+    } else {
+        Err("仅允许管理员或已安装的 Claude Shield 程序修改防火墙规则".into())
+    }
+}
 
 fn frame(
     file: &mut File,
@@ -129,7 +217,11 @@ pub fn client(req: &FirewallRequest) -> Result<FirewallResponse, String> {
     serde_json::from_slice(&data).map_err(|e| e.to_string())
 }
 
-pub fn serve(stop: &AtomicBool, ready: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+pub fn serve(
+    stop: &AtomicBool,
+    ready: impl FnOnce() -> Result<(), String>,
+    mut on_idle: impl FnMut(),
+) -> Result<(), String> {
     let sec = LocalMemory::descriptor("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)")?;
     let handle = unsafe {
         CreateNamedPipeW(
@@ -152,6 +244,7 @@ pub fn serve(stop: &AtomicBool, ready: impl FnOnce() -> Result<(), String>) -> R
         if unsafe { ConnectNamedPipe(handle, null_mut()) } == 0 {
             match unsafe { GetLastError() } {
                 ERROR_PIPE_LISTENING => {
+                    on_idle();
                     thread::sleep(POLL);
                     continue;
                 }
@@ -165,16 +258,21 @@ pub fn serve(stop: &AtomicBool, ready: impl FnOnce() -> Result<(), String>) -> R
                 code => return Err(std::io::Error::from_raw_os_error(code as i32).to_string()),
             }
         }
-        let response = frame(&mut file, INPUT_LIMIT, stop, IO_TIMEOUT)
+        let response = frame(&mut file, INPUT_LIMIT, stop, READ_TIMEOUT)
             .and_then(|data| FirewallRequest::decode(&data))
-            .map(control::run)
+            .and_then(|req| {
+                if req.cmd != "status" {
+                    authorize_mutation(handle)?;
+                }
+                Ok(control::run(req))
+            })
             .unwrap_or_else(control::error);
         if send(&mut file, &response, OUTPUT_LIMIT).is_ok() {
-            // DisconnectNamedPipe discards unread output. Wait for the peer to
+            // DisconnectNamedPipe discards unread output. Wait briefly for the peer to
             // consume its newline and close, without a blocking FlushFileBuffers.
             let start = Instant::now();
             while !stop.load(Ordering::Acquire)
-                && start.elapsed() < IO_TIMEOUT
+                && start.elapsed() < DRAIN_TIMEOUT
                 && unsafe {
                     PeekNamedPipe(handle, null_mut(), 0, null_mut(), null_mut(), null_mut())
                 } != 0

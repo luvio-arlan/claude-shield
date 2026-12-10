@@ -1,12 +1,50 @@
 name: CI
 
-# Dispatch dual-OS quality gates on demand (macOS runners bill 10x Actions minutes).
+# Automatic Linux guardrails + BoardUI checks on push/PR; macOS & Windows runners on demand.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
 
 jobs:
+  verify-guard-and-ui:
+    name: Guardrails & Windows BoardUI Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run AI-Native Garden Guardrails
+        run: python3 scripts/garden-guard.py
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: windows/app/pnpm-lock.yaml
+
+      - name: Install Windows frontend dependencies
+        working-directory: windows/app
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck, Lint, Unit Test & Build Windows BoardUI
+        working-directory: windows/app
+        run: |
+          pnpm run typecheck
+          pnpm run lint
+          pnpm run test:unit
+          pnpm run build
+
   verify-macos:
     name: macOS Quality Gate
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -29,6 +67,7 @@ jobs:
 
   verify-windows:
     name: Windows Quality Gate
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}\target-win

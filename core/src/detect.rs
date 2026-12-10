@@ -140,21 +140,23 @@ pub(crate) async fn lookup_ip_geo(
     );
     for client in geo_clients {
         if let Ok(resp) = client.get(&ip_api_url).send().await {
-            if let Ok(val) = resp.json::<serde_json::Value>().await {
-                if val.get("status").and_then(|s| s.as_str()) == Some("success") {
-                    if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                        detected_tz = Some(tz.to_string());
+            if let Some(bytes) = crate::probe::read_bounded_bytes(resp, 64 * 1024).await {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if val.get("status").and_then(|s| s.as_str()) == Some("success") {
+                        if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                            detected_tz = Some(tz.to_string());
+                        }
+                        if let Some(cc) = val.get("countryCode").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                            country_code = Some(cc.to_string());
+                        }
+                        if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
+                            city = c.to_string();
+                        }
+                        if let Some(i) = val.get("isp").and_then(|s| s.as_str()) {
+                            isp = i.to_string();
+                        }
+                        break;
                     }
-                    if let Some(cc) = val.get("countryCode").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                        country_code = Some(cc.to_string());
-                    }
-                    if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
-                        city = c.to_string();
-                    }
-                    if let Some(i) = val.get("isp").and_then(|s| s.as_str()) {
-                        isp = i.to_string();
-                    }
-                    break;
                 }
             }
         }
@@ -163,20 +165,22 @@ pub(crate) async fn lookup_ip_geo(
         let ipinfo_url = format!("https://ipinfo.io/{}/json", exit_ip);
         for client in geo_clients {
             if let Ok(resp) = client.get(&ipinfo_url).send().await {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
-                    if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                        detected_tz = Some(tz.to_string());
+                if let Some(bytes) = crate::probe::read_bounded_bytes(resp, 64 * 1024).await {
+                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                        if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                            detected_tz = Some(tz.to_string());
+                        }
+                        if let Some(cc) = val.get("countryCode").or_else(|| val.get("country")).and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                            country_code = Some(cc.to_string());
+                        }
+                        if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
+                            city = c.to_string();
+                        }
+                        if let Some(org) = val.get("org").and_then(|s| s.as_str()) {
+                            isp = org.to_string();
+                        }
+                        break;
                     }
-                    if let Some(cc) = val.get("country").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                        country_code = Some(cc.to_string());
-                    }
-                    if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
-                        city = c.to_string();
-                    }
-                    if let Some(org) = val.get("org").and_then(|s| s.as_str()) {
-                        isp = org.to_string();
-                    }
-                    break;
                 }
             }
         }

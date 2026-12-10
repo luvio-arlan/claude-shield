@@ -222,10 +222,6 @@ impl ChannelRttTracker {
         Some(stats)
     }
 
-    pub fn current_metrics(&self) -> Option<(u64, u64)> {
-        self.current_summary().map(|s| (s.warm_rtt_ms, s.jitter_ms))
-    }
-
     pub fn baseline_rtt(&self) -> Option<u64> {
         self.current_summary().map(|s| s.warm_rtt_ms)
     }

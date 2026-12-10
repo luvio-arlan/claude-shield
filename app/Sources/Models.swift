@@ -782,6 +782,7 @@ struct NodeSwitchInflightModel: Codable, Sendable, Equatable {
     let from: String
     let to: String
     let country: String
+    let prev_global: String?
     let started_at: Int64
 }
 

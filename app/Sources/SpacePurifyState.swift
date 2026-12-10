@@ -53,8 +53,10 @@ final class SpacePurifyState: ObservableObject {
     }
     @Published private(set) var measuredExit: SpaceExitMeasurementModel?
     @Published var isMeasuringExit: Bool = false
+    @Published var isApplyingExit: Bool = false
     @Published var exitApplied: Bool = false
     @Published var exitFeedback: String?
+    private var didReleasePurifyPause: Bool = false
 
     // Stage 4: Honest 5-item external & new-account checklist
     @Published var checkedNewIP: Bool = false
@@ -68,11 +70,6 @@ final class SpacePurifyState: ObservableObject {
     private var choreographyTask: Task<Void, Never>?
     private var measureGeneration: UInt64 = 0
     private var measuredTarget: (port: Int, group: String?, node: String?)?
-
-    var hasPreviousIPToAvoid: Bool {
-        guard let prev = previousIP else { return false }
-        return !prev.isEmpty && prev != "未配置" && prev != "检测中..."
-    }
 
     var previousIP: String? {
         executionReport?.previous_expected_ip ?? scanReport?.last_purified_from_ip ?? scanReport?.expected_ip
@@ -115,6 +112,8 @@ final class SpacePurifyState: ObservableObject {
         selectedGroup = profile?.mihomo_group
         selectedNode = profile?.mihomo_node
         invalidateMeasuredExit()
+        isApplyingExit = false
+        didReleasePurifyPause = false
         exitApplied = false
         exitFeedback = nil
         checkedNewIP = false
@@ -178,6 +177,7 @@ final class SpacePurifyState: ObservableObject {
             }
 
             self.executionReport = report
+            defer { self.isExecuting = false }
             let total = max(report.steps.count, Self.blueprintSteps.count)
             if reduceMotion {
                 self.revealedStepCount = total
@@ -191,7 +191,6 @@ final class SpacePurifyState: ObservableObject {
                 }
             }
 
-            self.isExecuting = false
             if report.verified_clean {
                 self.purifiedInOnboarding = true
             }
@@ -264,10 +263,12 @@ final class SpacePurifyState: ObservableObject {
     }
 
     func applyRotatedExit(vm: ShieldViewModel) {
+        guard !exitApplied, !isApplyingExit else { return }
         let prof = targetProfile ?? vm.profileStore?.activeProfile
         guard let prof, let m = measuredExit, m.ok, !m.exit_ip.isEmpty,
               let measuredTarget, measuredTarget == (prof.proxy_port, selectedGroup, selectedNode),
               m.proxy_port == prof.proxy_port else { return }
+        isApplyingExit = true
         let tz = m.detected_tz.isEmpty ? prof.target_tz : m.detected_tz
         let binding: (group: String, node: String)? = {
             if let g = selectedGroup, let n = selectedNode, !g.isEmpty, !n.isEmpty {
@@ -302,6 +303,13 @@ final class SpacePurifyState: ObservableObject {
                        let bodyStr = String(data: bodyData, encoding: .utf8) {
                         let putResp = CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/\(encoded)", body: bodyStr)
                         nodeSwitchOK = putResp?.ok == true
+                        let cfgResp = CoreWorkerClient.shared.mihomoRequest(method: "GET", path: "/configs", body: nil)
+                        if let raw = cfgResp?.body,
+                           let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                           ((obj["mode"] as? String) ?? "").lowercased() == "global" {
+                            let globalResp = CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/GLOBAL", body: bodyStr)
+                            nodeSwitchOK = nodeSwitchOK && globalResp?.ok == true
+                        }
                         if nodeSwitchOK {
                             try? await Task.sleep(nanoseconds: 600_000_000)
                         }
@@ -316,6 +324,7 @@ final class SpacePurifyState: ObservableObject {
             }
             let switchedOK = nodeSwitchOK
             await MainActor.run {
+                self.isApplyingExit = false
                 if let outcome, outcome.ok {
                     vm.profileStore = outcome.store
                     if let updated = outcome.store.profiles.first(where: { $0.id == id }) {
@@ -325,8 +334,12 @@ final class SpacePurifyState: ObservableObject {
                     self.exitApplied = true
                     self.checkedNewIP = true
                     self.exitFeedback = switchedOK ? nil : "新出口已保存，但未能自动切换代理节点，请在代理软件中手动切到该节点"
-                    vm.refresh(force: true, mode: .full, resetPool: true)
-                    vm.refreshPurity(silent: true)
+                    vm.mihomoMonitor.adoptCurrentRoute {
+                        Task { @MainActor in
+                            vm.refresh(force: true, mode: .full, resetPool: true)
+                            vm.refreshPurity(silent: true)
+                        }
+                    }
                     withAnimation(ShieldMotion.modalEase) {
                         self.stage = .complete
                     }
@@ -341,10 +354,11 @@ final class SpacePurifyState: ObservableObject {
     /// `trip` (`space_purify_done`) rather than blind `open`, so live exit verification decides
     /// whether traffic can safely resume.
     func releasePurifyPauseIfNeeded(vm: ShieldViewModel, completion: (@MainActor () -> Void)? = nil) {
-        guard executionReport != nil && !exitApplied else {
+        guard executionReport != nil && !exitApplied && !didReleasePurifyPause else {
             completion?()
             return
         }
+        didReleasePurifyPause = true
         Task.detached(priority: .userInitiated) {
             let st = CoreWorkerClient.shared.fetchGateDaemonStatus()
             if st?.running == true && st?.mode == "paused" && st?.reason == "space_purify" {

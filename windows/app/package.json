@@ -1,12 +1,12 @@
 {
   "name": "claude-shield-windows",
   "private": true,
-  "version": "5.1.19",
+  "version": "5.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "test:unit": "vitest run",
     "build": "vite build"
   },

@@ -16,9 +16,12 @@ final class OneTapAndCopyTests: XCTestCase {
         XCTAssertEqual(guardianSerialLabel("NO.0042", syncing: true), "NO.0042")
     }
 
-    func testRegistryClaimFallsBackToRelay() {
-        XCTAssertEqual(MobileGuardianSerialStore.registryClaimURLs.first, "https://claudeshield.cn/api/guardian/claim")
-        XCTAssertTrue(MobileGuardianSerialStore.registryClaimURLs.contains("https://check.claudeshield.cn/api/guardian/claim"))
+    func testLocalSerialDefaultsToFounder() async {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cs-ios-serial-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = MobileGuardianSerialStore(baseDir: tmp)
+        let serial = await store.ensureSerialFormatted()
+        XCTAssertEqual(serial, "NO.0001")
     }
 
     func testTimezoneCityUsesChineseCityNames() {

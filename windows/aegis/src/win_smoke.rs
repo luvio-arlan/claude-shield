@@ -222,11 +222,24 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
         (env, st.hwnd, tz, st.is_private)
     };
     let st_done = state.clone();
-    start_self_test_controller(&env, hwnd, tz, is_private, move |res| {
-        if let Ok(report) = res {
+    start_self_test_controller(&env, hwnd, tz, is_private, move |res| match res {
+        Ok(report) => {
             let act = st_done.borrow_mut().guard.apply_self_test(report);
             apply_guard_action(st_done.clone(), act);
             refresh_start_pages(&st_done.borrow());
+        }
+        Err(err) => {
+            let mut st = st_done.borrow_mut();
+            st.self_test_started = false;
+            st.guard
+                .pause(&format!("浏览器内核防关联自检失败（{}），已暂停联网", err));
+            drop(st);
+            apply_guard_action(
+                st_done,
+                crate::guard::GuardAction::FreezeActiveTabs(
+                    "浏览器内核防关联自检失败".to_string(),
+                ),
+            );
         }
     });
 }

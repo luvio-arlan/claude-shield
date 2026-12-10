@@ -227,14 +227,17 @@ export function useAppUpdater(
       AUTO_UPDATE_CHECK_INTERVAL_MS,
     );
     const catchUp = () => checkForUpdatesIfStale(AUTO_UPDATE_CHECK_INTERVAL_MS, 4000);
-    const subscriptions = ["system-woke", "network-reconnected"].map((event) => bridge.subscribe(event, catchUp));
+    const subscriptions = [
+      ...["system-woke", "network-reconnected"].map((event) => bridge.subscribe(event, catchUp)),
+      bridge.subscribe("check-updates-now", () => void checkForUpdates(true)),
+    ];
     window.addEventListener("online", catchUp);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("online", catchUp);
       subscriptions.forEach((pending) => void pending.then((unsubscribe) => unsubscribe()));
     };
-  }, [bridge, checkForUpdatesIfStale, updatePreviewMode]);
+  }, [bridge, checkForUpdates, checkForUpdatesIfStale, updatePreviewMode]);
 
   useEffect(() => () => {
     operation.current++;
@@ -260,7 +263,20 @@ export function useAppUpdater(
       });
       try {
         const latest = await bridge.check_app_update();
-        if (latest && isVersionNewer(latest.version, info.version)) {
+        if (latest === null) {
+          installing.current = false;
+          busy.current = false;
+          activeUpdateInfoRef.current = null;
+          setAvailableUpdate(null);
+          setUpdateOverlayOpen(false);
+          setUpdatePhase({ kind: "upToDate" });
+          showToast(`当前已是最新版本 ${APP_SHORT_VERSION}`);
+          reset.current = window.setTimeout(() => {
+            setUpdatePhase((phase) => phase.kind === "upToDate" ? { kind: "idle" } : phase);
+          }, UP_TO_DATE_RESET_MS);
+          return;
+        }
+        if (isVersionNewer(latest.version, info.version)) {
           target = latest;
           activeUpdateInfoRef.current = latest;
           setAvailableUpdate(latest);
@@ -296,7 +312,12 @@ export function useAppUpdater(
       } catch (err) {
         installing.current = false;
         busy.current = false;
-        const msg = err instanceof Error && err.message ? err.message : "更新安装失败，请稍后重试";
+        const msg =
+          typeof err === "string" && err.trim().length > 0
+            ? err
+            : err instanceof Error && err.message
+              ? err.message
+              : "更新安装失败，请稍后重试";
         setUpdatePhase({ kind: "failed", message: msg });
       }
     },

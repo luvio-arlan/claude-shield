@@ -367,7 +367,9 @@ final class AegisGuard: ObservableObject {
         }
         exit = result
         guard result.ok else {
-            AegisCore.controlGate("trip", reason: "aegis_exit_check")
+            Task.detached(priority: .userInitiated) {
+                AegisCore.controlGate("trip", reason: "aegis_exit_check")
+            }
             let channelDown = result.proxy_ip.isEmpty
                 || result.proxy_ip == "无法连通"
                 || result.tun_ip == nil
@@ -407,11 +409,13 @@ final class AegisGuard: ObservableObject {
             return
         }
         let canReopen = mayReopenCut && activeID != nil && activeID == expectedProfileID
-        if let blocked = checkGateState(gate, expectedPort: expectedPort, mayReopenCut: canReopen) {
+        if let blocked = await checkGateState(gate, expectedPort: expectedPort, mayReopenCut: canReopen, startEpoch: startEpoch) {
+            guard phaseEpoch == startEpoch else { return }
             pause(blocked)
             drainVerifyCompletions(nil)
             return
         }
+        guard phaseEpoch == startEpoch else { return }
         recoveryAttempt = 0
         verifyTask = nil
         lastVerifiedAt = Date()
@@ -428,7 +432,7 @@ final class AegisGuard: ObservableObject {
         return nil
     }
 
-    private func checkGateState(_ status: AegisGateStateModel?, expectedPort: Int?, mayReopenCut: Bool) -> String? {
+    private func checkGateState(_ status: AegisGateStateModel?, expectedPort: Int?, mayReopenCut: Bool, startEpoch: UInt64) async -> String? {
         guard let expectedPort, expectedPort > 0 else {
             needsRuntime = true
             return "缺少有效代理端口，已阻止联网"
@@ -448,9 +452,12 @@ final class AegisGuard: ObservableObject {
         if gate.isAutoCut, !mayReopenCut {
             return "出口刚发生变化，正在重新核验"
         }
-        // Order the open request with epoch changes on the main actor.
-        if gate.isAutoCut, let reopened = AegisCore.controlGate("open_auto") {
-            gate = reopened
+        if gate.isAutoCut {
+            let reopened = await Task.detached(priority: .userInitiated) {
+                AegisCore.controlGate("open_auto")
+            }.value
+            guard phaseEpoch == startEpoch else { return "保护状态已变更，正在重新核验" }
+            if let reopened { gate = reopened }
         }
         if gate.running, gate.isOpen { return nil }
         waitingForGate = true
@@ -545,9 +552,8 @@ final class AegisGuard: ObservableObject {
 
     func systemWillSleep() {
         advancePhaseEpoch()
-        Task.detached(priority: .userInitiated) {
-            AegisCore.controlGate("freeze", reason: "system_sleep")
-        }
+        // Synchronously freeze before macOS suspends the process so zero sleep/DarkWake bytes leak.
+        AegisCore.controlGate("freeze", reason: "system_sleep")
         pathDebounce?.cancel()
         AegisEngine.shared.releaseStandbyWebView()
         if !isProfileChanged {

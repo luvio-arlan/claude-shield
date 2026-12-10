@@ -19,6 +19,19 @@ pub(crate) fn current_boot_session_uuid() -> String {
 }
 const PIPE: &str = r"\\.\pipe\claude-shield-fw";
 const ANCHOR: &str = "com.local.claude.shield.wfp";
+const STATUS_CACHE_TTL: Duration = Duration::from_secs(5);
+
+fn status_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, PfGuardStatus)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, PfGuardStatus)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn invalidate_status_cache() {
+    if let Ok(mut guard) = status_cache().lock() {
+        *guard = None;
+    }
+}
 
 struct Service(SC_HANDLE);
 impl Drop for Service {
@@ -107,11 +120,22 @@ fn request(cmd: &str, cfg: Option<&ShieldConfig>) -> Result<PfGuardStatus, Strin
     reply.validate(&current_boot_session_uuid())
 }
 pub fn pf_guard_status() -> PfGuardStatus {
-    request("status", None).unwrap_or_else(|note| PfGuardStatus {
+    if let Ok(guard) = status_cache().lock() {
+        if let Some((at, ref st)) = *guard {
+            if at.elapsed() < STATUS_CACHE_TTL {
+                return st.clone();
+            }
+        }
+    }
+    let st = request("status", None).unwrap_or_else(|note| PfGuardStatus {
         anchor_name: ANCHOR.into(),
         note,
         ..Default::default()
-    })
+    });
+    if let Ok(mut guard) = status_cache().lock() {
+        *guard = Some((std::time::Instant::now(), st.clone()));
+    }
+    st
 }
 pub fn is_pf_kernel_verified() -> bool {
     pf_guard_status().kernel_verified
@@ -120,7 +144,11 @@ pub fn generate_anchor_rules(_: &ShieldConfig) -> String {
     pf_guard_status().loaded_rules
 }
 fn enable(cmd: &str, cfg: &ShieldConfig) -> Result<String, String> {
+    invalidate_status_cache();
     let status = request(cmd, Some(cfg))?;
+    if let Ok(mut guard) = status_cache().lock() {
+        *guard = Some((std::time::Instant::now(), status.clone()));
+    }
     if status.active {
         Ok(status.note)
     } else {
@@ -134,7 +162,11 @@ pub fn boot_reload_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
     enable("reload", cfg)
 }
 pub fn disable_pf_guard() -> Result<String, String> {
+    invalidate_status_cache();
     let status = request("disable", None)?;
+    if let Ok(mut guard) = status_cache().lock() {
+        *guard = Some((std::time::Instant::now(), status.clone()));
+    }
     if status.active
         || status.active_rules_count != 0
         || status.pf_conf_hooked

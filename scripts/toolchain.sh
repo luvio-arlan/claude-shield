@@ -53,15 +53,17 @@ aegis_swiftc() {
 build_icns() {
   local src_png="$1" out_icns="$2" tmp_dir iconset sz sz2
   tmp_dir="$(mktemp -d)"
-  iconset="${tmp_dir}/AppIcon.iconset"
-  mkdir -p "${iconset}"
-  for sz in 16 32 128 256 512; do
-    sips -z "${sz}" "${sz}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}.png" >/dev/null 2>&1
-    sz2=$((sz * 2))
-    sips -z "${sz2}" "${sz2}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1
-  done
-  iconutil -c icns "${iconset}" -o "${out_icns}"
-  rm -rf "${tmp_dir}"
+  (
+    trap 'rm -rf "${tmp_dir}"' EXIT
+    iconset="${tmp_dir}/AppIcon.iconset"
+    mkdir -p "${iconset}"
+    for sz in 16 32 128 256 512; do
+      sips -z "${sz}" "${sz}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}.png" >/dev/null 2>&1
+      sz2=$((sz * 2))
+      sips -z "${sz2}" "${sz2}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1
+    done
+    iconutil -c icns "${iconset}" -o "${out_icns}"
+  )
 }
 
 # write_shield_info_plist <Claude Shield.app> <version> <icon file name>

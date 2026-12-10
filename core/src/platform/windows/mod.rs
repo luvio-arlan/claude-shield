@@ -51,7 +51,39 @@ extern "system" {
     ) -> i32;
 }
 
+#[repr(C)]
+struct SystemBootEnvironmentInfo {
+    boot_identifier: [u8; 16],
+    firmware_type: u32,
+    boot_flags: u64,
+}
+
+/// Immutable per-boot OS GUID (`SystemBootEnvironmentInformation = 90`) that never drifts on NTP
+/// wall-clock adjustments (falls back to `SystemTimeOfDayInformation = 3` only if unavailable).
 pub fn current_boot_session_uuid() -> String {
+    let mut env = SystemBootEnvironmentInfo {
+        boot_identifier: [0u8; 16],
+        firmware_type: 0,
+        boot_flags: 0,
+    };
+    let mut returned = 0u32;
+    let rc = unsafe {
+        NtQuerySystemInformation(
+            90,
+            (&raw mut env).cast(),
+            std::mem::size_of::<SystemBootEnvironmentInfo>() as u32,
+            &mut returned,
+        )
+    };
+    if rc >= 0 && returned >= 16 && env.boot_identifier.iter().any(|&b| b != 0) {
+        let mut hex = String::with_capacity(41);
+        hex.push_str("win-boot-");
+        for b in env.boot_identifier {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        return hex;
+    }
     let mut data = [0i64; 6];
     let mut returned = 0;
     let rc = unsafe {

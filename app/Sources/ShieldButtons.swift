@@ -35,6 +35,7 @@ struct ShieldLiquidGlass: ViewModifier {
     let palette: ShieldPalette
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // ShieldLocal: the CommandLineTools toolchain ships no SwiftUI macro plugin for property wrappers.
     @StateObject private var pointer = ShieldLocal<CGPoint?>(nil)
 
@@ -90,6 +91,10 @@ struct ShieldLiquidGlass: ViewModifier {
             .shadow(color: enabled ? shadow : .clear, radius: hovered ? 9 : 4, y: hovered ? 3.5 : 1.5)
             .opacity(enabled ? 1 : 0.45)
             .onContinuousHover { phase in
+                guard enabled && !reduceMotion else {
+                    if pointer.value != nil { pointer.value = nil }
+                    return
+                }
                 switch phase {
                 case .active(let location): withAnimation(ShieldGlass.pointerSpring) { pointer.value = location }
                 case .ended: withAnimation(ShieldGlass.hoverSpring) { pointer.value = nil }

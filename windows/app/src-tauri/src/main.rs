@@ -22,6 +22,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))
         .setup(|app| {
             app.manage(Engine::start()?);
+            app.manage(windows_mgr::LaunchGuardState::default());
+            tauri::async_runtime::spawn_blocking(updater::cleanup_stale_installers);
             tray::install(app.handle())?;
             watchers::start(app.handle().clone());
             windows_mgr::activate(app.handle(), &std::env::args().collect::<Vec<_>>(), true);
@@ -43,6 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .invoke_handler(tauri::generate_handler![
             get_telemetry,
+            get_cached_snapshot,
             get_defenses,
             evaluate_gate,
             run_purity_audit,
@@ -56,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hide_original,
             get_gate_status,
             control_gate,
+            set_auto_kill_on_breach,
             usage_guard_action,
             get_firewall_status,
             toggle_firewall,
@@ -87,6 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window_hide,
             window_open_console,
             window_open_launch_guard,
+            get_launch_guard_context,
             get_wsl_bridge_status
         ])
         .build(tauri::generate_context!())?;

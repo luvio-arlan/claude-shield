@@ -201,7 +201,7 @@ enum RustCoreBridge {
         enableProxyGate: Bool = true,
         gateKeepAlive: Bool = true,
         gateBlockTelemetry: Bool = true,
-        oauthBrowserMode: String = "aegis",
+        oauthBrowserMode: String? = nil,
         appPath: String,
         profileName: String? = nil
     ) -> SetupReportModel? {
@@ -210,9 +210,11 @@ enum RustCoreBridge {
             "--ip", ip.trimmingCharacters(in: .whitespacesAndNewlines),
             "--port", String(port),
             "--tz", tz.trimmingCharacters(in: .whitespacesAndNewlines),
-            "--oauth-mode", oauthBrowserMode,
             "--app-path", appPath
         ]
+        if let oauthMode = oauthBrowserMode?.trimmingCharacters(in: .whitespacesAndNewlines), !oauthMode.isEmpty {
+            args.append(contentsOf: ["--oauth-mode", oauthMode])
+        }
         if let pName = profileName?.trimmingCharacters(in: .whitespacesAndNewlines), !pName.isEmpty {
             args.append(contentsOf: ["--profile-name", pName])
         }

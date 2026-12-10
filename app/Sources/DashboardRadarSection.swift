@@ -309,8 +309,8 @@ extension ShieldDashboardView {
 
                 dashboardToggleCard(
                     icon: "sunrise.fill",
-                    title: "开机自启与每日体检",
-                    subtitle: vm.snapshot.defenses.daily_patrol_enabled ? "登录静默守护 · 每日自动检测" : "登录自动启动状态栏雷达",
+                    title: "开机自动启动",
+                    subtitle: vm.snapshot.defenses.daily_patrol_enabled ? "登录静默守护 · 每日自动巡检已开启" : "登录自动启动状态栏雷达",
                     isOn: vm.loginAutoStart
                 ) {
                     withAnimation(ShieldMotion.snappySpring) {

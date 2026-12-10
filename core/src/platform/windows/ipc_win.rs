@@ -15,16 +15,18 @@ use tokio::net::{
     TcpStream,
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, LocalFree},
+    Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_IO_PENDING, WAIT_OBJECT_0},
     Networking::WinSock::*,
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
     },
+    Storage::FileSystem::{ReadFile, FILE_FLAG_OVERLAPPED, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT},
     System::{
+        IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
         Registry::*,
         Threading::{
-            CreateProcessW, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
-            PROCESS_INFORMATION, STARTUPINFOW,
+            CreateEventW, CreateProcessW, WaitForSingleObject, CREATE_NO_WINDOW,
+            CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW,
         },
     },
 };
@@ -49,18 +51,28 @@ pub(crate) fn ipc_roundtrip(
     pipe.require_local_owner().map_err(|e| e.to_string())?;
     pipe.json(req, 8 * 1024, 128 * 1024)
 }
-/// Client end of the gate `watch` push channel. Reads block in the kernel (no 5ms peek loop), so
-/// an idle subscription costs zero wakeups; the daemon's heartbeat bounds how long a read can hang.
+/// Client end of the gate `watch` push channel using overlapped I/O so an idle subscription
+/// costs zero wakeups while bounding hung/stalled daemons to 45s (parity with macOS).
 pub struct WatchPipe {
     pipe: super::pipe::Pipe,
     pending: Vec<u8>,
 }
 
+const WATCH_READ_TIMEOUT_MS: u32 = 45_000;
+
 impl WatchPipe {
     pub fn open(path: &Path, req: &GateControlRequest) -> Result<Self, String> {
+        use std::fs::OpenOptions;
         use std::io::Write;
-        let mut pipe = super::pipe::Pipe::connect(path.to_str().ok_or("管道名无效")?, Duration::from_millis(800))
+        use std::os::windows::fs::OpenOptionsExt;
+        let name = path.to_str().ok_or("管道名无效")?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | FILE_FLAG_OVERLAPPED)
+            .open(name)
             .map_err(|e| e.to_string())?;
+        let mut pipe = super::pipe::Pipe::from_file(file, Duration::from_millis(800));
         pipe.require_local_owner().map_err(|e| e.to_string())?;
         let mut bytes = serde_json::to_vec(req).map_err(|e| e.to_string())?;
         bytes.push(b'\n');
@@ -68,8 +80,55 @@ impl WatchPipe {
         Ok(Self { pipe, pending: Vec::new() })
     }
 
+    fn read_overlapped_timeout(&self, buf: &mut [u8]) -> Result<usize, String> {
+        use std::os::windows::io::AsRawHandle;
+        let handle = self.pipe.file.as_raw_handle();
+        let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = event;
+        let mut n = 0u32;
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &mut n,
+                &mut ov,
+            )
+        };
+        let res = if ok != 0 {
+            Ok(n as usize)
+        } else {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_IO_PENDING {
+                let waited = unsafe { WaitForSingleObject(event, WATCH_READ_TIMEOUT_MS) };
+                if waited == WAIT_OBJECT_0 {
+                    let mut transferred = 0u32;
+                    if unsafe { GetOverlappedResult(handle, &ov, &mut transferred, 0) } != 0 {
+                        Ok(transferred as usize)
+                    } else {
+                        Err(io::Error::last_os_error().to_string())
+                    }
+                } else {
+                    unsafe {
+                        CancelIoEx(handle, &ov);
+                        let mut ignored = 0u32;
+                        let _ = GetOverlappedResult(handle, &ov, &mut ignored, 1);
+                    }
+                    Err("断线保护推送通道超时".into())
+                }
+            } else {
+                Err(io::Error::from_raw_os_error(err as i32).to_string())
+            }
+        };
+        unsafe { CloseHandle(event) };
+        res
+    }
+
     pub fn next_line(&mut self, cap: usize) -> Result<String, String> {
-        use std::io::Read;
         let mut buf = [0u8; 4096];
         loop {
             if let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
@@ -79,10 +138,10 @@ impl WatchPipe {
             if self.pending.len() > cap {
                 return Err("断线保护推送超过大小限制".into());
             }
-            match self.pipe.file.read(&mut buf) {
+            match self.read_overlapped_timeout(&mut buf) {
                 Ok(0) => return Err("断线保护推送通道已关闭".into()),
                 Ok(n) => self.pending.extend_from_slice(&buf[..n]),
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(e),
             }
         }
     }
@@ -91,7 +150,7 @@ impl WatchPipe {
 pub type ControlStream = NamedPipeServer;
 pub struct ControlListener {
     path: PathBuf,
-    next: tokio::sync::Mutex<ControlStream>,
+    next: tokio::sync::Mutex<Option<ControlStream>>,
 }
 impl ControlListener {
     fn create(path: &Path, first: bool) -> io::Result<ControlStream> {
@@ -130,16 +189,21 @@ impl ControlListener {
         } else {
             pipe_path(path)
         };
-        let next = tokio::sync::Mutex::new(Self::create(&path, true)?);
+        let next = tokio::sync::Mutex::new(Some(Self::create(&path, true)?));
         Ok(Self { path, next })
     }
     pub async fn accept(&self) -> io::Result<(ControlStream, ())> {
-        let mut next = self.next.lock().await;
-        next.connect().await?;
-        Ok((
-            std::mem::replace(&mut *next, Self::create(&self.path, false)?),
-            (),
-        ))
+        let mut guard = self.next.lock().await;
+        let server = match guard.take() {
+            Some(s) => s,
+            None => Self::create(&self.path, false)?,
+        };
+        if let Err(e) = server.connect().await {
+            *guard = Some(server);
+            return Err(e);
+        }
+        *guard = Self::create(&self.path, false).ok();
+        Ok((server, ()))
     }
 }
 pub fn abort_tcp_stream(stream: TcpStream) {
@@ -278,6 +342,10 @@ pub fn resolve_core_binary_for_daemon(cfg: &ShieldConfig) -> Option<PathBuf> {
 pub(super) const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub(super) const RUN_APP: &str = "ClaudeShield";
 pub(super) const RUN_GATE: &str = "ClaudeShieldGate";
+pub fn is_gate_launch_agent_installed(cfg: &ShieldConfig) -> bool {
+    crate::aegis_install::is_real_home(cfg)
+        && super::registry::read(RUN, RUN_GATE).ok().flatten().is_some()
+}
 pub fn install_gate_launch_agent(cfg: &ShieldConfig, _keep_alive: bool) -> bool {
     if !crate::aegis_install::is_real_home(cfg) {
         return false;

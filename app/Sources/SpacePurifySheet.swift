@@ -152,6 +152,7 @@ struct SpacePurifySheet: View {
                     purify.releasePurifyPauseIfNeeded(vm: vm)
                     dismissAnimated()
                 }
+                .keyboardShortcut(.cancelAction)
             }
         }
     }

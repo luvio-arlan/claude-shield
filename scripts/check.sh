@@ -41,8 +41,11 @@ if [[ -f "${REPO_ROOT}/windows/aegis/Cargo.toml" ]]; then
 fi
 
 if [[ -d "${REPO_ROOT}/windows/app/node_modules" ]]; then
-  echo "🪟 [Win-UI] Running Windows BoardUI frontend tsc, eslint & vitest..."
-  (cd "${REPO_ROOT}/windows/app" && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/eslint . && ./node_modules/.bin/vitest run)
+  echo "🪟 [Win-UI] Running Windows BoardUI frontend typecheck, lint, unit tests & build..."
+  pnpm --dir windows/app run typecheck
+  pnpm --dir windows/app run lint
+  pnpm --dir windows/app run test:unit
+  pnpm --dir windows/app run build
 else
   echo "⚠️  [Win-UI] SKIPPED (no windows/app/node_modules): run 'pnpm install' in windows/app to enable; scripts/check.ps1 always enforces it in Windows CI."
 fi

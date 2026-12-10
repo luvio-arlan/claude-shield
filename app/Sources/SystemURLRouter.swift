@@ -135,9 +135,13 @@ enum SystemURLRouter {
               bid != aegisBundleID else {
             return
         }
+        let content = bid + "\n"
+        if let existing = try? String(contentsOf: previousBrowserFile, encoding: .utf8), existing == content {
+            return
+        }
         let dir = previousBrowserFile.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? (bid + "\n").write(to: previousBrowserFile, atomically: true, encoding: .utf8)
+        try? content.write(to: previousBrowserFile, atomically: true, encoding: .utf8)
     }
 
     static func openDefaultBrowserSettings() {

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_CORE_TIMEOUT: Duration = Duration::from_secs(6);
 pub const GATE_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
+const MAX_CORE_STDOUT_BYTES: u64 = 256 * 1024;
 
 /// Legacy v4.0 primary store UUID (preserved across upgrades so users keep logins).
 pub const DEFAULT_PRIMARY_STORE_UUID: &str = "6a3e615c-ae61-4c1d-9e3a-5a1d0000a361";
@@ -200,12 +201,12 @@ impl CoreClient {
         }
 
         let mut child = cmd.spawn().ok()?;
-        let mut stdout_pipe = child.stdout.take()?;
+        let stdout_pipe = child.stdout.take()?;
 
-        // Read stdout on a short-lived reader thread so large JSON never deadlocks the pipe buffer.
+        // Read bounded stdout on a short-lived reader thread so large/corrupt JSON never OOMs or deadlocks.
         let reader = std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = stdout_pipe.read_to_end(&mut buf);
+            let _ = stdout_pipe.take(MAX_CORE_STDOUT_BYTES).read_to_end(&mut buf);
             buf
         });
 

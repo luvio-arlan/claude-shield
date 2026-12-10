@@ -196,19 +196,23 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         _ => false,
     };
     let marker = cfg.config_dir.join(PROBE_MARKER);
+    let was_manual_pause = must_route && cfg.gate_enabled && {
+        let st = crate::gate_ipc::query_gate_status_brief(cfg);
+        st.running && st.mode == "paused" && st.reason.as_deref() == Some("manual_pause")
+    };
     if must_route {
         // Marks the pause as ours so launch/wake recovery can tell a live probe from a crashed one.
         if let Err(e) = crate::fs_atomic::write_atomic(&marker, b"1\n", 0o600) {
             return fail(format!("无法记录检测状态：{e}"), port);
         }
-        if cfg.gate_enabled && send_gate_control(cfg, "pause", Some(PROBE_REASON)).is_err() {
+        if cfg.gate_enabled && !was_manual_pause && send_gate_control(cfg, "pause", Some(PROBE_REASON)).is_err() {
             let _ = std::fs::remove_file(&marker);
             return fail("无法暂停 Claude 访问，已取消检测", port);
         }
         crate::exit_lease::invalidate_verified_exit_lease(cfg);
         if let Some((g, n)) = selection {
             if !apply_node_selection(cfg, g, n, global_mode) {
-                restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref(), prev_global.as_deref());
+                restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref(), prev_global.as_deref(), was_manual_pause);
                 let _ = std::fs::remove_file(&marker);
                 return fail(format!("没能在代理软件里选中节点「{}」", n), port);
             }
@@ -243,7 +247,7 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         })
     });
     if must_route {
-        restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref(), prev_global.as_deref());
+        restore_after_probe(cfg, selection.map(|(g, _)| g), prev.as_deref(), prev_global.as_deref(), was_manual_pause);
         let _ = std::fs::remove_file(&marker);
     }
 
@@ -283,8 +287,11 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
 }
 
 /// Put the node in use before the probe back and reopen only once the active exit verifies.
-fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&str>, prev_global: Option<&str>) {
+fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&str>, prev_global: Option<&str>, was_manual_pause: bool) {
     restore_node_selection(cfg, group, prev, prev_global);
+    if was_manual_pause {
+        return;
+    }
     let (ok, _) = verify_active_exit(cfg, Duration::from_secs(8));
     let _ = send_gate_control(cfg, if ok { "open" } else { "trip" }, if ok { None } else { Some("ip_drift") });
 }

@@ -13,8 +13,10 @@ use claude_shield_core::gate_ipc::{
     ensure_gate_daemon_started, ensure_gate_open_after_verified_exit, query_gate_status,
     query_gate_status_brief, send_gate_control,
 };
+#[cfg(target_os = "macos")]
+use claude_shield_core::guard::escape_applescript;
 use claude_shield_core::guard::{
-    apply_hardened_env, audit_local_defenses, escape_applescript, hide_original_claude_app,
+    apply_hardened_env, audit_local_defenses, hide_original_claude_app,
     spawn_hardened_claude_desktop,
 };
 use claude_shield_core::patrol::{self, run_daily_patrol};
@@ -279,7 +281,7 @@ async fn main() {
         }
         _ => {
             println!("Claude Shield Core v{} (Native Rust Engine)", env!("CARGO_PKG_VERSION"));
-            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|purify|profile|patrol|hide-original|detect|setup|uninstall|exec-cli|run|launch-desktop|--version> [--json]");
+            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|purify|profile|patrol|usage-guard|hide-original|detect|setup|uninstall|exec-cli|run|launch-desktop|--version> [--json]");
         }
     }
 }
@@ -749,16 +751,8 @@ async fn cmd_launch_desktop(cfg: &ShieldConfig, force: bool) {
     if !force {
         let gate = evaluate_gate(cfg).await;
         if !gate.ok {
-            let clean = escape_applescript(&gate.error.unwrap_or_else(|| "出口 IP 校验未通过".into()));
-            let _ = Command::new("/usr/bin/osascript")
-                .args([
-                    "-e",
-                    &format!(
-                        "display dialog \"⚠️ Claude Shield 熔断拦截\\n\\n{}\" buttons {{\"知道了\"}} default button 1 with icon stop with title \"Claude Shield\"",
-                        clean
-                    ),
-                ])
-                .status();
+            let msg = gate.error.unwrap_or_else(|| "出口 IP 校验未通过".into());
+            show_launch_alert(&format!("Claude Shield 熔断拦截\\n\\n{msg}"), true);
             std::process::exit(1);
         }
         if !gate.proxy_ip.is_empty() && gate.proxy_ip != "无法连通" {
@@ -768,26 +762,26 @@ async fn cmd_launch_desktop(cfg: &ShieldConfig, force: bool) {
             let _ = ensure_gate_open_after_verified_exit(cfg, "launch_verified");
         }
     }
-
     let outcome = spawn_hardened_claude_desktop(cfg, verified_ip.as_deref());
     if !outcome.ok {
-        let safe_msg = escape_applescript(&outcome.message);
-        let icon = if outcome.message.contains("未检测到 Claude 桌面版") {
-            "note"
-        } else {
-            "stop"
-        };
+        let is_stop = !outcome.message.contains("未检测到 Claude 桌面版");
+        show_launch_alert(&outcome.message, is_stop);
+        if is_stop { std::process::exit(1); }
+    }
+}
+
+fn show_launch_alert(message: &str, is_stop: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let safe = escape_applescript(message);
+        let icon = if is_stop { "stop" } else { "note" };
         let _ = Command::new("/usr/bin/osascript")
-            .args([
-                "-e",
-                &format!(
-                    "display dialog \"⚠️ {}\" buttons {{\"知道了\"}} default button 1 with icon {} with title \"Claude Shield\"",
-                    safe_msg, icon
-                ),
-            ])
+            .args(["-e", &format!("display dialog \"⚠️ {safe}\" buttons {{\"知道了\"}} default button 1 with icon {icon} with title \"Claude Shield\"")])
             .status();
-        if icon == "stop" {
-            std::process::exit(1);
-        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = is_stop;
+        eprintln!("[Claude Shield] {message}");
     }
 }

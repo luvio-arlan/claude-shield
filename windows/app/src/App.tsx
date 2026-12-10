@@ -1,14 +1,14 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { getShieldBridge } from "@/bridge/tauri";
 import { ShieldProvider } from "@/state/ShieldContext";
 import { useShield } from "@/state/useShield";
 import { parseSurfaceRoute, type ParsedSurfaceRoute } from "@/state/routing";
-import {
-  SAFE_PURITY_THRESHOLD,
-  type LaunchGuardContext,
-} from "@/types/core";
-import { LaunchGuardView } from "@/components/modals/LaunchGuardView";
+import type { LaunchGuardContext } from "@/types/core";
 
+const LaunchGuardView = lazy(() =>
+  import("@/components/modals/LaunchGuardView").then((m) => ({ default: m.LaunchGuardView })),
+);
 const DashboardConsoleView = lazy(() =>
   import("@/components/console/DashboardConsoleView").then((m) => ({ default: m.DashboardConsoleView })),
 );
@@ -27,6 +27,14 @@ function LaunchGuardSurfaceShell({ initialContext }: { initialContext: LaunchGua
   useEffect(() => {
     let active = true;
     let dispose: (() => void) | null = null;
+    if (!initialContext) {
+      void bridge
+        .get_launch_guard_context()
+        .then((ctx) => {
+          if (active && ctx) setLiveContext(ctx);
+        })
+        .catch(() => undefined);
+    }
     void bridge
       .subscribe<LaunchGuardContext>("launch-guard-context", (payload) => {
         if (active) {
@@ -44,34 +52,31 @@ function LaunchGuardSurfaceShell({ initialContext }: { initialContext: LaunchGua
       active = false;
       dispose?.();
     };
-  }, [bridge]);
+  }, [bridge, initialContext]);
 
-  const effectiveContext: LaunchGuardContext = useMemo(
-    () =>
-      liveContext ??
-      shield.launchGuardContext ?? {
-        currentIP: shield.snapshot.proxy.ip === "..." ? "198.51.100.77" : shield.snapshot.proxy.ip,
-        lastLaunchIP: shield.snapshot.expected_ip === "检测中..." ? "45.77.128.42" : shield.snapshot.expected_ip,
-        expectedIP: shield.snapshot.expected_ip === "检测中..." ? "45.77.128.42" : shield.snapshot.expected_ip,
-        tunIP: shield.snapshot.tun.ip === "..." ? "45.77.128.42" : shield.snapshot.tun.ip,
-        gateOK: false,
-        gateError: "出口 IP 与白名单不一致，直接启动可能触发风控。",
-        claudeLoc: shield.snapshot.claude_edge.loc ?? "US",
-        purity: shield.purity,
-        ipChangedFromLast: true,
-        purityBelowThreshold: false,
-        threshold: SAFE_PURITY_THRESHOLD,
-      },
-    [liveContext, shield.launchGuardContext, shield.purity, shield.snapshot],
-  );
+  const effectiveContext = liveContext ?? shield.launchGuardContext;
 
   return (
     <div className="flex min-h-full w-full items-center justify-center p-4" style={{ background: "transparent" }}>
-      <LaunchGuardView
-        context={effectiveContext}
-        onCancel={() => void bridge.window_hide()}
-        onForceLaunch={() => void shield.forceLaunchClaude()}
-      />
+      {effectiveContext ? (
+        <LaunchGuardView
+          context={effectiveContext}
+          onCancel={() => void bridge.window_hide()}
+          onForceLaunch={() => void shield.forceLaunchClaude()}
+        />
+      ) : (
+        <div
+          className="flex items-center gap-2.5 rounded-[14px] border px-5 py-4 text-[13px]"
+          style={{
+            background: "var(--card-surface)",
+            borderColor: "var(--card-border)",
+            color: "var(--label-color)",
+          }}
+        >
+          <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--titanium-accent)" }} />
+          <span>正在加载启动门禁上下文…</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -92,7 +97,11 @@ export function App({
   );
 
   return (
-    <ShieldProvider initialFirstRun={route.firstRun} initialSection={route.section}>
+    <ShieldProvider
+      initialFirstRun={route.firstRun}
+      initialSection={route.section}
+      surface={route.surface}
+    >
       <Suspense fallback={null}>
         {route.surface === "popover" ? (
           <TrayPopoverView />

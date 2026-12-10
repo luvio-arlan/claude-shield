@@ -144,16 +144,9 @@ private final class DownloadProgressBridge: NSObject, URLSessionDownloadDelegate
         }
     }
 
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard totalBytesExpectedToWrite > 0 else { return }
-        let ratio = min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
-        onProgress(ratio)
+        onProgress(min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))))
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -162,47 +155,28 @@ private final class DownloadProgressBridge: NSObject, URLSessionDownloadDelegate
             cont.resume(throwing: GitHubUpdater.UpdateError.httpStatus(http.statusCode))
             return
         }
-        let tempCopy = FileManager.default.temporaryDirectory
-            .appendingPathComponent("claude-shield-dl-\(UUID().uuidString).zip")
-        do {
-            try FileManager.default.moveItem(at: location, to: tempCopy)
-            cont.resume(returning: tempCopy)
-        } catch {
-            cont.resume(throwing: error)
-        }
+        let tempCopy = FileManager.default.temporaryDirectory.appendingPathComponent("claude-shield-dl-\(UUID().uuidString).zip")
+        do { try FileManager.default.moveItem(at: location, to: tempCopy); cont.resume(returning: tempCopy) }
+        catch { cont.resume(throwing: error) }
     }
 
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         if let nextURL = request.url, GitHubUpdater.isTrustedGitHubURL(nextURL) {
             completionHandler(request)
         } else {
             completionHandler(nil)
-            if let cont = takeContinuationOnce() {
-                cont.resume(throwing: GitHubUpdater.UpdateError.untrustedDownloadHost)
-            }
+            takeContinuationOnce()?.resume(throwing: GitHubUpdater.UpdateError.untrustedDownloadHost)
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error = error, let cont = takeContinuationOnce() else { return }
+        guard let error, let cont = takeContinuationOnce() else { return }
         cont.resume(throwing: error)
     }
 }
 
 private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(request.url.flatMap { GitHubUpdater.isTrustedGitHubURL($0) ? request : nil })
     }
 }
@@ -238,7 +212,7 @@ enum GitHubUpdater {
         }
     }
 
-    fileprivate static func isTrustedGitHubURL(_ url: URL) -> Bool {
+    static func isTrustedGitHubURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https",
               let host = url.host?.lowercased() else {
             return false
@@ -447,7 +421,10 @@ enum GitHubUpdater {
         }
 
         let arch = AppReleaseConfig.currentArch.lowercased()
-        let zipAssets = release.assets.filter { $0.name.lowercased().hasSuffix(".zip") }
+        let zipAssets = release.assets.filter {
+            let n = $0.name.lowercased()
+            return n.hasSuffix(".zip") && !n.contains("windows")
+        }
         let matchedZip = zipAssets.first(where: { $0.name.lowercased().contains(arch) })
             ?? zipAssets.first(where: { $0.name.lowercased().contains("universal") })
         let checksumAsset = release.assets.first(where: { $0.name.caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame })
@@ -456,7 +433,7 @@ enum GitHubUpdater {
                 return upper.contains("SHA256") && (upper.contains("MAC") || upper.contains("DARWIN"))
             })
 
-        guard let htmlURL = URL(string: release.html_url) else {
+        guard let htmlURL = URL(string: release.html_url), isTrustedGitHubURL(htmlURL) else {
             throw UpdateError.invalidURL
         }
 
@@ -537,6 +514,15 @@ enum GitHubUpdater {
             return true
         }) { }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func runToolAsync(_ path: String, _ arguments: [String], timeout: TimeInterval) async throws -> Bool {
+        try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do { cont.resume(returning: try runTool(path, arguments, timeout: timeout)) }
+                catch { cont.resume(throwing: error) }
+            }
+        }
     }
 
     private static func runTool(_ path: String, _ arguments: [String], timeout: TimeInterval) throws -> Bool {
@@ -659,7 +645,7 @@ enum GitHubUpdater {
         try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
 
         try Task.checkCancellation()
-        guard try runTool("/usr/bin/ditto", ["-x", "-k", zipPath.path, extractDir.path], timeout: 60) else {
+        guard try await runToolAsync("/usr/bin/ditto", ["-x", "-k", zipPath.path, extractDir.path], timeout: 60) else {
             throw UpdateError.extractFailed
         }
 
@@ -690,7 +676,7 @@ enum GitHubUpdater {
         }
 
         try Task.checkCancellation()
-        guard (try? runTool("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidateApp.path], timeout: 20)) == true else {
+        guard (try? await runToolAsync("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidateApp.path], timeout: 20)) == true else {
             throw UpdateError.signatureVerificationFailed
         }
         try Task.checkCancellation()
@@ -719,8 +705,13 @@ enum GitHubUpdater {
         done
         if kill -0 "$OLD_PID" 2>/dev/null; then exit 1; fi
         LOCK="${STAGING_DIR%/*}/.apply-lock"
-        mkdir "$LOCK" || exit 1
-        trap 'rmdir "$LOCK"; rm -rf "$STAGING_DIR"' EXIT
+        if ! mkdir "$LOCK" 2>/dev/null; then
+          LOCK_PID=$(cat "$LOCK/pid" 2>/dev/null || true)
+          if [[ -n "$LOCK_PID" ]] && kill -0 "$LOCK_PID" 2>/dev/null; then exit 1; fi
+          rm -rf "$LOCK" && mkdir "$LOCK" || exit 1
+        fi
+        printf '%s\n' "$$" > "$LOCK/pid"
+        trap 'rm -rf "$LOCK" "$STAGING_DIR"' EXIT
 
         replace_direct() (
           local NEW_APP="$1" TARGET_APP="$2" BACKUP_APP="$3" PREPARED
@@ -771,13 +762,15 @@ enum GitHubUpdater {
             mv -f "${TMP_CORE}" "${HOME}/.local/bin/claude-shield-core" 2>/dev/null || rm -f "${TMP_CORE}"
           fi
         fi
-        "${HOME}/.local/bin/claude-shield-core" gate-control shutdown >/dev/null 2>&1 || true
+        CORE_CLI="${HOME}/.local/bin/claude-shield-core"
+        [[ -x "${CORE_CLI}" ]] || CORE_CLI="${TARGET_APP}/Contents/MacOS/claude-shield-core"
+        "${CORE_CLI}" gate-control shutdown >/dev/null 2>&1 || true
         /bin/launchctl kickstart -k "gui/$(id -u)/com.local.claude.shield.gate" >/dev/null 2>&1 || true
         LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
         [[ -x "${LSREG}" ]] && "${LSREG}" -f "${TARGET_APP}" >/dev/null 2>&1 || true
 
         open -n "$TARGET_APP" --args --radar-only || exit 1
-        rm -rf "$BACKUP_APP" 2>/dev/null || elevate '/bin/rm -rf "$1"' "$BACKUP_APP"
+        rm -rf "$BACKUP_APP" 2>/dev/null || true
         """
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)

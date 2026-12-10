@@ -1,8 +1,9 @@
 use crate::commands::{blocking, config, extras::get_mihomo_selections, telemetry::Engine};
+use crate::tray;
 use crate::windows_mgr::{window_open_launch_guard, LaunchGuardContext};
 use claude_shield_core::{
-    config::ShieldConfig, gate_ipc, mihomo_ctl, profiles, purity_score::is_region_supported,
-    TelemetryJson,
+    autopilot, config::ShieldConfig, gate_ipc, guard, mihomo_ctl, profiles, purity,
+    purity_score::is_region_supported, TelemetryJson,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -17,6 +18,26 @@ static WAKE_SIGNALED: AtomicBool = AtomicBool::new(false);
 static ROUTE_RECONNECTED: AtomicBool = AtomicBool::new(false);
 /// Claude traffic is live or a window is visible: node selections are checked every 2s.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Mirrors user's "异常与唤醒自动保护" switch (synced from frontend).
+static AUTO_KILL_ON_BREACH: AtomicBool = AtomicBool::new(true);
+
+pub fn set_auto_kill_on_breach(enabled: bool) {
+    AUTO_KILL_ON_BREACH.store(enabled, Ordering::Release);
+}
+
+fn emit_phase(app: &AppHandle, last: &mut &'static str, next: &'static str) {
+    if *last != next {
+        *last = next;
+        let _ = app.emit("network-phase", next);
+    }
+}
+
+fn run_autopilot_sync() {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::PathBuf::from));
+    let _ = autopilot::ensure_protection(&config(), exe_dir.as_deref());
+}
 
 pub fn kick(route_changed: bool) {
     if route_changed {
@@ -318,14 +339,20 @@ pub fn start(app: AppHandle) {
         let _power = power::Subscription::register();
         #[cfg(windows)]
         let _routes = route_watch::Subscription::register();
+        let _ = blocking(run_autopilot_sync).await;
         let mut previous_route = route();
         let mut last_tick = SystemTime::now();
         let mut grace = None;
         let mut last_alert = None;
         let mut last_api_probe: Option<std::time::Instant> = None;
+        let mut last_purity_check: Option<std::time::Instant> = None;
+        let mut consecutive_unreachable: u8 = 0;
+        let mut retry_reset_next = false;
+        let mut last_phase: &'static str = "steady";
         loop {
             if WAKE_SIGNALED.swap(false, Ordering::AcqRel) {
                 let _ = app.emit("system-woke", ());
+                let _ = blocking(run_autopilot_sync).await;
             }
             if ROUTE_RECONNECTED.swap(false, Ordering::AcqRel) {
                 let _ = app.emit("network-reconnected", ());
@@ -345,6 +372,8 @@ pub fn start(app: AppHandle) {
             previous_route = current_route;
             if transition {
                 grace = Some(now + Duration::from_secs(12));
+                consecutive_unreachable = 0;
+                emit_phase(&app, &mut last_phase, "settling");
                 let cfg = cfg.clone();
                 // Trip first: no Claude byte rides the changed route until a fresh probe verifies it.
                 let held = blocking(move || {
@@ -369,8 +398,9 @@ pub fn start(app: AppHandle) {
             if visible || cfg.is_ip_configured() {
                 let api_due = last_api_probe.is_none_or(|t| t.elapsed() >= Duration::from_secs(55));
                 let skip_api = !visible && !api_due;
+                let reset_now = transition || std::mem::take(&mut retry_reset_next);
                 let engine = app.state::<Engine>();
-                let probe = engine.telemetry(true, transition, skip_api);
+                let probe = engine.telemetry(true, reset_now, skip_api);
                 tokio::pin!(probe);
                 let answered = loop {
                     tokio::select! {
@@ -392,19 +422,54 @@ pub fn start(app: AppHandle) {
                     if !skip_api && t.api_latency.warm_rtt_ms.is_some() {
                         last_api_probe = Some(std::time::Instant::now());
                     }
+                    let all_unreachable =
+                        !t.proxy.reachable && !t.tun.reachable && !t.claude_edge.reachable;
+                    if all_unreachable {
+                        consecutive_unreachable = consecutive_unreachable.saturating_add(1);
+                    } else {
+                        consecutive_unreachable = 0;
+                    }
                     ACTIVE.store(visible || active(&t), Ordering::Relaxed);
                     let settling = grace.is_some_and(|deadline| SystemTime::now() < deadline);
-                    if let Ok((t, Ok((status, incident)))) = blocking(move || {
+                    // Strike #1 transient unreachable blip: stay calm (`retrying`) and re-probe
+                    // on a fresh pool in 2s before reporting red/offline.
+                    if all_unreachable && consecutive_unreachable == 1 && !settling {
+                        emit_phase(&app, &mut last_phase, "retrying");
+                        retry_reset_next = true;
+                        let _ = app.emit("telemetry-updated", &t);
+                    } else if let Ok((t, Ok((status, incident)))) = blocking(move || {
                         let result = enforce(&config(), &t, settling);
                         (t, result)
                     })
                     .await
                     {
                         gate_open = status.mode == "open";
+                        let next_phase = if all_unreachable && consecutive_unreachable >= 2 {
+                            "offline"
+                        } else if settling && !gate_open {
+                            "settling"
+                        } else {
+                            "steady"
+                        };
+                        emit_phase(&app, &mut last_phase, next_phase);
+                        let tip = if gate_open && t.proxy.ip == t.expected_ip && t.tun.ip == t.expected_ip {
+                            format!("Claude Shield · 守护正常 · {}", t.expected_ip)
+                        } else if next_phase == "settling" {
+                            "Claude Shield · 网络切换中".into()
+                        } else if next_phase == "offline" {
+                            "Claude Shield · 等待网络连接".into()
+                        } else {
+                            "Claude Shield · 出口异常（已保护）".into()
+                        };
+                        tray::update_tooltip(&app, &tip);
                         let _ = app.emit("telemetry-updated", &t);
                         let _ = app.emit("gate-updated", &status);
                         let alert = incident.filter(|_| active(&t));
                         if let Some(reason) = alert.filter(|r| Some(*r) != last_alert) {
+                            if AUTO_KILL_ON_BREACH.load(Ordering::Acquire) {
+                                let kill_cfg = cfg.clone();
+                                let _ = blocking(move || guard::kill_claude_sessions(&kill_cfg, false)).await;
+                            }
                             let message = match reason {
                                 "unprotected_process" => "检测到未受保护的 Claude 进程",
                                 "blocked_region" => "出口地区不受支持",
@@ -435,13 +500,28 @@ pub fn start(app: AppHandle) {
                             .await;
                         }
                         last_alert = alert;
+                        // Periodic 4-hour background purity check when exit is healthy.
+                        if gate_open
+                            && last_purity_check
+                                .is_none_or(|p| p.elapsed() >= Duration::from_secs(4 * 3600))
+                        {
+                            last_purity_check = Some(std::time::Instant::now());
+                            let app_p = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let report = purity::run_purity_audit(&config()).await;
+                                app_p.state::<Engine>().store_purity(&report);
+                                let _ = app_p.emit("purity-updated", &report);
+                            });
+                        }
                     }
                 }
             }
             last_tick = SystemTime::now();
             let settling = grace.is_some_and(|deadline| SystemTime::now() < deadline);
-            // Held closed while a new network settles: re-check every second so it reopens fast.
-            let wait = if settling && !gate_open {
+            // Held closed while a new network settles or retrying a blip: re-check fast.
+            let wait = if retry_reset_next {
+                2
+            } else if settling && !gate_open {
                 1
             } else if visible {
                 3

@@ -480,6 +480,7 @@ export interface NodeSwitchInflight {
   from: string;
   to: string;
   country: string;
+  prev_global?: string | null;
   started_at: number;
 }
 
@@ -589,7 +590,12 @@ export type ShieldTone = "good" | "warn" | "danger" | "info" | "neutral";
 export type ThemePreference = "system" | "light" | "dark";
 export type DashboardSection = "radar" | "spaces" | "browser" | "purity" | "events" | "settings";
 export type WindowSurface = "console" | "popover" | "tray-menu" | "launch-guard";
-export type NetworkPhase = "steady" | "settling" | "offline";
+export type NetworkPhase = "steady" | "settling" | "offline" | "retrying";
+
+export interface CachedSnapshotPayload {
+  telemetry: TelemetryJson | null;
+  purity: PurityReport | null;
+}
 
 export interface UsageGuardActionResult {
   ok?: boolean;

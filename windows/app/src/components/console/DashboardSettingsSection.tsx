@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownCircle,
@@ -29,6 +29,7 @@ import { UsageGuardSettingsCard } from "./UsageGuardCards";
 import {
   ShieldAnnouncementBanner,
   ShieldCard,
+  ShieldCloseButton,
   ShieldGhostButton,
   ShieldMeterBar,
   ShieldPrimaryButton,
@@ -40,9 +41,25 @@ import {
 import { ShieldPolicyGroupPicker } from "@/components/ui/ShieldSelectors";
 import { FirewallRulesInspector } from "@/components/modals/FirewallRulesInspector";
 
+function formatLocalHHMM(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(11, 16) || iso;
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
 export function DashboardSettingsSection() {
   const shield = useShield();
   const [showRules, setShowRules] = useState(false);
+  const [confirmUninstall, setConfirmUninstall] = useState(false);
+
+  useEffect(() => {
+    if (!confirmUninstall) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmUninstall(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmUninstall]);
 
   const fw = shield.firewallStatus;
   const fwOn = fw?.active ?? false;
@@ -74,7 +91,9 @@ export function DashboardSettingsSection() {
                     {APP_SHORT_VERSION} → {shield.updatePhase.info.tag_name}
                   </span>
                   {shield.updatePhase.info.installer_size !== undefined && shield.updatePhase.info.installer_size > 0 && (
-                    <small>{formatBytes(shield.updatePhase.info.installer_size)}</small>
+                    <span className="font-mono-num text-[11.5px]" style={{ color: "var(--subtle-label)" }}>
+                      {formatBytes(shield.updatePhase.info.installer_size)}
+                    </span>
                   )}
                 </div>
                 <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--label-color)" }}>
@@ -374,7 +393,7 @@ export function DashboardSettingsSection() {
                 )}
                 {fwOn && fw?.verified_at && (
                   <span className="font-mono-num ml-auto text-[12px]" style={{ color: "var(--subtle-label)" }}>
-                    本次开机校验 · {fw.verified_at.slice(11, 16) || fw.verified_at}
+                    本次开机校验 · {formatLocalHHMM(fw.verified_at)}
                   </span>
                 )}
               </div>
@@ -436,11 +455,56 @@ export function DashboardSettingsSection() {
               title="卸载并还原"
               icon={<RotateCcw className="h-3.5 w-3.5" />}
               tone="danger"
-              onClick={() => void shield.runUninstall()}
+              onClick={() => setConfirmUninstall(true)}
             />
           </div>
         </div>
       </ShieldCard>
+
+      {confirmUninstall && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认卸载并还原全部系统改动"
+          className="fixed inset-0 flex items-center justify-center p-6"
+          style={{ zIndex: "var(--z-modal)", background: "var(--backdrop-scrim)" }}
+          onClick={() => setConfirmUninstall(false)}
+        >
+          <div
+            className="animate-condense-in w-full max-w-[440px] space-y-4 rounded-[18px] border p-5.5"
+            style={{
+              background: "var(--card-surface)",
+              borderColor: "var(--card-border)",
+              boxShadow: "var(--modal-shadow)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-[16px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                  确认还原全部系统改动？
+                </h3>
+                <p className="mt-1.5 text-[12.5px] leading-relaxed" style={{ color: "var(--label-color)" }}>
+                  将停止 0ms 保护闸门、清除 WFP 防火墙规则、恢复原版 Claude 快捷方式与终端环境，并移除每日自动巡检任务。
+                </p>
+              </div>
+              <ShieldCloseButton onClick={() => setConfirmUninstall(false)} ariaLabel="取消卸载" />
+            </div>
+            <div className="flex justify-end gap-2">
+              <ShieldSecondaryButton title="取消" height={34} onClick={() => setConfirmUninstall(false)} />
+              <ShieldSecondaryButton
+                title="确认还原"
+                tone="danger"
+                height={34}
+                onClick={() => {
+                  setConfirmUninstall(false);
+                  void shield.runUninstall();
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

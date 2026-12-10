@@ -209,6 +209,58 @@ mod macos {
         pids
     }
 
+    fn scan_pid_tcp_sockets<F, T>(pid: i32, fds: &mut Vec<ProcFdInfo>, sock_buf: &mut [u8; SOCKET_FDINFO_SIZE], predicate: &mut F) -> Option<T>
+    where
+        F: FnMut(i32, u16, u16, i32, u64) -> Option<T>,
+    {
+        if pid <= 0 {
+            return None;
+        }
+        let needed = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return None;
+        }
+        let count = (needed as usize / std::mem::size_of::<ProcFdInfo>()).saturating_add(16).min(8192);
+        fds.resize(count, ProcFdInfo { proc_fd: 0, proc_fdtype: 0 });
+        let bytes = (fds.len() * std::mem::size_of::<ProcFdInfo>()) as i32;
+        let actual = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), bytes) };
+        if actual <= 0 {
+            return None;
+        }
+        let n = (actual as usize / std::mem::size_of::<ProcFdInfo>()).min(fds.len());
+        for entry in &fds[..n] {
+            if entry.proc_fdtype != PROX_FDTYPE_SOCKET {
+                continue;
+            }
+            let rc = unsafe {
+                proc_pidfdinfo(
+                    pid,
+                    entry.proc_fd,
+                    PROC_PIDFDSOCKETINFO,
+                    sock_buf.as_mut_ptr().cast(),
+                    SOCKET_FDINFO_SIZE as i32,
+                )
+            };
+            if rc < SOCKET_FDINFO_SIZE as i32 {
+                continue;
+            }
+            let family = read_i32_ne(sock_buf, OFF_SOI_FAMILY);
+            let proto = read_i32_ne(sock_buf, OFF_SOI_PROTOCOL);
+            let kind = read_i32_ne(sock_buf, OFF_SOI_KIND);
+            if (family != AF_INET && family != AF_INET6) || proto != IPPROTO_TCP || kind != SOCKINFO_TCP {
+                continue;
+            }
+            let lport = net_port(read_i32_ne(sock_buf, OFF_INSI_LPORT));
+            let fport = net_port(read_i32_ne(sock_buf, OFF_INSI_FPORT));
+            let state = read_i32_ne(sock_buf, OFF_TCPSI_STATE);
+            let socket_id = read_u64_ne(sock_buf, OFF_SOI_SO);
+            if let Some(found) = predicate(pid, lport, fport, state, socket_id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     fn scan_tcp_sockets<F, T>(mut predicate: F) -> Option<T>
     where
         F: FnMut(i32, u16, u16, i32, u64) -> Option<T>,
@@ -216,60 +268,20 @@ mod macos {
         let mut fds: Vec<ProcFdInfo> = Vec::with_capacity(256);
         let mut sock_buf = [0u8; SOCKET_FDINFO_SIZE];
         for pid in list_all_pids() {
-            if pid <= 0 {
-                continue;
-            }
-            let needed = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, ptr::null_mut(), 0) };
-            if needed <= 0 {
-                continue;
-            }
-            let count = (needed as usize / std::mem::size_of::<ProcFdInfo>()).saturating_add(16).min(8192);
-            fds.resize(count, ProcFdInfo { proc_fd: 0, proc_fdtype: 0 });
-            let bytes = (fds.len() * std::mem::size_of::<ProcFdInfo>()) as i32;
-            let actual = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), bytes) };
-            if actual <= 0 {
-                continue;
-            }
-            let n = (actual as usize / std::mem::size_of::<ProcFdInfo>()).min(fds.len());
-            for entry in &fds[..n] {
-                if entry.proc_fdtype != PROX_FDTYPE_SOCKET {
-                    continue;
-                }
-                let rc = unsafe {
-                    proc_pidfdinfo(
-                        pid,
-                        entry.proc_fd,
-                        PROC_PIDFDSOCKETINFO,
-                        sock_buf.as_mut_ptr().cast(),
-                        SOCKET_FDINFO_SIZE as i32,
-                    )
-                };
-                if rc < SOCKET_FDINFO_SIZE as i32 {
-                    continue;
-                }
-                let family = read_i32_ne(&sock_buf, OFF_SOI_FAMILY);
-                let proto = read_i32_ne(&sock_buf, OFF_SOI_PROTOCOL);
-                let kind = read_i32_ne(&sock_buf, OFF_SOI_KIND);
-                if (family != AF_INET && family != AF_INET6) || proto != IPPROTO_TCP || kind != SOCKINFO_TCP {
-                    continue;
-                }
-                let lport = net_port(read_i32_ne(&sock_buf, OFF_INSI_LPORT));
-                let fport = net_port(read_i32_ne(&sock_buf, OFF_INSI_FPORT));
-                let state = read_i32_ne(&sock_buf, OFF_TCPSI_STATE);
-                let socket_id = read_u64_ne(&sock_buf, OFF_SOI_SO);
-                if let Some(found) = predicate(pid, lport, fport, state, socket_id) {
-                    return Some(found);
-                }
+            if let Some(found) = scan_pid_tcp_sockets(pid, &mut fds, &mut sock_buf, &mut predicate) {
+                return Some(found);
             }
         }
         None
     }
 
     pub fn find_tcp_listener_process(port: u16) -> Option<BackendListenerIdentity> {
+        use std::sync::atomic::AtomicU64;
+        static LAST_LISTENER: AtomicU64 = AtomicU64::new(0);
         if port == 0 {
             return None;
         }
-        scan_tcp_sockets(|pid, lport, _fport, state, socket_id| {
+        let mut matcher = |pid: i32, lport: u16, _fport: u16, state: i32, socket_id: u64| {
             if lport == port && state == TSI_S_LISTEN {
                 let (sec, usec, process) = pid_identity(pid as u32)
                     .unwrap_or_else(|| (0, 0, process_basename(pid)));
@@ -283,7 +295,22 @@ mod macos {
             } else {
                 None
             }
-        })
+        };
+        let packed = LAST_LISTENER.load(Ordering::Relaxed);
+        let cached_port = (packed >> 32) as u16;
+        let cached_pid = (packed & 0xffff_ffff) as i32;
+        if cached_port == port && cached_pid > 0 {
+            let mut fds = Vec::with_capacity(128);
+            let mut sock_buf = [0u8; SOCKET_FDINFO_SIZE];
+            if let Some(hit) = scan_pid_tcp_sockets(cached_pid, &mut fds, &mut sock_buf, &mut matcher) {
+                return Some(hit);
+            }
+        }
+        let found = scan_tcp_sockets(matcher);
+        if let Some(ref hit) = found {
+            LAST_LISTENER.store(((port as u64) << 32) | (hit.pid as u64), Ordering::Relaxed);
+        }
+        found
     }
 
     pub fn lookup_tcp_client_process(
@@ -470,6 +497,9 @@ mod macos {
                                         };
                                         if unsafe { kevent(kq, &add, 1, ptr::null_mut(), 0, ptr::null()) } == 0 {
                                             watched_pid = next_pid;
+                                        } else {
+                                            // ESRCH: target backend PID already exited before watch registered.
+                                            should_wake = true;
                                         }
                                     }
                                 }
@@ -498,8 +528,21 @@ mod macos {
                         close(ctrl_read);
                         close(kq);
                     }
-                })
-                .ok()?;
+                });
+            let handle = match handle {
+                Ok(h) => h,
+                Err(_) => {
+                    if route_fd >= 0 {
+                        unsafe { close(route_fd) };
+                    }
+                    unsafe {
+                        close(ctrl_read);
+                        close(ctrl_write);
+                        close(kq);
+                    }
+                    return None;
+                }
+            };
 
             Some(Self { ctrl_write_fd: ctrl_write, target_pid, stopped, handle: Some(handle) })
         }

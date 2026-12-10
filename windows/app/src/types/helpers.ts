@@ -7,6 +7,7 @@ import {
 import type {
   ApiLatencyMetrics,
   LaunchGuardContext,
+  NetworkPhase,
   PurityReport,
   RiskLevel,
   ShieldTone,
@@ -47,7 +48,7 @@ export function getDnsDashboardLabel(status: DnsAuditStatus): string {
     case "unverified":
       return "待复测";
     case "leaked":
-      return "检测到泄露!";
+      return "检测到泄露";
   }
 }
 
@@ -58,7 +59,7 @@ export function getDnsCompactLabel(status: DnsAuditStatus): string {
     case "unverified":
       return "待复测";
     case "leaked":
-      return "泄露!";
+      return "存在泄露";
   }
 }
 
@@ -264,6 +265,7 @@ export interface ShieldStatusPresentation {
 export function resolveShieldStatusPresentation(
   snap: TelemetryJson,
   computed?: ReturnType<typeof computeTelemetryFlags>,
+  networkPhase: NetworkPhase = "steady",
 ): ShieldStatusPresentation {
   const flags = computed ?? computeTelemetryFlags(snap);
   if (snap.expected_ip === "检测中...") {
@@ -309,6 +311,39 @@ export function resolveShieldStatusPresentation(
       popoverTitle: "发现未保护进程",
       popoverBadge: "需处理",
       trayTitle: "进程异常",
+    };
+  }
+  if (!flags.isConfirmedIPDrift && networkPhase === "retrying") {
+    return {
+      tone: "warn",
+      heroHeading: "网络短暂抖动，正在复测",
+      heroChip: "复测中",
+      headerChip: "复测中",
+      popoverTitle: "正在复测出口",
+      popoverBadge: "复测中",
+      trayTitle: "复测中",
+    };
+  }
+  if (!flags.isConfirmedIPDrift && networkPhase === "settling") {
+    return {
+      tone: "warn",
+      heroHeading: "网络切换中，已暂缓放行",
+      heroChip: "网络切换中",
+      headerChip: "切换中",
+      popoverTitle: "网络切换中",
+      popoverBadge: "切换中",
+      trayTitle: "网络切换中",
+    };
+  }
+  if (!flags.isConfirmedIPDrift && networkPhase === "offline") {
+    return {
+      tone: "warn",
+      heroHeading: "等待网络连接",
+      heroChip: "离线保护中",
+      headerChip: "等待网络",
+      popoverTitle: "等待网络连接",
+      popoverBadge: "等待网络",
+      trayTitle: "等待网络",
     };
   }
   if (!flags.anyClaudeRunning && flags.isGateRunning && flags.gateModeValue !== "open") {
@@ -423,7 +458,7 @@ export function formatProxyModeName(mode: string | null): string {
 export function flagAndPlace(p: PurityReport): string {
   const cc = p.country_code.trim().toUpperCase();
   const flag =
-    cc.length === 2
+    /^[A-Z]{2}$/.test(cc)
       ? String.fromCodePoint(...[...cc].map((ch) => 127397 + ch.charCodeAt(0)))
       : "";
   const city = p.city && p.city !== "Unknown" ? ` · ${p.city}` : "";

@@ -10,6 +10,66 @@ use tauri::Emitter;
 
 const LATEST: &str = "https://api.github.com/repos/luvio-arlan/claude-shield/releases/latest";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_META_BYTES: usize = 512 * 1024;
+
+fn log_update(msg: &str) {
+    let path = config().config_dir.join("update.log");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 256 * 1024 {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{ts}] {msg}");
+    }
+}
+
+/// Remove orphaned `%TEMP%\Claude-Shield-*-Setup.exe` installers older than 1 hour.
+pub fn cleanup_stale_installers() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    let cutoff = Duration::from_secs(3600);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("Claude-Shield-") || !name.ends_with("-Setup.exe") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= cutoff);
+        if stale {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+async fn read_bounded_bytes(mut response: Response, cap: usize) -> Reply<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(err)? {
+        if out.len() + chunk.len() > cap {
+            return Err("更新元数据超过安全大小限制".into());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
 
 fn github(url: &Url) -> bool {
     url.scheme() == "https"
@@ -376,7 +436,8 @@ async fn latest() -> Reply<Option<Release>> {
     if response.status() == 404 {
         return Ok(None);
     }
-    let release: Release = response.json().await.map_err(err)?;
+    let bytes = read_bounded_bytes(response, MAX_META_BYTES).await?;
+    let release: Release = serde_json::from_slice(&bytes).map_err(err)?;
     Ok(
         (!release.draft && !release.prerelease && newer(&release.tag_name, VERSION))
             .then_some(release),
@@ -431,30 +492,50 @@ pub async fn install_app_update(app: tauri::AppHandle, info: AppUpdateInfo) -> R
     for url in release.checksum_candidates() {
         if let Ok((response, _)) = github_get(&url, port, Duration::from_secs(12)).await {
             if response.status().is_success() {
-                if let Ok(manifest) = response.text().await {
-                    if let Ok(hash) = checksum(&manifest, &name) {
-                        expected = Some(hash);
-                        break;
+                if let Ok(bytes) = read_bounded_bytes(response, MAX_META_BYTES).await {
+                    if let Ok(manifest) = String::from_utf8(bytes) {
+                        if let Ok(hash) = checksum(&manifest, &name) {
+                            expected = Some(hash);
+                            break;
+                        }
                     }
                 }
             }
         }
     }
     let expected = expected.ok_or("未找到对应安装包的有效 SHA-256 校验值")?;
+    log_update(&format!("starting update to {}", release.tag_name));
     let mut port = port;
     let file = loop {
-        let (file, hash, proxied) = download_setup(&app, setup, port).await?;
+        let (file, hash, proxied) = match download_setup(&app, setup, port).await {
+            Ok(v) => v,
+            Err(e) if port != 0 => {
+                log_update(&format!("proxy download failed ({e}); retrying direct"));
+                port = 0;
+                continue;
+            }
+            Err(e) => {
+                log_update(&format!("download failed: {e}"));
+                return Err(e);
+            }
+        };
         if hash == expected {
             break file;
         }
         if !proxied {
+            log_update("sha256 mismatch on direct download");
             return Err("安装包 SHA-256 校验失败，更新已中止".into());
         }
+        log_update("sha256 mismatch over proxy; retrying direct");
         port = 0;
     };
     let path = file.into_temp_path();
     emit_update_progress(&app, "installing", 1.0, "正在启动安装程序…");
-    launch_installer(&path, &expected)?;
+    if let Err(e) = launch_installer(&path, &expected) {
+        log_update(&format!("launch_installer failed: {e}"));
+        return Err(e);
+    }
+    log_update(&format!("launched verified installer for {}", release.tag_name));
     path.keep().map_err(err)?;
     app.exit(0);
     Ok(Message {

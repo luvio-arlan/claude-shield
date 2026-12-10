@@ -367,7 +367,7 @@ private struct ShieldProxyNodePopover: View {
                 .padding(.horizontal, 12)
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
-                    VStack(spacing: 4) {
+                    LazyVStack(spacing: 4) {
                         ForEach(filteredNodes, id: \.self) { node in
                             ShieldProxyNodeRow(
                                 name: node,

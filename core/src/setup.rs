@@ -135,7 +135,19 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     if let Some(parent) = rc_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if fs::write(rc_path, updated).is_ok() {
+    let target = fs::canonicalize(rc_path).unwrap_or_else(|_| rc_path.to_path_buf());
+    let mode = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(&target).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644)
+        }
+        #[cfg(not(unix))]
+        {
+            0o644
+        }
+    };
+    if crate::fs_atomic::write_atomic(&target, updated.as_bytes(), mode).is_ok() {
         let label = if is_fish {
             "~/.config/fish/config.fish".to_string()
         } else {
@@ -314,23 +326,26 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
         .unwrap_or_default();
     let mut meta_dirty = false;
 
-    // Preserve Anthropic's native `~/.local/bin/claude` symlink target before atomically replacing the symlink.
+    // Preserve Anthropic's native `~/.local/bin/claude` symlink or binary before deploying our wrapper.
     let claude_bin_path = local_bin.join("claude");
     let mut preserved_symlink_target: Option<String> = None;
     if let Ok(lmeta) = fs::symlink_metadata(&claude_bin_path) {
-        if lmeta.file_type().is_symlink() && !is_shield_managed_wrapper(&claude_bin_path) {
-            if let Ok(raw_target) = fs::read_link(&claude_bin_path) {
-                let raw_str = raw_target.to_string_lossy().to_string();
-                let resolved = if raw_target.is_absolute() {
-                    raw_target
-                } else {
-                    local_bin.join(&raw_target)
-                };
-                if backup_meta.orig_claude_symlink.is_none() {
-                    backup_meta.orig_claude_symlink = Some(raw_str);
-                    meta_dirty = true;
+        if !is_shield_managed_wrapper(&claude_bin_path) {
+            if lmeta.file_type().is_symlink() {
+                if let Ok(raw_target) = fs::read_link(&claude_bin_path) {
+                    let raw_str = raw_target.to_string_lossy().to_string();
+                    let resolved = if raw_target.is_absolute() { raw_target } else { local_bin.join(&raw_target) };
+                    if backup_meta.orig_claude_symlink.is_none() {
+                        backup_meta.orig_claude_symlink = Some(raw_str);
+                        meta_dirty = true;
+                    }
+                    preserved_symlink_target = Some(resolved.to_string_lossy().to_string());
                 }
-                preserved_symlink_target = Some(resolved.to_string_lossy().to_string());
+            } else if lmeta.is_file() {
+                let bak = local_bin.join("shield-original-claude");
+                if !bak.exists() && fs::rename(&claude_bin_path, &bak).is_ok() {
+                    preserved_symlink_target = Some(bak.to_string_lossy().to_string());
+                }
             }
         }
     }

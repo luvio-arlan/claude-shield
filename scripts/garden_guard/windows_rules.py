@@ -388,6 +388,29 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
                 and "resolveToastTone" in _read(WIN_APP_SRC / "components" / "console" / "DashboardConsoleView.tsx"),
                 "Resolve MSIX Claude Desktop via AppModel API + HKCU repository registry (never relying solely on TrustedInstaller-locked WindowsApps read_dir), classify custom/Electron desktop processes accurately, and drive Windows console/radar/tray status from resolveShieldStatusPresentation.",
             ),
+            (
+                "WIN_V52_AEGIS_WFP_PARITY",
+                '"aegis_self_test"' not in win_aegis_tabs
+                and "smoke.is_some()" in win_aegis_tabs
+                and all(
+                    tok in _read(WIN_AEGIS_DIR / "win_guards.rs")
+                    for tok in (
+                        "add_FrameNavigationStarting",
+                        "add_NewWindowRequested",
+                        "add_PermissionRequested",
+                        "COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED",
+                        "purge_private_downloads",
+                    )
+                )
+                and "SystemBootEnvironmentInfo" in _read(WIN_FW_DIR / "win.rs")
+                and "SystemBootEnvironmentInfo" in _read(ROOT / "core" / "src" / "platform" / "windows" / "mod.rs")
+                and "authorize_mutation" in _read(WIN_FW_DIR / "pipe_server.rs")
+                and "NotifyIpInterfaceChange" in _read(WIN_FW_DIR / "service.rs")
+                and "SERVICE_CONFIG_FAILURE_ACTIONS" in _read(WIN_FW_DIR / "service.rs")
+                and "stripWfpWeight" in _read(WIN_APP_SRC / "state" / "firewallFormatter.ts")
+                and "复测中" in _read(WIN_APP_SRC / "types" / "helpers.ts"),
+                "Keep Windows Aegis content-tab self-test isolated, guard iframes/popups/permissions/completed-MoTW/private-download-purge, match immutable WFP BootIdentifier, authorize WFP pipe mutations, reconcile TUN adapters live, parse WFP [weight] rules, and render calm `复测中` on transient blips.",
+            ),
         ]
         for code, ok, fix in parity_checks:
             if not ok:

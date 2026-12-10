@@ -7,6 +7,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
+    Storage::FileSystem::SYNCHRONIZE,
     System::{Diagnostics::ToolHelp::*, Threading::*},
     UI::Shell::CommandLineToArgvW,
 };
@@ -78,9 +79,10 @@ pub fn is_aegis(pid: u32) -> bool {
         .is_some_and(|p| named(&p, "aegis.exe"))
 }
 pub fn stop_aegis(pid: u32) -> bool {
-    process(pid, PROCESS_TERMINATE).is_some_and(|p| {
+    process(pid, PROCESS_TERMINATE | SYNCHRONIZE).is_some_and(|p| {
         image(&p).is_some_and(|path| named(&path, "aegis.exe"))
             && unsafe { TerminateProcess(p.0, 1) } != 0
+            && unsafe { WaitForSingleObject(p.0, 2000) == WAIT_OBJECT_0 }
     })
 }
 
@@ -182,14 +184,15 @@ fn environment(pid: u32) -> Option<Vec<String>> {
         wide.truncate(read / 2);
         return wide.windows(2).any(|w| w == [0, 0]).then(|| crate::proc_audit::parse_win_env_block(&wide));
     }
-    // Fallback chunked read (4 KiB pages) if env region is smaller than guessed size.
+    // Fallback chunked read clamped to 4 KiB page boundaries so unaligned env_ptr never fails on adjacent unmapped pages.
     let mut chunked: Vec<u16> = Vec::new();
-    for page in 0..32usize {
+    let mut addr = env_ptr;
+    for _ in 0..32usize {
         let mut buf = [0u16; 2048];
         let mut n = 0usize;
-        let addr = env_ptr.checked_add(page * 4096)?;
+        let to_read = (4096 - (addr & 0xfff)).min(4096);
         let res = unsafe {
-            ReadProcessMemory(h.0, addr as *const std::ffi::c_void, buf.as_mut_ptr().cast(), 4096, &mut n)
+            ReadProcessMemory(h.0, addr as *const std::ffi::c_void, buf.as_mut_ptr().cast(), to_read, &mut n)
         };
         if res == 0 || n < 2 {
             break;
@@ -199,6 +202,7 @@ fn environment(pid: u32) -> Option<Vec<String>> {
         if chunked.windows(2).any(|w| w == [0, 0]) {
             return Some(crate::proc_audit::parse_win_env_block(&chunked));
         }
+        addr = addr.checked_add(words * 2)?;
     }
     None
 }
@@ -312,12 +316,12 @@ pub fn inspect_claude_processes_ports(ports: &[u16]) -> ClaudeProcessInspection 
             let envp = environment(e.th32ProcessID);
             let env_proxy_ok = envp
                 .as_ref()
-                .map(|e| e.is_empty() || crate::proc_audit::audit_proxy_env_entries_ports(e, ports).is_ok())
-                .unwrap_or(true);
+                .map(|e| !e.is_empty() && crate::proc_audit::audit_proxy_env_entries_ports(e, ports).is_ok())
+                .unwrap_or(false);
             let no_proxy_safe = envp
                 .as_ref()
-                .map(|e| !crate::proc_audit::has_dangerous_no_proxy_env(e))
-                .unwrap_or(true);
+                .map(|e| !e.is_empty() && !crate::proc_audit::has_dangerous_no_proxy_env(e))
+                .unwrap_or(false);
             r.desktop_proxy_bound &= ports
                 .iter()
                 .any(|p| args.contains(&format!("--proxy-server=http://127.0.0.1:{p}")))
@@ -330,7 +334,9 @@ pub fn inspect_claude_processes_ports(ports: &[u16]) -> ClaudeProcessInspection 
             r.desktop_webrtc_locked &= args
                 .iter()
                 .any(|a| a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
-        } else if name == "claude.exe" || path.as_deref().is_some_and(|p| cli(p, &args)) {
+        } else if matches!(name.as_str(), "claude.exe" | "shield-original-claude.exe")
+            || path.as_deref().is_some_and(|p| cli(p, &args))
+        {
             match environment(e.th32ProcessID) {
                 Some(envp) => {
                     if crate::proc_audit::is_custom_gateway_cli_env(&envp) {
@@ -370,16 +376,27 @@ pub fn find_all_claude_desktop_bundle_pids() -> Vec<String> {
     inspect_claude_processes_ports(&[]).desktop_pids
 }
 pub fn kill_pids(pids: &[String]) -> usize {
-    pids.iter()
+    let handles: Vec<Handle> = pids
+        .iter()
         .filter_map(|s| s.parse::<u32>().ok())
         .filter(|&pid| pid > 4 && pid != std::process::id())
-        .filter(|&pid| {
-            process(pid, PROCESS_TERMINATE).is_some_and(|h| {
-                let args = arguments(&h).unwrap_or_default();
-                image(&h)
-                    .is_some_and(|p| desktop(Some(&p), &args) || cli(&p, &args))
-                    && unsafe { TerminateProcess(h.0, 1) } != 0
-            })
+        .filter_map(|pid| {
+            let h = process(pid, PROCESS_TERMINATE | SYNCHRONIZE)?;
+            let args = arguments(&h).unwrap_or_default();
+            let p = image(&h)?;
+            if (desktop(Some(&p), &args) || cli(&p, &args))
+                && unsafe { TerminateProcess(h.0, 1) } != 0
+            {
+                Some(h)
+            } else {
+                None
+            }
         })
-        .count()
+        .collect();
+    for h in &handles {
+        unsafe {
+            WaitForSingleObject(h.0, 2000);
+        }
+    }
+    handles.len()
 }

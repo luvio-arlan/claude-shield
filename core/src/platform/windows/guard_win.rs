@@ -40,7 +40,15 @@ pub fn move_shortcuts(cfg: &ShieldConfig, restore: bool) -> io::Result<Vec<Strin
             if let Some(dir) = dst.parent() {
                 fs::create_dir_all(dir)?;
             }
-            fs::rename(&src, &dst)?;
+            if let Err(e) = fs::rename(&src, &dst) {
+                // Cross-volume Desktop/OneDrive folders cannot use fs::rename; fall back to copy + remove.
+                if e.raw_os_error() == Some(17) || e.kind() == io::ErrorKind::CrossesDevices {
+                    fs::copy(&src, &dst)?;
+                    fs::remove_file(&src)?;
+                } else {
+                    return Err(e);
+                }
+            }
             changed.push(dst.display().to_string());
         }
     }
@@ -196,9 +204,7 @@ pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
                     .ok()
                     .flatten()
                     .is_some()),
-        daily_patrol_enabled: fs::read_to_string(cfg.config_dir.join("daily_patrol_enabled"))
-            .map(|s| s.trim() == "1")
-            .unwrap_or(false),
+        daily_patrol_enabled: super::setup_win::is_daily_patrol_task_registered(cfg),
         gate_running: gate.running,
         gate_mode: gate.mode,
         pf_guard_configured: crate::aegis_install::is_real_home(cfg)
@@ -256,24 +262,27 @@ pub fn spawn_hardened_claude_desktop(
             return Err("保护通道尚未核验".into());
         }
         let existing = proc_win::inspect_claude_processes_ports(&[gate.gate_port]);
+        let active_dir = profiles::desktop_user_data_dir(cfg, &profiles::active_profile(cfg));
         if !existing.desktop_pids.is_empty() {
             let pid = existing.desktop_pid.as_deref().and_then(|s| s.parse().ok());
             if pid.is_none() || !existing.desktop_proxy_bound || !existing.desktop_bypass_locked
                 || !existing.desktop_quic_disabled || !existing.desktop_webrtc_locked {
                 return Err("检测到未受保护的 Claude 桌面版正在运行，请先关闭后再通过保护通道启动".into());
             }
-            let ok = pid.is_some_and(restore_desktop_window);
-            return Ok(LaunchDesktopOutcome {
-                ok, already_running: true, pid,
-                message: if ok { "已将受保护的 Claude 桌面版切至前台" } else { "受保护的 Claude 桌面版正在运行，未能将窗口切至前台" }.into(),
-            });
+            if pid.is_some_and(|p| desktop_pid_matches_space(cfg, p, active_dir.as_deref())) {
+                let ok = pid.is_some_and(restore_desktop_window);
+                return Ok(LaunchDesktopOutcome {
+                    ok, already_running: true, pid,
+                    message: if ok { "已将受保护的 Claude 桌面版切至前台" } else { "受保护的 Claude 桌面版正在运行，未能将窗口切至前台" }.into(),
+                });
+            }
+            let _ = crate::proc_audit::kill_live_claude_pids(&existing.desktop_pids);
         }
         let candidates = find_claude_desktop_candidates(&cfg.home_dir);
         if candidates.is_empty() {
             return Err("未检测到 Claude 桌面版".into());
         }
         ensure_desktop_locale_pin(cfg)?;
-        let active_dir = profiles::desktop_user_data_dir(cfg, &profiles::active_profile(cfg));
         let mut last_err = None;
         for exe in candidates {
             let mut cmd = Command::new(&exe);
@@ -312,4 +321,27 @@ pub fn spawn_hardened_claude_desktop(
         pid: None,
         message,
     })
+}
+
+fn desktop_pid_matches_space(cfg: &ShieldConfig, pid: u32, expected_dir: Option<&std::path::Path>) -> bool {
+    let Some(args) = proc_win::argv_of(pid) else {
+        return false;
+    };
+    let actual_dir = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--user-data-dir="))
+        .map(std::path::Path::new);
+    let dir_ok = match (expected_dir, actual_dir) {
+        (None, None) => true,
+        (Some(exp), Some(act)) => {
+            crate::platform::normalize_path_key(exp) == crate::platform::normalize_path_key(act)
+        }
+        _ => false,
+    };
+    if !dir_ok {
+        return false;
+    }
+    proc_win::env_lookup(pid, "TZ")
+        .flatten()
+        .is_some_and(|tz| tz == cfg.target_tz)
 }

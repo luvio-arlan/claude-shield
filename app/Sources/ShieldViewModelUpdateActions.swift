@@ -9,6 +9,7 @@ final class UpdateScheduleState {
     var lastAttemptAt: Date = .distantPast
     var isSilentCheckInFlight: Bool = false
     var updateOpID: UInt64 = 0
+    var lastAttemptedUpdate: AppUpdateInfo?
 
     func cancelAll() {
         upToDateResetTask?.cancel()
@@ -153,9 +154,14 @@ extension ShieldViewModel {
         }
     }
 
+    var retryableUpdate: AppUpdateInfo? {
+        availableUpdate ?? updateScheduler.lastAttemptedUpdate
+    }
+
     func performUpdate(_ info: AppUpdateInfo) {
         guard !updatePhase.isBusy else { return }
         updateScheduler.upToDateResetTask?.cancel()
+        updateScheduler.lastAttemptedUpdate = info
         updateScheduler.updateOpID &+= 1
         let opID = updateScheduler.updateOpID
         let proxyPort = snapshot.proxy_port
@@ -169,6 +175,7 @@ extension ShieldViewModel {
                 await MainActor.run {
                     self.recordSuccessfulUpdateCheck()
                     guard opID == self.updateScheduler.updateOpID else { return }
+                    self.updateScheduler.lastAttemptedUpdate = latest
                     self.dismissedUpdateVersion = nil
                     self.updatePhase = .downloading(latest, 0.0)
                 }
@@ -180,7 +187,9 @@ extension ShieldViewModel {
                     guard opID == self.updateScheduler.updateOpID else { return }
                     self.updatePhase = .available(resolved)
                     AppUpdateOverlayState.shared.dismiss()
-                    NSWorkspace.shared.open(resolved.htmlURL)
+                    if GitHubUpdater.isTrustedGitHubURL(resolved.htmlURL) {
+                        NSWorkspace.shared.open(resolved.htmlURL)
+                    }
                 }
                 return
             }
@@ -228,6 +237,7 @@ extension ShieldViewModel {
     }
 
     func openReleasePage(_ url: URL) {
+        guard GitHubUpdater.isTrustedGitHubURL(url) else { return }
         NSWorkspace.shared.open(url)
     }
 }

@@ -257,6 +257,7 @@ final class MihomoNodeSwitcher: ObservableObject {
                   !self.isSwitching else { return }
             switch decision.action {
             case "switch":
+                guard self.autoSwitchEnabled else { return }
                 if let target = decision.target, let country = resolvedCountry {
                     if let freshGroup = await selector(g.group), freshGroup.now != originNode {
                         return
@@ -313,6 +314,11 @@ final class MihomoNodeSwitcher: ObservableObject {
             currentNode = to
             vm?.showToast(msg)
             ShieldEventsStore.notifySystem(title: "Claude Shield 已自动换节点", body: msg)
+        }
+        if let monitor = vm?.mihomoMonitor {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                monitor.adoptCurrentRoute { cont.resume() }
+            }
         }
         vm?.refresh(force: true, mode: .full, resetPool: true)
         ShieldEventsStore.shared.refreshSummary()

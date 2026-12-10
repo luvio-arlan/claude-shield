@@ -576,23 +576,31 @@ pub fn extract_http_target_host_port(method: &str, target: &str, headers: &str) 
     if method.eq_ignore_ascii_case("CONNECT") {
         return parse_host_port(target, 443);
     }
-    if let Some((_, rest)) = target.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-        let default_port = if target.to_ascii_lowercase().starts_with("https://") {
-            443
-        } else {
-            80
-        };
-        return parse_host_port(authority, default_port);
-    }
-    for line in headers.lines().skip(1) {
+    let mut host_header: Option<&str> = None;
+    for line in headers.split("\r\n").skip(1) {
+        if line.is_empty() { break; }
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("host") {
-                return parse_host_port(v.trim(), 80);
+                if host_header.is_some() {
+                    return (String::new(), 80); // Reject duplicate Host headers
+                }
+                host_header = Some(v.trim());
             }
         }
     }
-    (String::new(), 80)
+    if let Some((_, rest)) = target.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        let default_port = if target.to_ascii_lowercase().starts_with("https://") { 443 } else { 80 };
+        let (u_host, u_port) = parse_host_port(authority, default_port);
+        if let Some(hdr) = host_header {
+            let (h_host, h_port) = parse_host_port(hdr, default_port);
+            if !h_host.eq_ignore_ascii_case(&u_host) || h_port != u_port {
+                return (String::new(), 80); // Reject Host conflicting with URI authority
+            }
+        }
+        return (u_host, u_port);
+    }
+    host_header.map(|h| parse_host_port(h, 80)).unwrap_or_else(|| (String::new(), 80))
 }
 
 /// Byte-safe rewrite of a plain HTTP proxy request's header block to force `Connection: close`
@@ -780,5 +788,8 @@ mod tests {
         let (m, r) = GateMode::from_persisted("\u{0}garbage");
         assert_eq!(m, GateMode::TrippedDrift);
         assert_eq!(r.as_deref(), Some("state_corrupt"));
+        assert_eq!(extract_http_target_host_port("GET", "http://a.com/", "GET http://a.com/ HTTP/1.1\r\nHost: a.com\r\nHost: b.com\r\n\r\n").0, "");
+        assert_eq!(extract_http_target_host_port("GET", "http://a.com/", "GET http://a.com/ HTTP/1.1\r\nHost: evil.com\r\n\r\n").0, "");
+        assert_eq!(extract_http_target_host_port("GET", "http://a.com/", "GET http://a.com/ HTTP/1.1\r\nHost: a.com\r\n\r\n"), ("a.com".into(), 80));
     }
 }

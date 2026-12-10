@@ -118,7 +118,7 @@ extension ShieldViewModel {
         let fallbackExpected = self.snapshot.expected_ip
 
         return await Task.detached(priority: .userInitiated) {
-            let gate = RustCoreBridge.fetchGate()
+            let gate = RustCoreBridge.fetchGate(resetPool: true)
             let currentIP: String = {
                 if let g = gate, !g.proxy_ip.isEmpty, g.proxy_ip != "无法连通" {
                     return g.proxy_ip
@@ -463,10 +463,12 @@ extension ShieldViewModel {
             let report = RustCoreBridge.ensureProtection()
             let gate = RustCoreBridge.fetchGateDaemonStatus()
             let aegis = RustCoreBridge.fetchAegisStatus()
+            let profiles = RustCoreBridge.fetchProfiles()
             await MainActor.run {
                 if let gate { self.gateStatus = gate }
-                if rev == self.profileRevision, !self.isMutatingProfile, let aegis {
-                    self.applyAegisStatus(aegis)
+                if rev == self.profileRevision, !self.isMutatingProfile {
+                    if let aegis { self.applyAegisStatus(aegis) }
+                    if let profiles, profiles != self.profileStore { self.profileStore = profiles }
                 }
                 self.refreshSystemURLRouterStatus()
                 if let report, report.configured, report.gate_running, !report.actions.isEmpty, self.isUIVisible {
@@ -502,16 +504,12 @@ extension ShieldViewModel {
 
     func controlGateDaemon(action: String, reason: String? = nil, toast: String? = nil) {
         if action != "open" && action != "open_auto" { gateClosedAt = Date() }
-        Task.detached(priority: .userInitiated) {
-            let updated = RustCoreBridge.controlGateDaemon(action: action, reason: reason)
-            await MainActor.run {
-                if let updated = updated {
-                    self.gateStatus = updated
-                }
-                if let toast = toast {
-                    self.showToast(toast)
-                }
-                self.auditDefensesImmediately()
+        GateControlQueue.shared.enqueue(action: action, reason: reason) { [weak self] updated in
+            Task { @MainActor in
+                guard let self else { return }
+                if let updated { self.gateStatus = updated }
+                if let toast { self.showToast(toast) }
+                if updated != nil { self.auditDefensesImmediately() }
             }
         }
     }
@@ -700,12 +698,16 @@ extension ShieldViewModel {
     }
 
     func refreshSystemURLRouterStatus() {
-        let active = SystemURLRouter.isDefaultForHTTPS()
-        if !active {
-            SystemURLRouter.snapshotCurrentDailyBrowserIfNeeded()
-        }
-        if isSystemURLRouterActive != active {
-            isSystemURLRouterActive = active
+        Task.detached(priority: .utility) {
+            let active = SystemURLRouter.isDefaultForHTTPS()
+            if !active {
+                SystemURLRouter.snapshotCurrentDailyBrowserIfNeeded()
+            }
+            await MainActor.run {
+                if self.isSystemURLRouterActive != active {
+                    self.isSystemURLRouterActive = active
+                }
+            }
         }
     }
 

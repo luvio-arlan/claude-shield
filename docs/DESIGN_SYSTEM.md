@@ -1,6 +1,6 @@
 # Claude Shield 桌面设计规范（BoardUI）
 
-> 适用于 macOS 菜单栏雷达、配置向导、控制台与 Aegis。唯一实现：`ShieldPalette.swift`（色彩 / 字号 / 圆角 / 动效）、`ShieldPrimitives.swift`（卡片、徽标、开关）、`ShieldButtons.swift`（按钮 / 液态玻璃），原样编译进 Aegis（`scripts/toolchain.sh`）。机械约束由 `scripts/garden_guard/ux_release_rules.py` 守护。
+> 适用于 macOS 菜单栏雷达、配置向导、控制台与 Aegis，并与 Windows BoardUI（`windows/app/src/styles/tokens.css`）保持语义令牌 1:1 对齐。macOS 唯一实现：`ShieldPalette.swift`、`AegisEmblem.swift`、`ShieldPrimitives.swift`、`ShieldButtons.swift`（原样编译进 Aegis，`scripts/toolchain.sh`）。机械约束由 `scripts/garden_guard/ux_release_rules.py` 与 `windows_rules.py` 守护。
 
 ## 1. 基础令牌
 
@@ -9,7 +9,7 @@
 | 圆角 | `ShieldRadius` | sheet 22 · card 18 · subcard 14 · control 10 · small 8 |
 | 字号 | `ShieldType` | 标题 24/20/17 圆体 · 正文 14 · 次级 13 · 说明 12；控制台最小 12pt，菜单栏最小 11pt |
 | 语义色 | `ShieldTone` | good 安全绿 · warn 琥珀 · danger 红 · info 钛灰蓝 · neutral 次级文字 |
-| 动效 | `ShieldMotion` / `ShieldGlass` | 悬停 0.15s · 开关 0.20s · 弹层 0.28s；玻璃按压 `interactiveSpring(0.26, 0.72)` |
+| 动效 | `ShieldMotion` / `ShieldGlassAppearance` | 悬停 0.15s · 开关 0.20s · 弹层 0.28s；玻璃按压 `interactiveSpring(0.26, 0.72)` |
 
 动画尊重「减弱动态效果」（`accessibilityReduceMotion`），玻璃尊重「降低透明度」（`accessibilityReduceTransparency`）；不做常驻动画，空闲零 CPU。
 

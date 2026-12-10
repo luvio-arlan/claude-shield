@@ -132,6 +132,13 @@ export function createMockBridge(): ShieldBridge {
       return telemetry;
     },
 
+    async get_cached_snapshot() {
+      return {
+        telemetry,
+        purity,
+      };
+    },
+
     async get_defenses() {
       return telemetry.defenses;
     },
@@ -268,6 +275,10 @@ export function createMockBridge(): ShieldBridge {
         gateStatus = { ...gateStatus, running: true, mode: "open", reason: null };
       }
       return gateStatus;
+    },
+
+    async set_auto_kill_on_breach({ enabled }) {
+      return enabled;
     },
 
     async get_firewall_status() {
@@ -653,6 +664,9 @@ export function createMockBridge(): ShieldBridge {
     async window_hide() {},
     async window_open_console() {},
     async window_open_launch_guard() {},
+    async get_launch_guard_context() {
+      return null;
+    },
 
     async get_wsl_bridge_status() {
       return {

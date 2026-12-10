@@ -28,7 +28,7 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 720, height: 480)
         window.collectionBehavior = [.fullScreenPrimary, .managed]
-        window.title = isPrivate ? "无痕 · Aegis" : "Aegis"
+        window.title = model.windowTitle(for: AegisStrings.current.newTabTitle)
         let host = NSHostingController(rootView: AegisBrowserView(model: model, guardian: guardian))
         host.sizingOptions = []
         host.safeAreaRegions = []
@@ -45,9 +45,15 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
 
     private func placeWindow(_ window: NSWindow, cascadeFrom previous: NSWindow?, persistFrame: Bool) {
         if let previous {
-            let origin = NSPoint(x: previous.frame.minX + 28, y: previous.frame.maxY - 28)
-            window.setFrame(NSRect(origin: .zero, size: previous.frame.size), display: false)
-            window.setFrameTopLeftPoint(origin)
+            let size = previous.frame.size
+            let screen = previous.screen ?? NSScreen.main ?? NSScreen.screens.first
+            var topLeft = NSPoint(x: previous.frame.minX + 28, y: previous.frame.maxY - 28)
+            if let vf = screen?.visibleFrame {
+                if topLeft.x + size.width > vf.maxX { topLeft.x = vf.minX + 28 }
+                if topLeft.y - size.height < vf.minY { topLeft.y = vf.maxY - 28 }
+            }
+            window.setFrame(NSRect(origin: .zero, size: size), display: false)
+            window.setFrameTopLeftPoint(topLeft)
             return
         }
         if !(persistFrame && window.setFrameUsingName("AegisMainWindow")),
@@ -70,6 +76,10 @@ final class AegisWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         model.guardian.onWindowBecameActive()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        AegisEngine.shared.releaseStandbyWebView()
     }
 }
 
@@ -109,7 +119,12 @@ enum AegisSession {
         guard let data = try? Data(contentsOf: sourceURL),
               let snap = try? JSONDecoder().decode(Snapshot.self, from: data) else { return [] }
         return snap.windows
-            .map { $0.compactMap { URL(string: $0) }.filter { ["http", "https"].contains($0.scheme?.lowercased() ?? "") } }
+            .map {
+                $0.compactMap { URL(string: $0) }.filter {
+                    ["http", "https"].contains($0.scheme?.lowercased() ?? "")
+                        && !AegisTab.isPrivateOrLoopbackHost($0.host ?? "")
+                }
+            }
             .filter { !$0.isEmpty }
     }
 

@@ -26,6 +26,7 @@ import { ShieldLatencyAreaCard } from "@/components/ui/DataCards";
 import { ShieldChip, ShieldSecondaryButton, ShieldSwitch } from "@/components/ui/ShieldPrimitives";
 import { ShieldSpaceSwitcher } from "@/components/ui/ShieldSelectors";
 import { toneBorderVar, toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
+import { UsageGuardAlertCard } from "./UsageGuardCards";
 
 function formatLastSwitchTime(ts: number): string {
   const date = new Date(ts * 1000);
@@ -45,7 +46,7 @@ export function DashboardRadarSection({
   const shield = useShield();
   const { snapshot, purity, profileStore, weeklySummary } = shield;
   const flags = computeTelemetryFlags(snapshot);
-  const status = resolveShieldStatusPresentation(snapshot, flags);
+  const status = resolveShieldStatusPresentation(snapshot, flags, shield.networkPhase);
   const heroTone = status.tone;
   const heroHeading = status.heroHeading;
   const heroChipText = status.heroChip;
@@ -164,6 +165,18 @@ export function DashboardRadarSection({
             )}
           </div>
 
+          {!flags.isSafe && activeProfile?.mihomo_node && (
+            <div className="pt-1">
+              <ShieldSecondaryButton
+                title={shield.isReconnectingNode ? "正在切回绑定节点…" : `切回绑定节点「${activeProfile.mihomo_node}」`}
+                icon={<ArrowLeftRight className="h-3.5 w-3.5" />}
+                isLoading={shield.isReconnectingNode}
+                height={30}
+                onClick={() => void shield.reconnectBoundNode()}
+              />
+            </div>
+          )}
+
           {weeklySummary?.last_node_switch_ts && (
             <div className="inline-flex items-center gap-1.5 text-[11.5px] font-medium" style={{ color: "var(--label-color)" }}>
               <ArrowLeftRight className="h-3 w-3" style={{ color: "var(--titanium-accent)" }} />
@@ -215,6 +228,8 @@ export function DashboardRadarSection({
           </div>
         )}
       </div>
+
+      <UsageGuardAlertCard />
 
       {/* Dual-Channel Exit Cards */}
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
@@ -349,7 +364,7 @@ export function DashboardRadarSection({
           },
           {
             icon: Sunrise,
-            title: "开机自启与每日体检",
+            title: d.daily_patrol_enabled ? "开机自启与每日体检" : "开机自动启动",
             subtitle: d.daily_patrol_enabled ? "登录静默守护 · 每日自动检测" : "登录自动启动系统托盘雷达",
             checked: shield.loginAutoStart,
             onToggle: () => void shield.toggleLoginAutoStart(),

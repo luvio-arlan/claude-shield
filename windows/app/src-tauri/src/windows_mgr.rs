@@ -1,6 +1,42 @@
 use crate::commands::{blocking, config, err, Reply};
 use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+#[derive(Default)]
+pub struct LaunchGuardState(pub Mutex<Option<LaunchGuardContext>>);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NavigateSectionPayload {
+    section: String,
+    first_run: bool,
+}
+
+fn prefers_dark_theme() -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            .ok();
+        key
+            .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme").ok())
+            .is_some_and(|v| v == 0)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn surface_bg_color() -> tauri::window::Color {
+    if prefers_dark_theme() {
+        tauri::window::Color(17, 18, 20, 255)
+    } else {
+        tauri::window::Color(247, 247, 245, 255)
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,10 +62,12 @@ pub struct LaunchGuardContext {
 
 fn show(app: &AppHandle, label: &str, query: &str) -> tauri::Result<WebviewWindow> {
     if let Some(window) = app.get_webview_window(label) {
-        let mut url = window.url()?;
-        if url.query() != Some(query) {
-            url.set_query(Some(query));
-            window.navigate(url)?;
+        if label != "console" && label != "launch-guard" {
+            let mut url = window.url()?;
+            if url.query() != Some(query) {
+                url.set_query(Some(query));
+                window.navigate(url)?;
+            }
         }
         window.unminimize()?;
         window.show()?;
@@ -38,7 +76,8 @@ fn show(app: &AppHandle, label: &str, query: &str) -> tauri::Result<WebviewWindo
     }
     let builder =
         WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("/?{query}").into()))
-            .title("Claude Shield");
+            .title("Claude Shield")
+            .background_color(surface_bg_color());
     match label {
         "console" => builder
             .inner_size(1120., 784.)
@@ -66,22 +105,43 @@ pub async fn window_open_console(
     section: Option<String>,
     is_first_run: Option<bool>,
 ) -> Reply<()> {
+    let sec = section.unwrap_or_else(|| "radar".into());
+    let first_run = is_first_run == Some(true);
     let query = url::form_urlencoded::Serializer::new(String::from("view=console"))
-        .append_pair("section", section.as_deref().unwrap_or("radar"))
-        .append_pair(
-            "firstRun",
-            if is_first_run == Some(true) { "1" } else { "0" },
-        )
+        .append_pair("section", &sec)
+        .append_pair("firstRun", if first_run { "1" } else { "0" })
         .finish();
-    blocking(move || show(&app, "console", &query).map(|_| ()).map_err(err)).await?
+    blocking(move || {
+        let existed = app.get_webview_window("console").is_some();
+        let window = show(&app, "console", &query).map_err(err)?;
+        if existed {
+            let _ = window.emit(
+                "navigate-section",
+                NavigateSectionPayload {
+                    section: sec,
+                    first_run,
+                },
+            );
+        }
+        Ok(())
+    })
+    .await?
+}
+#[tauri::command]
+pub async fn get_launch_guard_context(
+    state: tauri::State<'_, LaunchGuardState>,
+) -> Reply<Option<LaunchGuardContext>> {
+    Ok(state.0.lock().ok().and_then(|g| g.clone()))
 }
 #[tauri::command]
 pub async fn window_open_launch_guard(app: AppHandle, context: LaunchGuardContext) -> Reply<()> {
     blocking(move || {
-        let query = url::form_urlencoded::Serializer::new(String::from("view=launch-guard"))
-            .append_pair("context", &serde_json::to_string(&context).map_err(err)?)
-            .finish();
-        let window = show(&app, "launch-guard", &query).map_err(err)?;
+        if let Some(state) = app.try_state::<LaunchGuardState>() {
+            if let Ok(mut guard) = state.0.lock() {
+                *guard = Some(context.clone());
+            }
+        }
+        let window = show(&app, "launch-guard", "view=launch-guard").map_err(err)?;
         window.emit("launch-guard-context", context).map_err(err)
     })
     .await?

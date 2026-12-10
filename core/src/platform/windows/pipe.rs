@@ -125,6 +125,9 @@ impl Pipe {
             }
         }
     }
+    pub fn from_file(file: File, timeout: Duration) -> Self {
+        Self { file, deadline: Instant::now() + timeout }
+    }
     pub fn connect(name: &str, timeout: Duration) -> io::Result<Self> {
         let deadline = Instant::now() + timeout;
         loop {

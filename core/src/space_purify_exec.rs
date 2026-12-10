@@ -323,7 +323,28 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
     }
 }
 
-#[cfg(windows)] fn quiesce_claude_processes(cfg:&ShieldConfig)->u32{let live=is_aegis_running(cfg);crate::aegis_install::stop_running_aegis(cfg);let killed=crate::guard::kill_claude_sessions(cfg,true);(killed.killed_cli+killed.killed_desktop) as u32+u32::from(live&&!is_aegis_running(cfg))}
+#[cfg(windows)]
+fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
+    let live = is_aegis_running(cfg);
+    crate::aegis_install::stop_running_aegis(cfg);
+    let killed = crate::guard::kill_claude_sessions(cfg, true);
+    let total = (killed.killed_cli + killed.killed_desktop) as u32 + u32::from(live);
+    if total > 0 {
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < deadline {
+            if !is_aegis_running(cfg)
+                && crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty()
+                && crate::proc_audit::inspect_claude_processes(cfg.client_proxy_port())
+                    .active_cli_pids
+                    .is_empty()
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(120));
+        }
+    }
+    total
+}
 #[cfg(unix)] fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
     let mut signaled = 0u32;
     let desktop_pids = crate::proc_audit::find_all_claude_desktop_bundle_pids();

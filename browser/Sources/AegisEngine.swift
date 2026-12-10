@@ -398,6 +398,13 @@ final class AegisEngine {
         view.loadHTMLString("", baseURL: nil)
         warmWebView = view
         warmHasRules = (compiledRules != nil)
+        replenishTask?.cancel()
+        replenishTask = Task { @MainActor [weak self] in
+            // Reclaim idle standby WebContent XPC (~30-60 MB RAM) after 45s of single-tab browsing.
+            try? await Task.sleep(nanoseconds: 45_000_000_000)
+            guard let self, !Task.isCancelled, self.warmWebView === view else { return }
+            self.releaseStandbyWebView()
+        }
     }
 
     func releaseStandbyWebView() {

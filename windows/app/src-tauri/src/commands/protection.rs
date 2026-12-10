@@ -141,6 +141,11 @@ pub async fn usage_guard_action(action: String, arg: Option<String>) -> Reply<se
     })
     .await?
 }
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_auto_kill_on_breach(enabled: bool) -> Reply<bool> {
+    crate::watchers::set_auto_kill_on_breach(enabled);
+    Ok(enabled)
+}
 #[derive(Serialize)]
 pub struct FirewallOutcome {
     ok: bool,
@@ -152,6 +157,15 @@ pub async fn toggle_firewall(enable: bool, proxy_port: u16) -> Reply<FirewallOut
     blocking(move || {
         let mut cfg = config();
         cfg.proxy_port = proxy_port;
+        #[cfg(windows)]
+        if !enable && !pf_guard::pf_guard_status().launch_daemon_installed {
+            let status = pf_guard::pf_guard_status();
+            return FirewallOutcome {
+                ok: true,
+                message: "系统级防泄露未安装或已关闭".into(),
+                status,
+            };
+        }
         let toggle = || {
             if enable {
                 pf_guard::enable_pf_guard(&cfg)
@@ -162,7 +176,7 @@ pub async fn toggle_firewall(enable: bool, proxy_port: u16) -> Reply<FirewallOut
         let result = toggle();
         #[cfg(windows)]
         let result = result.or_else(|message| {
-            if !pf_guard::pf_guard_status().launch_daemon_installed {
+            if enable && !pf_guard::pf_guard_status().launch_daemon_installed {
                 crate::shell::start_firewall_service()?;
                 toggle()
             } else {
@@ -178,7 +192,9 @@ pub async fn toggle_firewall(enable: bool, proxy_port: u16) -> Reply<FirewallOut
                 && !status.pf_conf_hooked
                 && status.active_rules_count == 0
         };
-        let ok = result.is_ok() && matches && (!cfg!(windows) || status.launch_daemon_installed);
+        let ok = result.is_ok()
+            && matches
+            && (!cfg!(windows) || !enable || status.launch_daemon_installed);
         FirewallOutcome {
             ok,
             message: result.err().unwrap_or_else(|| status.note.clone()),

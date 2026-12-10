@@ -8,8 +8,8 @@ use crate::aegis_install::{find_aegis_app, find_embedded_aegis, sync_aegis_bundl
 use crate::config::ShieldConfig;
 use crate::desktop_locale::{ensure_desktop_locale_pin, DESKTOP_LOCALE_PINNED_ACTION};
 use crate::gate_ipc::{
-    ensure_gate_daemon_started, gate_plist_path, install_gate_launch_agent, query_gate_status_brief,
-    send_gate_control, ProxyGateStatus,
+    ensure_gate_daemon_started, install_gate_launch_agent, is_gate_launch_agent_installed,
+    query_gate_status_brief, send_gate_control, ProxyGateStatus,
 };
 use crate::setup::{write_executable, OAUTH_INTERCEPTOR_SCRIPT};
 use serde::{Deserialize, Serialize};
@@ -55,7 +55,7 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
         if !flag.exists() && fs::write(&flag, "1\n").is_ok() {
             actions.push("已默认开启 0ms 断线保护".to_string());
         }
-        if cfg.gate_keep_alive && !gate_plist_path(&cfg.home_dir).exists() && install_gate_launch_agent(cfg, true) {
+        if cfg.gate_keep_alive && !is_gate_launch_agent_installed(cfg) && install_gate_launch_agent(cfg, true) {
             actions.push("已部署断线保护常驻守护".to_string());
         }
         let before = query_gate_status_brief(cfg);
@@ -187,8 +187,40 @@ pub(crate) fn sync_core_binary(cfg: &ShieldConfig, app_bundle: Option<&Path>) ->
 }
 
 #[cfg(not(unix))]
-pub(crate) fn sync_core_binary(_cfg: &ShieldConfig, _app_bundle: Option<&Path>) -> Result<bool, String> {
-    Ok(false)
+pub(crate) fn sync_core_binary(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Result<bool, String> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = app_bundle {
+        candidates.push(dir.join("claude-shield-core.exe"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("claude-shield-core.exe"));
+        }
+    }
+    if crate::aegis_install::is_real_home(cfg) {
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            candidates.push(std::path::PathBuf::from(pf).join("Claude Shield/claude-shield-core.exe"));
+        }
+    }
+    let Some(src) = candidates.into_iter().find(|p| p.is_file()) else {
+        return Ok(false);
+    };
+    let local_bin = cfg.home_dir.join(".local/bin");
+    let dst = local_bin.join("claude-shield-core.exe");
+    if let (Ok(cs), Ok(cd)) = (fs::canonicalize(&src), fs::canonicalize(&dst)) {
+        if cs == cd {
+            return Ok(false);
+        }
+    }
+    if dst.is_file() && fs::read(&src).ok() == fs::read(&dst).ok() {
+        return Ok(false);
+    }
+    fs::create_dir_all(&local_bin)
+        .map_err(|e| format!("无法创建 {}: {}", local_bin.display(), e))?;
+    let bytes = fs::read(&src).map_err(|e| format!("读取安全核心引擎失败: {}", e))?;
+    crate::fs_atomic::write_atomic(&dst, &bytes, 0o755)
+        .map_err(|e| format!("同步 ~/.local/bin/claude-shield-core.exe 失败: {}", e))?;
+    Ok(true)
 }
 
 /// Pauses owned by a node switch, space switch, exit probe, or space purify. Unlike trips,

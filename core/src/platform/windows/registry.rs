@@ -127,6 +127,47 @@ fn write(key: &str, name: &str, value: Option<&Value>) -> io::Result<()> {
         }
     }
 }
+pub fn update_path_prepend(cfg: &ShieldConfig, segment: &str) -> io::Result<()> {
+    if !crate::aegis_install::is_real_home(cfg) {
+        return Ok(());
+    }
+    let old = read("Environment", "Path")?.unwrap_or(Value { kind: 2, text: String::new() });
+    let mut parts: Vec<&str> = old
+        .text
+        .split(';')
+        .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case(segment))
+        .collect();
+    parts.insert(0, segment);
+    let next = Value { kind: old.kind, text: parts.join(";") };
+    if old != next {
+        write("Environment", "Path", Some(&next))?;
+    }
+    Ok(())
+}
+
+pub fn remove_path_segment(cfg: &ShieldConfig, segment: &str) -> io::Result<()> {
+    if !crate::aegis_install::is_real_home(cfg) {
+        return Ok(());
+    }
+    let Some(old) = read("Environment", "Path")? else {
+        return Ok(());
+    };
+    let parts: Vec<&str> = old
+        .text
+        .split(';')
+        .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case(segment))
+        .collect();
+    let next = Value { kind: old.kind, text: parts.join(";") };
+    if old != next {
+        write("Environment", "Path", Some(&next))?;
+    }
+    let bak = cfg.config_dir.join("backup/registry/Environment/Path.json");
+    let applied = bak.with_extension("applied");
+    let _ = std::fs::remove_file(&applied);
+    let _ = std::fs::remove_file(&bak);
+    Ok(())
+}
+
 pub fn update(cfg: &ShieldConfig, key: &str, name: &str, value: Value) -> io::Result<()> {
     if !crate::aegis_install::is_real_home(cfg) {
         return Err(io::ErrorKind::PermissionDenied.into());

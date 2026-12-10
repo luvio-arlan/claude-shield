@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 #[cfg(windows)]
-pub use crate::platform::windows::ipc_win::{install_gate_launch_agent, remove_gate_launch_agent, resolve_core_binary_for_daemon};
+pub use crate::platform::windows::ipc_win::{
+    install_gate_launch_agent, is_gate_launch_agent_installed, remove_gate_launch_agent,
+    resolve_core_binary_for_daemon,
+};
 #[cfg(windows)]
 pub(crate) use crate::platform::windows::ipc_win::{enable_tcp_keepalive, ipc_roundtrip};
 
@@ -396,6 +399,11 @@ pub fn ensure_gate_open_after_verified_exit(cfg: &ShieldConfig, reason: &str) ->
 
 pub fn gate_plist_path(home_dir: &Path) -> PathBuf {
     home_dir.join("Library/LaunchAgents").join(GATE_AGENT_PLIST)
+}
+
+#[cfg(unix)]
+pub fn is_gate_launch_agent_installed(cfg: &ShieldConfig) -> bool {
+    gate_plist_path(&cfg.home_dir).exists()
 }
 
 #[cfg(unix)]

@@ -170,18 +170,25 @@ final class SpaceTransition: ObservableObject {
         if let store { vm?.profileStore = store }
         phase = ok ? .succeeded : .failed
         detail = message
-        endQuietTransition()
         let sameExit = !fromExpectedIP.isEmpty && fromExpectedIP != "未配置" && fromExpectedIP == target?.expected_ip
         if ok && !sameExit { vm?.purity = nil }
-        vm?.refresh(force: true, mode: .full, resetPool: true)
-        if ok { vm?.refreshPurity(silent: true) }
-        reloadVerifiedTimes()
-        if ok {
-            hideTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_600_000_000)
-                guard !Task.isCancelled else { return }
-                SpaceTransition.shared.dismiss()
+        let complete = { @MainActor in
+            self.endQuietTransition()
+            self.vm?.refresh(force: true, mode: .full, resetPool: true)
+            if ok { self.vm?.refreshPurity(silent: true) }
+            self.reloadVerifiedTimes()
+            if ok {
+                self.hideTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    guard !Task.isCancelled else { return }
+                    SpaceTransition.shared.dismiss()
+                }
             }
+        }
+        if let monitor = vm?.mihomoMonitor {
+            monitor.adoptCurrentRoute { Task { @MainActor in complete() } }
+        } else {
+            complete()
         }
     }
 

@@ -8,6 +8,32 @@ struct LiveExitState: Equatable {
     var lastUpstreamKickAt: Date = .distantPast
 }
 
+final class GateControlQueue: @unchecked Sendable {
+    static let shared = GateControlQueue()
+    private let queue = DispatchQueue(label: "com.local.claude.shield.gate-control", qos: .userInitiated)
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+
+    func enqueue(action: String, reason: String?, completion: (@Sendable (ProxyGateStatusModel?) -> Void)? = nil) {
+        let isOpen = (action == "open" || action == "open_auto")
+        let expectedGen: UInt64 = lock.withLock {
+            if !isOpen { generation &+= 1 }
+            return generation
+        }
+        queue.async {
+            if isOpen {
+                let current = self.lock.withLock { self.generation }
+                if current != expectedGen {
+                    completion?(nil)
+                    return
+                }
+            }
+            let updated = RustCoreBridge.controlGateDaemon(action: action, reason: reason)
+            completion?(updated)
+        }
+    }
+}
+
 final class GateWatchPump: @unchecked Sendable {
     static let shared = GateWatchPump()
     private let lock = NSLock()

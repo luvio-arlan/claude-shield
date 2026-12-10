@@ -53,6 +53,7 @@ pub enum ChromeCommand {
     GoBack,
     GoForward,
     Reload,
+    Stop,
     Navigate { input: String },
     ToggleBookmark,
     ShowDownloads,
@@ -315,15 +316,16 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
   const findInput = document.getElementById('find-input');
   const toolbarTitles = {toolbar_titles};
 
+  let isLoadingNow = false;
   document.getElementById('new-tab-btn').onclick = () => send({{ cmd: 'new_tab' }});
   document.getElementById('btn-back').onclick = () => send({{ cmd: 'go_back' }});
   document.getElementById('btn-fwd').onclick = () => send({{ cmd: 'go_forward' }});
-  document.getElementById('btn-reload').onclick = () => send({{ cmd: 'reload' }});
+  document.getElementById('btn-reload').onclick = () => send({{ cmd: isLoadingNow ? 'stop' : 'reload' }});
   document.getElementById('btn-bookmark').onclick = () => send({{ cmd: 'toggle_bookmark' }});
   document.getElementById('btn-private').onclick = () => send({{ cmd: 'new_private_window' }});
   document.getElementById('btn-downloads').onclick = () => send({{ cmd: 'show_downloads' }});
   document.getElementById('btn-settings').onclick = () => send({{ cmd: 'toggle_settings' }});
-  document.getElementById('shield-badge').onclick = () => send({{ cmd: 'recheck_exit' }});
+  document.getElementById('shield-badge').onclick = () => send({{ cmd: 'toggle_settings' }});
   document.getElementById('space-pill').onclick = () => send({{ cmd: 'open_console' }});
   document.getElementById('find-next').onclick = () => send({{ cmd: 'find', query: findInput.value, backwards: false }});
   document.getElementById('find-prev').onclick = () => send({{ cmd: 'find', query: findInput.value, backwards: true }});
@@ -380,10 +382,11 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
     if (document.activeElement !== omnibox) {{
       omnibox.value = state.active_url || '';
     }}
+    isLoadingNow = !!state.is_loading;
     document.getElementById('btn-back').disabled = !state.can_go_back;
     document.getElementById('btn-fwd').disabled = !state.can_go_forward;
     document.getElementById('btn-reload').textContent = state.is_loading ? '✕' : '↻';
-    document.getElementById('btn-reload').title = text('刷新 (Ctrl+R)', 'Reload (Ctrl+R)');
+    document.getElementById('btn-reload').title = state.is_loading ? text('停止加载', 'Stop loading') : text('刷新 (Ctrl+R)', 'Reload (Ctrl+R)');
     document.getElementById('lock-icon').textContent = state.is_secure ? '🔒' : '○';
     document.getElementById('lock-icon').title = state.is_secure ? text('HTTPS 安全连接', 'Secure HTTPS connection') : text('无 HTTPS 连接', 'No HTTPS connection');
     document.getElementById('btn-bookmark').textContent = state.is_bookmarked ? '★' : '☆';

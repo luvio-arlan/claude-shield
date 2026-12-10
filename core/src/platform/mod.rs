@@ -6,7 +6,9 @@
 //! sockets, WFP instead of pf — so one Rust core serves both platforms with zero fake-green
 //! status on either.
 
-use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -146,20 +148,6 @@ pub fn create_private_new(path: &Path, mode: u32) -> io::Result<File> {
         let _ = mode;
         windows::fs_win::open_private(path, true, false)
     }
-}
-
-/// Build an owner-only create/truncate/write `OpenOptions` for the current platform.
-pub fn private_write_options(mode: u32) -> OpenOptions {
-    let mut opts = OpenOptions::new();
-    opts.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(mode);
-    }
-    #[cfg(windows)]
-    let _ = mode;
-    opts
 }
 
 /// Apply owner-only permissions: `chmod` on Unix, current-user DACL on Windows.

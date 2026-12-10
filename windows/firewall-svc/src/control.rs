@@ -119,3 +119,17 @@ pub fn restore() -> Result<(), String> {
     )
     .map(|_| ())
 }
+
+/// Re-apply saved WFP rules only when active protection drifted (e.g. TUN adapter LUID changed).
+pub fn reconcile_tunnels() -> Result<(), String> {
+    let Some(saved) = config::load()? else {
+        return Ok(());
+    };
+    let spec = config::spec(&saved)?;
+    let engine = Engine::open()?;
+    let verified = engine.transaction(true, || Ok(engine.inspect(Some(&spec))?.verified))?;
+    if verified {
+        return Ok(());
+    }
+    execute(saved, false).map(|_| ())
+}

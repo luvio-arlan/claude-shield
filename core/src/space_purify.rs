@@ -188,7 +188,7 @@ pub fn scan_headline(grade: &str, tier1: u32, tier2: u32, env_warnings: u32) -> 
 /// can never touch Space A or arbitrary user directories.
 pub fn allowed_roots_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    #[cfg(windows)] let aegis_profile=cfg.config_dir.join("aegis/profiles").join(&profile.id);
+    #[cfg(windows)] let aegis_profile = cfg.config_dir.join("aegis/profiles").join(&profile.id);
     #[cfg(unix)] let aegis_profile = cfg
         .home_dir
         .join("Library/Application Support/Aegis/profiles")
@@ -196,20 +196,49 @@ pub fn allowed_roots_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) 
     roots.push(aegis_profile);
 
     if profile.is_primary {
-        #[cfg(windows)] {
-            roots.push(crate::platform::windows::app_data(&cfg.home_dir, false));
-            roots.push(crate::platform::windows::app_data(&cfg.home_dir, true));
+        #[cfg(windows)]
+        {
+            let roaming = crate::platform::windows::app_data(&cfg.home_dir, false);
+            let local = crate::platform::windows::app_data(&cfg.home_dir, true);
+            roots.push(roaming.join("Claude"));
+            roots.push(local.join("AnthropicClaude"));
+            roots.push(local.join("claude-cli-nodejs"));
+            roots.extend(crate::platform::windows::purify_win::primary_desktop_aux_paths(&cfg.home_dir));
+            for ide in ["Code", "Cursor", "Windsurf"] {
+                roots.push(roaming.join(ide).join("User/globalStorage/anthropic.claude-code"));
+            }
         }
-        roots.push(cfg.home_dir.join("Library/Application Support/Claude"));
-        roots.push(cfg.home_dir.join("Library/Application Support/Claude-3p"));
-        roots.push(cfg.home_dir.join("Library/Application Support/Aegis"));
-        roots.push(cfg.home_dir.join("Library/Caches"));
-        roots.push(cfg.home_dir.join("Library/HTTPStorages"));
-        roots.push(cfg.home_dir.join("Library/Logs"));
-        roots.push(cfg.home_dir.join("Library/Preferences"));
-        roots.push(cfg.home_dir.join("Library/Saved Application State"));
+        #[cfg(unix)]
+        {
+            for rel in [
+                "Library/Application Support/Claude",
+                "Library/Application Support/Claude-3p",
+                "Library/Application Support/Aegis",
+                "Library/Application Support/CrashReporter",
+                "Library/Caches",
+                "Library/HTTPStorages",
+                "Library/Logs/Claude",
+                "Library/Logs/Claude-3p",
+                "Library/Preferences",
+                "Library/Saved Application State",
+                ".cache/claude",
+                ".cache/claude-cli-nodejs",
+                ".local/state/claude",
+            ] {
+                roots.push(cfg.home_dir.join(rel));
+            }
+            for ide in ["Code", "Cursor", "Windsurf"] {
+                roots.push(
+                    cfg.home_dir
+                        .join("Library/Application Support")
+                        .join(ide)
+                        .join("User/globalStorage/anthropic.claude-code"),
+                );
+            }
+        }
         roots.push(cfg.home_dir.join(".claude"));
-        roots.push(cfg.home_dir.clone());
+        roots.push(cfg.home_dir.join(".claude.json"));
+        roots.extend(claude_json_backup_paths(&cfg.home_dir));
     } else {
         roots.push(cfg.config_dir.join("profiles").join(&profile.id));
         #[cfg(unix)]
@@ -341,13 +370,25 @@ impl SafePurifyTarget {
         let parent = candidate
             .parent()
             .ok_or_else(|| "目标路径缺少父目录".to_string())?;
+        let file_name = candidate
+            .file_name()
+            .ok_or_else(|| "目标路径缺少文件名".to_string())?;
         let canon_parent = canonicalize_nearest_existing(parent)
             .ok_or_else(|| "无法校验目标路径的规范父目录".to_string())?;
+        let canon_candidate = canon_parent.join(file_name);
 
         let mut allowed = false;
         for root in allowed_roots {
-            if let Some(canon_root) = canonicalize_nearest_existing(root) {
-                if canon_parent == canon_root || canon_parent.starts_with(&canon_root) {
+            let canon_root = root
+                .parent()
+                .and_then(canonicalize_nearest_existing)
+                .and_then(|p| root.file_name().map(|n| p.join(n)))
+                .or_else(|| canonicalize_nearest_existing(root));
+            if let Some(canon_root) = canon_root {
+                if canon_candidate == canon_root
+                    || canon_parent == canon_root
+                    || canon_parent.starts_with(&canon_root)
+                {
                     allowed = true;
                     break;
                 }
@@ -662,5 +703,24 @@ mod tests {
         assert!(!is_valid_uuid("../etc/passwd"));
         assert!(!is_valid_uuid("6a3e615c;rm -rf /"));
         assert!(!is_valid_uuid("short"));
+    }
+
+    #[test]
+    fn primary_purify_roots_never_expose_arbitrary_home_subtrees() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let home = std::env::temp_dir().join(format!("cs-purify-jail-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::write(home.join(".claude.json"), b"{}").unwrap();
+        let cfg = ShieldConfig::from_home(home.clone());
+        let primary = crate::profiles::active_profile(&cfg);
+        let roots = allowed_roots_for_profile(&cfg, &primary);
+        assert!(SafePurifyTarget::resolve(&roots, home.join(".ssh")).is_err());
+        assert!(SafePurifyTarget::resolve(&roots, home.join(".ssh/id_ed25519")).is_err());
+        assert!(SafePurifyTarget::resolve(&roots, home.join("Documents")).is_err());
+        assert!(SafePurifyTarget::resolve(&roots, cfg.config_dir.join("profiles/id-other")).is_err());
+        assert!(SafePurifyTarget::resolve(&roots, home.join(".claude.json")).is_ok());
+        assert!(SafePurifyTarget::resolve(&roots, home.join(".claude")).is_ok());
+        let _ = fs::remove_dir_all(&home);
     }
 }

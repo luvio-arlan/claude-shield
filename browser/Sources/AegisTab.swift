@@ -36,7 +36,7 @@ final class AegisTabProgress: ObservableObject {
 final class AegisTab: NSObject, ObservableObject, Identifiable {
     let id = UUID()
     let progressModel = AegisTabProgress()
-    @Published var title = "新标签页"
+    @Published var title = AegisStrings.current.newTabTitle
     @Published private(set) var url: URL?
     @Published var isLoading = false
     @Published var canGoBack = false
@@ -66,12 +66,13 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
 
     init(url: URL?, host: AegisTabHost?, deferred: Bool = false) {
         self.host = host
-        self.isStartPage = (url == nil)
+        let blockedDeferred = deferred && url.map { Self.isPrivateOrLoopbackHost($0.host ?? "") } == true
+        self.isStartPage = (url == nil) || blockedDeferred
         super.init()
-        if let url {
+        if let url, !blockedDeferred {
             self.url = url
             self.title = url.host ?? url.absoluteString
-            if deferred, !Self.isPrivateOrLoopbackHost(url.host ?? "") {
+            if deferred {
                 self.pendingURL = url
                 self.isDeferredLoad = true
             } else {
@@ -86,7 +87,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         self.opener = opener
         self.isStartPage = false
         super.init()
-        title = "正在打开…"
+        title = AegisStrings.current.openingTabTitle
         let frame = host?.contentFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 760)
         let view = WKWebView(frame: frame, configuration: popupConfiguration)
         AegisEngine.shared.trackPopupWebView(view)
@@ -386,7 +387,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
 
     var sessionURL: URL? { pendingURL ?? url }
 
-    static func isPrivateOrLoopbackHost(_ host: String) -> Bool {
+    nonisolated static func isPrivateOrLoopbackHost(_ host: String) -> Bool {
         let clean = host
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -413,7 +414,8 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
             return false
         }
         var addr6 = in6_addr()
-        if inet_pton(AF_INET6, clean, &addr6) == 1 {
+        let v6Clean = clean.split(separator: "%", maxSplits: 1).first.map(String.init) ?? clean
+        if inet_pton(AF_INET6, v6Clean, &addr6) == 1 {
             let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
             if bytes.allSatisfy({ $0 == 0 }) { return true }
             if bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true }

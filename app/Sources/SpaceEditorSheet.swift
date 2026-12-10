@@ -218,7 +218,11 @@ struct SpaceEditorSheet: View {
                 presented.value = true
             }
         }
-        .onChange(of: resolvedGroup) { _ in invalidateMeasurement() }
+        .onChange(of: resolvedGroup) { _ in
+            if !isDetecting.value {
+                invalidateMeasurement()
+            }
+        }
     }
 
     private func heightReader<K: PreferenceKey>(_ key: K.Type) -> some View where K.Value == CGFloat {

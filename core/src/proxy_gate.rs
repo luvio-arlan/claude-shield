@@ -322,9 +322,7 @@ impl GateRuntime {
     }
 
     pub fn record_audit(&self, host: &str, port: u16, protocol: &'static str, action: &'static str) {
-        // Local proxy unreachable. NOT "allowed" for health: the local proxy answers `200`
-        // before dialing the node, so only the node's first byte proves recovery.
-        if action == "upstream_error" {
+        if action == "upstream_error" && is_claude_service_host(host) {
             self.note_upstream_error();
         }
         push_audit(&self.audit_log, MAX_AUDIT_ENTRIES, host, port, protocol, action);
@@ -484,8 +482,12 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
                 relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty()).await;
             }
             Some(Err(err)) => {
+                let local_err = crate::gate_supervisor::is_local_backend_connect_error(&err);
+                if local_err {
+                    rt.note_upstream_error();
+                }
                 rt.record_audit(&host, port, "CONNECT", "upstream_error");
-                if crate::gate_supervisor::is_local_backend_connect_error(&err) {
+                if local_err {
                     crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
                 } else if err.contains("上游代理提前关闭连接") {
                     rt.supervisor_wake().notify_one();
@@ -508,6 +510,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             None => { rt.inc_fail_closed(); abort_tcp_stream(client); return; }
             Some(Ok(Ok(s))) => s,
             _ => {
+                rt.note_upstream_error();
                 rt.record_audit(&host, port, "HTTP", "upstream_error");
                 crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
                 write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
@@ -605,8 +608,12 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
             relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty()).await;
         }
         Some(Err(err)) => {
+            let local_err = crate::gate_supervisor::is_local_backend_connect_error(&err);
+            if local_err {
+                rt.note_upstream_error();
+            }
             rt.record_audit(&host, port, "SOCKS5", "upstream_error");
-            if crate::gate_supervisor::is_local_backend_connect_error(&err) {
+            if local_err {
                 crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
             } else if err.contains("上游代理提前关闭连接") {
                 rt.supervisor_wake().notify_one();

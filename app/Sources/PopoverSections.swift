@@ -192,7 +192,7 @@ extension ShieldPopoverView {
 
             compactToggleRow(
                 icon: "sunrise.fill",
-                title: "开机自启与每日体检",
+                title: "开机自动启动",
                 isOn: vm.loginAutoStart
             ) {
                 withAnimation(ShieldMotion.snappySpring) {

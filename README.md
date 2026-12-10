@@ -11,7 +11,7 @@
 ## 架构概览
 
 ```text
-Claude Desktop / Claude Code CLI / Aegis (WebKit)
+Claude Desktop / Claude Code CLI / Aegis (WebKit · WebView2)
         │  (en-US · 目标时区 · 独立过程组 / 数据容器 · 无 WebRTC)
         ▼
   0ms Fail-Closed 本地闸门 (127.0.0.1:17897 · 16 KiB TLS 对齐缓冲 · 漂移即 TCP RST)
@@ -20,15 +20,15 @@ Claude Desktop / Claude Code CLI / Aegis (WebKit)
         └──▶ macOS pf / Windows WFP 内核防旁路 ──▶ 放行前阻断全球 IPv6 / QUIC / WebRTC / 明文 DNS 旁路
 ```
 
-## 核心能力（macOS Apple Silicon & Windows x64）
+## 核心能力（macOS Apple Silicon & Windows x64 双端同等体验）
 
 | 模块 | 实现 | 说明 |
 |---|---|---|
-| **0ms Fail-Closed 出口闸门** | Rust Tokio 单线程反应堆 | 启动前与唤醒后强制核验出口；路由漂移或休眠切换时 `SO_LINGER(1,0)` 毫秒级断流，兼顾实时语音 WebSocket 低抖动与零泄漏。 |
-| **内核级协议防旁路** | macOS `pf` / Windows WFP 服务 | 在放行前拦截全局 IPv6、用户态 QUIC（UDP/443）、WebRTC STUN/TURN 与物理网卡 DoH/DNS 旁路，规则透明可查、支持一键无损还原。 |
-| **Aegis 独立沙箱浏览器** | WebKit (macOS) / WebView2 (Win) | 单一引擎零 JS 注入：引擎级时区覆盖、系统级语言锁定、强制绑定闸门、本地防探测拦截器，按工作区隔离 Cookie 与无痕容器。 |
-| **多工作区与环境重置** | Rust 原子写入 + 独立工作区 | 独立管理桌面端、CLI 与浏览器工作区（支持串行切换与共用出口）；环境重置清理历史缓存并保留 `CLAUDE.md` / `skills/` 等个人资产。 |
-| **网络体检与双端自动更新** | 4 源加权 + Hampel-MAD RTT | 出口质量体检与双通道 EDNS 泄露验证；双端本地进程与调用频次自查（API Key 自动放行）；GitHub Releases SHA-256 校验自动更新。 |
+| **0ms Fail-Closed 出口闸门** | Rust Tokio 单线程反应堆 | 启动前与唤醒后强制核验出口，单调代次防竞态；路由漂移或休眠切换时 `SO_LINGER(1,0)` 毫秒级断流，兼顾实时语音 WebSocket 低抖动与零泄漏。 |
+| **内核级协议防旁路** | macOS `pf` / Windows WFP 服务 | 放行前阻断全局 IPv6、QUIC（UDP/443）、WebRTC STUN/TURN 与物理网卡 DoH/DNS 旁路；Windows 支持 TUN 网卡热变更自动对齐与崩溃自愈，一键无损还原。 |
+| **Aegis 独立沙箱浏览器** | WebKit (macOS) / WebView2 (Win) | 单一引擎零 JS 注入：原生时区锁定、语言锁定、强制绑定闸门、iframe/弹窗/权限/本地端口防探测与无痕自动清理，按工作区隔离登录态与缓存。 |
+| **多工作区与环境重置** | Rust 原子事务 + 独立工作区 | 双端一致的事务式空间切换与自动回滚、同地区劣化自动换节点与一键切回绑定节点；环境重置严格收敛目录边界并保留 `CLAUDE.md` / `skills/` 个人资产。 |
+| **轻量极速与双端自动更新** | 缓存秒开 + 4 源 Hampel-MAD RTT | 瞬态抖动温和复测、控制台按需分包懒加载与托盘缓存秒开；本地进程与调用频次自查（API Key 放行）；GitHub Releases SHA-256 校验与直连容灾自动更新。 |
 
 ## 能力边界：只做一件事——本地网络与运行环境配置
 
@@ -44,15 +44,15 @@ Claude Desktop / Claude Code CLI / Aegis (WebKit)
 > macOS 源码构建需 Rust 与 Xcode 命令行工具，Windows x64 构建需 Rust、pnpm 与 NSIS（见 `windows/installer/build-release.ps1`；`mobile/` 已冻结归档）。
 
 ```bash
-./scripts/check.sh              # 统一质量门禁（Guardrails / Rust clippy & tests / Swift typecheck）
+./scripts/check.sh              # 统一门禁（AI 护栏 / Rust clippy & tests / Swift / Windows UI lint & tests）
 ./scripts/dev-reload.sh         # 本机编译并热重载 macOS 应用
 
 claude-shield detect            # 检测本地出口、端口与时区配置
 claude-shield purity            # 出口质量与双通道 DNS / IPv6 旁路体检
 claude-shield patrol            # 全链路巡检与环境自愈
 claude-shield purify [--apply]  # 工作区残留扫描 / 环境重置
-claude-shield-core usage-guard  # 本地进程与调用频次自查
-claude-shield pf-guard status   # 内核防旁路锚点规则状态
+claude-shield usage-guard       # 本地进程与调用频次自查
+claude-shield pf-guard status   # 内核防旁路锚点 / WFP 规则状态
 claude-shield profile list      # 多工作区配置查看
 claude-shield run -- <命令>     # 在 0ms 闸门与隔离环境下运行任意工具
 ```

@@ -250,9 +250,11 @@ final class SetupWizardState: ObservableObject {
         let hideOrig = hideOriginal
         let autoStart = vm.loginAutoStart
         let patrol = enableDailyPatrol
+        let blockTelemetry = vm.gateStatus?.telemetry_block_enabled ?? true
         isSavingPreferences = true
 
         Task.detached(priority: .userInitiated) {
+            let keepAlive = RustCoreBridge.isGateKeepAliveEnabled()
             let report = RustCoreBridge.runSetup(
                 ip: ip,
                 port: port,
@@ -260,6 +262,9 @@ final class SetupWizardState: ObservableObject {
                 hideOriginal: hideOrig,
                 autostart: autoStart,
                 patrol: patrol,
+                gateKeepAlive: keepAlive,
+                gateBlockTelemetry: blockTelemetry,
+                oauthBrowserMode: nil,
                 appPath: appPath
             )
             await MainActor.run {

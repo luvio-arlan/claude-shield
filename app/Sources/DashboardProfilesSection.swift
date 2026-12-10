@@ -188,10 +188,6 @@ extension ShieldDashboardView {
                     ) {
                         openSpaceEditor(.edit(prof))
                     }
-
-                    if !prof.is_primary {
-                        spaceOverflowMenu(prof, active: true)
-                    }
                 }
             }
         }

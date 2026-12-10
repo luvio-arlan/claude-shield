@@ -18,6 +18,8 @@ pub struct NodeSwitchInflight {
     pub from: String,
     pub to: String,
     pub country: String,
+    #[serde(default)]
+    pub prev_global: Option<String>,
     pub started_at: i64,
 }
 
@@ -49,6 +51,10 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
     if crate::space_exit::probe_in_progress(cfg) || load_inflight(cfg).is_some() || crate::space_switch::load_inflight(cfg).is_some() {
         return outcome(false, "已有切换正在进行中，请稍候", None, None);
     }
+    let gate_st = crate::gate_ipc::query_gate_status_brief(cfg);
+    if gate_st.running && gate_st.mode == "paused" && gate_st.reason.as_deref() == Some("manual_pause") {
+        return outcome(false, "断线保护当前为手动暂停，未自动切换节点", None, None);
+    }
     let now = crate::shield_events::now_ts();
     let profile = active_profile(cfg).id;
     let mut all = load_history(cfg);
@@ -59,10 +65,15 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
     if country.len() != 2 || group.is_empty() || to.is_empty() || to == from {
         return outcome(false, "切换参数不完整，已取消", None, None);
     }
+    let prev_global = if crate::mihomo_ctl::current_proxy_mode(cfg).as_deref() == Some("global") {
+        crate::space_switch::selected_node(cfg, "GLOBAL")
+    } else {
+        None
+    };
     // Count the ATTEMPT (success or not) so a flapping node can never cause a switch storm.
     all.entry(profile).or_default().switches.push(now);
     save_history(cfg, &all);
-    let marker = NodeSwitchInflight { group: group.into(), from: from.into(), to: to.into(), country: country.to_ascii_uppercase(), started_at: now };
+    let marker = NodeSwitchInflight { group: group.into(), from: from.into(), to: to.into(), country: country.to_ascii_uppercase(), prev_global, started_at: now };
     let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
     let Ok(marker_json) = serde_json::to_string(&marker) else {
         return outcome(false, "无法序列化切换状态，已取消", None, None);
@@ -109,6 +120,10 @@ pub fn verify_new_exit(cfg: &ShieldConfig, expected_country: &str, probes: (Chan
 }
 
 pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
+    let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(e) => return outcome(false, e, None, None),
+    };
     let Some(marker) = load_inflight(cfg) else {
         return outcome(false, "没有进行中的切换", None, None);
     };
@@ -145,12 +160,27 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
 /// After a failed switch or a crash mid-switch: revert mihomo to `inflight.from` if needed,
 /// then verify the bound exit and reopen or hand over to the radar.
 pub fn restore(cfg: &ShieldConfig) -> NodeSwitchOutcome {
+    let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(e) => return outcome(false, e, None, None),
+    };
     if let Some(marker) = load_inflight(cfg) {
         if !marker.group.is_empty() && !marker.from.is_empty() {
             let current = crate::space_switch::selected_node(cfg, &marker.group);
+            let mut changed = false;
             if current.as_deref() != Some(marker.from.as_str())
                 && crate::space_switch::select_node(cfg, &marker.group, &marker.from)
             {
+                changed = true;
+            }
+            if let Some(ref pg) = marker.prev_global {
+                if crate::space_switch::selected_node(cfg, "GLOBAL").as_deref() != Some(pg.as_str())
+                    && crate::space_switch::select_node(cfg, "GLOBAL", pg)
+                {
+                    changed = true;
+                }
+            }
+            if changed {
                 std::thread::sleep(std::time::Duration::from_millis(1500));
             }
         }

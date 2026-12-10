@@ -18,6 +18,8 @@ mod settings_ui;
 pub mod store;
 pub mod tz_alias;
 #[cfg(windows)]
+pub mod win_guards;
+#[cfg(windows)]
 pub mod win_smoke;
 #[cfg(windows)]
 pub mod win_tabs;

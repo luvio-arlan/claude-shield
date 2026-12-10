@@ -508,8 +508,11 @@ pub mod win_webview {
 
                     let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                     let _ = args.ResourceContext(&mut ctx);
-                    let is_top_doc = ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
                     let top_url = top_url_cell.borrow().clone();
+                    // COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT fires for both top-level and child
+                    // iframes; only treat it as top-level when it matches NavigationStarting's top URL.
+                    let is_top_doc = ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+                        && (top_url.is_empty() || req_url == top_url);
 
                     if let RequestDecision::Block(_reason) =
                         evaluate_resource_request(&req_url, &top_url, is_top_doc)

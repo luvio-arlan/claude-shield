@@ -15,6 +15,11 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
+    NetworkManagement::IpHelper::{
+        CancelMibChangeNotify2, NotifyIpInterfaceChange, MIB_IPINTERFACE_ROW,
+        MIB_NOTIFICATION_TYPE,
+    },
+    Networking::WinSock::AF_UNSPEC,
     Storage::FileSystem::*,
     System::Services::*,
     UI::Shell::{CSIDL_PROGRAM_FILES, CSIDL_PROGRAM_FILESX86},
@@ -23,6 +28,48 @@ use windows_sys::Win32::{
 pub const NAME: &str = "ClaudeShieldFirewall";
 const DISPLAY: &str = "Claude Shield Kernel Anti-Leak Service";
 static STOP: AtomicBool = AtomicBool::new(false);
+static TUN_DIRTY: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn on_ip_interface_change(
+    _: *const c_void,
+    _: *const MIB_IPINTERFACE_ROW,
+    _: MIB_NOTIFICATION_TYPE,
+) {
+    TUN_DIRTY.store(true, Ordering::Release);
+}
+
+struct IpNotifyHandle(HANDLE);
+impl Drop for IpNotifyHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = CancelMibChangeNotify2(self.0);
+            }
+        }
+    }
+}
+
+fn configure_failure_recovery(service: SC_HANDLE) {
+    let mut actions = [
+        SC_ACTION { Type: SC_ACTION_RESTART, Delay: 5_000 },
+        SC_ACTION { Type: SC_ACTION_RESTART, Delay: 15_000 },
+        SC_ACTION { Type: SC_ACTION_RESTART, Delay: 30_000 },
+    ];
+    let cfg = SERVICE_FAILURE_ACTIONSW {
+        dwResetPeriod: 86_400,
+        lpRebootMsg: null_mut(),
+        lpCommand: null_mut(),
+        cActions: actions.len() as u32,
+        lpsaActions: actions.as_mut_ptr(),
+    };
+    unsafe {
+        let _ = ChangeServiceConfig2W(
+            service,
+            SERVICE_CONFIG_FAILURE_ACTIONS,
+            (&raw const cfg).cast(),
+        );
+    }
+}
 
 struct Handle(SC_HANDLE);
 impl Drop for Handle {
@@ -211,6 +258,7 @@ pub fn install() -> Result<(), String> {
         } else {
             Handle(raw)
         };
+        configure_failure_recovery(h.0);
         if StartServiceW(h.0, 0, null()) == 0 {
             let code = GetLastError();
             if code != ERROR_SERVICE_ALREADY_RUNNING {
@@ -291,7 +339,35 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
         if let Err(e) = control::restore() {
             eprintln!("{e}");
         }
-        pipe_server::serve(&STOP, || report(handle, SERVICE_RUNNING, 0))
+        let mut notify_raw = null_mut();
+        let _notify = if NotifyIpInterfaceChange(
+            AF_UNSPEC,
+            Some(on_ip_interface_change),
+            null(),
+            false,
+            &mut notify_raw,
+        ) == 0
+        {
+            Some(IpNotifyHandle(notify_raw))
+        } else {
+            None
+        };
+        let mut pending_since: Option<Instant> = None;
+        pipe_server::serve(
+            &STOP,
+            || report(handle, SERVICE_RUNNING, 0),
+            || {
+                if TUN_DIRTY.swap(false, Ordering::AcqRel) {
+                    pending_since = Some(Instant::now());
+                }
+                if pending_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(1)) {
+                    pending_since = None;
+                    if let Err(e) = control::reconcile_tunnels() {
+                        eprintln!("{e}");
+                    }
+                }
+            },
+        )
     });
     let _ = report(handle, SERVICE_STOP_PENDING, 0);
     let code = if result.is_ok() { 0 } else { ERROR_GEN_FAILURE };

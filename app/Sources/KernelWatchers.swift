@@ -274,7 +274,10 @@ final class MihomoEventMonitor: @unchecked Sendable {
             let cadenceChanged = self.activeTraffic != activeTraffic
             self.boundGroup = normalizedGroup
             self.activeTraffic = activeTraffic
-            if groupChanged { self.lastRouteKey = nil }
+            if groupChanged {
+                self.lastRouteKey = nil
+                self.lastConfigDigest = nil
+            }
             if cadenceChanged && !self.isPaused { self.startControllerLoopLocked() }
         }
     }

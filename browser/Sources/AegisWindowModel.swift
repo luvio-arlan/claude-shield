@@ -241,7 +241,8 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func tabDidChange(_ tab: AegisTab) {
         if tab.id == selectedID && !isAddressFocused { syncAddress() }
-        let nextTitle = windowTitle(for: tab.title)
+        let label = tab.isStartPage ? AegisStrings.current.newTabTitle : tab.title
+        let nextTitle = windowTitle(for: label)
         if tab.id == selectedID, window?.title != nextTitle { window?.title = nextTitle }
     }
 
@@ -290,7 +291,8 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         if selectedID != id { selectedID = id }
         if let tab = selected {
             tab.activateIfSelected()
-            let nextTitle = windowTitle(for: tab.title)
+            let label = tab.isStartPage ? AegisStrings.current.newTabTitle : tab.title
+            let nextTitle = windowTitle(for: label)
             if window?.title != nextTitle { window?.title = nextTitle }
         }
         syncAddress()

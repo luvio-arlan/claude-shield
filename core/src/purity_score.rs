@@ -55,7 +55,7 @@ const LEAKED_DNS_KEYWORDS: &[&str] = &[
 
 /// Additional non-country Cloudflare trace codes (Tor `T1`, unknown `XX`, anonymous proxy `A1`,
 /// satellite `A2`) and Anthropic-unsupported regions rejected in addition to `BLOCKED_CLAUDE_REGIONS`.
-const EXTRA_UNSUPPORTED_REGIONS: &[&str] = &["T1", "XX", "A1", "A2", "O1", "MM", "YE"];
+const EXTRA_UNSUPPORTED_REGIONS: &[&str] = &["T1", "XX", "A1", "A2", "O1"];
 
 fn contains_token_phrase(haystack: &str, phrase: &str) -> bool {
     let h = haystack.as_bytes();

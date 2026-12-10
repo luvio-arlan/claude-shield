@@ -518,15 +518,13 @@ pub fn spawn_gate_supervisor(
                 continue;
             }
 
-            let cfg = verifier.fresh_config();
-            let bound_group = active_profile(&cfg).mihomo_group;
             let active_tunnels = rt.status_brief().active_tunnels;
             let ctl_override = verifier.mihomo_override.clone();
             let v_utun = Arc::clone(&verifier);
-            let cfg_snap = cfg.clone();
-            let bg_snap = bound_group.clone();
-            let (cur_utun, mihomo_state, backend_info, cur_listener) =
+            let (bound_group, cur_utun, mihomo_state, backend_info, cur_listener) =
                 tokio::task::spawn_blocking(move || {
+                    let cfg_snap = v_utun.fresh_config();
+                    let bg_snap = active_profile(&cfg_snap).mihomo_group;
                     let utun = v_utun.snapshot_utun();
                     let m = mihomo_ctl::fetch_control_state(
                         &cfg_snap,
@@ -534,10 +532,10 @@ pub fn spawn_gate_supervisor(
                         active_tunnels > 0,
                     );
                     let (info, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
-                    (utun, m, info, listener)
+                    (bg_snap, utun, m, info, listener)
                 })
                 .await
-                .unwrap_or_else(|_| (BTreeMap::new(), None, port_only_backend(upstream_port, None), None));
+                .unwrap_or_else(|_| (None, BTreeMap::new(), None, port_only_backend(upstream_port, None), None));
 
             if let Some(ref state) = mihomo_state {
                 let prev_m = baseline.as_ref().and_then(|b| b.mihomo.as_ref());
@@ -664,9 +662,12 @@ pub async fn apply_ipc_open(
     is_auto: bool,
 ) -> (bool, Option<String>, std::io::Result<()>) {
     match verify_before_ipc_open(rt, req.upstream_port, is_auto).await {
-        Ok(Some((seq, v, verified))) => match rt.try_open_checked_async(Some(seq), is_auto, req.upstream_port, req.telemetry_block_enabled).await {
+        Ok(Some((seq, target_port, v, verified))) => match rt.try_open_checked_async(Some(seq), is_auto, Some(target_port), req.telemetry_block_enabled).await {
             Ok(true) => {
-                commit_verified_restore(rt, &v, verified, req.reason.as_deref());
+                let rt_c = Arc::clone(rt);
+                let v_c = Arc::clone(&v);
+                let reason_c = req.reason.clone();
+                let _ = tokio::task::spawn_blocking(move || commit_verified_restore(&rt_c, &v_c, verified, reason_c.as_deref())).await;
                 (true, None, Ok(()))
             }
             Ok(false) => {
@@ -693,7 +694,7 @@ pub async fn verify_before_ipc_open(
     rt: &Arc<GateRuntime>,
     req_upstream_port: Option<u16>,
     is_auto: bool,
-) -> Result<Option<(u64, Arc<GateVerifierConfig>, VerifiedExit)>, String> {
+) -> Result<Option<(u64, u16, Arc<GateVerifierConfig>, VerifiedExit)>, String> {
     let Some(verifier) = rt.verifier() else {
         return Ok(None);
     };
@@ -702,7 +703,10 @@ pub async fn verify_before_ipc_open(
         return Err("断线保护当前处于暂停或已切换状态，未自动恢复".to_string());
     }
     let start_seq = rt.current_mode_seq();
-    let fresh_port = verifier.fresh_config().proxy_port;
+    let v_port = Arc::clone(&verifier);
+    let fresh_port = tokio::task::spawn_blocking(move || v_port.fresh_config().proxy_port)
+        .await
+        .unwrap_or(cur_up);
     let target_port = req_upstream_port
         .filter(|&p| p > 0 && p != rt.gate_port())
         .or_else(|| (fresh_port > 0 && fresh_port != rt.gate_port()).then_some(fresh_port))
@@ -712,7 +716,7 @@ pub async fn verify_before_ipc_open(
             if rt.current_mode_seq() != start_seq {
                 return Err("出口校验期间保护状态已变化，已中止恢复放行".to_string());
             }
-            Ok(Some((start_seq, verifier, verified)))
+            Ok(Some((start_seq, target_port, verifier, verified)))
         }
         Err(fail) => {
             if rt.fast_control().0.is_open() {

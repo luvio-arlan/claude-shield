@@ -3,7 +3,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createMockBridge } from "@/bridge/mockAdapter";
 import { useAppUpdater } from "@/state/useAppUpdater";
 import { useUsageGuard } from "@/state/useUsageGuard";
-import type { AppUpdateInfo, UsageReport } from "@/types/core";
+import { parseFirewallRules } from "@/state/firewallFormatter";
+import { INITIAL_TELEMETRY } from "@/state/nodeHelpers";
+import {
+  resolveShieldStatusPresentation,
+  type AppUpdateInfo,
+  type PfGuardStatus,
+  type UsageReport,
+} from "@/types/core";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -89,4 +96,41 @@ it("rechecks stale cached updates and upgrades installUpdate target to true late
   // Even if caller passes stale v5.1.14 into installUpdate, it refreshes and installs v5.1.19
   await act(() => result.current.installUpdate(v14));
   expect(install).toHaveBeenCalledWith({ info: v19 });
+});
+
+it("parses real Windows WFP [weight] rules accurately and stays calm on retrying network phase", () => {
+  const fw: PfGuardStatus = {
+    anchor_name: "com.local.claude.shield.wfp",
+    anchor_file_exists: true,
+    pf_conf_hooked: true,
+    launch_daemon_installed: true,
+    kernel_verified: true,
+    active_rules_count: 5,
+    active: true,
+    loaded_rules: [
+      "Claude Shield WFP (5 filters)",
+      "[13] block v6 tcp any -> any",
+      "[10] block v4 udp 443 -> any",
+      "[10] block v4 tcp 443 doh 1.1.1.1",
+      "[12] permit v4 loopback 127.0.0.1:7897",
+      "[8] permit v4 luid 0x10000001 tun",
+    ].join("\n"),
+    verified_at: "2026-12-10T10:00:00Z",
+    note: "ok",
+  };
+  const parsed = parseFirewallRules(fw);
+  expect(parsed.blockCount).toBe(3);
+  expect(parsed.allowCount).toBe(2);
+  expect(parsed.totalCount).toBe(5);
+  expect(parsed.groups.some((g) => g.id === "ipv6_block")).toBe(true);
+  expect(parsed.groups.some((g) => g.id === "quic_webrtc_block")).toBe(true);
+  expect(parsed.groups.some((g) => g.id === "doh_block")).toBe(true);
+
+  const retrying = resolveShieldStatusPresentation(
+    { ...INITIAL_TELEMETRY, expected_ip: "203.0.113.10" },
+    undefined,
+    "retrying",
+  );
+  expect(retrying.tone).toBe("warn");
+  expect(retrying.heroChip).toBe("复测中");
 });

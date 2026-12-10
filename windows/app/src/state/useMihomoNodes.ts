@@ -1,0 +1,163 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ShieldBridge } from "@/bridge/types";
+import {
+  SAFE_PURITY_THRESHOLD,
+  type ProfileStoreSnapshot,
+  type PurityReport,
+  type WindowSurface,
+} from "@/types/core";
+import type { MihomoNodeMeta } from "./nodeHelpers";
+import { evaluateAutoNodeFailover } from "./spaceNodeActions";
+
+const AUTO_SWITCH_KEY = "claude-shield.node-auto-switch";
+const PREFERRED_GROUP_KEY = "claude-shield.node-preferred-group";
+
+function readKey(key: string): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeKey(key: string, value: string | null): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function useMihomoNodes(params: {
+  bridge: ShieldBridge;
+  surface: WindowSurface;
+  profileStore: ProfileStoreSnapshot | null;
+  purity: PurityReport | null;
+  showToast: (msg: string) => void;
+  onSwitched: () => void;
+}) {
+  const { bridge, surface, profileStore, purity, showToast, onSwitched } = params;
+  const [autoNodeSwitch, setAutoNodeSwitch] = useState(() => readKey(AUTO_SWITCH_KEY) === "true");
+  const [preferredGroup, setPreferredGroupState] = useState<string | null>(() => readKey(PREFERRED_GROUP_KEY));
+  const [selectorGroups, setSelectorGroups] = useState<string[]>([]);
+  const [groupNodes, setGroupNodes] = useState<Record<string, string[]>>({});
+  const [groupCurrentNode, setGroupCurrentNode] = useState<Record<string, string>>({});
+  const [nodeMeta, setNodeMeta] = useState<Record<string, MihomoNodeMeta>>({});
+  const [isLoadingGroups, setIsLoadingGroups] = useState(false);
+  const lastAutoFailoverAtRef = useRef<number>(0);
+
+  const refreshSelectorGroups = useCallback(async () => {
+    setIsLoadingGroups(true);
+    try {
+      const resp = await bridge.mihomo_request({ method: "GET", path: "/proxies" });
+      if (!resp.ok || !resp.body) return;
+      const parsed = JSON.parse(resp.body) as {
+        proxies?: Record<
+          string,
+          { type?: string; now?: string; all?: string[]; history?: Array<{ delay?: number }> }
+        >;
+      };
+      const proxies = parsed.proxies ?? {};
+      const groups: string[] = [];
+      const nodesByGroup: Record<string, string[]> = {};
+      const curByGroup: Record<string, string> = {};
+      const meta: Record<string, MihomoNodeMeta> = {};
+
+      for (const [name, entry] of Object.entries(proxies)) {
+        const t = entry.type ?? "";
+        if (t === "Selector" && Array.isArray(entry.all)) {
+          const cleanNodes = entry.all.filter(
+            (n) => !["DIRECT", "REJECT", "PASS", "COMPATIBLE"].includes(n.toUpperCase()),
+          );
+          if (cleanNodes.length > 0) {
+            groups.push(name);
+            nodesByGroup[name] = cleanNodes;
+            if (entry.now) curByGroup[name] = entry.now;
+          }
+        } else {
+          const hist = entry.history ?? [];
+          const lastDelay = hist.length > 0 ? (hist[hist.length - 1]?.delay ?? null) : null;
+          meta[name] = { protocol: t || null, lastDelayMs: lastDelay };
+        }
+      }
+      setSelectorGroups(groups);
+      setGroupNodes(nodesByGroup);
+      setGroupCurrentNode(curByGroup);
+      setNodeMeta(meta);
+    } catch {
+      // Proxy controller may be offline
+    } finally {
+      setIsLoadingGroups(false);
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    if (surface !== "console" || !autoNodeSwitch || !purity || purity.purity_score >= SAFE_PURITY_THRESHOLD) return;
+    const now = Date.now();
+    if (now - lastAutoFailoverAtRef.current < 120_000) return;
+    const active = profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id);
+    const group = preferredGroup ?? active?.mihomo_group ?? selectorGroups[0];
+    if (!group) return;
+    const currentNode = groupCurrentNode[group] ?? active?.mihomo_node ?? "";
+    const nodes = groupNodes[group] ?? [];
+    if (!currentNode || nodes.length < 2) return;
+    lastAutoFailoverAtRef.current = now;
+    void evaluateAutoNodeFailover({
+      bridge,
+      group,
+      currentNode,
+      nodes,
+      nodeMeta,
+      purity,
+    }).then((res) => {
+      if (res.message) showToast(res.message);
+      if (res.switched) {
+        onSwitched();
+        void refreshSelectorGroups();
+      }
+    });
+  }, [
+    autoNodeSwitch,
+    bridge,
+    groupCurrentNode,
+    groupNodes,
+    nodeMeta,
+    onSwitched,
+    preferredGroup,
+    profileStore,
+    purity,
+    refreshSelectorGroups,
+    selectorGroups,
+    showToast,
+    surface,
+  ]);
+
+  const toggleAutoNodeSwitch = useCallback(() => {
+    setAutoNodeSwitch((prev) => {
+      const next = !prev;
+      writeKey(AUTO_SWITCH_KEY, String(next));
+      showToast(next ? "已开启同地区自动换节点" : "已关闭自动换节点（劣化时仅提醒）");
+      return next;
+    });
+  }, [showToast]);
+
+  const setPreferredGroup = useCallback((g: string | null) => {
+    setPreferredGroupState(g);
+    writeKey(PREFERRED_GROUP_KEY, g);
+  }, []);
+
+  return {
+    autoNodeSwitch,
+    toggleAutoNodeSwitch,
+    preferredGroup,
+    setPreferredGroup,
+    selectorGroups,
+    groupNodes,
+    groupCurrentNode,
+    nodeMeta,
+    isLoadingGroups,
+    refreshSelectorGroups,
+  };
+}

@@ -4,9 +4,16 @@ use claude_shield_core::{
     probe::{ProbePool, ProbePreempt},
     purity, GateJson, TelemetryJson,
 };
-use std::sync::Arc;
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
+
+#[derive(Clone, Default, Serialize)]
+pub struct CachedSnapshotPayload {
+    pub telemetry: Option<serde_json::Value>,
+    pub purity: Option<purity::PurityReport>,
+}
 
 enum ProbeJob {
     Telemetry {
@@ -23,7 +30,11 @@ enum ProbeJob {
     },
 }
 
-pub struct Engine(mpsc::Sender<ProbeJob>, Arc<ProbePreempt>);
+pub struct Engine {
+    tx: mpsc::Sender<ProbeJob>,
+    preempt: Arc<ProbePreempt>,
+    cache: Arc<Mutex<CachedSnapshotPayload>>,
+}
 
 impl Engine {
     pub fn start() -> std::io::Result<Self> {
@@ -33,6 +44,8 @@ impl Engine {
         let (tx, mut rx) = mpsc::channel(16);
         let preempt = Arc::new(ProbePreempt::default());
         let worker_preempt = Arc::clone(&preempt);
+        let cache = Arc::new(Mutex::new(CachedSnapshotPayload::default()));
+        let worker_cache = Arc::clone(&cache);
         std::thread::Builder::new()
             .name("shield-probes".into())
             .spawn(move || {
@@ -77,6 +90,9 @@ impl Engine {
                                     if !light {
                                         cfg.write_cache_json("last_telemetry.json", &t);
                                     }
+                                    if let Ok(mut guard) = worker_cache.lock() {
+                                        guard.telemetry = serde_json::to_value(&t).ok();
+                                    }
                                     t
                                 });
                                 let _ = reply.send(payload);
@@ -98,11 +114,19 @@ impl Engine {
                     }
                 })
             })?;
-        Ok(Self(tx, preempt))
+        Ok(Self { tx, preempt, cache })
     }
     /// Supersede the routine light tick in flight (urgent route change / gate push).
     pub fn preempt(&self) {
-        self.1.fire();
+        self.preempt.fire();
+    }
+    pub fn store_purity(&self, report: &purity::PurityReport) {
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.purity = Some(report.clone());
+        }
+    }
+    pub fn cached(&self) -> CachedSnapshotPayload {
+        self.cache.lock().map(|g| g.clone()).unwrap_or_default()
     }
     pub async fn telemetry(
         &self,
@@ -112,10 +136,10 @@ impl Engine {
     ) -> Reply<TelemetryJson> {
         let (reply, rx) = oneshot::channel();
         if reset {
-            self.1.fire();
+            self.preempt.fire();
         }
-        let mark = self.1.mark();
-        self.0
+        let mark = self.preempt.mark();
+        self.tx
             .send(ProbeJob::Telemetry {
                 light,
                 reset,
@@ -127,15 +151,22 @@ impl Engine {
             .map_err(err)?;
         rx.await.map_err(err)?
     }
-    pub(super) async fn gate(&self, reset: bool) -> Reply<GateJson> {
+    pub(crate) async fn gate(&self, reset: bool) -> Reply<GateJson> {
         let (reply, rx) = oneshot::channel();
-        self.1.fire();
-        self.0
+        self.preempt.fire();
+        self.tx
             .send(ProbeJob::Gate { reset, reply })
             .await
             .map_err(err)?;
         rx.await.map_err(err)
     }
+}
+
+#[tauri::command]
+pub async fn get_cached_snapshot(
+    engine: tauri::State<'_, Engine>,
+) -> Reply<CachedSnapshotPayload> {
+    Ok(engine.cached())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -165,8 +196,12 @@ pub async fn get_defenses() -> Reply<guard::LocalDefenseAudit> {
     blocking(|| guard::audit_local_defenses(&config())).await
 }
 #[tauri::command]
-pub async fn run_purity_audit() -> purity::PurityReport {
-    purity::run_purity_audit(&config()).await
+pub async fn run_purity_audit(
+    engine: tauri::State<'_, Engine>,
+) -> Reply<purity::PurityReport> {
+    let report = purity::run_purity_audit(&config()).await;
+    engine.store_purity(&report);
+    Ok(report)
 }
 #[tauri::command(rename_all = "snake_case")]
 pub async fn run_patrol(notify: Option<bool>, auto_kill: Option<bool>) -> patrol::PatrolReport {

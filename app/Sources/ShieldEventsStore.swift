@@ -352,14 +352,30 @@ struct PatrolDigest: Equatable, Sendable {
         let purity: Purity
     }
 
+    private final class HistoryCache: @unchecked Sendable {
+        static let shared = HistoryCache()
+        let lock = NSLock()
+        var mtime: Date?
+        var size: UInt64 = 0
+        var items: [PatrolDigest] = []
+    }
+
     nonisolated static func loadHistory() -> [PatrolDigest] {
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/claude-guard/patrol-history.jsonl")
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let mtime = attrs?[.modificationDate] as? Date
+        let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+        if let mtime, let hit = HistoryCache.shared.lock.withLock({ () -> [PatrolDigest]? in
+            HistoryCache.shared.mtime == mtime && HistoryCache.shared.size == size ? HistoryCache.shared.items : nil
+        }) {
+            return hit
+        }
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let decoder = JSONDecoder()
-        return text.split(separator: "\n").compactMap { raw in
+        let parsed: [PatrolDigest] = text.split(separator: "\n").compactMap { raw in
             guard let line = try? decoder.decode(Line.self, from: Data(raw.utf8)) else { return nil }
             // Prefer the zone-free Unix time; older runs only have local wall time.
             let ts = line.unix_ts.flatMap { $0 > 0 ? $0 : nil }
@@ -372,6 +388,14 @@ struct PatrolDigest: Equatable, Sendable {
             }
             return PatrolDigest(ts: ts, alerts: alerts, autoHealed: line.auto_healed, offline: offline)
         }
+        if let mtime {
+            HistoryCache.shared.lock.withLock {
+                HistoryCache.shared.mtime = mtime
+                HistoryCache.shared.size = size
+                HistoryCache.shared.items = parsed
+            }
+        }
+        return parsed
     }
 
     /// The event is written when a run ends; the run's timestamp is when it started (<= 5 min before).

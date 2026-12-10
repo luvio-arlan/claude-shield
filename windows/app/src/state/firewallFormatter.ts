@@ -29,15 +29,19 @@ function formatUdpPortToken(spec: string): string {
 }
 
 function extractPortSpec(lower: string): string | null {
-  const m = lower.match(/\bport\s*=?\s*([0-9a-z:-]+)/i);
+  const m = lower.match(/\b(?:port\s*=?\s*|udp\s+|tcp\s+)([0-9]+(?:[:-][0-9]+)?|[a-z]+)/i);
   return m?.[1] ?? null;
+}
+
+function stripWfpWeight(line: string): string {
+  return line.replace(/^\[\d+\]\s+/, "");
 }
 
 export function parseFirewallRules(status: PfGuardStatus): FirewallParsedSnapshot {
   const lines = status.loaded_rules
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith("#"));
+    .filter((l) => l.length > 0 && !l.startsWith("#") && !l.toLowerCase().startsWith("claude shield wfp"));
 
   const loopbackLines: string[] = [];
   const loopbackPorts: string[] = [];
@@ -47,33 +51,38 @@ export function parseFirewallRules(status: PfGuardStatus): FirewallParsedSnapsho
   let keepsLinkLocal = false;
   const udpBypassLines: string[] = [];
   const udpPorts: string[] = [];
+  const dohBlockLines: string[] = [];
   const otherAllowLines: string[] = [];
   const otherBlockLines: string[] = [];
 
   for (const line of lines) {
-    const lower = line.toLowerCase();
-    const isBlock = lower.startsWith("block") || lower.startsWith("drop");
-    if (!isBlock && (lower.includes("utun") || lower.includes("wintun") || lower.includes("tun"))) {
+    const normalized = stripWfpWeight(line).toLowerCase();
+    const isBlock = normalized.startsWith("block") || normalized.startsWith("drop");
+    if (!isBlock && (normalized.includes("utun") || normalized.includes("wintun") || normalized.includes("tun") || normalized.includes("luid"))) {
       tunLines.push(line);
       continue;
     }
-    if (!isBlock && (lower.includes("lo0") || lower.includes("127.0.0.1") || lower.includes("loopback"))) {
+    if (!isBlock && (normalized.includes("lo0") || normalized.includes("127.0.0.1") || normalized.includes("loopback"))) {
       loopbackLines.push(line);
-      const port = extractPortSpec(lower);
+      const port = extractPortSpec(normalized);
       if (port && !loopbackPorts.includes(port)) loopbackPorts.push(port);
       continue;
     }
-    if (isBlock && (lower.includes("inet6") || lower.includes("ipv6"))) {
+    if (isBlock && (normalized.includes("inet6") || normalized.includes("ipv6") || /\bv6\b/.test(normalized))) {
       ipv6Lines.push(line);
-      if (lower.includes("tcp") && !ipv6Protos.includes("TCP")) ipv6Protos.push("TCP");
-      if (lower.includes("udp") && !ipv6Protos.includes("UDP")) ipv6Protos.push("UDP");
-      if (lower.includes("fe80::/10")) keepsLinkLocal = true;
+      if (normalized.includes("tcp") && !ipv6Protos.includes("TCP")) ipv6Protos.push("TCP");
+      if (normalized.includes("udp") && !ipv6Protos.includes("UDP")) ipv6Protos.push("UDP");
+      if (normalized.includes("fe80::/10")) keepsLinkLocal = true;
       continue;
     }
-    if (isBlock && lower.includes("udp")) {
+    if (isBlock && normalized.includes("udp")) {
       udpBypassLines.push(line);
-      const port = extractPortSpec(lower);
+      const port = extractPortSpec(normalized);
       if (port && !udpPorts.includes(port)) udpPorts.push(port);
+      continue;
+    }
+    if (isBlock && (normalized.includes("doh") || (normalized.includes("tcp") && normalized.includes("443")))) {
+      dohBlockLines.push(line);
       continue;
     }
     if (isBlock) otherBlockLines.push(line);
@@ -116,6 +125,15 @@ export function parseFirewallRules(status: PfGuardStatus): FirewallParsedSnapsho
       title: "QUIC 与 WebRTC",
       detail: udpPorts.length > 0 ? `UDP ${udpPorts.map(formatUdpPortToken).join(" · ")}` : "UDP 旁路端口",
       rawLines: udpBypassLines,
+    });
+  }
+  if (dohBlockLines.length > 0) {
+    groups.push({
+      id: "doh_block",
+      action: "block",
+      title: "物理网卡直连 DoH",
+      detail: `阻断 ${dohBlockLines.length} 条物理网卡直连公共 DoH 解析器`,
+      rawLines: dohBlockLines,
     });
   }
   if (otherAllowLines.length > 0) {

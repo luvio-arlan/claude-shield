@@ -66,8 +66,12 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
                 if !self.sessionRestored {
                     self.sessionRestored = true
                     if !launchPrivate {
-                        self.restoreProfileSession(profileID: rt.identity.profile_id)
-                        self.openInboxURLs()
+                        let pid = rt.identity.profile_id
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            await self.restoreProfileSession(profileID: pid)
+                            self.openInboxURLs()
+                        }
                     }
                     AegisPurge.drainPendingQueue(excluding: rt.identity.store_uuid)
                 }
@@ -78,31 +82,29 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func restoreProfileSession(profileID: String) {
-        Task.detached(priority: .userInitiated) {
-            let restored = AegisSession.load(profileID: profileID)
-            guard !restored.isEmpty else { return }
-            await MainActor.run {
-                if self.controllers.count == 1,
-                   let first = self.controllers.first,
-                   !first.model.isPrivate,
-                   first.model.tabs.count == 1,
-                   first.model.tabs[0].isStartPage,
-                   first.model.tabs[0].sessionURL == nil,
-                   let firstWindowURLs = restored.first {
-                    for (idx, url) in firstWindowURLs.enumerated() {
-                        if idx == 0 {
-                            first.model.tabs[0].load(url)
-                        } else {
-                            // Lazy restore: unselected tabs stay zero-XPC placeholders until clicked.
-                            first.model.openDeferredTab(url: url)
-                        }
-                    }
-                    restored.dropFirst().forEach { self.openWindow(urls: $0, deferBackgroundTabs: true) }
+    private func restoreProfileSession(profileID: String) async {
+        let restored = await Task.detached(priority: .userInitiated) {
+            AegisSession.load(profileID: profileID)
+        }.value
+        guard !restored.isEmpty else { return }
+        if controllers.count == 1,
+           let first = controllers.first,
+           !first.model.isPrivate,
+           first.model.tabs.count == 1,
+           first.model.tabs[0].isStartPage,
+           first.model.tabs[0].sessionURL == nil,
+           let firstWindowURLs = restored.first {
+            for (idx, url) in firstWindowURLs.enumerated() {
+                if idx == 0 {
+                    first.model.tabs[0].load(url)
                 } else {
-                    restored.forEach { self.openWindow(urls: $0, deferBackgroundTabs: true) }
+                    // Lazy restore: unselected tabs stay zero-XPC placeholders until clicked.
+                    first.model.openDeferredTab(url: url)
                 }
             }
+            restored.dropFirst().forEach { openWindow(urls: $0, deferBackgroundTabs: true) }
+        } else {
+            restored.forEach { openWindow(urls: $0, deferBackgroundTabs: true) }
         }
     }
 
@@ -220,14 +222,27 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startInboxWatcher() {
+        inboxSource?.cancel()
+        inboxSource = nil
         let dir = AegisCore.inboxDirectory
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         let fd = open(dir.path, O_EVTONLY)
         guard fd >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write], queue: .main)
-        source.setEventHandler { [weak self] in
-            Task { @MainActor in self?.openInboxURLs() }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .delete, .rename, .revoke],
+            queue: .main
+        )
+        source.setEventHandler { [weak self, weak source] in
+            let flags = source?.data ?? []
+            Task { @MainActor in
+                guard let self else { return }
+                if !flags.intersection([.delete, .rename, .revoke]).isEmpty {
+                    self.startInboxWatcher()
+                }
+                self.openInboxURLs()
+            }
         }
         source.setCancelHandler { close(fd) }
         source.resume()
@@ -243,6 +258,9 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         })
         workspaceObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.guardian.systemDidWake() }
+        })
+        workspaceObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in AegisEngine.shared.releaseStandbyWebView() }
         })
     }
 

@@ -93,7 +93,13 @@ fn lan_ipv4() -> Option<Ipv4Addr> {
 
 #[cfg(not(target_os = "macos"))]
 fn lan_ipv4() -> Option<Ipv4Addr> {
-    None
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    // Pure local route-table lookup (no packets are emitted).
+    sock.connect("192.0.2.1:80").ok()?;
+    match sock.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip),
+        _ => None,
+    }
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {

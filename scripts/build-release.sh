@@ -8,6 +8,14 @@ source "${SCRIPT_DIR}/toolchain.sh"
 REPO_ROOT="${TOOLCHAIN_ROOT}"
 CARGO_VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "${REPO_ROOT}/core/Cargo.toml")"
 VERSION="${1:-${CARGO_VERSION}}"
+if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "❌ Invalid release version '${VERSION}' (expected X.Y.Z)." >&2
+  exit 1
+fi
+if [[ "${VERSION}" != "${CARGO_VERSION}" ]]; then
+  echo "❌ Version argument '${VERSION}' does not match core/Cargo.toml ('${CARGO_VERSION}')." >&2
+  exit 1
+fi
 ARCH="${TOOLCHAIN_ARCH}"
 DIST_DIR="${REPO_ROOT}/dist"
 APP_NAME="Claude Shield.app"
@@ -18,8 +26,9 @@ DMG_STAGING="${WORK_DIR}/dmg-staging"
 DMG_OUT="${DIST_DIR}/Claude-Shield-v${VERSION}-macOS-${ARCH}.dmg"
 ZIP_OUT="${DIST_DIR}/Claude-Shield-v${VERSION}-macOS-${ARCH}.zip"
 
-rm -rf "${DIST_DIR}"
 mkdir -p "${DIST_DIR}" "${DMG_STAGING}"
+rm -rf "${DIST_DIR}/${APP_NAME}"
+rm -f "${DIST_DIR}"/Claude-Shield-v*-macOS-*.dmg "${DIST_DIR}"/Claude-Shield-v*-macOS-*.zip "${DIST_DIR}/SHA256SUMS.txt"
 
 # Optional Developer ID + notarization (secrets live ONLY in the keychain / environment):
 #   SHIELD_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"

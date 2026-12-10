@@ -630,8 +630,8 @@ export function OnboardingWizardView({
                     className="font-mono-num space-y-1 rounded-[10px] border p-3 text-[11.5px]"
                     style={{ background: "var(--card-surface)", borderColor: "var(--card-border)", color: "var(--label-color)" }}
                   >
-                    <div>• Windows Filtering Platform Sublayer: ClaudeShield.WFP.Sublayer</div>
-                    <div>• Windows 服务：ClaudeShieldFirewallSvc（LocalSystem，卸载自动清理）</div>
+                    <div>• Windows Filtering Platform Sublayer: com.local.claude.shield.wfp</div>
+                    <div>• Windows 服务：ClaudeShieldFirewall（LocalSystem，卸载自动清理）</div>
                     <div>• 本地配置：%USERPROFILE%\.config\claude-guard\</div>
                   </div>
                 )}

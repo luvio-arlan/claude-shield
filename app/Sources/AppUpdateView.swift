@@ -341,7 +341,7 @@ struct AppUpdateView: View {
                         height: 36,
                         palette: palette
                     ) {
-                        if let info = vm.availableUpdate {
+                        if let info = vm.retryableUpdate {
                             vm.performUpdate(info)
                         } else {
                             vm.checkForUpdates(manual: true)

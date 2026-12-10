@@ -20,7 +20,7 @@ pub fn primary_desktop_aux_paths(home: &Path) -> Vec<PathBuf> {
     let mut paths = vec![local.join("AnthropicClaude/Cache")];
     if let Ok(rd) = fs::read_dir(local.join("Packages")) {
         for e in rd.flatten() {
-            if e.file_name().to_string_lossy().starts_with("Claude_") {
+            if crate::platform::windows_contract::is_claude_desktop_package_name(&e.file_name().to_string_lossy()) {
                 paths.push(e.path().join("LocalCache/Roaming/Claude"));
             }
         }

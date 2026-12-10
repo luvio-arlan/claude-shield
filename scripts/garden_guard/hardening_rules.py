@@ -235,9 +235,35 @@ def _check_probe_budget_and_transient_ui_resilience(errors: list[str]) -> None:
         ))
 
 
+def _check_v52_security_invariants(errors: list[str]) -> None:
+    purify_rs = _read(ROOT / "core" / "src" / "space_purify.rs").split("#[cfg(test)]", 1)[0]
+    if "roots.push(cfg.home_dir.clone())" in purify_rs or "canon_parent" not in purify_rs:
+        errors.append(fail(
+            "PURIFY_PRIMARY_ROOTS_TIGHT",
+            "core/src/space_purify.rs exposes broad home_dir root or lacks parent-only symlink resolution.",
+            "Keep explicit leaf roots for primary space and resolve via `canon_parent.join(file_name)` without following leaf symlinks.",
+        ))
+    live_watch = _read(APP_SOURCES_DIR / "LiveExitWatch.swift")
+    if "class GateControlQueue" not in live_watch or "generation" not in live_watch:
+        errors.append(fail(
+            "GATE_CONTROL_QUEUE_SERIAL",
+            "app/Sources/LiveExitWatch.swift lost serialized `GateControlQueue` with monotonic generation.",
+            "Keep FIFO `GateControlQueue` so `open`/`open_auto` cannot race ahead of newer `trip`/`freeze`/`pause` commands.",
+        ))
+    http_single = _read(ROOT / "core" / "src" / "http_single.rs").rsplit("#[cfg(test)]", 1)[0]
+    gate_policy = _read(ROOT / "core" / "src" / "gate_policy.rs").rsplit("#[cfg(test)]", 1)[0]
+    if "is_ascii_digit" not in http_single or "host_header.is_some()" not in gate_policy or "!h_host.eq_ignore_ascii_case(&u_host)" not in gate_policy:
+        errors.append(fail(
+            "HTTP_HEADER_SMUGGLING_BLOCKED",
+            "core/src/http_single.rs or gate_policy.rs lost strict ASCII-digit Content-Length or duplicate/conflicting Host rejection.",
+            "Reject bare CR/LF, signed Content-Length, and duplicate/conflicting Host headers in core/src/http_single.rs & gate_policy.rs.",
+        ))
+
+
 def check_hardening_and_hygiene(errors: list[str]) -> None:
     _check_gate_and_preempt_hardening(errors)
     _check_purify_and_updater_hardening(errors)
     _check_aegis_and_bounded_io_hardening(errors)
     _check_probe_budget_and_transient_ui_resilience(errors)
+    _check_v52_security_invariants(errors)
     _check_active_comment_hygiene(errors)

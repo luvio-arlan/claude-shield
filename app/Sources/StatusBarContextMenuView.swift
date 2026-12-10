@@ -17,33 +17,8 @@ struct StatusBarContextMenuView: View {
     private var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
     private var isLoadingInitial: Bool { vm.snapshot.expected_ip == "检测中..." }
 
-    private var statusTitle: String {
-        if isLoadingInitial { return "检测中" }
-        if vm.showsSafe { return "守护正常" }
-        if vm.isShowingCalmNetworkTransition {
-            if vm.networkPhase == .offline { return "未联网" }
-            return vm.isRetryingTransientProbe && !vm.liveExit.verifying ? "复测中" : "检测中"
-        }
-        if vm.snapshot.regionBanned { return vm.snapshot.bannedRegionCode.map { "地区受限（\($0)）" } ?? "地区受限" }
-        if !vm.snapshot.isConfirmedIPDrift && (vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI) {
-            return "进程异常"
-        }
-        if !vm.snapshot.anyClaudeRunning && vm.snapshot.defenses.isGateRunning && vm.snapshot.defenses.gateModeValue != "open" {
-            return "已暂停保护"
-        }
-        return "出口异常"
-    }
-
-    private var statusColor: Color {
-        if isLoadingInitial { return palette.titaniumAccent }
-        if vm.showsSafe { return palette.safeGreen }
-        if vm.isShowingCalmNetworkTransition { return vm.isCalmSettling ? palette.titaniumAccent : palette.warnAmber }
-        if vm.snapshot.regionBanned || vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI
-            || (vm.snapshot.isConfirmedIPDrift && vm.snapshot.anyClaudeRunning) {
-            return palette.dangerRed
-        }
-        return palette.warnAmber
-    }
+    private var statusTitle: String { vm.statusPresentation.title }
+    private var statusColor: Color { vm.statusPresentation.accentColor(in: palette) }
 
     private var exitLocationText: String {
         if isLoadingInitial { return "正在检测网络出口…" }
@@ -68,7 +43,7 @@ struct StatusBarContextMenuView: View {
     }
 
     private func latencyTint(_ ms: Int) -> Color {
-        ShieldMetricsStyle.latencyColor(ms, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
+        ShieldMetricsStyle.apiLatencyColor(ms, jitter: vm.snapshot.api_latency.jitter_ms, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
     }
 
     private func runAfterClose(_ action: @escaping () -> Void) {
@@ -97,8 +72,7 @@ struct StatusBarContextMenuView: View {
                         tint: palette.safeGreen,
                         palette: palette
                     ) {
-                        vm.launchClaudeSafe()
-                        if vm.isCheckingLaunch { onClose() }
+                        runAfterClose { vm.launchClaudeSafe() }
                     }
                     StatusBarMenuRow(icon: "safari.fill", title: "打开 Aegis 浏览器", tint: palette.titaniumAccent, palette: palette) {
                         runAfterClose { vm.openAegis(url: "https://claude.ai/") }
@@ -209,7 +183,12 @@ struct StatusBarContextMenuView: View {
             if let info = vm.availableUpdate {
                 icon = "arrow.down.circle.fill"; title = "立即更新"; tint = palette.safeGreen
                 badge = StatusBarMenuBadge(text: info.tagName, color: palette.safeGreen, showDot: true)
-                action = { vm.performUpdate(info) }
+                action = {
+                    runAfterClose {
+                        vm.openDashboard(section: .settings, isFirstRun: false)
+                        vm.performUpdate(info)
+                    }
+                }
             } else if case .upToDate = vm.updatePhase {
                 icon = "arrow.down.circle"; title = "检查更新"; tint = palette.labelColor
                 badge = StatusBarMenuBadge(text: "已是最新", color: palette.safeGreen, showDot: false)
@@ -362,7 +341,7 @@ struct StatusBarContextMenuView: View {
     }
 
     private var footerStrip: some View {
-        let gateKeepAlive = RustCoreBridge.isGateKeepAliveEnabled()
+        let gateActive = vm.gateStatus?.running == true || vm.snapshot.defenses.isGateRunning
         return HStack(spacing: 6) {
             Text(AppReleaseConfig.shortDisplayVersion)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -371,7 +350,7 @@ struct StatusBarContextMenuView: View {
             Spacer(minLength: 4)
             if vm.pfStatus?.active == true {
                 footerTag(icon: "checkmark.shield.fill", text: "防火墙生效", color: palette.safeGreen)
-            } else if gateKeepAlive {
+            } else if gateActive {
                 footerTag(icon: "lock.shield.fill", text: "门禁保持守护", color: palette.titaniumAccent)
             }
         }

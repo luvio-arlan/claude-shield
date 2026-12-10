@@ -5,7 +5,6 @@ dist/
 windows/app/dist/
 **/node_modules/
 **/__pycache__/
-**/.wrangler/
 
 # Mobile build artifacts (Android Gradle/NDK & iOS XcodeGen/Vendor)
 mobile/android/.gradle/

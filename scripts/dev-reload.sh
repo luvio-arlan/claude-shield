@@ -10,14 +10,13 @@ REPO_ROOT="${TOOLCHAIN_ROOT}"
 APP="/Applications/Claude Shield.app"
 VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "${REPO_ROOT}/core/Cargo.toml")"
 
-STAGE="${TMPDIR:-/tmp}/claude-shield-reload.$$"
-rm -rf "${STAGE}" && mkdir -p "${STAGE}"
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/claude-shield-reload.XXXXXX")"
+trap 'rm -rf "${STAGE}"' EXIT
 (cd "${REPO_ROOT}/core" && MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --release --quiet)
 verify_core_min_macos
 assemble_shield_bundle "${STAGE}/Claude Shield.app" "${VERSION}"
 quit_process ClaudeShield
 swap_app_bundle "${STAGE}/Claude Shield.app" "${APP}"
-rm -rf "${STAGE}"
 
 # Keep the CLI used by wrappers / the gate LaunchAgent in lockstep (atomic rename).
 if [[ -d "${HOME}/.local/bin" ]]; then
@@ -25,7 +24,8 @@ if [[ -d "${HOME}/.local/bin" ]]; then
   chmod +x "${HOME}/.local/bin/.claude-shield-core.tmp.$$"
   mv -f "${HOME}/.local/bin/.claude-shield-core.tmp.$$" "${HOME}/.local/bin/claude-shield-core"
 fi
-# Restart the running 0ms gate daemon (if loaded) so it immediately runs the fresh binary.
+# Shut down any fallback non-LaunchAgent gate daemon, then kickstart the LaunchAgent so the fresh binary runs.
+"${APP}/Contents/MacOS/claude-shield-core" gate-control shutdown >/dev/null 2>&1 || true
 launchctl kickstart -k "gui/$(id -u)/com.local.claude.shield.gate" >/dev/null 2>&1 || true
 "${APP}/Contents/MacOS/claude-shield-core" aegis install --from "${APP}" || true
 

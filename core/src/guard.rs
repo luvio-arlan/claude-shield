@@ -416,7 +416,14 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
         .env("OTEL_SDK_DISABLED", "1")
         .env("DO_NOT_TRACK", "1")
         .env("PATH", new_path)
-        .env("BROWSER", guard_bin.join("open"));
+        .env(
+            "BROWSER",
+            if cfg!(windows) {
+                guard_bin.join("claude-oauth-open.cmd")
+            } else {
+                guard_bin.join("open")
+            },
+        );
 
     let prof = active_profile(cfg);
     if let Some(ref cli_dir) = prof.cli_config_dir {
@@ -458,7 +465,8 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
     let usage = crate::usage_guard::evaluate(cfg, &procs);
     let pf_guard_configured = is_pf_kernel_verified();
 
-    let cli_ready = is_executable(&cfg.home_dir.join(".local/bin/claude"));
+    let claude_bin = cfg.home_dir.join(".local/bin/claude");
+    let cli_ready = is_executable(&claude_bin) && crate::detect::is_shield_managed_wrapper(&claude_bin);
     let login_item_enabled = cfg
         .home_dir
         .join("Library/LaunchAgents/com.local.claude.shield.radar.plist")
@@ -702,21 +710,29 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
 }
 
 pub fn send_macos_notification(title: &str, body: &str, sound: Option<&str>) {
-    let safe_title = escape_applescript(title);
-    let safe_body = escape_applescript(body);
-    let script = match sound {
-        Some(s) => format!(
-            "display notification \"{}\" with title \"{}\" sound name \"{}\"",
-            safe_body,
-            safe_title,
-            escape_applescript(s)
-        ),
-        None => format!(
-            "display notification \"{}\" with title \"{}\"",
-            safe_body, safe_title
-        ),
-    };
-    let _ = Command::new("/usr/bin/osascript").args(["-e", &script]).status();
+    #[cfg(target_os = "macos")]
+    {
+        let safe_title = escape_applescript(title);
+        let safe_body = escape_applescript(body);
+        let script = match sound {
+            Some(s) => format!(
+                "display notification \"{}\" with title \"{}\" sound name \"{}\"",
+                safe_body,
+                safe_title,
+                escape_applescript(s)
+            ),
+            None => format!(
+                "display notification \"{}\" with title \"{}\"",
+                safe_body, safe_title
+            ),
+        };
+        let _ = Command::new("/usr/bin/osascript").args(["-e", &script]).status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = sound;
+        eprintln!("[Claude Shield] {}: {}", title, body);
+    }
 }
 
 #[cfg(test)]

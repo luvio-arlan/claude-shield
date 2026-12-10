@@ -1,16 +1,8 @@
 name: Build Android APK
 
+# Frozen mobile tree (AGENTS.md §0): manual dispatch only.
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "core/src/mobile/**"
-      - "core/src/risk_level.rs"
-      - "core/src/gate_policy.rs"
-      - "core/src/gate_ipc.rs"
-      - "mobile/**"
-      - "scripts/garden_guard/mobile_rules.py"
-      - ".github/workflows/build-mobile.yml"
 
 jobs:
   build-android:

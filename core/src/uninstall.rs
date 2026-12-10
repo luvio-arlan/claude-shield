@@ -248,17 +248,17 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     let mut removed_cli = false;
 
     let claude_wrapper = local_bin.join("claude");
-    if claude_wrapper.exists() {
-        if let Ok(text) = fs::read_to_string(&claude_wrapper) {
-            if (text.contains("claude-shield") || text.contains("claude-guard"))
-                && fs::remove_file(&claude_wrapper).is_ok()
-            {
-                removed_cli = true;
-                if let Some(ref orig_target) = backup_meta.orig_claude_symlink {
-                    if std::os::unix::fs::symlink(orig_target, &claude_wrapper).is_ok() {
-                        restored.push("已恢复原生 Claude Code CLI 符号链接 (~/.local/bin/claude)".to_string());
-                    }
-                }
+    if claude_wrapper.exists()
+        && crate::detect::is_shield_managed_wrapper(&claude_wrapper)
+        && fs::remove_file(&claude_wrapper).is_ok()
+    {
+        removed_cli = true;
+        let orig_bin = local_bin.join("shield-original-claude");
+        if orig_bin.is_file() && fs::rename(&orig_bin, &claude_wrapper).is_ok() {
+            restored.push("已恢复原生 Claude Code CLI (~/.local/bin/claude)".to_string());
+        } else if let Some(ref orig_target) = backup_meta.orig_claude_symlink {
+            if std::os::unix::fs::symlink(orig_target, &claude_wrapper).is_ok() {
+                restored.push("已恢复原生 Claude Code CLI 符号链接 (~/.local/bin/claude)".to_string());
             }
         }
     }

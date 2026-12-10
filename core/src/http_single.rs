@@ -56,7 +56,15 @@ pub(crate) async fn read_http_head(client: &mut TcpStream, first: &[u8], max: us
             _ => return None,
         }
     };
-    let line = String::from_utf8_lossy(&bytes[..end]).lines().next().unwrap_or("").to_string();
+    if has_bare_cr_or_lf(&bytes[..end - 4]) {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        return None;
+    }
+    let line = String::from_utf8_lossy(&bytes[..end]).split("\r\n").next().unwrap_or("").to_string();
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
     if method.is_empty() || target.is_empty() {
@@ -68,6 +76,23 @@ pub(crate) async fn read_http_head(client: &mut TcpStream, first: &[u8], max: us
         return None;
     }
     Some(HttpHead { bytes, end, method, target })
+}
+
+fn has_bare_cr_or_lf(header_body: &[u8]) -> bool {
+    let mut i = 0;
+    while i < header_body.len() {
+        match header_body[i] {
+            b'\r' => {
+                if header_body.get(i + 1) != Some(&b'\n') {
+                    return true;
+                }
+                i += 2;
+            }
+            b'\n' => return true,
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 /// RAII guard for `active_tunnels` so early returns and task cancellations never leak tunnel counts.
@@ -166,15 +191,25 @@ pub(crate) async fn await_first_reply(
 /// Body length of a plain-HTTP request head (`Content-Length`, else 0). `None` for framings the
 /// gate cannot bound (`Transfer-Encoding`, repeated/invalid/conflicting `Content-Length`).
 pub fn http_request_body_len(head: &str) -> Option<u64> {
+    if has_bare_cr_or_lf(head.trim_end_matches("\r\n\r\n").as_bytes()) {
+        return None;
+    }
     let mut len: Option<u64> = None;
-    for line in head.lines().skip(1) {
+    for line in head.split("\r\n").skip(1) {
+        if line.is_empty() {
+            break;
+        }
         let Some((key, value)) = line.split_once(':') else { continue };
         let key = key.trim();
         if key.eq_ignore_ascii_case("transfer-encoding") {
             return None;
         }
         if key.eq_ignore_ascii_case("content-length") {
-            let n = value.trim().parse::<u64>().ok()?;
+            let trimmed = value.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let n = trimmed.parse::<u64>().ok()?;
             if len.is_some_and(|prev| prev != n) {
                 return None;
             }
@@ -252,6 +287,8 @@ mod tests {
         assert_eq!(http_request_body_len(&h("Content-Length: 5\r\ncontent-length: 5\r\n")), Some(5));
         assert_eq!(http_request_body_len(&h("Content-Length: 5\r\nContent-Length: 6\r\n")), None);
         assert_eq!(http_request_body_len(&h("Content-Length: x\r\n")), None);
+        assert_eq!(http_request_body_len(&h("Content-Length: +5\r\n")), None);
+        assert_eq!(http_request_body_len("POST http://a/ HTTP/1.1\r\nHost: a\nConnection: keep-alive\r\n\r\n"), None);
         assert_eq!(http_request_body_len(&h("Transfer-Encoding: chunked\r\n")), None);
     }
 

@@ -93,9 +93,20 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
         stopCardSound()
 
         let key = "card.\(clamped).\(unlocked ? "u" : "l")"
-        let data = cachedWAV(key: key) {
-            ShieldCardSounds.synthesize(level: clamped, muted: !unlocked)
+        if let cached = wavCache[key] {
+            playCardWAV(cached, unlocked: unlocked)
+            return
         }
+        Task.detached(priority: .userInitiated) {
+            let data = ShieldCardSounds.synthesize(level: clamped, muted: !unlocked)
+            await MainActor.run {
+                self.wavCache[key] = data
+                self.playCardWAV(data, unlocked: unlocked)
+            }
+        }
+    }
+
+    private func playCardWAV(_ data: Data, unlocked: Bool) {
         guard let ns = NSSound(data: data) else { return }
         ns.delegate = self
         ns.volume = unlocked ? 1.0 : 0.68

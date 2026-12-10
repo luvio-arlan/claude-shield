@@ -224,7 +224,8 @@ extension ShieldDashboardView {
 
     static func flagAndPlace(_ p: PurityReport) -> String {
         let cc = p.country_code.uppercased()
-        let flag = cc.count == 2 ? String(cc.unicodeScalars.compactMap { UnicodeScalar(127397 + $0.value) }.map(Character.init)) : ""
+        let isRegionAlpha = cc.count == 2 && cc.unicodeScalars.allSatisfy { (65...90).contains($0.value) }
+        let flag = isRegionAlpha ? String(cc.unicodeScalars.compactMap { UnicodeScalar(127397 + $0.value) }.map(Character.init)) : ""
         let city = (p.city.isEmpty || p.city == "Unknown") ? "" : " · \(p.city)"
         return "\(flag) \(cc)\(city)".trimmingCharacters(in: .whitespaces)
     }

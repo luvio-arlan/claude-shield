@@ -1,6 +1,6 @@
 [package]
 name = "claude-shield"
-version = "5.1.19"
+version = "5.2.0"
 edition = "2021"
 
 [[bin]]
@@ -20,13 +20,12 @@ tokio = { version = "1", features = ["sync", "time", "net", "rt"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 sha2 = "0.10"
 hex = "0.4"
-chrono = "0.4"
 tempfile = "3"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_Threading", "Win32_System_Power"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_Threading", "Win32_System_Power"] }
 
 [profile.release]
 opt-level = "s"

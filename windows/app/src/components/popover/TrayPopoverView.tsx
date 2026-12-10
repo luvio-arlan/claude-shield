@@ -62,7 +62,7 @@ export function TrayPopoverView() {
 
   const { snapshot, purity, profileStore, weeklySummary } = shield;
   const flags = computeTelemetryFlags(snapshot);
-  const status = resolveShieldStatusPresentation(snapshot, flags);
+  const status = resolveShieldStatusPresentation(snapshot, flags, shield.networkPhase);
   const accentTone = status.tone;
   const headerTitle = status.popoverTitle;
   const headerBadge = status.popoverBadge;
@@ -504,7 +504,7 @@ export function TrayPopoverView() {
               <div className="flex items-center justify-between px-3 py-2">
                 <span className="inline-flex items-center gap-2 text-[12.5px] font-medium" style={{ color: "var(--ink-primary)" }}>
                   <Sunrise className="h-3.5 w-3.5" style={{ color: shield.loginAutoStart ? "var(--safe-green)" : "var(--label-color)" }} />
-                  开机自启与每日体检
+                  {d.daily_patrol_enabled ? "开机自启与每日体检" : "开机自动启动"}
                 </span>
                 <ShieldSwitch compact checked={shield.loginAutoStart} onChange={() => void shield.toggleLoginAutoStart()} />
               </div>

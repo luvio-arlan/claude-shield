@@ -331,13 +331,17 @@ pub fn verify_active_exit(base_cfg: &ShieldConfig, budget: Duration) -> (bool, O
 }
 
 pub fn verify(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
+    let _route = match acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(e) => return outcome(cfg, false, "failed", e, ("", ""), (None, None)),
+    };
     let Some(marker) = load_inflight(cfg) else {
         return outcome(cfg, false, "failed", "没有进行中的切换".into(), ("", ""), (None, None));
     };
     let store = load_profiles(cfg);
     let from_name = profile(&store, &marker.from_id).map(|p| p.name).unwrap_or_default();
     let Some(target) = profile(&store, &marker.to_id) else {
-        return rollback(cfg);
+        return rollback_locked(cfg);
     };
     let (ok, observed) = verify_active_exit(cfg, VERIFY_BUDGET);
     let names = (from_name.as_str(), target.name.as_str());
@@ -360,6 +364,14 @@ pub fn verify(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
 
 /// Return to the space we came from (after a failed verify, or on launch after a crash).
 pub fn rollback(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
+    let _route = match acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(e) => return outcome(cfg, false, "failed", e, ("", ""), (None, None)),
+    };
+    rollback_locked(cfg)
+}
+
+fn rollback_locked(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     let Some(marker) = load_inflight(cfg) else {
         return outcome(cfg, false, "failed", "没有进行中的切换".into(), ("", ""), (None, None));
     };

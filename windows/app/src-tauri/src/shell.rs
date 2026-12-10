@@ -37,7 +37,7 @@ pub fn elevated(path: &Path, parameters: &str, wait: bool) -> Reply<()> {
         if ok {
             Ok(())
         } else {
-            Err("防火墙服务启动失败或超时".into())
+            Err("提权进程启动失败或超时".into())
         }
     }
 }

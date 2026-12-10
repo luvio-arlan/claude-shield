@@ -299,6 +299,27 @@ struct OnboardingWizardView: View {
                             confirmingPurify.value = true
                         }
                     }
+                } else {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(palette.warnAmber)
+                            Text(purify.errorMessage ?? "暂时无法完成空间体检，你可重试或直接跳过进入网络配置。")
+                                .font(ShieldType.body2Medium)
+                                .foregroundColor(palette.inkPrimary)
+                        }
+                        HStack(spacing: 10) {
+                            ShieldGhostButton(title: "上一步", palette: palette) { state.onboardingStep = 0 }
+                            Spacer()
+                            ShieldSecondaryButton(title: "重试检测", icon: "arrow.clockwise", palette: palette) {
+                                purify.runScan(profileID: nil)
+                            }
+                            ShieldPrimaryButton(title: "跳过，直接配置网络", icon: "arrow.right", palette: palette) {
+                                state.onboardingStep = 2
+                                state.runAutoDetect()
+                            }
+                        }
+                    }
                 }
             }
         }

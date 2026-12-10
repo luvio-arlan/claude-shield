@@ -84,8 +84,10 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
     };
   }, [session?.url]);
 
+  const phase = session?.phase ?? "starting";
+
   useEffect(() => {
-    if (!session || (session.phase !== "waiting" && session.phase !== "checking")) return;
+    if (phase !== "waiting" && phase !== "checking") return;
     const timer = window.setInterval(() => {
       void bridge.get_phone_check_status().then((next) => {
         setSession(next);
@@ -93,7 +95,19 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [bridge, session]);
+  }, [bridge, phase]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        soundEngine.play("sheetClose");
+        void bridge.stop_phone_check();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [bridge, onClose]);
 
   const handleClose = () => {
     soundEngine.play("sheetClose");
@@ -239,8 +253,6 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
       </div>
     );
   };
-
-  const phase = session?.phase ?? "starting";
 
   return (
     <div

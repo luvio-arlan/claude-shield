@@ -193,6 +193,7 @@ try {
     Write-Host "Release artifacts ready in ${dist}: $setupName, $zipName, $sumsName"
 } finally {
     try {
+        if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
         if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
     } finally {
         $lock.Dispose()

@@ -50,11 +50,19 @@ pub async fn upsert_profile(
 }
 #[tauri::command]
 pub async fn switch_profile(id: String) -> Reply<ProfileActionOutcome> {
-    blocking(move || switch_active_profile(&config(), &id)).await
+    let out = blocking(move || switch_active_profile(&config(), &id)).await?;
+    if out.ok {
+        crate::watchers::kick(true);
+    }
+    Ok(out)
 }
 #[tauri::command]
 pub async fn delete_profile(id: String) -> Reply<ProfileActionOutcome> {
-    blocking(move || claude_shield_core::profiles::delete_profile(&config(), &id)).await
+    let out = blocking(move || claude_shield_core::profiles::delete_profile(&config(), &id)).await?;
+    if out.ok {
+        crate::watchers::kick(true);
+    }
+    Ok(out)
 }
 #[tauri::command]
 pub async fn space_action(
@@ -64,6 +72,7 @@ pub async fn space_action(
     c: Option<String>,
     d: Option<String>,
 ) -> Reply<serde_json::Value> {
+    let should_kick = matches!(action.as_str(), "begin" | "verify" | "rollback");
     let json = blocking(move || {
         space_exit::dispatch(
             &config(),
@@ -73,6 +82,9 @@ pub async fn space_action(
     })
     .await?
     .ok_or("无效的空间操作")?;
+    if should_kick {
+        crate::watchers::kick(true);
+    }
     serde_json::from_str(&json).map_err(err)
 }
 #[tauri::command(rename_all = "snake_case")]

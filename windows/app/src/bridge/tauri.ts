@@ -4,12 +4,14 @@ import type {
   AegisLaunchOutcome,
   AegisStatus,
   AppUpdateInfo,
+  CachedSnapshotPayload,
   UsageGuardActionResult,
   DetectResult,
   GateJson,
   GuardianSerialClaimResult,
   KillOutcome,
   LaunchDesktopOutcome,
+  LaunchGuardContext,
   LocalDefenseAudit,
   MihomoResponse,
   NodeSwitchOutcome,
@@ -51,6 +53,7 @@ function createTauriBridge(): ShieldBridge {
     isTauriRuntime: () => true,
 
     get_telemetry: (params) => invoke<TelemetryJson>("get_telemetry", params ?? {}),
+    get_cached_snapshot: () => invoke<CachedSnapshotPayload>("get_cached_snapshot"),
     get_defenses: () => invoke<LocalDefenseAudit>("get_defenses"),
     evaluate_gate: (params) => invoke<GateJson>("evaluate_gate", params ?? {}),
     run_purity_audit: () => invoke<PurityReport>("run_purity_audit"),
@@ -65,6 +68,7 @@ function createTauriBridge(): ShieldBridge {
 
     get_gate_status: () => invoke<ProxyGateStatus>("get_gate_status"),
     control_gate: (params) => invoke<ProxyGateStatus>("control_gate", { ...params }),
+    set_auto_kill_on_breach: (params) => invoke<boolean>("set_auto_kill_on_breach", { ...params }),
     get_firewall_status: () => invoke<PfGuardStatus>("get_firewall_status"),
     toggle_firewall: (params) =>
       invoke<{ ok: boolean; message: string; status: PfGuardStatus }>("toggle_firewall", { ...params }),
@@ -115,6 +119,7 @@ function createTauriBridge(): ShieldBridge {
     window_open_launch_guard: async (params) => {
       await invoke("window_open_launch_guard", { ...params });
     },
+    get_launch_guard_context: () => invoke<LaunchGuardContext | null>("get_launch_guard_context"),
     get_wsl_bridge_status: () => invoke<WslBridgeStatus>("get_wsl_bridge_status"),
 
     async subscribe<T>(event: string, handler: (payload: T) => void) {

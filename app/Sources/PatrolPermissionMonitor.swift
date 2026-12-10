@@ -198,7 +198,11 @@ enum PatrolPermissionMonitor {
         let url = nativeNotifyMarkerURL
         let dir = url.deletingLastPathComponent()
         guard FileManager.default.fileExists(atPath: dir.path) else { return }
-        try? (authorized ? "1\n" : "0\n").write(to: url, atomically: true, encoding: .utf8)
+        let desired = authorized ? "1\n" : "0\n"
+        if let existing = try? String(contentsOf: url, encoding: .utf8), existing == desired {
+            return
+        }
+        try? desired.write(to: url, atomically: true, encoding: .utf8)
     }
 
     nonisolated static func postNotification(title: String, body: String, sound: String? = "Sosumi") {

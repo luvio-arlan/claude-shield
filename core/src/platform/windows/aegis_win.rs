@@ -79,10 +79,18 @@ pub fn launch(cfg: &ShieldConfig, app: &Path, url: Option<&str>) -> bool {
     if !is_real_home(cfg) {
         return false;
     }
+    if let Some(u) = url {
+        // When Aegis is already running, hand off via private inbox file (never expose OAuth tokens in argv).
+        if is_aegis_running(cfg) && crate::aegis::enqueue_url(cfg, u).is_ok() {
+            return true;
+        }
+    }
     let mut cmd = Command::new(app);
     cmd.args(["--profile", &crate::profiles::active_profile(cfg).id]);
     if let Some(u) = url {
-        cmd.args(["--url", u]);
+        if crate::aegis::enqueue_url(cfg, u).is_err() {
+            cmd.args(["--url", u]);
+        }
     }
     cmd.spawn().is_ok()
 }
@@ -90,6 +98,9 @@ pub fn profiles_root(home: &Path) -> PathBuf {
     super::app_data(home, true).join("ClaudeShield/AegisProfiles")
 }
 
+pub fn oauth_shim_path(cfg: &ShieldConfig) -> PathBuf {
+    cfg.home_dir.join(".local/lib/claude-guard-bin/claude-oauth-open.cmd")
+}
 const OAUTH: &str = r"Software\Classes\ClaudeShieldURL";
 fn command_key() -> String {
     format!(r"{OAUTH}\shell\open\command")
@@ -99,35 +110,45 @@ fn oauth_command(cfg: &ShieldConfig) -> Option<String> {
         .map(|p| format!("\"{}\" aegis open-oauth --url \"%1\"", p.display()))
 }
 pub fn oauth_registered(cfg: &ShieldConfig) -> bool {
-    is_real_home(cfg)
-        && oauth_command(cfg).is_some_and(|wanted| {
-            super::registry::read(&command_key(), "")
-                .ok()
-                .flatten()
-                .is_some_and(|v| v.text == wanted)
-        })
+    let shim = oauth_shim_path(cfg);
+    fs::read_to_string(&shim)
+        .is_ok_and(|s| s.contains("Claude Shield Managed Wrapper") && s.contains("open-oauth"))
 }
 pub fn set_oauth(cfg: &ShieldConfig, on: bool) -> Result<(), String> {
-    if !is_real_home(cfg) {
-        return Ok(());
-    }
+    let shim = oauth_shim_path(cfg);
     if on {
-        let cmd = oauth_command(cfg).ok_or("未找到核心程序")?;
-        for (k, n, v) in [
-            (OAUTH.to_owned(), "", "URL:Claude Shield".into()),
-            (OAUTH.to_owned(), "URL Protocol", String::new()),
-            (command_key(), "", cmd),
-        ] {
-            super::registry::update(cfg, &k, n, super::registry::Value { kind: 1, text: v })
-                .map_err(|e| e.to_string())?;
+        let core = super::ipc_win::resolve_core_binary_for_daemon(cfg).ok_or("未找到核心程序")?;
+        if let Some(parent) = shim.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let script = format!(
+            "@echo off\r\nREM Claude Shield Managed Wrapper\r\n\"{}\" aegis open-oauth --url \"%~1\"\r\n",
+            core.display()
+        );
+        write_atomic(&shim, script.as_bytes(), 0o600).map_err(|e| e.to_string())?;
+        if is_real_home(cfg) {
+            if let Some(cmd) = oauth_command(cfg) {
+                for (k, n, v) in [
+                    (OAUTH.to_owned(), "", "URL:Claude Shield".into()),
+                    (OAUTH.to_owned(), "URL Protocol", String::new()),
+                    (command_key(), "", cmd),
+                ] {
+                    let _ = super::registry::update(cfg, &k, n, super::registry::Value { kind: 1, text: v });
+                }
+            }
         }
     } else {
-        for (k, n) in [
-            (command_key(), ""),
-            (OAUTH.to_owned(), "URL Protocol"),
-            (OAUTH.to_owned(), ""),
-        ] {
-            super::registry::restore(cfg, &k, n).map_err(|e| e.to_string())?;
+        if shim.is_file() {
+            let _ = fs::remove_file(&shim);
+        }
+        if is_real_home(cfg) {
+            for (k, n) in [
+                (command_key(), ""),
+                (OAUTH.to_owned(), "URL Protocol"),
+                (OAUTH.to_owned(), ""),
+            ] {
+                let _ = super::registry::restore(cfg, &k, n);
+            }
         }
     }
     Ok(())

@@ -27,6 +27,7 @@ pub struct TabMeta {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub bypassed_http_host: Option<String>,
+    pub upgraded_https_host: Option<String>,
     pub explicit_user_load_host: Option<String>,
     pub saw_trusted_claude: bool,
 }
@@ -56,6 +57,7 @@ impl TabMeta {
             can_go_back: false,
             can_go_forward: false,
             bypassed_http_host: None,
+            upgraded_https_host: None,
             explicit_user_load_host: None,
             saw_trusted_claude: false,
         }
@@ -243,21 +245,20 @@ impl TabDeck {
 #[cfg(windows)]
 pub mod win_shell {
     use super::*;
-    use crate::chrome_ui::ChromeCommand;
     use crate::core_client::CoreClient;
     use crate::guard::HEARTBEAT_INTERVAL;
     use crate::rules::validate_launch_url;
+    use crate::win_guards::{
+        current_key_mods, handle_shortcut_event, purge_private_downloads, WM_APP_ASYNC_RESULT,
+        WM_APP_SHORTCUT,
+    };
     use crate::win_smoke::{self, SmokeRuntime};
     use crate::win_tabs::{self, ShellState};
-    use crate::win_views::{push_chrome_state, relayout_all_controllers};
+    use crate::win_views::relayout_all_controllers;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Controller, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    };
-    use webview2_com::AcceleratorKeyPressedEventHandler;
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
@@ -271,51 +272,31 @@ pub mod win_shell {
     use windows::Win32::UI::HiDpi::{
         GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_CONTROL, VK_F, VK_L, VK_N, VK_OEM_COMMA, VK_R, VK_SHIFT, VK_T, VK_TAB, VK_W,
-    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-        GetMessageW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
+        GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW,
         SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
         CW_USEDEFAULT, IDC_ARROW, MSG, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
-        WM_APP, WM_KEYDOWN, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        WM_KEYDOWN, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
     };
 
     thread_local! {
         static SHELL: RefCell<Option<Rc<RefCell<ShellState>>>> = const { RefCell::new(None) };
     }
 
-    const WM_TOGGLE_SETTINGS: u32 = WM_APP + 1;
-
-    pub(crate) fn attach_settings_shortcut(ctrl: &ICoreWebView2Controller, hwnd: HWND) {
-        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else { return Ok(()) };
-            let mut key = 0;
-            let mut kind = Default::default();
-            unsafe {
-                args.VirtualKey(&mut key)?;
-                args.KeyEventKind(&mut kind)?;
-                if key == u32::from(VK_OEM_COMMA.0) && kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
-                    && (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0
-                {
-                    args.SetHandled(true)?;
-                    let mut status = Default::default();
-                    args.PhysicalKeyStatus(&mut status)?;
-                    if !status.WasKeyDown.as_bool() {
-                        let _ = PostMessageW(Some(hwnd), WM_TOGGLE_SETTINGS, WPARAM(0), LPARAM(0));
-                    }
-                }
-            }
-            Ok(())
-        }));
-        let mut token = 0;
-        unsafe { let _ = ctrl.add_AcceleratorKeyPressed(&handler, &mut token); }
+    fn window_class_for(is_private: bool, profile: Option<&str>) -> String {
+        if is_private {
+            return WINDOW_CLASS_NAME_PRIVATE.to_string();
+        }
+        match profile.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(pid) => format!("{}:{}", WINDOW_CLASS_NAME, pid),
+            None => WINDOW_CLASS_NAME.to_string(),
+        }
     }
 
-    /// Forward URLs to an already-running Aegis window via Win32 `WM_COPYDATA` (single-instance).
-    pub fn try_forward_to_existing_instance(urls: &[String]) -> bool {
-        let cls = HSTRING::from(WINDOW_CLASS_NAME);
+    /// Forward URLs to an already-running Aegis window for the same space via `WM_COPYDATA`.
+    pub fn try_forward_to_existing_instance(profile: Option<&str>, urls: &[String]) -> bool {
+        let cls = HSTRING::from(window_class_for(false, profile));
         let existing = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) };
         let Ok(hwnd) = existing else {
             return false;
@@ -385,7 +366,9 @@ pub mod win_shell {
 
     /// Run normal interactive Aegis browser window (or isolated `--private` window).
     pub fn run_browser(profile: Option<String>, initial_urls: Vec<String>, is_private: bool) -> i32 {
-        if !is_private && !initial_urls.is_empty() && try_forward_to_existing_instance(&initial_urls)
+        if !is_private
+            && !initial_urls.is_empty()
+            && try_forward_to_existing_instance(profile.as_deref(), &initial_urls)
         {
             return 0;
         }
@@ -434,7 +417,7 @@ pub mod win_shell {
             let _ = client.mark_running(true);
         }
 
-        let hwnd = match create_main_window(dark_mode, is_smoke, is_private) {
+        let hwnd = match create_main_window(dark_mode, is_smoke, is_private, profile.as_deref()) {
             Ok(h) => h,
             Err(err) => {
                 use std::io::Write as _;
@@ -475,6 +458,9 @@ pub mod win_shell {
             overlay_html: RefCell::default(),
             live_tabs: HashMap::new(),
             self_test_started: false,
+            verify_in_flight: false,
+            heartbeat_in_flight: false,
+            inbox_in_flight: false,
             smoke,
         }));
 
@@ -532,6 +518,9 @@ pub mod win_shell {
             st.chrome_wv = None;
             st.overlay_wv = None;
             st.env = None;
+            if is_private {
+                purge_private_downloads(&mut st.private_downloads);
+            }
         }
         if !is_smoke && !is_private {
             let _ = state.borrow().client.mark_running(false);
@@ -550,15 +539,16 @@ pub mod win_shell {
         exit_code
     }
 
-    fn create_main_window(dark_mode: bool, hidden: bool, is_private: bool) -> Result<HWND, String> {
+    fn create_main_window(
+        dark_mode: bool,
+        hidden: bool,
+        is_private: bool,
+        profile: Option<&str>,
+    ) -> Result<HWND, String> {
         let hinstance = unsafe {
             GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {}", e))?
         };
-        let cls_name = HSTRING::from(if is_private {
-            WINDOW_CLASS_NAME_PRIVATE
-        } else {
-            WINDOW_CLASS_NAME
-        });
+        let cls_name = HSTRING::from(window_class_for(is_private, profile));
         let title = HSTRING::from(if is_private {
             "无痕 — Aegis — Claude Shield 独立浏览器"
         } else {
@@ -608,71 +598,11 @@ pub mod win_shell {
     }
 
     fn handle_keyboard_shortcut(vk: u16, repeated: bool) -> bool {
-        let ctrl_down = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
-        if !ctrl_down {
-            return false;
-        }
-        let shift_down = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
+        let mods = current_key_mods(repeated);
         SHELL.with(|slot| {
-            let Some(state) = slot.borrow().clone() else {
-                return false;
-            };
-            if vk == VK_OEM_COMMA.0 {
-                if !repeated {
-                    win_tabs::dispatch_chrome_command(state, ChromeCommand::ToggleSettings);
-                }
-                return true;
-            }
-            if vk == VK_T.0 {
-                win_tabs::dispatch_chrome_command(state, ChromeCommand::NewTab);
-                return true;
-            }
-            if vk == VK_N.0 && shift_down {
-                win_tabs::dispatch_chrome_command(state, ChromeCommand::NewPrivateWindow);
-                return true;
-            }
-            if vk == VK_W.0 {
-                let aid = state.borrow().deck.active_id;
-                if let Some(id) = aid {
-                    win_tabs::dispatch_chrome_command(state, ChromeCommand::CloseTab { id });
-                }
-                return true;
-            }
-            if vk == VK_L.0 {
-                if let Some(ref wv) = state.borrow().chrome_wv {
-                    let s = HSTRING::from(
-                        "window.__aegisFocusOmnibox && window.__aegisFocusOmnibox()",
-                    );
-                    unsafe {
-                        let _ = wv.ExecuteScript(PCWSTR(s.as_ptr()), None);
-                    }
-                }
-                return true;
-            }
-            if vk == VK_R.0 {
-                win_tabs::dispatch_chrome_command(state, ChromeCommand::Reload);
-                return true;
-            }
-            if vk == VK_F.0 {
-                state.borrow_mut().deck.find_visible = true;
-                push_chrome_state(&state.borrow());
-                if let Some(ref wv) = state.borrow().chrome_wv {
-                    let s = HSTRING::from("window.__aegisFocusFind && window.__aegisFocusFind()");
-                    unsafe {
-                        let _ = wv.ExecuteScript(PCWSTR(s.as_ptr()), None);
-                    }
-                }
-                return true;
-            }
-            if vk == VK_TAB.0 {
-                state
-                    .borrow_mut()
-                    .deck
-                    .select_next_tab(if shift_down { -1 } else { 1 });
-                win_tabs::materialize_active_tab(state);
-                return true;
-            }
-            false
+            slot.borrow()
+                .clone()
+                .is_some_and(|st| handle_shortcut_event(st, vk, mods))
         })
     }
 
@@ -683,10 +613,18 @@ pub mod win_shell {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
-            WM_TOGGLE_SETTINGS => {
+            WM_APP_ASYNC_RESULT => {
                 SHELL.with(|slot| {
                     if let Some(state) = slot.borrow().clone() {
-                        win_tabs::dispatch_chrome_command(state, ChromeCommand::ToggleSettings);
+                        win_tabs::handle_async_results(state);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_APP_SHORTCUT => {
+                SHELL.with(|slot| {
+                    if let Some(state) = slot.borrow().clone() {
+                        handle_shortcut_event(state, wparam.0 as u16, lparam.0);
                     }
                 });
                 LRESULT(0)

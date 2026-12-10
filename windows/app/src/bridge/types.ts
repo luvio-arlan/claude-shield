@@ -2,6 +2,7 @@ import type {
   AegisLaunchOutcome,
   AegisStatus,
   AppUpdateInfo,
+  CachedSnapshotPayload,
   UsageGuardActionResult,
   DashboardSection,
   DetectResult,
@@ -67,6 +68,7 @@ export interface ShieldBridge {
   isTauriRuntime(): boolean;
 
   get_telemetry(params?: { light?: boolean; reset_pool?: boolean; skip_api?: boolean }): Promise<TelemetryJson>;
+  get_cached_snapshot(): Promise<CachedSnapshotPayload>;
   get_defenses(): Promise<LocalDefenseAudit>;
   usage_guard_action(params: { action: "set_strict" | "block" | "alert"; arg?: string | null }): Promise<UsageGuardActionResult>;
   evaluate_gate(params?: { reset_pool?: boolean }): Promise<GateJson>;
@@ -82,6 +84,7 @@ export interface ShieldBridge {
 
   get_gate_status(): Promise<ProxyGateStatus>;
   control_gate(params: { action: string; reason?: string | null }): Promise<ProxyGateStatus>;
+  set_auto_kill_on_breach(params: { enabled: boolean }): Promise<boolean>;
   get_firewall_status(): Promise<PfGuardStatus>;
   toggle_firewall(params: { enable: boolean; proxy_port: number }): Promise<{ ok: boolean; message: string; status: PfGuardStatus }>;
 
@@ -131,6 +134,7 @@ export interface ShieldBridge {
   window_hide(): Promise<void>;
   window_open_console(params?: { section?: DashboardSection; is_first_run?: boolean }): Promise<void>;
   window_open_launch_guard(params: { context: LaunchGuardContext }): Promise<void>;
+  get_launch_guard_context(): Promise<LaunchGuardContext | null>;
   get_wsl_bridge_status(): Promise<WslBridgeStatus>;
 
   subscribe<T>(event: string, handler: (payload: T) => void): Promise<() => void>;

@@ -164,6 +164,7 @@ def check_version_parity(errors: list[str]) -> None:
         (ROOT / "windows" / "app" / "src-tauri" / "Cargo.toml", f'version = "{ver}"'),
         (ROOT / "windows" / "app" / "src-tauri" / "tauri.conf.json", f'"version": "{ver}"'),
         (ROOT / "windows" / "aegis" / "Cargo.toml", f'version = "{ver}"'),
+        (ROOT / "windows" / "firewall-svc" / "Cargo.toml", f'version = "{ver}"'),
     ):
         if win_ver_file.exists() and needle not in win_ver_file.read_text(encoding="utf-8"):
             errors.append(

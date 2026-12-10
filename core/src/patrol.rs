@@ -177,7 +177,7 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
         alerts.push("Claude Code 的去遥测设置没有完全生效".to_string());
     }
 
-    let desktop_unprotected = defenses.desktop_pid.is_some()
+    let desktop_unprotected = !defenses.desktop_pids.is_empty()
         && (!defenses.desktop_proxy_bound
             || !defenses.desktop_bypass_locked
             || !defenses.desktop_quic_disabled
@@ -242,7 +242,7 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
             || purity.is_blacklisted);
 
     if auto_kill && critical_network_breach {
-        if !desktop_killed && defenses.desktop_pid.is_some() {
+        if !desktop_killed && !defenses.desktop_pids.is_empty() {
             let _ = tokio::task::spawn_blocking(kill_claude_desktop).await;
             auto_healed.push("巡检发现出口/防泄露高危异常，已自动急停 Claude 桌面版防裸连".to_string());
         }

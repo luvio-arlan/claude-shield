@@ -441,7 +441,7 @@ final class ShieldViewModel: ObservableObject {
                 self.isPathSatisfied = satisfied
                 if firstEvent && !satisfied {
                     self.gateClosedAt = Date()
-                    Task.detached(priority: .userInitiated) { _ = RustCoreBridge.controlGateDaemon(action: "trip", reason: "tun_lost") }
+                    GateControlQueue.shared.enqueue(action: "trip", reason: "tun_lost")
                     self.handleNetworkOffline()
                     return
                 }
@@ -449,9 +449,7 @@ final class ShieldViewModel: ObservableObject {
                     // 0ms fail-closed cut when TUN drops or interface disconnects (eliminates 800ms leak window).
                     if !satisfied || (hadUtun && !hasUtun) {
                         self.gateClosedAt = Date()
-                        Task.detached(priority: .userInitiated) {
-                            _ = RustCoreBridge.controlGateDaemon(action: "trip", reason: "tun_lost")
-                        }
+                        GateControlQueue.shared.enqueue(action: "trip", reason: "tun_lost")
                     }
                     if !satisfied {
                         self.handleNetworkOffline()
