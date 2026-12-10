@@ -334,6 +334,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 )
                 return
             }
+            if viewModel.isRetryingTransientProbe {
+                let msg = "单次网络探测超时，正在重建连接复测出口…"
+                updateStatusButton(
+                    state: .loading, text: "复测中…", baseKey: "recheck", latencyMs: nil,
+                    hover: hoverModel(tone: .info, badge: "复测中", detail: msg, summary: msg)
+                )
+                return
+            }
         }
         if snap.isSafe {
             // Always keep the menu bar locked to calibrated Anthropic API RTT (refreshed every ~55s
@@ -379,7 +387,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 hover: hoverModel(tone: .warn, badge: "已暂停", showDot: false, detail: msg, summary: msg)
             )
         } else {
-            let msg = "当前出口与已绑定节点不一致，已自动拦截"
+            let msg = snap.isConfirmedIPDrift
+                ? "当前出口与已绑定节点不一致，已自动拦截"
+                : "当前暂无法连通绑定出口，已自动拦截"
             updateStatusButton(
                 state: .alert, text: "出口异常", baseKey: "alert-ip", latencyMs: nil,
                 hover: hoverModel(tone: .danger, badge: "出口异常", detail: msg, summary: msg)

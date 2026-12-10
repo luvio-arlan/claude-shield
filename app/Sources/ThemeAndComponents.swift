@@ -52,6 +52,15 @@ extension ShieldViewModel {
             )
         }
         if isShowingCalmNetworkTransition {
+            if isRetryingTransientProbe && networkPhase == .steady && !liveExit.verifying {
+                return ShieldStatusPresentation(
+                    tone: .info,
+                    title: "正在复测出口",
+                    heroTitle: "正在复测出口",
+                    badge: "复测中",
+                    dot: true
+                )
+            }
             let offline = networkPhase == .offline
             return ShieldStatusPresentation(
                 tone: isCalmSettling ? .info : .warn,

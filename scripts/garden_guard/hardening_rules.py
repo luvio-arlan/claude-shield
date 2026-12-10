@@ -154,8 +154,67 @@ def _check_active_comment_hygiene(errors: list[str]) -> None:
             errors.append(err)
 
 
+def _duration_ms(src: str, name: str) -> int | None:
+    m = re.search(rf"const\s+{name}\s*:\s*Duration\s*=\s*Duration::from_(secs|millis)\((\d+)\)", src)
+    if not m:
+        return None
+    val = int(m.group(2))
+    return val * 1000 if m.group(1) == "secs" else val
+
+
+def _check_probe_budget_and_transient_ui_resilience(errors: list[str]) -> None:
+    probe_rs = _read(ROOT / "core" / "src" / "probe.rs").split("#[cfg(test)]", 1)[0]
+    pool_rs = _read(ROOT / "core" / "src" / "probe_pool.rs").split("#[cfg(test)]", 1)[0]
+    ka_ms = _duration_ms(probe_rs, "HTTP2_KEEPALIVE_TIMEOUT")
+    att_ms = _duration_ms(probe_rs, "LIVE_TRACE_ATTEMPT_BUDGET")
+    tot_ms = _duration_ms(probe_rs, "LIVE_TRACE_TOTAL_BUDGET")
+    budgets_ok = (
+        ka_ms is not None and att_ms is not None and tot_ms is not None
+        and ka_ms < att_ms and att_ms * 2 <= tot_ms
+        and "live_trace_attempt_timeout(" in probe_rs
+        and "fn fetch_trace_body(" in probe_rs
+    )
+    if not budgets_ok:
+        errors.append(fail(
+            "PROBE_BUDGET_AND_TRANSIENT_UI_RESILIENCE",
+            f"core/src/probe.rs trace timeouts risk starving fallback URLs (keepalive={ka_ms}ms, attempt={att_ms}ms, total={tot_ms}ms).",
+            "Keep HTTP2_KEEPALIVE_TIMEOUT < LIVE_TRACE_ATTEMPT_BUDGET and 2 * LIVE_TRACE_ATTEMPT_BUDGET <= LIVE_TRACE_TOTAL_BUDGET, enforced via `fetch_trace_body` + `live_trace_attempt_timeout`.",
+        ))
+
+    cycle_body = pool_rs.split("fn run_telemetry_cycle", 1)[-1]
+    if _missing(cycle_body, ("self.rebuild_proxy_client(", "self.rebuild_direct_client(")) or cycle_body.count("LiveTraceBudget::FRESH_RETRY") < 2:
+        errors.append(fail(
+            "PROBE_BUDGET_AND_TRANSIENT_UI_RESILIENCE",
+            "core/src/probe_pool.rs no longer evicts failed channel clients or self-heals warm sockets via `LiveTraceBudget::FRESH_RETRY`.",
+            "Rebuild failed proxy/direct clients immediately in `run_telemetry_cycle` and run one bounded fresh-socket retry on warm channels before returning `unreachable`.",
+        ))
+
+    vm_sw = _read(APP_SOURCES_DIR / "ShieldViewModel.swift")
+    net_sw = _read(APP_SOURCES_DIR / "ShieldNetworkState.swift")
+    app_sw = _read(APP_SOURCES_DIR / "AppDelegate.swift")
+    theme_sw = _read(APP_SOURCES_DIR / "ThemeAndComponents.swift")
+    apply_body = vm_sw.split("private func applyTelemetryResult(", 1)[-1]
+    unsafe_tail = apply_body.split("if result.isSafe {", 1)[-1]
+    unsafe_tail = unsafe_tail.split("\n            return\n        }", 1)[-1]
+    handle_idx = unsafe_tail.find("self.handleUnsafeTelemetry(result)")
+    status_idx = unsafe_tail.rfind("self.onStatusChange?(result, self.purity)")
+    ui_ok = (
+        handle_idx != -1 and status_idx != -1 and handle_idx < status_idx
+        and not _missing(net_sw, ("if !gateAlreadyClosed {", "isRetryingTransientProbe = true"))
+        and "viewModel.isRetryingTransientProbe" in app_sw
+        and "isRetryingTransientProbe" in theme_sw
+    )
+    if not ui_ok:
+        errors.append(fail(
+            "PROBE_BUDGET_AND_TRANSIENT_UI_RESILIENCE",
+            "macOS status UI can flash red `出口异常` on Strike #1 transient probe timeout before `handleUnsafeTelemetry` runs.",
+            "Run `handleUnsafeTelemetry(result)` before `onStatusChange?` in `applyTelemetryResult`, gate `isRetryingTransientProbe = true` behind `!gateAlreadyClosed`, and render calm `复测中` in `AppDelegate.swift` + `ThemeAndComponents.swift`.",
+        ))
+
+
 def check_hardening_and_hygiene(errors: list[str]) -> None:
     _check_gate_and_preempt_hardening(errors)
     _check_purify_and_updater_hardening(errors)
     _check_aegis_and_bounded_io_hardening(errors)
+    _check_probe_budget_and_transient_ui_resilience(errors)
     _check_active_comment_hygiene(errors)

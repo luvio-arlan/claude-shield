@@ -20,7 +20,10 @@ struct StatusBarContextMenuView: View {
     private var statusTitle: String {
         if isLoadingInitial { return "检测中" }
         if vm.showsSafe { return "守护正常" }
-        if vm.isShowingCalmNetworkTransition { return vm.networkPhase == .offline ? "未联网" : "检测中" }
+        if vm.isShowingCalmNetworkTransition {
+            if vm.networkPhase == .offline { return "未联网" }
+            return vm.isRetryingTransientProbe && !vm.liveExit.verifying ? "复测中" : "检测中"
+        }
         if vm.snapshot.regionBanned { return vm.snapshot.bannedRegionCode.map { "地区受限（\($0)）" } ?? "地区受限" }
         if !vm.snapshot.isConfirmedIPDrift && (vm.snapshot.desktopUnprotected || vm.snapshot.hasUnprotectedCLI) {
             return "进程异常"

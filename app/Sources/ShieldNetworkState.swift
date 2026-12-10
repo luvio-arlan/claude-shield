@@ -26,7 +26,7 @@ extension ShieldViewModel {
         !showsSafe
             && !snapshot.desktopUnprotected
             && !snapshot.hasUnprotectedCLI
-            && (networkPhase != .steady || liveExit.verifying)
+            && (networkPhase != .steady || liveExit.verifying || isRetryingTransientProbe)
     }
 
     /// Enter a calm settling grace window after a Wi-Fi/route change or wake so transient handshakes
@@ -38,6 +38,7 @@ extension ShieldViewModel {
             networkSettlingUntil = deadline
         }
         consecutiveUnreachableCount = 0
+        isRetryingTransientProbe = false
         persistentUnsafeTicks = 0
         if networkPhase != .settling {
             networkPhase = .settling
@@ -75,6 +76,7 @@ extension ShieldViewModel {
     func handleNetworkOffline() {
         isPathSatisfied = false
         consecutiveUnreachableCount = 0
+        isRetryingTransientProbe = false
         pathDebounceTask?.cancel()
         pathDebounceTask = nil
         networkSettleEndTask?.cancel()
@@ -89,6 +91,7 @@ extension ShieldViewModel {
     func clearNetworkTransitionOnSafe() {
         liveExit.upstreamFailing = false
         consecutiveUnreachableCount = 0
+        isRetryingTransientProbe = false
         persistentUnsafeTicks = 0
         lastBreachNotificationKey = nil
         networkSettlingUntil = .distantPast
@@ -102,6 +105,7 @@ extension ShieldViewModel {
     }
 
     func handleUnsafeTelemetry(_ result: TelemetrySnapshot) {
+        isRetryingTransientProbe = false
         let inGrace = isInNetworkGrace
         let prevPhase = networkPhase
         if !isPathSatisfied {
@@ -212,6 +216,10 @@ extension ShieldViewModel {
                 persistentUnsafeTicks = min(persistentUnsafeTicks + 1, 20)
                 rescheduleTimer()
             } else {
+                // Single unreachable blip with gate still open: keep UI calm during 2s fresh-pool recheck.
+                if !gateAlreadyClosed {
+                    isRetryingTransientProbe = true
+                }
                 scheduleQuietGraceRecheck()
             }
         }

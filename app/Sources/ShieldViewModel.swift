@@ -50,6 +50,7 @@ final class ShieldViewModel: ObservableObject {
     @Published var isTogglingPf: Bool = false
     @Published var isMutatingProfile: Bool = false
     @Published var networkPhase: NetworkTransitionPhase = .steady
+    @Published var isRetryingTransientProbe: Bool = false
     @Published var mihomoProxyState: MihomoProxyState = .unknown
     @Published var isSystemURLRouterActive: Bool = SystemURLRouter.isDefaultForHTTPS()
     @Published var patrolPermission: PatrolPermissionStatus = .checking
@@ -350,6 +351,9 @@ final class ShieldViewModel: ObservableObject {
                 guard let self else { return }
                 self.gateClosedAt = Date()
                 self.isSystemAsleep = true
+                self.isRetryingTransientProbe = false
+                self.graceRecheckTask?.cancel()
+                self.graceRecheckTask = nil
                 self.mihomoMonitor.setPaused(true)
                 self.rescheduleTimer()
             }
@@ -366,6 +370,7 @@ final class ShieldViewModel: ObservableObject {
                 self.isSystemAsleep = false
                 self.isScreenOff = false
                 self.consecutiveUnreachableCount = 0
+                self.isRetryingTransientProbe = false
                 self.mihomoMonitor.setPaused(false)
                 self.rescheduleTimer()
                 self.auditDefensesImmediately()
@@ -587,6 +592,9 @@ final class ShieldViewModel: ObservableObject {
                 guard let defenses = defenses else { return }
                 let updated = self.snapshot.replacingDefenses(defenses)
                 self.snapshot = updated
+                if defenses.isGateRunning && defenses.gateModeValue != "open" {
+                    self.isRetryingTransientProbe = false
+                }
                 self.loginAutoStart = defenses.login_item_enabled
                 self.onStatusChange?(updated, self.purity)
                 self.rescheduleTimer()
@@ -715,14 +723,21 @@ final class ShieldViewModel: ObservableObject {
             }
             return
         }
-        self.onStatusChange?(result, self.purity)
-        self.rescheduleTimer()
+        if spaceTransitionActive || MihomoNodeSwitcher.shared.isSwitching {
+            self.isRetryingTransientProbe = false
+            self.onStatusChange?(result, self.purity)
+            self.rescheduleTimer()
+        }
         if spaceTransitionActive { return }
         if MihomoNodeSwitcher.shared.isSwitching { return }
 
         if self.autoKillOnBreach {
             self.handleUnsafeTelemetry(result)
+        } else {
+            self.isRetryingTransientProbe = false
         }
+        self.onStatusChange?(result, self.purity)
+        self.rescheduleTimer()
     }
 
     func showToast(_ msg: String) {

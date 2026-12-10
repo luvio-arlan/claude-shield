@@ -74,7 +74,7 @@ extension ShieldDashboardView {
 
                     ShieldLastNodeSwitchLine(store: events, palette: palette)
 
-                    if !vm.snapshot.isSafe, vm.networkPhase == .steady,
+                    if !vm.snapshot.isSafe, vm.networkPhase == .steady, !vm.isRetryingTransientProbe,
                        let active = vm.profileStore?.activeProfile,
                        let boundNode = active.mihomo_node, !boundNode.isEmpty,
                        active.mihomo_group?.isEmpty == false {

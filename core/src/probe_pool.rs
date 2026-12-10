@@ -4,7 +4,7 @@ use crate::probe::{
     build_direct_v4_client, build_proxy_client, is_connection_fresh, probe_trace_channel,
     probe_trace_channel_live, probe_trace_channel_with_provenance, sample_anthropic_api_live,
     split_primary_edge_probe, warmup_anthropic_api, ApiLatencyMetrics, ApiWarmupState,
-    ChannelProbe, NetworkProbeResult,
+    ChannelProbe, LiveTraceBudget, NetworkProbeResult,
 };
 use crate::purity_score::is_region_supported;
 use reqwest::Client;
@@ -124,14 +124,23 @@ impl ProbePool {
         self.ensure_clients(cfg, true, true);
     }
 
+    fn rebuild_proxy_client(&mut self, cfg: &ShieldConfig) {
+        self.proxy_port = cfg.proxy_port;
+        self.proxy_client = build_proxy_client(cfg, 6).ok();
+        self.last_cf_used = None;
+        self.last_api_used = None;
+        self.last_api_warm = None;
+    }
+
+    fn rebuild_direct_client(&mut self) {
+        self.direct_v4 = build_direct_v4_client(6).ok();
+        self.last_tun_used = None;
+    }
+
     fn ensure_clients(&mut self, cfg: &ShieldConfig, force_reset: bool, clear_trackers: bool) {
         let port_changed = self.proxy_port != cfg.proxy_port;
         if force_reset || port_changed || self.proxy_client.is_none() {
-            self.proxy_port = cfg.proxy_port;
-            self.proxy_client = build_proxy_client(cfg, 6).ok();
-            self.last_cf_used = None;
-            self.last_api_used = None;
-            self.last_api_warm = None;
+            self.rebuild_proxy_client(cfg);
             if clear_trackers || port_changed {
                 self.cf_tracker.clear();
                 self.api_tracker.clear();
@@ -139,8 +148,7 @@ impl ProbePool {
             }
         }
         if force_reset || self.direct_v4.is_none() {
-            self.direct_v4 = build_direct_v4_client(6).ok();
-            self.last_tun_used = None;
+            self.rebuild_direct_client();
             if clear_trackers {
                 self.tun_tracker.clear();
                 self.last_tun_rtt = None;
@@ -155,16 +163,17 @@ impl ProbePool {
         full_burst: bool,
         skip_api: bool,
     ) -> NetworkProbeResult {
+        let had_proxy_history = !reset_pool && self.last_cf_used.is_some();
+        let had_tun_history = !reset_pool && self.last_tun_used.is_some();
         self.ensure_clients(cfg, reset_pool, full_burst);
         let now = Instant::now();
         let cf_fresh = is_connection_fresh(self.last_cf_used, now);
         let tun_fresh = is_connection_fresh(self.last_tun_used, now);
-        let api_fresh = self.last_api_warm.is_some() && is_connection_fresh(self.last_api_used, now);
         let fast_exit_only = !full_burst && skip_api;
         let trace_burst = if full_burst { 2 } else if fast_exit_only { 0 } else { 1 };
         let cf_tag = format!("proxy:{}", cfg.proxy_port);
 
-        let ((mut proxy, matched_edge), (mut tun, _)) = match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
+        let ((mut proxy, mut matched_edge), (mut tun, _)) = match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
             (Some(pc_cf), Some(dc)) => {
                 let cf_tracker = &mut self.cf_tracker;
                 let tun_tracker = &mut self.tun_tracker;
@@ -177,6 +186,7 @@ impl ProbePool {
                         cf_tracker,
                         &cf_tag,
                         trace_burst,
+                        LiveTraceBudget::NORMAL,
                     ),
                     probe_trace_channel_live(
                         dc,
@@ -185,19 +195,82 @@ impl ProbePool {
                         tun_tracker,
                         "tun",
                         trace_burst,
+                        LiveTraceBudget::NORMAL,
                     )
                 )
             }
             _ => ((ChannelProbe::unreachable(), false), (ChannelProbe::unreachable(), false)),
         };
 
+        // Self-heal stale pooled H2 sockets immediately without delaying confirmed IP drift.
+        let proxy_drift = proxy.reachable && cfg.is_ip_configured() && proxy.ip != cfg.expected_ip;
+        let proxy_edge_miss = cf_fresh && proxy.reachable && !matched_edge && !proxy_drift;
+        let rebuild_proxy = !proxy.reachable || proxy_edge_miss;
+        let rebuild_tun = !tun.reachable;
+        if rebuild_proxy {
+            self.rebuild_proxy_client(cfg);
+        }
+        if rebuild_tun {
+            self.rebuild_direct_client();
+        }
+        let retry_proxy = rebuild_proxy && had_proxy_history;
+        let retry_tun = rebuild_tun && had_tun_history;
+        if retry_proxy || retry_tun {
+            let cf_tracker = &mut self.cf_tracker;
+            let tun_tracker = &mut self.tun_tracker;
+            let pc_retry = retry_proxy.then_some(self.proxy_client.as_ref()).flatten();
+            let dc_retry = retry_tun.then_some(self.direct_v4.as_ref()).flatten();
+            let (p_retry, t_retry) = tokio::join!(
+                async {
+                    match pc_retry {
+                        Some(pc) => Some(probe_trace_channel_live(
+                            pc,
+                            "https://claude.ai/cdn-cgi/trace",
+                            false,
+                            cf_tracker,
+                            &cf_tag,
+                            0,
+                            LiveTraceBudget::FRESH_RETRY,
+                        ).await),
+                        None => None,
+                    }
+                },
+                async {
+                    match dc_retry {
+                        Some(dc) => Some(probe_trace_channel_live(
+                            dc,
+                            "https://1.1.1.1/cdn-cgi/trace",
+                            false,
+                            tun_tracker,
+                            "tun",
+                            0,
+                            LiveTraceBudget::FRESH_RETRY,
+                        ).await),
+                        None => None,
+                    }
+                },
+            );
+            if let Some((rp, r_matched)) = p_retry {
+                if rp.reachable && (!proxy.reachable || r_matched || rp.ip != cfg.expected_ip) {
+                    proxy = rp;
+                    matched_edge = r_matched;
+                }
+            }
+            if let Some((rt, _)) = t_retry {
+                if rt.reachable {
+                    tun = rt;
+                }
+            }
+        }
+
         let phase1_done = Instant::now();
+        let api_fresh = self.last_api_warm.is_some() && is_connection_fresh(self.last_api_used, phase1_done);
         if proxy.reachable {
             self.last_cf_used = Some(phase1_done);
             let cf_id = format!("{}|{}|{}", proxy.ip, proxy.colo.as_deref().unwrap_or(""), cf_tag);
             if let Some(ms) = proxy.latency_ms {
                 self.last_cf_rtt = Some((cf_id, phase1_done, ms));
-            } else if fast_exit_only {
+            } else {
                 proxy.latency_ms = fresh_cached_rtt(&self.last_cf_rtt, &cf_id, phase1_done);
             }
         } else {
@@ -210,7 +283,7 @@ impl ProbePool {
             let tun_id = format!("{}|{}|tun", tun.ip, tun.colo.as_deref().unwrap_or(""));
             if let Some(ms) = tun.latency_ms {
                 self.last_tun_rtt = Some((tun_id, phase1_done, ms));
-            } else if fast_exit_only {
+            } else {
                 tun.latency_ms = fresh_cached_rtt(&self.last_tun_rtt, &tun_id, phase1_done);
             }
         } else {
@@ -450,5 +523,80 @@ mod tests {
         pool.ensure_clients(&cfg, true, true);
         assert!(pool.api_tracker.is_empty());
         assert!(pool.last_cf_rtt.is_none());
+    }
+
+    #[test]
+    fn rebuild_proxy_client_clears_warm_api_and_cf_handles() {
+        let cfg = ShieldConfig::from_home(PathBuf::from("/tmp/nonexistent-pool-rebuild-test"));
+        let mut pool = ProbePool::new(&cfg);
+        let now = Instant::now();
+        pool.last_cf_used = Some(now);
+        pool.last_api_used = Some(now);
+        pool.last_api_warm = Some(ApiWarmupState { cold_connect_ms: 900, status_code: Some(404) });
+
+        pool.rebuild_proxy_client(&cfg);
+        assert!(pool.proxy_client.is_some());
+        assert!(pool.last_cf_used.is_none());
+        assert!(pool.last_api_used.is_none());
+        assert!(pool.last_api_warm.is_none());
+    }
+
+    #[tokio::test]
+    async fn stalled_primary_socket_falls_back_within_total_budget() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stalled_addr = stalled.local_addr().unwrap();
+        let healthy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let healthy_addr = healthy.local_addr().unwrap();
+
+        let stall_task = tokio::spawn(async move {
+            if let Ok((_sock, _)) = stalled.accept().await {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        });
+        let health_task = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = healthy.accept().await {
+                let mut req = [0u8; 512];
+                let _ = sock.read(&mut req).await;
+                let body = "ip=198.51.100.42\ncolo=LAX\nloc=US\ntls=TLSv1.3\nhttp=http/2\nwarp=off\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut tracker = ChannelRttTracker::new();
+        let u0 = format!("http://{}/cdn-cgi/trace", stalled_addr);
+        let u1 = format!("http://{}/cdn-cgi/trace", healthy_addr);
+        let t0 = Instant::now();
+        let (probe, matched_primary) = crate::probe::probe_trace_candidates_live(
+            &client,
+            &[u0.as_str(), u1.as_str()],
+            &[],
+            true,
+            &mut tracker,
+            "proxy:7897",
+            0,
+            LiveTraceBudget {
+                total: std::time::Duration::from_millis(600),
+                attempt: std::time::Duration::from_millis(120),
+            },
+        )
+        .await;
+        let elapsed = t0.elapsed();
+        stall_task.abort();
+        let _ = health_task.await;
+
+        assert!(probe.reachable, "fallback candidate should recover when primary stalls");
+        assert_eq!(probe.ip, "198.51.100.42");
+        assert_eq!(probe.loc.as_deref(), Some("US"));
+        assert!(!matched_primary);
+        assert!(elapsed < std::time::Duration::from_millis(550), "fallback stalled too long: {:?}", elapsed);
     }
 }

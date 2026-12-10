@@ -40,7 +40,7 @@ final class GateWatchPump: @unchecked Sendable {
 extension ShieldViewModel {
     var showsSafe: Bool { snapshot.isSafe && !liveExit.verifying }
 
-    var isCalmSettling: Bool { networkPhase == .settling || liveExit.verifying }
+    var isCalmSettling: Bool { networkPhase == .settling || liveExit.verifying || isRetryingTransientProbe }
 
     func startGateWatch() {
         GateWatchPump.shared.start { [weak self] status in
