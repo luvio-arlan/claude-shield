@@ -1,6 +1,6 @@
 [package]
 name = "claude-shield-mobile-ffi"
-version = "5.1.18"
+version = "5.1.19"
 edition = "2021"
 description = "Panic-safe C ABI & Android JNI bridge wrapping claude-shield-core::mobile for iOS & Android"
 

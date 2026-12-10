@@ -1,6 +1,6 @@
 [package]
 name = "aegis"
-version = "5.1.18"
+version = "5.1.19"
 edition = "2021"
 description = "Aegis — ultra-lightweight native Win32 + WebView2 isolated browser for Claude Shield"
 
