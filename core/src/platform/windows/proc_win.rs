@@ -331,9 +331,12 @@ pub fn inspect_claude_processes_ports(ports: &[u16]) -> ClaudeProcessInspection 
                 .iter()
                 .any(|a| a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
         } else if name == "claude.exe" || path.as_deref().is_some_and(|p| cli(p, &args)) {
-            r.active_cli_pids.push(pid.clone());
             match environment(e.th32ProcessID) {
                 Some(envp) => {
+                    if crate::proc_audit::is_custom_gateway_cli_env(&envp) {
+                        return;
+                    }
+                    r.active_cli_pids.push(pid.clone());
                     if crate::usage_guard::is_subscription_headless(&args, &envp) {
                         r.headless_cli_pids.push(pid.clone());
                     }
@@ -344,6 +347,7 @@ pub fn inspect_claude_processes_ports(ports: &[u16]) -> ClaudeProcessInspection 
                     }
                 }
                 None => {
+                    r.active_cli_pids.push(pid.clone());
                     r.unprotected_cli_pids.push(pid.clone());
                     r.unprotected_cli_details
                         .push(format!("进程 {pid}：无法独立核实代理环境"));

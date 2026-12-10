@@ -194,6 +194,110 @@ pub(crate) fn audit_proxy_env_entries_ports(
     Ok(())
 }
 
+const MAX_CLI_SETTINGS_BYTES: u64 = 512 * 1024;
+
+pub(crate) fn is_non_anthropic_gateway_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let clean = host.trim_end_matches('.').to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+    !matches!(clean.as_str(), "anthropic.com" | "claude.ai" | "claude.com")
+        && !clean.ends_with(".anthropic.com")
+        && !clean.ends_with(".claude.ai")
+        && !clean.ends_with(".claude.com")
+}
+
+fn read_bounded_settings_json(path: &std::path::Path) -> Option<serde_json::Value> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_CLI_SETTINGS_BYTES {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<serde_json::Value>(&raw).ok()
+}
+
+fn json_env_str<'a>(val: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    val.pointer(&format!("/env/{key}")).and_then(serde_json::Value::as_str)
+}
+
+fn parse_bool_flag(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn json_env_bool(val: &serde_json::Value, key: &str) -> Option<bool> {
+    match val.pointer(&format!("/env/{key}")) {
+        Some(serde_json::Value::Bool(b)) => Some(*b),
+        Some(serde_json::Value::Number(n)) => Some(n.as_i64() == Some(1)),
+        Some(serde_json::Value::String(s)) => parse_bool_flag(s),
+        _ => None,
+    }
+}
+
+fn cli_config_dir_from_env(envp: &[String]) -> Option<std::path::PathBuf> {
+    if let Some(d) = crate::usage_guard::env_value(envp, "CLAUDE_CONFIG_DIR").map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(std::path::PathBuf::from(d));
+    }
+    let home_keys: &[&str] = if cfg!(windows) { &["USERPROFILE", "HOME"] } else { &["HOME"] };
+    for key in home_keys {
+        if let Some(h) = crate::usage_guard::env_value(envp, key).map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(std::path::PathBuf::from(h).join(".claude"));
+        }
+    }
+    None
+}
+
+/// Exempt a Claude Code CLI process from Anthropic proxy-gate enforcement ONLY when its effective
+/// config (`envp` > `settings.local.json` > `settings.json`) routes strictly to a non-Anthropic
+/// API gateway with explicit API credentials, or to a cloud provider (Bedrock/Vertex/Foundry).
+pub(crate) fn is_custom_gateway_cli_env(envp: &[String]) -> bool {
+    let dir = cli_config_dir_from_env(envp);
+    let local = dir.as_deref().and_then(|d| read_bounded_settings_json(&d.join("settings.local.json")));
+    let base = dir.as_deref().and_then(|d| read_bounded_settings_json(&d.join("settings.json")));
+
+    for cloud_key in ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"] {
+        let resolved = crate::usage_guard::env_value(envp, cloud_key)
+            .and_then(parse_bool_flag)
+            .or_else(|| local.as_ref().and_then(|v| json_env_bool(v, cloud_key)))
+            .or_else(|| base.as_ref().and_then(|v| json_env_bool(v, cloud_key)));
+        if resolved == Some(true) {
+            return true;
+        }
+    }
+
+    let base_url: Option<&str> = crate::usage_guard::env_value(envp, "ANTHROPIC_BASE_URL")
+        .or_else(|| local.as_ref().and_then(|v| json_env_str(v, "ANTHROPIC_BASE_URL")))
+        .or_else(|| base.as_ref().and_then(|v| json_env_str(v, "ANTHROPIC_BASE_URL")));
+    if !base_url.is_some_and(is_non_anthropic_gateway_url) {
+        return false;
+    }
+
+    let has_env_auth = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]
+        .iter()
+        .any(|k| crate::usage_guard::env_value(envp, k).is_some_and(|v| !v.trim().is_empty()));
+    if has_env_auth {
+        return true;
+    }
+    let has_file_auth = [local.as_ref(), base.as_ref()].into_iter().flatten().any(|v| {
+        v.get("apiKeyHelper").and_then(serde_json::Value::as_str).is_some_and(|s| !s.trim().is_empty())
+            || json_env_str(v, "ANTHROPIC_AUTH_TOKEN").is_some_and(|s| !s.trim().is_empty())
+            || json_env_str(v, "ANTHROPIC_API_KEY").is_some_and(|s| !s.trim().is_empty())
+    });
+    has_file_auth
+}
+
 #[cfg(test)]
 pub(crate) fn audit_proxy_env_entries(envp: &[String], proxy_port: u16) -> Result<(), &'static str> {
     audit_proxy_env_entries_ports(envp, &[proxy_port])
@@ -541,6 +645,9 @@ mod macos {
                 continue;
             }
             let pid_str = pid.to_string();
+            if !envp.is_empty() && is_custom_gateway_cli_env(&envp) {
+                continue;
+            }
             out.active_cli_pids.push(pid_str.clone());
             if !envp.is_empty() && crate::usage_guard::is_subscription_headless(&args, &envp) {
                 out.headless_cli_pids.push(pid_str.clone());
@@ -663,133 +770,5 @@ pub fn kill_live_claude_pids(pids: &[String]) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn build_procargs2_blob(exec_path: &str, args: &[&str], envp: &[&str], pad_zeros: usize) -> Vec<u8> {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&(args.len() as i32).to_ne_bytes());
-        buf.extend_from_slice(exec_path.as_bytes());
-        buf.push(0);
-        buf.extend(std::iter::repeat_n(0u8, pad_zeros));
-        for a in args {
-            buf.extend_from_slice(a.as_bytes());
-            buf.push(0);
-        }
-        for e in envp {
-            buf.extend_from_slice(e.as_bytes());
-            buf.push(0);
-        }
-        buf.push(0);
-        buf
-    }
-
-    #[test]
-    fn parse_procargs2_extracts_args_and_env_with_padding() {
-        let blob = build_procargs2_blob(
-            "/opt/homebrew/bin/node",
-            &["node", "/opt/node_modules/@anthropic-ai/claude-code/cli.js", "--resume"],
-            &[
-                "PATH=/usr/bin",
-                "HTTP_PROXY=http://127.0.0.1:7897",
-                "HTTPS_PROXY=http://127.0.0.1:7897",
-                "NO_PROXY=localhost,127.0.0.1,::1",
-                "TZ=America/Los_Angeles",
-            ],
-            3,
-        );
-        let (args, envp) = parse_procargs2(&blob).expect("parse valid procargs2");
-        assert_eq!(args.len(), 3);
-        assert_eq!(args[0], "node");
-        assert_eq!(args[2], "--resume");
-        assert_eq!(envp.len(), 5);
-        assert!(has_expected_proxy_env_entries(&envp, 7897));
-        assert!(!has_expected_proxy_env_entries(&envp, 7890));
-    }
-
-    fn envs(xs: &[&str]) -> Vec<String> {
-        xs.iter().map(|s| (*s).to_string()).collect()
-    }
-
-    #[test]
-    fn proxy_env_audit_requires_both_http_and_https_and_rejects_bypass_or_empty() {
-        assert!(!has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897"]), 7897));
-        assert!(!has_expected_proxy_env_entries(&[], 7897));
-        assert!(!has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "NO_PROXY=*"]), 7897));
-        assert!(!has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "no_proxy=localhost,api.anthropic.com"]), 7897));
-        assert!(has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897/", "HTTPS_PROXY=http://localhost:7897/"]), 7897));
-        assert!(has_expected_proxy_env_entries(&envs(&["http_proxy=socks5h://127.0.0.1:7897", "https_proxy=socks5h://127.0.0.1:7897"]), 7897));
-        assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7890", "HTTPS_PROXY=http://127.0.0.1:7890"]), 7897), Err("代理端口或地址不匹配"));
-        assert_eq!(audit_proxy_env_entries(&envs(&["PATH=/usr/bin"]), 7897), Err("缺少代理环境变量"));
-        assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "https_proxy=http://127.0.0.1:9999"]), 7897), Err("代理端口或地址不匹配"));
-        assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "ALL_PROXY=socks5h://127.0.0.1:1080"]), 7897), Err("代理端口或地址不匹配"));
-        assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "NO_PROXY=localhost,.com"]), 7897), Err("NO_PROXY 放行了 Anthropic 域名"));
-        assert!(has_dangerous_no_proxy_env(&envs(&["NO_PROXY=0.0.0.0/0"])));
-        assert!(has_dangerous_no_proxy_env(&envs(&["NO_PROXY=*.com"])));
-        assert!(has_dangerous_no_proxy_env(&envs(&["NO_PROXY=*.ai"])));
-        assert!(has_dangerous_no_proxy_env(&envs(&["NO_PROXY=."])));
-        // Plain socks5:// resolves DNS locally (ISP DNS leak) and must be rejected; socks5h:// is allowed.
-        assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=socks5://127.0.0.1:7897", "HTTPS_PROXY=socks5://127.0.0.1:7897"]), 7897), Err("代理端口或地址不匹配"));
-        // Windows UTF-16LE PEB environment block parsing + case-insensitive keys.
-        let wide: Vec<u16> = "=C:=C:\\\0Http_Proxy=http://127.0.0.1:17897\0Https_Proxy=http://127.0.0.1:17897\0No_Proxy=localhost\0\0"
-            .encode_utf16()
-            .collect();
-        let parsed = parse_win_env_block(&wide);
-        assert_eq!(parsed.len(), 3);
-        assert!(has_expected_proxy_env_entries(&parsed, 17897));
-        assert!(has_dangerous_no_proxy_env(&envs(&["No_Proxy=localhost,*.anthropic.com"])));
-    }
-
-    #[test]
-    fn parse_procargs2_skips_nul_padding_between_argv_and_envp() {
-        // Simulate setproctitle / alignment NUL padding right after argv[argc-1]
-        let mut blob = Vec::new();
-        blob.extend_from_slice(&2i32.to_ne_bytes());
-        blob.extend_from_slice(b"/opt/homebrew/bin/claude\0\0\0");
-        blob.extend_from_slice(b"claude\0\0\0\0\0\0\0");
-        blob.extend_from_slice(b"HTTP_PROXY=http://127.0.0.1:7897\0");
-        blob.extend_from_slice(b"HTTPS_PROXY=http://127.0.0.1:7897\0\0");
-
-        let (args, envp) = parse_procargs2(&blob).expect("parse padded procargs2");
-        assert_eq!(args.len(), 2);
-        assert_eq!(args[0], "claude");
-        assert!(has_expected_proxy_env_entries(&envp, 7897));
-    }
-
-    #[test]
-    fn parse_procargs2_rejects_malformed_or_truncated_buffers() {
-        assert!(parse_procargs2(&[]).is_none());
-        assert!(parse_procargs2(&[0, 0]).is_none());
-        assert!(parse_procargs2(&0i32.to_ne_bytes()).is_none());
-        assert!(parse_procargs2(&(-1i32).to_ne_bytes()).is_none());
-        // Missing NUL after exec_path
-        let mut no_nul = 1i32.to_ne_bytes().to_vec();
-        no_nul.extend_from_slice(b"/usr/bin/claude");
-        assert!(parse_procargs2(&no_nul).is_none());
-    }
-
-    #[test]
-    fn desktop_exec_matcher_distinguishes_claude_from_shield() {
-        assert!(is_claude_desktop_exec("/Applications/Claude.app/Contents/MacOS/Claude"));
-        assert!(is_claude_desktop_exec("/Users/u/.local/apps/Claude.app/Contents/MacOS/Claude"));
-        assert!(!is_claude_desktop_exec("/Applications/Claude Shield.app/Contents/MacOS/ClaudeShield"));
-        assert!(!is_claude_desktop_exec("/usr/local/bin/claude"));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_native_proc_audit_reads_self_process_without_fork() {
-        let self_pid = std::process::id() as i32;
-        let pids = macos::list_all_pids();
-        assert!(pids.contains(&self_pid), "proc_listallpids should contain current test pid");
-
-        let mut path_buf = [0u8; 4096];
-        let path = macos::read_pid_path(self_pid, &mut path_buf).expect("proc_pidpath for self");
-        assert!(!path.is_empty());
-
-        let mut raw = Vec::new();
-        let (args, envp) = macos::read_process_args_and_env(self_pid, &mut raw).expect("KERN_PROCARGS2 for self");
-        assert!(!args.is_empty());
-        assert!(!envp.is_empty());
-    }
-}
+#[path = "proc_audit_tests.rs"]
+mod tests;

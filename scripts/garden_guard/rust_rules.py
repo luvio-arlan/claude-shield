@@ -77,6 +77,21 @@ def check_rust_guardrails(errors: list[str]) -> None:
                     "Share a single `OnceLock<Mutex<Vec<u8>>>` scratch buffer so arbitrary Swift GCD threads do not pin N×512KB dirty pages.",
                 )
             )
+        win_proc_rs = ROOT / "core" / "src" / "platform" / "windows" / "proc_win.rs"
+        win_proc_text = win_proc_rs.read_text(encoding="utf-8") if win_proc_rs.exists() else ""
+        if (
+            "fn is_non_anthropic_gateway_url(" not in proc_text
+            or "fn is_custom_gateway_cli_env(" not in proc_text
+            or "is_custom_gateway_cli_env(&envp)" not in proc_text
+            or "is_custom_gateway_cli_env(&envp)" not in win_proc_text
+        ):
+            errors.append(
+                fail(
+                    "CUSTOM_GATEWAY_CLI_EXEMPT_FAIL_CLOSED",
+                    "macOS/Windows CLI process audit lost fail-closed custom non-Anthropic gateway exemption.",
+                    "Keep `is_non_anthropic_gateway_url` + `is_custom_gateway_cli_env(&envp)` wired in both `core/src/proc_audit.rs` and `core/src/platform/windows/proc_win.rs`.",
+                )
+            )
     guard_rs = ROOT / "core" / "src" / "guard.rs"
     if guard_rs.exists():
         guard_text = guard_rs.read_text(encoding="utf-8")
