@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "claude-shield-core"
-version = "5.1.15"
+version = "5.1.16"
 dependencies = [
  "chrono",
  "reqwest",
