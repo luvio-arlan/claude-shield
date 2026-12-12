@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ShieldEventsStore.shared.start()
         PatrolPermissionMonitor.installNotificationDelegateIfSupported()
         ShieldHapticSound.play = { ShieldSoundEngine.shared.playHook($0) }
+        NSApp.servicesProvider = self
 
         DistributedNotificationCenter.default().addObserver(
             self,
@@ -182,8 +183,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         launchedForIncomingURL = true
-        SystemURLRouter.handleIncomingURLs(urls) { [weak self] in
-            self?.viewModel.refreshAegisStatus()
+        SystemURLRouter.handleIncomingURLs(
+            urls,
+            onClaudeRouted: { [weak self] in
+                self?.viewModel.refreshAegisStatus()
+            },
+            onAegisBlocked: { [weak self] message in
+                self?.handleAegisRouteBlocked(message)
+            }
+        )
+    }
+
+    @objc func openURLInAegis(
+        _ pasteboard: NSPasteboard,
+        userData: String?,
+        error: AutoreleasingUnsafeMutablePointer<NSString?>
+    ) {
+        let urls = SystemURLRouter.extractHTTPURLs(from: pasteboard)
+        guard !urls.isEmpty else {
+            error.pointee = "未找到可在 Aegis 中打开的网页链接" as NSString
+            return
+        }
+        launchedForIncomingURL = true
+        SystemURLRouter.openInAegisExplicitly(
+            urls,
+            onRouted: { [weak self] in
+                self?.viewModel.refreshAegisStatus()
+            },
+            onBlocked: { [weak self] message in
+                self?.handleAegisRouteBlocked(message)
+            }
+        )
+    }
+
+    private func handleAegisRouteBlocked(_ message: String) {
+        viewModel.showToast(message)
+        if !viewModel.isDashboardVisible {
+            dashboardController.show(viewModel: viewModel, section: .browser, isFirstRun: false)
         }
     }
 

@@ -216,8 +216,8 @@ extension ShieldDashboardView {
         let isOn = aegis?.oauth_takeover ?? true
         let routerActive = vm.isSystemURLRouterActive
         let subtitle: String = {
-            if !isOn { return "已关闭，登录链接仅复制到剪贴板，由你手动打开" }
-            if routerActive { return "桌面版与终端登录自动进入 Aegis，其他网页仍在你的默认浏览器打开" }
+            if !isOn { return "已关闭，登录链接仅复制到剪贴板；右键链接选「在 Aegis 中打开」仍可直接用 Aegis 访问" }
+            if routerActive { return "桌面版与终端登录自动进入 Aegis，其他网页仍在你的默认浏览器打开；按住 Option 点链接或右键「在 Aegis 中打开」可用 Aegis 访问任意网页" }
             return "桌面版与终端发起的登录链接将自动直达 Aegis"
         }()
 

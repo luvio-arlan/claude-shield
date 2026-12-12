@@ -97,6 +97,36 @@ write_shield_info_plist() {
       </array>
     </dict>
   </array>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key>
+      <dict>
+        <key>default</key><string>在 Aegis 中打开</string>
+      </dict>
+      <key>NSMessage</key><string>openURLInAegis</string>
+      <key>NSPortName</key><string>ClaudeShield</string>
+      <key>NSRequiredContext</key>
+      <array>
+        <dict>
+          <key>NSTextContent</key><string>URL</string>
+        </dict>
+        <dict>
+          <key>NSLinkSchemes</key>
+          <array>
+            <string>http</string>
+            <string>https</string>
+          </array>
+        </dict>
+      </array>
+      <key>NSSendTypes</key>
+      <array>
+        <string>public.url</string>
+        <string>public.rtf</string>
+        <string>public.utf8-plain-text</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF

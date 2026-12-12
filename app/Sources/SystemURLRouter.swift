@@ -4,6 +4,19 @@ enum SystemURLRouter {
     static let shieldBundleID = "com.local.claude.shield"
     static let aegisBundleID = "com.local.claude.shield.aegis"
 
+    enum URLRouteTarget: Equatable {
+        case claudeOAuth
+        case explicitAegis
+        case dailyBrowser
+    }
+
+    struct URLRoutingContext {
+        let isDefaultBrowser: Bool
+        let dailyBrowserBundleID: String?
+        let senderBundleID: String?
+        let optionKeyHeld: Bool
+    }
+
     private static let fallbackBrowserBundleIDs = [
         "com.apple.Safari",
         "com.google.Chrome",
@@ -12,6 +25,14 @@ enum SystemURLRouter {
         "org.mozilla.firefox",
         "com.brave.Browser",
     ]
+
+    private static let knownWebBrowserBundleIDs: Set<String> = Set(fallbackBrowserBundleIDs).union([
+        "com.operasoftware.Opera",
+        "com.vivaldi.Vivaldi",
+        "app.zen-browser.zen",
+        "org.chromium.Chromium",
+        "com.kagi.kagimacOS",
+    ])
 
     private static var previousBrowserFile: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -105,6 +126,7 @@ enum SystemURLRouter {
         host == "claude.ai" || host.hasSuffix(".claude.ai")
             || host == "anthropic.com" || host.hasSuffix(".anthropic.com")
             || host == "claude.com" || host.hasSuffix(".claude.com")
+            || host == "clau.de" || host.hasSuffix(".clau.de")
     }
 
     static func isKnownOAuthIdPHost(_ host: String) -> Bool {
@@ -194,25 +216,180 @@ enum SystemURLRouter {
         _ = sem.wait(timeout: .now() + 2.0)
     }
 
-    static func handleIncomingURLs(_ urls: [URL], onClaudeRouted: (() -> Void)? = nil) {
+    static func isHTTPURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    static func isKnownWebBrowser(bundleID: String?, dailyBrowserBundleID: String?) -> Bool {
+        guard let bid = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !bid.isEmpty,
+              bid != shieldBundleID,
+              bid != aegisBundleID else {
+            return false
+        }
+        if let daily = dailyBrowserBundleID, !daily.isEmpty, bid == daily {
+            return true
+        }
+        return knownWebBrowserBundleIDs.contains(bid)
+    }
+
+    static func routeTarget(for url: URL, context: URLRoutingContext) -> URLRouteTarget {
+        if !context.isDefaultBrowser
+            || context.optionKeyHeld
+            || isKnownWebBrowser(bundleID: context.senderBundleID, dailyBrowserBundleID: context.dailyBrowserBundleID) {
+            return .explicitAegis
+        }
+        return isClaudeURL(url) ? .claudeOAuth : .dailyBrowser
+    }
+
+    static func currentIncomingSenderBundleID() -> String? {
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        if let ae = NSAppleEventManager.shared().currentAppleEvent {
+            if let pidDesc = ae.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr)),
+               pidDesc.int32Value > 0,
+               pidDesc.int32Value != selfPID,
+               let bid = NSRunningApplication(processIdentifier: pidDesc.int32Value)?.bundleIdentifier,
+               !bid.isEmpty {
+                return bid
+            }
+            if let addr = ae.attributeDescriptor(forKeyword: AEKeyword(keyOriginalAddressAttr))
+                ?? ae.attributeDescriptor(forKeyword: AEKeyword(keyAddressAttr)),
+               let coerced = addr.coerce(toDescriptorType: typeApplicationBundleID),
+               let bid = coerced.stringValue,
+               !bid.isEmpty,
+               bid != shieldBundleID {
+                return bid
+            }
+        }
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        return front == shieldBundleID ? nil : front
+    }
+
+    static func extractHTTPURLs(from pasteboard: NSPasteboard, limit: Int = 5) -> [URL] {
+        var found: [URL] = []
+        var seen: Set<String> = []
+        let appendIfValid: (URL) -> Void = { url in
+            guard found.count < limit, isHTTPURL(url), seen.insert(url.absoluteString).inserted else { return }
+            found.append(url)
+        }
+
+        for item in pasteboard.pasteboardItems ?? [] {
+            if let raw = item.string(forType: .URL)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let url = URL(string: raw) {
+                appendIfValid(url)
+            }
+        }
+        if !found.isEmpty { return found }
+
+        if let rtfData = pasteboard.data(forType: .rtf),
+           let attributed = NSAttributedString(rtf: rtfData, documentAttributes: nil) {
+            let fullRange = NSRange(location: 0, length: attributed.length)
+            attributed.enumerateAttribute(.link, in: fullRange, options: []) { value, _, stop in
+                if let url = value as? URL {
+                    appendIfValid(url)
+                } else if let raw = value as? String, let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    appendIfValid(url)
+                }
+                if found.count >= limit { stop.pointee = true }
+            }
+        }
+        if !found.isEmpty { return found }
+
+        if let text = pasteboard.string(forType: .string) {
+            return extractHTTPURLs(fromText: text, limit: limit)
+        }
+        return []
+    }
+
+    static func extractHTTPURLs(fromText text: String, limit: Int = 5) -> [URL] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if !trimmed.contains(where: { $0.isWhitespace }),
+           let direct = URL(string: trimmed),
+           isHTTPURL(direct) {
+            return [direct]
+        }
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return []
+        }
+        var found: [URL] = []
+        var seen: Set<String> = []
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        for match in detector.matches(in: trimmed, options: [], range: range) {
+            guard let url = match.url, isHTTPURL(url), seen.insert(url.absoluteString).inserted else { continue }
+            found.append(url)
+            if found.count >= limit { break }
+        }
+        return found
+    }
+
+    static func openInAegisExplicitly(
+        _ urls: [URL],
+        onRouted: (() -> Void)? = nil,
+        onBlocked: ((String) -> Void)? = nil
+    ) {
+        let valid = urls.filter(isHTTPURL)
+        guard !valid.isEmpty else { return }
+        Task.detached(priority: .userInitiated) {
+            var anyOpened = false
+            var firstError: String?
+            for url in valid {
+                let outcome = RustCoreBridge.openAegis(url: url.absoluteString)
+                if outcome?.ok == true {
+                    anyOpened = true
+                } else if firstError == nil {
+                    firstError = outcome?.message ?? "无法在 Aegis 中打开链接"
+                }
+            }
+            let opened = anyOpened
+            let blockedMessage = firstError
+            await MainActor.run {
+                if opened { onRouted?() }
+                if let err = blockedMessage, !opened { onBlocked?(err) }
+            }
+        }
+    }
+
+    static func handleIncomingURLs(
+        _ urls: [URL],
+        onClaudeRouted: (() -> Void)? = nil,
+        onAegisBlocked: ((String) -> Void)? = nil
+    ) {
+        let daily = resolveDailyBrowser()
+        let context = URLRoutingContext(
+            isDefaultBrowser: isDefaultForHTTPS(),
+            dailyBrowserBundleID: daily?.bundleID,
+            senderBundleID: currentIncomingSenderBundleID(),
+            optionKeyHeld: NSEvent.modifierFlags.contains(.option)
+        )
+
         var claudeURLs: [URL] = []
+        var explicitAegisURLs: [URL] = []
         var passthroughURLs: [URL] = []
 
-        for url in urls {
-            guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-                continue
-            }
-            if isClaudeURL(url) {
+        for url in urls where isHTTPURL(url) {
+            switch routeTarget(for: url, context: context) {
+            case .claudeOAuth:
                 claudeURLs.append(url)
-            } else {
+            case .explicitAegis:
+                explicitAegisURLs.append(url)
+            case .dailyBrowser:
                 passthroughURLs.append(url)
             }
         }
 
-        if !passthroughURLs.isEmpty, let browser = resolveDailyBrowserURL() {
+        if !passthroughURLs.isEmpty, let browser = daily?.url {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             NSWorkspace.shared.open(passthroughURLs, withApplicationAt: browser, configuration: config)
+        }
+
+        if !explicitAegisURLs.isEmpty {
+            openInAegisExplicitly(explicitAegisURLs, onRouted: onClaudeRouted, onBlocked: onAegisBlocked)
         }
 
         if !claudeURLs.isEmpty {
@@ -228,17 +405,21 @@ enum SystemURLRouter {
     }
 
     private static func resolveDailyBrowserURL() -> URL? {
+        resolveDailyBrowser()?.url
+    }
+
+    private static func resolveDailyBrowser() -> (bundleID: String, url: URL)? {
         if let saved = try? String(contentsOf: previousBrowserFile, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !saved.isEmpty,
            saved != shieldBundleID,
            saved != aegisBundleID,
            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: saved) {
-            return url
+            return (saved, url)
         }
         for bid in fallbackBrowserBundleIDs {
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
-                return url
+                return (bid, url)
             }
         }
         return nil

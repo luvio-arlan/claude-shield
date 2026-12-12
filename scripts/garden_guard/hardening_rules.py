@@ -258,6 +258,24 @@ def _check_v52_security_invariants(errors: list[str]) -> None:
             "core/src/http_single.rs or gate_policy.rs lost strict ASCII-digit Content-Length or duplicate/conflicting Host rejection.",
             "Reject bare CR/LF, signed Content-Length, and duplicate/conflicting Host headers in core/src/http_single.rs & gate_policy.rs.",
         ))
+    router_sw = _read(APP_SOURCES_DIR / "SystemURLRouter.swift")
+    app_del_sw = _read(APP_SOURCES_DIR / "AppDelegate.swift")
+    toolchain_sh = _read(TOOLCHAIN_SH)
+    shield_plist = toolchain_sh.split("write_shield_info_plist()", 1)[-1].split("assemble_aegis_bundle()", 1)[0]
+    if (
+        "static func routeTarget(" not in router_sw
+        or "openInAegisExplicitly(" not in router_sw
+        or "extractHTTPURLs(from pasteboard:" not in router_sw
+        or "NSApp.servicesProvider = self" not in app_del_sw
+        or "@objc func openURLInAegis(" not in app_del_sw
+        or "<key>NSServices</key>" not in shield_plist
+        or "<string>openURLInAegis</string>" not in shield_plist
+    ):
+        errors.append(fail(
+            "EXPLICIT_AEGIS_URL_ROUTING_AND_SERVICES",
+            "macOS URL router lost explicit Aegis routing (`!isDefaultBrowser` / browser handoff / Option-click) or `NSServices` `openURLInAegis` wiring.",
+            "Keep `SystemURLRouter.routeTarget` + `openInAegisExplicitly` + `AppDelegate.openURLInAegis` + `NSServices` in `write_shield_info_plist` (never in Aegis.app).",
+        ))
 
 
 def check_hardening_and_hygiene(errors: list[str]) -> None:
