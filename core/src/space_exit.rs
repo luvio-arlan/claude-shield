@@ -205,7 +205,7 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         if let Err(e) = crate::fs_atomic::write_atomic(&marker, b"1\n", 0o600) {
             return fail(format!("无法记录检测状态：{e}"), port);
         }
-        if cfg.gate_enabled && !was_manual_pause && send_gate_control(cfg, "pause", Some(PROBE_REASON)).is_err() {
+        if cfg.gate_enabled && !was_manual_pause && send_gate_control(cfg, "pause_switch", Some(PROBE_REASON)).is_err() {
             let _ = std::fs::remove_file(&marker);
             return fail("无法暂停 Claude 访问，已取消检测", port);
         }
@@ -289,11 +289,13 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
 /// Put the node in use before the probe back and reopen only once the active exit verifies.
 fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&str>, prev_global: Option<&str>, was_manual_pause: bool) {
     restore_node_selection(cfg, group, prev, prev_global);
-    if was_manual_pause {
+    if was_manual_pause || !cfg.gate_enabled {
         return;
     }
     let (ok, _) = verify_active_exit(cfg, Duration::from_secs(8));
-    let _ = send_gate_control(cfg, if ok { "open" } else { "trip" }, if ok { None } else { Some("ip_drift") });
+    if !ok || send_gate_control(cfg, "open_switch", Some(PROBE_REASON)).is_err() {
+        let _ = send_gate_control(cfg, "trip_switch", Some(PROBE_REASON));
+    }
 }
 
 /// Single FFI entry for every 身份空间 action (keeps `ffi.rs` small): returns JSON.

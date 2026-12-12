@@ -143,7 +143,7 @@ final class SpaceTransition: ObservableObject {
     }
 
     private func afterVerify(_ v: SpaceSwitchOutcomeModel?, then: Then) {
-        if let v, v.ok {
+        if let v, v.ok, v.stage == "verified", v.store.active_profile_id == target?.id {
             finish(ok: true, message: v.message, store: v.store)
             launch(then, verified: true)
             return

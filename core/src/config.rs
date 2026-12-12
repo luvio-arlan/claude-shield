@@ -25,6 +25,7 @@ fn file_stamp(path: &Path) -> FileStamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ConfigStamps {
     home_dir: PathBuf,
+    profile_journal: FileStamp,
     expected_ip: FileStamp,
     proxy_port: FileStamp,
     target_tz: FileStamp,
@@ -41,6 +42,7 @@ impl ConfigStamps {
         let dir = home_dir.join(".config/claude-guard");
         Self {
             home_dir: home_dir.to_path_buf(),
+            profile_journal: file_stamp(&dir.join(crate::profiles::commit::JOURNAL)),
             expected_ip: file_stamp(&dir.join("expected_ip")),
             proxy_port: file_stamp(&dir.join("proxy_port")),
             target_tz: file_stamp(&dir.join("target_tz")),
@@ -89,7 +91,7 @@ impl ShieldConfig {
         let cache = CACHE.get_or_init(|| Mutex::new(None));
         if let Ok(guard) = cache.lock() {
             if let Some(ref entry) = *guard {
-                if entry.stamps == stamps {
+                if entry.stamps == stamps && stamps.profile_journal.mtime.is_none() {
                     return entry.cfg.clone();
                 }
             }
@@ -109,7 +111,8 @@ impl ShieldConfig {
 
         // Canonical form (`2001:DB8:0::1` → `2001:db8::1`) so a hand-edited IPv6 never false-trips
         // the string comparisons against Cloudflare's canonical trace output.
-        let expected_ip = read_trimmed(&config_dir.join("expected_ip"))
+        let expected_ip = crate::profiles::commit::recover(&home_dir, &config_dir).ok()
+            .and_then(|()| read_trimmed(&config_dir.join("expected_ip")))
             .map(|s| s.parse::<std::net::IpAddr>().map(|ip| ip.to_string()).unwrap_or(s))
             .unwrap_or_else(|| "未配置".to_string());
         let proxy_port = read_trimmed(&config_dir.join("proxy_port"))

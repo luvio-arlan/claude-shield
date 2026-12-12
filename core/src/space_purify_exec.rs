@@ -20,7 +20,7 @@ use crate::shield_events::{self, now_ts};
 use crate::space_purify::{
     allowed_roots_for_profile, claude_json_backup_paths, enqueue_pending_webkit_purge,
     primary_cli_aux_paths, remove_pending_webkit_purge, scoped_cli_cache_entries,
-    PurifyExecutionReport, PurifyInflightMarker, PurifyOptions, PurifyResidual, PurifyStepResult,
+    PurifyExecutionReport, PurifyInflightMarker, PurifyOptions, PurifyPhase, PurifyResidual, PurifyStepResult,
     SafePurifyTarget, PRESERVABLE_CLI_DIRS, PRESERVABLE_CLI_FILES, PURIFY_INFLIGHT_FILE,
 };
 use crate::space_purify_scan::{
@@ -37,17 +37,11 @@ use std::time::{Duration, Instant};
 
 pub const PAUSE_REASON: &str = "space_purify";
 
-pub fn load_inflight(cfg: &ShieldConfig) -> Option<PurifyInflightMarker> {
-    let raw = fs::read_to_string(cfg.config_dir.join(PURIFY_INFLIGHT_FILE)).ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-pub fn clear_inflight(cfg: &ShieldConfig) {
-    let path = cfg.config_dir.join(PURIFY_INFLIGHT_FILE);
-    if let Ok(target) = SafePurifyTarget::resolve(std::slice::from_ref(&cfg.config_dir), path) {
-        let _ = target.remove_safely();
-    }
-}
+#[path = "space_purify_recovery.rs"]
+mod recovery;
+pub use recovery::load_inflight;
+pub(crate) use recovery::{recover_interrupted, stage_cli_assets};
+use recovery::{clear_inflight, save_marker, AssetStats};
 
 fn preflight_failure(id: &str, name: &str, stage: &str, message: String, mut steps: Vec<PurifyStepResult>) -> PurifyExecutionReport {
     steps.push(PurifyStepResult { id: stage.into(), title: "净尘已取消".into(), detail: message.clone(), ..Default::default() });
@@ -59,6 +53,24 @@ fn preflight_failure(id: &str, name: &str, stage: &str, message: String, mut ste
 }
 
 pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyExecutionReport {
+    let abort = |message| preflight_failure(&opts.profile_id, "空间净尘", "recovery", message, Vec::new());
+    let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(e) => return abort(e),
+    };
+    if crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() || crate::space_exit::probe_in_progress(cfg) {
+        return abort("空间切换或检测正在进行，请稍后重试".into());
+    }
+    let _lock = match recovery::try_lock(cfg) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return abort("已有净尘任务正在运行".into()),
+        Err(e) => return abort(format!("无法锁定净尘记录：{e}")),
+    };
+    match recovery::recover_locked(cfg) {
+        Ok(false) => {}
+        Ok(true) => return abort("已处理上次中断的净尘记录，请确认后重新开始".into()),
+        Err(e) => return abort(e),
+    }
     let profile = match try_resolve_target_profile(cfg, Some(&opts.profile_id)) {
         Ok(profile) => profile,
         Err(e) => return preflight_failure(opts.profile_id.trim(), "未知空间", "profile", e, Vec::new()),
@@ -77,25 +89,27 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
 
     // Stage 1: Fail-closed gate pause + crash-safe inflight marker
     let t0 = Instant::now();
-    let marker = PurifyInflightMarker {
+    let mut marker = PurifyInflightMarker {
         profile_id: profile.id.clone(),
         started_at: now_ts(),
         previous_expected_ip: profile.expected_ip.clone(),
         old_store_uuid: profile.store_uuid.clone(),
+        phase: PurifyPhase::Preparing,
+        staging_name: String::new(),
+        assets: Vec::new(),
     };
-    let written = ensure_dir_private(&cfg.config_dir).and_then(|()| {
-        write_atomic(&cfg.config_dir.join(PURIFY_INFLIGHT_FILE), &serde_json::to_vec(&marker)?, 0o600)
-    });
+    let written = ensure_dir_private(&cfg.config_dir).and_then(|()|
+        save_marker(cfg, &mut marker, PurifyPhase::Preparing));
     if let Err(e) = written {
         return preflight_failure(&profile.id, &profile.name, "gate", format!("无法记录净尘状态：{e}"), steps);
     }
     let needs_quiescence = is_real_home(cfg) && (is_active_space || profile.is_primary);
     let gate_paused = if needs_quiescence {
         let running = crate::gate_ipc::query_gate_status_brief(cfg).running;
-        match send_gate_control(cfg, "pause", Some(PAUSE_REASON)) {
+        match send_gate_control(cfg, "pause_switch", Some(PAUSE_REASON)) {
             Ok(_) => true,
             Err(e) if running => {
-                clear_inflight(cfg);
+                let _ = clear_inflight(cfg);
                 return preflight_failure(&profile.id, &profile.name, "gate", format!("无法暂停闸门：{e}"), steps);
             }
             Err(_) => false,
@@ -123,8 +137,8 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
         let stopped = quiesce_claude_processes(cfg);
         if is_aegis_running(cfg) || !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty()
             || !crate::proc_audit::inspect_claude_processes(cfg.client_proxy_port()).active_cli_pids.is_empty() {
-            if gate_paused { let _ = send_gate_control(cfg, "trip", Some(PAUSE_REASON)); }
-            clear_inflight(cfg);
+            if gate_paused { let _ = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON)); }
+            let _ = clear_inflight(cfg);
             return preflight_failure(&profile.id, &profile.name, "processes", "仍有运行中的旧会话进程".into(), steps);
         }
         stopped
@@ -172,21 +186,23 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
 
     // Stage 4: Claude Code CLI identity strip (with lossless asset vault) + Keychain
     let t3 = Instant::now();
-    let (cli_freed, cli_removed, preserved_assets, cli_ok) = purify_cli_and_keychain(
+    let (processed, removed, retained, cli_ok) = purify_cli_and_keychain(
         cfg,
         &profile,
         &allowed_roots,
         opts.preserve_cli_assets,
+        &mut marker,
         &mut residuals,
     );
+    let cli_freed = processed.saturating_sub(retained.bytes);
+    let cli_removed = removed.saturating_sub(retained.entries);
+    let preserved_assets = marker.assets.clone();
     total_freed = total_freed.saturating_add(cli_freed);
     total_removed = total_removed.saturating_add(cli_removed);
-    let cli_detail = if !preserved_assets.is_empty() {
-        format!(
-            "已清除 {} 项终端身份与凭据，完好保留 {}",
-            cli_removed,
-            preserved_assets.join("、")
-        )
+    let cli_detail = if !cli_ok {
+        "终端清理未完成，请查看下方提示".to_string()
+    } else if !preserved_assets.is_empty() {
+        format!("处理 {processed} 字节，还原 {} 字节，保留 {}", retained.bytes, preserved_assets.join("、"))
     } else if cli_removed > 0 {
         format!("已清除 {} 项终端身份指纹与凭据", cli_removed)
     } else {
@@ -204,29 +220,26 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
 
     // Stage 5: Rotate Aegis store_uuid -> brand-new WebKit container, enqueue & reclaim old
     let t4 = Instant::now();
-    let (aegis_freed, aegis_removed, new_store_uuid, webkit_purged_immediately, aegis_ok) =
-        purify_aegis_container(
-            cfg,
-            &profile,
-            &allowed_roots,
-            opts.preserve_aegis_bookmarks,
-            &mut residuals,
-        );
+    let (aegis_freed, aegis_removed, new_store_uuid, reclaim) = if !cli_ok {
+        (0, 0, profile.store_uuid.clone(), Reclaim::Skipped)
+    } else if let Err(e) = save_marker(cfg, &mut marker, PurifyPhase::Rotating) {
+        residuals.push(PurifyResidual { category: "aegis".into(), label: "旧容器记录".into(),
+            reason: e.to_string(), hint: "请检查配置目录的写入权限".into() });
+        (0, 0, profile.store_uuid.clone(), Reclaim::Skipped)
+    } else {
+        purify_aegis_container(cfg, &profile, &allowed_roots, opts.preserve_aegis_bookmarks, &mut residuals)
+    };
     total_freed = total_freed.saturating_add(aegis_freed);
     total_removed = total_removed.saturating_add(aegis_removed);
-    let aegis_detail = if !aegis_ok {
-        "未能换发新容器，旧容器已保留".into()
-    } else if webkit_purged_immediately {
-        format!(
-            "已签发新容器 {}，旧容器 {} 已即刻销毁",
-            short_uuid(&new_store_uuid),
-            short_uuid(&profile.store_uuid)
-        )
-    } else {
-        format!(
-            "已签发全新容器 {}（物理隔离即刻生效，旧容器已入队回收）",
-            short_uuid(&new_store_uuid)
-        )
+    let uuid = short_uuid(&new_store_uuid);
+    let webkit_purged_immediately = matches!(reclaim, Reclaim::Confirmed | Reclaim::AckFailed);
+    let aegis_ok = matches!(reclaim, Reclaim::Queued | Reclaim::Confirmed);
+    let aegis_detail = match reclaim {
+        Reclaim::Skipped => "未换发新容器，旧容器已保留".into(),
+        Reclaim::Queued => format!("新容器 {uuid} 已就绪，旧容器已入队，待回收"),
+        Reclaim::Confirmed => format!("新容器 {uuid} 已就绪，旧容器已确认回收"),
+        Reclaim::AckFailed => format!("新容器 {uuid} 已就绪，旧容器已回收，回执保存失败"),
+        Reclaim::QueueFailed => format!("新容器 {uuid} 已就绪，旧容器入队失败，已保留回收记录"),
     };
     steps.push(PurifyStepResult {
         id: "aegis".to_string(),
@@ -242,12 +255,18 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
     let t5 = Instant::now();
     crate::purify_history::record_purify_event(cfg, &profile.id, &profile.name, &profile.expected_ip);
     invalidate_verified_exit_lease(cfg);
-    // Convert paused:space_purify -> tripped_drift BEFORE clearing inflight so the gate stays
-    // fail-closed until a verified exit passes, yet can never remain permanently wedged on CLI/wizard/close.
     if gate_paused {
-        let _ = send_gate_control(cfg, "trip", Some("space_purify_done"));
+        if let Err(e) = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON)) {
+            residuals.push(PurifyResidual { category: "gate".into(), label: "净尘暂停".into(),
+                reason: e, hint: "请检查断线保护状态".into() });
+        }
     }
-    clear_inflight(cfg);
+    if cli_ok && reclaim != Reclaim::QueueFailed {
+        if let Err(e) = clear_inflight(cfg) {
+            residuals.push(PurifyResidual { category: "recovery".into(), label: "净尘记录".into(),
+                reason: e.to_string(), hint: "请检查配置目录的写入权限".into() });
+        }
+    }
 
     let post_scan = scan_space_traces(cfg, Some(&profile.id));
     if post_scan.risk_grade == "unknown" {
@@ -299,7 +318,7 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
             post_scan.env_warnings.len()
         )
     } else {
-        format!("「{}」已完成部分清理，仍有 {} 项受权限限制未清除", profile.name, residuals.len())
+        format!("「{}」已完成部分清理，仍有 {} 项待处理", profile.name, residuals.len())
     };
 
     PurifyExecutionReport {
@@ -438,66 +457,38 @@ fn purify_desktop(
     (freed, removed, ok)
 }
 
-pub(crate) fn stage_cli_assets(cli_dir: &Path, staging_dir: &Path, preserved: &mut Vec<String>) -> std::io::Result<()> {
-    for (name, directory) in PRESERVABLE_CLI_FILES.iter().map(|n| (*n, false))
-        .chain(PRESERVABLE_CLI_DIRS.iter().map(|n| (*n, true))) {
-        let src = cli_dir.join(name);
-        let meta = match fs::symlink_metadata(&src) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        if !(directory && meta.is_dir() || !directory && meta.is_file()) { continue; }
-        if preserved.is_empty() {
-            fs::create_dir(staging_dir)?;
-            ensure_dir_private(staging_dir)?;
-        }
-        if directory {
-            copy_dir_non_symlink(&src, &staging_dir.join(name))?;
-            preserved.push(format!("{name}/"));
-        } else {
-            fs::copy(src, staging_dir.join(name))?;
-            preserved.push(name.to_string());
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn restore_cli_assets(cli_dir: &Path, staging_dir: &Path, preserved: &[String]) -> std::io::Result<()> {
-    fs::create_dir_all(cli_dir)?;
-    for asset in preserved {
-        let name = asset.trim_end_matches('/');
-        let src = staging_dir.join(name);
-        if asset.ends_with('/') { copy_dir_non_symlink(&src, &cli_dir.join(name))?; }
-        else { fs::copy(src, cli_dir.join(name))?; }
-    }
-    Ok(())
-}
-
 fn purify_cli_and_keychain(
     cfg: &ShieldConfig,
     profile: &crate::profiles::IdentityProfile,
     allowed_roots: &[PathBuf],
     preserve_assets: bool,
+    marker: &mut PurifyInflightMarker,
     residuals: &mut Vec<PurifyResidual>,
-) -> (u64, u32, Vec<String>, bool) {
+) -> (u64, u32, AssetStats, bool) {
     let mut freed = 0u64;
     let mut removed = 0u32;
-    let mut preserved = Vec::new();
+    let mut retained = AssetStats::default();
     let mut ok = true;
     let cli_dir = cli_dir_for_profile(cfg, profile);
 
     // 1. Stage preservable engineering assets (strictly non-identity files/dirs)
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let staging_dir = cfg.config_dir.join(format!("purify-staging-{}-{}-{nanos}", now_ts(), std::process::id()));
-    #[cfg(windows)] if cli_dir.ancestors().chain(staging_dir.ancestors()).any(crate::platform::windows::fs_win::is_reparse_point){
-        residuals.push(PurifyResidual{category:"cli".into(),label:"命令行资产目录".into(),reason:"目标路径包含重解析点".into(),hint:"请检查目录指向后重试".into()});return (0,0,preserved,false);
-    }
+    marker.staging_name = format!("purify-staging-{}-{}-{nanos}", now_ts(), std::process::id());
+    let staging_dir = cfg.config_dir.join(&marker.staging_name);
     if preserve_assets {
-        if let Err(e) = stage_cli_assets(&cli_dir, &staging_dir, &mut preserved) {
-            residuals.push(PurifyResidual { category: "cli".into(), label: "工程资产备份".into(),
-                reason: format!("无法备份，已保留原目录：{e}"), hint: cli_dir.display().to_string() });
-            return (0, 0, preserved, false);
+        let stage = save_marker(cfg, marker, PurifyPhase::Staging)
+            .and_then(|()| stage_cli_assets(&cli_dir, &staging_dir, &mut marker.assets))
+            .and_then(|stats| {
+                if !marker.assets.is_empty() { save_marker(cfg, marker, PurifyPhase::Staged)?; }
+                Ok(stats)
+            });
+        match stage {
+            Ok(stats) => retained = stats,
+            Err(e) => {
+                residuals.push(PurifyResidual { category: "cli".into(), label: "工程资产备份".into(),
+                    reason: format!("无法备份，已保留原目录：{e}"), hint: staging_dir.display().to_string() });
+                return (0, 0, retained, false);
+            }
         }
     }
     let mut cli_targets = Vec::new();
@@ -533,18 +524,14 @@ fn purify_cli_and_keychain(
         }
     }
 
-    // 3. Restore clean engineering assets & drop staging folder
-    if !preserved.is_empty() {
-        if ok {
-            ok = restore_cli_assets(&cli_dir, &staging_dir, &preserved).is_ok();
-        }
-        if !ok {
-            residuals.push(PurifyResidual { category: "cli".into(), label: "工程资产还原".into(),
-                reason: "未能完整还原，备份仍保留".into(), hint: staging_dir.display().to_string() });
-            return (freed, removed, preserved, false);
-        }
-        if let Ok(t) = SafePurifyTarget::resolve(std::slice::from_ref(&cfg.config_dir), staging_dir) {
-            let _ = t.remove_safely();
+    if !marker.assets.is_empty() {
+        match recovery::restore_staged(cfg, &cli_dir, marker) {
+            Ok(stats) => retained = stats,
+            Err(e) => {
+                residuals.push(PurifyResidual { category: "cli".into(), label: "工程资产还原".into(),
+                    reason: format!("未能完成还原，已保留备份记录：{e}"), hint: staging_dir.display().to_string() });
+                return (freed, removed, retained, false);
+            }
         }
     }
 
@@ -596,8 +583,11 @@ fn purify_cli_and_keychain(
         }
     }
 
-    (freed, removed, preserved, ok)
+    (freed, removed, retained, ok)
 }
+
+#[derive(PartialEq)]
+enum Reclaim { Skipped, QueueFailed, Queued, Confirmed, AckFailed }
 
 fn purify_aegis_container(
     cfg: &ShieldConfig,
@@ -605,38 +595,34 @@ fn purify_aegis_container(
     allowed_roots: &[PathBuf],
     preserve_bookmarks: bool,
     residuals: &mut Vec<PurifyResidual>,
-) -> (u64, u32, String, bool, bool) {
+) -> (u64, u32, String, Reclaim) {
     let mut freed = 0u64;
     let mut removed = 0u32;
-    let mut ok = true;
-
-    // 1. Rotate store_uuid immediately so the next Aegis launch opens a 100% virgin WKWebsiteDataStore
     let new_uuid = match rotate_profile_store_uuid(cfg, &profile.id) {
         Ok(u) => u,
         Err(e) => {
-            ok = false;
             residuals.push(PurifyResidual {
-                category: "aegis".to_string(),
-                label: "Aegis 身份容器轮换".to_string(),
-                reason: e,
-                hint: "检查 ~/.config/claude-guard/profiles.json 读写权限".to_string(),
+                category: "aegis".into(), label: "Aegis 身份容器轮换".into(),
+                reason: e, hint: "请检查空间配置的读写权限".into(),
             });
-            profile.store_uuid.clone()
+            return (0, 0, profile.store_uuid.clone(), Reclaim::Skipped);
         }
     };
 
-    // 2. Enqueue old store_uuid for WebKit reclamation and try immediate headless Aegis purge
-    if !ok { return (freed, removed, new_uuid, false, false); }
-    enqueue_pending_webkit_purge(cfg, &profile.store_uuid);
-    let webkit_purged_immediately = if is_real_home(cfg) {
-        run_aegis_headless_purge(cfg, &profile.store_uuid)
-    } else {
-        false
-    };
-    if webkit_purged_immediately {
-        remove_pending_webkit_purge(cfg, &profile.store_uuid);
+    let old = &profile.store_uuid;
+    let queued = enqueue_pending_webkit_purge(cfg, old);
+    let reclaim = if is_real_home(cfg) && run_aegis_headless_purge(cfg, old) {
         removed = removed.saturating_add(1);
-    }
+        if let Err(e) = remove_pending_webkit_purge(cfg, old) {
+            residuals.push(PurifyResidual { category: "aegis".into(), label: "旧容器回执".into(),
+                reason: e.to_string(), hint: "请检查回收队列的写入权限".into() });
+            Reclaim::AckFailed
+        } else { Reclaim::Confirmed }
+    } else if let Err(e) = queued {
+        residuals.push(PurifyResidual { category: "aegis".into(), label: format!("旧容器 {old}"),
+            reason: format!("回收入队失败：{e}"), hint: "请检查回收队列的读写权限，重启后将重试入队".into() });
+        Reclaim::QueueFailed
+    } else { Reclaim::Queued };
 
     // 3. Remove Aegis session tabs & scrub history (optionally preserving bookmarks)
     #[cfg(windows)] let prof_dir=cfg.config_dir.join("aegis/profiles").join(&profile.id);
@@ -686,7 +672,7 @@ fn purify_aegis_container(
         }
     }
 
-    (freed, removed, new_uuid, webkit_purged_immediately, ok)
+    (freed, removed, new_uuid, reclaim)
 }
 
 fn run_aegis_headless_purge(cfg: &ShieldConfig, old_uuid: &str) -> bool {
@@ -719,27 +705,6 @@ fn run_aegis_headless_purge(cfg: &ShieldConfig, old_uuid: &str) -> bool {
     false
 }
 
-fn copy_dir_non_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
-    #[cfg(windows)] if src.ancestors().chain(dst.ancestors()).any(crate::platform::windows::fs_win::is_reparse_point){return Err(std::io::Error::other("资产目录包含重解析点"));}
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let p = entry.path();
-        let meta = fs::symlink_metadata(&p)?;
-        #[cfg(windows)] if crate::platform::windows::fs_win::is_reparse_point(&p){return Err(std::io::Error::other("工程资产包含重解析点"));}
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        let target = dst.join(entry.file_name());
-        if meta.is_dir() {
-            copy_dir_non_symlink(&p, &target)?;
-        } else if meta.is_file() {
-            fs::copy(&p, &target)?;
-        }
-    }
-    Ok(())
-}
-
 /// Unified FFI action dispatcher mirrored by `claude_shield_purify_json`.
 pub fn dispatch_ffi(cfg: &ShieldConfig, action: &str, args: [Option<&str>; 3]) -> Option<String> {
     match action {
@@ -755,9 +720,9 @@ pub fn dispatch_ffi(cfg: &ShieldConfig, action: &str, args: [Option<&str>; 3]) -
         }
         "webkit_queue" => {
             if let Some(done) = args[0] {
-                remove_pending_webkit_purge(cfg, done);
+                remove_pending_webkit_purge(cfg, done).ok()?;
             }
-            serde_json::to_string(&crate::space_purify::load_pending_webkit_purges(cfg)).ok()
+            serde_json::to_string(&crate::space_purify::read_webkit_queue(cfg).ok()?).ok()
         }
         _ => None,
     }
@@ -771,3 +736,6 @@ fn residual_hint(category: &str) -> String {
         _ => "重启 Aegis 后会自动回收旧容器".to_string(),
     }
 }
+
+#[cfg(test)]
+pub(crate) use recovery::restore_cli_assets;

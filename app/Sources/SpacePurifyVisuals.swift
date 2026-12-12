@@ -393,7 +393,7 @@ struct PurifyChoreographyCard: View {
         }
         if let rep = purify.executionReport {
             if rep.verified_clean {
-                let freed = rep.freed_bytes > 0 ? "释放 \(SpacePurifyState.formatBytes(rep.freed_bytes)) · " : ""
+                let freed = rep.freed_bytes > 0 ? "预计释放 \(SpacePurifyState.formatBytes(rep.freed_bytes)) · " : ""
                 return "\(freed)全新容器 \(rep.shortNewStoreID) 已就绪，现在可以安心进入下一步"
             }
             return rep.summary

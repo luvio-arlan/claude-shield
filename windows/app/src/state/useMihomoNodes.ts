@@ -94,18 +94,21 @@ export function useMihomoNodes(params: {
   }, [bridge]);
 
   useEffect(() => {
-    if (surface !== "console" || !autoNodeSwitch || !purity || purity.purity_score >= SAFE_PURITY_THRESHOLD) return;
+    if (surface !== "console" || !purity || purity.purity_score >= SAFE_PURITY_THRESHOLD) return;
     const now = Date.now();
     if (now - lastAutoFailoverAtRef.current < 120_000) return;
     const active = profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id);
-    const group = preferredGroup ?? active?.mihomo_group ?? selectorGroups[0];
+    if (!active || purity.exit_ip !== active.expected_ip) return;
+    const group = preferredGroup ?? active.mihomo_group ?? selectorGroups[0];
     if (!group) return;
-    const currentNode = groupCurrentNode[group] ?? active?.mihomo_node ?? "";
+    const currentNode = groupCurrentNode[group];
     const nodes = groupNodes[group] ?? [];
-    if (!currentNode || nodes.length < 2) return;
+    if (!currentNode || !nodes.includes(currentNode)) return;
     lastAutoFailoverAtRef.current = now;
     void evaluateAutoNodeFailover({
       bridge,
+      autoEnabled: autoNodeSwitch,
+      profileId: active.id,
       group,
       currentNode,
       nodes,
@@ -135,13 +138,16 @@ export function useMihomoNodes(params: {
   ]);
 
   const toggleAutoNodeSwitch = useCallback(() => {
-    setAutoNodeSwitch((prev) => {
-      const next = !prev;
-      writeKey(AUTO_SWITCH_KEY, String(next));
-      showToast(next ? "已开启同地区自动换节点" : "已关闭自动换节点（劣化时仅提醒）");
-      return next;
-    });
-  }, [showToast]);
+    const next = !autoNodeSwitch;
+    writeKey(AUTO_SWITCH_KEY, String(next));
+    if (readKey(AUTO_SWITCH_KEY) !== String(next)) {
+      showToast("无法保存自动切换设置，请稍后再试");
+      return;
+    }
+    lastAutoFailoverAtRef.current = 0;
+    setAutoNodeSwitch(next);
+    showToast(next ? "已开启同地区自动换节点" : "已关闭自动换节点，节点变差时仅提醒");
+  }, [autoNodeSwitch, showToast]);
 
   const setPreferredGroup = useCallback((g: string | null) => {
     setPreferredGroupState(g);

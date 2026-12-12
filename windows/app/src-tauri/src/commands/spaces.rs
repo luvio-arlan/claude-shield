@@ -21,6 +21,16 @@ pub async fn upsert_profile(
 ) -> Reply<ProfileActionOutcome> {
     let out = blocking(move || {
         let cfg = config();
+        let _owner = match super::switches::claim(&cfg) {
+            Ok(lock) => lock,
+            Err(message) => {
+                return ProfileActionOutcome {
+                    ok: false,
+                    message,
+                    store: load_profiles(&cfg),
+                }
+            }
+        };
         if let Err(message) = space_exit::guard_upsert(&cfg, id.as_deref(), &expected_ip) {
             return ProfileActionOutcome {
                 ok: false,
@@ -49,16 +59,13 @@ pub async fn upsert_profile(
     Ok(out)
 }
 #[tauri::command]
-pub async fn switch_profile(id: String) -> Reply<ProfileActionOutcome> {
-    let out = blocking(move || switch_active_profile(&config(), &id)).await?;
-    if out.ok {
-        crate::watchers::kick(true);
-    }
-    Ok(out)
-}
-#[tauri::command]
 pub async fn delete_profile(id: String) -> Reply<ProfileActionOutcome> {
-    let out = blocking(move || claude_shield_core::profiles::delete_profile(&config(), &id)).await?;
+    let out = blocking(move || {
+        let cfg = config();
+        let _owner = super::switches::claim(&cfg)?;
+        Ok::<_, String>(claude_shield_core::profiles::delete_profile(&cfg, &id))
+    })
+    .await??;
     if out.ok {
         crate::watchers::kick(true);
     }
@@ -72,7 +79,9 @@ pub async fn space_action(
     c: Option<String>,
     d: Option<String>,
 ) -> Reply<serde_json::Value> {
-    let should_kick = matches!(action.as_str(), "begin" | "verify" | "rollback");
+    if !matches!(action.as_str(), "verified" | "inflight" | "measure") {
+        return Err("无效的空间操作".into());
+    }
     let json = blocking(move || {
         space_exit::dispatch(
             &config(),
@@ -82,9 +91,6 @@ pub async fn space_action(
     })
     .await?
     .ok_or("无效的空间操作")?;
-    if should_kick {
-        crate::watchers::kick(true);
-    }
     serde_json::from_str(&json).map_err(err)
 }
 #[tauri::command(rename_all = "snake_case")]

@@ -129,11 +129,25 @@ final class AegisStore: ObservableObject {
     private var saveTask: Task<Void, Never>?
     private let ioQueue = DispatchQueue(label: "com.claudeshield.aegis.store.io", qos: .utility)
     private var loadedProfileID: String?
-    private var loadingProfileID: String?
-    private var loadToken = UUID()
+    private var pendingRead: PendingRead?
+    @Published private(set) var loadFailed = false
+    private var searchChangedBeforeLoad = false
     private var isLoaded: Bool { loadedProfileID == profileID }
     private var changedBeforeLoad = false
     private var clearedHistoryBeforeLoad = false
+
+    private enum ReadResult: Sendable {
+        case missing
+        case loaded(Snapshot)
+        case failed
+    }
+
+    // Only ioQueue accesses result. Exit and the normal completion must observe the same read.
+    private final class PendingRead: @unchecked Sendable {
+        let url: URL
+        lazy var result = AegisStore.read(from: url)
+        init(_ url: URL) { self.url = url }
+    }
 
     private struct Snapshot: Codable, Sendable {
         var searchEngine: AegisSearchEngine
@@ -162,13 +176,12 @@ final class AegisStore: ObservableObject {
     }
 
     func load(profileID pid: String) {
-        guard loadedProfileID != pid, loadingProfileID != pid else { return }
+        guard loadedProfileID != pid, profileID != pid || pendingRead == nil else { return }
         flushSaveSync()
         profileID = pid
         loadedProfileID = nil
-        loadingProfileID = pid
-        let token = UUID()
-        loadToken = token
+        loadFailed = false
+        searchChangedBeforeLoad = false
         changedBeforeLoad = false
         clearedHistoryBeforeLoad = false
         searchEngine = .google
@@ -176,23 +189,28 @@ final class AegisStore: ObservableObject {
         bookmarks = []
         bookmarkURLs = []
         history = []
-        let url = fileURL(for: pid)
+        let read = PendingRead(fileURL(for: pid))
+        pendingRead = read
         ioQueue.async {
-            let snap = Self.read(from: url)
-            DispatchQueue.main.async { self.finishLoad(snap, profileID: pid, token: token) }
+            let result = read.result
+            DispatchQueue.main.async { self.finishLoad(result, for: read) }
         }
     }
 
-    private func finishLoad(_ snap: Snapshot?, profileID pid: String, token: UUID) {
-        guard loadingProfileID == pid, loadToken == token else { return }
-        loadingProfileID = nil
-        loadedProfileID = pid
-        guard let snap else {
+    private func finishLoad(_ result: ReadResult, for read: PendingRead) {
+        guard pendingRead === read else { return }
+        pendingRead = nil
+        if case .failed = result {
+            loadFailed = true
+            return
+        }
+        loadedProfileID = profileID
+        guard case let .loaded(snap) = result else {
             if changedBeforeLoad { scheduleSave() }
             return
         }
+        if !searchChangedBeforeLoad { searchEngine = snap.searchEngine }
         if !changedBeforeLoad {
-            searchEngine = snap.searchEngine
             favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
             bookmarks = snap.bookmarks
             bookmarkURLs = Set(snap.bookmarks.map(\.url))
@@ -210,7 +228,12 @@ final class AegisStore: ObservableObject {
         scheduleSave()
     }
 
+    func retryLoad() {
+        if loadFailed { load(profileID: profileID) }
+    }
+
     func setSearchEngine(_ engine: AegisSearchEngine) {
+        if !isLoaded { searchChangedBeforeLoad = true }
         searchEngine = engine
         scheduleSave()
     }
@@ -425,10 +448,8 @@ final class AegisStore: ObservableObject {
     }
 
     func flushSaveSync() {
-        if let pid = loadingProfileID, changedBeforeLoad {
-            let url = fileURL(for: pid)
-            let disk = ioQueue.sync { Self.read(from: url) }
-            finishLoad(disk, profileID: pid, token: loadToken)
+        if let read = pendingRead, changedBeforeLoad {
+            finishLoad(ioQueue.sync { read.result }, for: read)
         }
         guard saveTask != nil else { ioQueue.sync {}; return }
         saveTask?.cancel()
@@ -459,8 +480,16 @@ final class AegisStore: ObservableObject {
         Snapshot(searchEngine: searchEngine, favorites: favorites, bookmarks: bookmarks, history: history)
     }
 
-    private nonisolated static func read(from url: URL) -> Snapshot? {
-        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
+    private nonisolated static func read(from url: URL) -> ReadResult {
+        do {
+            let data = try Data(contentsOf: url)
+            return .loaded(try JSONDecoder().decode(Snapshot.self, from: data))
+        } catch CocoaError.fileReadNoSuchFile {
+            var info = stat()
+            return lstat(url.path, &info) != 0 && errno == ENOENT ? .missing : .failed
+        } catch {
+            return .failed
+        }
     }
 
     private nonisolated static func write(_ snapshot: Snapshot, to url: URL) {

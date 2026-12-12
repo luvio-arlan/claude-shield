@@ -9,7 +9,7 @@ mod updater;
 mod watchers;
 mod windows_mgr;
 
-use commands::{extras::*, protection::*, spaces::*, telemetry::*};
+use commands::{extras::*, protection::*, spaces::*, switches::*, telemetry::*};
 use serial::*;
 use tauri::Manager;
 use updater::*;
@@ -21,6 +21,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             windows_mgr::activate(app, &args, false)
         }))
         .setup(|app| {
+            let cfg = commands::config();
+            let recovery = std::thread::spawn(move || recover_startup(&cfg))
+                .join()
+                .unwrap_or_else(|_| Some("上次切换恢复失败，请检查当前空间和节点".into()));
+            app.manage(StartupRecovery(std::sync::Mutex::new(recovery)));
             app.manage(Engine::start()?);
             app.manage(windows_mgr::LaunchGuardState::default());
             tauri::async_runtime::spawn_blocking(updater::cleanup_stale_installers);
@@ -69,7 +74,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ensure_protection,
             get_profiles,
             upsert_profile,
-            switch_profile,
+            switch_space,
+            take_switch_recovery,
             delete_profile,
             space_action,
             get_events,
@@ -80,9 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             mihomo_request,
             get_mihomo_selections,
             is_mihomo_available,
-            plan_node_switch,
-            begin_node_switch,
-            complete_node_switch,
+            evaluate_node_switch,
             purify_scan,
             purify_execute,
             check_app_update,

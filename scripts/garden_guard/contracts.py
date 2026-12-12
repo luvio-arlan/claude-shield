@@ -282,6 +282,16 @@ def check_readme_boundary(errors: list[str]) -> None:
 def check_release_signing(errors: list[str]) -> None:
     """Developer ID + notarization stay opt-in and fail closed; signing secrets never enter the repo."""
     build = BUILD_SH.read_text(encoding="utf-8")
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    gate = (ROOT / "scripts/check.sh").read_text(encoding="utf-8")
+    for job in ("verify-macos", "verify-windows"):
+        section = ci.partition(f"  {job}:")[2].split("\n  verify-", 1)[0]
+        if "github.event_name == 'pull_request'" not in section:
+            errors.append(fail("NATIVE_PR_GATES", f"{job} missing on pull requests.", "Run both native gates on pull requests."))
+    if not 0 <= build.find('"${SCRIPT_DIR}/check.sh"') < build.find("assemble_shield_bundle") or any(
+        f"test-aegis-{suite}.sh" not in gate for suite in ("store", "purge")
+    ):
+        errors.append(fail("RELEASE_NATIVE_GATE", "Release missing native regression checks.", "Run check.sh with both Aegis suites before packaging."))
     if "set -euo pipefail" not in build:
         errors.append(fail("RELEASE_NOTARIZE_FAIL_CLOSED", "scripts/build-release.sh lost `set -euo pipefail`.", "Keep strict mode so any notarization step failure aborts the release."))
     submit = build.find("notarytool submit")

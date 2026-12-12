@@ -123,7 +123,10 @@ pub fn render_settings_html(store: &AegisStore, guard: &AegisGuardState, dark_mo
     } else {
         ""
     };
-    let local_note = if store.is_read_only() {
+    let local_note = if store.load_failed() {
+        copy("无法读取本地数据，已暂停保存。请检查文件权限后重新打开设置以重试。",
+             "Local data could not be read. Saving is paused. Check file permissions and reopen Settings to retry.")
+    } else if store.is_read_only() {
         copy("无痕窗口内无法清除常规窗口的历史记录或修改已保存的偏好。搜索引擎仅在此窗口生效。",
              "Private windows can’t clear regular browsing history or change saved preferences. Search engine changes apply only to this window.")
     } else {
@@ -144,7 +147,9 @@ pub fn render_settings_html(store: &AegisStore, guard: &AegisGuardState, dark_mo
         .or_else(|| guard.runtime.as_ref().map(|r| r.expected_ip.as_str()))
         .filter(|s| !s.is_empty())
         .unwrap_or("—");
-    let bookmarks_html = if store.bookmarks.is_empty() {
+    let bookmarks_html = if store.load_failed() {
+        format!("<p>{}</p>", copy("书签暂时无法读取，原文件已保留。", "Bookmarks are unavailable. The original file has been preserved."))
+    } else if store.bookmarks.is_empty() {
         format!("<p>{}</p>", copy("暂无本地书签，点击地址栏星标即可收藏。", "No local bookmarks yet. Click the star in the address bar to save one."))
     } else {
         let mut rows = String::from(r#"<div class="bm-list">"#);

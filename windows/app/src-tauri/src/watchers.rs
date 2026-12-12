@@ -32,7 +32,7 @@ fn emit_phase(app: &AppHandle, last: &mut &'static str, next: &'static str) {
     }
 }
 
-fn run_autopilot_sync() {
+pub(crate) fn run_autopilot_sync() {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(std::path::PathBuf::from));

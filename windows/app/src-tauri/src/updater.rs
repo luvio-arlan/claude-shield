@@ -424,10 +424,7 @@ impl Release {
             version: normalized(&self.tag_name).into(),
             tag_name: self.tag_name.clone(),
             html_url: self.html_url.clone(),
-            download_url: self
-                .asset(&setup)
-                .or_else(|| self.asset(&format!("{stem}.zip")))
-                .map(str::to_owned),
+            download_url: self.asset(&setup).map(str::to_owned),
         }
     }
 }
@@ -637,6 +634,19 @@ mod tests {
             release.checksum_candidates(),
             [win, format!("{base}/SHA256SUMS.txt")]
         );
+    }
+    #[test]
+    fn install_requires_setup_even_when_portable_zip_exists() {
+        let mut r = Release {
+            tag_name: "v1.2.3".into(), name: None, body: None, draft: false, prerelease: false,
+            html_url: "https://github.com/luvio-arlan/claude-shield/releases/tag/v1.2.3".into(), assets: vec![],
+        };
+        assert!(r.info().download_url.is_none());
+        r.assets.push(Asset { size: 10, name: format!("{}.zip", r.stem()), browser_download_url: "portable".into() });
+        assert!(r.info().download_url.is_none());
+        r.assets.push(Asset { size: 20, name: format!("{}-Setup.exe", r.stem()), browser_download_url: "setup".into() });
+        assert_eq!(r.info().download_url.as_deref(), Some("setup"));
+        assert_eq!(r.info().installer_size, 20);
     }
     #[test]
     fn compares_numeric_versions() {

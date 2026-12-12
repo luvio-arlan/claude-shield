@@ -38,7 +38,7 @@ pub(crate) fn ipc_roundtrip(
     path: &Path,
     req: &GateControlRequest,
 ) -> Result<GateControlResponse, String> {
-    let timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "open_auto") {
+    let timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "open_auto" | "open_switch") {
         Duration::from_millis(6500)
     } else {
         Duration::from_millis(800)

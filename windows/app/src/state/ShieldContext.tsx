@@ -30,7 +30,6 @@ import { buildGuardianBoardSnapshot } from "./eventsAnalytics";
 import { INITIAL_TELEMETRY } from "./nodeHelpers";
 import {
   executeTransactionalSpaceSwitch,
-  recoverInflightSpaceSwitch,
   switchMihomoSelection,
 } from "./spaceNodeActions";
 import { useAppUpdater } from "./useAppUpdater";
@@ -211,9 +210,7 @@ export function ShieldProvider({
         setHideOriginal(tel.defenses.hide_original_enabled ?? true);
         setDailyPatrol(tel.defenses.daily_patrol_enabled);
         const verified = await bridge.space_action({ action: "verified" });
-        if (verified && typeof verified === "object" && !("ok" in verified)) {
-          setVerifiedAtMap(verified as Record<string, number>);
-        }
+        setVerifiedAtMap(verified);
         if (opts?.userInitiated) showToast("出口状态与延迟已更新");
       } catch {
         if (opts?.userInitiated) showToast("检测失败，请确认本地核心运行正常");
@@ -273,9 +270,11 @@ export function ShieldProvider({
           if (!cached.telemetry) void refreshAll({ full: false });
           return;
         }
-        void recoverInflightSpaceSwitch(bridge).then((msg) => {
-          if (!cancelled && msg) showToast(msg);
-        });
+        if (surface === "console") {
+          void bridge.take_switch_recovery().then((msg) => {
+            if (!cancelled && msg) showToast(msg);
+          }).catch(() => undefined);
+        }
         void refreshAll({ full: true });
         if (!cached.purity) void refreshPurity(true);
         void refreshEvents();
@@ -513,10 +512,10 @@ export function ShieldProvider({
       setIsSwitchingSpace(true);
       setSwitchingTargetId(id);
       try {
-        const target = profileStore?.profiles.find((p) => p.id === id);
-        const out = await executeTransactionalSpaceSwitch(bridge, target, id);
+        const out = await executeTransactionalSpaceSwitch(bridge, profileStore?.active_profile_id, id);
         showToast(out.message);
         await refreshAll({ full: true, resetPool: true });
+        await refreshSelectorGroups();
         await refreshPurity(true);
         await refreshEvents();
         if (out.ok && thenOpen === "desktop") await launchClaudeSafe();
@@ -528,7 +527,7 @@ export function ShieldProvider({
         setSwitchingTargetId(null);
       }
     },
-    [bridge, launchClaudeSafe, openAegis, profileStore, refreshAll, refreshEvents, refreshPurity, showToast],
+    [bridge, launchClaudeSafe, openAegis, profileStore, refreshAll, refreshEvents, refreshPurity, refreshSelectorGroups, showToast],
   );
 
   const reconnectBoundNode = useCallback(async () => {

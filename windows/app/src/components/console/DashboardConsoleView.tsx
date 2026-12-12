@@ -379,7 +379,7 @@ export function DashboardConsoleView() {
                         : shield.updatePhase.kind === "upToDate"
                           ? "已是最新"
                           : shield.availableUpdate
-                            ? `升级 ${shield.availableUpdate.tag_name}`
+                            ? `${shield.availableUpdate.download_url ? "升级" : "查看"} ${shield.availableUpdate.tag_name}`
                             : "检查更新"}
                 </span>
               </button>

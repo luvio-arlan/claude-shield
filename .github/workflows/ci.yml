@@ -1,6 +1,6 @@
 name: CI
 
-# Automatic Linux guardrails + BoardUI checks on push/PR; macOS & Windows runners on demand.
+# Native gates run on every PR and manual validation. Releases also verify each platform before packaging.
 on:
   workflow_dispatch:
   push:
@@ -44,7 +44,7 @@ jobs:
 
   verify-macos:
     name: macOS Quality Gate
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -67,7 +67,7 @@ jobs:
 
   verify-windows:
     name: Windows Quality Gate
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}\target-win

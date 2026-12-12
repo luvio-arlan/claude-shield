@@ -4,7 +4,7 @@ use crate::config::ShieldConfig;
 use crate::gate_ipc::send_gate_control;
 use crate::node_switch::{load_history, rate_limit, reset_triggers, save_history};
 use crate::probe::ChannelProbe;
-use crate::profiles::{active_profile, upsert_profile, ProfileUpsertInput};
+use crate::profiles::{active_profile, upsert_profile, IdentityProfile, ProfileUpsertInput};
 use crate::purity_score::is_region_supported;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -35,8 +35,41 @@ fn outcome(ok: bool, message: impl Into<String>, new_ip: Option<String>, country
     NodeSwitchOutcome { ok, message: message.into(), new_ip, country }
 }
 
+// The on-disk journal also covers a crash after rebinding but before gate reopen.
+// The public IPC marker stays compatible with older clients and legacy journals.
+#[derive(Serialize, Deserialize)]
+struct NodeJournal {
+    #[serde(flatten)]
+    marker: NodeSwitchInflight,
+    previous: Option<IdentityProfile>,
+}
+
+fn read_journal(cfg: &ShieldConfig) -> Option<NodeJournal> {
+    fs::read(cfg.config_dir.join(INFLIGHT_FILE)).ok().and_then(|s| serde_json::from_slice(&s).ok())
+}
+
 pub fn load_inflight(cfg: &ShieldConfig) -> Option<NodeSwitchInflight> {
-    fs::read_to_string(cfg.config_dir.join(INFLIGHT_FILE)).ok().and_then(|s| serde_json::from_str(&s).ok())
+    read_journal(cfg).map(|j| j.marker)
+}
+
+fn restore_binding(cfg: &ShieldConfig, journal: &NodeJournal) -> Result<(), String> {
+    let Some(previous) = journal.previous.as_ref() else { return Ok(()); };
+    let store = crate::profiles::load_profiles_strict(cfg)?;
+    let current = store.profiles.iter().find(|p| p.id == store.active_profile_id)
+        .filter(|p| p.id == previous.id && p.store_uuid == previous.store_uuid)
+        .ok_or("当前空间已变化，保留节点切换记录")?;
+    if current.expected_ip == previous.expected_ip && current.mihomo_group == previous.mihomo_group
+        && current.mihomo_node == previous.mihomo_node { return Ok(()); }
+    if current.mihomo_group.as_ref() != Some(&journal.marker.group) || current.mihomo_node.as_ref() != Some(&journal.marker.to) {
+        return Err("当前节点绑定已变化，保留切换记录".into());
+    }
+    let saved = upsert_profile(cfg, ProfileUpsertInput {
+        id: Some(current.id.clone()), name: current.name.clone(), color: current.color.clone(),
+        expected_ip: previous.expected_ip.clone(), proxy_port: current.proxy_port, target_tz: current.target_tz.clone(),
+        mihomo_group: Some(previous.mihomo_group.clone().unwrap_or_default()),
+        mihomo_node: Some(previous.mihomo_node.clone().unwrap_or_default()),
+    });
+    if saved.ok { Ok(()) } else { Err(saved.message) }
 }
 
 fn clear_inflight(cfg: &ShieldConfig) {
@@ -48,7 +81,7 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
         Ok(lock) => lock,
         Err(e) => return outcome(false, e, None, None),
     };
-    if crate::space_exit::probe_in_progress(cfg) || load_inflight(cfg).is_some() || crate::space_switch::load_inflight(cfg).is_some() {
+    if crate::space_exit::probe_in_progress(cfg) || cfg.config_dir.join(INFLIGHT_FILE).try_exists().unwrap_or(true) || crate::space_switch::load_inflight(cfg).is_some() {
         return outcome(false, "已有切换正在进行中，请稍候", None, None);
     }
     let gate_st = crate::gate_ipc::query_gate_status_brief(cfg);
@@ -56,32 +89,36 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
         return outcome(false, "断线保护当前为手动暂停，未自动切换节点", None, None);
     }
     let now = crate::shield_events::now_ts();
-    let profile = active_profile(cfg).id;
+    let previous = active_profile(cfg);
+    let profile = previous.id.clone();
     let mut all = load_history(cfg);
     let history = all.get(&profile).cloned().unwrap_or_default();
     if let Err(why) = rate_limit(&history, now) {
         return outcome(false, why, None, None);
     }
-    if country.len() != 2 || group.is_empty() || to.is_empty() || to == from {
+    if country.len() != 2 || group.is_empty() || from.is_empty() || to.is_empty() || to == from {
         return outcome(false, "切换参数不完整，已取消", None, None);
     }
-    let prev_global = if crate::mihomo_ctl::current_proxy_mode(cfg).as_deref() == Some("global") {
-        crate::space_switch::selected_node(cfg, "GLOBAL")
-    } else {
-        None
+    let prev_global = match crate::mihomo_ctl::current_proxy_mode(cfg).as_deref() {
+        Some("global") => match crate::space_switch::selected_node(cfg, "GLOBAL") {
+            Some(previous) => Some(previous),
+            None => return outcome(false, "无法确认全局节点，未自动切换", None, None),
+        },
+        Some("rule" | "script") => None,
+        _ => return outcome(false, "无法确认当前路由模式，未自动切换", None, None),
     };
     // Count the ATTEMPT (success or not) so a flapping node can never cause a switch storm.
     all.entry(profile).or_default().switches.push(now);
     save_history(cfg, &all);
     let marker = NodeSwitchInflight { group: group.into(), from: from.into(), to: to.into(), country: country.to_ascii_uppercase(), prev_global, started_at: now };
     let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
-    let Ok(marker_json) = serde_json::to_string(&marker) else {
+    let Ok(marker_json) = serde_json::to_string(&NodeJournal { marker, previous: Some(previous) }) else {
         return outcome(false, "无法序列化切换状态，已取消", None, None);
     };
     if crate::fs_atomic::write_atomic(&cfg.config_dir.join(INFLIGHT_FILE), marker_json.as_bytes(), 0o600).is_err() {
         return outcome(false, "无法记录切换状态，已取消", None, None);
     }
-    if let Err(e) = send_gate_control(cfg, "pause", Some(PAUSE_REASON)) {
+    if let Err(e) = send_gate_control(cfg, "pause_switch", Some(PAUSE_REASON)) {
         clear_inflight(cfg);
         return outcome(false, format!("无法暂停闸门，已取消切换：{}", e), None, None);
     }
@@ -124,9 +161,10 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         Ok(lock) => lock,
         Err(e) => return outcome(false, e, None, None),
     };
-    let Some(marker) = load_inflight(cfg) else {
+    let Some(journal) = read_journal(cfg) else {
         return outcome(false, "没有进行中的切换", None, None);
     };
+    let marker = &journal.marker;
     let Some(probes) = probe_blocking(cfg) else {
         return outcome(false, "新节点核验超时", None, None);
     };
@@ -135,6 +173,10 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         Err(why) => return outcome(false, why, None, None),
     };
     let p = active_profile(cfg);
+    if journal.previous.as_ref().is_some_and(|old| old.id != p.id || old.store_uuid != p.store_uuid || old.expected_ip != p.expected_ip)
+        || crate::space_switch::selected_node(cfg, &marker.group).as_ref() != Some(&marker.to) {
+        return outcome(false, "空间或节点已变化，未更新出口", None, None);
+    }
     let bind = |ip: String, group: Option<String>, node: Option<String>| {
         upsert_profile(cfg, ProfileUpsertInput { id: Some(p.id.clone()), name: p.name.clone(), color: p.color.clone(), expected_ip: ip, proxy_port: p.proxy_port, target_tz: p.target_tz.clone(), mihomo_group: group, mihomo_node: node })
     };
@@ -142,10 +184,10 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
     if !saved.ok {
         return outcome(false, format!("无法更新身份空间的出口：{}", saved.message), None, None);
     }
-    if let Err(e) = send_gate_control(cfg, "open", None) {
-        // The caller now puts the old node back and runs `restore`, which verifies the bound exit:
-        // undo the rebinding so the identity matches the node it is about to be on again.
-        let _ = bind(p.expected_ip.clone(), p.mihomo_group.clone().or(Some(String::new())), p.mihomo_node.clone().or(Some(String::new())));
+    if let Err(e) = send_gate_control(cfg, "open_switch", Some(PAUSE_REASON)) {
+        if let Err(why) = restore_binding(&ShieldConfig::from_home(cfg.home_dir.clone()), &journal) {
+            return outcome(false, format!("恢复原出口失败：{why}"), None, None);
+        }
         return outcome(false, format!("新节点核验通过，但重新打开闸门失败：{}", e), None, None);
     }
     if !new_ip.is_empty() && new_ip != "未配置" {
@@ -164,32 +206,35 @@ pub fn restore(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         Ok(lock) => lock,
         Err(e) => return outcome(false, e, None, None),
     };
-    if let Some(marker) = load_inflight(cfg) {
-        if !marker.group.is_empty() && !marker.from.is_empty() {
-            let current = crate::space_switch::selected_node(cfg, &marker.group);
-            let mut changed = false;
-            if current.as_deref() != Some(marker.from.as_str())
-                && crate::space_switch::select_node(cfg, &marker.group, &marker.from)
-            {
-                changed = true;
-            }
-            if let Some(ref pg) = marker.prev_global {
-                if crate::space_switch::selected_node(cfg, "GLOBAL").as_deref() != Some(pg.as_str())
-                    && crate::space_switch::select_node(cfg, "GLOBAL", pg)
-                {
-                    changed = true;
-                }
-            }
-            if changed {
-                std::thread::sleep(std::time::Duration::from_millis(1500));
-            }
-        }
+    let Some(journal) = read_journal(cfg) else {
+        return outcome(false, "没有可恢复的节点切换记录", None, None);
+    };
+    if let Err(e) = restore_binding(cfg, &journal) {
+        return outcome(false, e, None, None);
     }
+    let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
+    let cfg = &fresh;
+    let marker = journal.marker;
+    let mut changed = false;
+    let mut restore_selector = |group: &str, node: &str| {
+        if group.is_empty() || node.is_empty() { return false; }
+        if crate::space_switch::selected_node(cfg, group).as_deref() == Some(node) { return true; }
+        changed = true;
+        crate::space_switch::select_node(cfg, group, node)
+            && crate::space_switch::selected_node(cfg, group).as_deref() == Some(node)
+    };
+    let group_ok = restore_selector(&marker.group, &marker.from);
+    let global_ok = marker.prev_global.as_deref().is_none_or(|pg| restore_selector("GLOBAL", pg));
+    if !group_ok || !global_ok {
+        return outcome(false, "无法恢复原节点，已保留切换记录，请在节点可用后重启应用", None, None);
+    }
+    if changed { std::thread::sleep(std::time::Duration::from_millis(1500)); }
     let bound = cfg.expected_ip.clone();
     let verified = probe_blocking(cfg).map(|(p, t, e)| crate::evaluate_gate_with_probes(cfg, p, t, e, 0)).map(|g| g.ok).unwrap_or(false);
     reset_triggers();
     if verified {
-        if let Err(e) = send_gate_control(cfg, "open", None) {
+        if let Err(e) = send_gate_control(cfg, "open_switch", Some(PAUSE_REASON)) {
+            let _ = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON));
             clear_inflight(cfg);
             return outcome(false, format!("已回到原节点，但放行闸门失败：{}", e), None, None);
         }
@@ -197,7 +242,7 @@ pub fn restore(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         outcome(true, "已回到原节点，出口核验通过，访问已恢复", Some(bound), None)
     } else {
         // Hand over to the normal radar flow, which reopens only after a verified exit.
-        let _ = send_gate_control(cfg, "trip", Some("ip_drift"));
+        let _ = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON));
         clear_inflight(cfg);
         outcome(false, "原节点暂时无法核验，保持断开，恢复后会自动放行", None, None)
     }

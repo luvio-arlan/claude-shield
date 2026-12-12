@@ -439,7 +439,7 @@ pub mod win_shell {
         }
 
         let mut store = AegisStore::new_default();
-        store.set_read_only(is_private);
+        store.set_read_only(is_private || is_smoke);
         let state = Rc::new(RefCell::new(ShellState {
             hwnd,
             client,
@@ -523,8 +523,10 @@ pub mod win_shell {
             }
         }
         if !is_smoke && !is_private {
+            if let Err(err) = state.borrow().store.flush() {
+                eprintln!("Aegis store flush failed: {err}");
+            }
             let _ = state.borrow().client.mark_running(false);
-            let _ = state.borrow_mut().store.save_if_loaded();
         }
         if let Some(tag) = ephemeral_tag {
             for _ in 0..4 {

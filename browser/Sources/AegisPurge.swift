@@ -49,14 +49,23 @@ enum AegisPurge {
             try await WKWebsiteDataStore.remove(forIdentifier: uuid)
             return true
         } catch {
-            let dir = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/WebKit/com.local.claude.shield.aegis/WebsiteData/DataStores", isDirectory: true)
-                .appendingPathComponent(uuid.uuidString, isDirectory: true)
-            let dirLower = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/WebKit/com.local.claude.shield.aegis/WebsiteData/DataStores", isDirectory: true)
-                .appendingPathComponent(uuid.uuidString.lowercased(), isDirectory: true)
-            let fm = FileManager.default
-            return !fm.fileExists(atPath: dir.path) && !fm.fileExists(atPath: dirLower.path)
+            return storeIsAbsent(uuid: uuid, home: FileManager.default.homeDirectoryForCurrentUser)
         }
+    }
+
+    static func storeIsAbsent(uuid: UUID, home: URL) -> Bool {
+        let root = home.appendingPathComponent("Library/WebKit/com.local.claude.shield.aegis")
+        for layout in ["WebsiteDataStore", "WebsiteData/DataStores"] {
+            let base = root.appendingPathComponent(layout)
+            do {
+                let names = try FileManager.default.contentsOfDirectory(atPath: base.path)
+                if names.contains(where: { UUID(uuidString: $0) == uuid }) { return false }
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                continue
+            } catch {
+                return false
+            }
+        }
+        return true
     }
 }

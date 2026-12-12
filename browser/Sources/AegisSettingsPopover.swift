@@ -55,7 +55,23 @@ struct AegisSettingsPopover: View {
             header(s)
             languageSection(s)
             searchEngineSection(s)
-            startPageDataSection(s)
+            if store.loadFailed {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(s.settingsStoreReadFailed)
+                        .font(ShieldType.captionRegular)
+                        .foregroundColor(palette.warnAmber)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ShieldSecondaryButton(
+                        title: s.retryNowAction,
+                        icon: "arrow.clockwise",
+                        fullWidth: true,
+                        height: 33,
+                        palette: palette
+                    ) { store.retryLoad() }
+                }
+            } else {
+                startPageDataSection(s)
+            }
             lockedProtectionSection(s)
         }
         .padding(18)

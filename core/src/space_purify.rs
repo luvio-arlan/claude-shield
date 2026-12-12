@@ -140,6 +140,25 @@ pub struct PurifyInflightMarker {
     pub started_at: i64,
     pub previous_expected_ip: String,
     pub old_store_uuid: String,
+    #[serde(default)]
+    pub phase: PurifyPhase,
+    #[serde(default)]
+    pub staging_name: String,
+    #[serde(default)]
+    pub assets: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PurifyPhase {
+    #[default]
+    Legacy,
+    Preparing,
+    Staging,
+    Staged,
+    Restoring,
+    Restored,
+    Rotating,
 }
 
 /// Pure, deterministic contamination risk index (0–100):
@@ -532,49 +551,51 @@ pub fn pending_webkit_purges_path(cfg: &ShieldConfig) -> PathBuf {
     cfg.config_dir.join(PENDING_WEBKIT_PURGES_FILE)
 }
 
-pub fn load_pending_webkit_purges(cfg: &ShieldConfig) -> Vec<String> {
-    let Ok(raw) = fs::read_to_string(pending_webkit_purges_path(cfg)) else {
-        return Vec::new();
+pub(crate) fn read_webkit_queue(cfg: &ShieldConfig) -> std::io::Result<Vec<String>> {
+    let raw = match fs::read(pending_webkit_purges_path(cfg)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
-    serde_json::from_str::<Vec<String>>(&raw)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|u| is_valid_uuid(u))
-        .collect()
+    let list: Vec<String> = serde_json::from_slice(&raw)?;
+    if list.iter().any(|id| !is_valid_uuid(id)) {
+        return Err(std::io::Error::other("回收队列含有无效的容器编号"));
+    }
+    Ok(list)
 }
 
-fn lock_webkit_queue(cfg: &ShieldConfig) -> std::io::Result<fs::File> {
+pub fn load_pending_webkit_purges(cfg: &ShieldConfig) -> Vec<String> {
+    read_webkit_queue(cfg).unwrap_or_default()
+}
+
+fn update_webkit_queue(cfg: &ShieldConfig, uuid: &str, enqueue: bool) -> std::io::Result<()> {
+    let uuid = uuid.trim().to_ascii_lowercase();
+    if !is_valid_uuid(&uuid) {
+        return Err(std::io::Error::other("容器编号无效"));
+    }
+    ensure_dir_private(&cfg.config_dir)?;
     let lock = crate::platform::open_private_lock(&cfg.config_dir.join("webkit-purge.lock"))?;
     lock.lock()?;
-    Ok(lock)
+    let mut list = read_webkit_queue(cfg)?;
+    let present = list.iter().any(|u| u.eq_ignore_ascii_case(&uuid));
+    if present == enqueue {
+        return Ok(());
+    }
+    if enqueue {
+        list.push(uuid);
+    } else {
+        list.retain(|u| !u.eq_ignore_ascii_case(&uuid));
+    }
+    let json = serde_json::to_vec_pretty(&list)?;
+    write_atomic(&pending_webkit_purges_path(cfg), &json, 0o600)
 }
 
-pub fn enqueue_pending_webkit_purge(cfg: &ShieldConfig, uuid: &str) {
-    let trimmed = uuid.trim().to_ascii_lowercase();
-    if !is_valid_uuid(&trimmed) {
-        return;
-    }
-    let Ok(_lock) = lock_webkit_queue(cfg) else { return };
-    let mut list = load_pending_webkit_purges(cfg);
-    if !list.iter().any(|u| u.eq_ignore_ascii_case(&trimmed)) {
-        list.push(trimmed);
-    }
-    let _ = ensure_dir_private(&cfg.config_dir);
-    if let Ok(json) = serde_json::to_string_pretty(&list) {
-        let _ = write_atomic(&pending_webkit_purges_path(cfg), format!("{}\n", json).as_bytes(), 0o600);
-    }
+pub fn enqueue_pending_webkit_purge(cfg: &ShieldConfig, uuid: &str) -> std::io::Result<()> {
+    update_webkit_queue(cfg, uuid, true)
 }
 
-pub fn remove_pending_webkit_purge(cfg: &ShieldConfig, uuid: &str) {
-    let Ok(_lock) = lock_webkit_queue(cfg) else { return };
-    let mut list = load_pending_webkit_purges(cfg);
-    let before = list.len();
-    list.retain(|u| !u.eq_ignore_ascii_case(uuid.trim()));
-    if list.len() != before {
-        if let Ok(json) = serde_json::to_string_pretty(&list) {
-            let _ = write_atomic(&pending_webkit_purges_path(cfg), format!("{}\n", json).as_bytes(), 0o600);
-        }
-    }
+pub fn remove_pending_webkit_purge(cfg: &ShieldConfig, uuid: &str) -> std::io::Result<()> {
+    update_webkit_queue(cfg, uuid, false)
 }
 
 // MARK: - Last Purified Exit IP Memory (helps user avoid reusing the old banned IP)

@@ -16,6 +16,7 @@ if [[ "${VERSION}" != "${CARGO_VERSION}" ]]; then
   echo "❌ Version argument '${VERSION}' does not match core/Cargo.toml ('${CARGO_VERSION}')." >&2
   exit 1
 fi
+"${SCRIPT_DIR}/check.sh"
 ARCH="${TOOLCHAIN_ARCH}"
 DIST_DIR="${REPO_ROOT}/dist"
 APP_NAME="Claude Shield.app"

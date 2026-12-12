@@ -117,7 +117,7 @@ struct SpacePurifySheet: View {
             purify.invalidateMeasuredExit()
         }
         .onDisappear {
-            purify.releasePurifyPauseIfNeeded(vm: vm)
+            purify.refreshAfterPurify(vm: vm)
             purify.cancelTasks()
         }
     }
@@ -149,7 +149,7 @@ struct SpacePurifySheet: View {
 
             if !purify.isExecuting {
                 ShieldCloseButton(palette: palette) {
-                    purify.releasePurifyPauseIfNeeded(vm: vm)
+                    purify.refreshAfterPurify(vm: vm)
                     dismissAnimated()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -543,7 +543,7 @@ struct SpacePurifySheet: View {
 
             case .complete:
                 ShieldSecondaryButton(title: "返回身份空间", height: 34, palette: palette) {
-                    purify.releasePurifyPauseIfNeeded(vm: vm)
+                    purify.refreshAfterPurify(vm: vm)
                     dismissAnimated()
                 }
                 Spacer()
@@ -553,7 +553,7 @@ struct SpacePurifySheet: View {
                     height: 34,
                     palette: palette
                 ) {
-                    purify.releasePurifyPauseIfNeeded(vm: vm) {
+                    purify.refreshAfterPurify(vm: vm) {
                         dismissAnimated()
                         vm.openAegis(url: "https://claude.ai/")
                     }

@@ -13,7 +13,6 @@ import type {
   LaunchGuardContext,
   LocalDefenseAudit,
   MihomoResponse,
-  NodeSwitchOutcome,
   NodeSwitchPlan,
   PatrolReport,
   PfGuardStatus,
@@ -29,6 +28,7 @@ import type {
   ShieldEvent,
   ShieldEventsWeeklySummary,
   SpaceExitMeasurement,
+  SpaceSwitchInflight,
   SpaceSwitchOutcome,
   TelemetryJson,
   UninstallReport,
@@ -56,7 +56,15 @@ export interface UpsertProfileParams {
   mihomo_node: string | null;
 }
 
+export interface SpaceActionResults {
+  inflight: SpaceSwitchInflight | null;
+  verified: Record<string, number>;
+  measure: SpaceExitMeasurement;
+}
+
 export interface NodeSwitchPlanInput {
+  auto_enabled: boolean;
+  profile_id: string;
   group: string;
   current_node: string;
   current_country: string;
@@ -95,15 +103,16 @@ export interface ShieldBridge {
 
   get_profiles(): Promise<ProfileStoreSnapshot>;
   upsert_profile(params: UpsertProfileParams): Promise<ProfileActionOutcome>;
-  switch_profile(params: { id: string }): Promise<ProfileActionOutcome>;
+  switch_space(params: { id: string; fromId: string }): Promise<SpaceSwitchOutcome>;
+  take_switch_recovery(): Promise<string | null>;
   delete_profile(params: { id: string }): Promise<ProfileActionOutcome>;
-  space_action(params: {
-    action: "begin" | "verify" | "rollback" | "inflight" | "verified" | "measure";
+  space_action<K extends keyof SpaceActionResults>(params: {
+    action: K;
     a?: string | null;
     b?: string | null;
     c?: string | null;
     d?: string | null;
-  }): Promise<SpaceSwitchOutcome | SpaceExitMeasurement | Record<string, number> | null>;
+  }): Promise<SpaceActionResults[K]>;
 
   get_events(params: { since_ts: number }): Promise<ShieldEvent[]>;
   get_events_weekly_summary(): Promise<ShieldEventsWeeklySummary>;
@@ -116,9 +125,7 @@ export interface ShieldBridge {
   get_mihomo_selections(): Promise<Record<string, string>>;
   is_mihomo_available(): Promise<boolean>;
 
-  plan_node_switch(params: { input: NodeSwitchPlanInput }): Promise<NodeSwitchPlan>;
-  begin_node_switch(params: { group: string; from: string; to: string; country: string }): Promise<NodeSwitchOutcome>;
-  complete_node_switch(): Promise<NodeSwitchOutcome>;
+  evaluate_node_switch(params: { input: NodeSwitchPlanInput }): Promise<NodeSwitchPlan>;
 
   purify_scan(params?: { profile_id?: string | null }): Promise<PurifyScanReport>;
   purify_execute(params: {

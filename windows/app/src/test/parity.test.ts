@@ -134,3 +134,21 @@ it("parses real Windows WFP [weight] rules accurately and stays calm on retrying
   expect(retrying.tone).toBe("warn");
   expect(retrying.heroChip).toBe("复测中");
 });
+
+it("opens the release page when a refreshed release only offers a portable archive", async () => {
+  const bridge = createMockBridge();
+  const release = { tag_name: "v5.3.0", version: "5.3.0", notes_summary: "",
+    html_url: "https://github.com/luvio-arlan/claude-shield/releases/tag/v5.3.0", download_url: null };
+  vi.spyOn(bridge, "check_app_update").mockResolvedValue(release);
+  const install = vi.spyOn(bridge, "install_app_update");
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  try {
+    const { result } = renderHook(() => useAppUpdater(bridge, vi.fn()));
+    await act(() => result.current.installUpdate({ ...release, download_url: "old-setup.exe" }));
+    expect(install).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledWith(release.html_url, "_blank", "noopener,noreferrer");
+    expect(result.current.updatePhase.kind).toBe("available");
+  } finally {
+    open.mockRestore();
+  }
+});

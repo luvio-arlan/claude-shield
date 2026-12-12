@@ -153,44 +153,10 @@ fn is_safe_profile_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Sync the active profile's network parameters back to the flat config files read by the
-/// 0ms gate, shell wrappers, radar and desktop launcher.
-fn apply_active_profile_to_disk(
-    cfg: &ShieldConfig,
-    profile: &IdentityProfile,
-    trip_gate_and_stop_aegis: bool,
-) -> Result<(), String> {
-    crate::fs_atomic::ensure_dir_private(&cfg.config_dir)
-        .map_err(|e| format!("无法创建配置目录: {}", e))?;
-    let cli_dir_path = profile
-        .cli_config_dir
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| cfg.home_dir.join(".claude"));
-    let _ = fs::create_dir_all(&cli_dir_path);
-    ensure_profile_cli_settings(&cli_dir_path, cfg, profile)?;
+#[path = "profile_commit.rs"]
+pub(crate) mod commit;
 
-    if !profile.expected_ip.is_empty() && profile.expected_ip != "未配置" {
-        crate::fs_atomic::write_atomic(
-            &cfg.config_dir.join("expected_ip"),
-            format!("{}\n", profile.expected_ip).as_bytes(),
-            0o600,
-        )
-        .map_err(|e| format!("写入 expected_ip 失败: {}", e))?;
-    }
-    crate::fs_atomic::write_atomic(
-        &cfg.config_dir.join("proxy_port"),
-        format!("{}\n", profile.proxy_port).as_bytes(),
-        0o600,
-    )
-    .map_err(|e| format!("写入 proxy_port 失败: {}", e))?;
-    crate::fs_atomic::write_atomic(
-        &cfg.config_dir.join("target_tz"),
-        format!("{}\n", profile.target_tz).as_bytes(),
-        0o600,
-    )
-    .map_err(|e| format!("写入 target_tz 失败: {}", e))?;
-
+fn notify_profile_change(cfg: &ShieldConfig, profile: &IdentityProfile, trip_gate_and_stop_aegis: bool) {
     // Invalidate stale fast-path telemetry from previous profile so Aegis never reuses it.
     let _ = fs::remove_file(cfg.config_dir.join("last_telemetry.json"));
 
@@ -205,7 +171,6 @@ fn apply_active_profile_to_disk(
         let _ = send_gate_control(&updated_cfg, "trip", Some("profile_switch"));
         crate::space_switch::close_space_apps(cfg);
     }
-    Ok(())
 }
 
 pub(crate) fn read_cli_settings(path: &Path) -> std::io::Result<serde_json::Value> {
@@ -302,9 +267,10 @@ pub fn load_profiles_strict(cfg: &ShieldConfig) -> Result<ProfileStoreSnapshot, 
 }
 
 fn locked_profiles(cfg: &ShieldConfig) -> Result<(fs::File, ProfileStoreSnapshot), String> {
-    let lock = crate::platform::open_private_lock(&cfg.config_dir.join("profiles.lock")).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
-    Ok((lock, load_profiles_strict(cfg)?))
+    let lock = commit::lock(&cfg.config_dir).map_err(|e| e.to_string())?;
+    commit::recover_locked(&cfg.home_dir, &cfg.config_dir).map_err(|e| format!("无法恢复身份空间：{e}"))?;
+    let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
+    Ok((lock, load_profiles_strict(&fresh)?))
 }
 
 fn initial_store(cfg: &ShieldConfig) -> ProfileStoreSnapshot {
@@ -462,31 +428,19 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
         (false, created)
     };
 
-    if let Err(e) = save_profiles(cfg, &store) {
-        return ProfileActionOutcome {
-            ok: false,
-            message: e,
-            store,
-        };
-    }
-
     let network_changed = before_net != Some((saved_profile.expected_ip.clone(), saved_profile.proxy_port, saved_profile.target_tz.clone()));
-    if saved_profile.id == store.active_profile_id && network_changed {
-        if let Err(e) = apply_active_profile_to_disk(cfg, &saved_profile, false) {
-            return ProfileActionOutcome {
-                ok: false,
-                message: e,
-                store,
-            };
-        }
-    } else if saved_profile.id == store.active_profile_id {
-        // Cosmetic / binding-only edit of the active identity: nothing on disk to re-apply.
-    } else if let Some(ref cli_dir) = saved_profile.cli_config_dir {
-        let dir_path = PathBuf::from(cli_dir);
-        let _ = fs::create_dir_all(&dir_path);
-        if let Err(message) = ensure_profile_cli_settings(&dir_path, cfg, &saved_profile) {
-            return ProfileActionOutcome { ok: false, message, store };
-        }
+    let active = saved_profile.id == store.active_profile_id;
+    let saved = if active && !network_changed {
+        save_profiles(cfg, &store)
+    } else {
+        commit::apply(cfg, &store, &saved_profile, active)
+    };
+    if let Err(message) = saved {
+        return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) };
+    }
+    drop(_lock);
+    if active && network_changed {
+        notify_profile_change(cfg, &saved_profile, false);
     }
 
     ProfileActionOutcome {
@@ -538,20 +492,11 @@ fn switch_active_inner(cfg: &ShieldConfig, profile_id: &str, trip: bool) -> Prof
     };
 
     store.active_profile_id = target.id.clone();
-    if let Err(e) = save_profiles(cfg, &store) {
-        return ProfileActionOutcome {
-            ok: false,
-            message: e,
-            store,
-        };
+    if let Err(message) = commit::apply(cfg, &store, &target, true) {
+        return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) };
     }
-    if let Err(e) = apply_active_profile_to_disk(cfg, &target, trip) {
-        return ProfileActionOutcome {
-            ok: false,
-            message: e,
-            store,
-        };
-    }
+    drop(_lock);
+    notify_profile_change(cfg, &target, trip);
     crate::aegis::invalidate_verified_exit_lease(cfg);
     crate::shield_events::record_now(cfg, crate::shield_events::kind::PROFILE_SWITCH, "");
 
@@ -605,7 +550,14 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
 
     // Only after the list no longer references it: a failed save must never leave a listed space
     // whose login data is already gone.
-    crate::space_purify::enqueue_pending_webkit_purge(cfg, &removed.store_uuid);
+    if let Err(e) = crate::space_purify::enqueue_pending_webkit_purge(cfg, &removed.store_uuid) {
+        store.profiles.insert(idx, removed);
+        let message = match save_profiles(cfg, &store) {
+            Ok(()) => format!("无法安排容器回收，已取消移除：{e}"),
+            Err(restore) => format!("无法安排容器回收或恢复列表，原数据已保留：{restore}"),
+        };
+        return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) };
+    }
     if is_safe_profile_id(&removed.id) {
         let allowed = crate::space_purify::allowed_roots_for_profile(cfg, &removed);
         let profile_root = cfg.config_dir.join("profiles").join(&removed.id);

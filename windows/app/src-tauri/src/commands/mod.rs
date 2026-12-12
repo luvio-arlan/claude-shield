@@ -1,6 +1,7 @@
 pub mod extras;
 pub mod protection;
 pub mod spaces;
+pub mod switches;
 pub mod telemetry;
 
 use claude_shield_core::config::ShieldConfig;

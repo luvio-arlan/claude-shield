@@ -285,7 +285,7 @@ export function PurifyChoreographyCard({
             {isExecuting
               ? "按安全顺序断流、退场、清缓存并换发全新 Aegis 容器，全程零误删代码与工程资产"
               : report?.verified_clean
-                ? `${report.freed_bytes > 0 ? `释放 ${formatBytes(report.freed_bytes)} · ` : ""}全新容器 ${report.new_store_uuid.slice(0, 8)} 已就绪，现在可以安心进入下一步`
+                ? `${report.freed_bytes > 0 ? `预计释放 ${formatBytes(report.freed_bytes)} · ` : ""}全新容器 ${report.new_store_uuid.slice(0, 8)} 已就绪，现在可以安心进入下一步`
                 : report?.summary ?? ""}
           </p>
         </div>

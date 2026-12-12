@@ -134,6 +134,39 @@ pub(crate) mod suite {
     }
 
     #[tokio::test]
+    async fn switch_ipc_cannot_override_a_new_manual_pause_or_another_owner() {
+        let (_, rt, srv, sock_path) = spawn_gate_with_socket("owned").await;
+        let send = |cmd: &'static str, owner: &'static str| {
+            let path = sock_path.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::gate_ipc::ipc_roundtrip(&path, &GateControlRequest {
+                    cmd: cmd.into(), reason: Some(owner.into()), upstream_port: None,
+                    telemetry_block_enabled: None, observed_exit_ip: None,
+                }).unwrap()
+            })
+        };
+        for owner in ["node_switch", "space_switch", "space_purify"] {
+            assert!(!send("trip_switch", owner).await.unwrap().ok);
+            assert!(send("pause_switch", owner).await.unwrap().ok);
+            assert!(!send("open_switch", "space_probe").await.unwrap().ok);
+            assert!(!send("trip_switch", "space_probe").await.unwrap().ok);
+            assert!(send("open_switch", owner).await.unwrap().ok);
+            assert!(send("pause_switch", owner).await.unwrap().ok);
+            let seq = rt.owned_pause_seq(owner).unwrap();
+            assert!(send("pause", "manual_pause").await.unwrap().ok);
+            assert!(!rt.try_open_checked_async(Some(seq), false, None, None).await.unwrap());
+            for cmd in ["trip_switch", "open_switch", "pause_switch"] {
+                let denied = send(cmd, owner).await.unwrap();
+                assert!(!denied.ok);
+                assert_eq!(denied.status.reason.as_deref(), Some("manual_pause"));
+            }
+            assert!(send("resume", "manual").await.unwrap().ok);
+        }
+        rt.trigger_shutdown();
+        let _ = srv.await;
+    }
+
+    #[tokio::test]
     async fn open_auto_ipc_refuses_paused_gate_but_reopens_tripped_gate() {
         let (_gate_port, rt, srv, sock_path) = spawn_gate_with_socket("open-auto").await;
         let send_cmd = |cmd: &str| {

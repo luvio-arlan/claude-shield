@@ -276,7 +276,7 @@ export function useAppUpdater(
           }, UP_TO_DATE_RESET_MS);
           return;
         }
-        if (isVersionNewer(latest.version, info.version)) {
+        if (latest.tag_name === info.tag_name || isVersionNewer(latest.version, info.version)) {
           target = latest;
           activeUpdateInfoRef.current = latest;
           setAvailableUpdate(latest);
@@ -285,7 +285,7 @@ export function useAppUpdater(
             kind: "downloading",
             info: latest,
             progress: 0.0,
-            stage: `发现最新版本 ${latest.tag_name}，正在连接下载服务器…`,
+            stage: `正在获取 ${latest.tag_name} 的安装信息…`,
           });
         }
       } catch {

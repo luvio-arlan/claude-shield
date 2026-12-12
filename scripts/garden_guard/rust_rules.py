@@ -401,9 +401,9 @@ def check_node_switch_contract(errors: list[str]) -> None:
         errors.append(fail("NODE_SWITCH_RATE_LIMIT", "Node switch rate limit constants changed (must be 30 min / 3 per day).", "Keep MIN_SWITCH_INTERVAL_SECS = 30 * 60 and MAX_SWITCHES_PER_DAY = 3 in core/src/node_switch.rs."))
     begin = exec_[exec_.find("pub fn begin"):exec_.find("async fn probe_three")]
     complete = exec_[exec_.find("pub fn complete"):exec_.find("pub fn restore")]
-    if 'send_gate_control(cfg, "pause"' not in begin or "invalidate_verified_exit_lease" not in begin or "rate_limit(" not in begin:
+    if 'send_gate_control(cfg, "pause_switch", Some(PAUSE_REASON))' not in begin or "invalidate_verified_exit_lease" not in begin or "rate_limit(" not in begin:
         errors.append(fail("NODE_SWITCH_FAIL_CLOSED", "begin() must rate-limit, pause the gate and invalidate the exit lease before any switch.", "Keep the begin() order in node_switch_exec.rs."))
-    if complete.find("verify_new_exit") == -1 or complete.find('"open"') < complete.find("verify_new_exit"):
+    if complete.find("verify_new_exit") == -1 or complete.find('send_gate_control(cfg, "open_switch", Some(PAUSE_REASON))') < complete.find("verify_new_exit"):
         errors.append(fail("NODE_SWITCH_FAIL_CLOSED", "complete() reopens the gate before the new exit is verified.", "Open only after verify_new_exit succeeds."))
     ctl_path = ROOT / "core" / "src" / "mihomo_ctl.rs"
     ctl = ctl_path.read_text(encoding="utf-8") if ctl_path.exists() else ""
@@ -444,7 +444,7 @@ def check_switch_pause_recovery_and_live_kill(errors: list[str]) -> None:
     sx = (src / "space_exit.rs").read_text(encoding="utf-8")
     if "recover_orphaned_switch_pause(cfg)" not in auto or "probe_in_progress(cfg)" not in auto:
         errors.append(fail("ORPHANED_SWITCH_PAUSE_RECOVERY", "ensure_protection no longer recovers a pause orphaned by a crashed switch/probe.", "Keep `recover_orphaned_switch_pause` (pause -> trip, reopened only after a verified exit)."))
-    if 'send_gate_control(cfg, "pause", Some(PROBE_REASON))' in sx and "PROBE_MARKER" not in sx:
+    if 'send_gate_control(cfg, "pause_switch", Some(PROBE_REASON))' in sx and "PROBE_MARKER" not in sx:
         errors.append(fail("ORPHANED_SWITCH_PAUSE_RECOVERY", "space_exit pauses the gate without a live-probe marker.", "Write `space-probe-inflight` before pausing and remove it after `restore_after_probe`."))
     sw_block_m = re.search(r"const\s+SWITCH_PAUSE_REASONS\s*:\s*&\[&str\]\s*=\s*&\[([^\]]+)\]", auto, re.S)
     sw_body = sw_block_m.group(1) if sw_block_m else ""
@@ -458,13 +458,17 @@ def check_switch_pause_recovery_and_live_kill(errors: list[str]) -> None:
     for rs_path in rust_files():
         prod = rs_path.read_text(encoding="utf-8").split("#[cfg(test)]")[0]
         rel = rs_path.relative_to(ROOT).as_posix()
-        for pm in re.finditer(r'send_gate_control\([^)]*,\s*"pause",\s*Some\(([^)]+)\)', prod):
+        for pm in re.finditer(r'send_gate_control\([^)]*,\s*"pause(?:_switch)?",\s*Some\(([^)]+)\)', prod):
             arg = pm.group(1).strip()
             if arg.startswith('"') and arg.endswith('"'):
                 reason_val = arg[1:-1]
             else:
                 ident = arg.split("::")[-1]
-                cm = re.search(rf'const\s+{re.escape(ident)}\s*:\s*&str\s*=\s*"([^"]+)"', prod)
+                origin = prod
+                if re.fullmatch(r"[a-z0-9_]+::[A-Z0-9_]+", arg):
+                    path = src / (arg.split("::")[0] + ".rs")
+                    origin = path.read_text(encoding="utf-8") if path.exists() else ""
+                cm = re.search(rf'const\s+{re.escape(ident)}\s*:\s*&str\s*=\s*"([^"]+)"', origin)
                 reason_val = cm.group(1) if cm else None
             if not reason_val or reason_val not in covered_reasons:
                 errors.append(fail("PAUSE_REASON_RECOVERY_PARITY", f"{rel} pauses gate with `{arg}` (resolved: {reason_val!r}), which is missing from `SWITCH_PAUSE_REASONS` in core/src/autopilot.rs.", "Register every workflow pause reason in `SWITCH_PAUSE_REASONS` + inflight check so crashes never wedge the 0ms gate."))

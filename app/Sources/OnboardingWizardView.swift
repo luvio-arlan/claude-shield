@@ -91,7 +91,7 @@ struct OnboardingWizardView: View {
             }
         }
         .onDisappear {
-            purify.releasePurifyPauseIfNeeded(vm: vm)
+            purify.refreshAfterPurify(vm: vm)
             purify.cancelTasks()
         }
     }

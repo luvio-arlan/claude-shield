@@ -9,9 +9,12 @@ use crate::rules::parse_url;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+#[path = "store_io.rs"]
+mod store_io;
+pub use store_io::write_atomic;
+use store_io::{read_bytes, Writer};
 
 pub const MAX_HISTORY_ENTRIES: usize = 1000;
 
@@ -145,8 +148,12 @@ struct StoreSnapshot {
 }
 
 /// 100% local per-profile store with strict load-before-save protection and atomic persistence.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct AegisStore {
+    writer: Option<Writer>,
+    baseline: Option<Vec<u8>>,
+    load_failed: bool,
+    search_changed_before_load: bool,
     base_dir: PathBuf,
     profile_id: String,
     loaded_profile_id: Option<String>,
@@ -210,6 +217,10 @@ impl AegisStore {
     pub fn new_in_dir(base_dir: PathBuf) -> Self {
         Self {
             base_dir,
+            writer: None,
+            baseline: None,
+            load_failed: false,
+            search_changed_before_load: false,
             profile_id: "primary".to_string(),
             loaded_profile_id: None,
             changed_before_load: false,
@@ -234,11 +245,19 @@ impl AegisStore {
 
     /// Private-window invariant: loads shortcuts read-only and refuses every visit/disk write.
     pub fn set_read_only(&mut self, read_only: bool) {
+        if read_only && self.writer.is_some() {
+            self.writer = None;
+            self.loaded_profile_id = None;
+        }
         self.read_only = read_only;
     }
 
+    pub fn load_failed(&self) -> bool {
+        self.load_failed
+    }
+
     pub fn is_read_only(&self) -> bool {
-        self.read_only
+        self.read_only || self.load_failed
     }
 
     pub fn store_file_path(&self, pid: &str) -> PathBuf {
@@ -262,14 +281,33 @@ impl AegisStore {
     pub fn load_profile(&mut self, pid: &str) {
         self.begin_load(pid);
         let path = self.store_file_path(pid);
-        let snap = fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<StoreSnapshot>(&raw).ok());
-        self.finish_load(pid, snap);
+        self.finish_read(pid, read_bytes(&path));
+    }
+
+    fn finish_read(&mut self, pid: &str, result: std::io::Result<Option<Vec<u8>>>) {
+        if self.profile_id != pid {
+            return;
+        }
+        match result {
+            Ok(None) => self.finish_load(pid, None),
+            Ok(Some(bytes)) => match serde_json::from_slice(&bytes) {
+                Ok(snapshot) => {
+                    self.baseline = Some(bytes);
+                    self.finish_load(pid, Some(snapshot));
+                }
+                Err(_) => self.load_failed = true,
+            },
+            Err(_) => self.load_failed = true,
+        }
     }
 
     /// Separate step for testing/async flows: clears in-memory state and marks unloaded.
     pub fn begin_load(&mut self, pid: &str) {
+        // Disconnect and join before the next profile can read or publish a snapshot.
+        self.writer = None;
+        self.baseline = None;
+        self.load_failed = false;
+        self.search_changed_before_load = false;
         self.profile_id = pid.to_string();
         self.loaded_profile_id = None;
         self.changed_before_load = false;
@@ -297,8 +335,10 @@ impl AegisStore {
         if !self.language_changed_before_load {
             self.ui_language = snap.ui_language;
         }
-        if !self.changed_before_load {
+        if !self.search_changed_before_load {
             self.search_engine = snap.search_engine;
+        }
+        if !self.changed_before_load {
             self.favorites = if snap.favorites.is_empty() {
                 Self::default_favorites()
             } else {
@@ -340,34 +380,55 @@ impl AegisStore {
     /// LOAD-BEFORE-SAVE INVARIANT: refuses to write to disk until `loaded_profile_id == profile_id`.
     /// Also refuses all writes in `read_only` mode (Private Windows never mutate `store.json`).
     pub fn save_if_loaded(&mut self) -> Result<bool, String> {
-        if self.read_only {
+        if self.is_read_only() {
             return Ok(false);
         }
         if self.loaded_profile_id.as_deref() != Some(self.profile_id.as_str()) {
             self.changed_before_load = true;
             return Ok(false);
         }
-        let snap = StoreSnapshot {
+        if let Some(writer) = &self.writer {
+            writer.flush(Some(self.snapshot()))?;
+        } else {
+            self.start_writer()?;
+            self.flush()?;
+        }
+        Ok(true)
+    }
+
+    fn snapshot(&self) -> StoreSnapshot {
+        StoreSnapshot {
             search_engine: self.search_engine,
             ui_language: self.ui_language,
             favorites: self.favorites.clone(),
             bookmarks: self.bookmarks.clone(),
             history: self.history.clone(),
-        };
-        let bytes = serde_json::to_vec_pretty(&snap)
-            .map_err(|e| format!("failed to serialize store: {}", e))?;
-        let dst = self.store_file_path(&self.profile_id);
-        write_atomic(&dst, &bytes)?;
-        Ok(true)
+        }
+    }
+
+    fn start_writer(&mut self) -> Result<(), String> {
+        let path = self.store_file_path(&self.profile_id);
+        self.writer = Some(Writer::start(path, self.baseline.clone(), self.snapshot())?);
+        self.baseline = None;
+        Ok(())
+    }
+
+    pub fn flush(&self) -> Result<usize, String> {
+        self.writer
+            .as_ref()
+            .map_or(Ok(0), |writer| writer.flush(None))
     }
 
     pub fn set_search_engine(&mut self, engine: SearchEngine) {
+        if !self.is_loaded() {
+            self.search_changed_before_load = true;
+        }
         self.search_engine = engine;
         let _ = self.save_if_loaded();
     }
 
     pub fn set_ui_language(&mut self, lang: UiLanguage) {
-        if self.read_only {
+        if self.is_read_only() {
             return;
         }
         self.ui_language = lang;
@@ -379,7 +440,7 @@ impl AegisStore {
     }
 
     pub fn record_visit(&mut self, raw_url: &str, title: &str) {
-        if self.read_only {
+        if self.is_read_only() {
             return;
         }
         let Some(parsed) = parse_url(raw_url) else {
@@ -416,7 +477,17 @@ impl AegisStore {
                 self.history.truncate(MAX_HISTORY_ENTRIES);
             }
         }
-        let _ = self.save_if_loaded();
+        if !self.is_loaded() {
+            self.changed_before_load = true;
+            return;
+        }
+        let queued = match &self.writer {
+            Some(writer) => writer.visit(self.history[0].clone()),
+            None => self.start_writer(),
+        };
+        if let Err(err) = queued {
+            eprintln!("Aegis history save failed: {err}");
+        }
     }
 
     pub fn clear_history(&mut self) {
@@ -449,7 +520,9 @@ impl AegisStore {
             return false;
         }
         let label = if title.trim().is_empty() {
-            parse_url(&abs).map(|u| u.host).unwrap_or_else(|| abs.clone())
+            parse_url(&abs)
+                .map(|u| u.host)
+                .unwrap_or_else(|| abs.clone())
         } else {
             title.trim().to_string()
         };
@@ -574,198 +647,6 @@ fn url_encode_query(input: &str) -> String {
     out
 }
 
-/// Crash-atomic file write (create_new temp file + sync_all + rename, Windows-safe replace).
-pub fn write_atomic(dst: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {}", e))?;
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let leaf = dst
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("store.json");
-    let tmp = dst.with_file_name(format!(".{}.{}.{}.tmp", leaf, std::process::id(), nanos));
-
-    let write_res = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| {
-            f.write_all(bytes)?;
-            f.sync_all()
-        });
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("atomic write failed: {}", e));
-    }
-
-    // On Windows `fs::rename` fails if destination exists; remove destination first on retry.
-    if let Err(first_err) = fs::rename(&tmp, dst) {
-        #[cfg(windows)]
-        {
-            let _ = fs::remove_file(dst);
-            if let Err(second_err) = fs::rename(&tmp, dst) {
-                let _ = fs::remove_file(&tmp);
-                return Err(format!("atomic rename failed: {}", second_err));
-            }
-            let _ = first_err;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("atomic rename failed: {}", first_err));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_store_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        std::env::temp_dir().join(format!("aegis-store-{}-{}", tag, nanos))
-    }
-
-    #[test]
-    fn ui_language_parses_supported_ids_and_defaults_to_chinese() {
-        assert_eq!(UiLanguage::from_id("zh-CN"), UiLanguage::ZhCn);
-        assert_eq!(UiLanguage::from_id(" EN ").id(), "en");
-        assert_eq!(UiLanguage::from_id("en-US").id(), "zh-CN");
-    }
-
-    #[test]
-    fn ui_language_loads_legacy_data_and_round_trips_without_losing_it() {
-        let dir = temp_store_dir("ui-language");
-        let mut store = AegisStore::new_in_dir(dir.clone());
-        let path = store.store_file_path("primary");
-        let legacy = br#"{"search_engine":"bing","favorites":[],"bookmarks":[],"history":[]}"#;
-        write_atomic(&path, legacy).expect("legacy fixture");
-        store.load_profile("primary");
-        assert_eq!(store.ui_language, UiLanguage::ZhCn);
-        assert_eq!(store.search_engine, SearchEngine::Bing);
-
-        store.begin_load("primary");
-        store.set_ui_language(UiLanguage::En);
-        assert_eq!(fs::read(&path).expect("legacy bytes"), legacy);
-        store.finish_load(
-            "primary",
-            Some(serde_json::from_slice(legacy).expect("snapshot")),
-        );
-        store.set_read_only(true);
-        store.load_profile("primary");
-        store.set_ui_language(UiLanguage::ZhCn);
-        assert_eq!(store.ui_language, UiLanguage::En);
-        assert_eq!(store.search_engine, SearchEngine::Bing);
-        let saved: serde_json::Value =
-            serde_json::from_slice(&fs::read(path).expect("saved")).expect("JSON");
-        assert_eq!(saved["ui_language"], "en");
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn load_before_save_invariant_prevents_wiping_disk_history() {
-        let dir = temp_store_dir("load-before-save");
-
-        // 1. Create and persist initial store with bookmark + history
-        let mut s1 = AegisStore::new_in_dir(dir.clone());
-        s1.load_profile("primary");
-        assert!(s1.is_loaded());
-        s1.toggle_bookmark("https://claude.ai/chat", "Claude Chat");
-        s1.record_visit("https://docs.claude.com/en/home", "Claude Docs");
-        assert_eq!(s1.bookmarks.len(), 1);
-        assert_eq!(s1.history.len(), 1);
-
-        // 2. New instance BEFORE load_profile(): mutating MUST NOT overwrite disk!
-        let mut s2 = AegisStore::new_in_dir(dir.clone());
-        assert!(!s2.is_loaded());
-        s2.record_visit("https://status.claude.com/", "Status");
-        assert!(!s2.save_if_loaded().expect("no error"));
-
-        // Disk file MUST still retain the original bookmark + docs history
-        let disk_raw = fs::read_to_string(s2.store_file_path("primary")).expect("read disk");
-        assert!(disk_raw.contains("https://claude.ai/chat"));
-        assert!(disk_raw.contains("https://docs.claude.com/en/home"));
-
-        // 3. When finish_load merges disk into an unloaded instance with early edits, BOTH survive!
-        let snap: StoreSnapshot = serde_json::from_str(&disk_raw).expect("parse disk");
-        s2.finish_load("primary", Some(snap));
-        assert!(s2.is_loaded());
-        assert!(s2.is_bookmarked("https://claude.ai/chat"));
-        assert!(s2.history.iter().any(|h| h.url == "https://docs.claude.com/en/home"));
-        assert!(s2.history.iter().any(|h| h.url == "https://status.claude.com/"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn history_is_capped_at_1000_entries_and_search_engines_work() {
-        let dir = temp_store_dir("cap");
-        let mut store = AegisStore::new_in_dir(dir.clone());
-        store.load_profile("id-abcd1234");
-        for i in 0..1015 {
-            store.record_visit(&format!("https://example.com/{}", i), &format!("Page {}", i));
-        }
-        assert_eq!(store.history.len(), MAX_HISTORY_ENTRIES);
-        assert_eq!(store.history[0].url, "https://example.com/1014");
-
-        assert_eq!(
-            resolve_omnibox_input("claude.ai", SearchEngine::Google),
-            Some("https://claude.ai".to_string())
-        );
-        assert_eq!(
-            resolve_omnibox_input("localhost:3000", SearchEngine::Google),
-            Some("http://localhost:3000".to_string())
-        );
-        assert_eq!(
-            resolve_omnibox_input("rust webview2", SearchEngine::DuckDuckGo),
-            Some("https://duckduckgo.com/?q=rust+webview2".to_string())
-        );
-        assert_eq!(
-            resolve_omnibox_input("aegis browser", SearchEngine::GitHub),
-            Some("https://github.com/search?q=aegis+browser".to_string())
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn read_only_private_store_never_records_visits_or_writes_disk() {
-        let dir = temp_store_dir("readonly");
-        let mut normal = AegisStore::new_in_dir(dir.clone());
-        normal.load_profile("primary");
-        normal.toggle_bookmark("https://claude.ai/", "Claude");
-        normal.record_visit("https://claude.ai/", "Claude");
-        assert_eq!(normal.add_favorite("Example", "https://example.com/"), AddFavoriteResult::Added);
-        let disk_before = fs::read_to_string(normal.store_file_path("primary")).expect("disk before");
-
-        let mut priv_store = AegisStore::new_in_dir(dir.clone());
-        priv_store.set_read_only(true);
-        priv_store.load_profile("primary");
-        assert!(priv_store.is_read_only());
-        assert!(priv_store.is_bookmarked("https://claude.ai/"));
-        priv_store.record_visit("https://secret.example.com/", "Secret");
-        priv_store.clear_history();
-        priv_store.restore_default_favorites();
-        assert_eq!(priv_store.history, normal.history);
-        assert_eq!(priv_store.favorites, normal.favorites);
-        assert_eq!(priv_store.save_if_loaded(), Ok(false));
-
-        let disk_after = fs::read_to_string(normal.store_file_path("primary")).expect("disk after");
-        assert_eq!(disk_before, disk_after);
-        normal.clear_history();
-        normal.restore_default_favorites();
-        normal.load_profile("primary");
-        assert!(normal.history.is_empty());
-        assert_eq!(normal.favorites, AegisStore::default_favorites());
-        assert!(normal.is_bookmarked("https://claude.ai/"));
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "store_tests.rs"]
+mod tests;

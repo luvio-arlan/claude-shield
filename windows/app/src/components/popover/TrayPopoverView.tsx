@@ -298,7 +298,7 @@ export function TrayPopoverView() {
               <RefreshCw className="h-3 w-3" />
             </button>
             <ShieldPrimaryButton
-              title="立即更新"
+              title={shield.availableUpdate.download_url ? "立即更新" : "前往下载"}
               height={26}
               onClick={() => shield.availableUpdate && void shield.installUpdate(shield.availableUpdate)}
             />

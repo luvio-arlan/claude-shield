@@ -14,7 +14,6 @@ import type {
   LaunchGuardContext,
   LocalDefenseAudit,
   MihomoResponse,
-  NodeSwitchOutcome,
   NodeSwitchPlan,
   PatrolReport,
   PfGuardStatus,
@@ -29,7 +28,6 @@ import type {
   SetupReport,
   ShieldEvent,
   ShieldEventsWeeklySummary,
-  SpaceExitMeasurement,
   SpaceSwitchOutcome,
   TelemetryJson,
   UninstallReport,
@@ -80,10 +78,11 @@ function createTauriBridge(): ShieldBridge {
 
     get_profiles: () => invoke<ProfileStoreSnapshot>("get_profiles"),
     upsert_profile: (params) => invoke<ProfileActionOutcome>("upsert_profile", { ...params }),
-    switch_profile: (params) => invoke<ProfileActionOutcome>("switch_profile", { ...params }),
+    switch_space: (params) => invoke<SpaceSwitchOutcome>("switch_space", { ...params }),
+    take_switch_recovery: () => invoke<string | null>("take_switch_recovery"),
     delete_profile: (params) => invoke<ProfileActionOutcome>("delete_profile", { ...params }),
     space_action: (params) =>
-      invoke<SpaceSwitchOutcome | SpaceExitMeasurement | Record<string, number> | null>("space_action", { ...params }),
+      invoke("space_action", { ...params }),
 
     get_events: (params) => invoke<ShieldEvent[]>("get_events", { ...params }),
     get_events_weekly_summary: () => invoke<ShieldEventsWeeklySummary>("get_events_weekly_summary"),
@@ -98,9 +97,7 @@ function createTauriBridge(): ShieldBridge {
     get_mihomo_selections: () => invoke<Record<string, string>>("get_mihomo_selections"),
     is_mihomo_available: () => invoke<boolean>("is_mihomo_available"),
 
-    plan_node_switch: (params) => invoke<NodeSwitchPlan>("plan_node_switch", { ...params }),
-    begin_node_switch: (params) => invoke<NodeSwitchOutcome>("begin_node_switch", { ...params }),
-    complete_node_switch: () => invoke<NodeSwitchOutcome>("complete_node_switch"),
+    evaluate_node_switch: (params) => invoke<NodeSwitchPlan>("evaluate_node_switch", { ...params }),
 
     purify_scan: (params) => invoke<PurifyScanReport>("purify_scan", params ?? {}),
     purify_execute: (params) => invoke<PurifyExecutionReport>("purify_execute", { ...params }),

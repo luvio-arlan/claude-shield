@@ -56,7 +56,7 @@ final class SpacePurifyState: ObservableObject {
     @Published var isApplyingExit: Bool = false
     @Published var exitApplied: Bool = false
     @Published var exitFeedback: String?
-    private var didReleasePurifyPause: Bool = false
+    private var didRefreshPurify: Bool = false
 
     // Stage 4: Honest 5-item external & new-account checklist
     @Published var checkedNewIP: Bool = false
@@ -113,7 +113,7 @@ final class SpacePurifyState: ObservableObject {
         selectedNode = profile?.mihomo_node
         invalidateMeasuredExit()
         isApplyingExit = false
-        didReleasePurifyPause = false
+        didRefreshPurify = false
         exitApplied = false
         exitFeedback = nil
         checkedNewIP = false
@@ -317,10 +317,6 @@ final class SpacePurifyState: ObservableObject {
                         nodeSwitchOK = false
                     }
                 }
-                let st = CoreWorkerClient.shared.fetchGateDaemonStatus()
-                if st?.running == true && st?.mode == "paused" && st?.reason == "space_purify" {
-                    _ = CoreWorkerClient.shared.controlGateDaemon(action: "trip", reason: "space_purify_done")
-                }
             }
             let switchedOK = nodeSwitchOK
             await MainActor.run {
@@ -350,25 +346,12 @@ final class SpacePurifyState: ObservableObject {
         }
     }
 
-    /// If Space Purify left the 0ms gate in `paused:space_purify`, transition it to fail-closed
-    /// `trip` (`space_purify_done`) rather than blind `open`, so live exit verification decides
-    /// whether traffic can safely resume.
-    func releasePurifyPauseIfNeeded(vm: ShieldViewModel, completion: (@MainActor () -> Void)? = nil) {
-        guard executionReport != nil && !exitApplied && !didReleasePurifyPause else {
-            completion?()
-            return
+    func refreshAfterPurify(vm: ShieldViewModel, completion: (@MainActor () -> Void)? = nil) {
+        if executionReport != nil && !exitApplied && !didRefreshPurify {
+            didRefreshPurify = true
+            vm.refresh(force: true, mode: .full, resetPool: true)
         }
-        didReleasePurifyPause = true
-        Task.detached(priority: .userInitiated) {
-            let st = CoreWorkerClient.shared.fetchGateDaemonStatus()
-            if st?.running == true && st?.mode == "paused" && st?.reason == "space_purify" {
-                _ = CoreWorkerClient.shared.controlGateDaemon(action: "trip", reason: "space_purify_done")
-            }
-            await MainActor.run {
-                vm.refresh(force: true, mode: .full, resetPool: true)
-                completion?()
-            }
-        }
+        completion?()
     }
 
     func cancelTasks() {

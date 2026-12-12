@@ -27,6 +27,8 @@ shield_swiftc -typecheck
 
 echo "🛡️  [5/5] Typechecking Aegis browser (browser/Sources, macOS ${AEGIS_MIN_MACOS}+)..."
 aegis_swiftc -typecheck
+bash "${SCRIPT_DIR}/test-aegis-store.sh"
+bash "${SCRIPT_DIR}/test-aegis-purge.sh"
 
 if [[ -f "${REPO_ROOT}/windows/firewall-svc/Cargo.toml" ]]; then
   echo "🪟 [Win-FW] Testing Windows WFP firewall planner & protocol..."

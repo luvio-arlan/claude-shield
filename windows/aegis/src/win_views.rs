@@ -249,7 +249,9 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
         ChromeCommand::RelaunchForSpace => {
             let is_priv = state.borrow().is_private;
             if !is_priv {
-                let _ = state.borrow_mut().store.save_if_loaded();
+                if let Err(err) = state.borrow().store.flush() {
+                    eprintln!("Aegis store flush failed: {err}");
+                }
             }
             if let Ok(exe) = std::env::current_exe() {
                 let mut cmd = std::process::Command::new(exe);
@@ -269,6 +271,10 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             let mut st = state.borrow_mut();
             if st.guard.can_load_remote() {
                 st.deck.settings_visible = !st.deck.settings_visible;
+                if st.deck.settings_visible && st.store.load_failed() {
+                    let profile = st.store.profile_id().to_owned();
+                    st.store.load_profile(&profile);
+                }
             }
         }
         ChromeCommand::SetUiLanguage { language } => {

@@ -223,7 +223,7 @@ export function TrayContextMenuView({
         />
         <MenuRow
           icon={<ArrowDownCircle className="h-3 w-3" />}
-          title={shield.availableUpdate ? "立即更新" : "检查更新"}
+          title={shield.availableUpdate ? (shield.availableUpdate.download_url ? "立即更新" : "前往下载") : "检查更新"}
           tint={shield.availableUpdate ? "var(--safe-green)" : "var(--label-color)"}
           badge={
             shield.availableUpdate

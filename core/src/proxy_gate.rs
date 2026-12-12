@@ -197,32 +197,28 @@ impl GateRuntime {
     /// 0ms TCP RST, yields so live tunnels abort immediately, then awaits FIFO off-thread `fsync`.
     pub async fn set_mode_async(&self, mode: GateMode, reason: Option<String>) -> std::io::Result<()> {
         if mode.is_open() {
-            let (seq, rx) = {
-                let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
-                let seq = self.mode_seq.fetch_add(1, Ordering::AcqRel) + 1;
-                let rx = self.mode_state_path.as_ref().map(|path| {
-                    let boot = crate::pf_guard::current_boot_session_uuid();
-                    let bytes = format_mode_state_line(&boot, mode, None).into_bytes();
-                    ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, false)
-                });
-                (seq, rx)
-            };
-            if let Some(rx) = rx {
-                rx.await.map_err(std::io::Error::other)??;
-            }
-            let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
-            if self.mode_seq.load(Ordering::Acquire) != seq {
-                return Ok(());
-            }
-            let prev = self.update_ctrl(|_, up, tb| (GateMode::Open, up, tb));
-            if let Ok(mut g) = self.reason.write() { *g = None; }
-            crate::shield_events::record_gate_transition(prev.is_open(), true, None);
-            self.event_notify.notify_one();
-            self.bump_signal();
-            return Ok(());
+            return self.try_open_checked_async(None, false, None, None).await.map(|_| ());
         }
+        self.cut_checked(mode, reason, None).await.map(|_| ())
+    }
+
+    pub(crate) fn owned_pause_seq(&self, owner: &str) -> Option<u64> {
+        let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+        (self.fast_control().0 == GateMode::Paused && self.current_reason().as_deref() == Some(owner))
+            .then(|| self.current_mode_seq())
+    }
+
+    async fn cut_checked(&self, mode: GateMode, reason: Option<String>, owner: Option<&str>) -> std::io::Result<bool> {
         let rx = {
             let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(owner) = owner {
+                let paused = self.fast_control().0 == GateMode::Paused;
+                if mode == GateMode::Paused {
+                    if paused { return Ok(false); }
+                } else if !paused || self.current_reason().as_deref() != Some(owner) {
+                    return Ok(false);
+                }
+            }
             self.mode_seq.fetch_add(1, Ordering::AcqRel);
             let prev = self.update_ctrl(|_, up, tb| (mode, up, tb));
             self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
@@ -241,7 +237,7 @@ impl GateRuntime {
         if let Some(rx) = rx {
             rx.await.map_err(std::io::Error::other)??;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub async fn try_open_auto_async(&self, upstream_port: Option<u16>, telemetry_block: Option<bool>) -> std::io::Result<bool> {
@@ -671,6 +667,28 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
                     crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(rsn), req.observed_exit_ip);
                 }
                 "pause" => persisted = rt.set_mode_async(GateMode::Paused, Some(req.reason.unwrap_or_else(|| "manual_pause".to_string()))).await,
+                "pause_switch" | "trip_switch" | "open_switch" => {
+                    match req.reason.as_deref() {
+                        Some(owner @ (crate::space_switch::PAUSE_REASON | crate::node_switch_exec::PAUSE_REASON
+                            | crate::space_purify_exec::PAUSE_REASON | crate::space_exit::PROBE_REASON)) => {
+                            if req.cmd == "open_switch" {
+                                (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, false).await;
+                            } else {
+                                let (mode, reason) = if req.cmd == "pause_switch" { (GateMode::Paused, owner) }
+                                    else if owner == crate::space_purify_exec::PAUSE_REASON { (GateMode::TrippedDrift, "space_purify_done") }
+                                    else { (GateMode::TrippedDrift, "switch_interrupted") };
+                                match rt.cut_checked(mode, Some(reason.into()), Some(owner)).await {
+                                    Ok(true) if mode == GateMode::TrippedDrift =>
+                                        crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(reason.into()), req.observed_exit_ip),
+                                    Ok(true) => (),
+                                    Ok(false) => { ok = false; err = Some("断线保护已暂停，未更改暂停状态".into()); }
+                                    Err(e) => persisted = Err(e),
+                                }
+                            }
+                        }
+                        _ => { ok = false; err = Some("无法确认暂停来源".into()); }
+                    }
+                }
                 "open" | "resume" => (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, false).await,
                 "open_auto" => (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, true).await,
                 "reload" => {

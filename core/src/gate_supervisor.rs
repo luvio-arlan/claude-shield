@@ -661,8 +661,14 @@ pub async fn apply_ipc_open(
     req: &crate::gate_ipc::GateControlRequest,
     is_auto: bool,
 ) -> (bool, Option<String>, std::io::Result<()>) {
+    let owned_seq = if req.cmd == "open_switch" {
+        let Some(seq) = req.reason.as_deref().and_then(|owner| rt.owned_pause_seq(owner)) else {
+            return (false, Some("暂停状态已变化，未自动恢复".into()), Ok(()));
+        };
+        Some(seq)
+    } else { None };
     match verify_before_ipc_open(rt, req.upstream_port, is_auto).await {
-        Ok(Some((seq, target_port, v, verified))) => match rt.try_open_checked_async(Some(seq), is_auto, Some(target_port), req.telemetry_block_enabled).await {
+        Ok(Some((seq, target_port, v, verified))) => match rt.try_open_checked_async(owned_seq.or(Some(seq)), is_auto, Some(target_port), req.telemetry_block_enabled).await {
             Ok(true) => {
                 let rt_c = Arc::clone(rt);
                 let v_c = Arc::clone(&v);
@@ -681,10 +687,11 @@ pub async fn apply_ipc_open(
             Ok(false) => (false, Some("断线保护当前处于暂停或已切换状态，未自动恢复".to_string()), Ok(())),
             Err(e) => (true, None, Err(e)),
         },
-        Ok(None) => {
-            rt.reload_policy(req.upstream_port, req.telemetry_block_enabled);
-            (true, None, rt.set_mode_async(GateMode::Open, None).await)
-        }
+        Ok(None) => match rt.try_open_checked_async(owned_seq, false, req.upstream_port, req.telemetry_block_enabled).await {
+            Ok(true) => (true, None, Ok(())),
+            Ok(false) => (false, Some("保护状态已变化，未恢复放行".into()), Ok(())),
+            Err(e) => (true, None, Err(e)),
+        },
         Err(msg) => (false, Some(msg), Ok(())),
     }
 }

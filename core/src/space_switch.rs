@@ -53,7 +53,7 @@ fn outcome(cfg: &ShieldConfig, ok: bool, stage: &str, message: String, names: (&
         to_name: names.1.into(),
         expected_ip: ips.0,
         observed_ip: ips.1,
-        store: load_profiles(cfg),
+        store: load_profiles(&ShieldConfig::from_home(cfg.home_dir.clone())),
     }
 }
 
@@ -263,7 +263,7 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
         return outcome(cfg, false, "failed", format!("无法记录切换状态：{e}"), names, (None, None));
     }
     if cfg.gate_enabled {
-        if let Err(e) = send_gate_control(cfg, "pause", Some(PAUSE_REASON)) {
+        if let Err(e) = send_gate_control(cfg, "pause_switch", Some(PAUSE_REASON)) {
             clear_inflight(cfg);
             return outcome(cfg, false, "failed", format!("无法暂停 Claude 访问，已取消切换：{}", e), names, (None, None));
         }
@@ -273,7 +273,7 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
 
     let switched = switch_active_profile_paused(cfg, &target.id);
     if !switched.ok {
-        let _ = send_gate_control(cfg, "trip", Some("ip_drift"));
+        let _ = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON));
         clear_inflight(cfg);
         return outcome(cfg, false, "failed", switched.message, names, (None, None));
     }
@@ -340,8 +340,8 @@ pub fn verify(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     };
     let store = load_profiles(cfg);
     let from_name = profile(&store, &marker.from_id).map(|p| p.name).unwrap_or_default();
-    let Some(target) = profile(&store, &marker.to_id) else {
-        return rollback_locked(cfg);
+    let Some(target) = profile(&store, &marker.to_id).filter(|_| store.active_profile_id == marker.to_id) else {
+        return outcome(cfg, false, "failed", "当前空间与切换记录不一致，暂时无法核验".into(), (&from_name, ""), (None, None));
     };
     let (ok, observed) = verify_active_exit(cfg, VERIFY_BUDGET);
     let names = (from_name.as_str(), target.name.as_str());
@@ -350,7 +350,7 @@ pub fn verify(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     }
     let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
     if fresh.gate_enabled {
-        if let Err(e) = send_gate_control(&fresh, "open", None) {
+        if let Err(e) = send_gate_control(&fresh, "open_switch", Some(PAUSE_REASON)) {
             return outcome(cfg, false, "failed", format!("出口核验通过，但恢复 0ms 闸门失败：{}", e), names, (Some(target.expected_ip.clone()), observed));
         }
     }
@@ -379,15 +379,14 @@ fn rollback_locked(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     let to_name = profile(&store, &marker.to_id).map(|p| p.name).unwrap_or_default();
     let (expected, attempted) = (profile(&store, &marker.to_id).map(|p| p.expected_ip), to_name.clone());
     let Some(from) = profile(&store, &marker.from_id) else {
-        let _ = send_gate_control(cfg, "trip", Some("ip_drift"));
+        let _ = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON));
         clear_inflight(cfg);
         return outcome(cfg, false, "failed", "没有可以返回的身份空间".into(), ("", &attempted), (expected, None));
     };
     close_space_apps(cfg);
     let switched = switch_active_profile_paused(cfg, &from.id);
     if !switched.ok {
-        let _ = send_gate_control(cfg, "trip", Some("ip_drift"));
-        clear_inflight(cfg);
+        let _ = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON));
         return outcome(cfg, false, "failed", switched.message, (&from.name, &attempted), (expected, None));
     }
     match (marker.prev_group.as_deref(), marker.prev_node.as_deref(), bound_selection(&from)) {
@@ -408,7 +407,7 @@ fn rollback_locked(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
     let (ok, _) = verify_active_exit(&fresh, Duration::from_secs(10));
     let names = (from.name.as_str(), attempted.as_str());
-    if ok && send_gate_control(&fresh, "open", None).is_ok() {
+    if ok && (!fresh.gate_enabled || send_gate_control(&fresh, "open_switch", Some(PAUSE_REASON)).is_ok()) {
         clear_inflight(cfg);
         remember_verified(cfg, &from.id);
         if !from.expected_ip.is_empty() && from.expected_ip != "未配置" {
@@ -417,7 +416,7 @@ fn rollback_locked(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
         outcome(cfg, true, "returned", format!("已回到「{}」，访问已恢复", from.name), names, (expected, None))
     } else {
         // Hand over to the radar: it reopens only after a verified exit.
-        let _ = send_gate_control(&fresh, "trip", Some("ip_drift"));
+        let _ = send_gate_control(&fresh, "trip_switch", Some(PAUSE_REASON));
         clear_inflight(cfg);
         outcome(cfg, false, "returned", format!("已回到「{}」，无法确认访问已恢复，保持断开，恢复后会自动放行", from.name), names, (expected, None))
     }
@@ -449,7 +448,9 @@ mod tests {
         let marker = SpaceSwitchInflight { from_id: "primary".into(), to_id: "other".into(), prev_group: None, prev_node: None, prev_global: None, started_at: 0 };
         fs::write(path, serde_json::to_vec(&marker).unwrap()).unwrap();
         fs::write(cfg.config_dir.join("profiles.json"), "{").unwrap();
+        assert!(!verify(&cfg).ok);
         assert!(!rollback(&cfg).ok);
+        assert_eq!(load_inflight(&cfg), Some(marker));
         fs::remove_dir_all(home).unwrap();
     }
 

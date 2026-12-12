@@ -101,7 +101,7 @@ pub struct GateControlResponse {
 
 #[cfg(unix)]
 fn exchange(mut stream: UnixStream, req: &GateControlRequest) -> Result<GateControlResponse, String> {
-    let read_timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "open_auto") {
+    let read_timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "open_auto" | "open_switch") {
         Duration::from_millis(6500)
     } else {
         Duration::from_millis(800)
@@ -366,7 +366,7 @@ pub fn send_gate_control(
         telemetry_block_enabled: Some(cfg.gate_block_telemetry),
         observed_exit_ip: None,
     };
-    if matches!(cmd, "freeze" | "freeze_sleep" | "trip" | "trip_drift" | "pause" | "shutdown") {
+    if matches!(cmd, "freeze" | "freeze_sleep" | "trip" | "trip_drift" | "pause" | "pause_switch" | "trip_switch" | "shutdown") {
         crate::aegis::invalidate_verified_exit_lease(cfg);
     }
     let resp = ipc_roundtrip(&cfg.gate_socket_path(), &req)?;

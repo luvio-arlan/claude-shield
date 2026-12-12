@@ -22,7 +22,7 @@ import {
   defaultTelemetry,
   nowSec,
 } from "./mockFixtures";
-import type { ShieldBridge } from "./types";
+import type { ShieldBridge, SpaceActionResults } from "./types";
 
 export { createSamplePhoneResult } from "./mockFixtures";
 
@@ -367,14 +367,20 @@ export function createMockBridge(): ShieldBridge {
       return { ok: true, message: `已创建空间「${params.name}」`, store };
     },
 
-    async switch_profile(params) {
+    async take_switch_recovery() {
+      return null;
+    },
+
+    async switch_space(params) {
+      const from_name = activeProfile().name;
+      const outcome = { from_name, to_name: "", expected_ip: null, observed_ip: null };
       const target = store.profiles.find((p) => p.id === params.id);
-      if (!target) return { ok: false, message: "未找到目标空间", store };
+      if (!target) return { ...outcome, ok: false, stage: "failed", message: "未找到目标空间", store };
       store = { ...store, active_profile_id: target.id };
       telemetry = defaultTelemetry(target.expected_ip, target.proxy_port, target.target_tz);
       purity = defaultPurity(target.expected_ip, target.target_tz);
       events = [...events, { ts: nowSec(), kind: "profile_switch", profile_id: target.id, detail: target.name, count: 1 }];
-      return { ok: true, message: `已切换到「${target.name}」`, store };
+      return { ...outcome, ok: true, stage: "verified", to_name: target.name, message: `已切换到「${target.name}」`, store };
     },
 
     async delete_profile(params) {
@@ -388,27 +394,27 @@ export function createMockBridge(): ShieldBridge {
     },
 
     async space_action(params) {
-      if (params.action === "measure") {
-        const node = params.c ?? "";
-        const isJP = node.includes("日本") || node.includes("东京");
-        const isSG = node.includes("新加坡");
-        const isGB = node.includes("英国");
-        return {
-          ok: true,
-          message: "出口核验通过",
-          exit_ip: isJP ? "103.152.220.88" : isSG ? "154.21.90.14" : isGB ? "185.209.84.19" : "45.77.194.101",
-          country_code: isJP ? "JP" : isSG ? "SG" : isGB ? "GB" : "US",
-          city: isJP ? "Tokyo" : isSG ? "Singapore" : isGB ? "London" : "San Jose",
-          detected_tz: isJP ? "Asia/Tokyo" : isSG ? "Asia/Singapore" : isGB ? "Europe/London" : "America/Los_Angeles",
-          isp: isJP ? "NTT Communications" : "AT&T Residential Fiber",
-          proxy_port: Number(params.a) || 7897,
-        };
-      }
-      if (params.action === "verified") {
-        const ts = nowSec() - 180;
-        return Object.fromEntries(store.profiles.map((p) => [p.id, ts]));
-      }
-      return null;
+      const actions: { [K in keyof SpaceActionResults]: () => SpaceActionResults[K] } = {
+        measure: () => {
+          const node = params.c ?? "";
+          const isJP = node.includes("日本") || node.includes("东京");
+          const isSG = node.includes("新加坡");
+          const isGB = node.includes("英国");
+          return {
+            ok: true,
+            message: "出口核验通过",
+            exit_ip: isJP ? "103.152.220.88" : isSG ? "154.21.90.14" : isGB ? "185.209.84.19" : "45.77.194.101",
+            country_code: isJP ? "JP" : isSG ? "SG" : isGB ? "GB" : "US",
+            city: isJP ? "Tokyo" : isSG ? "Singapore" : isGB ? "London" : "San Jose",
+            detected_tz: isJP ? "Asia/Tokyo" : isSG ? "Asia/Singapore" : isGB ? "Europe/London" : "America/Los_Angeles",
+            isp: isJP ? "NTT Communications" : "AT&T Residential Fiber",
+            proxy_port: Number(params.a) || 7897,
+          };
+        },
+        verified: () => Object.fromEntries(store.profiles.map((p) => [p.id, nowSec() - 180])),
+        inflight: () => null,
+      };
+      return actions[params.action]();
     },
 
     async get_events(params) {
@@ -490,7 +496,7 @@ export function createMockBridge(): ShieldBridge {
       return true;
     },
 
-    async plan_node_switch(params) {
+    async evaluate_node_switch(params) {
       return {
         action: "none",
         trigger: null,
@@ -499,14 +505,6 @@ export function createMockBridge(): ShieldBridge {
         message: "当前节点状态良好，无需切换",
         probe_names: [],
       };
-    },
-
-    async begin_node_switch(params) {
-      return { ok: true, message: `准备切换至 ${params.to}`, new_ip: null, country: params.country };
-    },
-
-    async complete_node_switch() {
-      return { ok: true, message: "节点切换并核验完成", new_ip: telemetry.expected_ip, country: "US" };
     },
 
     async purify_scan(params): Promise<PurifyScanReport> {

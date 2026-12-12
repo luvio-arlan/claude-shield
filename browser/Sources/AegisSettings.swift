@@ -100,6 +100,12 @@ struct AegisStrings {
     }
     var settingsSearchEngineSection: String { pick("默认搜索引擎", "Default Search Engine") }
     var settingsStartPageDataSection: String { pick("主页与数据", "Start Page & Data") }
+    var settingsStoreReadFailed: String {
+        pick(
+            "无法读取本地数据。已保留原文件并暂停保存，请检查文件权限后重试。",
+            "Local data could not be read. The original file is intact and saving is paused. Check file permissions and retry."
+        )
+    }
     var settingsRestoreShortcuts: String { pick("恢复默认快捷方式", "Restore Default Shortcuts") }
     var settingsShortcutsAlreadyDefault: String { pick("默认快捷方式已完整", "Default Shortcuts Active") }
     var settingsClearHistory: String { pick("清空本地浏览历史", "Clear Local History") }

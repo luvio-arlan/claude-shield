@@ -72,6 +72,12 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
         }
     }
 
+    match crate::space_purify_exec::recover_interrupted(cfg, gate_running) {
+        Ok(true) => actions.push("已核对上次中断的净尘记录，未重新清理文件".into()),
+        Ok(false) => {}
+        Err(e) => warnings.push(e),
+    }
+
     if configured && refresh_legacy_oauth_interceptor(cfg) {
         actions.push("已升级 Claude 登录接管（授权页在 Aegis 中打开）".to_string());
     }
@@ -241,12 +247,13 @@ pub(crate) fn is_orphaned_switch_pause(mode: &str, reason: Option<&str>, switch_
 /// only reopen trips). Turn it into a trip: still closed, and reopened only after a verified exit.
 fn recover_orphaned_switch_pause(cfg: &ShieldConfig) -> bool {
     let st = query_gate_status_brief(cfg);
+    // Purge recovery owns its lock through asset reconciliation and the gate transition.
+    if st.reason.as_deref() == Some(crate::space_purify_exec::PAUSE_REASON) { return false; }
     let alive = crate::node_switch_exec::load_inflight(cfg).is_some()
         || crate::space_switch::load_inflight(cfg).is_some()
-        || crate::space_exit::probe_in_progress(cfg)
-        || crate::space_purify_exec::load_inflight(cfg).is_some();
+        || crate::space_exit::probe_in_progress(cfg);
     is_orphaned_switch_pause(&st.mode, st.reason.as_deref(), alive)
-        && send_gate_control(cfg, "trip", Some("switch_interrupted")).is_ok()
+        && send_gate_control(cfg, "trip_switch", st.reason.as_deref()).is_ok()
 }
 
 /// Re-deploy a Shield-managed OAuth interceptor written by an older release (idempotent;

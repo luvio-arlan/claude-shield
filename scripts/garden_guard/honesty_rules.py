@@ -134,7 +134,7 @@ def check_space_purify_contract(errors: list[str]) -> None:
 
     if "symlink_metadata(" not in core_p or "Component::ParentDir" not in core_p:
         errors.append(fail("PURIFY_SYMLINK_SAFE_CONTAINMENT", "SafePurifyTarget lost symlink_metadata or ParentDir containment check.", "Validate symlink_metadata() and reject Component::ParentDir in core/src/space_purify.rs."))
-    for name, body in (("space_purify_scan.rs", scan_p), ("space_purify_exec.rs", exec_p)):
+    for name, body in (("space_purify_scan.rs", scan_p), ("space_purify_exec.rs", exec_p), ("space_purify_recovery.rs", _read(src / "space_purify_recovery.rs"))):
         if re.search(r"fs::remove_(dir_all|file|dir)\(", body):
             errors.append(fail("PURIFY_SYMLINK_SAFE_CONTAINMENT", f"{name} calls raw `fs::remove_*` bypassing SafePurifyTarget.", "Route every deletion through `SafePurifyTarget::resolve(allowed_roots, path)?.remove_safely()` to prevent symlink escape."))
 
