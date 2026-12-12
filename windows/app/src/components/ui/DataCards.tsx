@@ -137,13 +137,15 @@ export function ShieldLatencyAreaCard({ metrics }: { metrics: ApiLatencyMetrics 
               <span className="font-mono-num text-[26px] font-bold leading-tight" style={{ color: accentColor }}>
                 {headline}
               </span>
-              <span className="text-[12px]" style={{ color: "var(--subtle-label)" }}>
-                {hoverIdx !== null && samples[hoverIdx] !== undefined
-                  ? `第 ${hoverIdx + 1}/${samples.length} 次采样`
-                  : metrics.warm_rtt_ms !== null
-                    ? "已自动滤除偶发卡顿，反映真实使用体感"
-                    : "等待安全出口核验后开始测速"}
-              </span>
+              {hoverIdx !== null && samples[hoverIdx] !== undefined ? (
+                <span className="text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                  {`第 ${hoverIdx + 1}/${samples.length} 次采样`}
+                </span>
+              ) : metrics.warm_rtt_ms === null ? (
+                <span className="text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                  等待出口核验
+                </span>
+              ) : null}
             </div>
           </div>
           <ShieldChip text={gradeLabel} tone={gradeTone} bold={metrics.warm_rtt_ms !== null} />

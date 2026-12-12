@@ -19,14 +19,11 @@ struct GuardianPulseChartCard: View {
         buckets.filter { $0.totalCount > 0 }.count
     }
 
-    private var subtitleText: String {
+    private var subtitleText: String? {
         if let idx = hoverIdx.value, idx >= 0, idx < buckets.count {
             return buckets[idx].hoverSummary
         }
-        if activeSlotsCount == 0 {
-            return "所选周期平稳运行，无拦截波峰"
-        }
-        return "悬停柱条查看各时段明细"
+        return activeSlotsCount == 0 ? "所选周期平稳运行" : nil
     }
 
     var body: some View {
@@ -43,18 +40,22 @@ struct GuardianPulseChartCard: View {
                     compactGranularityPicker
                 }
 
-                HStack(spacing: 8) {
-                    Text(subtitleText)
-                        .font(ShieldType.captionRegular)
-                        .foregroundColor(hoverIdx.value != nil ? palette.inkPrimary : palette.subtleLabelColor)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.9)
-                    Spacer(minLength: 4)
-                    if activeSlotsCount > 0 && hoverIdx.value == nil {
-                        Text("峰值 \(maxVal)")
-                            .font(ShieldType.monoCaption)
-                            .foregroundColor(palette.subtleLabelColor)
-                            .fixedSize(horizontal: true, vertical: false)
+                if subtitleText != nil || (activeSlotsCount > 0 && hoverIdx.value == nil) {
+                    HStack(spacing: 8) {
+                        if let text = subtitleText {
+                            Text(text)
+                                .font(ShieldType.captionRegular)
+                                .foregroundColor(hoverIdx.value != nil ? palette.inkPrimary : palette.subtleLabelColor)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.9)
+                        }
+                        Spacer(minLength: 4)
+                        if activeSlotsCount > 0 && hoverIdx.value == nil {
+                            Text("峰值 \(maxVal)")
+                                .font(ShieldType.monoCaption)
+                                .foregroundColor(palette.subtleLabelColor)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
                 }
 

@@ -3,6 +3,7 @@ import Cocoa
 enum SystemURLRouter {
     static let shieldBundleID = "com.local.claude.shield"
     static let aegisBundleID = "com.local.claude.shield.aegis"
+    static let claudeDesktopBundleID = "com.anthropic.claudefordesktop"
 
     enum URLRouteTarget: Equatable {
         case claudeOAuth
@@ -237,36 +238,48 @@ enum SystemURLRouter {
         return knownWebBrowserBundleIDs.contains(bid)
     }
 
+    static func isClaudeDesktop(bundleID: String?) -> Bool {
+        guard let bid = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !bid.isEmpty else {
+            return false
+        }
+        return bid == claudeDesktopBundleID || bid.hasPrefix(claudeDesktopBundleID + ".")
+    }
+
     static func routeTarget(for url: URL, context: URLRoutingContext) -> URLRouteTarget {
         if !context.isDefaultBrowser
             || context.optionKeyHeld
             || isKnownWebBrowser(bundleID: context.senderBundleID, dailyBrowserBundleID: context.dailyBrowserBundleID) {
             return .explicitAegis
         }
-        return isClaudeURL(url) ? .claudeOAuth : .dailyBrowser
+        if isClaudeURL(url) {
+            return .claudeOAuth
+        }
+        if isClaudeDesktop(bundleID: context.senderBundleID) {
+            return .explicitAegis
+        }
+        return .dailyBrowser
     }
+
+    private static let systemEventBrokerBundleIDs: Set<String> = [
+        shieldBundleID,
+        "com.apple.dock",
+        "com.apple.CoreServicesUIAgent",
+        "com.apple.SystemUIServer",
+    ]
 
     static func currentIncomingSenderBundleID() -> String? {
         let selfPID = ProcessInfo.processInfo.processIdentifier
-        if let ae = NSAppleEventManager.shared().currentAppleEvent {
-            if let pidDesc = ae.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr)),
-               pidDesc.int32Value > 0,
-               pidDesc.int32Value != selfPID,
-               let bid = NSRunningApplication(processIdentifier: pidDesc.int32Value)?.bundleIdentifier,
-               !bid.isEmpty {
-                return bid
-            }
-            if let addr = ae.attributeDescriptor(forKeyword: AEKeyword(keyOriginalAddressAttr))
-                ?? ae.attributeDescriptor(forKeyword: AEKeyword(keyAddressAttr)),
-               let coerced = addr.coerce(toDescriptorType: typeApplicationBundleID),
-               let bid = coerced.stringValue,
-               !bid.isEmpty,
-               bid != shieldBundleID {
-                return bid
-            }
+        if let ae = NSAppleEventManager.shared().currentAppleEvent,
+           let pidDesc = ae.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr)),
+           pidDesc.int32Value > 0,
+           pidDesc.int32Value != selfPID,
+           let bid = NSRunningApplication(processIdentifier: pidDesc.int32Value)?.bundleIdentifier,
+           !bid.isEmpty,
+           !systemEventBrokerBundleIDs.contains(bid) {
+            return bid
         }
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        return front == shieldBundleID ? nil : front
+        return front.flatMap { systemEventBrokerBundleIDs.contains($0) ? nil : $0 }
     }
 
     static func extractHTTPURLs(from pasteboard: NSPasteboard, limit: Int = 5) -> [URL] {

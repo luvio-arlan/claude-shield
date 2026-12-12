@@ -174,13 +174,9 @@ extension ShieldDashboardView {
         ]
         return ShieldCard(palette: palette, padding: 24, radius: 18) {
             VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("全自动隐私护航")
-                        .font(ShieldType.title3)
-                        .foregroundColor(inkPrimary)
-                    Spacer()
-                    ShieldStatusLine(tone: .good, text: "无需手动配置", palette: palette)
-                }
+                Text("全自动隐私护航")
+                    .font(ShieldType.title3)
+                    .foregroundColor(inkPrimary)
 
                 LazyVGrid(columns: cols, alignment: .leading, spacing: 14) {
                     ShieldFeatureTile(
@@ -216,9 +212,9 @@ extension ShieldDashboardView {
         let isOn = aegis?.oauth_takeover ?? true
         let routerActive = vm.isSystemURLRouterActive
         let subtitle: String = {
-            if !isOn { return "已关闭，登录链接仅复制到剪贴板；右键链接选「在 Aegis 中打开」仍可直接用 Aegis 访问" }
-            if routerActive { return "桌面版与终端登录自动进入 Aegis，其他网页仍在你的默认浏览器打开；按住 Option 点链接或右键「在 Aegis 中打开」可用 Aegis 访问任意网页" }
-            return "桌面版与终端发起的登录链接将自动直达 Aegis"
+            if !isOn { return "已关闭，登录链接仅复制到剪贴板" }
+            if routerActive { return "桌面版链接与登录自动进入 Aegis，其他网页仍在你的默认浏览器打开" }
+            return "桌面版链接与登录自动进入 Aegis"
         }()
 
         return ShieldCard(palette: palette, padding: 20, radius: 18) {

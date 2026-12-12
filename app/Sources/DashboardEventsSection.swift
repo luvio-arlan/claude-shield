@@ -299,7 +299,7 @@ struct DashboardEventsSection: View {
             Image(systemName: "lock.shield")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundColor(palette.subtleLabelColor)
-            Text("防护记录仅存于本机，只统计事件类别与次数，不记录访问网址或内容。")
+            Text("记录仅存本机，不记录访问网址或内容。")
                 .font(ShieldType.captionRegular)
                 .foregroundColor(palette.subtleLabelColor)
         }

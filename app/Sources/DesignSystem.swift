@@ -87,8 +87,8 @@ struct ShieldLatencyAreaCard: View {
                                 Text("第 \(idx + 1)/\(samples.count) 次采样")
                                     .font(ShieldType.captionMedium)
                                     .foregroundColor(palette.subtleLabelColor)
-                            } else {
-                                Text(metrics.warm_rtt_ms != nil ? "已自动滤除偶发卡顿，反映真实使用体感" : "等待安全出口核验后开始测速")
+                            } else if metrics.warm_rtt_ms == nil {
+                                Text("等待出口核验")
                                     .font(ShieldType.captionRegular)
                                     .foregroundColor(palette.subtleLabelColor)
                                     .lineLimit(1)

@@ -264,6 +264,7 @@ def _check_v52_security_invariants(errors: list[str]) -> None:
     shield_plist = toolchain_sh.split("write_shield_info_plist()", 1)[-1].split("assemble_aegis_bundle()", 1)[0]
     if (
         "static func routeTarget(" not in router_sw
+        or "isClaudeDesktop(" not in router_sw
         or "openInAegisExplicitly(" not in router_sw
         or "extractHTTPURLs(from pasteboard:" not in router_sw
         or "NSApp.servicesProvider = self" not in app_del_sw
@@ -273,8 +274,8 @@ def _check_v52_security_invariants(errors: list[str]) -> None:
     ):
         errors.append(fail(
             "EXPLICIT_AEGIS_URL_ROUTING_AND_SERVICES",
-            "macOS URL router lost explicit Aegis routing (`!isDefaultBrowser` / browser handoff / Option-click) or `NSServices` `openURLInAegis` wiring.",
-            "Keep `SystemURLRouter.routeTarget` + `openInAegisExplicitly` + `AppDelegate.openURLInAegis` + `NSServices` in `write_shield_info_plist` (never in Aegis.app).",
+            "macOS URL router lost explicit Aegis routing (`!isDefaultBrowser` / browser / Claude Desktop handoff / Option-click) or `NSServices` `openURLInAegis` wiring.",
+            "Keep `SystemURLRouter.routeTarget` + `isClaudeDesktop` + `openInAegisExplicitly` + `AppDelegate.openURLInAegis` + `NSServices` in `write_shield_info_plist` (never in Aegis.app).",
         ))
 
 

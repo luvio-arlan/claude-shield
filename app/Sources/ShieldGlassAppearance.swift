@@ -267,7 +267,7 @@ struct ShieldGlassSettingsCard: View {
                                 palette: palette
                             )
                         }
-                        Text("统一调节菜单栏雷达、右键菜单、悬浮卡片与控制台的液态玻璃通透度")
+                        Text("调节界面玻璃通透度")
                             .font(ShieldType.captionRegular)
                             .foregroundColor(palette.labelColor)
                             .lineLimit(1)
@@ -339,28 +339,26 @@ struct ShieldGlassSettingsCard: View {
                     }
                 }
                 .padding(.horizontal, 22)
-                .padding(.bottom, 14)
+                .padding(.bottom, reduceTransparency ? 14 : 18)
 
-                Rectangle().fill(palette.dividerColor).frame(height: 1)
+                if reduceTransparency {
+                    Rectangle().fill(palette.dividerColor).frame(height: 1)
 
-                HStack(spacing: 8) {
-                    Image(systemName: reduceTransparency ? "accessibility" : "rectangle.on.rectangle.angled")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(palette.subtleLabelColor)
-                    Text(
-                        reduceTransparency
-                            ? "系统辅助功能已开启「降低透明度」，当前自动保持纯色高对比度外观。"
-                            : "菜单栏雷达、右键菜单、悬浮预览、拦截与调节对话框及控制台均会实时同步生效，高通透下仍自动保持文字清晰可读。"
-                    )
-                    .font(ShieldType.captionRegular)
-                    .foregroundColor(palette.subtleLabelColor)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+                    HStack(spacing: 8) {
+                        Image(systemName: "accessibility")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(palette.subtleLabelColor)
+                        Text("系统已开启「降低透明度」，当前保持纯色高对比度外观。")
+                            .font(ShieldType.captionRegular)
+                            .foregroundColor(palette.subtleLabelColor)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 12)
+                    .background(palette.recessedTray.opacity(0.42))
                 }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 12)
-                .background(palette.recessedTray.opacity(0.42))
             }
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }

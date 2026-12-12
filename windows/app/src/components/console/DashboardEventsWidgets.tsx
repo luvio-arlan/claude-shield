@@ -477,7 +477,7 @@ export function GuardianPulseChartCard({
             className="truncate"
             style={{ color: hovered ? "var(--ink-primary)" : "var(--subtle-label)" }}
           >
-            {hovered ? hovered.hoverSummary : activeSlots === 0 ? "所选周期平稳运行，无拦截波峰" : "悬停柱条查看各时段明细"}
+            {hovered ? hovered.hoverSummary : activeSlots === 0 ? "所选周期平稳运行" : ""}
           </span>
           {activeSlots > 0 && !hovered && (
             <span className="font-mono-num shrink-0" style={{ color: "var(--subtle-label)" }}>

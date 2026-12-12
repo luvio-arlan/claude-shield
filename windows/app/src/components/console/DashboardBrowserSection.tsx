@@ -140,12 +140,9 @@ export function DashboardBrowserSection() {
       {/* 2x2 Guarantees Matrix */}
       <ShieldCard padding="p-6">
         <div className="space-y-4.5">
-          <div className="flex items-baseline justify-between">
-            <h3 className="text-[17px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-              全自动隐私护航
-            </h3>
-            <ShieldStatusLine tone="good" text="无需手动配置" />
-          </div>
+          <h3 className="text-[17px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+            全自动隐私护航
+          </h3>
 
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
             {[

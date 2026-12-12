@@ -326,7 +326,7 @@ export function DashboardEventsSection({
       {/* Quiet Privacy Footer */}
       <div className="flex items-center gap-1.5 px-1 text-[12px]" style={{ color: "var(--subtle-label)" }}>
         <Lock className="h-3 w-3 shrink-0" />
-        <span>防护记录仅存于本机，只统计事件类别与次数，不记录访问网址或内容。</span>
+        <span>记录仅存本机，不记录访问网址或内容。</span>
       </div>
     </div>
   );

@@ -85,11 +85,6 @@ extension ShieldDashboardView {
                                     .font(ShieldType.captionRegular)
                                     .foregroundColor(labelColor)
                                     .lineLimit(2)
-                            } else {
-                                Text("共 \(info.highlights.count) 项更新 · 自动校验签名与完整性后原位替换")
-                                    .font(ShieldType.captionRegular)
-                                    .foregroundColor(subtleLabelColor)
-                                    .lineLimit(1)
                             }
                         }
 
@@ -480,7 +475,7 @@ extension ShieldDashboardView {
                 policyRow(
                     icon: "speaker.wave.2.fill",
                     title: "界面交互与卡册音效",
-                    subtitle: "清脆液态玻璃微动触感与九品宋韵卡册声景，闲置自动释放零内存",
+                    subtitle: "按钮交互与翻卡音效",
                     isOn: soundEngine.isEnabled
                 ) {
                     soundEngine.toggleEnabled()

@@ -202,8 +202,8 @@ export function DashboardPuritySection({
         title="风控评分明细"
         subtitle={
           p.combined_fraud_score !== null
-            ? `综合风控评分 ${p.combined_fraud_score} / 100，越低越干净 · ${fraudReturned}/4 家风控数据源已返回`
-            : "风控数据源暂未返回，综合评分无法计算"
+            ? `综合评分 ${p.combined_fraud_score} / 100 · ${fraudReturned}/4 家已返回`
+            : "风控数据源暂未返回"
         }
         entries={fraudEntries}
       />

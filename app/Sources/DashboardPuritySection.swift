@@ -61,8 +61,8 @@ extension ShieldDashboardView {
                     title: "风控评分明细",
                     subtitle: p.combined_fraud_score.map { score in
                         let n = [p.scamalytics_score, p.proxycheck_risk, p.ipquery_risk, p.ippure_fraud_score].compactMap { $0 }.count
-                        return "综合风控评分 \(score) / 100，越低越干净 · \(n)/4 家风控数据源已返回"
-                    } ?? "风控数据源暂未返回，综合评分无法计算",
+                        return "综合评分 \(score) / 100 · \(n)/4 家已返回"
+                    } ?? "风控数据源暂未返回",
                     entries: [
                         // Same weights as `purity_intel::fuse_fraud_scores` (garden-guard FRAUD_WEIGHT_LABELS).
                         .init(id: "scamalytics", name: "Scamalytics", weightLabel: "权重 34%", score: p.scamalytics_score),

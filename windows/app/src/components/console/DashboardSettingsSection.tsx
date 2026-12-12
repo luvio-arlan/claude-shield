@@ -96,15 +96,17 @@ export function DashboardSettingsSection() {
                     </span>
                   )}
                 </div>
-                <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--label-color)" }}>
-                  {shield.updatePhase.kind === "downloading"
-                    ? `正在下载安装包… ${Math.round(shield.updatePhase.progress * 100)}%`
-                    : shield.updatePhase.kind === "installing"
-                      ? shield.updatePhase.stage
-                      : shield.updatePhase.info.highlights?.length
-                        ? `共 ${shield.updatePhase.info.highlights.length} 项更新 · 自动校验 SHA-256 后安全替换`
+                {shield.updatePhase.kind === "downloading" ||
+                shield.updatePhase.kind === "installing" ||
+                !shield.updatePhase.info.highlights?.length ? (
+                  <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--label-color)" }}>
+                    {shield.updatePhase.kind === "downloading"
+                      ? `正在下载安装包… ${Math.round(shield.updatePhase.progress * 100)}%`
+                      : shield.updatePhase.kind === "installing"
+                        ? shield.updatePhase.stage
                         : shield.updatePhase.info.notes_summary}
-                </p>
+                  </p>
+                ) : null}
               </div>
               {available ? (
                 <>
@@ -207,7 +209,7 @@ export function DashboardSettingsSection() {
             {
               icon: Volume2,
               title: "界面交互与卡册音效",
-              subtitle: "微动触感与九品宋韵卡册专属声景，闲置自动释放零内存",
+              subtitle: "按钮交互与翻卡音效",
               checked: shield.soundEnabled,
               onToggle: shield.toggleSoundEnabled,
             },
@@ -254,7 +256,7 @@ export function DashboardSettingsSection() {
                   界面外观主题
                 </div>
                 <div className="mt-0.5 text-[12px]" style={{ color: "var(--label-color)" }}>
-                  支持跟随 Windows 深浅模式，或手动锁定象牙瓷白 / 石墨钛黑
+                  跟随系统或手动切换浅色 / 深色
                 </div>
               </div>
             </div>
