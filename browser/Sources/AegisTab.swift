@@ -325,7 +325,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         canGoForward = false
         hasOnlySecureContent = false
         progressModel.value = 0
-        title = "新标签页"
+        title = AegisStrings.current.newTabTitle
         isStartPage = true
         notifyHost()
         notifySessionChanged()

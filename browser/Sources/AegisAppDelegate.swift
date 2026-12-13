@@ -12,6 +12,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     private var sessionSaveTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
     private var radarEnsured = false
+    private var sessionRestoreStarted = false
     private var sessionRestored = false
 
     private var termSource: DispatchSourceSignal?
@@ -63,13 +64,16 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
                     self.radarEnsured = true
                     AegisShell.ensureShieldRadarRunning()
                 }
-                if !self.sessionRestored {
-                    self.sessionRestored = true
-                    if !launchPrivate {
+                if !self.sessionRestoreStarted {
+                    self.sessionRestoreStarted = true
+                    if launchPrivate {
+                        self.sessionRestored = true
+                    } else {
                         let pid = rt.identity.profile_id
                         Task { @MainActor [weak self] in
                             guard let self else { return }
                             await self.restoreProfileSession(profileID: pid)
+                            self.sessionRestored = true
                             self.openInboxURLs()
                         }
                     }

@@ -697,29 +697,37 @@ extension ShieldViewModel {
         }
     }
 
-    func refreshSystemURLRouterStatus() {
-        Task.detached(priority: .utility) {
-            let active = SystemURLRouter.isDefaultForHTTPS()
-            if !active {
+    @discardableResult
+    func refreshSystemURLRouterStatusAsync() async -> Bool {
+        let active = await Task.detached(priority: .utility) {
+            let ok = SystemURLRouter.isDefaultForHTTPS()
+            if !ok {
                 SystemURLRouter.snapshotCurrentDailyBrowserIfNeeded()
             }
-            await MainActor.run {
-                if self.isSystemURLRouterActive != active {
-                    self.isSystemURLRouterActive = active
-                }
-            }
+            return ok
+        }.value
+        if self.isSystemURLRouterActive != active {
+            self.isSystemURLRouterActive = active
+        }
+        return active
+    }
+
+    func refreshSystemURLRouterStatus() {
+        Task { @MainActor [weak self] in
+            _ = await self?.refreshSystemURLRouterStatusAsync()
         }
     }
 
     func enableSystemURLRouter(showAlreadyActiveToast: Bool = true) {
         SystemURLRouter.snapshotCurrentDailyBrowserIfNeeded()
-        refreshSystemURLRouterStatus()
-        if isSystemURLRouterActive {
+        if SystemURLRouter.isDefaultForHTTPS() {
+            if !isSystemURLRouterActive { isSystemURLRouterActive = true }
             if showAlreadyActiveToast {
                 showToast("桌面版登录接管已生效，其他网页照常在你的默认浏览器打开")
             }
             return
         }
+        if isSystemURLRouterActive { isSystemURLRouterActive = false }
         showToast("弹窗点「使用 Claude Shield」即可，其他网页仍在你的默认浏览器打开")
         SystemURLRouter.registerAsDefaultRouterIfNeeded(activateApp: true) { [weak self] ok in
             guard let self else { return }
@@ -735,8 +743,8 @@ extension ShieldViewModel {
                     try? await Task.sleep(nanoseconds: delayNs)
                     guard !Task.isCancelled, let self else { return }
                     let wasActive = self.isSystemURLRouterActive
-                    self.refreshSystemURLRouterStatus()
-                    if !wasActive && self.isSystemURLRouterActive {
+                    let nowActive = await self.refreshSystemURLRouterStatusAsync()
+                    if !wasActive && nowActive {
                         self.showToast("已开启 Claude 登录接管，其他网页仍在你的默认浏览器打开")
                         return
                     }

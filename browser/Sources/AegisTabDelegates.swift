@@ -702,6 +702,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
             progressObservers[id] = nil
             if privateDownloadIDs.remove(id) != nil { items.removeAll { $0.id == id } }
         }
+        if activeDownloads.isEmpty && pendingDownloads.isEmpty { retryWebView = nil }
     }
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
