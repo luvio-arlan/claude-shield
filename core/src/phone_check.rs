@@ -159,7 +159,6 @@ fn lan_ipv4() -> Option<Ipv4Addr> {
             )
         };
         if rc == 0 {
-            let mut raw_candidates: Vec<(u32, bool, String, Ipv4Addr)> = Vec::new();
             let mut cur = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
             while !cur.is_null() {
                 let adapter = unsafe { &*cur };
@@ -176,24 +175,20 @@ fn lan_ipv4() -> Option<Ipv4Addr> {
                         let sin = unsafe { &*(addr.lpSockaddr.cast::<SOCKADDR_IN>()) };
                         if sin.sin_family == AF_INET {
                             let bytes = unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes();
-                            raw_candidates.push((
+                            let ip = Ipv4Addr::from(bytes);
+                            if let Some(best) = select_best_windows_lan_ipv4(&[(
                                 adapter.IfType,
                                 is_up,
-                                label.clone(),
-                                Ipv4Addr::from(bytes),
-                            ));
+                                label.as_str(),
+                                ip,
+                            )]) {
+                                return Some(best);
+                            }
                         }
                     }
                     uni = unsafe { &*uni }.Next;
                 }
                 cur = adapter.Next;
-            }
-            let borrowed: Vec<(u32, bool, &str, Ipv4Addr)> = raw_candidates
-                .iter()
-                .map(|(t, u, s, ip)| (*t, *u, s.as_str(), *ip))
-                .collect();
-            if let Some(ip) = select_best_windows_lan_ipv4(&borrowed) {
-                return Some(ip);
             }
             break;
         }

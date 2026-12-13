@@ -155,22 +155,28 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
 
-    let original = fs::read(config_dir.join("backup/settings.json.orig")).ok()
+    let mut original = fs::read(config_dir.join("backup/settings.json.orig")).ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok());
     let mut preserve_backup = backup_meta.had_settings_file && original.is_none();
     if preserve_backup {
         warnings.push("无法读取原始终端配置，已保留备份目录".into());
     } else if settings_path.try_exists().unwrap_or(true) {
-        let orig_env = original.as_ref().and_then(|v| v.get("env")).and_then(|env| env.as_object());
+        let mut orig_env = original
+            .as_mut()
+            .and_then(|v| v.remove("env"))
+            .and_then(|env| match env {
+                serde_json::Value::Object(map) => Some(map),
+                _ => None,
+            });
         match fs::read(&settings_path).and_then(|bytes| Ok(serde_json::from_slice::<serde_json::Value>(&bytes)?)) {
             Ok(mut val) if val.is_object() => {
                 let mut touched = false;
                 if let Some(obj) = val.as_object_mut() {
                     if let Some(env_obj) = obj.get_mut("env").and_then(|e| e.as_object_mut()) {
                         for k in super::SHIELD_SETTINGS_ENV_KEYS {
-                            if let Some(prev) = orig_env.and_then(|m| m.get(*k)) {
-                                if env_obj.get(*k) != Some(prev) {
-                                    env_obj.insert((*k).to_string(), prev.clone());
+                            if let Some(prev) = orig_env.as_mut().and_then(|m| m.remove(*k)) {
+                                if env_obj.get(*k) != Some(&prev) {
+                                    env_obj.insert((*k).to_string(), prev);
                                     touched = true;
                                 }
                             } else if env_obj.remove(*k).is_some() {

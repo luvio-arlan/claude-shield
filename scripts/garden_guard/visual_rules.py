@@ -57,49 +57,17 @@ def _parse_css_vars(block: str) -> dict[str, str]:
     return {k: " ".join(v.split()) for k, v in re.findall(r"(--[a-z0-9-]+):\s*([^;]+);", block)}
 
 
-def _check_design_token_parity(errors: list[str]) -> None:
-    tok_path = ROOT / "design/tokens.json"
-    if not tok_path.is_file():
-        errors.append(fail("DESIGN_TOKEN_PARITY", "design/tokens.json is missing.",
-                           "Maintain design/tokens.json as the canonical macOS + Windows token source."))
-        return
-    tokens = json.loads(tok_path.read_text(encoding="utf-8"))
-    swift = (APP_SOURCES_DIR / "ShieldPalette.swift").read_text(encoding="utf-8")
-    css = (ROOT / "windows/app/src/styles/tokens.css").read_text(encoding="utf-8")
-
-    # Split tokens.css into light (:root), auto-dark (@media), and explicit dark ([data-theme="dark"]).
-    media_marker = "@media (prefers-color-scheme: dark)"
-    explicit_marker = ':root[data-theme="dark"]'
-    if media_marker not in css or explicit_marker not in css:
-        errors.append(fail("DESIGN_TOKEN_PARITY", "tokens.css is missing light/auto-dark/explicit-dark blocks.",
-                           "Keep :root, @media (prefers-color-scheme: dark), and :root[data-theme=\"dark\"] in sync."))
-        return
-    light_block, rest = css.split(media_marker, 1)
-    auto_dark_block, explicit_dark_block = rest.split(explicit_marker, 1)
-    light_vars = _parse_css_vars(light_block)
-    auto_dark_vars = _parse_css_vars(auto_dark_block)
-    explicit_dark_vars = _parse_css_vars(explicit_dark_block)
-
-    if auto_dark_vars != explicit_dark_vars:
-        diff_keys = sorted(set(auto_dark_vars) ^ set(explicit_dark_vars)
-                           | {k for k in auto_dark_vars if auto_dark_vars.get(k) != explicit_dark_vars.get(k)})
-        errors.append(fail("DESIGN_TOKEN_PARITY",
-                           f"tokens.css auto-dark vs [data-theme=dark] drift: {', '.join(diff_keys[:6])}",
-                           "Keep @media dark and :root[data-theme=\"dark\"] declarations identical."))
-
-    # 1. Corner radii
+def _check_radii_and_motion(tokens: dict, swift: str, light_vars: dict[str, str], errors: list[str]) -> None:
     radius_block = swift.partition("enum ShieldRadius")[2].partition("}")[0]
     for name, expected in tokens["radius"].items():
         m = re.search(rf"static let {name}:\s*CGFloat\s*=\s*(\d+(?:\.\d+)?)", radius_block)
         if not m or float(m.group(1)) != float(expected):
             errors.append(fail("DESIGN_TOKEN_PARITY", f"ShieldRadius.{name} drifted from design/tokens.json ({expected}).",
                                "Align ShieldRadius in app/Sources/ShieldPalette.swift with design/tokens.json."))
-        css_val = light_vars.get(f"--radius-{name}")
-        if css_val != f"{expected}px":
-            errors.append(fail("DESIGN_TOKEN_PARITY", f"CSS --radius-{name} is {css_val!r}, expected '{expected}px'.",
+        if light_vars.get(f"--radius-{name}") != f"{expected}px":
+            errors.append(fail("DESIGN_TOKEN_PARITY", f"CSS --radius-{name} drifted from '{expected}px'.",
                                "Align windows/app/src/styles/tokens.css with design/tokens.json."))
 
-    # 2. Motion durations & curves
     motion_block = swift.partition("enum ShieldMotion")[2].partition("struct ShieldLocal")[0]
     for key, ms_key in (("fast", "fastMs"), ("hover", "hoverMs"), ("toggle", "toggleMs"), ("modal", "modalMs")):
         expected_ms = tokens["motion"][ms_key]
@@ -110,64 +78,107 @@ def _check_design_token_parity(errors: list[str]) -> None:
         if light_vars.get(f"--motion-{key}") != f"{expected_ms}ms":
             errors.append(fail("DESIGN_TOKEN_PARITY", f"CSS --motion-{key} drifted from {expected_ms}ms.",
                                "Align windows/app/src/styles/tokens.css motion tokens with design/tokens.json."))
-    for swift_fn, css_var, tok_key in (
-        ("modalEase", "--ease-modal", "easeModal"),
-        ("decelEase", "--ease-decel", "easeDecel"),
-    ):
-        curve = tokens["motion"][tok_key]
-        m = re.search(rf"var {swift_fn}:.*?timingCurve\(([\d.,\s]+),", motion_block, re.S)
-        swift_nums = [float(x) for x in m.group(1).split(",")] if m else []
-        if len(swift_nums) != 4 or any(abs(a - b) > 1e-6 for a, b in zip(swift_nums, curve)):
+    _check_easing_curves(tokens["motion"], motion_block, light_vars, errors)
+
+
+def _parse_curve(pattern: str, text: str) -> list[float]:
+    m = re.search(pattern, text, re.S)
+    return [float(x) for x in m.group(1).split(",")] if m else []
+
+
+def _curve_matches(nums: list[float], expected: list[float]) -> bool:
+    return len(nums) == 4 and all(abs(a - b) <= 1e-6 for a, b in zip(nums, expected))
+
+
+def _check_easing_curves(motion: dict, motion_block: str, light_vars: dict[str, str], errors: list[str]) -> None:
+    for swift_fn, css_var, tok_key in (("modalEase", "--ease-modal", "easeModal"), ("decelEase", "--ease-decel", "easeDecel")):
+        curve = motion[tok_key]
+        if not _curve_matches(_parse_curve(rf"var {swift_fn}:.*?timingCurve\(([\d.,\s]+),", motion_block), curve):
             errors.append(fail("DESIGN_TOKEN_PARITY", f"ShieldMotion.{swift_fn} curve drifted from design/tokens.json.",
                                "Keep Swift and CSS cubic-bezier curves identical."))
-        m_css = re.match(r"cubic-bezier\(([\d.,\s]+)\)", light_vars.get(css_var, ""))
-        css_nums = [float(x) for x in m_css.group(1).split(",")] if m_css else []
-        if len(css_nums) != 4 or any(abs(a - b) > 1e-6 for a, b in zip(css_nums, curve)):
+        if not _curve_matches(_parse_curve(r"^cubic-bezier\(([\d.,\s]+)\)$", light_vars.get(css_var, "")), curve):
             errors.append(fail("DESIGN_TOKEN_PARITY", f"CSS {css_var} curve drifted from design/tokens.json.",
                                "Keep Swift and CSS cubic-bezier curves identical."))
 
-    # 3. Light & Dark semantic colors across Swift & CSS
+
+def _pick_mode(pair: tuple[list[int] | None, list[int] | None], mode: str) -> list[int] | None:
+    return pair[0] if mode == "dark" else pair[1]
+
+
+def _resolve_swift_rgb(key: str, mode: str, swift: str, cta_rgbs: list[list[int]], profile_block: str) -> list[int] | None:
+    if key in ("primaryCtaTop", "primaryCtaBottom") and len(cta_rgbs) == 4:
+        offset = 0 if mode == "dark" else 2
+        return cta_rgbs[offset + (1 if key == "primaryCtaBottom" else 0)]
+    if key == "primaryCtaFg":
+        return _pick_mode(_swift_color_pair(_swift_prop_block(swift, "primaryCTAForeground")), mode)
+    if key.startswith("profile"):
+        case_name = key[len("profile"):].lower()
+        m_case = re.search(rf'case "{case_name}":\s*return\s*([^\n]+)', profile_block)
+        return _pick_mode(_swift_color_pair(m_case.group(1)), mode) if m_case else None
+    return _pick_mode(_swift_color_pair(_swift_prop_block(swift, key)), mode)
+
+
+def _check_color_token(
+    mode: str,
+    key: str,
+    expected_rgb: list[int],
+    css_vars: dict[str, str],
+    swift: str,
+    cta_rgbs: list[list[int]],
+    profile_block: str,
+    errors: list[str],
+) -> None:
+    css_var = _COLOR_CSS_MAP[key]
+    cm = _CSS_RGB_RE.fullmatch(css_vars.get(css_var, ""))
+    css_rgb = [int(cm.group(i)) for i in (1, 2, 3)] if cm else []
+    if not _rgb_close(css_rgb, expected_rgb, tol=0):
+        errors.append(fail("DESIGN_TOKEN_PARITY",
+                           f"CSS {mode} {css_var} is {css_vars.get(css_var)!r}, expected rgb({' '.join(map(str, expected_rgb))}).",
+                           "Align tokens.css with design/tokens.json."))
+    swift_rgb = _resolve_swift_rgb(key, mode, swift, cta_rgbs, profile_block)
+    if not swift_rgb or not _rgb_close(swift_rgb, expected_rgb, tol=1):
+        errors.append(fail("DESIGN_TOKEN_PARITY",
+                           f"Swift {mode} ShieldPalette.{key} ({swift_rgb}) drifted from design/tokens.json ({expected_rgb}).",
+                           "Align ShieldPalette.swift with design/tokens.json."))
+
+
+def _check_palette_parity(
+    tokens: dict, swift: str, light_vars: dict[str, str], dark_vars: dict[str, str], errors: list[str]
+) -> None:
     swift_cta = swift.partition("var primaryCTAGradient")[2].partition("var primaryCTATint")[0]
     cta_rgbs = [[round(float(x) * 255) for x in m] for m in _RGB_RE.findall(swift_cta)]
     profile_block = swift.partition("func profileColor")[2].partition("var primaryCTAGradient")[0]
-
     for mode, expected_map in (("light", tokens["palette"]["light"]), ("dark", tokens["palette"]["dark"])):
-        css_vars = light_vars if mode == "light" else explicit_dark_vars
+        css_vars = light_vars if mode == "light" else dark_vars
         for key, expected_rgb in expected_map.items():
-            # Verify CSS
-            css_var = _COLOR_CSS_MAP[key]
-            cm = _CSS_RGB_RE.fullmatch(css_vars.get(css_var, ""))
-            css_rgb = [int(cm.group(i)) for i in (1, 2, 3)] if cm else []
-            if not _rgb_close(css_rgb, expected_rgb, tol=0):
-                errors.append(fail("DESIGN_TOKEN_PARITY",
-                                   f"CSS {mode} {css_var} is {css_vars.get(css_var)!r}, expected rgb({' '.join(map(str, expected_rgb))}).",
-                                   "Align tokens.css with design/tokens.json."))
+            _check_color_token(mode, key, expected_rgb, css_vars, swift, cta_rgbs, profile_block, errors)
 
-            # Verify Swift
-            swift_rgb = None
-            if key == "primaryCtaTop" and len(cta_rgbs) == 4:
-                swift_rgb = cta_rgbs[0] if mode == "dark" else cta_rgbs[2]
-            elif key == "primaryCtaBottom" and len(cta_rgbs) == 4:
-                swift_rgb = cta_rgbs[1] if mode == "dark" else cta_rgbs[3]
-            elif key == "primaryCtaFg":
-                d, l = _swift_color_pair(_swift_prop_block(swift, "primaryCTAForeground"))
-                swift_rgb = d if mode == "dark" else l
-            elif key.startswith("profile"):
-                case_name = key[len("profile"):].lower()
-                m_case = re.search(rf'case "{case_name}":\s*return\s*([^\n]+)', profile_block)
-                if m_case:
-                    d, l = _swift_color_pair(m_case.group(1))
-                    swift_rgb = d if mode == "dark" else l
-            else:
-                d, l = _swift_color_pair(_swift_prop_block(swift, key))
-                swift_rgb = d if mode == "dark" else l
 
-            if not swift_rgb or not _rgb_close(swift_rgb, expected_rgb, tol=1):
-                errors.append(fail("DESIGN_TOKEN_PARITY",
-                                   f"Swift {mode} ShieldPalette.{key} ({swift_rgb}) drifted from design/tokens.json ({expected_rgb}).",
-                                   "Align ShieldPalette.swift with design/tokens.json."))
+def _check_design_token_parity(errors: list[str]) -> None:
+    tok_path = ROOT / "design/tokens.json"
+    if not tok_path.is_file():
+        errors.append(fail("DESIGN_TOKEN_PARITY", "design/tokens.json is missing.",
+                           "Maintain design/tokens.json as the canonical macOS + Windows token source."))
+        return
+    tokens = json.loads(tok_path.read_text(encoding="utf-8"))
+    swift = (APP_SOURCES_DIR / "ShieldPalette.swift").read_text(encoding="utf-8")
+    css = (ROOT / "windows/app/src/styles/tokens.css").read_text(encoding="utf-8")
+    media_marker, explicit_marker = "@media (prefers-color-scheme: dark)", ':root[data-theme="dark"]'
+    if media_marker not in css or explicit_marker not in css:
+        errors.append(fail("DESIGN_TOKEN_PARITY", "tokens.css is missing light/auto-dark/explicit-dark blocks.",
+                           "Keep :root, @media (prefers-color-scheme: dark), and :root[data-theme=\"dark\"] in sync."))
+        return
+    light_block, rest = css.split(media_marker, 1)
+    auto_dark_block, explicit_dark_block = rest.split(explicit_marker, 1)
+    light_vars = _parse_css_vars(light_block)
+    auto_dark_vars, explicit_dark_vars = _parse_css_vars(auto_dark_block), _parse_css_vars(explicit_dark_block)
+    if auto_dark_vars != explicit_dark_vars:
+        errors.append(fail("DESIGN_TOKEN_PARITY", "tokens.css auto-dark vs [data-theme=dark] declarations differ.",
+                           "Keep @media dark and :root[data-theme=\"dark\"] declarations identical."))
 
-    # 4. Layout dimensions
+    _check_radii_and_motion(tokens, swift, light_vars, errors)
+    _check_palette_parity(tokens, swift, light_vars, explicit_dark_vars, errors)
+
     sw = tokens["layout"]["sidebarWidth"]
     dash_swift = (APP_SOURCES_DIR / "DashboardView.swift").read_text(encoding="utf-8")
     dash_ts = (ROOT / "windows/app/src/components/console/DashboardConsoleView.tsx").read_text(encoding="utf-8")

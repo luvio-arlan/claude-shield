@@ -38,73 +38,76 @@ def _resolve_ts(base: pathlib.Path, spec: str) -> str | None:
     return None
 
 
-def _check_ts_graph_and_layers(errors: list[str]) -> None:
-    if not WIN_SRC.exists():
-        return
-    prod_files = [
-        p for p in sorted(WIN_SRC.rglob("*"))
-        if p.is_file() and p.suffix in {".ts", ".tsx"} and "test" not in p.parts
-    ]
-    graph: dict[str, list[str]] = {}
-    imported: set[str] = set()
+def _scan_ts_file(
+    path: pathlib.Path,
+    graph: dict[str, list[str]],
+    imported: set[str],
+    errors: list[str],
+) -> None:
+    rel = path.relative_to(ROOT).as_posix()
+    txt = path.read_text(encoding="utf-8")
+    graph[rel] = []
+    sub = path.relative_to(WIN_SRC).as_posix()
 
-    for path in prod_files:
-        rel = path.relative_to(ROOT).as_posix()
-        txt = path.read_text(encoding="utf-8")
-        graph[rel] = []
-        sub = path.relative_to(WIN_SRC).as_posix()
+    for m in _IMPORT_RE.finditer(txt):
+        spec = m.group(1) or m.group(2)
+        if not spec:
+            continue
+        if spec.startswith("@tauri-apps/api") and not sub.startswith("bridge/"):
+            errors.append(fail(
+                "TS_LAYER_BOUNDARIES",
+                f"{rel} imports `{spec}` directly outside windows/app/src/bridge/.",
+                "Call typed methods via `getShieldBridge()` from `@/bridge/tauri` instead of raw `@tauri-apps/api`.",
+            ))
+        target = _resolve_ts(path, spec)
+        if not target:
+            continue
+        graph[rel].append(target)
+        imported.add(target)
+        _check_layer_edge(rel, sub, target, errors)
 
-        for m in _IMPORT_RE.finditer(txt):
-            spec = m.group(1) or m.group(2)
-            if not spec:
-                continue
-            if spec.startswith("@tauri-apps/api") and not sub.startswith("bridge/"):
-                errors.append(fail(
-                    "TS_LAYER_BOUNDARIES",
-                    f"{rel} imports `{spec}` directly outside windows/app/src/bridge/.",
-                    "Call typed methods via `getShieldBridge()` from `@/bridge/tauri` instead of raw `@tauri-apps/api`.",
-                ))
-            target = _resolve_ts(path, spec)
-            if not target:
-                continue
-            graph[rel].append(target)
-            imported.add(target)
-            target_sub = pathlib.Path(target).relative_to(WIN_SRC.relative_to(ROOT)).as_posix()
-            if sub.startswith("state/") and target_sub.startswith("components/"):
-                errors.append(fail(
-                    "TS_LAYER_BOUNDARIES",
-                    f"State layer `{rel}` imports view layer `{target}`.",
-                    "Keep dependencies unidirectional: components -> state -> bridge -> types.",
-                ))
-            if sub.startswith("types/") and target_sub.startswith(("state/", "bridge/", "components/")):
-                errors.append(fail(
-                    "TS_LAYER_BOUNDARIES",
-                    f"Types layer `{rel}` imports higher layer `{target}`.",
-                    "Keep windows/app/src/types/ as a pure leaf layer.",
-                ))
+    _check_ts_hygiene(rel, sub, txt, errors)
 
-        for m in _EMPTY_CATCH_RE.finditer(txt):
+
+def _check_layer_edge(rel: str, sub: str, target: str, errors: list[str]) -> None:
+    target_sub = pathlib.Path(target).relative_to(WIN_SRC.relative_to(ROOT)).as_posix()
+    if sub.startswith("state/") and target_sub.startswith("components/"):
+        errors.append(fail(
+            "TS_LAYER_BOUNDARIES",
+            f"State layer `{rel}` imports view layer `{target}`.",
+            "Keep dependencies unidirectional: components -> state -> bridge -> types.",
+        ))
+    if sub.startswith("types/") and target_sub.startswith(("state/", "bridge/", "components/")):
+        errors.append(fail(
+            "TS_LAYER_BOUNDARIES",
+            f"Types layer `{rel}` imports higher layer `{target}`.",
+            "Keep windows/app/src/types/ as a pure leaf layer.",
+        ))
+
+
+def _check_ts_hygiene(rel: str, sub: str, txt: str, errors: list[str]) -> None:
+    for m in _EMPTY_CATCH_RE.finditer(txt):
+        line = txt[: m.start()].count("\n") + 1
+        errors.append(fail(
+            "TS_NO_EMPTY_CATCH",
+            f"Empty catch block at {rel}:{line} swallows errors silently.",
+            "Handle the error explicitly (recover state or log via `console.warn`/`console.debug`).",
+        ))
+    for pat, name, fix in _BANNED_TS_PATTERNS:
+        m = pat.search(txt)
+        if m:
             line = txt[: m.start()].count("\n") + 1
-            errors.append(fail(
-                "TS_NO_EMPTY_CATCH",
-                f"Empty catch block at {rel}:{line} swallows errors silently.",
-                "Handle the error explicitly (recover state or log via `console.warn`/`console.debug`).",
-            ))
+            errors.append(fail("TS_BANNED_APIS", f"Forbidden API `{name}` at {rel}:{line}.", fix))
+    if sub != "state/trustedUrl.ts" and "window.open(" in txt:
+        line = txt[: txt.find("window.open(")].count("\n") + 1
+        errors.append(fail(
+            "TS_BANNED_APIS",
+            f"Unvalidated `window.open(` at {rel}:{line}.",
+            "Use `openTrustedGitHubUrl()` from `@/state/trustedUrl` so external URLs stay allowlisted.",
+        ))
 
-        for pat, name, fix in _BANNED_TS_PATTERNS:
-            m = pat.search(txt)
-            if m:
-                line = txt[: m.start()].count("\n") + 1
-                errors.append(fail("TS_BANNED_APIS", f"Forbidden API `{name}` at {rel}:{line}.", fix))
 
-        if sub != "state/trustedUrl.ts" and "window.open(" in txt:
-            line = txt[: txt.find("window.open(")].count("\n") + 1
-            errors.append(fail(
-                "TS_BANNED_APIS",
-                f"Unvalidated `window.open(` at {rel}:{line}.",
-                "Use `openTrustedGitHubUrl()` from `@/state/trustedUrl` so external URLs stay allowlisted.",
-            ))
-
+def _find_ts_cycles(graph: dict[str, list[str]], errors: list[str]) -> None:
     visited: set[str] = set()
     stack: list[str] = []
     in_stack: set[str] = set()
@@ -130,6 +133,19 @@ def _check_ts_graph_and_layers(errors: list[str]) -> None:
         if node not in visited:
             dfs(node)
 
+
+def _check_ts_graph_and_layers(errors: list[str]) -> None:
+    if not WIN_SRC.exists():
+        return
+    prod_files = [
+        p for p in sorted(WIN_SRC.rglob("*"))
+        if p.is_file() and p.suffix in {".ts", ".tsx"} and "test" not in p.parts
+    ]
+    graph: dict[str, list[str]] = {}
+    imported: set[str] = set()
+    for path in prod_files:
+        _scan_ts_file(path, graph, imported, errors)
+    _find_ts_cycles(graph, errors)
     for rel in graph:
         if rel not in imported and not rel.endswith(("/main.tsx", "/vite-env.d.ts")):
             errors.append(fail(

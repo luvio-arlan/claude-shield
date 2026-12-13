@@ -59,56 +59,44 @@ def _collect_commits(since_ref: str) -> list[tuple[str, str]]:
     return out
 
 
+def _classify_commit(sha: str, subject: str, buckets: dict[str, list[str]], other: list[str]) -> None:
+    if subject.startswith("chore(release):"):
+        return
+    m = COMMIT_RE.match(subject)
+    if not m:
+        other.append(f"- {subject} (`{sha}`)")
+        return
+    ctype, scope, desc = m.group("type"), m.group("scope"), m.group("subject")
+    line = f"- **{scope}**: {desc} (`{sha}`)" if scope else f"- {desc} (`{sha}`)"
+    target = ctype if ctype in buckets else ("chore" if ctype in {"ci", "build", "test", "style"} else None)
+    (buckets[target] if target else other).append(line)
+
+
 def render_section(version: str, since_ref: str) -> str:
-    date_str = dt.date.today().isoformat()
-    commits = _collect_commits(since_ref)
     buckets: dict[str, list[str]] = {k: [] for k, _ in GROUP_ORDER}
     other: list[str] = []
+    for sha, subject in _collect_commits(since_ref):
+        _classify_commit(sha, subject, buckets, other)
 
-    for sha, subject in commits:
-        if subject.startswith("chore(release):"):
-            continue
-        m = COMMIT_RE.match(subject)
-        if not m:
-            other.append(f"- {subject} (`{sha}`)")
-            continue
-        ctype = m.group("type")
-        scope = m.group("scope")
-        desc = m.group("subject")
-        prefix = f"**{scope}**: " if scope else ""
-        line = f"- {prefix}{desc} (`{sha}`)"
-        if ctype in buckets:
-            buckets[ctype].append(line)
-        elif ctype in {"ci", "build", "test", "style"}:
-            buckets["chore"].append(line)
-        else:
-            other.append(line)
-
-    lines = [f"## [v{version}] - {date_str}", ""]
-    has_entries = False
+    lines = [f"## [v{version}] - {dt.date.today().isoformat()}", ""]
     for key, title in GROUP_ORDER:
         if buckets[key]:
-            has_entries = True
-            lines.append(f"### {title}")
-            lines.extend(buckets[key])
-            lines.append("")
+            lines.extend([f"### {title}", *buckets[key], ""])
     if other:
-        has_entries = True
-        lines.append("### 其他变更")
-        lines.extend(other)
-        lines.append("")
-    if not has_entries:
+        lines.extend(["### 其他变更", *other, ""])
+    if len(lines) == 2:
         lines.append("- Maintenance release.\n")
     return "\n".join(lines).rstrip() + "\n"
 
 
-def update_changelog(version: str, section_md: str) -> None:
+def update_changelog(version: str, section_md: str, force: bool = False) -> bool:
     existing = CHANGELOG.read_text(encoding="utf-8") if CHANGELOG.is_file() else HEADER
     if not existing.startswith("# Changelog"):
         existing = HEADER + existing
-    # Replace an existing section for the same version cleanly if re-running.
     sec_re = re.compile(rf"^## \[v{re.escape(version)}\].*?(?=^## \[|\Z)", re.M | re.S)
     if sec_re.search(existing):
+        if not force:
+            return False
         updated = sec_re.sub(section_md + "\n", existing, count=1)
     else:
         first_sec = re.search(r"^## \[", existing, re.M)
@@ -118,6 +106,7 @@ def update_changelog(version: str, section_md: str) -> None:
         else:
             updated = existing.rstrip() + "\n\n" + section_md
     CHANGELOG.write_text(updated, encoding="utf-8")
+    return True
 
 
 def main() -> int:
@@ -126,6 +115,7 @@ def main() -> int:
     parser.add_argument("--from-ref", dest="from_ref", default="", help="Base git ref/tag (defaults to latest previous v* tag).")
     parser.add_argument("--notes-only", action="store_true", help="Print the rendered release section to stdout without editing CHANGELOG.md.")
     parser.add_argument("--extract", action="store_true", help="Extract existing version section from CHANGELOG.md, falling back to git log.")
+    parser.add_argument("--force", action="store_true", help="Overwrite an existing CHANGELOG section for this version.")
     args = parser.parse_args()
 
     if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
@@ -143,8 +133,11 @@ def main() -> int:
     if args.notes_only or args.extract:
         sys.stdout.write(section)
         return 0
-    update_changelog(args.version, section)
-    print(f"✅ Updated CHANGELOG.md for v{args.version} (since {since or 'repo start'}).")
+    wrote = update_changelog(args.version, section, force=args.force)
+    if wrote:
+        print(f"✅ Updated CHANGELOG.md for v{args.version} (since {since or 'repo start'}).")
+    else:
+        print(f"ℹ️  CHANGELOG.md already has a curated section for v{args.version}; preserved (pass --force to overwrite).")
     return 0
 
 

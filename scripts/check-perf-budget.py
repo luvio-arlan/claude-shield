@@ -40,20 +40,21 @@ def check_assets(budget: dict, failures: list[str]) -> None:
           f"icons={icon_kb:.1f}/{limits['app_icons_total_kb']} KB")
 
 
+def _enforce_max(label: str, actual: float, limit: float, unit: str, failures: list[str]) -> None:
+    if actual > limit:
+        failures.append(f"[PERF_BUDGET] {label} {actual:.2f} {unit} > {limit} {unit}.")
+
+
 def check_frontend(budget: dict, failures: list[str]) -> None:
     limits = budget["frontend"]
     assets_dir = ROOT / "windows/app/dist/assets"
-    if not assets_dir.is_dir():
-        failures.append(f"[PERF_BUDGET] Missing frontend build output: {assets_dir}")
-        return
-
-    entry_js = sorted(assets_dir.glob("index-*.js"))
-    entry_css = sorted(assets_dir.glob("index-*.css"))
-    all_js = sorted(assets_dir.glob("*.js"))
+    entry_js = sorted(assets_dir.glob("index-*.js")) if assets_dir.is_dir() else []
+    entry_css = sorted(assets_dir.glob("index-*.css")) if assets_dir.is_dir() else []
     if not entry_js or not entry_css:
-        failures.append("[PERF_BUDGET] Missing index-*.js or index-*.css in windows/app/dist/assets.")
+        failures.append("[PERF_BUDGET] Missing built index-*.js/css in windows/app/dist/assets.")
         return
 
+    all_js = sorted(assets_dir.glob("*.js"))
     entry_raw = entry_js[0].read_bytes()
     entry_raw_kb = len(entry_raw) / 1024.0
     entry_gz_kb = len(gzip.compress(entry_raw, compresslevel=9)) / 1024.0
@@ -61,16 +62,14 @@ def check_frontend(budget: dict, failures: list[str]) -> None:
     total_js_gz_kb = sum(len(gzip.compress(p.read_bytes(), compresslevel=9)) for p in all_js) / 1024.0
     css_gz_kb = len(gzip.compress(entry_css[0].read_bytes(), compresslevel=9)) / 1024.0
 
-    if entry_raw_kb > limits["entry_js_raw_kb"]:
-        failures.append(f"[PERF_BUDGET] Entry JS raw {entry_raw_kb:.2f} KB > {limits['entry_js_raw_kb']} KB.")
-    if entry_gz_kb > limits["entry_js_gzip_kb"]:
-        failures.append(f"[PERF_BUDGET] Entry JS gzip {entry_gz_kb:.2f} KB > {limits['entry_js_gzip_kb']} KB.")
-    if total_js_kb > limits["total_js_kb"]:
-        failures.append(f"[PERF_BUDGET] Total JS {total_js_kb:.2f} KB > {limits['total_js_kb']} KB.")
-    if total_js_gz_kb > limits["total_js_gzip_kb"]:
-        failures.append(f"[PERF_BUDGET] Total JS gzip {total_js_gz_kb:.2f} KB > {limits['total_js_gzip_kb']} KB.")
-    if css_gz_kb > limits["css_gzip_kb"]:
-        failures.append(f"[PERF_BUDGET] Entry CSS gzip {css_gz_kb:.2f} KB > {limits['css_gzip_kb']} KB.")
+    for label, actual, key in (
+        ("Entry JS raw", entry_raw_kb, "entry_js_raw_kb"),
+        ("Entry JS gzip", entry_gz_kb, "entry_js_gzip_kb"),
+        ("Total JS", total_js_kb, "total_js_kb"),
+        ("Total JS gzip", total_js_gz_kb, "total_js_gzip_kb"),
+        ("Entry CSS gzip", css_gz_kb, "css_gzip_kb"),
+    ):
+        _enforce_max(label, actual, limits[key], "KB", failures)
 
     print(
         f"  frontend: entry={entry_raw_kb:.1f}/{limits['entry_js_raw_kb']} KB raw "

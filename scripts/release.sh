@@ -73,12 +73,14 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   exit 0
 fi
 
-echo "🏷️  [4/5] Committing and creating annotated tag ${TAG}..."
+echo "🏷️  [4/5] Committing (if changed) and creating annotated tag ${TAG}..."
 git add -A
-git commit -m "chore(release): ${TAG}"
+if ! git diff --cached --quiet; then
+  git commit -m "chore(release): ${TAG}"
+fi
 NOTES_FILE="$(mktemp "${TMPDIR:-/tmp}/shield-release-notes.XXXXXX")"
 trap 'rm -f "${NOTES_FILE}"' EXIT
-python3 "${SCRIPT_DIR}/gen-changelog.py" "${VERSION}" --notes-only > "${NOTES_FILE}"
+python3 "${SCRIPT_DIR}/gen-changelog.py" "${VERSION}" --extract > "${NOTES_FILE}"
 git tag -a "${TAG}" -F "${NOTES_FILE}"
 
 echo "🚀 [5/5] Pushing ${BRANCH} and tag ${TAG} to origin..."

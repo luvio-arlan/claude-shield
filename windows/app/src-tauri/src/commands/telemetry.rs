@@ -94,22 +94,7 @@ impl Engine {
                                 let persist_t = payload.as_ref().ok().cloned();
                                 let _ = reply.send(payload);
                                 if let Some(t) = persist_t {
-                                    tokio::task::spawn_blocking(move || {
-                                        core::exit_lease::sync_verified_exit_lease_from_telemetry_at(
-                                            &cfg,
-                                            &t,
-                                            observed_ms,
-                                            Some(lease_epoch),
-                                        );
-                                        if !light
-                                            && !core::exit_lease::is_timestamp_revoked(
-                                                &cfg,
-                                                observed_ms,
-                                            )
-                                        {
-                                            cfg.write_cache_json("last_telemetry.json", &t);
-                                        }
-                                    });
+                                    persist_telemetry_async(cfg, t, observed_ms, lease_epoch, light);
                                 }
                             }
                             ProbeJob::Gate { reset, reply } => {
@@ -124,16 +109,7 @@ impl Engine {
                                     e,
                                     start.elapsed().as_millis() as u64,
                                 );
-                                let persist_g = g.clone();
-                                let _ = reply.send(g);
-                                tokio::task::spawn_blocking(move || {
-                                    core::exit_lease::sync_verified_exit_lease_from_gate_at(
-                                        &cfg,
-                                        &persist_g,
-                                        observed_ms,
-                                        Some(lease_epoch),
-                                    );
-                                });
+                                persist_gate_and_reply(cfg, g, observed_ms, lease_epoch, reply);
                             }
                         }
                     }
@@ -270,4 +246,43 @@ pub async fn launch_desktop(
         guard::spawn_hardened_claude_desktop(&cfg, ip.as_deref())
     })
     .await
+}
+
+fn persist_telemetry_async(
+    cfg: core::config::ShieldConfig,
+    snapshot: TelemetryJson,
+    observed_ms: u64,
+    lease_epoch: u64,
+    light: bool,
+) {
+    tokio::task::spawn_blocking(move || {
+        core::exit_lease::sync_verified_exit_lease_from_telemetry_at(
+            &cfg,
+            &snapshot,
+            observed_ms,
+            Some(lease_epoch),
+        );
+        if !light && !core::exit_lease::is_timestamp_revoked(&cfg, observed_ms) {
+            cfg.write_cache_json("last_telemetry.json", &snapshot);
+        }
+    });
+}
+
+fn persist_gate_and_reply(
+    cfg: core::config::ShieldConfig,
+    gate: GateJson,
+    observed_ms: u64,
+    lease_epoch: u64,
+    reply: oneshot::Sender<GateJson>,
+) {
+    let persist_g = gate.clone();
+    let _ = reply.send(gate);
+    tokio::task::spawn_blocking(move || {
+        core::exit_lease::sync_verified_exit_lease_from_gate_at(
+            &cfg,
+            &persist_g,
+            observed_ms,
+            Some(lease_epoch),
+        );
+    });
 }
