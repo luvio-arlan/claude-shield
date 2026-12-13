@@ -275,19 +275,17 @@ pub fn navigate_active_tab(state: Rc<RefCell<ShellState>>, url: String) {
     load_pending_tab(state, aid);
 }
 
+fn live_tab_webview(live: &LiveTab) -> (ICoreWebView2, bool) {
+    (live.webview.clone(), live.tz_pinned)
+}
+
 fn load_pending_tab(state: Rc<RefCell<ShellState>>, aid: u64) {
     if !state.borrow().guard.can_load_remote() {
         refresh_overlay_visibility(&state.borrow());
         push_chrome_state(&state.borrow());
         return;
     }
-    let existing = {
-        let st = state.borrow();
-        match st.live_tabs.get(&aid) {
-            Some(l) => Some((l.webview.clone(), l.tz_pinned)),
-            None => None,
-        }
-    };
+    let existing = state.borrow().live_tabs.get(&aid).map(live_tab_webview);
     if let Some((wv, true)) = existing {
         let url = state.borrow_mut().deck.tab_mut(aid).and_then(take_pending);
         if let Some(url) = url {
