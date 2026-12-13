@@ -2,6 +2,24 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v7.1.0] - 2026-12-14
+
+> **全仓静态工程债清零定稿版**：将 `v7.0.x` 冻结的 219 项 `audit-slop.py` 基线债彻底棘轮归零（`.garden-baseline.json` 为空，0 findings），完成 Rust 核心与 macOS SwiftUI 源码按领域模块化分层，显著提升热循环内存效率与工程可维护性。
+
+### 核心优化亮点
+
+- **全仓 219 项静态基线债彻底归零**：`audit-slop.py` 检查结果由 219 项降至 **0 项**（`boundaries` 能力分升至 15/20，综合评分由 20/100 升至 35/100），`.garden-baseline.json` 刷新为空基线，后续变更实行零新增与零存量双硬门禁。
+- **Rust 核心与双端热循环内存优化（清零 68 处 `loop-clone`）**：梳理 `core`、`windows/aegis` 与 `windows/app/src-tauri` 共 29 个模块中的循环与闭包，移除高频路径中不必要的字符串与集合克隆，提炼单一职责纯函数辅助器，降低热路径堆分配压力。
+- **按领域重组源码目录（清零平坦目录债）**：
+  - `core/src/` 按领域划分为 `gate/`、`purity/`、`spaces/`、`runtime/`、`sys/` 五个子目录（单目录 ≤ 14 文件），在 `lib.rs` 中保持既有公共模块路径 100% 兼容。
+  - `app/Sources/` 按领域划分为 `Design/`、`Console/`、`Gallery/`、`Modals/`、`State/`、`Shell/` 六个子目录（单目录 ≤ 15 文件），同步更新 `toolchain.sh`、`install.sh` 与 `sync-version.py`。
+- **工程守卫精简化与可读性提升（清零 36 处 Python 复杂度/嵌套债）**：在 `scripts/garden_guard/common.py` 抽离通用文件定位与断言原语，重构全部 12 个守卫模块至每个函数 ≤ 10 分支、嵌套深度 ≤ 4，净删 **666 行**冗余守卫代码，保留全部 46 项门禁校验不降级。
+- **测试断言与前端 Hygiene 清零**：将 `core` 测试套件中 108 处裸 `.unwrap()` 全部替换为带失败上下文的 `.expect(...)` 与辅助方法；优化 Windows 节点筛选为单次遍历 `filterSelectableNodes`；精简 4 个文件的冗余注释噪声。
+
+### 平滑升级说明
+
+- **零配置变更**：完全兼容 `v7.0.x` 与 `v6.x` 本机配置目录 `~/.config/claude-guard/`、身份空间与九景藏馆状态，覆盖安装即可自动沿用。
+
 ## [v7.0.1] - 2026-12-13
 
 > **v7.0 正式商业化双端发布版**（包含 v7.0.0 全部架构升级、性能优化与安全修复，以及 Windows CI 门禁补丁；原 `v7.0.0` 草稿因 Windows 条件编译告警被门禁拦截未转正，按不改写已推 tag 规范顺延至 `v7.0.1` 正式发布）。

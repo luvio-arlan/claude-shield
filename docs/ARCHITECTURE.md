@@ -7,7 +7,7 @@
 ```mermaid
 flowchart TD
     subgraph UI["UI 表示层 (Presentation)"]
-        MacUI["macOS SwiftUI / AppKit\napp/Sources/Dashboard* · Popover* · Guardian*"]
+        MacUI["macOS SwiftUI / AppKit\napp/Sources/{Design,Console,Gallery,Modals,Shell}/"]
         WinUI["Windows React + BoardUI\nwindows/app/src/components/"]
         Tokens["共享设计令牌真源\ndesign/tokens.json"]
         Tokens -. "机检 1:1 校验" .-> MacUI
@@ -21,7 +21,7 @@ flowchart TD
     end
 
     subgraph Domain["领域核心层 (Domain — 纯 Rust 零 UI 依赖)"]
-        CoreDomain["core/src/\nproxy_gate · gate_policy · exit_lease · profiles\nspace_switch · space_purify · purity* · risk_level · usage_guard"]
+        CoreDomain["core/src/{gate,purity,spaces,runtime,sys}/\nproxy_gate · gate_policy · exit_lease · profiles\nspace_switch · space_purify · purity* · risk_level · usage_guard"]
     end
 
     subgraph Infra["基础设施与平台适配层 (Platform Adapters)"]
@@ -43,10 +43,10 @@ flowchart TD
 | 层次 | 路径 | 允许依赖 | 禁止依赖 |
 |---|---|---|---|
 | **设计令牌真源** | `design/tokens.json` | 无 | 任意代码模块 |
-| **UI 元件与页面** | `windows/app/src/components/**`、`app/Sources/{Dashboard*,Popover*,*Sheet,*View}.swift` | `state/`、`types/`、`audio/`、`components/ui/` | 直接调用 `@tauri-apps/api`、绕过 `bridge/` 或 `RustCoreBridge` |
-| **应用状态与桥接** | `windows/app/src/state/**`、`src/bridge/**`、`app/Sources/{ShieldViewModel*,*Store,SpaceTransition}.swift` | `types/`、`bridge/`、`audio/` | `components/**`（严禁状态层反向依赖视图层） |
+| **UI 元件与页面** | `windows/app/src/components/**`、`app/Sources/{Design,Console,Gallery,Modals,Shell}/` | `state/`、`types/`、`audio/`、`components/ui/` | 直接调用 `@tauri-apps/api`、绕过 `bridge/` 或 `RustCoreBridge` |
+| **应用状态与桥接** | `windows/app/src/state/**`、`src/bridge/**`、`app/Sources/State/`、`app/Sources/Shell/{RustCoreBridge,CoreWorkerClient}.swift` | `types/`、`bridge/`、`audio/` | `components/**`（严禁状态层反向依赖视图层） |
 | **领域类型** | `windows/app/src/types/**` | 仅 `types/` 内部无环依赖 | `state/`、`bridge/`、`components/` |
-| **Rust 核心领域** | `core/src/*.rs`（排除 `platform/`、`ffi*`） | `core` 内部模块、`platform` 适配接口 | 严禁在领域逻辑中散落未封装的平台原语（Windows 差异收敛于 `core/src/platform/windows/`） |
+| **Rust 核心领域** | `core/src/{gate,purity,spaces,runtime,sys}/`（排除 `platform/`、`sys/ffi*`） | `core` 内部模块、`platform` 适配接口 | 严禁在领域逻辑中散落未封装的平台原语（Windows 差异收敛于 `core/src/platform/windows/`） |
 | **平台与浏览器沙箱** | `browser/Sources/`、`windows/aegis/`、`windows/firewall-svc/`、`core/src/platform/` | `core` 协议与共享存储契约 | UI 框架或直接修改其他平台实现 |
 
 ## 3. 平台差异收敛策略

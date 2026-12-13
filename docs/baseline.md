@@ -1,4 +1,4 @@
-# Claude Shield 性能与工程基线（v6.2.1 → v7.0.0）
+# Claude Shield 性能与工程基线（v6.2.1 → v7.1.0）
 
 > 记录升级前（`v6.2.1` / commit `04a3d6d`）与升级后（`v7.0.0`）的实测数据；无 Windows 真机运行项注明估算来源（GitHub Actions `windows-latest` 日志与发布产物）。性能预算由 [`perf/budget.json`](../perf/budget.json) 在 CI 强制门禁。
 
@@ -25,12 +25,13 @@
 
 ## 3. 质量、测试与依赖规模
 
-| 维度 | v6.2.1 基线 | v7.0.0 |
-|---|---:|---:|
-| 生产代码总量（非冻结） | ~116,489 LOC | 120,114 LOC（含新增测试、架构守卫与发布自动化） |
-| 自动化测试通过数 | 356 项全绿 | **363 项全绿**（core 260 + Win-FW 4 + Win-Aegis 55 + Win-UI 27 + Win-Tauri 14 + Mobile-FFI 1 + Aegis sh 2） |
-| Lint / Typecheck 错误与警告 | 0 errors / 0 warnings | **0 errors / 0 warnings**（新增分层/防循环/禁空 catch/令牌对齐/性能预算门禁） |
-| `audit-slop.py` 基线棘轮 | 219 项，L1 15/100 | **219 项（0 new / 0 worsened）**，L1 **20/100** |
-| 前端直接依赖（prod / dev） | 5 / 20 | **5 / 20**（生产包树摇剔除 691 行 `mockAdapter`） |
-| Rust 锁文件包总数（core / win-fw / win-aegis / tauri / mobile） | 152 / 45 / 54 / 486 / 173 | **152 / 45 / 54 / 486 / 173**（工具链锁定 Rust `1.100.1`） |
-| 九景原画素材总大小（9 × 1024×640 JPEG） | 2,566,043 B（2.45 MiB） | **1,189,482 B（1.13 MiB，-53.6%）** |
+| 维度 | v6.2.1 基线 | v7.0.0 / v7.0.1 | v7.1.0（零基线债） |
+|---|---:|---:|---:|
+| 生产代码总量（非冻结） | ~116,489 LOC | 120,114 LOC | 精简 `-666` 行守卫代码与冗余注释 |
+| 自动化测试通过数 | 356 项全绿 | **363 项全绿** | **363 项全绿**（core 260 + Win-FW 4 + Win-Aegis 55 + Win-UI 27 + Win-Tauri 14 + Mobile-FFI 1 + Aegis sh 2） |
+| Lint / Typecheck 错误与警告 | 0 errors / 0 warnings | **0 errors / 0 warnings** | **0 errors / 0 warnings**（全部 46 项守卫规则保留） |
+| `audit-slop.py` 基线棘轮 | 219 项，L1 15/100 | 219 项（0 new），L1 20/100 | **0 项（219 → 0 彻底归零）**，L1 **35/100**（boundaries 15/20） |
+| 前端直接依赖（prod / dev） | 5 / 20 | 5 / 20 | **5 / 20**（生产包树摇剔除 `mockAdapter`） |
+| Rust 锁文件包总数（core / win-fw / win-aegis / tauri / mobile） | 152 / 45 / 54 / 486 / 173 | 152 / 45 / 54 / 486 / 173 | **152 / 45 / 54 / 486 / 173**（工具链锁定 Rust `1.100.1`） |
+| 目录平坦度（每目录源文件上限 < 20） | `core/src` 66 · `app/Sources` 72 | `core/src` 66 · `app/Sources` 72 | **`core/src` ≤ 14/dir（5 领域子目录） · `app/Sources` ≤ 15/dir（6 领域子目录）** |
+| 九景原画素材总大小（9 × 1024×640 JPEG） | 2,566,043 B（2.45 MiB） | 1,189,482 B（-53.6%） | **1,189,482 B（1.13 MiB，-53.6%）** |
