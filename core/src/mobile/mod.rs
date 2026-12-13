@@ -311,11 +311,11 @@ impl MobileDataStore {
         let shared_with: Option<String> = if clean_ip.is_empty() {
             None
         } else {
-            let peers: Vec<String> = store
+            let peers: Vec<&str> = store
                 .spaces
                 .iter()
                 .filter(|s| s.expected_ip == clean_ip && Some(&s.id) != target_id.as_ref())
-                .map(|s| s.name.clone())
+                .map(|s| s.name.as_str())
                 .collect();
             if peers.is_empty() { None } else { Some(peers.join("、")) }
         };

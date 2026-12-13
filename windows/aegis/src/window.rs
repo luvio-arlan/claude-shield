@@ -177,7 +177,7 @@ impl TabDeck {
                 if tab.title.is_empty() {
                     text(store.ui_language, NEW_TAB[0], NEW_TAB[1]).into()
                 } else {
-                    tab.title.clone()
+                    tab.title.to_owned()
                 }
             })
             .unwrap_or_else(|| "Aegis".to_string());
@@ -186,27 +186,28 @@ impl TabDeck {
         let space_name = guard
             .runtime
             .as_ref()
-            .map(|r| r.identity.profile_name.clone())
+            .map(|r| r.identity.profile_name.to_owned())
             .unwrap_or_else(|| text(store.ui_language, "主力空间", "Primary space").into());
         let space_color = guard
             .runtime
             .as_ref()
-            .map(|r| r.identity.profile_color.clone())
+            .map(|r| r.identity.profile_color.to_owned())
             .unwrap_or_else(|| "amber".to_string());
 
         let tab_summaries = self
             .tabs
             .iter()
             .map(|t| {
-                let u = t.url.clone().unwrap_or_default();
+                let url = t.url.as_deref().unwrap_or_default();
+                let is_bookmarked = !url.is_empty() && store.is_bookmarked(url);
                 ChromeTabSummary {
                     id: t.id,
-                    title: t.title.clone(),
-                    url: u.clone(),
+                    title: t.title.to_owned(),
+                    url: url.to_owned(),
                     is_loading: t.is_loading,
                     is_active: Some(t.id) == self.active_id,
                     is_secure: t.is_secure(),
-                    is_bookmarked: !u.is_empty() && store.is_bookmarked(&u),
+                    is_bookmarked,
                     can_go_back: t.can_go_back,
                     can_go_forward: t.can_go_forward,
                 }
@@ -433,8 +434,8 @@ pub mod win_shell {
         if initial_urls.is_empty() {
             deck.open_tab(None, true);
         } else {
-            for (idx, u) in initial_urls.iter().enumerate() {
-                deck.open_tab(Some(u.clone()), idx == 0);
+            for (idx, u) in initial_urls.into_iter().enumerate() {
+                deck.open_tab(Some(u), idx == 0);
             }
         }
 

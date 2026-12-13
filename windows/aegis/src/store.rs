@@ -345,7 +345,7 @@ impl AegisStore {
                 snap.favorites
             };
             self.bookmarks = snap.bookmarks;
-            self.bookmark_urls = self.bookmarks.iter().map(|b| b.url.clone()).collect();
+            self.bookmark_urls = self.bookmarks.iter().map(|b| b.url.to_owned()).collect();
             self.history = snap.history;
             self.history.truncate(MAX_HISTORY_ENTRIES);
             if self.language_changed_before_load {
@@ -355,7 +355,7 @@ impl AegisStore {
         }
 
         // Merge early in-memory changes made while disk load was still in flight.
-        let early_hist: HashSet<String> = self.history.iter().map(|h| h.url.clone()).collect();
+        let early_hist: HashSet<String> = self.history.iter().map(|h| h.url.to_owned()).collect();
         for item in snap.history {
             if !early_hist.contains(&item.url) {
                 self.history.push(item);
@@ -363,13 +363,13 @@ impl AegisStore {
         }
         self.history.truncate(MAX_HISTORY_ENTRIES);
 
-        let early_bm: HashSet<String> = self.bookmarks.iter().map(|b| b.url.clone()).collect();
+        let early_bm: HashSet<String> = self.bookmarks.iter().map(|b| b.url.to_owned()).collect();
         for bm in snap.bookmarks {
             if !early_bm.contains(&bm.url) {
                 self.bookmarks.push(bm);
             }
         }
-        self.bookmark_urls = self.bookmarks.iter().map(|b| b.url.clone()).collect();
+        self.bookmark_urls = self.bookmarks.iter().map(|b| b.url.to_owned()).collect();
 
         if self.favorites == Self::default_favorites() && !snap.favorites.is_empty() {
             self.favorites = snap.favorites;

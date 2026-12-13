@@ -63,10 +63,7 @@ impl Engine {
                             } => {
                                 let observed_ms = core::exit_lease::current_unix_ms();
                                 let lease_epoch = core::exit_lease::current_lease_epoch();
-                                let audit_cfg = cfg.clone();
-                                let defenses = tokio::task::spawn_blocking(move || {
-                                    guard::audit_local_defenses(&audit_cfg)
-                                });
+                                let defenses = spawn_defenses_audit(&cfg);
                                 let net = if light {
                                     pool.probe_light_preemptible(
                                         &cfg,
@@ -127,7 +124,10 @@ impl Engine {
         }
     }
     pub fn cached(&self) -> CachedSnapshotPayload {
-        self.cache.lock().map(|g| g.clone()).unwrap_or_default()
+        match self.cache.lock() {
+            Ok(g) => g.clone(),
+            Err(_) => CachedSnapshotPayload::default(),
+        }
     }
     pub async fn telemetry(
         &self,
@@ -246,6 +246,13 @@ pub async fn launch_desktop(
         guard::spawn_hardened_claude_desktop(&cfg, ip.as_deref())
     })
     .await
+}
+
+fn spawn_defenses_audit(
+    cfg: &core::config::ShieldConfig,
+) -> tokio::task::JoinHandle<guard::LocalDefenseAudit> {
+    let audit_cfg = cfg.clone();
+    tokio::task::spawn_blocking(move || guard::audit_local_defenses(&audit_cfg))
 }
 
 fn persist_telemetry_async(

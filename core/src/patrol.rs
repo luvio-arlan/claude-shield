@@ -216,9 +216,7 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
         }
     }
 
-    for f in &defenses.usage.findings {
-        alerts.push(f.title.clone());
-    }
+    alerts.extend(defenses.usage.findings.iter().map(|f| f.title.to_owned()));
     let ai_driven = defenses.usage.orchestrated_pids();
     if auto_kill && defenses.usage.strict && !ai_driven.is_empty() {
         let cfg_blk = cfg.clone();

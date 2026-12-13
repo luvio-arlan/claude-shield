@@ -169,7 +169,11 @@ pub fn same_region_candidates(country: &str, current: &str, candidates: &[NodeCa
         .filter(|c| c.name != current && !is_pseudo_node(&c.name))
         .filter_map(|c| {
             let rep = node_reputation::lookup(reputation, &c.name);
-            let region = rep.map(|r| r.country.clone()).or_else(|| region_from_name(&c.name))?;
+            let region_cow = match rep {
+                Some(r) => std::borrow::Cow::Borrowed(r.country.as_str()),
+                None => std::borrow::Cow::Owned(region_from_name(&c.name)?),
+            };
+            let region: &str = region_cow.as_ref();
             if region != country {
                 return None;
             }
@@ -210,19 +214,16 @@ pub(crate) fn load_history(cfg: &ShieldConfig) -> HashMap<String, SwitchHistory>
     fs::read_to_string(cfg.config_dir.join(HISTORY_FILE)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
+fn prune_history_entry(k: &str, h: &SwitchHistory, now: i64) -> (String, SwitchHistory) {
+    let switches = h.switches.iter().copied().filter(|&t| now - t < DAY_SECS).collect();
+    (k.to_owned(), SwitchHistory { switches, last_notify: h.last_notify })
+}
+
 pub(crate) fn save_history(cfg: &ShieldConfig, all: &HashMap<String, SwitchHistory>) {
     let now = crate::shield_events::now_ts();
     let pruned: HashMap<String, SwitchHistory> = all
         .iter()
-        .map(|(k, h)| {
-            let switches = h
-                .switches
-                .iter()
-                .copied()
-                .filter(|&t| now - t < DAY_SECS)
-                .collect();
-            (k.clone(), SwitchHistory { switches, last_notify: h.last_notify })
-        })
+        .map(|(k, h)| prune_history_entry(k, h, now))
         .collect();
     let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
     if let Ok(json) = serde_json::to_string(&pruned) {
@@ -265,6 +266,10 @@ pub struct NodeSwitchPlan {
 
 pub const MAX_PROBES: usize = 12;
 
+fn as_untimed_candidate(c: &NodeCandidate) -> NodeCandidate {
+    NodeCandidate { name: c.name.clone(), delay_ms: Some(1) }
+}
+
 fn none_plan(msg: &str) -> NodeSwitchPlan {
     NodeSwitchPlan { action: "none".into(), trigger: None, target: None, target_delay_ms: None, message: msg.into(), probe_names: Vec::new() }
 }
@@ -287,7 +292,7 @@ fn decide_unthrottled(input: &PlanInput, trigger: Option<Trigger>, history: &Swi
     };
     if input.stage == "check" {
         // Region filter only (delays unknown yet): pretend every node answered so nothing is dropped for timing.
-        let untimed: Vec<NodeCandidate> = input.candidates.iter().map(|c| NodeCandidate { name: c.name.clone(), delay_ms: Some(1) }).collect();
+        let untimed: Vec<NodeCandidate> = input.candidates.iter().map(as_untimed_candidate).collect();
         let names: Vec<String> = same_region_candidates(country, &input.current, &untimed, reputation).into_iter().take(MAX_PROBES).map(|c| c.name).collect();
         return NodeSwitchPlan { action: "probe".into(), trigger: Some(trigger.kind.into()), target: None, target_delay_ms: None, message: trigger.text, probe_names: names };
     }

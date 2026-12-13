@@ -318,6 +318,10 @@ pub fn sync_primary_on_setup(
     save_profiles(cfg, &store).is_ok()
 }
 
+fn profile_net_tuple(p: &IdentityProfile) -> (String, u16, String) {
+    (p.expected_ip.clone(), p.proxy_port, p.target_tz.clone())
+}
+
 pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileActionOutcome {
     let (_lock, mut store) = match locked_profiles(cfg) {
         Ok(locked) => locked,
@@ -368,18 +372,21 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
         .map(String::from);
 
     let shared_with: Option<String> = {
-        let peers: Vec<String> = store
+        let peers: Vec<&str> = store
             .profiles
             .iter()
             .filter(|p| p.expected_ip == clean_ip && Some(&p.id) != target_id.as_ref())
-            .map(|p| p.name.clone())
+            .map(|p| p.name.as_str())
             .collect();
         if peers.is_empty() { None } else { Some(peers.join("、")) }
     };
     let clean_binding = |v: &Option<String>| v.as_ref().map(|s| s.trim().chars().take(128).collect::<String>());
     let (new_group, new_node) = (clean_binding(&input.mihomo_group), clean_binding(&input.mihomo_node));
 
-    let before_net = target_id.as_ref().and_then(|id| store.profiles.iter().find(|p| &p.id == id)).map(|p| (p.expected_ip.clone(), p.proxy_port, p.target_tz.clone()));
+    let before_net = target_id
+        .as_ref()
+        .and_then(|id| store.profiles.iter().find(|p| &p.id == id))
+        .map(profile_net_tuple);
     let (is_update, saved_profile) = if let Some(ref existing_id) = target_id {
         if let Some(existing) = store.profiles.iter_mut().find(|p| &p.id == existing_id) {
             existing.name = name;

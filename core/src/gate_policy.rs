@@ -45,22 +45,22 @@ pub(crate) fn push_audit(log: &std::sync::Mutex<VecDeque<RawAuditEntry>>, cap: u
     }
 }
 
+fn raw_to_audit_entry(e: &RawAuditEntry) -> GateAuditEntry {
+    GateAuditEntry {
+        timestamp: Local
+            .timestamp_opt(e.unix_secs, 0)
+            .single()
+            .map(|dt| dt.format("%H:%M:%S").to_string())
+            .unwrap_or_default(),
+        host: e.host.clone(),
+        port: e.port,
+        proto: e.proto.to_string(),
+        action: e.action.to_string(),
+    }
+}
+
 pub(crate) fn format_recent_audit(q: &VecDeque<RawAuditEntry>, limit: usize) -> Vec<GateAuditEntry> {
-    q.iter()
-        .rev()
-        .take(limit)
-        .map(|e| GateAuditEntry {
-            timestamp: Local
-                .timestamp_opt(e.unix_secs, 0)
-                .single()
-                .map(|dt| dt.format("%H:%M:%S").to_string())
-                .unwrap_or_default(),
-            host: e.host.clone(),
-            port: e.port,
-            proto: e.proto.to_string(),
-            action: e.action.to_string(),
-        })
-        .collect()
+    q.iter().rev().take(limit).map(raw_to_audit_entry).collect()
 }
 
 pub(crate) fn format_mode_state_line(boot: &str, mode: GateMode, reason: Option<&str>) -> String {

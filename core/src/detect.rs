@@ -65,10 +65,10 @@ pub fn find_real_claude_cli(home: &Path) -> Option<String> {
         home.join(".bun/bin/claude").to_string_lossy().to_string(),
         home.join(".claude/local/claude").to_string_lossy().to_string(),
     ];
-    for c in &common {
-        let p = Path::new(c);
+    for c in common {
+        let p = Path::new(&c);
         if is_exec_and_not_shield(p) {
-            return Some(c.clone());
+            return Some(c);
         }
     }
 

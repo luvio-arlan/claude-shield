@@ -331,6 +331,73 @@ fn enforce(
     Ok((status, incident))
 }
 
+async fn freeze_gate_for_route_change(app: &AppHandle, cfg: &ShieldConfig) {
+    let cfg = cfg.clone();
+    // Trip first: no Claude byte rides the changed route until a fresh probe verifies it.
+    let held = blocking(move || {
+        claude_shield_core::exit_lease::invalidate_verified_exit_lease(&cfg);
+        if gate_ipc::query_gate_status_brief(&cfg).mode == "open" {
+            control(&cfg, "freeze_sleep", "exit_verifying").ok()
+        } else {
+            None
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(status) = held {
+        let _ = app.emit("gate-updated", &status);
+    }
+}
+
+async fn handle_breach_alert(
+    app: &AppHandle,
+    cfg: &ShieldConfig,
+    reason: &'static str,
+    t: TelemetryJson,
+) {
+    if AUTO_KILL_ON_BREACH.load(Ordering::Acquire) {
+        let kill_cfg = cfg.clone();
+        let _ = blocking(move || guard::kill_claude_sessions(&kill_cfg, false)).await;
+    }
+    let message = match reason {
+        "unprotected_process" => "检测到未受保护的 Claude 进程",
+        "blocked_region" => "出口地区不受支持",
+        _ => "出口 IP 与白名单不一致",
+    };
+    let _ = app.emit("protection-alert", message);
+    let last = std::fs::read_to_string(cfg.config_dir.join("last_launch_ip"))
+        .ok()
+        .map(|s| s.trim().to_owned());
+    let changed = last.as_ref().is_some_and(|ip| *ip != t.proxy.ip);
+    let _ = window_open_launch_guard(
+        app.clone(),
+        LaunchGuardContext {
+            current_ip: t.proxy.ip,
+            last_launch_ip: last,
+            expected_ip: t.expected_ip,
+            tun_ip: t.tun.ip,
+            gate_ok: false,
+            gate_error: Some(message.into()),
+            claude_loc: t.claude_edge.loc,
+            purity: None,
+            ip_changed_from_last: changed,
+            purity_below_threshold: false,
+            threshold: 78,
+        },
+    )
+    .await;
+}
+
+fn spawn_periodic_purity(app: &AppHandle) {
+    let app_p = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let report = purity::run_purity_audit(&config()).await;
+        app_p.state::<Engine>().store_purity(&report);
+        let _ = app_p.emit("purity-updated", &report);
+    });
+}
+
 pub fn start(app: AppHandle) {
     spawn_gate_watch(app.clone());
     spawn_selection_watch();
@@ -374,22 +441,7 @@ pub fn start(app: AppHandle) {
                 grace = Some(now + Duration::from_secs(12));
                 consecutive_unreachable = 0;
                 emit_phase(&app, &mut last_phase, "settling");
-                let cfg = cfg.clone();
-                // Trip first: no Claude byte rides the changed route until a fresh probe verifies it.
-                let held = blocking(move || {
-                    claude_shield_core::exit_lease::invalidate_verified_exit_lease(&cfg);
-                    if gate_ipc::query_gate_status_brief(&cfg).mode == "open" {
-                        control(&cfg, "freeze_sleep", "exit_verifying").ok()
-                    } else {
-                        None
-                    }
-                })
-                .await
-                .ok()
-                .flatten();
-                if let Some(status) = held {
-                    let _ = app.emit("gate-updated", &status);
-                }
+                freeze_gate_for_route_change(&app, &cfg).await;
             }
             if cfg.is_ip_configured() && cfg.gate_enabled {
                 let _ = blocking(|| gate_ipc::ensure_gate_daemon_started(&config())).await;
@@ -466,38 +518,7 @@ pub fn start(app: AppHandle) {
                         let _ = app.emit("gate-updated", &status);
                         let alert = incident.filter(|_| active(&t));
                         if let Some(reason) = alert.filter(|r| Some(*r) != last_alert) {
-                            if AUTO_KILL_ON_BREACH.load(Ordering::Acquire) {
-                                let kill_cfg = cfg.clone();
-                                let _ = blocking(move || guard::kill_claude_sessions(&kill_cfg, false)).await;
-                            }
-                            let message = match reason {
-                                "unprotected_process" => "检测到未受保护的 Claude 进程",
-                                "blocked_region" => "出口地区不受支持",
-                                _ => "出口 IP 与白名单不一致",
-                            };
-                            let _ = app.emit("protection-alert", message);
-                            let last =
-                                std::fs::read_to_string(cfg.config_dir.join("last_launch_ip"))
-                                    .ok()
-                                    .map(|s| s.trim().to_owned());
-                            let changed = last.as_ref().is_some_and(|ip| *ip != t.proxy.ip);
-                            let _ = window_open_launch_guard(
-                                app.clone(),
-                                LaunchGuardContext {
-                                    current_ip: t.proxy.ip,
-                                    last_launch_ip: last,
-                                    expected_ip: t.expected_ip,
-                                    tun_ip: t.tun.ip,
-                                    gate_ok: false,
-                                    gate_error: Some(message.into()),
-                                    claude_loc: t.claude_edge.loc,
-                                    purity: None,
-                                    ip_changed_from_last: changed,
-                                    purity_below_threshold: false,
-                                    threshold: 78,
-                                },
-                            )
-                            .await;
+                            handle_breach_alert(&app, &cfg, reason, t).await;
                         }
                         last_alert = alert;
                         // Periodic 4-hour background purity check when exit is healthy.
@@ -506,12 +527,7 @@ pub fn start(app: AppHandle) {
                                 .is_none_or(|p| p.elapsed() >= Duration::from_secs(4 * 3600))
                         {
                             last_purity_check = Some(std::time::Instant::now());
-                            let app_p = app.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let report = purity::run_purity_audit(&config()).await;
-                                app_p.state::<Engine>().store_purity(&report);
-                                let _ = app_p.emit("purity-updated", &report);
-                            });
+                            spawn_periodic_purity(&app);
                         }
                     }
                 }

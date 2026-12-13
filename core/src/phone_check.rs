@@ -303,6 +303,26 @@ fn is_current(generation: u64) -> bool {
     state().lock().map(|s| s.generation == generation).unwrap_or(false)
 }
 
+fn spawn_phone_conn(
+    stream: TcpStream,
+    generation: u64,
+    cfg: &ShieldConfig,
+    active: &Arc<AtomicUsize>,
+) {
+    active.fetch_add(1, Ordering::AcqRel);
+    let active_c = Arc::clone(active);
+    let cfg_c = cfg.clone();
+    let spawned = std::thread::Builder::new()
+        .name("shield-phone-conn".into())
+        .spawn(move || {
+            let _ = handle(stream, generation, &cfg_c);
+            active_c.fetch_sub(1, Ordering::AcqRel);
+        });
+    if spawned.is_err() {
+        active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn serve(listener: TcpListener, generation: u64, deadline: Instant, cfg: &ShieldConfig) {
     let active = Arc::new(AtomicUsize::new(0));
     let mut consecutive_errs = 0u32;
@@ -314,18 +334,7 @@ fn serve(listener: TcpListener, generation: u64, deadline: Instant, cfg: &Shield
                     drop(stream);
                     continue;
                 }
-                active.fetch_add(1, Ordering::AcqRel);
-                let active_c = Arc::clone(&active);
-                let cfg_c = cfg.clone();
-                let spawned = std::thread::Builder::new()
-                    .name("shield-phone-conn".into())
-                    .spawn(move || {
-                        let _ = handle(stream, generation, &cfg_c);
-                        active_c.fetch_sub(1, Ordering::AcqRel);
-                    });
-                if spawned.is_err() {
-                    active.fetch_sub(1, Ordering::AcqRel);
-                }
+                spawn_phone_conn(stream, generation, cfg, &active);
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
             Err(_) => {

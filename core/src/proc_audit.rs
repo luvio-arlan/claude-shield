@@ -580,104 +580,117 @@ mod macos {
             };
 
             if is_claude_desktop_exec(exec_path) {
-                let pid_str = pid.to_string();
-                out.desktop_pids.push(pid_str.clone());
-                let (proxy_ok, bypass_ok, quic_ok, webrtc_ok) =
-                    if let Some(len) = read_raw_procargs2(pid, raw_args_buf) {
-                        if let Some((args, envp)) = parse_procargs2(&raw_args_buf[..len]) {
-                            let no_proxy_safe = !has_dangerous_no_proxy_env(&envp);
-                            let env_proxy_ok = envp.is_empty()
-                                || audit_proxy_env_entries_ports(&envp, allowed_ports).is_ok();
-                            (
-                                args.iter().any(|a| expected_flags.iter().any(|f| f == a))
-                                    && env_proxy_ok,
-                                args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>")
-                                    && no_proxy_safe,
-                                args.iter().any(|a| a == "--disable-quic"),
-                                args.iter().any(|a| {
-                                    a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
-                                }),
-                            )
-                        } else {
-                            (false, false, false, false)
-                        }
-                    } else {
-                        (false, false, false, false)
-                    };
-
-                let this_unprotected = !(proxy_ok && bypass_ok && quic_ok && webrtc_ok);
-                if out.desktop_pid.is_none() || this_unprotected {
-                    out.desktop_pid = Some(pid_str);
-                }
-                out.desktop_proxy_bound &= proxy_ok;
-                out.desktop_bypass_locked &= bypass_ok;
-                out.desktop_quic_disabled &= quic_ok;
-                out.desktop_webrtc_locked &= webrtc_ok;
+                audit_desktop_pid(pid, raw_args_buf, &expected_flags, allowed_ports, &mut out);
                 continue;
             }
 
             if !is_candidate_cli_comm(exec_path) {
                 continue;
             }
-
-            let Some(len) = read_raw_procargs2(pid, raw_args_buf) else {
-                continue;
-            };
-            let slice = &raw_args_buf[..len];
-
-            // Fast zero-allocation pre-filter over argv ONLY (never envp) for generic `node`/`bun`.
-            // Matches both `@anthropic-ai/claude-code` and symlinked npm/Homebrew `/.../claude` wrappers.
-            let base = exec_path.rsplit('/').next().unwrap_or(exec_path);
-            if matches!(base, "node" | "bun") {
-                let argv_raw = raw_procargs_argv_slice(slice);
-                if !raw_procargs_contains_ascii(argv_raw, b"claude-code")
-                    && !raw_procargs_contains_ascii(argv_raw, b"/claude")
-                    && !raw_procargs_contains_ascii(argv_raw, b"\0claude\0")
-                {
-                    continue;
-                }
-            }
-
-            let Some((args, envp)) = parse_procargs2(slice) else {
-                continue;
-            };
-            if !is_genuine_claude_cli_args(exec_path, &args) {
-                continue;
-            }
-            let pid_str = pid.to_string();
-            if !envp.is_empty() && is_custom_gateway_cli_env(&envp) {
-                continue;
-            }
-            out.active_cli_pids.push(pid_str.clone());
-            if !envp.is_empty() && crate::usage_guard::is_subscription_headless(&args, &envp) {
-                out.headless_cli_pids.push(pid_str.clone());
-            }
-            // Empty envp on macOS indicates a transient mid-execve / exiting / setproctitle-truncated
-            // kernel buffer rather than an intentionally stripped process; skip to avoid false kills.
-            if envp.is_empty() {
-                continue;
-            }
-            if let Err(reason) = audit_proxy_env_entries_ports(&envp, allowed_ports) {
-                let proc_label = if matches!(base, "node" | "bun") {
-                    format!("{}/claude-code", base)
-                } else {
-                    let argv0_base = args
-                        .first()
-                        .map(|a| a.rsplit('/').next().unwrap_or(a.as_str()))
-                        .unwrap_or("");
-                    if !argv0_base.is_empty() && argv0_base != base {
-                        format!("{}[{}]", base, argv0_base)
-                    } else {
-                        base.to_string()
-                    }
-                };
-                out.unprotected_cli_pids.push(pid_str.clone());
-                out.unprotected_cli_details
-                    .push(format!("#{} {} ({})", pid_str, proc_label, reason));
-            }
+            audit_cli_pid(pid, exec_path, raw_args_buf, allowed_ports, &mut out);
         }
 
         out
+    }
+
+    fn audit_desktop_pid(
+        pid: i32,
+        raw_args_buf: &mut Vec<u8>,
+        expected_flags: &[String],
+        allowed_ports: &[u16],
+        out: &mut ClaudeProcessInspection,
+    ) {
+        let pid_str = pid.to_string();
+        out.desktop_pids.push(pid_str.clone());
+        let (proxy_ok, bypass_ok, quic_ok, webrtc_ok) =
+            if let Some(len) = read_raw_procargs2(pid, raw_args_buf) {
+                if let Some((args, envp)) = parse_procargs2(&raw_args_buf[..len]) {
+                    let no_proxy_safe = !has_dangerous_no_proxy_env(&envp);
+                    let env_proxy_ok =
+                        envp.is_empty() || audit_proxy_env_entries_ports(&envp, allowed_ports).is_ok();
+                    (
+                        args.iter().any(|a| expected_flags.iter().any(|f| f == a)) && env_proxy_ok,
+                        args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>") && no_proxy_safe,
+                        args.iter().any(|a| a == "--disable-quic"),
+                        args.iter().any(|a| {
+                            a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+                        }),
+                    )
+                } else {
+                    (false, false, false, false)
+                }
+            } else {
+                (false, false, false, false)
+            };
+
+        let this_unprotected = !(proxy_ok && bypass_ok && quic_ok && webrtc_ok);
+        if out.desktop_pid.is_none() || this_unprotected {
+            out.desktop_pid = Some(pid_str);
+        }
+        out.desktop_proxy_bound &= proxy_ok;
+        out.desktop_bypass_locked &= bypass_ok;
+        out.desktop_quic_disabled &= quic_ok;
+        out.desktop_webrtc_locked &= webrtc_ok;
+    }
+
+    fn audit_cli_pid(
+        pid: i32,
+        exec_path: &str,
+        raw_args_buf: &mut Vec<u8>,
+        allowed_ports: &[u16],
+        out: &mut ClaudeProcessInspection,
+    ) {
+        let Some(len) = read_raw_procargs2(pid, raw_args_buf) else {
+            return;
+        };
+        let slice = &raw_args_buf[..len];
+        let base = exec_path.rsplit('/').next().unwrap_or(exec_path);
+        if matches!(base, "node" | "bun") {
+            let argv_raw = raw_procargs_argv_slice(slice);
+            if !raw_procargs_contains_ascii(argv_raw, b"claude-code")
+                && !raw_procargs_contains_ascii(argv_raw, b"/claude")
+                && !raw_procargs_contains_ascii(argv_raw, b"\0claude\0")
+            {
+                return;
+            }
+        }
+        let Some((args, envp)) = parse_procargs2(slice) else {
+            return;
+        };
+        if !is_genuine_claude_cli_args(exec_path, &args) {
+            return;
+        }
+        let pid_str = pid.to_string();
+        if !envp.is_empty() && is_custom_gateway_cli_env(&envp) {
+            return;
+        }
+        out.active_cli_pids.push(pid_str.clone());
+        if !envp.is_empty() && crate::usage_guard::is_subscription_headless(&args, &envp) {
+            out.headless_cli_pids.push(pid_str.clone());
+        }
+        // Empty envp on macOS indicates a transient mid-execve / exiting / setproctitle-truncated
+        // kernel buffer rather than an intentionally stripped process; skip to avoid false kills.
+        if envp.is_empty() {
+            return;
+        }
+        if let Err(reason) = audit_proxy_env_entries_ports(&envp, allowed_ports) {
+            let proc_label = if matches!(base, "node" | "bun") {
+                format!("{}/claude-code", base)
+            } else {
+                let argv0_base = args
+                    .first()
+                    .map(|a| a.rsplit('/').next().unwrap_or(a.as_str()))
+                    .unwrap_or("");
+                if !argv0_base.is_empty() && argv0_base != base {
+                    format!("{}[{}]", base, argv0_base)
+                } else {
+                    base.to_string()
+                }
+            };
+            out.unprotected_cli_pids.push(pid_str.clone());
+            out.unprotected_cli_details
+                .push(format!("#{} {} ({})", pid_str, proc_label, reason));
+        }
     }
 
     /// Verify whether a running Claude Desktop PID matches the active space's `--user-data-dir`
