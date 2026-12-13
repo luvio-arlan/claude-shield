@@ -6,6 +6,7 @@ struct DashboardGallerySection: View {
     @ObservedObject private var wardrobe = GuardianCardWardrobe.shared
     let holderLabel: String
     let wide: Bool
+    var contentWidth: CGFloat = 860
     let palette: ShieldPalette
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -68,7 +69,11 @@ struct DashboardGallerySection: View {
     private var obsidianExhibitionVault: some View {
         let unlocked = tier.power >= edition.minPower
         let wearing = unlocked && wardrobe.isWearing(edition.level, tier: tier)
-        let cardW: CGFloat = wide ? 392 : 336
+        let spacious = contentWidth >= 820
+        let cardW: CGFloat = wide ? (spacious ? 388 : 332) : 336
+        let hPad: CGFloat = wide ? (spacious ? 30 : 22) : 20
+        let vPad: CGFloat = wide ? (spacious ? 28 : 22) : 20
+        let colGap: CGFloat = spacious ? 30 : 22
 
         return ZStack {
             // Deep obsidian velvet exhibition cabinet (stays obsidian even in light mode for gallery contrast)
@@ -114,7 +119,7 @@ struct DashboardGallerySection: View {
 
             Group {
                 if wide {
-                    HStack(alignment: .center, spacing: 32) {
+                    HStack(alignment: .center, spacing: colGap) {
                         cardPedestal(cardW: cardW, unlocked: unlocked)
                         obsidianPlaque(unlocked: unlocked, wearing: wearing)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -127,8 +132,8 @@ struct DashboardGallerySection: View {
                     }
                 }
             }
-            .padding(.horizontal, wide ? 30 : 22)
-            .padding(.vertical, wide ? 28 : 22)
+            .padding(.horizontal, hPad)
+            .padding(.vertical, vPad)
         }
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -262,69 +267,30 @@ struct DashboardGallerySection: View {
                 .padding(.vertical, 16)
 
             if unlocked {
-                HStack(spacing: 10) {
-                    if wearing && wardrobe.followsLevel {
-                        HStack(spacing: 6) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(finish.rimAccent)
-                            Text("当前自动跟随最高等级")
-                                .font(ShieldType.captionMedium)
-                                .foregroundColor(mutedInk)
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 34)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.07)))
-                    } else if !wearing {
-                        Button {
-                            ShieldSoundEngine.shared.play(.equipChime)
-                            withAnimation(ShieldMotion.snappySpring) { wardrobe.equip(edition.level, tier: tier) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text("佩戴此卡面")
-                                    .font(.system(size: 13, weight: .semibold))
-                            }
-                            .foregroundColor(Color(red: 0.08, green: 0.09, blue: 0.11))
-                            .padding(.horizontal, 16)
-                            .frame(height: 34)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(LinearGradient(colors: [Color(red: 0.97, green: 0.96, blue: 0.94), Color(red: 0.88, green: 0.87, blue: 0.84)], startPoint: .top, endPoint: .bottom))
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(ShieldTonalPressStyle())
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        unlockedActionControls(wearing: wearing, mutedInk: mutedInk)
+                        Spacer(minLength: 0)
                     }
-
-                    obsidianFlipButton
-
-                    if !wardrobe.followsLevel {
-                        Button {
-                            withAnimation(ShieldMotion.snappySpring) { wardrobe.equip(nil, tier: tier) }
-                        } label: {
-                            Text("跟随等级")
-                                .font(ShieldType.captionSemibold)
-                                .foregroundColor(mutedInk)
-                                .padding(.horizontal, 10)
-                                .frame(height: 34)
-                                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            unlockedPrimaryControl(wearing: wearing, mutedInk: mutedInk)
+                            obsidianFlipButton
                         }
-                        .buttonStyle(.plain)
-                        .help("以后晋升时自动换上最新卡面")
+                        if !wardrobe.followsLevel {
+                            followLevelButton(mutedInk: mutedInk)
+                        }
                     }
-                    Spacer(minLength: 0)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     let frac = min(1.0, Double(tier.power) / Double(max(1, edition.minPower)))
                     HStack {
-                        Text("近 30 天积分达 \(edition.minPower) 分解锁")
+                        Text("近 30 天积分达 \(formatInt(edition.minPower)) 分解锁")
                             .font(ShieldType.captionMedium)
                             .foregroundColor(mutedInk)
                         Spacer()
-                        Text("还差 \(max(0, edition.minPower - tier.power)) 分")
+                        Text("还差 \(formatInt(max(0, edition.minPower - tier.power))) 分")
                             .font(ShieldType.captionSemibold)
                             .foregroundColor(finish.rimAccent)
                             .monospacedDigit()
@@ -334,7 +300,7 @@ struct DashboardGallerySection: View {
                             Capsule().fill(Color.white.opacity(0.12))
                             Capsule()
                                 .fill(LinearGradient(colors: [finish.foilPrimary, finish.rimAccent], startPoint: .leading, endPoint: .trailing))
-                                .frame(width: max(6, g.size.width * CGFloat(frac)))
+                                .frame(width: min(g.size.width, max(6, g.size.width * CGFloat(frac))))
                         }
                     }
                     .frame(height: 5.5)
@@ -347,10 +313,12 @@ struct DashboardGallerySection: View {
             }
 
             HStack(spacing: 8) {
-                Text("当前第 \(tier.level) 级 · \(tier.title) · 近 30 天积分 \(tier.power)")
+                Text("当前第 \(tier.level) 级 · \(tier.title) · 近 30 天积分 \(formatInt(tier.power))")
                     .font(ShieldType.caption2Medium)
                     .foregroundColor(subtleInk)
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
                 Spacer(minLength: 4)
                 Image(systemName: "info.circle")
                     .font(.system(size: 12, weight: .medium))
@@ -359,6 +327,72 @@ struct DashboardGallerySection: View {
             }
             .padding(.top, 14)
         }
+    }
+
+    @ViewBuilder
+    private func unlockedActionControls(wearing: Bool, mutedInk: Color) -> some View {
+        unlockedPrimaryControl(wearing: wearing, mutedInk: mutedInk)
+        obsidianFlipButton
+        if !wardrobe.followsLevel {
+            followLevelButton(mutedInk: mutedInk)
+        }
+    }
+
+    @ViewBuilder
+    private func unlockedPrimaryControl(wearing: Bool, mutedInk: Color) -> some View {
+        if wearing && wardrobe.followsLevel {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(finish.rimAccent)
+                Text("当前自动跟随最高等级")
+                    .font(ShieldType.captionMedium)
+                    .foregroundColor(mutedInk)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.07)))
+            .fixedSize(horizontal: true, vertical: false)
+        } else if !wearing {
+            Button {
+                ShieldSoundEngine.shared.play(.equipChime)
+                withAnimation(ShieldMotion.snappySpring) { wardrobe.equip(edition.level, tier: tier) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("佩戴此卡面")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundColor(Color(red: 0.08, green: 0.09, blue: 0.11))
+                .padding(.horizontal, 16)
+                .frame(height: 34)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(red: 0.97, green: 0.96, blue: 0.94), Color(red: 0.88, green: 0.87, blue: 0.84)], startPoint: .top, endPoint: .bottom))
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(ShieldTonalPressStyle())
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private func followLevelButton(mutedInk: Color) -> some View {
+        Button {
+            withAnimation(ShieldMotion.snappySpring) { wardrobe.equip(nil, tier: tier) }
+        } label: {
+            Text("跟随等级")
+                .font(ShieldType.captionSemibold)
+                .foregroundColor(mutedInk)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .help("以后晋升时自动换上最新卡面")
     }
 
     private var obsidianFlipButton: some View {
@@ -413,7 +447,18 @@ struct DashboardGallerySection: View {
         .frame(height: 22)
         .background(Capsule().fill(bg))
         .overlay(Capsule().strokeBorder(fg.opacity(0.28), lineWidth: 0.7))
+        .fixedSize()
     }
+
+    private func formatInt(_ v: Int) -> String {
+        Self.numFormatter.string(from: NSNumber(value: v)) ?? "\(v)"
+    }
+
+    private static let numFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f
+    }()
 
     // MARK: - Three-Realm Gallery Shelf
 
@@ -436,7 +481,7 @@ struct DashboardGallerySection: View {
                     .foregroundColor(palette.subtleLabelColor)
                 Spacer()
                 if let rem = tier.remaining, let next = tier.nextTitle {
-                    Text("再得 \(rem) 分解锁「\(next)」")
+                    Text("再得 \(formatInt(rem)) 分解锁「\(next)」")
                         .font(ShieldType.captionRegular)
                         .foregroundColor(palette.subtleLabelColor)
                         .monospacedDigit()

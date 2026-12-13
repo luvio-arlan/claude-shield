@@ -18,7 +18,7 @@ import SwiftUI
         let value = defaults.dictionary(forKey: key)?[String(item.level)] as? Double
         if let value, value > 0 {
             let date = Date(timeIntervalSince1970: value)
-            return "首次记录解锁 · " + date.formatted(date: .numeric, time: .shortened)
+            return date.formatted(date: .numeric, time: .omitted) + " 解锁"
         }
         if item.level == 1 { return "初始卡面" }
         if value != nil || unlocked { return "获得时间未记录" }
@@ -43,6 +43,7 @@ struct GuardianCardReverse: View {
     var body: some View {
         let px = hovering ? nx : 0
         let py = hovering ? ny : 0
+        let compact = cardWidth < 360
 
         ZStack {
             // Deep blurred artwork base
@@ -126,7 +127,7 @@ struct GuardianCardReverse: View {
 
                 Spacer(minLength: 6)
 
-                HStack(alignment: .center, spacing: 18) {
+                HStack(alignment: .center, spacing: compact ? 14 : 18) {
                     // Sculpted circular seal medallion
                     ZStack {
                         Circle()
@@ -151,16 +152,16 @@ struct GuardianCardReverse: View {
                             .inset(by: 4.5)
                             .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.65)
                         Text(edition.sealGlyph)
-                            .font(.custom("Songti SC", size: 28).weight(.bold))
+                            .font(.custom("Songti SC", size: compact ? 24 : 28).weight(.bold))
                             .foregroundColor(.white)
                     }
-                    .frame(width: 62, height: 62)
+                    .frame(width: compact ? 54 : 62, height: compact ? 54 : 62)
 
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(edition.title)
-                                .font(.custom("Songti SC", size: 20).weight(.bold))
-                                .tracking(3)
+                                .font(.custom("Songti SC", size: compact ? 18 : 20).weight(.bold))
+                                .tracking(compact ? 2.4 : 3)
                                 .foregroundColor(.white)
                             Text(edition.realm.name)
                                 .font(.system(size: 11, weight: .medium))
@@ -170,8 +171,8 @@ struct GuardianCardReverse: View {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(edition.inscription.components(separatedBy: "，"), id: \.self) { line in
                                 Text(line)
-                                    .font(.custom("Songti SC", size: 13.5).weight(.medium))
-                                    .tracking(2.2)
+                                    .font(.custom("Songti SC", size: compact ? 12.5 : 13.5).weight(.medium))
+                                    .tracking(2.0)
                                     .foregroundColor(.white.opacity(0.82))
                             }
                         }
@@ -186,24 +187,26 @@ struct GuardianCardReverse: View {
                     .frame(height: 0.6)
                     .padding(.bottom, 8)
 
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: 6) {
                     Text(guardFootprintText)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundColor(.white.opacity(0.76))
                         .monospacedDigit()
                         .lineLimit(1)
-                    Spacer(minLength: 6)
+                        .minimumScaleFactor(0.84)
+                    Spacer(minLength: 4)
                     Text(GuardianAcquisitions.label(for: edition, unlocked: unlocked))
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundColor(.white.opacity(0.86))
                         .monospacedDigit()
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .offset(x: px * 2.5, y: py * 1.8)
             .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 18)
+            .padding(.horizontal, compact ? 18 : 22)
+            .padding(.vertical, compact ? 15 : 18)
         }
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
     }

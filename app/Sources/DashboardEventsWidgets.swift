@@ -12,8 +12,85 @@ struct GuardianRecoveryPurityCard: View {
 
     @StateObject private var hoverPurityIdx = LocalState<Int?>(nil)
 
+    private struct SpaceDisplayRow: Identifiable {
+        let id: String
+        let name: String
+        let colorToken: String
+        let count: UInt64
+        let share: Double
+        let selectable: Bool
+    }
+
+    private var resolvedSpaces: [SpaceDisplayRow] {
+        let lookup = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        var activeRows: [(id: String, name: String, color: String, count: UInt64)] = []
+        var removedCount: UInt64 = 0
+
+        for sp in spaces where sp.count > 0 {
+            if let prof = lookup[sp.id] {
+                activeRows.append((sp.id, prof.name, prof.color, sp.count))
+            } else {
+                removedCount += sp.count
+            }
+        }
+
+        let rawTotal = activeRows.reduce(0 as UInt64) { $0 + $1.count } + removedCount
+        guard rawTotal > 0 else { return [] }
+
+        var rows: [SpaceDisplayRow] = []
+        let keptActive = activeRows.prefix(4)
+        for item in keptActive {
+            rows.append(SpaceDisplayRow(
+                id: item.id,
+                name: item.name,
+                colorToken: item.color,
+                count: item.count,
+                share: Double(item.count) / Double(rawTotal),
+                selectable: true
+            ))
+        }
+
+        let extraActiveCount = activeRows.dropFirst(4).reduce(0 as UInt64) { $0 + $1.count }
+        if extraActiveCount > 0 {
+            rows.append(SpaceDisplayRow(
+                id: "__other_spaces__",
+                name: "其他空间",
+                colorToken: "slate",
+                count: extraActiveCount,
+                share: Double(extraActiveCount) / Double(rawTotal),
+                selectable: false
+            ))
+        }
+
+        // Fold deleted/historical space IDs only when they represent >= 1% of traffic; never expose raw UUIDs.
+        let removedShare = Double(removedCount) / Double(rawTotal)
+        if removedCount > 0 && removedShare >= 0.01 {
+            rows.append(SpaceDisplayRow(
+                id: "__removed_spaces__",
+                name: "已移除空间",
+                colorToken: "slate",
+                count: removedCount,
+                share: removedShare,
+                selectable: false
+            ))
+        }
+
+        let sumShare = rows.reduce(0.0) { $0 + $1.share }
+        guard sumShare > 0 else { return [] }
+        return rows.map {
+            SpaceDisplayRow(
+                id: $0.id,
+                name: $0.name,
+                colorToken: $0.colorToken,
+                count: $0.count,
+                share: $0.share / sumShare,
+                selectable: $0.selectable
+            )
+        }
+    }
+
     private var showSpacesBar: Bool {
-        profiles.count > 1 && spaces.count > 1
+        resolvedSpaces.count >= 2
     }
 
     var body: some View {
@@ -80,7 +157,7 @@ struct GuardianRecoveryPurityCard: View {
                                     if bucket.count > 0 {
                                         Capsule()
                                             .fill(barColor.opacity(0.88))
-                                            .frame(width: max(6, g.size.width * CGFloat(bucket.share)))
+                                            .frame(width: min(g.size.width, max(6, g.size.width * CGFloat(bucket.share))))
                                     }
                                 }
                             }
@@ -125,6 +202,7 @@ struct GuardianRecoveryPurityCard: View {
                     .font(ShieldType.headline)
                     .foregroundColor(palette.inkPrimary)
                     .lineLimit(1)
+                    .layoutPriority(1)
                 if purityTrend.count >= 2 {
                     Text("S 级 ≥90")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -132,10 +210,11 @@ struct GuardianRecoveryPurityCard: View {
                         .padding(.horizontal, 6)
                         .frame(height: 18)
                         .background(Capsule().fill(palette.safeGreen.opacity(palette.isDark ? 0.16 : 0.10)))
+                        .fixedSize()
                 }
                 Spacer(minLength: 4)
                 if let pt = focusPt {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Text("\(pt.score) 分")
                             .font(.system(size: 12.5, weight: .bold, design: .monospaced))
                             .foregroundColor(scoreColor(pt.score))
@@ -144,6 +223,7 @@ struct GuardianRecoveryPurityCard: View {
                             .foregroundColor(palette.subtleLabelColor)
                             .lineLimit(1)
                     }
+                    .minimumScaleFactor(0.84)
                 } else {
                     Text("待巡检积累")
                         .font(ShieldType.caption2Medium)
@@ -180,10 +260,10 @@ struct GuardianRecoveryPurityCard: View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
             let h = max(1, geo.size.height)
-            let leftPad: CGFloat = 28
-            let rightPad: CGFloat = 10
-            let topPad: CGFloat = 10
-            let bottomPad: CGFloat = 20
+            let leftPad: CGFloat = 32
+            let rightPad: CGFloat = 14
+            let topPad: CGFloat = 12
+            let bottomPad: CGFloat = 22
             let plotW = max(1, w - leftPad - rightPad)
             let plotH = max(1, h - topPad - bottomPad)
             let scores = purityTrend.map(\.score)
@@ -260,20 +340,23 @@ struct GuardianRecoveryPurityCard: View {
                 }
 
                 if let first = purityTrend.first, let last = purityTrend.last {
+                    let mid = purityTrend[purityTrend.count / 2]
+                    let sameDay = first.label == last.label
                     HStack {
                         Text(first.label)
                         Spacer()
-                        if purityTrend.count >= 5 {
-                            Text(purityTrend[purityTrend.count / 2].label)
+                        if !sameDay && purityTrend.count >= 5 && mid.label != first.label && mid.label != last.label {
+                            Text(mid.label)
                             Spacer()
                         }
-                        Text(last.label)
+                        Text(sameDay ? "共 \(purityTrend.count) 次巡检" : last.label)
                     }
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundColor(palette.subtleLabelColor)
+                    .lineLimit(1)
                     .padding(.leading, leftPad)
                     .padding(.trailing, rightPad)
-                    .offset(y: topPad + plotH + 5)
+                    .offset(y: topPad + plotH + 6)
                 }
             }
             .contentShape(Rectangle())
@@ -291,7 +374,7 @@ struct GuardianRecoveryPurityCard: View {
     }
 
     private var spacesShareStrip: some View {
-        let lookup = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let rows = resolvedSpaces
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("多身份空间防护分布")
@@ -303,57 +386,74 @@ struct GuardianRecoveryPurityCard: View {
                     .foregroundColor(palette.subtleLabelColor)
             }
             GeometryReader { g in
-                HStack(spacing: 3) {
-                    ForEach(spaces) { sp in
-                        let col = palette.profileColor(lookup[sp.id]?.color ?? "jade")
+                let n = rows.count
+                let gap: CGFloat = 3
+                let avail = max(0, g.size.width - CGFloat(max(0, n - 1)) * gap)
+                let minW = min(8.0, avail / CGFloat(max(1, n)))
+                let rawWidths = rows.map { max(minW, avail * CGFloat($0.share)) }
+                let sumW = rawWidths.reduce(0, +)
+                let scale = sumW > 0 ? (avail / sumW) : 1.0
+
+                HStack(spacing: gap) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                        let col = palette.profileColor(row.colorToken)
+                        let active = selectedSpaceID == nil || selectedSpaceID == row.id
                         RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                            .fill(col.opacity(selectedSpaceID == nil || selectedSpaceID == sp.id ? 0.88 : 0.30))
-                            .frame(width: max(8, (g.size.width - CGFloat(max(0, spaces.count - 1)) * 3) * CGFloat(sp.share)))
+                            .fill(col.opacity(active ? (row.selectable ? 0.88 : 0.45) : 0.25))
+                            .frame(width: max(0, rawWidths[idx] * scale))
                     }
                 }
             }
             .frame(height: 7)
+            .clipped()
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    spaceChipButtons(lookup: lookup)
+                    spaceChipButtons(rows: rows)
                 }
                 LazyVGrid(
                     columns: [GridItem(.adaptive(minimum: 112), spacing: 8)],
                     alignment: .leading,
                     spacing: 6
                 ) {
-                    spaceChipButtons(lookup: lookup)
+                    spaceChipButtons(rows: rows)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func spaceChipButtons(lookup: [String: IdentityProfileModel]) -> some View {
-        ForEach(spaces) { sp in
-            let prof = lookup[sp.id]
-            let col = palette.profileColor(prof?.color ?? "jade")
-            let active = selectedSpaceID == sp.id
-            Button {
-                onSelectSpace(sp.id)
-            } label: {
-                HStack(spacing: 5) {
-                    Circle().fill(col).frame(width: 6, height: 6)
-                    Text(prof?.name ?? sp.id)
-                        .font(ShieldType.caption2Semibold)
-                        .foregroundColor(active ? col : palette.labelColor)
-                        .lineLimit(1)
-                    Text("\(Int((sp.share * 100).rounded()))%")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundColor(palette.subtleLabelColor)
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(Capsule().fill(active ? col.opacity(palette.isDark ? 0.18 : 0.12) : palette.recessedTray.opacity(0.65)))
-                .contentShape(Capsule())
+    private func spaceChipButtons(rows: [SpaceDisplayRow]) -> some View {
+        ForEach(rows) { row in
+            let col = palette.profileColor(row.colorToken)
+            let active = row.selectable && selectedSpaceID == row.id
+            let pct = Int((row.share * 100).rounded())
+            let pctText = (pct == 0 && row.count > 0) ? "<1%" : "\(pct)%"
+            let chipContent = HStack(spacing: 5) {
+                Circle().fill(col.opacity(row.selectable ? 1.0 : 0.65)).frame(width: 6, height: 6)
+                Text(row.name)
+                    .font(ShieldType.caption2Semibold)
+                    .foregroundColor(active ? col : (row.selectable ? palette.labelColor : palette.subtleLabelColor))
+                    .lineLimit(1)
+                Text(pctText)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(palette.subtleLabelColor)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Capsule().fill(active ? col.opacity(palette.isDark ? 0.18 : 0.12) : palette.recessedTray.opacity(0.65)))
+            .contentShape(Capsule())
+
+            if row.selectable {
+                Button {
+                    onSelectSpace(row.id)
+                } label: {
+                    chipContent
+                }
+                .buttonStyle(.plain)
+            } else {
+                chipContent
+            }
         }
     }
 

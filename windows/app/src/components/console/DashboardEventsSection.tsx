@@ -227,7 +227,7 @@ export function DashboardEventsSection({
                 className="inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-full px-2 text-[11px] font-semibold"
                 style={{ background: "var(--claude-spark-soft)", color: "var(--claude-spark)" }}
               >
-                <span>空间 · {profilesById.get(spaceFilter)?.name ?? spaceFilter}</span>
+                <span>空间 · {profilesById.get(spaceFilter)?.name ?? "已移除空间"}</span>
                 <X className="h-3 w-3" />
               </button>
             )}

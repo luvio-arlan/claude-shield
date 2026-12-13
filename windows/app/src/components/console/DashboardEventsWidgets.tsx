@@ -30,7 +30,7 @@ import { rankCssVars } from "@/state/guardianCatalog";
 import { ShieldCard, ShieldMeterBar, ShieldSegmentedControl } from "@/components/ui/ShieldPrimitives";
 import { GuardianCardArtwork } from "../guardian/GuardianCardArtwork";
 import { MiniSparklineSvg } from "./DashboardEventsCharts";
-import { monotoneSvgPath } from "@/state/eventsDeepAnalytics";
+import { formatSharePercent, monotoneSvgPath, resolveSpaceDisplayRows } from "@/state/eventsDeepAnalytics";
 
 function deltaToneVar(delta: GuardianPeriodDelta, positiveIsGood: boolean): string {
   if (!delta.isUp && !delta.isDown) return "var(--subtle-label)";
@@ -118,9 +118,9 @@ export function GuardianHeroBanner({
       : "暂无拦截";
   const tripSubText =
     metrics.telemetryBlocked > 0
-      ? `同步拦遥测 ${metrics.telemetryBlocked}`
+      ? `同步拦遥测 ${metrics.telemetryBlocked.toLocaleString()}`
       : metrics.wakeTrips > 0
-        ? `另有睡眠暂停 ${metrics.wakeTrips}`
+        ? `另有睡眠暂停 ${metrics.wakeTrips.toLocaleString()}`
         : "零误断守护";
   const recoveryDisplay = metrics.avgRestoreSeconds !== null ? formatDuration(metrics.avgRestoreSeconds) : "—";
   const recoverySubText =
@@ -354,8 +354,8 @@ export function GuardianRecoveryPurityCard({
 }) {
   const gradId = useId();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const profilesById = new Map(profiles.map((p) => [p.id, p]));
-  const showSpaces = profiles.length > 1 && spaces.length > 1;
+  const resolvedSpaces = resolveSpaceDisplayRows(spaces, profiles);
+  const showSpaces = resolvedSpaces.length >= 2;
   const focusPt = (hoverIdx !== null ? purityTrend[hoverIdx] : undefined) ?? purityTrend[purityTrend.length - 1] ?? null;
 
   const bucketColors = ["var(--safe-green)", "var(--titanium-accent)", "var(--warn-amber)", "var(--claude-spark)"];
@@ -468,11 +468,11 @@ export function GuardianRecoveryPurityCard({
               <div onMouseMove={handlePurityMove} onMouseLeave={() => setHoverIdx(null)}>
                 {(() => {
                   const vbW = 360;
-                  const vbH = 114;
-                  const leftP = 28;
-                  const rightP = 10;
-                  const topP = 10;
-                  const botP = 20;
+                  const vbH = 118;
+                  const leftP = 32;
+                  const rightP = 14;
+                  const topP = 12;
+                  const botP = 22;
                   const plotW = vbW - leftP - rightP;
                   const plotH = vbH - topP - botP;
                   const rawMin = Math.min(...purityTrend.map((p) => p.score));
@@ -538,14 +538,24 @@ export function GuardianRecoveryPurityCard({
                       <text x={leftP} y={vbH - 3} fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
                         {purityTrend[0]?.label}
                       </text>
-                      {purityTrend.length >= 5 && (
-                        <text x={leftP + plotW / 2} y={vbH - 3} textAnchor="middle" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
-                          {purityTrend[Math.floor(purityTrend.length / 2)]?.label}
-                        </text>
-                      )}
-                      <text x={vbW - rightP} y={vbH - 3} textAnchor="end" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
-                        {purityTrend[purityTrend.length - 1]?.label}
-                      </text>
+                      {(() => {
+                        const firstLbl = purityTrend[0]?.label;
+                        const lastLbl = purityTrend[purityTrend.length - 1]?.label;
+                        const midLbl = purityTrend[Math.floor(purityTrend.length / 2)]?.label;
+                        const sameDay = firstLbl === lastLbl;
+                        return (
+                          <>
+                            {!sameDay && purityTrend.length >= 5 && midLbl !== firstLbl && midLbl !== lastLbl && (
+                              <text x={leftP + plotW / 2} y={vbH - 3} textAnchor="middle" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
+                                {midLbl}
+                              </text>
+                            )}
+                            <text x={vbW - rightP} y={vbH - 3} textAnchor="end" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
+                              {sameDay ? `共 ${purityTrend.length} 次巡检` : lastLbl}
+                            </text>
+                          </>
+                        );
+                      })()}
                     </svg>
                   );
                 })()}
@@ -561,31 +571,45 @@ export function GuardianRecoveryPurityCard({
               <span className="text-[11px]" style={{ color: "var(--subtle-label)" }}>点击空间标签筛选明细</span>
             </div>
             <div className="flex h-2 gap-1 overflow-hidden rounded-full">
-              {spaces.map((sp) => {
-                const col = profileAccentVar(profilesById.get(sp.id)?.color);
+              {resolvedSpaces.map((row) => {
+                const col = profileAccentVar(row.color);
+                const active = selectedSpaceId === null || selectedSpaceId === row.id;
                 return (
                   <div
-                    key={sp.id}
+                    key={row.id}
                     className="h-full rounded-full"
                     style={{
-                      flexGrow: Math.max(0.06, sp.share),
+                      flexGrow: Math.max(0.06, row.share),
                       background: col,
-                      opacity: selectedSpaceId === null || selectedSpaceId === sp.id ? 0.88 : 0.3,
+                      opacity: active ? (row.selectable ? 0.88 : 0.45) : 0.25,
                     }}
                   />
                 );
               })}
             </div>
             <div className="flex flex-wrap gap-2">
-              {spaces.slice(0, 5).map((sp) => {
-                const prof = profilesById.get(sp.id);
-                const col = profileAccentVar(prof?.color);
-                const active = selectedSpaceId === sp.id;
+              {resolvedSpaces.map((row) => {
+                const col = profileAccentVar(row.color);
+                const active = row.selectable && selectedSpaceId === row.id;
+                const pctText = formatSharePercent(row.share, row.count);
+                if (!row.selectable) {
+                  return (
+                    <span
+                      key={row.id}
+                      className="inline-flex h-[22px] items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold"
+                      style={{ background: "var(--recessed-tray)", color: "var(--subtle-label)" }}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full opacity-65" style={{ background: col }} />
+                      <span>{row.name}</span>
+                      <span className="font-mono-num text-[10.5px]">{pctText}</span>
+                    </span>
+                  );
+                }
                 return (
                   <button
-                    key={sp.id}
+                    key={row.id}
                     type="button"
-                    onClick={() => onSelectSpace(sp.id)}
+                    onClick={() => onSelectSpace(row.id)}
                     className="inline-flex h-[22px] cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold"
                     style={{
                       background: active ? "var(--recessed-hover)" : "var(--recessed-tray)",
@@ -593,9 +617,9 @@ export function GuardianRecoveryPurityCard({
                     }}
                   >
                     <span className="h-1.5 w-1.5 rounded-full" style={{ background: col }} />
-                    <span>{prof?.name ?? sp.id}</span>
+                    <span>{row.name}</span>
                     <span className="font-mono-num text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
-                      {Math.round(sp.share * 100)}%
+                      {pctText}
                     </span>
                   </button>
                 );

@@ -5,6 +5,7 @@ import { App } from "@/App";
 import { parseSurfaceRoute } from "@/state/routing";
 import { buildGuardianBoardSnapshot } from "@/state/eventsAnalytics";
 import { PurifyHonestChecklist } from "@/components/modals/SpacePurifyVisuals";
+import { GuardianRecoveryPurityCard } from "@/components/console/DashboardEventsWidgets";
 import { LaunchGuardView } from "@/components/modals/LaunchGuardView";
 import { AppUpdateView } from "@/components/modals/AppUpdateView";
 import { defaultPurity } from "@/bridge/mockFixtures";
@@ -133,6 +134,63 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     expect(snap.deep.hourlyRhythm24h).toHaveLength(24);
     expect(snap.deep.purityTrend.at(-1)?.score).toBe(94);
     expect(snap.deep.monthSpaces).toHaveLength(2);
+  });
+
+  it("folds deleted space IDs without ever exposing raw UUIDs or tiny 0% dots", () => {
+    const profiles = [
+      {
+        id: "main",
+        name: "主力身份",
+        color: "jade",
+        expected_ip: "1.2.3.4",
+        proxy_port: 7897,
+        target_tz: "America/Los_Angeles",
+        store_uuid: "00000000-0000-4000-8000-000000000001",
+        cli_config_dir: null,
+        is_primary: true,
+        mihomo_group: null,
+        mihomo_node: null,
+      },
+      {
+        id: "work",
+        name: "研发空间",
+        color: "indigo",
+        expected_ip: "5.6.7.8",
+        proxy_port: 7897,
+        target_tz: "America/New_York",
+        store_uuid: "00000000-0000-4000-8000-000000000002",
+        cli_config_dir: null,
+        is_primary: false,
+        mihomo_group: null,
+        mihomo_node: null,
+      },
+    ];
+    const spaces = [
+      { id: "main", count: 4000, share: 0.90 },
+      { id: "work", count: 350, share: 0.08 },
+      { id: "id-793a0a54", count: 45, share: 0.01 },
+      { id: "id-deadbeef", count: 45, share: 0.01 },
+    ];
+    const { container } = render(
+      <GuardianRecoveryPurityCard
+        recovery={{ sampleCount: 0, fastest: null, median: null, average: null, p90: null, buckets: [] }}
+        purityTrend={[
+          { id: "1", ts: 100, label: "12/13", score: 100, grade: "S" },
+          { id: "2", ts: 200, label: "12/13", score: 100, grade: "S" },
+        ]}
+        spaces={spaces}
+        profiles={profiles}
+        selectedSpaceId={null}
+        onSelectSpace={vi.fn()}
+      />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("主力身份");
+    expect(text).toContain("研发空间");
+    expect(text).toContain("已移除空间");
+    expect(text).not.toContain("id-793a0a54");
+    expect(text).not.toContain("id-deadbeef");
+    expect(text).toContain("共 2 次巡检");
   });
 
   it("renders the 420px Tray Popover with Radar and Purity tabs", async () => {

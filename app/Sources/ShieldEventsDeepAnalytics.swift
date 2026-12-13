@@ -1,4 +1,102 @@
 import Foundation
+import SwiftUI
+
+enum SmoothChartPath {
+    static func niceCeiling(_ rawMax: Double) -> Double {
+        let v = max(4.0, rawMax)
+        if v <= 4.0 { return 4.0 }
+        if v <= 6.0 { return 6.0 }
+        if v <= 8.0 { return 8.0 }
+        if v <= 10.0 { return 10.0 }
+        let mag = pow(10.0, floor(log10(v)))
+        let norm = v / mag
+        let step: Double
+        if norm <= 1.0 { step = 1.0 }
+        else if norm <= 1.2 { step = 1.2 }
+        else if norm <= 1.6 { step = 1.6 }
+        else if norm <= 2.0 { step = 2.0 }
+        else if norm <= 2.4 { step = 2.4 }
+        else if norm <= 3.0 { step = 3.0 }
+        else if norm <= 4.0 { step = 4.0 }
+        else if norm <= 5.0 { step = 5.0 }
+        else if norm <= 6.0 { step = 6.0 }
+        else if norm <= 8.0 { step = 8.0 }
+        else { step = 10.0 }
+        return max(4.0, step * mag)
+    }
+
+    static func smoothedSparkline(_ values: [Double], targetPoints: Int = 7) -> [Double] {
+        guard !values.isEmpty else { return [0, 0] }
+        let binned: [Double]
+        if values.count <= targetPoints {
+            binned = values
+        } else {
+            let k = max(2, targetPoints)
+            binned = (0..<k).map { i in
+                let start = Int(floor(Double(i) * Double(values.count) / Double(k)))
+                let end = max(start + 1, Int(floor(Double(i + 1) * Double(values.count) / Double(k))))
+                let slice = values[start..<min(values.count, end)]
+                return slice.reduce(0, +) / Double(max(1, slice.count))
+            }
+        }
+        guard binned.count >= 4 else { return binned.count >= 2 ? binned : [0, 0] }
+        var out = binned
+        for i in 1..<(binned.count - 1) {
+            out[i] = binned[i - 1] * 0.22 + binned[i] * 0.56 + binned[i + 1] * 0.22
+        }
+        return out
+    }
+
+    static func monotoneCurve(through points: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        let n = points.count
+        guard n > 1 else { return path }
+        if n == 2 {
+            path.addLine(to: points[1])
+            return path
+        }
+        var dx = [CGFloat](repeating: 0, count: n - 1)
+        var slope = [CGFloat](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) {
+            dx[i] = max(0.001, points[i + 1].x - points[i].x)
+            slope[i] = (points[i + 1].y - points[i].y) / dx[i]
+        }
+        var m = [CGFloat](repeating: 0, count: n)
+        m[0] = slope[0]
+        m[n - 1] = slope[n - 2]
+        for i in 1..<(n - 1) {
+            if slope[i - 1] * slope[i] <= 0 {
+                m[i] = 0
+            } else {
+                m[i] = (slope[i - 1] + slope[i]) * 0.5
+            }
+        }
+        for i in 0..<(n - 1) {
+            if abs(slope[i]) < 0.0001 {
+                m[i] = 0
+                m[i + 1] = 0
+            } else {
+                let a = m[i] / slope[i]
+                let b = m[i + 1] / slope[i]
+                let h = hypot(a, b)
+                if h > 2.2 {
+                    let t = 2.2 / h
+                    m[i] = t * a * slope[i]
+                    m[i + 1] = t * b * slope[i]
+                }
+            }
+        }
+        for i in 0..<(n - 1) {
+            let step = dx[i] / 3.0
+            let c1 = CGPoint(x: points[i].x + step, y: points[i].y + m[i] * step)
+            let c2 = CGPoint(x: points[i + 1].x - step, y: points[i + 1].y - m[i + 1] * step)
+            path.addCurve(to: points[i + 1], control1: c1, control2: c2)
+        }
+        return path
+    }
+}
 
 struct GuardianPeriodDelta: Equatable {
     let current: UInt64
@@ -12,9 +110,15 @@ struct GuardianPeriodDelta: Equatable {
 
     var badgeText: String? {
         if current == 0 && previous == 0 { return nil }
-        if previous == 0 { return "+\(current)" }
+        if previous == 0 {
+            if current >= 1000 {
+                return String(format: "+%.1fk", Double(current) / 1000.0)
+            }
+            return "+\(current)"
+        }
         let pct = percentChange ?? 0
         if pct == 0 { return "持平" }
+        if pct >= 1000 { return "+999%+" }
         return pct > 0 ? "+\(pct)%" : "\(pct)%"
     }
 

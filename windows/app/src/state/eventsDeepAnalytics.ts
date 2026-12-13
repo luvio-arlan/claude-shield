@@ -110,9 +110,15 @@ function makeDelta(current: number, previous: number): GuardianPeriodDelta {
   const percentChange = previous > 0 ? Math.round(((current - previous) / previous) * 100) : null;
   let badgeText: string | null = null;
   if (current > 0 || previous > 0) {
-    if (previous === 0) badgeText = `+${current}`;
-    else if (percentChange === 0) badgeText = "持平";
-    else badgeText = percentChange !== null && percentChange > 0 ? `+${percentChange}%` : `${percentChange ?? 0}%`;
+    if (previous === 0) {
+      badgeText = current >= 1000 ? `+${(current / 1000).toFixed(1)}k` : `+${current}`;
+    } else if (percentChange === 0) {
+      badgeText = "持平";
+    } else if (percentChange !== null && percentChange >= 1000) {
+      badgeText = "+999%+";
+    } else {
+      badgeText = percentChange !== null && percentChange > 0 ? `+${percentChange}%` : `${percentChange ?? 0}%`;
+    }
   }
   return {
     current,
@@ -358,6 +364,70 @@ function buildSpaceShares(events: ShieldEvent[]): GuardianSpaceShare[] {
     .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.id.localeCompare(b.id)));
 }
 
+export interface ResolvedSpaceRow {
+  id: string;
+  name: string;
+  color: string;
+  count: number;
+  share: number;
+  selectable: boolean;
+}
+
+export function formatSharePercent(share: number, count: number): string {
+  const pct = Math.round(share * 100);
+  return pct === 0 && count > 0 ? "<1%" : `${pct}%`;
+}
+
+export function resolveSpaceDisplayRows(
+  spaces: ReadonlyArray<GuardianSpaceShare>,
+  profiles: ReadonlyArray<{ id: string; name: string; color: string }>,
+): ResolvedSpaceRow[] {
+  const profilesById = new Map(profiles.map((p) => [p.id, p]));
+  const active: Array<{ id: string; name: string; color: string; count: number }> = [];
+  let removedCount = 0;
+  for (const sp of spaces) {
+    if (sp.count <= 0) continue;
+    const prof = profilesById.get(sp.id);
+    if (prof) {
+      active.push({ id: sp.id, name: prof.name, color: prof.color, count: sp.count });
+    } else {
+      removedCount += sp.count;
+    }
+  }
+  const rawTotal = active.reduce((a, r) => a + r.count, 0) + removedCount;
+  if (rawTotal <= 0) return [];
+  const rows: ResolvedSpaceRow[] = active.slice(0, 4).map((item) => ({
+    ...item,
+    share: item.count / rawTotal,
+    selectable: true,
+  }));
+  const extraActive = active.slice(4).reduce((a, r) => a + r.count, 0);
+  if (extraActive > 0) {
+    rows.push({
+      id: "__other_spaces__",
+      name: "其他空间",
+      color: "slate",
+      count: extraActive,
+      share: extraActive / rawTotal,
+      selectable: false,
+    });
+  }
+  const removedShare = removedCount / rawTotal;
+  if (removedCount > 0 && removedShare >= 0.01) {
+    rows.push({
+      id: "__removed_spaces__",
+      name: "已移除空间",
+      color: "slate",
+      count: removedCount,
+      share: removedShare,
+      selectable: false,
+    });
+  }
+  const sumShare = rows.reduce((a, r) => a + r.share, 0);
+  if (sumShare <= 0) return [];
+  return rows.map((r) => ({ ...r, share: r.share / sumShare }));
+}
+
 export interface SvgPoint {
   x: number;
   y: number;
@@ -365,15 +435,22 @@ export interface SvgPoint {
 
 export function niceCeiling(rawMax: number): number {
   const v = Math.max(4, rawMax);
+  if (v <= 4) return 4;
+  if (v <= 6) return 6;
+  if (v <= 8) return 8;
+  if (v <= 10) return 10;
   const mag = Math.pow(10, Math.floor(Math.log10(v)));
   const norm = v / mag;
   let step = 10;
   if (norm <= 1) step = 1;
-  else if (norm <= 1.5) step = 1.5;
+  else if (norm <= 1.2) step = 1.2;
+  else if (norm <= 1.6) step = 1.6;
   else if (norm <= 2) step = 2;
-  else if (norm <= 2.5) step = 2.5;
+  else if (norm <= 2.4) step = 2.4;
+  else if (norm <= 3) step = 3;
   else if (norm <= 4) step = 4;
   else if (norm <= 5) step = 5;
+  else if (norm <= 6) step = 6;
   else if (norm <= 8) step = 8;
   return Math.max(4, step * mag);
 }

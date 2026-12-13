@@ -245,9 +245,9 @@ export function DashboardGallerySection() {
             ) : (
               <div className="space-y-2.5" title={POWER_RULES}>
                 <div className="flex items-center justify-between text-[12px]">
-                  <span style={{ color: "var(--obsidian-muted)" }}>近 30 天积分达 {edition.minPower} 分解锁</span>
+                  <span style={{ color: "var(--obsidian-muted)" }}>近 30 天积分达 {edition.minPower.toLocaleString()} 分解锁</span>
                   <span className="font-mono-num font-semibold" style={{ color: vars.rim }}>
-                    还差 {Math.max(0, edition.minPower - tier.power)} 分
+                    还差 {Math.max(0, edition.minPower - tier.power).toLocaleString()} 分
                   </span>
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: "var(--obsidian-pill-bg)" }}>
@@ -280,7 +280,7 @@ export function DashboardGallerySection() {
 
             <div className="mt-3.5 flex items-center justify-between gap-2 text-[11px]" style={{ color: "var(--obsidian-subtle)" }}>
               <span className="font-mono-num">
-                当前第 {tier.level} 级 · {tier.title} · 近 30 天积分 {tier.power}
+                当前第 {tier.level} 级 · {tier.title} · 近 30 天积分 {tier.power.toLocaleString()}
               </span>
               <span title={`只换卡面，等级与积分不变。\n${POWER_RULES}`} className="inline-flex items-center">
                 <Info className="h-3.5 w-3.5" />
@@ -306,7 +306,7 @@ export function DashboardGallerySection() {
             style={{ color: tier.remaining !== null ? "var(--subtle-label)" : "var(--safe-green)" }}
           >
             {tier.remaining !== null && tier.nextTitle
-              ? `再得 ${tier.remaining} 分解锁「${tier.nextTitle}」`
+              ? `再得 ${tier.remaining.toLocaleString()} 分解锁「${tier.nextTitle}」`
               : "九景已全数集齐"}
           </span>
         </div>

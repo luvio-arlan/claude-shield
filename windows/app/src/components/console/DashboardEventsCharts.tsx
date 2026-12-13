@@ -25,8 +25,8 @@ export function MiniSparklineSvg({
   const gradId = useId();
   const pts = smoothedSparkline(values, 7);
   const maxV = Math.max(0, ...pts);
-  const w = 72;
-  const h = 24;
+  const w = 62;
+  const h = 22;
   const padX = 2;
   const padY = 3.5;
   const usableW = w - padX * 2;
@@ -113,7 +113,6 @@ export function GuardianTrendAreaChartCard({
 
   const activeMeta = SERIES_META.find((m) => m.key === focus) ?? SERIES_META[0];
   const activeColor = activeMeta?.colorVar ?? "var(--claude-spark)";
-  const activeLabel = activeMeta?.label ?? "总防护";
 
   const vals = buckets.map((b) => bucketMetric(b, focus));
   const rawPeak = Math.max(0, ...vals);
@@ -122,10 +121,10 @@ export function GuardianTrendAreaChartCard({
   const hovered = hoverIdx !== null ? buckets[hoverIdx] ?? null : null;
 
   const vbW = 760;
-  const vbH = 190;
-  const leftPad = 40;
-  const rightPad = 14;
-  const topPad = 12;
+  const vbH = 192;
+  const leftPad = 44;
+  const rightPad = 16;
+  const topPad = 14;
   const bottomPad = 24;
   const plotW = vbW - leftPad - rightPad;
   const plotH = vbH - topPad - bottomPad;
@@ -226,23 +225,21 @@ export function GuardianTrendAreaChartCard({
                 </span>
                 <span>·</span>
                 <span className="font-bold" style={{ color: activeColor }}>
-                  {activeLabel} {bucketMetric(hovered, focus).toLocaleString()}
+                  {bucketMetric(hovered, focus).toLocaleString()} 次
                 </span>
-                {focus === "total" && (hovered.leaks > 0 || hovered.trips > 0) && (
-                  <span>
-                    (拦截 {hovered.leaks.toLocaleString()} · 断流 {hovered.trips})
-                  </span>
+                {focus === "total" && hovered.trips > 0 && (
+                  <span>(断流 {hovered.trips})</span>
                 )}
               </>
             ) : rawPeak > 0 ? (
               <>
                 <span className="font-semibold" style={{ color: "var(--label-color)" }}>
-                  区间合计 {totalSum.toLocaleString()}
+                  合计 {totalSum.toLocaleString()}
                 </span>
                 <span>· 峰值 {rawPeak.toLocaleString()}</span>
               </>
             ) : (
-              <span>所选时段无触发记录</span>
+              <span>所选时段无触发</span>
             )}
           </div>
         </div>
@@ -470,7 +467,7 @@ export function GuardianCauseDonutCard({
                       stroke={colorForSlice(showingCauses, slice, idx)}
                       strokeWidth={active ? 15 : 13}
                       strokeLinecap="butt"
-                      strokeDasharray={`${len} ${Math.max(1, circ - len)}`}
+                      strokeDasharray={slices.length === 1 ? `${circ} 0` : `${len} ${Math.max(1, circ - len)}`}
                       strokeDashoffset={-offset}
                       strokeOpacity={hoverId === null || active ? 1 : 0.34}
                     />
@@ -480,7 +477,7 @@ export function GuardianCauseDonutCard({
               {focused && (
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
                   <span className="font-mono-num text-[18px] font-bold leading-tight" style={{ color: "var(--ink-primary)" }}>
-                    {Math.round(focused.share * 100)}%
+                    {Math.round(focused.share * 100) === 0 && focused.count > 0 ? "<1%" : `${Math.round(focused.share * 100)}%`}
                   </span>
                   <span className="max-w-[76px] truncate text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
                     {focused.label}
@@ -515,11 +512,11 @@ export function GuardianCauseDonutCard({
                       >
                         {slice.label}
                       </span>
-                      <span className="font-mono-num ml-auto text-[11.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                        {slice.count}
+                      <span className="font-mono-num ml-auto shrink-0 text-[11.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                        {slice.count.toLocaleString()}
                       </span>
                       <span className="font-mono-num w-8 text-right text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
-                        {Math.round(slice.share * 100)}%
+                        {Math.round(slice.share * 100) === 0 && slice.count > 0 ? "<1%" : `${Math.round(slice.share * 100)}%`}
                       </span>
                     </div>
                     <div className="h-1 w-full overflow-hidden rounded-full" style={{ background: "var(--recessed-tray)" }}>
@@ -581,12 +578,12 @@ export function GuardianRhythmHeatmapCard({
       subtitle =
         c.trips + c.leaks === 0
           ? `${c.shortDate}（${c.weekdayLabel}）· 零风险静默守护`
-          : `${c.shortDate}（${c.weekdayLabel}）· 断流 ${c.trips} · 拦截 ${c.leaks}`;
+          : `${c.shortDate}（${c.weekdayLabel}）· 断流 ${c.trips.toLocaleString()} · 拦截 ${c.leaks.toLocaleString()}`;
     }
   } else if (mode === "hours24" && hoverHourIdx !== null) {
     const s = hourlySlots[hoverHourIdx];
     if (s) {
-      subtitle = s.riskCount > 0 ? `${s.label} 时段 · 累计风险防护 ${s.riskCount} 次` : `${s.label} 时段 · 平稳零风险`;
+      subtitle = s.riskCount > 0 ? `${s.label} 时段 · 累计风险防护 ${s.riskCount.toLocaleString()} 次` : `${s.label} 时段 · 平稳零风险`;
     }
   }
 

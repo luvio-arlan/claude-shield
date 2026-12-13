@@ -29,7 +29,7 @@ export function recordUnlocks(level: number, now = Date.now()): void {
 export function acquisitionLabel(level: number, unlocked: boolean, minPower: number): string {
   const date = history()?.[level];
   if (date && Number.isFinite(date) && date > 0 && date <= 8.64e15) {
-    return "首次记录解锁 · " + new Date(date).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+    return `${new Date(date).toLocaleDateString("zh-CN")} 解锁`;
   }
   if (level === 1) return "初始卡面";
   return date === 0 || unlocked ? "获得时间未记录" : `${minPower} 分解锁`;

@@ -50,6 +50,7 @@ struct DashboardEventsSection: View {
                         get: { pulseGranularityOverride.value ?? snapshot.recommendedPulse },
                         set: { pulseGranularityOverride.value = $0 }
                     ),
+                    wide: wide,
                     palette: palette
                 )
 
@@ -142,43 +143,54 @@ struct DashboardEventsSection: View {
         let openPauseID = snapshot.latestOpenPauseID()
         let profileLookup = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
 
+        let timelineTitleAndChips = HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("事件明细")
+                    .font(ShieldType.headline)
+                    .foregroundColor(palette.inkPrimary)
+                Text("\(filteredCount) 条")
+                    .font(ShieldType.captionRegular)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .monospacedDigit()
+            }
+            .fixedSize()
+
+            if let cause = causeFilter.value {
+                activeSubFilterChip(label: causeDisplayName(cause)) {
+                    withAnimation(ShieldMotion.snappySpring) { causeFilter.value = nil }
+                }
+            }
+            if let spID = spaceFilter.value {
+                let name = profileLookup[spID]?.name ?? "已移除空间"
+                activeSubFilterChip(label: "空间 · \(name)") {
+                    withAnimation(ShieldMotion.snappySpring) { spaceFilter.value = nil }
+                }
+            }
+        }
+
+        let categoryControl = ShieldSegmentedControl(
+            items: EventsCategoryFilter.allCases.map { .init(id: $0, title: $0.title) },
+            selection: categoryFilter.value,
+            fullWidth: false,
+            height: 26,
+            palette: palette
+        ) { next in
+            causeFilter.value = nil
+            categoryFilter.value = next
+        }
+        .fixedSize(horizontal: true, vertical: false)
+
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("事件明细")
-                        .font(ShieldType.headline)
-                        .foregroundColor(palette.inkPrimary)
-                    Text("\(filteredCount) 条")
-                        .font(ShieldType.captionRegular)
-                        .foregroundColor(palette.subtleLabelColor)
-                        .monospacedDigit()
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 10) {
+                    timelineTitleAndChips
+                    Spacer(minLength: 8)
+                    categoryControl
                 }
-
-                if let cause = causeFilter.value {
-                    activeSubFilterChip(label: causeDisplayName(cause)) {
-                        withAnimation(ShieldMotion.snappySpring) { causeFilter.value = nil }
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    timelineTitleAndChips
+                    categoryControl
                 }
-                if let spID = spaceFilter.value {
-                    let name = profileLookup[spID]?.name ?? spID
-                    activeSubFilterChip(label: "空间 · \(name)") {
-                        withAnimation(ShieldMotion.snappySpring) { spaceFilter.value = nil }
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                ShieldSegmentedControl(
-                    items: EventsCategoryFilter.allCases.map { .init(id: $0, title: $0.title) },
-                    selection: categoryFilter.value,
-                    fullWidth: false,
-                    height: 26,
-                    palette: palette
-                ) { next in
-                    causeFilter.value = nil
-                    categoryFilter.value = next
-                }
-                .fixedSize(horizontal: true, vertical: false)
             }
 
             if store.events.isEmpty {

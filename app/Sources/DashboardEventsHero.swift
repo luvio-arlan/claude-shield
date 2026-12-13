@@ -48,7 +48,7 @@ struct GuardianHeroBanner: View {
     }
 
     private var kpiGrid: some View {
-        let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 4 : 2)
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: wide ? 4 : 2)
         let dailyAvg = metrics.protections / UInt64(scope == .week ? 7 : 30)
         let leakShareText: String = {
             guard metrics.protections > 0 else { return "暂无拦截" }
@@ -56,15 +56,15 @@ struct GuardianHeroBanner: View {
             return "占总防护 \(pct)%"
         }()
         let tripSubText: String = {
-            if metrics.telemetryBlocked > 0 { return "同步拦遥测 \(metrics.telemetryBlocked)" }
-            return metrics.wakeTrips > 0 ? "另有睡眠暂停 \(metrics.wakeTrips)" : "零误断守护"
+            if metrics.telemetryBlocked > 0 { return "同步拦遥测 \(formatNumber(metrics.telemetryBlocked))" }
+            return metrics.wakeTrips > 0 ? "另有睡眠暂停 \(formatNumber(metrics.wakeTrips))" : "零误断守护"
         }()
         let recoverySubText: String = {
             if let fast = recovery.fastest { return "最快 \(ShieldTimelineRow.durationText(fast))复原" }
             return "暂无复原样本"
         }()
 
-        return LazyVGrid(columns: cols, spacing: 12) {
+        return LazyVGrid(columns: cols, spacing: 10) {
             CommercialKpiCard(
                 title: "累计防护",
                 value: formatNumber(metrics.protections),
@@ -369,19 +369,19 @@ private struct CommercialKpiCard: View {
                     }
                 }
 
-                HStack(alignment: .bottom, spacing: 8) {
+                HStack(alignment: .bottom, spacing: 6) {
                     Text(subtitle)
                         .font(ShieldType.caption2Medium)
                         .foregroundColor(palette.subtleLabelColor)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.82)
                     Spacer(minLength: 4)
                     MiniSparklineCanvas(values: sparkline, tint: tint, isDark: palette.isDark)
-                        .frame(width: 72, height: 24)
+                        .frame(width: 60, height: 22)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 ZStack(alignment: .top) {

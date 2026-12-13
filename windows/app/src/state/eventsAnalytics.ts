@@ -519,7 +519,7 @@ function computeAchievements(
       unlocked: fastUnlocked,
       statLine: fastest !== null ? `最快 ${formatDuration(fastest)}` : "待触发",
       story: fastUnlocked
-        ? `近 30 天自动断流复原 ${monthMetrics.restoredTripsCount} 次，最快 ${formatDuration(fastest ?? 1)} 恢复。`
+        ? `近 30 天自动断流复原 ${monthMetrics.restoredTripsCount} 次，最快 ${formatDuration(fastest ?? 1)}恢复。`
         : "首次触发自动断流并核验复原后解锁。",
       progress: fastUnlocked ? 1 : 0,
       accent: "amber",

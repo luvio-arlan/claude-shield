@@ -428,6 +428,7 @@ struct ShieldDashboardView: View {
                                     store: events,
                                     holderLabel: vm.profileStore?.activeProfile?.name ?? "主力身份",
                                     wide: contentWidth >= 664,
+                                    contentWidth: contentWidth,
                                     palette: palette
                                 )
                             case .settings:
