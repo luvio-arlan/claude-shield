@@ -98,6 +98,7 @@ pub fn validate_tz_input(raw: &str) -> Result<String, String> {
         .replace('\'', "&apos;")
 }
 
+#[cfg(unix)]
 pub(crate) fn write_executable(path: &Path, content: &str) -> Result<(), String> {
     // Atomic tmp + rename so replacing a symlink (e.g. native `~/.local/bin/claude`) never truncates its target.
     crate::fs_atomic::write_atomic(path, content.as_bytes(), 0o755)

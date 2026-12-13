@@ -268,7 +268,7 @@ fn recover_orphaned_switch_pause(cfg: &ShieldConfig) -> bool {
 pub(crate) fn refresh_legacy_oauth_interceptor(cfg: &ShieldConfig) -> bool {
     #[cfg(windows)]
     {
-        return crate::platform::windows::aegis_win::migrate_legacy_oauth_cmd(cfg);
+        crate::platform::windows::aegis_win::migrate_legacy_oauth_cmd(cfg)
     }
     #[cfg(not(windows))]
     {
