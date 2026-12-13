@@ -315,7 +315,7 @@ export function ShieldTextField({
   );
 }
 
-export interface SegmentItem<T extends string> {
+interface SegmentItem<T extends string> {
   id: T;
   title: string;
   icon?: ReactNode;

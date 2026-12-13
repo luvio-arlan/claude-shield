@@ -4,6 +4,8 @@
 use std::fs;
 #[cfg(unix)]
 use std::fs::OpenOptions;
+#[cfg(any(not(unix), test))]
+use std::io::Read;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(unix)]
@@ -59,6 +61,32 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// Stream-compare two files in bounded 16 KiB chunks (no full-file heap allocations).
+#[cfg(any(not(unix), test))]
+pub(crate) fn files_identical_streaming(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else {
+        return false;
+    };
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
+        return false;
+    };
+    let mut ba = [0u8; 16 * 1024];
+    let mut bb = [0u8; 16 * 1024];
+    loop {
+        let Ok(na) = fa.read(&mut ba) else { return false };
+        if na == 0 {
+            let Ok(nb) = fb.read(&mut bb[..1]) else { return false };
+            return nb == 0;
+        }
+        if fb.read_exact(&mut bb[..na]).is_err() || ba[..na] != bb[..na] {
+            return false;
+        }
+    }
 }
 
 /// Returns `true` only for globally routable unicast IPv4 / IPv6 addresses (blocks loopback,
@@ -163,6 +191,26 @@ mod tests {
             h.join().expect("join");
         }
         assert!(dst.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_identical_streaming_checks_size_and_content_without_full_load() {
+        let dir = std::env::temp_dir().join(format!("cs-stream-cmp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let a = dir.join("a.bin");
+        let b = dir.join("b.bin");
+        let c = dir.join("c.bin");
+        let payload = vec![0x5Au8; 40_000];
+        fs::write(&a, &payload).expect("write a");
+        fs::write(&b, &payload).expect("write b");
+        let mut diff = payload.clone();
+        diff[39_999] = 0x5B;
+        fs::write(&c, &diff).expect("write c");
+        assert!(files_identical_streaming(&a, &b));
+        assert!(!files_identical_streaming(&a, &c));
+        assert!(!files_identical_streaming(&a, &dir.join("missing.bin")));
         let _ = fs::remove_dir_all(&dir);
     }
 }

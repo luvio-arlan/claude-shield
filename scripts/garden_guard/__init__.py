@@ -16,6 +16,7 @@ from .ux_release_rules import check_default_browser_copy, check_design_system_sp
 from .hardening_rules import check_hardening_and_hygiene
 
 from .visual_rules import check_desktop_visuals
+from .arch_rules import check_architecture_and_hygiene
 
 CHECKS = [
     check_desktop_visuals,
@@ -63,6 +64,7 @@ CHECKS = [
     check_design_system_spec,
     check_auto_update_honesty,
     check_hardening_and_hygiene,
+    check_architecture_and_hygiene,
 ]
 
 

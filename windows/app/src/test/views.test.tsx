@@ -8,6 +8,10 @@ import { PurifyHonestChecklist } from "@/components/modals/SpacePurifyVisuals";
 import { GuardianRecoveryPurityCard } from "@/components/console/DashboardEventsWidgets";
 import { LaunchGuardView } from "@/components/modals/LaunchGuardView";
 import { AppUpdateView } from "@/components/modals/AppUpdateView";
+import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
+import { GuardianFlipCard3D } from "@/components/guardian/GuardianIdCard";
+import { getGuardianEdition } from "@/state/guardianCatalog";
+import { isTrustedGitHubUrl } from "@/state/trustedUrl";
 import { defaultPurity } from "@/bridge/mockFixtures";
 import { SAFE_PURITY_THRESHOLD, type AppUpdateInfo, type LaunchGuardContext } from "@/types/core";
 
@@ -96,6 +100,17 @@ describe("Multi-Window Surface Routing & Core Views", () => {
 
     const sceneImgs = document.querySelectorAll('img[src*="scene-"]');
     expect(sceneImgs.length).toBeGreaterThanOrEqual(11);
+
+    // Clean gallery vault & card faces: no dead hint strip, no acquisition date, no points on card surfaces
+    expect(screen.queryByText("单击翻面")).not.toBeInTheDocument();
+    expect(screen.queryByText("拖拽旋转")).not.toBeInTheDocument();
+    expect(screen.queryByText(/方向键切景/)).not.toBeInTheDocument();
+    const cardStage = vault.querySelector(".card-3d-stage");
+    expect(cardStage).not.toBeNull();
+    const cardText = cardStage?.textContent ?? "";
+    expect(cardText).not.toContain("获得时间");
+    expect(cardText).not.toContain("积分");
+    expect(cardText).not.toContain("分解锁");
 
     await user.click(screen.getByText("翻转卡背"));
     expect(screen.getByText("查看正面")).toBeInTheDocument();
@@ -411,5 +426,76 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     await user.click(retryBtn);
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: /下载最新版本/ })).toBeInTheDocument();
+  });
+
+  it("keeps locked card front and back faces free of points and acquisition dates", () => {
+    const { container } = render(
+      <GuardianFlipCard3D
+        edition={getGuardianEdition(9)}
+        serialText="NO.0001"
+        holderLabel="主力身份"
+        unlocked={false}
+        isFlipped={false}
+        onToggleFlip={vi.fn()}
+      />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("CLAUDE SHIELD");
+    expect(text).toContain("未解锁");
+    expect(text).not.toContain("分解锁");
+    expect(text).not.toContain("积分");
+    expect(text).not.toContain("获得时间");
+  });
+
+  it("validates trusted GitHub release URLs, malformed launch-guard routes, LaunchGuard updates and ErrorBoundary recovery", () => {
+    expect(isTrustedGitHubUrl("https://github.com/luvio-arlan/claude-shield/releases/tag/v7.0.0")).toBe(true);
+    expect(isTrustedGitHubUrl("javascript:alert(1)")).toBe(false);
+    expect(isTrustedGitHubUrl("https://evil.example/luvio-arlan/claude-shield/releases")).toBe(false);
+    expect(isTrustedGitHubUrl("https://github.com:8443/luvio-arlan/claude-shield/releases")).toBe(false);
+
+    const malformed = encodeURIComponent(
+      JSON.stringify({ currentIP: "1.2.3.4", expectedIP: "1.2.3.4", gateOK: false, purity: { bad: true } }),
+    );
+    const parsed = parseSurfaceRoute(`?view=launch-guard&context=${malformed}`, "");
+    expect(parsed.launchGuardContext?.purity).toBeNull();
+
+    const baseCtx: LaunchGuardContext = {
+      currentIP: "203.0.113.9",
+      lastLaunchIP: "45.77.128.42",
+      expectedIP: "45.77.128.42",
+      tunIP: "45.77.128.42",
+      gateOK: false,
+      gateError: "出口飘移",
+      claudeLoc: "US",
+      purity: null,
+      ipChangedFromLast: true,
+      purityBelowThreshold: false,
+      threshold: SAFE_PURITY_THRESHOLD,
+    };
+    const { rerender } = render(
+      <LaunchGuardView context={baseCtx} onCancel={vi.fn()} onForceLaunch={vi.fn()} />,
+    );
+    expect(screen.getAllByText("203.0.113.9").length).toBeGreaterThanOrEqual(1);
+    rerender(
+      <LaunchGuardView
+        context={{ ...baseCtx, currentIP: "198.51.100.7" }}
+        onCancel={vi.fn()}
+        onForceLaunch={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByText("198.51.100.7").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("203.0.113.9")).not.toBeInTheDocument();
+
+    const spyErr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const Boom = (): never => {
+      throw new Error("simulated render crash");
+    };
+    render(
+      <ErrorBoundary>
+        <Boom />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("simulated render crash");
+    spyErr.mockRestore();
   });
 });

@@ -142,11 +142,14 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
 
 
 def check_version_parity(errors: list[str]) -> None:
+    version_file = ROOT / "VERSION"
     cargo_match = re.search(r'^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', CARGO_TOML.read_text(encoding="utf-8"), re.M)
     if not cargo_match:
         errors.append(fail("VERSION_PARITY", "Could not parse version from core/Cargo.toml.", "Set `version = \"x.y.z\"` in core/Cargo.toml."))
         return
     ver = cargo_match.group(1)
+    if not version_file.exists() or version_file.read_text(encoding="utf-8").strip() != ver:
+        errors.append(fail("VERSION_PARITY", f"Root VERSION does not match core/Cargo.toml (`{ver}`).", f"Run `python3 scripts/sync-version.py {ver}`."))
 
     version_swift = APP_SOURCES_DIR / "AppVersion.swift"
     if not version_swift.exists() or f'return "{ver}"' not in version_swift.read_text(encoding="utf-8"):

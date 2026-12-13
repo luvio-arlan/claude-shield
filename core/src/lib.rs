@@ -72,7 +72,7 @@ use probe::{ApiLatencyMetrics, ChannelProbe, NetworkProbeResult};
 use purity_score::is_region_supported;
 use serde::Serialize;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct TelemetryJson {
     pub expected_ip: String,
     pub proxy_port: u16,
@@ -87,7 +87,7 @@ pub struct TelemetryJson {
     pub checked_at: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct GateJson {
     pub ok: bool,
     pub error: Option<String>,

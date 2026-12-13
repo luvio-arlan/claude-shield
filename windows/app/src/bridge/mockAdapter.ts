@@ -1,19 +1,5 @@
-import {
-  APP_VERSION,
-  cityFromTimezone,
-  type AegisStatus,
-  type IdentityProfile,
-  type PfGuardStatus,
-  type PhoneCheckSession,
-  type ProfileStoreSnapshot,
-  type ProxyGateStatus,
-  type PurityReport,
-  type PurifyExecutionReport,
-  type PurifyScanReport,
-  type ShieldEvent,
-  type ShieldEventsWeeklySummary,
-  type TelemetryJson,
-} from "@/types/core";
+import { APP_VERSION, type AegisStatus, type IdentityProfile, type PfGuardStatus, type PhoneCheckSession, type ProfileStoreSnapshot, type ProxyGateStatus, type PurityReport, type PurifyExecutionReport, type PurifyScanReport, type ShieldEvent, type ShieldEventsWeeklySummary, type TelemetryJson } from "@/types/core";
+import { cityFromTimezone } from "@/types/helpers";
 import {
   defaultEvents,
   defaultFirewallStatus,

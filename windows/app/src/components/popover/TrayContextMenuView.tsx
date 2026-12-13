@@ -10,55 +10,32 @@ import {
   SearchCheck,
   ShieldCheck,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
-import {
-  APP_SHORT_VERSION,
-  computeTelemetryFlags,
-  latencyTone,
-  purityTone,
-  resolveShieldStatusPresentation,
-} from "@/types/core";
+import { APP_SHORT_VERSION } from "@/types/core";
+import { computeTelemetryFlags, latencyTone, purityTone, resolveShieldStatusPresentation } from "@/types/helpers";
 import { profileColorVar, toneBorderVar, toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
 
-export function TrayContextMenuView({
-  onQuit,
+function MenuRow({
+  icon,
+  title,
+  tint,
+  badge,
+  danger = false,
+  loading = false,
+  onClick,
 }: {
-  onQuit?: () => void;
+  icon: ReactNode;
+  title: string;
+  tint: string;
+  badge?: { text: string; color: string };
+  danger?: boolean;
+  loading?: boolean;
+  onClick: () => void;
 }) {
-  const shield = useShield();
-  const bridge = getShieldBridge();
-  const { snapshot, purity, profileStore } = shield;
-  const flags = computeTelemetryFlags(snapshot);
-  const isInitialLoading = snapshot.expected_ip === "检测中...";
-  const status = resolveShieldStatusPresentation(snapshot, flags);
-  const statusTone = status.tone;
-  const statusTitle = status.trayTitle;
-
-  const bestLatency = snapshot.api_latency.warm_rtt_ms;
-  const activeSpace =
-    profileStore && profileStore.profiles.length > 1
-      ? profileStore.profiles.find((p) => p.id === profileStore.active_profile_id) ?? null
-      : null;
-
-  const MenuRow = ({
-    icon,
-    title,
-    tint,
-    badge,
-    danger = false,
-    loading = false,
-    onClick,
-  }: {
-    icon: React.ReactNode;
-    title: string;
-    tint: string;
-    badge?: { text: string; color: string };
-    danger?: boolean;
-    loading?: boolean;
-    onClick: () => void;
-  }) => (
+  return (
     <button
       type="button"
       disabled={loading}
@@ -92,6 +69,27 @@ export function TrayContextMenuView({
       )}
     </button>
   );
+}
+
+export function TrayContextMenuView({
+  onQuit,
+}: {
+  onQuit?: () => void;
+}) {
+  const shield = useShield();
+  const bridge = getShieldBridge();
+  const { snapshot, purity, profileStore } = shield;
+  const flags = computeTelemetryFlags(snapshot);
+  const isInitialLoading = snapshot.expected_ip === "检测中...";
+  const status = resolveShieldStatusPresentation(snapshot, flags);
+  const statusTone = status.tone;
+  const statusTitle = status.trayTitle;
+
+  const bestLatency = snapshot.api_latency.warm_rtt_ms;
+  const activeSpace =
+    profileStore && profileStore.profiles.length > 1
+      ? profileStore.profiles.find((p) => p.id === profileStore.active_profile_id) ?? null
+      : null;
 
   return (
     <div

@@ -11,12 +11,8 @@ import {
   Square,
   Terminal,
 } from "lucide-react";
-import {
-  formatBytes,
-  type EnvSecretWarning,
-  type PurifyCategoryReport,
-  type PurifyExecutionReport,
-} from "@/types/core";
+import { type EnvSecretWarning, type PurifyCategoryReport, type PurifyExecutionReport } from "@/types/core";
+import { formatBytes } from "@/types/helpers";
 import { ShieldChip, ShieldSwitch } from "@/components/ui/ShieldPrimitives";
 import { ClawdPixelMascot } from "@/components/guardian/ClawdPixelMascot";
 

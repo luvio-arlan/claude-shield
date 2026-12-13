@@ -194,7 +194,7 @@ export function GuardianHeroBanner({
             <span className="relative flex h-3 w-3 items-center justify-center">
               {gateStatusMeta.pulse && (
                 <span
-                  className="animate-pulse-soft absolute inset-0 rounded-full opacity-35"
+                  className="absolute inset-0 rounded-full opacity-25"
                   style={{ background: gateStatusMeta.color }}
                 />
               )}

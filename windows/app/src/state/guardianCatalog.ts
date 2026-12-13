@@ -2,7 +2,7 @@
 // 九品宋韵卡册 · 三卷九景 Collectible Card Catalog (1:1 Mirror of GuardianRankCatalog.swift)
 // ============================================================================
 
-export interface GuardianRealm {
+interface GuardianRealm {
   name: string;
   motto: string;
 }

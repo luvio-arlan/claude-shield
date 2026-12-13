@@ -168,18 +168,31 @@ extension ShieldViewModel {
         updatePhase = .downloading(info, 0.0)
         AppUpdateOverlayState.shared.present()
         Task.detached(priority: .userInitiated) {
-            let latest = try? await GitHubUpdater.checkLatestRelease(proxyPort: proxyPort)
             let resolved: AppUpdateInfo
-            if let latest, AppReleaseConfig.isVersion(latest.version, newerThan: info.version) {
+            do {
+                guard let latest = try await GitHubUpdater.checkLatestRelease(proxyPort: proxyPort) else {
+                    await MainActor.run {
+                        self.recordSuccessfulUpdateCheck()
+                        guard opID == self.updateScheduler.updateOpID else { return }
+                        self.updatePhase = .upToDate(AppReleaseConfig.shortDisplayVersion)
+                        self.scheduleUpToDateReset()
+                        AppUpdateOverlayState.shared.dismiss()
+                        self.showToast("当前已是最新版本（v\(AppReleaseConfig.currentVersion)）")
+                    }
+                    return
+                }
                 resolved = latest
                 await MainActor.run {
                     self.recordSuccessfulUpdateCheck()
                     guard opID == self.updateScheduler.updateOpID else { return }
                     self.updateScheduler.lastAttemptedUpdate = latest
-                    self.dismissedUpdateVersion = nil
+                    if latest.version != info.version {
+                        self.dismissedUpdateVersion = nil
+                    }
                     self.updatePhase = .downloading(latest, 0.0)
                 }
-            } else {
+            } catch {
+                // Keep previously discovered release info only when pre-install metadata refresh hits a transient network error.
                 resolved = info
             }
             if resolved.zipDownloadURL == nil {

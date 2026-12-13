@@ -19,13 +19,8 @@ import {
 } from "lucide-react";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
-import {
-  isRegionBlocked,
-  type DetectResult,
-  type PurifyExecutionReport,
-  type PurifyScanReport,
-  type SetupReport,
-} from "@/types/core";
+import { type DetectResult, type PurifyExecutionReport, type PurifyScanReport, type SetupReport } from "@/types/core";
+import { isRegionBlocked } from "@/types/helpers";
 import { AegisEmblem } from "@/components/ui/AegisEmblem";
 import {
   ShieldAnnouncementBanner,
@@ -112,8 +107,8 @@ export function OnboardingWizardView({
     try {
       const rep = await bridge.purify_scan({ profile_id: null });
       setPurifyScan(rep);
-    } catch {
-      // Non-fatal in onboarding preview
+    } catch (err) {
+      console.warn("[onboarding] purify preview scan failed:", err);
     } finally {
       setIsScanningPurify(false);
     }
@@ -169,6 +164,9 @@ export function OnboardingWizardView({
         await new Promise((r) => window.setTimeout(r, 100));
       }
       if (rep.verified_clean) setPurifiedInWizard(true);
+    } catch (err) {
+      console.warn("[onboarding] purify execute failed:", err);
+      setErrorMsg("环境清理未能完成，请重试或跳过此步。");
     } finally {
       setIsExecutingPurify(false);
     }
@@ -228,9 +226,15 @@ export function OnboardingWizardView({
       setApplyStage(1);
 
       if (enableWfpGuard) {
-        const fw = await bridge.toggle_firewall({ enable: true, proxy_port: port });
-        setWfpActivated(fw.status.active);
-        setWfpMessage(fw.message);
+        try {
+          const fw = await bridge.toggle_firewall({ enable: true, proxy_port: port });
+          setWfpActivated(fw.status.active);
+          setWfpMessage(fw.message);
+        } catch (fwErr) {
+          console.warn("[onboarding] WFP firewall activation cancelled or failed:", fwErr);
+          setWfpActivated(false);
+          setWfpMessage("未开启 WFP 系统级防泄露（管理员授权已取消或失败），稍后可在设置中开启");
+        }
       } else {
         setWfpActivated(false);
         setWfpMessage("你选择暂不开启 WFP 系统级防泄露");

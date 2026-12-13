@@ -5,7 +5,7 @@ export interface MihomoNodeMeta {
   lastDelayMs: number | null;
 }
 
-export interface NodeRegionTag {
+interface NodeRegionTag {
   code: string;
   flag: string;
   label: string;

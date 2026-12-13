@@ -139,7 +139,12 @@ def check_repo_hygiene_and_docs_truth(errors: list[str]) -> None:
                 "Remove .DS_Store / .cc-writes from the index; they belong in .gitignore.",
             ))
 
-    doc_paths = [ROOT / "AGENTS.md", ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+    doc_paths = [
+        ROOT / "AGENTS.md",
+        ROOT / "README.md",
+        *sorted((ROOT / "docs").glob("*.md")),
+        *sorted((ROOT / "docs" / "adr").glob("*.md")),
+    ]
     for path in doc_paths:
         if not path.exists():
             continue
@@ -172,10 +177,25 @@ def check_repo_hygiene_and_docs_truth(errors: list[str]) -> None:
 
     agents = ROOT / "AGENTS.md"
     agents_lines = len(agents.read_text(encoding="utf-8").splitlines()) if agents.exists() else 0
-    total = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in doc_paths if p.exists())
-    if agents_lines > 55 or total > 165:
+    if agents_lines > 30:
         errors.append(fail(
             "AGENTS_MD_CONCISE",
-            f"Docs too long: AGENTS.md {agents_lines}L (max 55), all docs {total}L (max 165).",
-            "Keep docs terse and AI-scannable; move detail into code or guard rules.",
+            f"AGENTS.md is {agents_lines}L (max 30).",
+            "Keep AGENTS.md <= 30 lines (commands, doc links, and CI-enforced rules).",
         ))
+    for path in sorted((ROOT / "docs").glob("*.md")):
+        n = len(path.read_text(encoding="utf-8").splitlines())
+        if n > 240:
+            errors.append(fail(
+                "DOCS_CONCISE",
+                f"{path.relative_to(ROOT).as_posix()} is {n}L (max 240).",
+                "Keep on-demand docs concise and scannable.",
+            ))
+    for path in sorted((ROOT / "docs" / "adr").glob("*.md")):
+        n = len(path.read_text(encoding="utf-8").splitlines())
+        if n > 20:
+            errors.append(fail(
+                "ADR_CONCISE",
+                f"{path.relative_to(ROOT).as_posix()} is {n}L (max 20).",
+                "Keep each ADR to 3-15 concise lines.",
+            ))

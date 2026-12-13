@@ -1,6 +1,6 @@
 [package]
 name = "claude-shield-core"
-version = "6.2.1"
+version = "7.0.0"
 edition = "2021"
 description = "Native Rust local network diagnostics, fail-closed exit gate, protocol leak guard & workspace isolation engine for Claude Shield"
 
@@ -26,7 +26,8 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security_Credentials", "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Pipes",
   "Win32_System_Registry", "Win32_System_Services", "Win32_System_SystemInformation",
-  "Win32_System_Threading", "Win32_Networking_WinSock", "Win32_UI_Shell", "Win32_Security_Cryptography",
+  "Win32_System_Threading", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis", "Win32_UI_Shell", "Win32_Security_Cryptography",
   "Win32_UI_WindowsAndMessaging",
 ] }
 

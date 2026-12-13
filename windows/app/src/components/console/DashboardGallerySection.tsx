@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Info, Lock, Move3d, RefreshCw, Sparkles, Volume2 } from "lucide-react";
+import { Check, Lock, RefreshCw, Sparkles, Volume2 } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import { useShield } from "@/state/useShield";
 import { getDisplayEditionForWardrobe } from "@/state/eventsAnalytics";
@@ -81,7 +81,7 @@ export function DashboardGallerySection() {
 
         <div className="relative grid grid-cols-1 items-center gap-7 lg:grid-cols-[384px_1fr]">
           {/* Left 3D Pedestal */}
-          <div className="flex flex-col items-center gap-3.5">
+          <div className="flex flex-col items-center">
             <div className="relative pb-2">
               <div
                 className="pointer-events-none absolute right-6 -bottom-1 left-6 h-5 rounded-full blur-md"
@@ -92,22 +92,10 @@ export function DashboardGallerySection() {
                 serialText={shield.serialFormatted}
                 holderLabel={activeProfileName}
                 unlocked={unlocked}
-                guardedDays={snapshot.guardedDays}
-                power30d={tier.power}
                 isFlipped={flipped}
                 onToggleFlip={() => setFlipped((f) => !f)}
                 width={384}
               />
-            </div>
-
-            <div className="flex items-center gap-3.5 text-[11px]" style={{ color: "var(--obsidian-subtle)" }}>
-              <span className="inline-flex items-center gap-1">
-                <RefreshCw className="h-3 w-3" /> 单击翻面
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <Move3d className="h-3 w-3" /> 拖拽旋转
-              </span>
-              <span>← → 方向键切景</span>
             </div>
           </div>
 
@@ -278,12 +266,13 @@ export function DashboardGallerySection() {
               </div>
             )}
 
-            <div className="mt-3.5 flex items-center justify-between gap-2 text-[11px]" style={{ color: "var(--obsidian-subtle)" }}>
+            <div
+              title={`只换卡面，等级与积分不变。\n${POWER_RULES}`}
+              className="mt-3.5 text-[11px]"
+              style={{ color: "var(--obsidian-subtle)" }}
+            >
               <span className="font-mono-num">
                 当前第 {tier.level} 级 · {tier.title} · 近 30 天积分 {tier.power.toLocaleString()}
-              </span>
-              <span title={`只换卡面，等级与积分不变。\n${POWER_RULES}`} className="inline-flex items-center">
-                <Info className="h-3.5 w-3.5" />
               </span>
             </div>
           </div>

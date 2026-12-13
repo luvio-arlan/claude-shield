@@ -177,7 +177,10 @@ try {
     Invoke-Checked $makensis @('/WX', "/DAPP_VERSION=$Version", "/DSTAGING_DIR=$staging", "/DOUT_FILE=$setup", $installer)
     Invoke-CodeSigning $setup
     $size = (Get-Item -LiteralPath $setup).Length
-    if ($size -gt 26214400) { throw "Installer is $size bytes; the limit is 26,214,400 bytes (25 MiB)." }
+    $budgetJson = Get-Content -LiteralPath (Join-Path $repo 'perf/budget.json') -Raw | ConvertFrom-Json
+    $maxMib = [double]$budgetJson.installers.windows_setup_max_mib
+    $maxBytes = [int64][math]::Round($maxMib * 1048576)
+    if ($size -gt $maxBytes) { throw "Installer is $size bytes; the perf/budget.json limit is $maxBytes bytes ($maxMib MiB)." }
     Compress-Archive -LiteralPath $staging -DestinationPath $zip -CompressionLevel Optimal
 
     # Publish only completed artifacts. A failed publish must not leave an old manifest next to new bytes.

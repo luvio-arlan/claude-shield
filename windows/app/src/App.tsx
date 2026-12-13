@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
+import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { getShieldBridge } from "@/bridge/tauri";
 import { ShieldProvider } from "@/state/ShieldContext";
 import { useShield } from "@/state/useShield";
@@ -47,6 +48,9 @@ function LaunchGuardSurfaceShell({ initialContext }: { initialContext: LaunchGua
         } else {
           unsub();
         }
+      })
+      .catch((err) => {
+        console.warn("[launch-guard] subscribe failed:", err);
       });
     return () => {
       active = false;
@@ -61,8 +65,14 @@ function LaunchGuardSurfaceShell({ initialContext }: { initialContext: LaunchGua
       {effectiveContext ? (
         <LaunchGuardView
           context={effectiveContext}
-          onCancel={() => void bridge.window_hide()}
-          onForceLaunch={() => void shield.forceLaunchClaude()}
+          onCancel={() => void bridge.window_hide().catch((err) => console.warn("[launch-guard] hide failed:", err))}
+          onForceLaunch={() => {
+            void shield.forceLaunchClaude(effectiveContext.currentIP).then((ok) => {
+              if (ok) {
+                void bridge.window_hide().catch((err) => console.warn("[launch-guard] hide failed:", err));
+              }
+            });
+          }}
         />
       ) : (
         <div
@@ -102,17 +112,19 @@ export function App({
       initialSection={route.section}
       surface={route.surface}
     >
-      <Suspense fallback={null}>
-        {route.surface === "popover" ? (
-          <TrayPopoverView />
-        ) : route.surface === "tray-menu" ? (
-          <TrayContextMenuView />
-        ) : route.surface === "launch-guard" ? (
-          <LaunchGuardSurfaceShell initialContext={route.launchGuardContext ?? null} />
-        ) : (
-          <DashboardConsoleView />
-        )}
-      </Suspense>
+      <ErrorBoundary>
+        <Suspense fallback={null}>
+          {route.surface === "popover" ? (
+            <TrayPopoverView />
+          ) : route.surface === "tray-menu" ? (
+            <TrayContextMenuView />
+          ) : route.surface === "launch-guard" ? (
+            <LaunchGuardSurfaceShell initialContext={route.launchGuardContext ?? null} />
+          ) : (
+            <DashboardConsoleView />
+          )}
+        </Suspense>
+      </ErrorBoundary>
     </ShieldProvider>
   );
 }

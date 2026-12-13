@@ -5,12 +5,8 @@ import { useAppUpdater } from "@/state/useAppUpdater";
 import { useUsageGuard } from "@/state/useUsageGuard";
 import { parseFirewallRules } from "@/state/firewallFormatter";
 import { INITIAL_TELEMETRY } from "@/state/nodeHelpers";
-import {
-  resolveShieldStatusPresentation,
-  type AppUpdateInfo,
-  type PfGuardStatus,
-  type UsageReport,
-} from "@/types/core";
+import { type AppUpdateInfo, type PfGuardStatus, type UsageReport } from "@/types/core";
+import { resolveShieldStatusPresentation } from "@/types/helpers";
 
 afterEach(() => {
   vi.useRealTimers();

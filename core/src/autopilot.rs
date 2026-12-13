@@ -11,6 +11,7 @@ use crate::gate_ipc::{
     ensure_gate_daemon_started, install_gate_launch_agent, is_gate_launch_agent_installed,
     query_gate_status_brief, send_gate_control, ProxyGateStatus,
 };
+#[cfg(not(windows))]
 use crate::setup::{write_executable, OAUTH_INTERCEPTOR_SCRIPT};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -218,8 +219,14 @@ pub(crate) fn sync_core_binary(cfg: &ShieldConfig, app_bundle: Option<&Path>) ->
             return Ok(false);
         }
     }
-    if dst.is_file() && fs::read(&src).ok() == fs::read(&dst).ok() {
+    if dst.is_file() && crate::fs_atomic::files_identical_streaming(&src, &dst) {
         return Ok(false);
+    }
+    // Windows cannot overwrite a running `.exe`: stop a running gate daemon cleanly first.
+    let running = query_gate_status_brief(cfg);
+    if running.running {
+        let _ = send_gate_control(cfg, "shutdown", Some("upgrade_restart"));
+        let _ = crate::gate_ipc::wait_until_gate_stopped(cfg, std::time::Duration::from_millis(1200));
     }
     fs::create_dir_all(&local_bin)
         .map_err(|e| format!("无法创建 {}: {}", local_bin.display(), e))?;
@@ -259,14 +266,21 @@ fn recover_orphaned_switch_pause(cfg: &ShieldConfig) -> bool {
 /// Re-deploy a Shield-managed OAuth interceptor written by an older release (idempotent;
 /// never touches a file that is not ours).
 pub(crate) fn refresh_legacy_oauth_interceptor(cfg: &ShieldConfig) -> bool {
-    let path = cfg.home_dir.join(".local/lib/claude-guard-bin/open");
-    let Ok(current) = fs::read_to_string(&path) else {
-        return false;
-    };
-    if !current.contains("Claude Shield Managed Wrapper") || current == OAUTH_INTERCEPTOR_SCRIPT {
-        return false;
+    #[cfg(windows)]
+    {
+        return crate::platform::windows::aegis_win::migrate_legacy_oauth_cmd(cfg);
     }
-    write_executable(&path, OAUTH_INTERCEPTOR_SCRIPT).is_ok()
+    #[cfg(not(windows))]
+    {
+        let path = cfg.home_dir.join(".local/lib/claude-guard-bin/open");
+        let Ok(current) = fs::read_to_string(&path) else {
+            return false;
+        };
+        if !current.contains("Claude Shield Managed Wrapper") || current == OAUTH_INTERCEPTOR_SCRIPT {
+            return false;
+        }
+        write_executable(&path, OAUTH_INTERCEPTOR_SCRIPT).is_ok()
+    }
 }
 
 #[cfg(test)]
@@ -300,6 +314,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn legacy_interceptor_is_upgraded_once_and_foreign_files_are_untouched() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -318,6 +333,30 @@ mod tests {
         fs::write(&path, "#!/usr/bin/env bash\n# Claude Shield Managed Wrapper\nbrowser open-oauth\n").expect("legacy");
         assert!(refresh_legacy_oauth_interceptor(&cfg));
         assert!(fs::read_to_string(&path).expect("read").contains("aegis open-oauth"));
+        assert!(!refresh_legacy_oauth_interceptor(&cfg));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn legacy_oauth_cmd_is_migrated_to_native_marker_and_removed() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let home = crate::TestTempPath(
+            std::env::temp_dir().join(format!("cs-autopilot-win-{}-{}", std::process::id(), nanos)),
+        );
+        let cfg = ShieldConfig::from_home(home.0.clone());
+        let legacy = crate::platform::windows::aegis_win::legacy_oauth_cmd_path(&cfg);
+        fs::create_dir_all(legacy.parent().expect("parent")).expect("mkdir");
+        fs::write(
+            &legacy,
+            "@echo off\r\nREM Claude Shield Managed Wrapper\r\n\"x\" aegis open-oauth --url \"%~1\"\r\n",
+        )
+        .expect("write legacy cmd");
+        assert!(refresh_legacy_oauth_interceptor(&cfg));
+        assert!(!legacy.exists(), "legacy .cmd shim must be deleted after migration");
+        assert!(crate::platform::windows::aegis_win::oauth_registered(&cfg));
         assert!(!refresh_legacy_oauth_interceptor(&cfg));
     }
 

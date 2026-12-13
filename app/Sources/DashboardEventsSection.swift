@@ -75,12 +75,12 @@ struct DashboardEventsSection: View {
 
             privacyFooter
         }
-        // Live while visible: cancelled automatically when the window minimizes or closes -> 0% idle CPU.
+        // Refresh on appear, then calm 30s cadence while visible (cancelled automatically on hide -> 0% idle CPU).
         .task(id: isVisible) {
             guard isVisible else { return }
             while !Task.isCancelled {
                 store.refreshTimeline()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
             }
         }
     }

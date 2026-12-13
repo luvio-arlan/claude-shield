@@ -27,8 +27,8 @@ export async function switchMihomoSelection(
         });
       }
     }
-  } catch {
-    // Non-fatal: group switch already succeeded.
+  } catch (err) {
+    console.warn("[mihomo] optional GLOBAL group sync failed:", err);
   }
   return true;
 }

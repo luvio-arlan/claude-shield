@@ -457,6 +457,7 @@ pub mod win_shell {
             overlay_wv: None,
             overlay_html: RefCell::default(),
             live_tabs: HashMap::new(),
+            creating_tabs: std::collections::HashSet::new(),
             self_test_started: false,
             verify_in_flight: false,
             heartbeat_in_flight: false,

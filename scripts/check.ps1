@@ -67,9 +67,11 @@ if (Test-Path (Join-Path $WinAppDir "package.json")) {
             pnpm run test:unit
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             pnpm run build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
             Pop-Location
         }
+        & $PythonCmd (Join-Path $RepoRoot "scripts/check-perf-budget.py") --assets --frontend
     }
 }
 if (Test-Path $WinTauriManifest) {

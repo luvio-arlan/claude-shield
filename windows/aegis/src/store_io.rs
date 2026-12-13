@@ -1,5 +1,7 @@
 use super::{AegisHistoryEntry, StoreSnapshot, MAX_HISTORY_ENTRIES};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File};
+#[cfg(not(windows))]
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -164,7 +166,7 @@ fn write_with(
     }
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dst.with_file_name(format!(".store.{}.{}.tmp", std::process::id(), seq));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let mut file = create_private_new(&tmp)?;
     let result = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
     let result = result.and_then(|_| publish_file(&tmp, dst));
@@ -172,6 +174,62 @@ fn write_with(
         let _ = fs::remove_file(tmp);
     }
     result
+}
+
+#[cfg(not(windows))]
+fn create_private_new(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new().write(true).create_new(true).open(path)
+    }
+}
+
+#[cfg(windows)]
+fn create_private_new(path: &Path) -> io::Result<File> {
+    use std::os::windows::io::FromRawHandle;
+    use windows::core::{w, HSTRING};
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
+    };
+
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let sddl = w!("D:P(A;;GA;;;OW)(A;;GA;;;BA)(A;;GA;;;SY)");
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &mut sd, None)
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))?;
+    }
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: false.into(),
+    };
+    let wide = HSTRING::from(path.as_os_str());
+    let opened = unsafe {
+        CreateFileW(
+            &wide,
+            FILE_GENERIC_WRITE.0,
+            FILE_SHARE_NONE,
+            Some(&sa),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    };
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+    }
+    let handle = opened.map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))?;
+    Ok(unsafe { File::from_raw_handle(handle.0) })
 }
 
 #[cfg(not(windows))]

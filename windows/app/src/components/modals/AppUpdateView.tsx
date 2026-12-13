@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { UpdateHighlights } from "@/components/ui/UpdateHighlights";
 import { ArrowDownToLine, ExternalLink, Minimize2, RotateCw } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
+import { openTrustedGitHubUrl } from "@/state/trustedUrl";
 import {
   APP_SHORT_VERSION,
   type AppUpdateInfo,
@@ -22,7 +23,7 @@ const UPDATE_PROGRESS_GRADIENT = [
   "var(--update-progress-end)",
 ] as const;
 
-export interface AppUpdateViewProps {
+interface AppUpdateViewProps {
   phase: UpdatePhase;
   info?: AppUpdateInfo | null;
   currentVersion?: string;
@@ -135,7 +136,7 @@ export function AppUpdateView({
       return;
     }
     if (typeof window !== "undefined") {
-      window.open(releaseUrl, "_blank", "noopener,noreferrer");
+      openTrustedGitHubUrl(releaseUrl);
     }
   };
 

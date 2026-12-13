@@ -9,16 +9,8 @@ import {
   XOctagon,
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
-import {
-  FRAUD_SOURCE_WEIGHTS,
-  flagAndPlace,
-  getDnsAuditStatus,
-  getDnsDashboardLabel,
-  getDnsTone,
-  isTimezoneVerified,
-  riskLevelForScore,
-  type ShieldTone,
-} from "@/types/core";
+import { FRAUD_SOURCE_WEIGHTS, type ShieldTone } from "@/types/core";
+import { flagAndPlace, getDnsAuditStatus, getDnsDashboardLabel, getDnsTone, isTimezoneVerified, riskLevelForScore } from "@/types/helpers";
 import { ShieldBarListCard } from "@/components/ui/DataCards";
 import {
   ShieldCard,

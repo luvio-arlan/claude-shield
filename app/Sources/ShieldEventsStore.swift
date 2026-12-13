@@ -115,9 +115,6 @@ final class ShieldEventsStore: ObservableObject {
                         store.boardSnapshot = nextBoard
                     }
                 }
-                if list != nil, store.snapshotGeneration == gen {
-                    GuardianAcquisitions.record(level: store.boardSnapshot.tier.level, now: now)
-                }
                 if !store.hasLoaded { store.hasLoaded = true }
                 store.isRefreshing = false
             }

@@ -20,7 +20,9 @@ use windows_sys::Win32::{
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
     },
-    Storage::FileSystem::{ReadFile, FILE_FLAG_OVERLAPPED, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT},
+    Storage::FileSystem::{
+        ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    },
     System::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
         Registry::*,
@@ -63,8 +65,8 @@ const WATCH_READ_TIMEOUT_MS: u32 = 45_000;
 impl WatchPipe {
     pub fn open(path: &Path, req: &GateControlRequest) -> Result<Self, String> {
         use std::fs::OpenOptions;
-        use std::io::Write;
         use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
         let name = path.to_str().ok_or("管道名无效")?;
         let file = OpenOptions::new()
             .read(true)
@@ -72,12 +74,71 @@ impl WatchPipe {
             .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | FILE_FLAG_OVERLAPPED)
             .open(name)
             .map_err(|e| e.to_string())?;
-        let mut pipe = super::pipe::Pipe::from_file(file, Duration::from_millis(800));
+        let pipe = super::pipe::Pipe::from_file(file, Duration::from_millis(800));
         pipe.require_local_owner().map_err(|e| e.to_string())?;
         let mut bytes = serde_json::to_vec(req).map_err(|e| e.to_string())?;
         bytes.push(b'\n');
-        pipe.write_all(&bytes).map_err(|e| e.to_string())?;
+        Self::write_overlapped_timeout(pipe.file.as_raw_handle(), &bytes, 2_000)?;
         Ok(Self { pipe, pending: Vec::new() })
+    }
+
+    fn write_overlapped_timeout(
+        handle: windows_sys::Win32::Foundation::HANDLE,
+        data: &[u8],
+        timeout_ms: u32,
+    ) -> Result<(), String> {
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let chunk = &data[offset..];
+            let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+            if event.is_null() {
+                return Err(io::Error::last_os_error().to_string());
+            }
+            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+            ov.hEvent = event;
+            let mut written = 0u32;
+            let ok = unsafe {
+                WriteFile(
+                    handle,
+                    chunk.as_ptr(),
+                    chunk.len() as u32,
+                    &mut written,
+                    &mut ov,
+                )
+            };
+            let step = if ok != 0 {
+                Ok(written as usize)
+            } else {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_IO_PENDING {
+                    let waited = unsafe { WaitForSingleObject(event, timeout_ms) };
+                    if waited == WAIT_OBJECT_0 {
+                        let mut transferred = 0u32;
+                        if unsafe { GetOverlappedResult(handle, &ov, &mut transferred, 0) } != 0 {
+                            Ok(transferred as usize)
+                        } else {
+                            Err(io::Error::last_os_error().to_string())
+                        }
+                    } else {
+                        unsafe {
+                            CancelIoEx(handle, &ov);
+                            let mut ignored = 0u32;
+                            let _ = GetOverlappedResult(handle, &ov, &mut ignored, 1);
+                        }
+                        Err("断线保护推送订阅写入超时".into())
+                    }
+                } else {
+                    Err(io::Error::from_raw_os_error(err as i32).to_string())
+                }
+            };
+            unsafe { CloseHandle(event) };
+            let n = step?;
+            if n == 0 {
+                return Err("断线保护推送订阅写入中断".into());
+            }
+            offset += n;
+        }
+        Ok(())
     }
 
     fn read_overlapped_timeout(&self, buf: &mut [u8]) -> Result<usize, String> {
@@ -194,16 +255,17 @@ impl ControlListener {
     }
     pub async fn accept(&self) -> io::Result<(ControlStream, ())> {
         let mut guard = self.next.lock().await;
-        let server = match guard.take() {
-            Some(s) => s,
-            None => Self::create(&self.path, false)?,
-        };
-        if let Err(e) = server.connect().await {
-            *guard = Some(server);
-            return Err(e);
+        if guard.is_none() {
+            *guard = Some(Self::create(&self.path, false)?);
         }
+        if let Some(server) = guard.as_ref() {
+            server.connect().await?;
+        }
+        let connected = guard
+            .take()
+            .ok_or_else(|| io::Error::other("pipe instance missing"))?;
         *guard = Self::create(&self.path, false).ok();
-        Ok((server, ()))
+        Ok((connected, ()))
     }
 }
 pub fn abort_tcp_stream(stream: TcpStream) {
@@ -402,5 +464,45 @@ mod tests {
                 r"USERPROFILE=C:\Users\new",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn control_listener_survives_select_cancellation_and_watch_overlapped_write() {
+        let pipe = PathBuf::from(format!(
+            r"\\.\pipe\claude-shield-test-cancel-{}",
+            std::process::id()
+        ));
+        let listener = ControlListener::bind(&pipe).expect("bind test pipe");
+        tokio::select! {
+            _ = listener.accept() => panic!("unexpected accept without client"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        let server_task = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let (stream, _) = listener.accept().await.expect("accept after cancel");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.expect("read request");
+            let mut stream = reader.into_inner();
+            stream.write_all(b"{\"ok\":true}\n").await.expect("write push");
+            line
+        });
+        let p = pipe.clone();
+        let req = GateControlRequest {
+            cmd: "watch".into(),
+            reason: None,
+            upstream_port: None,
+            telemetry_block_enabled: None,
+            observed_exit_ip: None,
+        };
+        let received = tokio::task::spawn_blocking(move || {
+            let mut w = WatchPipe::open(&p, &req).expect("overlapped watch open");
+            w.next_line(4096).expect("read watch push")
+        })
+        .await
+        .expect("join watch client");
+        let saw_req = server_task.await.expect("join server");
+        assert!(saw_req.contains("\"watch\""));
+        assert_eq!(received.trim(), "{\"ok\":true}");
     }
 }

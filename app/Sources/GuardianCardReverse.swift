@@ -1,37 +1,10 @@
 import SwiftUI
 
-@MainActor enum GuardianAcquisitions {
-    private static let key = "guardian.firstUnlock.v6"
-
-    static func record(level: Int, now: Date = Date(), defaults: UserDefaults = .standard) {
-        guard !ShieldSnapshot.isRendering, (1...9).contains(level) else { return }
-        let previous = defaults.dictionary(forKey: key)
-        var dates = previous ?? [:]
-        for n in 1...level where dates[String(n)] == nil {
-            // The first complete snapshot is a baseline, not a series of new unlocks.
-            dates[String(n)] = previous == nil ? 0.0 : now.timeIntervalSince1970
-        }
-        if dates.count != previous?.count { defaults.set(dates, forKey: key) }
-    }
-
-    static func label(for item: GuardianRankEdition, unlocked: Bool, defaults: UserDefaults = .standard) -> String {
-        let value = defaults.dictionary(forKey: key)?[String(item.level)] as? Double
-        if let value, value > 0 {
-            let date = Date(timeIntervalSince1970: value)
-            return date.formatted(date: .numeric, time: .omitted) + " 解锁"
-        }
-        if item.level == 1 { return "初始卡面" }
-        if value != nil || unlocked { return "获得时间未记录" }
-        return "\(item.minPower) 分解锁"
-    }
-}
-
 struct GuardianCardReverse: View {
     let edition: GuardianRankEdition
     let unlocked: Bool
     let serial: String
-    var guardedDays: Int = 0
-    var power30d: Int = 0
+    let holderLabel: String
     var nx: CGFloat = -0.2
     var ny: CGFloat = -0.2
     var hovering: Bool = false
@@ -187,20 +160,24 @@ struct GuardianCardReverse: View {
                     .frame(height: 0.6)
                     .padding(.bottom, 8)
 
-                HStack(alignment: .center, spacing: 6) {
-                    Text(guardFootprintText)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(.white.opacity(0.76))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.84)
-                    Spacer(minLength: 4)
-                    Text(GuardianAcquisitions.label(for: edition, unlocked: unlocked))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(.white.opacity(0.86))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                HStack(alignment: .center, spacing: 8) {
+                    Text("CLAUDE SHIELD")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .tracking(1.6)
+                        .foregroundColor(.white.opacity(0.66))
+                        .fixedSize()
+                    Spacer(minLength: 6)
+                    if unlocked {
+                        Text(holderLabel)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.white.opacity(0.84))
+                            .lineLimit(1)
+                    } else {
+                        Label("未解锁", systemImage: "lock.fill")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.white.opacity(0.76))
+                            .fixedSize()
+                    }
                 }
             }
             .offset(x: px * 2.5, y: py * 1.8)
@@ -210,18 +187,4 @@ struct GuardianCardReverse: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
     }
-
-    private var guardFootprintText: String {
-        let p = Self.numFormatter.string(from: NSNumber(value: power30d)) ?? "\(power30d)"
-        if guardedDays > 0 {
-            return "已守护 \(guardedDays) 天 · 30天积分 \(p)"
-        }
-        return "近 30 天积分 \(p)"
-    }
-
-    private static let numFormatter: NumberFormatter = {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return f
-    }()
 }

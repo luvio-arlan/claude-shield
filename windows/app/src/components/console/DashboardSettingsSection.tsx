@@ -23,7 +23,9 @@ import {
   Zap,
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
-import { APP_SHORT_VERSION, formatBytes, type ThemePreference } from "@/types/core";
+import { openTrustedGitHubUrl } from "@/state/trustedUrl";
+import { APP_SHORT_VERSION, type ThemePreference } from "@/types/core";
+import { formatBytes } from "@/types/helpers";
 import { UpdateHighlights } from "@/components/ui/UpdateHighlights";
 import { UsageGuardSettingsCard } from "./UsageGuardCards";
 import {
@@ -115,7 +117,7 @@ export function DashboardSettingsSection() {
                     icon={<RefreshCw className="h-3.5 w-3.5" />}
                     onClick={() => void shield.checkForUpdates(true)}
                   />
-                  <ShieldSecondaryButton title="完整日志" onClick={() => window.open(available.html_url, "_blank", "noopener,noreferrer")} />
+                  <ShieldSecondaryButton title="完整日志" onClick={() => openTrustedGitHubUrl(available.html_url)} />
                   <ShieldPrimaryButton title={available.download_url ? "立即更新" : "前往下载"}
                     height={34} onClick={() => void shield.installUpdate(available)} />
                 </>

@@ -12,7 +12,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
-import { cityFromTimezone, computeTelemetryFlags, type IdentityProfile } from "@/types/core";
+import { type IdentityProfile } from "@/types/core";
+import { cityFromTimezone, computeTelemetryFlags } from "@/types/helpers";
 import { SpaceGlyph } from "@/components/ui/AegisEmblem";
 import {
   ShieldCard,

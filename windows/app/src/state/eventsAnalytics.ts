@@ -1,24 +1,34 @@
 import type { ProxyGateStatus, ShieldEvent, ShieldEventsWeeklySummary } from "@/types/core";
 import { GUARDIAN_RANK_EDITIONS, getGuardianEdition, type GuardianRankEdition } from "./guardianCatalog";
-import { buildDeepAnalytics, type GuardianDeepAnalytics } from "./eventsDeepAnalytics";
+import {
+  buildDeepAnalytics,
+  type EventsCategoryFilter,
+  type GuardianDeepAnalytics,
+  type GuardianPulseBucket,
+  type GuardianScopedMetrics,
+  type ShieldTimelineRow,
+} from "./eventsDeepAnalytics";
 
 export type {
+  EventsCategoryFilter,
   GuardianCauseSlice,
   GuardianDeepAnalytics,
   GuardianHeatCell,
   GuardianHourSlot,
   GuardianPeriodDelta,
+  GuardianPulseBucket,
   GuardianPurityPoint,
   GuardianRecoveryBucket,
   GuardianRecoveryStats,
   GuardianScopedDeltas,
+  GuardianScopedMetrics,
   GuardianSpaceShare,
   GuardianSparklineSet,
+  ShieldTimelineRow,
 } from "./eventsDeepAnalytics";
 
 export type EventsTimeScope = "week" | "month";
 export type EventsPulseGranularity = "day24h" | "days7" | "days14" | "days30";
-export type EventsCategoryFilter = "all" | "trips" | "leaks" | "env";
 export type LiveGateState = "unknown" | "stopped" | "open" | "paused";
 
 export function deriveLiveGateState(status: ProxyGateStatus | null): LiveGateState {
@@ -27,7 +37,7 @@ export function deriveLiveGateState(status: ProxyGateStatus | null): LiveGateSta
   return status.mode === "open" ? "open" : "paused";
 }
 
-export interface GuardianTier {
+interface GuardianTier {
   level: number;
   title: string;
   power: number;
@@ -64,13 +74,6 @@ export function resolveGuardianTier(power: number): GuardianTier {
   };
 }
 
-export interface ShieldTimelineRow {
-  id: string;
-  event: ShieldEvent;
-  pausedSeconds: number | null;
-  blockedDuringPause: number;
-}
-
 export interface GuardianAchievement {
   id: string;
   title: string;
@@ -81,34 +84,7 @@ export interface GuardianAchievement {
   accent: "emerald" | "amber" | "terracotta" | "teal" | "indigo";
 }
 
-export interface GuardianPulseBucket {
-  id: number;
-  title: string;
-  axisLabel: string | null;
-  trips: number;
-  leaks: number;
-  telemetry: number;
-  envOps: number;
-  isCurrent: boolean;
-  riskCount: number;
-  totalCount: number;
-  hoverSummary: string;
-}
-
-export interface GuardianScopedMetrics {
-  gateTrips: number;
-  leaksBlocked: number;
-  telemetryBlocked: number;
-  purityChanges: number;
-  protections: number;
-  offlineTrips: number;
-  wakeTrips: number;
-  avgRestoreSeconds: number | null;
-  fastestRestoreSeconds: number | null;
-  restoredTripsCount: number;
-}
-
-export interface GuardianDayGroup {
+interface GuardianDayGroup {
   dayKey: string;
   label: string;
   rows: ShieldTimelineRow[];
@@ -149,7 +125,7 @@ export function isSleepRelated(ev: ShieldEvent): boolean {
   return ev.detail === "wake" && (ev.kind === "gate_trip" || ev.kind === "leak_blocked");
 }
 
-export function tagSleepEpisodes(raw: ShieldEvent[]): ShieldEvent[] {
+function tagSleepEpisodes(raw: ShieldEvent[]): ShieldEvent[] {
   let sleepUntil: number | null = null;
   return raw.map((ev) => {
     if (ev.kind === "gate_trip") {
@@ -167,7 +143,7 @@ export function tagSleepEpisodes(raw: ShieldEvent[]): ShieldEvent[] {
   });
 }
 
-export function buildTimelineRows(events: ShieldEvent[]): ShieldTimelineRow[] {
+function buildTimelineRows(events: ShieldEvent[]): ShieldTimelineRow[] {
   const rows: ShieldTimelineRow[] = [];
   let openPause: number | null = null;
   let closedPause: { row: number; graceUntil: number } | null = null;
@@ -279,7 +255,7 @@ export function parsePurityDelta(ev: ShieldEvent): { from: number; to: number } 
   return { from, to };
 }
 
-export function matchesCategory(ev: ShieldEvent, filter: EventsCategoryFilter): boolean {
+function matchesCategory(ev: ShieldEvent, filter: EventsCategoryFilter): boolean {
   if (filter === "all") return true;
   if (filter === "trips") return ev.kind === "gate_trip" || ev.kind === "gate_restore";
   if (filter === "leaks") return ev.kind === "leak_blocked" || ev.kind === "telemetry_blocked";

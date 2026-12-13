@@ -430,7 +430,7 @@ struct GuardianIdCardView: View {
                     Text(serialText).monospaced().fixedSize()
                     Spacer()
                     if isLocked {
-                        Label("\(edition.minPower) 分解锁", systemImage: "lock.fill")
+                        Label("未解锁", systemImage: "lock.fill")
                     } else {
                         Text(holderLabel).lineLimit(1)
                     }
@@ -453,8 +453,6 @@ struct GuardianFlipCard3D: View {
     let serialText: String
     let holderLabel: String
     let unlocked: Bool
-    let guardedDays: Int
-    let power30d: Int
     @Binding var isFlipped: Bool
     var cardWidth: CGFloat = 388
 
@@ -486,8 +484,6 @@ struct GuardianFlipCard3D: View {
             serialText: serialText,
             holderLabel: holderLabel,
             unlocked: unlocked,
-            guardedDays: guardedDays,
-            power30d: power30d,
             cardWidth: cardWidth,
             cardHeight: cardHeight,
             corner: corner,
@@ -571,8 +567,6 @@ private struct Card3DFlipStage: View, Animatable {
     let serialText: String
     let holderLabel: String
     let unlocked: Bool
-    let guardedDays: Int
-    let power30d: Int
     let cardWidth: CGFloat
     let cardHeight: CGFloat
     let corner: CGFloat
@@ -602,8 +596,7 @@ private struct Card3DFlipStage: View, Animatable {
                     edition: edition,
                     unlocked: unlocked,
                     serial: serialText,
-                    guardedDays: guardedDays,
-                    power30d: power30d,
+                    holderLabel: holderLabel,
                     nx: nx,
                     ny: ny,
                     hovering: hovering,

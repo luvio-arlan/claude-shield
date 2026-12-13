@@ -660,32 +660,3 @@ export interface LaunchGuardContext {
   purityBelowThreshold: boolean;
   threshold: number;
 }
-
-
-// Re-export pure domain helpers so consumers can import from @/types/core.
-export {
-  isRegionBlocked,
-  isDnsVerified,
-  isTimezoneVerified,
-  getDnsAuditStatus,
-  getDnsDashboardLabel,
-  getDnsCompactLabel,
-  getDnsTone,
-  riskLevelForScore,
-  purityTone,
-  latencyTone,
-  apiLatencyTone,
-  resolveApiGrade,
-  cityFromTimezone,
-  computeTelemetryFlags,
-  resolveShieldStatusPresentation,
-  resolveToastTone,
-  isLaunchGuardCritical,
-  launchGuardMeta,
-  formatBytes,
-  needsPurityRecoveryRefresh,
-  formatProxyModeName,
-  flagAndPlace,
-  type DnsAuditStatus,
-  type ShieldStatusPresentation,
-} from "./helpers";

@@ -1,0 +1,781 @@
+{
+  "entries": [
+    {
+      "count": 1,
+      "normalized_token": ".filter(",
+      "rel_path": "windows/app/src/state/useMihomoNodes.ts",
+      "rule": "js.loop-scan",
+      "symbol": "<module>",
+      "workspace": "windows/app"
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/contracts.py",
+      "rule": "python.complexity",
+      "symbol": "check_line_ratchet_and_markers",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/contracts.py",
+      "rule": "python.complexity",
+      "symbol": "check_release_signing",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/contracts.py",
+      "rule": "python.complexity",
+      "symbol": "check_risk_scale_parity",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/contracts.py",
+      "rule": "python.complexity",
+      "symbol": "check_rust_swift_dto_parity",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/hardening_rules.py",
+      "rule": "python.complexity",
+      "symbol": "_check_probe_budget_and_transient_ui_resilience",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/hardening_rules.py",
+      "rule": "python.complexity",
+      "symbol": "_check_v52_security_invariants",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/honesty_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_review_honesty_and_robustness",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/honesty_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_space_purify_contract",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/mobile_onetap_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_mobile_onetap_and_honest_ui",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/mobile_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_mobile_guardrails",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/rust_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_desktop_locale_pin",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/rust_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_gate_control_atomicity",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/rust_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_kernel_pf_and_commercial_ux",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/rust_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_node_switch_contract",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/rust_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_phone_check_contract",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/rust_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_rust_guardrails",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/rust_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_shield_events_privacy",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/rust_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_switch_pause_recovery_and_live_kill",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/rust_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_usage_guard_wired",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/security_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_repo_hygiene_and_docs_truth",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/security_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_self_use_no_retired_endpoints",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/swift_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_aegis_invariants",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/swift_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_identity_spaces",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/swift_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_process_and_gate_reopen",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/swift_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_product_simplicity",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/swift_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_space_transition",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/swift_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_swift_guardrails",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/ux_release_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_auto_update_honesty",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/ux_release_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_design_system_spec",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/visual_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_desktop_visuals",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/windows_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_aegis_timezone_alias_parity",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/windows_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_rust_ts_dto_and_scale_parity",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/windows_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_windows_frontend_and_installer_guardrails",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "complexity",
+      "rel_path": "scripts/garden_guard/windows_rules.py",
+      "rule": "python.complexity",
+      "symbol": "check_windows_wfp_and_aegis_invariants",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "nesting",
+      "rel_path": "scripts/garden_guard/security_rules.py",
+      "rule": "python.nesting",
+      "symbol": "check_self_use_no_retired_endpoints",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "nesting",
+      "rel_path": "scripts/garden_guard/windows_rules.py",
+      "rule": "python.nesting",
+      "symbol": "check_windows_frontend_and_installer_guardrails",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "comment lines",
+      "rel_path": "core/src/mobile/gate_tests.rs",
+      "rule": "repo.comment-ratio",
+      "symbol": "<file>",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": "comment lines",
+      "rel_path": "mobile/core-ffi/src/ffi_tests.rs",
+      "rule": "repo.comment-ratio",
+      "symbol": "<file>",
+      "workspace": "mobile/core-ffi"
+    },
+    {
+      "count": 1,
+      "normalized_token": "comment lines",
+      "rel_path": "windows/app/src/styles/tokens.css",
+      "rule": "repo.comment-ratio",
+      "symbol": "<file>",
+      "workspace": "windows/app"
+    },
+    {
+      "count": 1,
+      "normalized_token": "comment lines",
+      "rel_path": "windows/app/src/types/core.ts",
+      "rule": "repo.comment-ratio",
+      "symbol": "<file>",
+      "workspace": "windows/app"
+    },
+    {
+      "count": 1,
+      "normalized_token": "files",
+      "rel_path": "app/Sources",
+      "rule": "repo.flat-directory",
+      "symbol": "<directory>",
+      "workspace": "."
+    },
+    {
+      "count": 1,
+      "normalized_token": "files",
+      "rel_path": "core/src",
+      "rule": "repo.flat-directory",
+      "symbol": "<directory>",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/aegis_install.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "sync_aegis_bundle",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/detect.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "find_real_claude_cli",
+      "workspace": "core"
+    },
+    {
+      "count": 5,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/ffi.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "ensure_sender",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/gate_policy.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "format_recent_audit",
+      "workspace": "core"
+    },
+    {
+      "count": 5,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/gate_supervisor.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "<module>",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/main.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "arg_value",
+      "workspace": "core"
+    },
+    {
+      "count": 3,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/mihomo_ctl.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "candidates",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/mobile/mod.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "upsert_space",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/node_switch.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "decide_unthrottled",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/node_switch.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "same_region_candidates",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/node_switch.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "save_history",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/patrol.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "audit_once",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/phone_check.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "serve",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/platform/windows/mihomo_win.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "candidates",
+      "workspace": "core"
+    },
+    {
+      "count": 4,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/proc_audit.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "inspect_claude_processes_ports",
+      "workspace": "core"
+    },
+    {
+      "count": 3,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/profiles.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "upsert_profile",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/purity_intel.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "put_cached_phase2_intel",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/shield_events.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "spawn_gate_flusher",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/space_purify.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "remove_dir_symlink_safe",
+      "workspace": "core"
+    },
+    {
+      "count": 2,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/space_purify_exec.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "<module>",
+      "workspace": "core"
+    },
+    {
+      "count": 2,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/space_purify_exec.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "execute_space_purify",
+      "workspace": "core"
+    },
+    {
+      "count": 2,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/space_switch.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "verify_active_exit",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/usage_guard.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "decide_driver",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/usage_guard.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "scan_projects",
+      "workspace": "core"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "core/src/worker.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "run_worker_loop",
+      "workspace": "core"
+    },
+    {
+      "count": 4,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/aegis/src/store.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "finish_load",
+      "workspace": "windows/aegis"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/aegis/src/win_smoke.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "poll_smoke_timer",
+      "workspace": "windows/aegis"
+    },
+    {
+      "count": 4,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/aegis/src/win_tabs.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "handle_async_results",
+      "workspace": "windows/aegis"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/aegis/src/win_tabs.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "load_pending_tab",
+      "workspace": "windows/aegis"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/aegis/src/win_views.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "dispatch_chrome_command",
+      "workspace": "windows/aegis"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/aegis/src/window.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "<module>",
+      "workspace": "windows/aegis"
+    },
+    {
+      "count": 6,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/aegis/src/window.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "chrome_payload",
+      "workspace": "windows/aegis"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/app/src-tauri/src/commands/telemetry.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "cached",
+      "workspace": "windows/app/src-tauri"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/app/src-tauri/src/commands/telemetry.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "start",
+      "workspace": "windows/app/src-tauri"
+    },
+    {
+      "count": 1,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/app/src-tauri/src/updater.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "github_get",
+      "workspace": "windows/app/src-tauri"
+    },
+    {
+      "count": 4,
+      "normalized_token": ".clone(",
+      "rel_path": "windows/app/src-tauri/src/watchers.rs",
+      "rule": "rust.loop-clone",
+      "symbol": "start",
+      "workspace": "windows/app/src-tauri"
+    },
+    {
+      "count": 6,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "clean_home_scores_zero_and_env_audit_never_leaks_secret_values",
+      "workspace": "core"
+    },
+    {
+      "count": 2,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "concurrent_webkit_enqueues_preserve_every_uuid",
+      "workspace": "core"
+    },
+    {
+      "count": 9,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "failed_asset_copies_keep_source_and_staging",
+      "workspace": "core"
+    },
+    {
+      "count": 7,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "failed_queue_keeps_old_id_and_retries_only_the_enqueue",
+      "workspace": "core"
+    },
+    {
+      "count": 2,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "failed_rotation_never_queues_live_container",
+      "workspace": "core"
+    },
+    {
+      "count": 7,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "live_purify_is_not_recovered_and_newer_edits_are_never_overwritten",
+      "workspace": "core"
+    },
+    {
+      "count": 10,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "purify_scans_and_wipes_claude_json_backups_aux_caches_and_ide_storage",
+      "workspace": "core"
+    },
+    {
+      "count": 15,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "purify_wipes_claude_3p_caches_byhost_and_non_primary_scoped_nodejs_cache",
+      "workspace": "core"
+    },
+    {
+      "count": 5,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "retained_assets_contribute_zero_to_net_bytes",
+      "workspace": "core"
+    },
+    {
+      "count": 10,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "scanner_detects_desktop_cli_aegis_and_preservable_assets",
+      "workspace": "core"
+    },
+    {
+      "count": 7,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "staged_for_recovery",
+      "workspace": "core"
+    },
+    {
+      "count": 9,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "startup_restores_interrupted_assets_without_replaying_cleanup",
+      "workspace": "core"
+    },
+    {
+      "count": 2,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "temp_cfg",
+      "workspace": "core"
+    },
+    {
+      "count": 4,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "unknown_target_and_failed_marker_preserve_primary",
+      "workspace": "core"
+    },
+    {
+      "count": 3,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/space_purify_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "unreadable_queue_is_never_overwritten_by_add_or_ack",
+      "workspace": "core"
+    },
+    {
+      "count": 2,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/usage_guard_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "api_billed_config_dir_reads_settings_files",
+      "workspace": "core"
+    },
+    {
+      "count": 6,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/usage_guard_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "hourly_scan_is_incremental_deduplicated_and_windowed",
+      "workspace": "core"
+    },
+    {
+      "count": 2,
+      "normalized_token": ".unwrap()",
+      "rel_path": "core/src/usage_guard_tests.rs",
+      "rule": "rust.unwrap",
+      "symbol": "usage_report_serde_handles_legacy_and_structured_hourly_fields",
+      "workspace": "core"
+    }
+  ],
+  "schema_version": "2.0"
+}

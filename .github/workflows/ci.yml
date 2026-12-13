@@ -21,7 +21,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 12
+          version: 12.4.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -41,6 +41,7 @@ jobs:
           pnpm run lint
           pnpm run test:unit
           pnpm run build
+          python3 ../../scripts/check-perf-budget.py --assets --frontend
 
   verify-macos:
     name: macOS Quality Gate
@@ -51,7 +52,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
 
@@ -85,14 +86,14 @@ jobs:
           }
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 12
+          version: 12.4.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

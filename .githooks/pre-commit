@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Fast blocking pre-commit guard: AI-native garden guardrails + frontend lint when TS files change.
+set -euo pipefail
+
+python3 scripts/garden-guard.py
+
+if git diff --cached --name-only | grep -q '^windows/app/src/' && [[ -d windows/app/node_modules ]]; then
+  pnpm --dir windows/app run typecheck
+  pnpm --dir windows/app run lint
+fi

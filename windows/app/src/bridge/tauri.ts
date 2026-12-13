@@ -42,7 +42,7 @@ declare global {
   }
 }
 
-export function isTauriEnvironment(): boolean {
+function isTauriEnvironment(): boolean {
   return typeof window !== "undefined" && typeof window.__TAURI_INTERNALS__ !== "undefined";
 }
 
@@ -132,11 +132,13 @@ let cachedBridge: ShieldBridge | null = null;
 
 export function getShieldBridge(): ShieldBridge {
   if (!cachedBridge) {
-    cachedBridge = isTauriEnvironment() ? createTauriBridge() : createMockBridge();
+    if (isTauriEnvironment()) {
+      cachedBridge = createTauriBridge();
+    } else if (import.meta.env.DEV || import.meta.env.MODE === "test") {
+      cachedBridge = createMockBridge();
+    } else {
+      throw new Error("Claude Shield UI requires the Tauri desktop runtime.");
+    }
   }
   return cachedBridge;
-}
-
-export function setShieldBridgeForTest(bridge: ShieldBridge | null): void {
-  cachedBridge = bridge;
 }

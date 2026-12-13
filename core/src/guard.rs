@@ -416,14 +416,7 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
         .env("OTEL_SDK_DISABLED", "1")
         .env("DO_NOT_TRACK", "1")
         .env("PATH", new_path)
-        .env(
-            "BROWSER",
-            if cfg!(windows) {
-                guard_bin.join("claude-oauth-open.cmd")
-            } else {
-                guard_bin.join("open")
-            },
-        );
+        .env("BROWSER", browser_env_path(cfg, &guard_bin));
 
     let prof = active_profile(cfg);
     if let Some(ref cli_dir) = prof.cli_config_dir {
@@ -432,6 +425,19 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
     } else {
         // Prevent inheriting another space's CLAUDE_CONFIG_DIR from the parent shell into primary space.
         cmd.env_remove("CLAUDE_CONFIG_DIR");
+    }
+}
+
+fn browser_env_path(cfg: &ShieldConfig, guard_bin: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let _ = guard_bin;
+        crate::platform::windows::aegis_win::oauth_browser_exe(cfg)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cfg;
+        guard_bin.join("open")
     }
 }
 

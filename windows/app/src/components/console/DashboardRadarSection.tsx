@@ -13,14 +13,8 @@ import {
   Zap,
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
-import {
-  computeTelemetryFlags,
-  isTimezoneVerified,
-  latencyTone,
-  purityTone,
-  resolveShieldStatusPresentation,
-  type ShieldTone,
-} from "@/types/core";
+import { type ShieldTone } from "@/types/core";
+import { computeTelemetryFlags, isTimezoneVerified, latencyTone, purityTone, resolveShieldStatusPresentation } from "@/types/helpers";
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
 import { ShieldLatencyAreaCard } from "@/components/ui/DataCards";
 import { ShieldChip, ShieldSecondaryButton, ShieldSwitch } from "@/components/ui/ShieldPrimitives";

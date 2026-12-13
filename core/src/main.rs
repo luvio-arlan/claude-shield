@@ -1,5 +1,5 @@
 use claude_shield_core::aegis::{
-    aegis_status, handle_oauth_url, open_in_aegis, set_oauth_takeover,
+    aegis_status, handle_oauth_url, is_direct_oauth_url_arg, open_in_aegis, set_oauth_takeover,
     sync_verified_exit_lease_from_gate, AegisLaunchOutcome,
 };
 use claude_shield_core::aegis_install::{find_embedded_aegis, sync_aegis_bundle};
@@ -42,6 +42,13 @@ async fn main() {
     let cfg = ShieldConfig::load();
 
     match subcmd {
+        url if is_direct_oauth_url_arg(url) => {
+            let out = handle_oauth_url(&cfg, url);
+            if !out.ok {
+                eprintln!("{}", out.message);
+                std::process::exit(1);
+            }
+        }
         "worker" => worker::run_worker_loop().await,
         "telemetry" => {
             let light = args.iter().any(|a| a == "--light");

@@ -445,40 +445,12 @@ struct PulsingOpacityView<Content: View>: View {
     let maxOpacity: Double
     @ViewBuilder let content: () -> Content
 
-    @StateObject private var isPulsing = LocalState(false)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private func stopPulse() {
-        guard isPulsing.value else { return }
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            isPulsing.value = false
-        }
-    }
-
     var body: some View {
-        content()
-            .opacity(reduceMotion ? maxOpacity : (isPulsing.value ? maxOpacity : minOpacity))
-            .animation(
-                !reduceMotion && isActive && isPulsing.value
-                    ? .easeInOut(duration: duration).repeatForever(autoreverses: true)
-                    : nil,
-                value: isPulsing.value
-            )
-            .task(id: isActive) {
-                guard isActive, !reduceMotion else {
-                    stopPulse()
-                    return
-                }
-                // Let initial window/layout commit finish before starting leaf opacity pulse
-                try? await Task.sleep(nanoseconds: 40_000_000)
-                guard !Task.isCancelled, isActive else { return }
-                isPulsing.value = true
-            }
-            .onDisappear {
-                stopPulse()
-            }
+        // Static ambient halo avoids 60-120Hz SwiftUI ViewGraph wakeups & Liquid Glass re-layout on macOS 26+.
+        let opacity = reduceMotion ? maxOpacity : (isActive ? (minOpacity + maxOpacity) * 0.55 : minOpacity)
+        content().opacity(opacity)
     }
 }
 

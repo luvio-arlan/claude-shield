@@ -1,7 +1,6 @@
 import { useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { Lock } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
-import { acquisitionLabel } from "@/state/cardHistory";
 import { rankCssVars, type GuardianRankEdition } from "@/state/guardianCatalog";
 import { GuardianCardArtwork } from "./GuardianCardArtwork";
 
@@ -147,7 +146,7 @@ function GuardianCardFrontFace({
           {isLocked ? (
             <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold">
               <Lock className="h-3 w-3" />
-              {edition.minPower} 分解锁
+              未解锁
             </span>
           ) : (
             <span className="truncate text-[11.5px] font-medium">{holderLabel}</span>
@@ -161,9 +160,8 @@ function GuardianCardFrontFace({
 function GuardianCardBackFace({
   edition,
   serialText,
+  holderLabel,
   unlocked,
-  guardedDays,
-  power30d,
   width,
   height,
   nx,
@@ -172,9 +170,8 @@ function GuardianCardBackFace({
 }: {
   edition: GuardianRankEdition;
   serialText: string;
+  holderLabel: string;
   unlocked: boolean;
-  guardedDays: number;
-  power30d: number;
   width: number;
   height: number;
   nx: number;
@@ -187,10 +184,6 @@ function GuardianCardBackFace({
   const sheenX = `${Math.round((0.5 + nx * 0.5) * 100)}%`;
   const sheenY = `${Math.round((0.5 + ny * 0.5) * 100)}%`;
   const radius = width >= 320 ? 18 : 16;
-  const footprint =
-    guardedDays > 0
-      ? `已守护 ${guardedDays} 天 · 30天积分 ${power30d.toLocaleString()}`
-      : `近 30 天积分 ${power30d.toLocaleString()}`;
 
   return (
     <div
@@ -277,13 +270,26 @@ function GuardianCardBackFace({
 
         <div className="space-y-2">
           <div className="h-px" style={{ background: "var(--obsidian-divider)" }} />
-          <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="font-mono-num truncate" style={{ color: "var(--obsidian-muted)" }}>
-              {footprint}
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className="font-mono-num shrink-0 text-[10.5px] font-semibold tracking-[1.6px]"
+              style={{ color: "var(--obsidian-muted)" }}
+            >
+              CLAUDE SHIELD
             </span>
-            <span className="font-mono-num shrink-0" style={{ color: "var(--obsidian-ink)" }}>
-              {acquisitionLabel(edition.level, unlocked, edition.minPower)}
-            </span>
+            {unlocked ? (
+              <span className="truncate text-[11px] font-medium" style={{ color: "var(--obsidian-ink)" }}>
+                {holderLabel}
+              </span>
+            ) : (
+              <span
+                className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium"
+                style={{ color: "var(--obsidian-muted)" }}
+              >
+                <Lock className="h-2.5 w-2.5" />
+                未解锁
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -296,8 +302,6 @@ export function GuardianFlipCard3D({
   serialText,
   holderLabel,
   unlocked,
-  guardedDays,
-  power30d,
   isFlipped,
   onToggleFlip,
   width = 384,
@@ -306,8 +310,6 @@ export function GuardianFlipCard3D({
   serialText: string;
   holderLabel: string;
   unlocked: boolean;
-  guardedDays: number;
-  power30d: number;
   isFlipped: boolean;
   onToggleFlip: () => void;
   width?: number;
@@ -335,8 +337,8 @@ export function GuardianFlipCard3D({
     if (typeof e.currentTarget.setPointerCapture === "function") {
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Synthetic test pointer events may not carry a real pointerId.
+      } catch (err) {
+        console.debug("[card] pointer capture skipped:", err);
       }
     }
   };
@@ -435,9 +437,8 @@ export function GuardianFlipCard3D({
           <GuardianCardBackFace
             edition={edition}
             serialText={serialText}
+            holderLabel={holderLabel}
             unlocked={unlocked}
-            guardedDays={guardedDays}
-            power30d={power30d}
             width={width}
             height={height}
             nx={effNx}

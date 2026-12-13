@@ -61,7 +61,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
     soundEngine.play("sheetOpen");
     void startSession();
     return () => {
-      void bridge.stop_phone_check();
+      void bridge.stop_phone_check().catch((err) => console.warn("[phone-check] stop failed:", err));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -89,10 +89,15 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (phase !== "waiting" && phase !== "checking") return;
     const timer = window.setInterval(() => {
-      void bridge.get_phone_check_status().then((next) => {
-        setSession(next);
-        setRemaining(next.remaining_secs);
-      });
+      void bridge
+        .get_phone_check_status()
+        .then((next) => {
+          setSession(next);
+          setRemaining(next.remaining_secs);
+        })
+        .catch((err) => {
+          console.warn("[phone-check] poll failed:", err);
+        });
     }, 1000);
     return () => window.clearInterval(timer);
   }, [bridge, phase]);
@@ -101,7 +106,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         soundEngine.play("sheetClose");
-        void bridge.stop_phone_check();
+        void bridge.stop_phone_check().catch((err) => console.warn("[phone-check] stop failed:", err));
         onClose();
       }
     };
@@ -111,7 +116,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
 
   const handleClose = () => {
     soundEngine.play("sheetClose");
-    void bridge.stop_phone_check();
+    void bridge.stop_phone_check().catch((err) => console.warn("[phone-check] stop failed:", err));
     onClose();
   };
 

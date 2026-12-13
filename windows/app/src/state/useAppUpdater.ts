@@ -6,6 +6,7 @@ import type {
   AppUpdateProgressEvent,
   UpdatePhase,
 } from "@/types/core";
+import { openTrustedGitHubUrl } from "./trustedUrl";
 
 const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 3600 * 1000;
 const LAUNCH_UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -69,6 +70,7 @@ function isUpdatePreviewRequested(isTauriRuntime: boolean): boolean {
 export function useAppUpdater(
   bridge: ShieldBridge,
   showToast: (msg: string) => void,
+  autoCheckEnabled = true,
 ) {
   const updatePreviewMode = useMemo(
     () => isUpdatePreviewRequested(bridge.isTauriRuntime()),
@@ -122,6 +124,9 @@ export function useAppUpdater(
         } else {
           unsub();
         }
+      })
+      .catch((err) => {
+        console.warn("[updater] subscribe failed:", err);
       });
     return () => {
       active = false;
@@ -168,7 +173,11 @@ export function useAppUpdater(
       const now = Date.now();
       lastSuccess.current = now;
       setLastUpdateCheckAt(now);
-      try { localStorage.setItem(LAST_CHECK_KEY, String(now)); } catch { /* Storage can be unavailable. */ }
+      try {
+        localStorage.setItem(LAST_CHECK_KEY, String(now));
+      } catch (err) {
+        console.warn("[updater] persist lastCheck failed:", err);
+      }
       activeUpdateInfoRef.current = info;
       setAvailableUpdate(info);
       if (info) {
@@ -220,7 +229,7 @@ export function useAppUpdater(
   }, [bridge, checkForUpdates, updatePreviewMode]);
 
   useEffect(() => {
-    if (!bridge.isTauriRuntime() || updatePreviewMode) return;
+    if (!autoCheckEnabled || !bridge.isTauriRuntime() || updatePreviewMode) return;
     checkForUpdatesIfStale(LAUNCH_UPDATE_CHECK_INTERVAL_MS, 3000);
     const timer = window.setInterval(
       () => checkForUpdatesIfStale(AUTO_UPDATE_CHECK_INTERVAL_MS - 30_000),
@@ -235,9 +244,13 @@ export function useAppUpdater(
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("online", catchUp);
-      subscriptions.forEach((pending) => void pending.then((unsubscribe) => unsubscribe()));
+      subscriptions.forEach((pending) => {
+        void pending
+          .then((unsubscribe) => unsubscribe())
+          .catch((err) => console.warn("[updater] unsubscribe failed:", err));
+      });
     };
-  }, [bridge, checkForUpdates, checkForUpdatesIfStale, updatePreviewMode]);
+  }, [autoCheckEnabled, bridge, checkForUpdates, checkForUpdatesIfStale, updatePreviewMode]);
 
   useEffect(() => () => {
     operation.current++;
@@ -288,15 +301,15 @@ export function useAppUpdater(
             stage: `正在获取 ${latest.tag_name} 的安装信息…`,
           });
         }
-      } catch {
-        /* Fall back to cached release info if pre-install refresh fails. */
+      } catch (err) {
+        console.warn("[updater] pre-install refresh failed, using cached release:", err);
       }
       if (!target.download_url) {
         installing.current = false;
         busy.current = false;
         setUpdateOverlayOpen(false);
         setUpdatePhase({ kind: "available", info: target });
-        window.open(target.html_url, "_blank", "noopener,noreferrer");
+        openTrustedGitHubUrl(target.html_url);
         return;
       }
       try {
@@ -330,17 +343,40 @@ export function useAppUpdater(
     : availableUpdate ? `点击下载并安全升级至 ${availableUpdate.tag_name}`
     : `每 6 小时自动检查更新${formattedLastUpdateCheck ? ` · 上次检查：${formattedLastUpdateCheck}` : ""}，点击立即检查`;
 
-  return {
-    lastUpdateCheckAt, formattedLastUpdateCheck, updateCheckHelpText, checkForUpdatesIfStale,
-    dismissUpdateError: () => setUpdatePhase((phase) => phase.kind === "failed" ? { kind: "idle" } : phase),
-    updatePhase,
-    availableUpdate,
-    dismissedUpdateVersion,
-    updateOverlayOpen,
-    setUpdateOverlayOpen,
-    updatePreviewMode,
-    checkForUpdates,
-    installUpdate,
-    dismissUpdateBanner: setDismissedUpdateVersion,
-  };
+  const dismissUpdateError = useCallback(() => {
+    setUpdatePhase((phase) => (phase.kind === "failed" ? { kind: "idle" } : phase));
+  }, []);
+
+  return useMemo(
+    () => ({
+      lastUpdateCheckAt,
+      formattedLastUpdateCheck,
+      updateCheckHelpText,
+      checkForUpdatesIfStale,
+      dismissUpdateError,
+      updatePhase,
+      availableUpdate,
+      dismissedUpdateVersion,
+      updateOverlayOpen,
+      setUpdateOverlayOpen,
+      updatePreviewMode,
+      checkForUpdates,
+      installUpdate,
+      dismissUpdateBanner: setDismissedUpdateVersion,
+    }),
+    [
+      lastUpdateCheckAt,
+      formattedLastUpdateCheck,
+      updateCheckHelpText,
+      checkForUpdatesIfStale,
+      dismissUpdateError,
+      updatePhase,
+      availableUpdate,
+      dismissedUpdateVersion,
+      updateOverlayOpen,
+      updatePreviewMode,
+      checkForUpdates,
+      installUpdate,
+    ],
+  );
 }

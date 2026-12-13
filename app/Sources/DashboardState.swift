@@ -627,6 +627,7 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         boundViewModel?.setDashboardVisible(false)
         ShieldSoundEngine.shared.stopCardSound()
         ShieldSoundEngine.shared.purgeCache()
+        GuardianArtworkCache.purge()
         setDockVisible(false)
     }
 

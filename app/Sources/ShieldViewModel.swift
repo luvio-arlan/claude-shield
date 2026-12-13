@@ -213,7 +213,9 @@ final class ShieldViewModel: ObservableObject {
             return nil
         }
         if isUIVisible {
-            return isPathSatisfied ? 3.0 : 8.0
+            if !isPathSatisfied { return 8.0 }
+            // Keep Popover or degraded states responsive (3s); calm steady Console polls at 6s since LiveExitWatch pushes instantly.
+            return (isPopoverVisible || !snapshot.isSafe) ? 3.0 : 6.0
         }
         if !snapshot.isSafe {
             // Back off cleanly when persistently offline or on a non-bound network with UI hidden.
@@ -688,7 +690,7 @@ final class ShieldViewModel: ObservableObject {
         guard let result = result else { return }
         let ownsHold = ownsVerifyingHold(result: result, startedAt: startedAt)
         defer { finishExitVerification(startedAt: startedAt) }
-        if self.snapshot != result {
+        if self.snapshot.differsVisually(from: result) {
             self.snapshot = result
         }
         if self.loginAutoStart != result.defenses.login_item_enabled {
@@ -753,5 +755,21 @@ final class ShieldViewModel: ObservableObject {
                 }
             }
         }
+    }
+}
+
+extension TelemetrySnapshot {
+    /// Ignores `checked_at` (never rendered) so steady 3–6s probes do not force full Console redraws.
+    func differsVisually(from other: TelemetrySnapshot) -> Bool {
+        expected_ip != other.expected_ip
+            || proxy_port != other.proxy_port
+            || target_tz != other.target_tz
+            || region_short != other.region_short
+            || region_full != other.region_full
+            || proxy != other.proxy
+            || tun != other.tun
+            || claude_edge != other.claude_edge
+            || api_latency != other.api_latency
+            || defenses != other.defenses
     }
 }

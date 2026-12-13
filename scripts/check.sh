@@ -48,6 +48,7 @@ if [[ -d "${REPO_ROOT}/windows/app/node_modules" ]]; then
   pnpm --dir windows/app run lint
   pnpm --dir windows/app run test:unit
   pnpm --dir windows/app run build
+  python3 "${REPO_ROOT}/scripts/check-perf-budget.py" --assets --frontend
 else
   echo "⚠️  [Win-UI] SKIPPED (no windows/app/node_modules): run 'pnpm install' in windows/app to enable; scripts/check.ps1 always enforces it in Windows CI."
 fi

@@ -203,25 +203,44 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 const PATROL_TASK_NAME: &str = "ClaudeShieldDailyPatrol";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const PATROL_TASK_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn patrol_task_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, bool)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, bool)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn schtasks_cmd(args: &[&str]) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("schtasks.exe");
+    cmd.args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd
+}
 
 fn sync_daily_patrol_task(cfg: &ShieldConfig, enable: bool) {
     if !aegis_win::is_real_home(cfg) {
         return;
     }
-    let _ = std::process::Command::new("schtasks.exe")
-        .args(["/Delete", "/TN", PATROL_TASK_NAME, "/F"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    let _ = schtasks_cmd(&["/Delete", "/TN", PATROL_TASK_NAME, "/F"]).status();
+    let mut created = false;
     if enable {
         if let Some(core) = ipc_win::resolve_core_binary_for_daemon(cfg) {
             let tr = format!("\"{}\" patrol --notify", core.display());
-            let _ = std::process::Command::new("schtasks.exe")
-                .args(["/Create", "/TN", PATROL_TASK_NAME, "/SC", "DAILY", "/ST", "09:30", "/TR", &tr, "/F"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            created = schtasks_cmd(&[
+                "/Create", "/TN", PATROL_TASK_NAME, "/SC", "DAILY", "/ST", "09:30", "/TR", &tr,
+                "/F",
+            ])
+            .status()
+            .is_ok_and(|s| s.success());
         }
+    }
+    if let Ok(mut guard) = patrol_task_cache().lock() {
+        *guard = Some((std::time::Instant::now(), enable && created));
     }
 }
 
@@ -231,12 +250,20 @@ pub fn is_daily_patrol_task_registered(cfg: &ShieldConfig) -> bool {
             .map(|s| s.trim() == "1")
             .unwrap_or(false);
     }
-    std::process::Command::new("schtasks.exe")
-        .args(["/Query", "/TN", PATROL_TASK_NAME])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+    if let Ok(guard) = patrol_task_cache().lock() {
+        if let Some((at, val)) = *guard {
+            if at.elapsed() < PATROL_TASK_CACHE_TTL {
+                return val;
+            }
+        }
+    }
+    let registered = schtasks_cmd(&["/Query", "/TN", PATROL_TASK_NAME])
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    if let Ok(mut guard) = patrol_task_cache().lock() {
+        *guard = Some((std::time::Instant::now(), registered));
+    }
+    registered
 }
 
 fn strip_shield_settings_keys(path: &Path) -> io::Result<()> {
@@ -248,17 +275,12 @@ fn strip_shield_settings_keys(path: &Path) -> io::Result<()> {
     let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(&raw) else {
         return Ok(());
     };
-    if let Some(env) = val.get_mut("env").and_then(|v| v.as_object_mut()) {
-        for key in [
-            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
-            "CLAUDE_CODE_ENABLE_TELEMETRY", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING",
-            "DISABLE_BUG_COMMAND", "DISABLE_AUTOUPDATER", "OTEL_SDK_DISABLED", "DO_NOT_TRACK", "TZ",
-        ] {
-            env.remove(key);
-        }
+    if !crate::uninstall::strip_shield_injected_settings(&mut val) {
+        return Ok(());
     }
-    store(path, &serde_json::to_vec_pretty(&val)?)
+    let mut out = serde_json::to_vec_pretty(&val)?;
+    out.push(b'\n');
+    store(path, &out)
 }
 
 fn restore(cfg: &ShieldConfig, remove_app: bool) -> (Vec<String>, Vec<String>) {

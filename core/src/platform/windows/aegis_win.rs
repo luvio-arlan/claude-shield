@@ -98,8 +98,15 @@ pub fn profiles_root(home: &Path) -> PathBuf {
     super::app_data(home, true).join("ClaudeShield/AegisProfiles")
 }
 
-pub fn oauth_shim_path(cfg: &ShieldConfig) -> PathBuf {
+pub fn legacy_oauth_cmd_path(cfg: &ShieldConfig) -> PathBuf {
     cfg.home_dir.join(".local/lib/claude-guard-bin/claude-oauth-open.cmd")
+}
+fn oauth_marker_path(cfg: &ShieldConfig) -> PathBuf {
+    cfg.config_dir.join("oauth_takeover_enabled")
+}
+pub fn oauth_browser_exe(cfg: &ShieldConfig) -> PathBuf {
+    super::ipc_win::resolve_core_binary_for_daemon(cfg)
+        .unwrap_or_else(|| cfg.home_dir.join(".local/bin/claude-shield-core.exe"))
 }
 const OAUTH: &str = r"Software\Classes\ClaudeShieldURL";
 fn command_key() -> String {
@@ -110,24 +117,31 @@ fn oauth_command(cfg: &ShieldConfig) -> Option<String> {
         .map(|p| format!("\"{}\" aegis open-oauth --url \"%1\"", p.display()))
 }
 pub fn oauth_registered(cfg: &ShieldConfig) -> bool {
-    let shim = oauth_shim_path(cfg);
-    fs::read_to_string(&shim)
-        .is_ok_and(|s| s.contains("Claude Shield Managed Wrapper") && s.contains("open-oauth"))
+    oauth_marker_path(cfg).is_file()
+}
+/// Migrate v6 `.cmd` OAuth shim (vulnerable to cmd.exe quote/`%VAR%` parsing) to native
+/// `claude-shield-core.exe` dispatch without breaking existing user takeover settings.
+pub fn migrate_legacy_oauth_cmd(cfg: &ShieldConfig) -> bool {
+    let legacy = legacy_oauth_cmd_path(cfg);
+    let Ok(text) = fs::read_to_string(&legacy) else {
+        return false;
+    };
+    if !text.contains("Claude Shield Managed Wrapper") {
+        return false;
+    }
+    set_oauth(cfg, true).is_ok()
 }
 pub fn set_oauth(cfg: &ShieldConfig, on: bool) -> Result<(), String> {
-    let shim = oauth_shim_path(cfg);
+    let legacy = legacy_oauth_cmd_path(cfg);
+    if legacy.is_file() {
+        let _ = fs::remove_file(&legacy);
+    }
+    let marker = oauth_marker_path(cfg);
     if on {
-        let core = super::ipc_win::resolve_core_binary_for_daemon(cfg)
+        let _core = super::ipc_win::resolve_core_binary_for_daemon(cfg)
             .or_else(|| (!is_real_home(cfg)).then(|| cfg.home_dir.join(".local/bin/claude-shield-core.exe")))
             .ok_or("未找到核心程序")?;
-        if let Some(parent) = shim.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let script = format!(
-            "@echo off\r\nREM Claude Shield Managed Wrapper\r\n\"{}\" aegis open-oauth --url \"%~1\"\r\n",
-            core.display()
-        );
-        write_atomic(&shim, script.as_bytes(), 0o600).map_err(|e| e.to_string())?;
+        write_atomic(&marker, b"1\n", 0o600).map_err(|e| e.to_string())?;
         if is_real_home(cfg) {
             if let Some(cmd) = oauth_command(cfg) {
                 for (k, n, v) in [
@@ -140,8 +154,8 @@ pub fn set_oauth(cfg: &ShieldConfig, on: bool) -> Result<(), String> {
             }
         }
     } else {
-        if shim.is_file() {
-            let _ = fs::remove_file(&shim);
+        if marker.is_file() {
+            let _ = fs::remove_file(&marker);
         }
         if is_real_home(cfg) {
             for (k, n) in [
