@@ -484,14 +484,22 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
 }
 
 pub fn copy_to_clipboard(text: &str) {
-    #[cfg(unix)] let program=PathBuf::from("/usr/bin/pbcopy");
-    #[cfg(windows)] let Some(program)=std::env::var_os("SystemRoot").map(|p|PathBuf::from(p).join("System32/clip.exe")) else{return;};
-    if let Ok(mut child) = Command::new(program)
-        .stdin(Stdio::piped())
+    #[cfg(unix)]
+    let program = PathBuf::from("/usr/bin/pbcopy");
+    #[cfg(windows)]
+    let Some(program) = std::env::var_os("SystemRoot").map(|p| PathBuf::from(p).join("System32/clip.exe")) else {
+        return;
+    };
+    let mut cmd = Command::new(program);
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    if let Ok(mut child) = cmd.spawn() {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(text.as_bytes());
         }

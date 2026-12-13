@@ -91,7 +91,127 @@ fn lan_ipv4() -> Option<Ipv4Addr> {
     best.map(|(_, ip)| ip)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "windows", test))]
+fn is_virtual_windows_adapter(label: &str) -> bool {
+    let lower = label.to_ascii_lowercase();
+    [
+        "wintun", "utun", "tun", "tap", "clash", "mihomo", "sing-box", "flclash",
+        "tailscale", "wireguard", "zerotier", "hyper-v", "vethernet", "vmware",
+        "virtualbox", "virtual", "wsl", "loopback", "npcap", "vpn",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn select_best_windows_lan_ipv4(candidates: &[(u32, bool, &str, Ipv4Addr)]) -> Option<Ipv4Addr> {
+    const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
+    const IF_TYPE_IEEE80211: u32 = 71;
+    for &(if_type, is_up, label, ip) in candidates {
+        if !is_up || (if_type != IF_TYPE_ETHERNET_CSMACD && if_type != IF_TYPE_IEEE80211) {
+            continue;
+        }
+        let oct = ip.octets();
+        let is_fake_ip = oct[0] == 198 && (oct[1] == 18 || oct[1] == 19);
+        if !ip.is_private() || ip.is_loopback() || ip.is_link_local() || is_fake_ip {
+            continue;
+        }
+        if is_virtual_windows_adapter(label) {
+            continue;
+        }
+        return Some(ip);
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn lan_ipv4() -> Option<Ipv4Addr> {
+    use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    unsafe fn pwstr_to_string(p: *const u16) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        while len < 512 && *p.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+    }
+
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 16 * 1024;
+    let mut buf = vec![0u8; size as usize];
+    for _ in 0..3 {
+        let rc = unsafe {
+            GetAdaptersAddresses(
+                AF_INET as u32,
+                flags,
+                std::ptr::null(),
+                buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+                &mut size,
+            )
+        };
+        if rc == 0 {
+            let mut raw_candidates: Vec<(u32, bool, String, Ipv4Addr)> = Vec::new();
+            let mut cur = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+            while !cur.is_null() {
+                let adapter = unsafe { &*cur };
+                let desc = unsafe { pwstr_to_string(adapter.Description) };
+                let friendly = unsafe { pwstr_to_string(adapter.FriendlyName) };
+                let label = format!("{} {}", desc, friendly);
+                let is_up = adapter.OperStatus == IfOperStatusUp;
+                let mut uni = adapter.FirstUnicastAddress;
+                while !uni.is_null() {
+                    let addr = unsafe { &*uni }.Address;
+                    if !addr.lpSockaddr.is_null()
+                        && (addr.iSockaddrLength as usize) >= std::mem::size_of::<SOCKADDR_IN>()
+                    {
+                        let sin = unsafe { &*(addr.lpSockaddr.cast::<SOCKADDR_IN>()) };
+                        if sin.sin_family == AF_INET {
+                            let bytes = unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes();
+                            raw_candidates.push((
+                                adapter.IfType,
+                                is_up,
+                                label.clone(),
+                                Ipv4Addr::from(bytes),
+                            ));
+                        }
+                    }
+                    uni = unsafe { &*uni }.Next;
+                }
+                cur = adapter.Next;
+            }
+            let borrowed: Vec<(u32, bool, &str, Ipv4Addr)> = raw_candidates
+                .iter()
+                .map(|(t, u, s, ip)| (*t, *u, s.as_str(), *ip))
+                .collect();
+            if let Some(ip) = select_best_windows_lan_ipv4(&borrowed) {
+                return Some(ip);
+            }
+            break;
+        }
+        if rc == ERROR_BUFFER_OVERFLOW && size > 0 && size <= 1024 * 1024 {
+            buf.resize(size as usize, 0);
+            continue;
+        }
+        break;
+    }
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("192.0.2.1:80").ok()?;
+    match sock.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip),
+        _ => None,
+    }
+}
+
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 fn lan_ipv4() -> Option<Ipv4Addr> {
     let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     // Pure local route-table lookup (no packets are emitted).
@@ -510,5 +630,22 @@ mod tests {
         assert!(PAGE_HTML.contains(".edns.ip-api.com/json"));
         assert!(!PAGE_HTML.contains("<script src"));
         assert!(!PAGE_HTML.contains("http://") || !PAGE_HTML.contains("cdn"));
+    }
+
+    #[test]
+    fn windows_lan_selector_skips_tun_virtual_and_fake_ip_adapters() {
+        let candidates = [
+            (6, true, "Wintun Userspace Tunnel Clash", Ipv4Addr::new(198, 18, 0, 1)),
+            (6, true, "sing-box TUN Adapter", Ipv4Addr::new(172, 19, 0, 1)),
+            (6, true, "Hyper-V Virtual Ethernet Adapter vEthernet (WSL)", Ipv4Addr::new(172, 24, 16, 1)),
+            (71, false, "Intel Wi-Fi 6E AX211", Ipv4Addr::new(192, 168, 1, 9)),
+            (71, true, "Intel Wi-Fi 6E AX211", Ipv4Addr::new(192, 168, 31, 42)),
+            (6, true, "Realtek PCIe GbE Family Controller", Ipv4Addr::new(10, 0, 0, 12)),
+        ];
+        assert_eq!(
+            select_best_windows_lan_ipv4(&candidates),
+            Some(Ipv4Addr::new(192, 168, 31, 42))
+        );
+        assert_eq!(select_best_windows_lan_ipv4(&candidates[..3]), None);
     }
 }

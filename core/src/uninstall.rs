@@ -167,24 +167,13 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
                 let mut touched = false;
                 if let Some(obj) = val.as_object_mut() {
                     if let Some(env_obj) = obj.get_mut("env").and_then(|e| e.as_object_mut()) {
-                        for k in [
-                            "TZ", "LANG", "LC_ALL",
-                            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
-                            "http_proxy", "https_proxy", "all_proxy",
-                            "NO_PROXY", "no_proxy", "NODE_OPTIONS", "NODE_USE_ENV_PROXY",
-                            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-                            "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
-                            "CLAUDE_CODE_ENABLE_TELEMETRY",
-                            "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING",
-                            "DISABLE_BUG_COMMAND", "DISABLE_AUTOUPDATER",
-                            "OTEL_SDK_DISABLED", "DO_NOT_TRACK",
-                        ] {
-                            if let Some(prev) = orig_env.and_then(|m| m.get(k)) {
-                                if env_obj.get(k) != Some(prev) {
-                                    env_obj.insert(k.to_string(), prev.clone());
+                        for k in super::SHIELD_SETTINGS_ENV_KEYS {
+                            if let Some(prev) = orig_env.and_then(|m| m.get(*k)) {
+                                if env_obj.get(*k) != Some(prev) {
+                                    env_obj.insert((*k).to_string(), prev.clone());
                                     touched = true;
                                 }
-                            } else if env_obj.remove(k).is_some() {
+                            } else if env_obj.remove(*k).is_some() {
                                 touched = true;
                             }
                         }
@@ -369,4 +358,83 @@ pub struct UninstallReport {
     pub ok: bool,
     pub restored: Vec<String>,
     pub warnings: Vec<String>,
+}
+
+pub(crate) const SHIELD_SETTINGS_ENV_KEYS: &[&str] = &[
+    "TZ", "LANG", "LC_ALL",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+    "http_proxy", "https_proxy", "all_proxy",
+    "NO_PROXY", "no_proxy", "NODE_OPTIONS", "NODE_USE_ENV_PROXY",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
+    "CLAUDE_CODE_ENABLE_TELEMETRY",
+    "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING",
+    "DISABLE_BUG_COMMAND", "DISABLE_AUTOUPDATER",
+    "OTEL_SDK_DISABLED", "DO_NOT_TRACK",
+];
+
+/// Remove every Shield-injected env/sandbox key from `settings.json` while preserving user keys.
+#[cfg(any(windows, test))]
+pub(crate) fn strip_shield_injected_settings(val: &mut serde_json::Value) -> bool {
+    let mut touched = false;
+    let Some(obj) = val.as_object_mut() else {
+        return false;
+    };
+    if let Some(env_obj) = obj.get_mut("env").and_then(|e| e.as_object_mut()) {
+        for key in SHIELD_SETTINGS_ENV_KEYS {
+            if env_obj.remove(*key).is_some() {
+                touched = true;
+            }
+        }
+        if env_obj.is_empty() {
+            obj.remove("env");
+            touched = true;
+        }
+    }
+    if let Some(sb_obj) = obj.get_mut("sandbox").and_then(|s| s.as_object_mut()) {
+        if sb_obj.remove("enabled").is_some() {
+            touched = true;
+        }
+        if sb_obj.remove("autoAllowBashIfSandboxed").is_some() {
+            touched = true;
+        }
+        if sb_obj.is_empty() {
+            obj.remove("sandbox");
+            touched = true;
+        }
+    }
+    touched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_shield_injected_settings_clears_lowercase_proxies_and_preserves_user_keys() {
+        let mut doc = serde_json::json!({
+            "theme": "dark",
+            "env": {
+                "HTTP_PROXY": "http://127.0.0.1:17897",
+                "http_proxy": "http://127.0.0.1:17897",
+                "https_proxy": "http://127.0.0.1:17897",
+                "all_proxy": "socks5h://127.0.0.1:17897",
+                "no_proxy": "localhost",
+                "NODE_OPTIONS": "--dns-result-order=ipv4first",
+                "NODE_USE_ENV_PROXY": "1",
+                "LANG": "en_US.UTF-8",
+                "LC_ALL": "en_US.UTF-8",
+                "USER_CUSTOM": "keep"
+            },
+            "sandbox": {
+                "enabled": true,
+                "autoAllowBashIfSandboxed": true
+            }
+        });
+        assert!(strip_shield_injected_settings(&mut doc));
+        assert_eq!(doc["theme"], "dark");
+        assert_eq!(doc["env"]["USER_CUSTOM"], "keep");
+        assert_eq!(doc["env"].as_object().unwrap().len(), 1);
+        assert!(doc.get("sandbox").is_none());
+    }
 }

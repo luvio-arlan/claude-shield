@@ -219,8 +219,14 @@ pub(crate) fn sync_core_binary(cfg: &ShieldConfig, app_bundle: Option<&Path>) ->
             return Ok(false);
         }
     }
-    if dst.is_file() && fs::read(&src).ok() == fs::read(&dst).ok() {
+    if dst.is_file() && crate::fs_atomic::files_identical_streaming(&src, &dst) {
         return Ok(false);
+    }
+    // Windows cannot overwrite a running `.exe`: stop a running gate daemon cleanly first.
+    let running = query_gate_status_brief(cfg);
+    if running.running {
+        let _ = send_gate_control(cfg, "shutdown", Some("upgrade_restart"));
+        let _ = crate::gate_ipc::wait_until_gate_stopped(cfg, std::time::Duration::from_millis(1200));
     }
     fs::create_dir_all(&local_bin)
         .map_err(|e| format!("无法创建 {}: {}", local_bin.display(), e))?;

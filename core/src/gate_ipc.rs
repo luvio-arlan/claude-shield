@@ -451,8 +451,7 @@ fn bootout_gate_launch_agent(cfg: &ShieldConfig) {
         .status();
 }
 
-#[cfg(unix)]
-fn wait_until_gate_stopped(cfg: &ShieldConfig, max_wait: Duration) -> bool {
+pub(crate) fn wait_until_gate_stopped(cfg: &ShieldConfig, max_wait: Duration) -> bool {
     let deadline = std::time::Instant::now() + max_wait;
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cfg.gate_port));
     loop {
@@ -575,7 +574,6 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
 
     if current.running {
         let _ = send_gate_control(cfg, "shutdown", Some("port_change"));
-        #[cfg(unix)]
         let _ = wait_until_gate_stopped(cfg, Duration::from_millis(1000));
     }
 
