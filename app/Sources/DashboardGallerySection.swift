@@ -154,52 +154,32 @@ struct DashboardGallerySection: View {
     }
 
     private func cardPedestal(cardW: CGFloat, unlocked: Bool) -> some View {
-        VStack(spacing: 14) {
-            ZStack(alignment: .bottom) {
-                // Subtle pedestal reflection glow beneath the hovering card
-                Ellipse()
-                    .fill(
-                        RadialGradient(
-                            colors: [finish.foilPrimary.opacity(0.32), finish.rimAccent.opacity(0.10), .clear],
-                            center: .center,
-                            startRadius: 4,
-                            endRadius: cardW * 0.44
-                        )
+        ZStack(alignment: .bottom) {
+            // Subtle pedestal reflection glow beneath the hovering card
+            Ellipse()
+                .fill(
+                    RadialGradient(
+                        colors: [finish.foilPrimary.opacity(0.32), finish.rimAccent.opacity(0.10), .clear],
+                        center: .center,
+                        startRadius: 4,
+                        endRadius: cardW * 0.44
                     )
-                    .frame(width: cardW * 0.86, height: 22)
-                    .blur(radius: 10)
-                    .offset(y: 16)
-                    .allowsHitTesting(false)
-
-                GuardianFlipCard3D(
-                    edition: edition,
-                    serialText: serialStore.formattedSerial,
-                    holderLabel: holderLabel,
-                    unlocked: unlocked,
-                    guardedDays: snapshot.guardedDays,
-                    power30d: tier.power,
-                    isFlipped: $isFlipped.value,
-                    cardWidth: cardW
                 )
-            }
-            .padding(.bottom, 4)
+                .frame(width: cardW * 0.86, height: 22)
+                .blur(radius: 10)
+                .offset(y: 16)
+                .allowsHitTesting(false)
 
-            HStack(spacing: 12) {
-                pedestalHintChip(icon: "hand.tap", text: "单击翻面")
-                pedestalHintChip(icon: "move.3d", text: "拖拽旋转")
-                pedestalHintChip(icon: "arrow.left.arrow.right", text: "方向键切景")
-            }
+            GuardianFlipCard3D(
+                edition: edition,
+                serialText: serialStore.formattedSerial,
+                holderLabel: holderLabel,
+                unlocked: unlocked,
+                isFlipped: $isFlipped.value,
+                cardWidth: cardW
+            )
         }
-    }
-
-    private func pedestalHintChip(icon: String, text: String) -> some View {
-        HStack(spacing: 4.5) {
-            Image(systemName: icon)
-                .font(.system(size: 10.5, weight: .medium))
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-        }
-        .foregroundColor(Color.white.opacity(0.56))
+        .padding(.bottom, 6)
     }
 
     private func obsidianPlaque(unlocked: Bool, wearing: Bool) -> some View {
@@ -312,20 +292,14 @@ struct DashboardGallerySection: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                Text("当前第 \(tier.level) 级 · \(tier.title) · 近 30 天积分 \(formatInt(tier.power))")
-                    .font(ShieldType.caption2Medium)
-                    .foregroundColor(subtleInk)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.84)
-                Spacer(minLength: 4)
-                Image(systemName: "info.circle")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(subtleInk)
-                    .help("只换卡面，等级与积分不变。\n" + Self.powerRules)
-            }
-            .padding(.top, 14)
+            Text("当前第 \(tier.level) 级 · \(tier.title) · 近 30 天积分 \(formatInt(tier.power))")
+                .font(ShieldType.caption2Medium)
+                .foregroundColor(subtleInk)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.84)
+                .help("只换卡面，等级与积分不变。\n" + Self.powerRules)
+                .padding(.top, 14)
         }
     }
 

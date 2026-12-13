@@ -8,6 +8,8 @@ import { PurifyHonestChecklist } from "@/components/modals/SpacePurifyVisuals";
 import { GuardianRecoveryPurityCard } from "@/components/console/DashboardEventsWidgets";
 import { LaunchGuardView } from "@/components/modals/LaunchGuardView";
 import { AppUpdateView } from "@/components/modals/AppUpdateView";
+import { GuardianFlipCard3D } from "@/components/guardian/GuardianIdCard";
+import { getGuardianEdition } from "@/state/guardianCatalog";
 import { defaultPurity } from "@/bridge/mockFixtures";
 import { SAFE_PURITY_THRESHOLD, type AppUpdateInfo, type LaunchGuardContext } from "@/types/core";
 
@@ -96,6 +98,17 @@ describe("Multi-Window Surface Routing & Core Views", () => {
 
     const sceneImgs = document.querySelectorAll('img[src*="scene-"]');
     expect(sceneImgs.length).toBeGreaterThanOrEqual(11);
+
+    // Clean gallery vault & card faces: no dead hint strip, no acquisition date, no points on card surfaces
+    expect(screen.queryByText("单击翻面")).not.toBeInTheDocument();
+    expect(screen.queryByText("拖拽旋转")).not.toBeInTheDocument();
+    expect(screen.queryByText(/方向键切景/)).not.toBeInTheDocument();
+    const cardStage = vault.querySelector(".card-3d-stage");
+    expect(cardStage).not.toBeNull();
+    const cardText = cardStage?.textContent ?? "";
+    expect(cardText).not.toContain("获得时间");
+    expect(cardText).not.toContain("积分");
+    expect(cardText).not.toContain("分解锁");
 
     await user.click(screen.getByText("翻转卡背"));
     expect(screen.getByText("查看正面")).toBeInTheDocument();
@@ -411,5 +424,24 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     await user.click(retryBtn);
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: /下载最新版本/ })).toBeInTheDocument();
+  });
+
+  it("keeps locked card front and back faces free of points and acquisition dates", () => {
+    const { container } = render(
+      <GuardianFlipCard3D
+        edition={getGuardianEdition(9)}
+        serialText="NO.0001"
+        holderLabel="主力身份"
+        unlocked={false}
+        isFlipped={false}
+        onToggleFlip={vi.fn()}
+      />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("CLAUDE SHIELD");
+    expect(text).toContain("未解锁");
+    expect(text).not.toContain("分解锁");
+    expect(text).not.toContain("积分");
+    expect(text).not.toContain("获得时间");
   });
 });
