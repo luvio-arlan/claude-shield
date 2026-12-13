@@ -407,8 +407,14 @@ struct GuardianIdCardView: View {
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             .allowsHitTesting(false)
 
-            LinearGradient(colors: [.black.opacity(0.56), .black.opacity(0.24), .clear],
-                           startPoint: .leading, endPoint: .trailing)
+            if edition.level == 9 {
+                LinearGradient(colors: [.black.opacity(0.56), .clear],
+                               startPoint: UnitPoint(x: 0.27, y: 0.5),
+                               endPoint: UnitPoint(x: 0.62, y: 0.5))
+            } else {
+                LinearGradient(colors: [.black.opacity(0.56), .black.opacity(0.24), .clear],
+                               startPoint: .leading, endPoint: .trailing)
+            }
             LinearGradient(colors: [.clear, .black.opacity(0.58)],
                            startPoint: UnitPoint(x: 0.5, y: 0.70), endPoint: .bottom)
 

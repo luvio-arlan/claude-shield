@@ -25,6 +25,9 @@ export function GuardianIdCard({
   const vars = rankCssVars(edition.level);
   const primaryInk = "var(--card-face-ink-light)";
   const mutedInk = primaryInk;
+  const titleShade = edition.level === 9
+    ? "linear-gradient(90deg, var(--art-shade) 27%, transparent 62%)"
+    : "linear-gradient(90deg, var(--art-shade), transparent 85%)";
 
   const handleMove = (e: MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -70,7 +73,7 @@ export function GuardianIdCard({
       />
 
       <div className="pointer-events-none absolute inset-0" style={{
-        background: "linear-gradient(90deg, var(--art-shade), transparent 85%), linear-gradient(transparent 68%, var(--art-base))",
+        background: `${titleShade}, linear-gradient(transparent 68%, var(--art-base))`,
       }} />
       {hover && edition.level === 7 && <div className="pointer-events-none absolute inset-0" style={{
         background: "repeating-linear-gradient(0deg, transparent 0 2px, var(--art-silver) 2px 3px)",

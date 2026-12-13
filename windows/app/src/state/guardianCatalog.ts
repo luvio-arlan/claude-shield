@@ -116,10 +116,10 @@ export const GUARDIAN_RANK_EDITIONS: readonly [GuardianRankEdition, ...GuardianR
   },
   {
     level: 9,
-    title: "苍龙镇岳",
+    title: "飞龙在天",
     editionName: "云海",
     soundName: "云磬",
-    inscription: "云生双爪下，万壑入眸中",
+    inscription: "长风开碧落，俯首见山河",
     minPower: 1800,
     lightName: "云海流金",
     sealGlyph: "玖",
