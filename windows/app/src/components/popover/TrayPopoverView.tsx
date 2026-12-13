@@ -27,20 +27,8 @@ import {
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
 import { UsageGuardAlertCard } from "@/components/console/UsageGuardCards";
-import {
-  APP_SHORT_VERSION,
-  apiLatencyTone,
-  cityFromTimezone,
-  computeTelemetryFlags,
-  getDnsAuditStatus,
-  resolveShieldStatusPresentation,
-  getDnsCompactLabel,
-  getDnsTone,
-  isTimezoneVerified,
-  latencyTone,
-  purityTone,
-  type ShieldTone,
-} from "@/types/core";
+import { APP_SHORT_VERSION, type ShieldTone } from "@/types/core";
+import { apiLatencyTone, cityFromTimezone, computeTelemetryFlags, getDnsAuditStatus, resolveShieldStatusPresentation, getDnsCompactLabel, getDnsTone, isTimezoneVerified, latencyTone, purityTone } from "@/types/helpers";
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
 import {
   ShieldCloseButton,

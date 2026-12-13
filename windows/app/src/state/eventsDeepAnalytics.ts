@@ -1,10 +1,40 @@
 import type { ShieldEvent, ShieldEventsWeeklySummary } from "@/types/core";
-import type {
-  EventsCategoryFilter,
-  GuardianPulseBucket,
-  GuardianScopedMetrics,
-  ShieldTimelineRow,
-} from "./eventsAnalytics";
+
+export type EventsCategoryFilter = "all" | "trips" | "leaks" | "env";
+
+export interface ShieldTimelineRow {
+  id: string;
+  event: ShieldEvent;
+  pausedSeconds: number | null;
+  blockedDuringPause: number;
+}
+
+export interface GuardianPulseBucket {
+  id: number;
+  title: string;
+  axisLabel: string | null;
+  trips: number;
+  leaks: number;
+  telemetry: number;
+  envOps: number;
+  isCurrent: boolean;
+  riskCount: number;
+  totalCount: number;
+  hoverSummary: string;
+}
+
+export interface GuardianScopedMetrics {
+  gateTrips: number;
+  leaksBlocked: number;
+  telemetryBlocked: number;
+  purityChanges: number;
+  protections: number;
+  offlineTrips: number;
+  wakeTrips: number;
+  avgRestoreSeconds: number | null;
+  fastestRestoreSeconds: number | null;
+  restoredTripsCount: number;
+}
 
 export interface GuardianPeriodDelta {
   current: number;
@@ -364,7 +394,7 @@ function buildSpaceShares(events: ShieldEvent[]): GuardianSpaceShare[] {
     .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.id.localeCompare(b.id)));
 }
 
-export interface ResolvedSpaceRow {
+interface ResolvedSpaceRow {
   id: string;
   name: string;
   color: string;

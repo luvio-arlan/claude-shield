@@ -2,7 +2,8 @@ import { useState, useRef, useEffect } from "react";
 import { Check, ChevronDown, ChevronRight, ChevronsUpDown, GitBranch, Layers, Plus, RefreshCw, Search, Wand2 } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import { detectNodeRegion, stripLeadingFlag, type MihomoNodeMeta } from "@/state/nodeHelpers";
-import { cityFromTimezone, latencyTone, type IdentityProfile } from "@/types/core";
+import { type IdentityProfile } from "@/types/core";
+import { cityFromTimezone, latencyTone } from "@/types/helpers";
 import { SpaceGlyph } from "./AegisEmblem";
 import { profileColorVar, toneColorVar } from "./toneStyles";
 

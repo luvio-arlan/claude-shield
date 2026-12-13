@@ -14,13 +14,8 @@ import type { ReactNode } from "react";
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
-import {
-  APP_SHORT_VERSION,
-  computeTelemetryFlags,
-  latencyTone,
-  purityTone,
-  resolveShieldStatusPresentation,
-} from "@/types/core";
+import { APP_SHORT_VERSION } from "@/types/core";
+import { computeTelemetryFlags, latencyTone, purityTone, resolveShieldStatusPresentation } from "@/types/helpers";
 import { profileColorVar, toneBorderVar, toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
 
 function MenuRow({

@@ -24,7 +24,8 @@ import {
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
 import { openTrustedGitHubUrl } from "@/state/trustedUrl";
-import { APP_SHORT_VERSION, formatBytes, type ThemePreference } from "@/types/core";
+import { APP_SHORT_VERSION, type ThemePreference } from "@/types/core";
+import { formatBytes } from "@/types/helpers";
 import { UpdateHighlights } from "@/components/ui/UpdateHighlights";
 import { UsageGuardSettingsCard } from "./UsageGuardCards";
 import {

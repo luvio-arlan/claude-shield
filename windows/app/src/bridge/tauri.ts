@@ -42,7 +42,7 @@ declare global {
   }
 }
 
-export function isTauriEnvironment(): boolean {
+function isTauriEnvironment(): boolean {
   return typeof window !== "undefined" && typeof window.__TAURI_INTERNALS__ !== "undefined";
 }
 
@@ -135,8 +135,4 @@ export function getShieldBridge(): ShieldBridge {
     cachedBridge = isTauriEnvironment() ? createTauriBridge() : createMockBridge();
   }
   return cachedBridge;
-}
-
-export function setShieldBridgeForTest(bridge: ShieldBridge | null): void {
-  cachedBridge = bridge;
 }

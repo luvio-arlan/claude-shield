@@ -3,7 +3,7 @@
 // 1:1 port of app/Sources/ShieldSoundEngine.swift + ShieldCardSounds.swift
 // ============================================================================
 
-export type UISoundKind =
+type UISoundKind =
   | "primaryTap"
   | "softTap"
   | "toggleOn"
@@ -178,7 +178,7 @@ function finalizeSamples(buf: Float32Array, applySoftLowpass = false, targetPeak
   return buf;
 }
 
-export function synthesizeUISamples(kind: UISoundKind): Float32Array {
+function synthesizeUISamples(kind: UISoundKind): Float32Array {
   switch (kind) {
     case "primaryTap": {
       const buf = new Float32Array(Math.floor(0.032 * SAMPLE_RATE));

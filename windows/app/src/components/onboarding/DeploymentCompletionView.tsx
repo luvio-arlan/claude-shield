@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, Monitor, PlayCircle } from "lucide-react";
-import { cityFromTimezone } from "@/types/core";
+import { cityFromTimezone } from "@/types/helpers";
 import { AegisEmblem } from "@/components/ui/AegisEmblem";
 import {
   ShieldAnnouncementBanner,

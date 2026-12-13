@@ -12,18 +12,8 @@ import {
   XOctagon,
 } from "lucide-react";
 import { getShieldBridge } from "@/bridge/tauri";
-import {
-  SAFE_PURITY_THRESHOLD,
-  getDnsAuditStatus,
-  isDnsVerified,
-  isTimezoneVerified,
-  launchGuardMeta,
-  purityTone,
-  riskLevelForScore,
-  type LaunchGuardContext,
-  type PurityReport,
-  type ShieldTone,
-} from "@/types/core";
+import { SAFE_PURITY_THRESHOLD, type LaunchGuardContext, type PurityReport, type ShieldTone } from "@/types/core";
+import { getDnsAuditStatus, isDnsVerified, isTimezoneVerified, launchGuardMeta, purityTone, riskLevelForScore } from "@/types/helpers";
 import {
   ShieldChip,
   ShieldCloseButton,

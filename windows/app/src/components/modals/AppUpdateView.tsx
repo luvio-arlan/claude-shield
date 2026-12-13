@@ -23,7 +23,7 @@ const UPDATE_PROGRESS_GRADIENT = [
   "var(--update-progress-end)",
 ] as const;
 
-export interface AppUpdateViewProps {
+interface AppUpdateViewProps {
   phase: UpdatePhase;
   info?: AppUpdateInfo | null;
   currentVersion?: string;

@@ -20,15 +20,8 @@ import {
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
-import {
-  APP_SHORT_VERSION,
-  computeTelemetryFlags,
-  purityTone,
-  resolveShieldStatusPresentation,
-  resolveToastTone,
-  type DashboardSection,
-  type IdentityProfile,
-} from "@/types/core";
+import { APP_SHORT_VERSION, type DashboardSection, type IdentityProfile } from "@/types/core";
+import { computeTelemetryFlags, purityTone, resolveShieldStatusPresentation, resolveToastTone } from "@/types/helpers";
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
 import {
   ShieldAnnouncementBanner,

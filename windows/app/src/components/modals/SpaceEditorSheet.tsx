@@ -3,7 +3,8 @@ import { AlertTriangle, Check, ChevronDown, ChevronRight, Info, Radio, ShieldChe
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
-import { cityFromTimezone, type IdentityProfile, type SpaceExitMeasurement } from "@/types/core";
+import { type IdentityProfile, type SpaceExitMeasurement } from "@/types/core";
+import { cityFromTimezone } from "@/types/helpers";
 import { SpaceGlyph } from "@/components/ui/AegisEmblem";
 import {
   ShieldAnnouncementBanner,

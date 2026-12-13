@@ -1,20 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  BLOCKED_CLAUDE_REGIONS,
-  EXTRA_UNSUPPORTED_REGIONS,
-  FRAUD_SOURCE_WEIGHTS,
-  RISK_GRADE_THRESHOLDS,
-  SAFE_PURITY_THRESHOLD,
-  computeTelemetryFlags,
-  getDnsAuditStatus,
-  isDnsVerified,
-  isRegionBlocked,
-  isTimezoneVerified,
-  resolveShieldStatusPresentation,
-  resolveToastTone,
-  riskLevelForScore,
-  type PurityReport,
-} from "@/types/core";
+import { BLOCKED_CLAUDE_REGIONS, EXTRA_UNSUPPORTED_REGIONS, FRAUD_SOURCE_WEIGHTS, RISK_GRADE_THRESHOLDS, SAFE_PURITY_THRESHOLD, type PurityReport } from "@/types/core";
+import { computeTelemetryFlags, getDnsAuditStatus, isDnsVerified, isRegionBlocked, isTimezoneVerified, resolveShieldStatusPresentation, resolveToastTone, riskLevelForScore } from "@/types/helpers";
 import { defaultTelemetry } from "@/bridge/mockFixtures";
 import { INITIAL_TELEMETRY } from "@/state/nodeHelpers";
 import { GUARDIAN_RANK_EDITIONS, realmForLevel } from "@/state/guardianCatalog";

@@ -1,12 +1,7 @@
 import { useState } from "react";
 import { Activity, Clock } from "lucide-react";
-import {
-  apiLatencyTone,
-  latencyTone,
-  resolveApiGrade,
-  type ApiLatencyMetrics,
-  type ShieldTone,
-} from "@/types/core";
+import { type ApiLatencyMetrics, type ShieldTone } from "@/types/core";
+import { apiLatencyTone, latencyTone, resolveApiGrade } from "@/types/helpers";
 import { ShieldCard, ShieldChip } from "./ShieldPrimitives";
 import { toneColorVar } from "./toneStyles";
 
@@ -238,7 +233,7 @@ export function ShieldLatencyAreaCard({ metrics }: { metrics: ApiLatencyMetrics 
   );
 }
 
-export interface FraudBarEntry {
+interface FraudBarEntry {
   id: string;
   name: string;
   weightLabel: string;

@@ -13,13 +13,8 @@ import {
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
-import {
-  formatBytes,
-  type IdentityProfile,
-  type PurifyExecutionReport,
-  type PurifyScanReport,
-  type SpaceExitMeasurement,
-} from "@/types/core";
+import { type IdentityProfile, type PurifyExecutionReport, type PurifyScanReport, type SpaceExitMeasurement } from "@/types/core";
+import { formatBytes } from "@/types/helpers";
 import { SpaceGlyph } from "@/components/ui/AegisEmblem";
 import {
   ShieldAnnouncementBanner,

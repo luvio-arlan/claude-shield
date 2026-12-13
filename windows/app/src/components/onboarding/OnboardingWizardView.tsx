@@ -19,13 +19,8 @@ import {
 } from "lucide-react";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
-import {
-  isRegionBlocked,
-  type DetectResult,
-  type PurifyExecutionReport,
-  type PurifyScanReport,
-  type SetupReport,
-} from "@/types/core";
+import { type DetectResult, type PurifyExecutionReport, type PurifyScanReport, type SetupReport } from "@/types/core";
+import { isRegionBlocked } from "@/types/helpers";
 import { AegisEmblem } from "@/components/ui/AegisEmblem";
 import {
   ShieldAnnouncementBanner,

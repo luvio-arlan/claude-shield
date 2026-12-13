@@ -1,6 +1,7 @@
 import { AlertTriangle, ExternalLink, Globe, Layers, RefreshCw, Shield, ShieldOff, UserSquare2, Zap } from "lucide-react";
 import { useShield } from "@/state/useShield";
-import { cityFromTimezone, formatProxyModeName, type ShieldTone } from "@/types/core";
+import { type ShieldTone } from "@/types/core";
+import { cityFromTimezone, formatProxyModeName } from "@/types/helpers";
 import { AEGIS_SLOGAN, AegisEmblem } from "@/components/ui/AegisEmblem";
 import {
   ShieldCard,

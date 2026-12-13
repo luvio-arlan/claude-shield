@@ -2,7 +2,7 @@ import type { PfGuardStatus } from "@/types/core";
 
 export type FirewallViewMode = "summary" | "raw";
 
-export interface FirewallRuleGroup {
+interface FirewallRuleGroup {
   id: string;
   action: "allow" | "block";
   title: string;
@@ -10,7 +10,7 @@ export interface FirewallRuleGroup {
   rawLines: string[];
 }
 
-export interface FirewallParsedSnapshot {
+interface FirewallParsedSnapshot {
   status: PfGuardStatus;
   rawLines: string[];
   groups: FirewallRuleGroup[];

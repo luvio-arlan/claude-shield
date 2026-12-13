@@ -1,13 +1,5 @@
-import {
-  riskLevelForScore,
-  type LocalDefenseAudit,
-  type PfGuardStatus,
-  type PhoneCheckSession,
-  type ProfileStoreSnapshot,
-  type PurityReport,
-  type ShieldEvent,
-  type TelemetryJson,
-} from "@/types/core";
+import { type LocalDefenseAudit, type PfGuardStatus, type PhoneCheckSession, type ProfileStoreSnapshot, type PurityReport, type ShieldEvent, type TelemetryJson } from "@/types/core";
+import { riskLevelForScore } from "@/types/helpers";
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
 
