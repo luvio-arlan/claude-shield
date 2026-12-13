@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ShieldBridge } from "@/bridge/types";
 import type { UsageFinding, UsageReport } from "@/types/core";
 
@@ -68,7 +68,9 @@ export function useUsageGuard(bridge: ShieldBridge, usageReport: UsageReport | n
         attempted.current.delete(key);
         try {
           if (localStorage.getItem(key) === String(time)) localStorage.removeItem(key);
-        } catch { /* Storage is optional. */ }
+        } catch (err) {
+          console.warn("[usage] localStorage cleanup failed:", key, err);
+        }
       }
     }
     for (const finding of usageReport.findings) {
@@ -79,13 +81,17 @@ export function useUsageGuard(bridge: ShieldBridge, usageReport: UsageReport | n
       }
       const key = orchestrated ? `ai:${finding.driver}` : "burst";
       const interval = orchestrated ? 600_000 : 7_200_000;
-      void claimUsageAction(`claude-shield.usage.alert.${key}`, interval, notified.current).then((claimed) => {
-        if (claimed) return bridge.usage_guard_action({ action: "alert", arg: finding.kind });
-      }).catch(() => {});
+      void claimUsageAction(`claude-shield.usage.alert.${key}`, interval, notified.current)
+        .then((claimed) => {
+          if (claimed) return bridge.usage_guard_action({ action: "alert", arg: finding.kind });
+        })
+        .catch((err) => {
+          console.warn("[usage] alert notification failed:", err);
+        });
     }
   }, [bridge, usageReport, blockAIDrivenClaude]);
 
-  const setUsageStrict = async (on: boolean) => {
+  const setUsageStrict = useCallback(async (on: boolean) => {
     if (saving.current) return;
     saving.current = true;
     setPending(on);
@@ -99,10 +105,34 @@ export function useUsageGuard(bridge: ShieldBridge, usageReport: UsageReport | n
       saving.current = false;
       setPending(null);
     }
-  };
+  }, [bridge, refreshUsage, showToast]);
 
-  return { usageReport, usageStrictPending, usageBlockingIds, setUsageStrict, blockAIDrivenClaude, dismissUsageFinding,
-    isUsageStrict: usageStrictPending ?? usageReport?.strict ?? false,
-    visibleUsageFindings: (usageReport?.findings ?? []).filter((finding) => !dismissed.has(usageFindingId(finding))),
-  };
+  const visibleUsageFindings = useMemo(
+    () => (usageReport?.findings ?? []).filter((finding) => !dismissed.has(usageFindingId(finding))),
+    [usageReport, dismissed],
+  );
+  const isUsageStrict = usageStrictPending ?? usageReport?.strict ?? false;
+
+  return useMemo(
+    () => ({
+      usageReport,
+      usageStrictPending,
+      usageBlockingIds,
+      setUsageStrict,
+      blockAIDrivenClaude,
+      dismissUsageFinding,
+      isUsageStrict,
+      visibleUsageFindings,
+    }),
+    [
+      usageReport,
+      usageStrictPending,
+      usageBlockingIds,
+      setUsageStrict,
+      blockAIDrivenClaude,
+      dismissUsageFinding,
+      isUsageStrict,
+      visibleUsageFindings,
+    ],
+  );
 }

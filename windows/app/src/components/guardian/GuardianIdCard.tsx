@@ -337,8 +337,8 @@ export function GuardianFlipCard3D({
     if (typeof e.currentTarget.setPointerCapture === "function") {
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Synthetic test pointer events may not carry a real pointerId.
+      } catch (err) {
+        console.debug("[card] pointer capture skipped:", err);
       }
     }
   };

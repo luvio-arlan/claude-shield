@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { UpdateHighlights } from "@/components/ui/UpdateHighlights";
 import { ArrowDownToLine, ExternalLink, Minimize2, RotateCw } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
+import { openTrustedGitHubUrl } from "@/state/trustedUrl";
 import {
   APP_SHORT_VERSION,
   type AppUpdateInfo,
@@ -135,7 +136,7 @@ export function AppUpdateView({
       return;
     }
     if (typeof window !== "undefined") {
-      window.open(releaseUrl, "_blank", "noopener,noreferrer");
+      openTrustedGitHubUrl(releaseUrl);
     }
   };
 

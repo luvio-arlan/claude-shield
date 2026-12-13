@@ -367,8 +367,8 @@ class WebAudioSoundEngine {
     this.enabled = next;
     try {
       localStorage.setItem(SOUND_ENABLED_KEY, String(next));
-    } catch {
-      // Ignore storage errors in restricted contexts
+    } catch (err) {
+      console.warn("[sound] localStorage write failed:", err);
     }
     if (!next) {
       this.stopCardSound();
@@ -381,8 +381,8 @@ class WebAudioSoundEngine {
   stopCardSound(): void {
     try {
       this.activeCardSource?.stop();
-    } catch {
-      // Already stopped
+    } catch (err) {
+      console.debug("[sound] stopCardSound skipped:", err);
     }
     this.activeCardSource = null;
   }
@@ -399,7 +399,7 @@ class WebAudioSoundEngine {
       this.ctx = new Ctor();
     }
     if (this.ctx.state === "suspended") {
-      void this.ctx.resume();
+      void this.ctx.resume().catch((err) => console.debug("[sound] AudioContext resume deferred:", err));
     }
     return this.ctx;
   }

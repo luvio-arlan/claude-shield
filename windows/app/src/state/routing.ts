@@ -23,19 +23,40 @@ function parseLaunchGuardContext(raw: string | null): LaunchGuardContext | null 
   }
   try {
     const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const obj = parsed as Record<string, unknown>;
     if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "currentIP" in parsed &&
-      "expectedIP" in parsed &&
-      "gateOK" in parsed
+      typeof obj.currentIP !== "string" ||
+      typeof obj.expectedIP !== "string" ||
+      typeof obj.gateOK !== "boolean"
     ) {
-      return parsed as LaunchGuardContext;
+      return null;
     }
-  } catch {
+    const rawPurity = obj.purity;
+    const validPurity =
+      rawPurity !== null &&
+      typeof rawPurity === "object" &&
+      typeof (rawPurity as Record<string, unknown>).purity_score === "number" &&
+      Array.isArray((rawPurity as Record<string, unknown>).factors)
+        ? (rawPurity as LaunchGuardContext["purity"])
+        : null;
+    return {
+      currentIP: obj.currentIP,
+      lastLaunchIP: typeof obj.lastLaunchIP === "string" ? obj.lastLaunchIP : null,
+      expectedIP: obj.expectedIP,
+      tunIP: typeof obj.tunIP === "string" ? obj.tunIP : "",
+      gateOK: obj.gateOK,
+      gateError: typeof obj.gateError === "string" ? obj.gateError : null,
+      claudeLoc: typeof obj.claudeLoc === "string" ? obj.claudeLoc : null,
+      purity: validPurity,
+      ipChangedFromLast: Boolean(obj.ipChangedFromLast),
+      purityBelowThreshold: Boolean(obj.purityBelowThreshold),
+      threshold: typeof obj.threshold === "number" && Number.isFinite(obj.threshold) ? obj.threshold : 65,
+    };
+  } catch (err) {
+    console.warn("[routing] invalid launch-guard context query:", err);
     return null;
   }
-  return null;
 }
 
 export function parseSurfaceRoute(search: string, hash: string): ParsedSurfaceRoute {

@@ -35,8 +35,8 @@ export function FirewallRulesInspector({
     const text = formatFirewallCopyText(snap, mode);
     try {
       await navigator.clipboard.writeText(text);
-    } catch {
-      // Clipboard may be unavailable in headless tests
+    } catch (err) {
+      console.warn("[firewall] clipboard write unavailable:", err);
     }
     setJustCopied(true);
     onCopied(mode === "raw" ? "已复制原始防火墙规则" : "已复制防火墙规则摘要");

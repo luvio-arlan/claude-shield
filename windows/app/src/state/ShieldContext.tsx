@@ -55,8 +55,8 @@ function writeStoredString(key: string, value: string | null): void {
     if (typeof localStorage === "undefined") return;
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
-  } catch {
-    // Ignore storage quota or sandbox restrictions
+  } catch (err) {
+    console.warn("[shield] localStorage write failed:", key, err);
   }
 }
 
@@ -134,7 +134,16 @@ export function ShieldProvider({
     }, 3200);
   }, []);
 
-  const updater = useAppUpdater(bridge, showToast);
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const updater = useAppUpdater(bridge, showToast, surface === "console");
   const refreshUsage = useCallback(async () => {
     const { usage } = await bridge.get_defenses();
     setSnapshot((current) => ({ ...current, defenses: { ...current.defenses, usage } }));
@@ -310,28 +319,33 @@ export function ShieldProvider({
       if (active) disposers.push(unsub);
       else unsub();
     };
+    const onSubError = (err: unknown) => console.warn("[shield] subscribe failed:", err);
     void bridge
       .subscribe<TelemetryJson>("telemetry-updated", (tel) => {
         if (!active) return;
         setSnapshot(tel);
         setLoginAutoStart(tel.defenses.login_item_enabled);
       })
-      .then(keep);
+      .then(keep)
+      .catch(onSubError);
     void bridge
       .subscribe<ProxyGateStatus>("gate-updated", (gate) => {
         if (active) setGateStatus(gate);
       })
-      .then(keep);
+      .then(keep)
+      .catch(onSubError);
     void bridge
       .subscribe<NetworkPhase>("network-phase", (phase) => {
         if (active) setNetworkPhase(phase);
       })
-      .then(keep);
+      .then(keep)
+      .catch(onSubError);
     void bridge
       .subscribe<PurityReport>("purity-updated", (rep) => {
         if (active) setPurity(rep);
       })
-      .then(keep);
+      .then(keep)
+      .catch(onSubError);
     if (surface === "console") {
       void bridge
         .subscribe<{ section?: DashboardSection; firstRun?: boolean }>("navigate-section", (nav) => {
@@ -339,7 +353,8 @@ export function ShieldProvider({
           if (nav.section) setSection(nav.section);
           if (nav.firstRun) setShowOnboarding(true);
         })
-        .then(keep);
+        .then(keep)
+        .catch(onSubError);
     }
     const onVisible = () => {
       if (document.visibilityState === "visible") void refreshAll();
@@ -457,14 +472,21 @@ export function ShieldProvider({
     }
   }, [bridge, purity, refreshAll, showToast, snapshot.expected_ip]);
 
-  const forceLaunchClaude = useCallback(async () => {
+  const forceLaunchClaude = useCallback(async (verifiedIP?: string): Promise<boolean> => {
+    const clean = (ip?: string | null) =>
+      ip && ip !== "..." && ip !== "无法连通" && ip !== "检测中..." && ip !== "未配置" ? ip : undefined;
     try {
-      const outcome = await bridge.launch_desktop({ skip_gate: true, verified_ip: snapshot.proxy.ip });
+      const outcome = await bridge.launch_desktop({
+        skip_gate: true,
+        verified_ip: clean(verifiedIP) ?? clean(snapshot.proxy.ip),
+      });
       setLaunchGuardContext(null);
       showToast(outcome.ok ? "已通过代理强制启动 Claude 桌面版" : outcome.message);
       await refreshAll();
+      return outcome.ok;
     } catch {
       showToast("强制启动失败");
+      return false;
     }
   }, [bridge, refreshAll, showToast, snapshot.proxy.ip]);
 
@@ -608,56 +630,50 @@ export function ShieldProvider({
     });
   }, [bridge, showToast]);
 
-  const toggleLoginAutoStart = useCallback(async () => {
-    const next = !loginAutoStart;
-    setLoginAutoStart(next);
-    const active = profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id);
-    await applySetupPreferences(
-      {
+  const buildPrefParams = useCallback(
+    (overrides: { hide_original?: boolean; autostart?: boolean; patrol?: boolean }) => {
+      const active = profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id);
+      return {
         expected_ip: active?.expected_ip ?? snapshot.expected_ip,
         proxy_port: active?.proxy_port ?? snapshot.proxy_port,
         target_tz: active?.target_tz ?? snapshot.target_tz,
-        hide_original: hideOriginal,
-        autostart: next,
-        patrol: dailyPatrol,
-      },
+        hide_original: overrides.hide_original ?? hideOriginal,
+        autostart: overrides.autostart ?? loginAutoStart,
+        patrol: overrides.patrol ?? dailyPatrol,
+      };
+    },
+    [dailyPatrol, hideOriginal, loginAutoStart, profileStore, snapshot],
+  );
+
+  const toggleLoginAutoStart = useCallback(async () => {
+    const next = !loginAutoStart;
+    setLoginAutoStart(next);
+    const ok = await applySetupPreferences(
+      buildPrefParams({ autostart: next }),
       next ? "已开启开机自启与后台守护" : "已关闭开机自动启动",
     );
-  }, [applySetupPreferences, dailyPatrol, hideOriginal, loginAutoStart, profileStore, snapshot]);
+    if (!ok) setLoginAutoStart(!next);
+  }, [applySetupPreferences, buildPrefParams, loginAutoStart]);
 
   const toggleHideOriginal = useCallback(async () => {
     const next = !hideOriginal;
     setHideOriginal(next);
-    const active = profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id);
-    await applySetupPreferences(
-      {
-        expected_ip: active?.expected_ip ?? snapshot.expected_ip,
-        proxy_port: active?.proxy_port ?? snapshot.proxy_port,
-        target_tz: active?.target_tz ?? snapshot.target_tz,
-        hide_original: next,
-        autostart: loginAutoStart,
-        patrol: dailyPatrol,
-      },
+    const ok = await applySetupPreferences(
+      buildPrefParams({ hide_original: next }),
       next ? "已开启隐藏原版 Claude 快捷方式" : "已关闭自动隐藏原版",
     );
-  }, [applySetupPreferences, dailyPatrol, hideOriginal, loginAutoStart, profileStore, snapshot]);
+    if (!ok) setHideOriginal(!next);
+  }, [applySetupPreferences, buildPrefParams, hideOriginal]);
 
   const toggleDailyPatrol = useCallback(async () => {
     const next = !dailyPatrol;
     setDailyPatrol(next);
-    const active = profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id);
-    await applySetupPreferences(
-      {
-        expected_ip: active?.expected_ip ?? snapshot.expected_ip,
-        proxy_port: active?.proxy_port ?? snapshot.proxy_port,
-        target_tz: active?.target_tz ?? snapshot.target_tz,
-        hide_original: hideOriginal,
-        autostart: loginAutoStart,
-        patrol: next,
-      },
+    const ok = await applySetupPreferences(
+      buildPrefParams({ patrol: next }),
       next ? "已开启每日 09:30 自动巡检" : "已关闭每日自动巡检",
     );
-  }, [applySetupPreferences, dailyPatrol, hideOriginal, loginAutoStart, profileStore, snapshot]);
+    if (!ok) setDailyPatrol(!next);
+  }, [applySetupPreferences, buildPrefParams, dailyPatrol]);
 
   const toggleWeeklyDigest = useCallback(() => {
     setWeeklyDigest((prev) => {

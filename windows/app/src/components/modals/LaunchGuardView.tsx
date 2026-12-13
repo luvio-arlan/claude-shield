@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -63,6 +63,26 @@ export function LaunchGuardView({
   const [ctx, setCtx] = useState<LaunchGuardContext>(initialContext);
   const [isRechecking, setIsRechecking] = useState(false);
   const [passedAndLaunching, setPassedAndLaunching] = useState(false);
+  const launchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setCtx(initialContext);
+    setPassedAndLaunching(false);
+    setIsRechecking(false);
+    if (launchTimerRef.current !== null) {
+      window.clearTimeout(launchTimerRef.current);
+      launchTimerRef.current = null;
+    }
+  }, [initialContext]);
+
+  useEffect(() => {
+    return () => {
+      if (launchTimerRef.current !== null) {
+        window.clearTimeout(launchTimerRef.current);
+        launchTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const meta = launchGuardMeta(ctx);
   const accentTone: ShieldTone = passedAndLaunching ? "good" : meta.isCritical ? "danger" : "warn";
@@ -135,11 +155,31 @@ export function LaunchGuardView({
         !freshMeta.isCritical
       ) {
         setPassedAndLaunching(true);
-        window.setTimeout(async () => {
-          await bridge.launch_desktop({ skip_gate: false, verified_ip: fresh.currentIP });
-          onCancel();
+        if (launchTimerRef.current !== null) {
+          window.clearTimeout(launchTimerRef.current);
+        }
+        launchTimerRef.current = window.setTimeout(() => {
+          launchTimerRef.current = null;
+          void bridge
+            .launch_desktop({ skip_gate: false, verified_ip: fresh.currentIP })
+            .then((out) => {
+              if (out.ok) {
+                onCancel();
+              } else {
+                setPassedAndLaunching(false);
+                setCtx((prev) => ({ ...prev, gateOK: false, gateError: out.message }));
+              }
+            })
+            .catch((err) => {
+              console.warn("[launch-guard] delayed launch failed:", err);
+              setPassedAndLaunching(false);
+              setCtx((prev) => ({ ...prev, gateOK: false, gateError: "启动失败，请重试" }));
+            });
         }, 650);
       }
+    } catch (err) {
+      console.warn("[launch-guard] recheck failed:", err);
+      setCtx((prev) => ({ ...prev, gateOK: false, gateError: "重新检测失败，请检查代理连接后重试" }));
     } finally {
       setIsRechecking(false);
     }

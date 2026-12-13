@@ -113,7 +113,7 @@ export interface ShieldContextValue extends ReturnType<typeof useUsageGuard> {
   setOAuthTakeover: (enabled: boolean) => Promise<void>;
   ensureProtection: () => Promise<void>;
   launchClaudeSafe: () => Promise<void>;
-  forceLaunchClaude: () => Promise<void>;
+  forceLaunchClaude: (verifiedIP?: string) => Promise<boolean>;
   emergencyKillClaude: (includeCli?: boolean) => Promise<void>;
   hideOriginalNow: () => Promise<void>;
   toggleFirewall: (enable: boolean) => Promise<void>;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ShieldBridge } from "@/bridge/types";
 import {
   SAFE_PURITY_THRESHOLD,
@@ -11,11 +11,13 @@ import { evaluateAutoNodeFailover } from "./spaceNodeActions";
 
 const AUTO_SWITCH_KEY = "claude-shield.node-auto-switch";
 const PREFERRED_GROUP_KEY = "claude-shield.node-preferred-group";
+const IGNORED_PROXY_NODES = new Set(["DIRECT", "REJECT", "PASS", "COMPATIBLE"]);
 
 function readKey(key: string): string | null {
   try {
     return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
-  } catch {
+  } catch (err) {
+    console.warn("[mihomo] localStorage read failed:", key, err);
     return null;
   }
 }
@@ -25,8 +27,8 @@ function writeKey(key: string, value: string | null): void {
     if (typeof localStorage === "undefined") return;
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
-  } catch {
-    // Ignore storage restrictions
+  } catch (err) {
+    console.warn("[mihomo] localStorage write failed:", key, err);
   }
 }
 
@@ -68,9 +70,7 @@ export function useMihomoNodes(params: {
       for (const [name, entry] of Object.entries(proxies)) {
         const t = entry.type ?? "";
         if (t === "Selector" && Array.isArray(entry.all)) {
-          const cleanNodes = entry.all.filter(
-            (n) => !["DIRECT", "REJECT", "PASS", "COMPATIBLE"].includes(n.toUpperCase()),
-          );
+          const cleanNodes = entry.all.filter((n) => !IGNORED_PROXY_NODES.has(n.toUpperCase()));
           if (cleanNodes.length > 0) {
             groups.push(name);
             nodesByGroup[name] = cleanNodes;
@@ -86,8 +86,8 @@ export function useMihomoNodes(params: {
       setGroupNodes(nodesByGroup);
       setGroupCurrentNode(curByGroup);
       setNodeMeta(meta);
-    } catch {
-      // Proxy controller may be offline
+    } catch (err) {
+      console.warn("[mihomo] selector refresh failed:", err);
     } finally {
       setIsLoadingGroups(false);
     }
@@ -120,6 +120,8 @@ export function useMihomoNodes(params: {
         onSwitched();
         void refreshSelectorGroups();
       }
+    }).catch((err) => {
+      console.warn("[mihomo] auto failover evaluation failed:", err);
     });
   }, [
     autoNodeSwitch,
@@ -154,16 +156,30 @@ export function useMihomoNodes(params: {
     writeKey(PREFERRED_GROUP_KEY, g);
   }, []);
 
-  return {
-    autoNodeSwitch,
-    toggleAutoNodeSwitch,
-    preferredGroup,
-    setPreferredGroup,
-    selectorGroups,
-    groupNodes,
-    groupCurrentNode,
-    nodeMeta,
-    isLoadingGroups,
-    refreshSelectorGroups,
-  };
+  return useMemo(
+    () => ({
+      autoNodeSwitch,
+      toggleAutoNodeSwitch,
+      preferredGroup,
+      setPreferredGroup,
+      selectorGroups,
+      groupNodes,
+      groupCurrentNode,
+      nodeMeta,
+      isLoadingGroups,
+      refreshSelectorGroups,
+    }),
+    [
+      autoNodeSwitch,
+      toggleAutoNodeSwitch,
+      preferredGroup,
+      setPreferredGroup,
+      selectorGroups,
+      groupNodes,
+      groupCurrentNode,
+      nodeMeta,
+      isLoadingGroups,
+      refreshSelectorGroups,
+    ],
+  );
 }
