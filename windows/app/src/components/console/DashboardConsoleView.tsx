@@ -15,6 +15,7 @@ import {
   SearchCheck,
   Settings,
   Shield,
+  Sparkles,
 } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
@@ -40,9 +41,6 @@ import { ShieldSpaceSwitcher } from "@/components/ui/ShieldSelectors";
 import { toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
 import { DashboardRadarSection } from "./DashboardRadarSection";
 
-const GuardianPromotionSheet = lazy(() =>
-  import("@/components/guardian/GuardianPromotionSheet").then((m) => ({ default: m.GuardianPromotionSheet })),
-);
 const AppUpdateView = lazy(() =>
   import("@/components/modals/AppUpdateView").then((m) => ({ default: m.AppUpdateView })),
 );
@@ -67,6 +65,9 @@ const DashboardBrowserSection = lazy(() =>
 const DashboardEventsSection = lazy(() =>
   import("./DashboardEventsSection").then((m) => ({ default: m.DashboardEventsSection })),
 );
+const DashboardGallerySection = lazy(() =>
+  import("./DashboardGallerySection").then((m) => ({ default: m.DashboardGallerySection })),
+);
 const DashboardProfilesSection = lazy(() =>
   import("./DashboardProfilesSection").then((m) => ({ default: m.DashboardProfilesSection })),
 );
@@ -86,6 +87,7 @@ const PRIMARY_SECTIONS: ReadonlyArray<{ id: DashboardSection; title: string; ico
 const UTILITY_SECTIONS: ReadonlyArray<{ id: DashboardSection; title: string; icon: typeof Shield }> = [
   { id: "purity", title: "网络体检", icon: SearchCheck },
   { id: "events", title: "防护记录", icon: Clock },
+  { id: "gallery", title: "九景藏馆", icon: Sparkles },
   { id: "settings", title: "系统设置", icon: Settings },
 ];
 
@@ -100,7 +102,6 @@ export function DashboardConsoleView() {
   }, [section, checkForUpdatesIfStale]);
 
   const [phoneCheckOpen, setPhoneCheckOpen] = useState(false);
-  const [promotionLevel, setPromotionLevel] = useState<number | null>(null);
   const [spaceEditorMode, setSpaceEditorMode] = useState<{ open: true; editing: IdentityProfile | null } | null>(null);
   const [purifyingProfile, setPurifyingProfile] = useState<IdentityProfile | null>(null);
 
@@ -137,6 +138,7 @@ export function DashboardConsoleView() {
     const scoreTone = score !== null ? purityTone(score) : null;
     const aegisRunning = item.id === "browser" && shield.aegisStatus?.running === true;
     const profileCount = item.id === "spaces" ? (shield.profileStore?.profiles.length ?? 0) : 0;
+    const gallerySeal = item.id === "gallery" && shield.eventsLoaded ? shield.boardSnapshot.tier.edition.sealGlyph : null;
     const settingsDot =
       item.id === "settings"
         ? shield.availableUpdate
@@ -196,6 +198,14 @@ export function DashboardConsoleView() {
               style={{ background: "var(--recessed-tray)", color: "var(--label-color)" }}
             >
               {profileCount}
+            </span>
+          )}
+          {gallerySeal && (
+            <span
+              className="font-song inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-[11px] font-bold"
+              style={{ background: "var(--claude-spark-soft)", color: "var(--claude-spark)" }}
+            >
+              {gallerySeal}
             </span>
           )}
           {settingsDot && <span className="h-2 w-2 rounded-full" style={{ background: settingsDot }} />}
@@ -430,8 +440,9 @@ export function DashboardConsoleView() {
                 <DashboardPuritySection onOpenPhoneCheck={() => setPhoneCheckOpen(true)} />
               )}
               {shield.section === "events" && (
-                <DashboardEventsSection onOpenPromotionRoad={(lv) => setPromotionLevel(lv)} />
+                <DashboardEventsSection onOpenGallery={() => shield.setSection("gallery")} />
               )}
+              {shield.section === "gallery" && <DashboardGallerySection />}
               {shield.section === "settings" && <DashboardSettingsSection />}
             </Suspense>
           </div>
@@ -454,17 +465,6 @@ export function DashboardConsoleView() {
           <SpaceEditorSheet
             editing={spaceEditorMode.editing}
             onClose={() => setSpaceEditorMode(null)}
-          />
-        )}
-        {promotionLevel !== null && (
-          <GuardianPromotionSheet
-            snapshot={shield.boardSnapshot}
-            serialText={shield.serialFormatted}
-            holderLabel={activeProfile?.name ?? "主力身份"}
-            initialLevel={promotionLevel}
-            equippedCardLevel={shield.equippedCardLevel}
-            onEquipLevel={shield.equipCardLevel}
-            onClose={() => setPromotionLevel(null)}
           />
         )}
         {purifyingProfile && (

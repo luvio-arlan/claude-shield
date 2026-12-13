@@ -1,8 +1,23 @@
 import type { ProxyGateStatus, ShieldEvent, ShieldEventsWeeklySummary } from "@/types/core";
 import { GUARDIAN_RANK_EDITIONS, getGuardianEdition, type GuardianRankEdition } from "./guardianCatalog";
+import { buildDeepAnalytics, type GuardianDeepAnalytics } from "./eventsDeepAnalytics";
+
+export type {
+  GuardianCauseSlice,
+  GuardianDeepAnalytics,
+  GuardianHeatCell,
+  GuardianHourSlot,
+  GuardianPeriodDelta,
+  GuardianPurityPoint,
+  GuardianRecoveryBucket,
+  GuardianRecoveryStats,
+  GuardianScopedDeltas,
+  GuardianSpaceShare,
+  GuardianSparklineSet,
+} from "./eventsDeepAnalytics";
 
 export type EventsTimeScope = "week" | "month";
-export type EventsPulseGranularity = "day24h" | "days14" | "days30";
+export type EventsPulseGranularity = "day24h" | "days7" | "days14" | "days30";
 export type EventsCategoryFilter = "all" | "trips" | "leaks" | "env";
 export type LiveGateState = "unknown" | "stopped" | "open" | "paused";
 
@@ -110,8 +125,10 @@ export interface GuardianBoardSnapshot {
   monthMetrics: GuardianScopedMetrics;
   achievements: GuardianAchievement[];
   pulse24h: GuardianPulseBucket[];
+  pulse7d: GuardianPulseBucket[];
   pulse14d: GuardianPulseBucket[];
   pulse30d: GuardianPulseBucket[];
+  deep: GuardianDeepAnalytics;
   recommendedPulse: EventsPulseGranularity;
   unlockedCount: number;
   guardSinceTs: number | null;
@@ -442,8 +459,8 @@ function buildDailyBuckets(days: number, events: ShieldEvent[], now: Date): Guar
     }
   }
 
-  const step = days <= 14 ? 3 : 7;
-  const minTailGap = Math.max(2, Math.floor(step / 2));
+  const step = days <= 7 ? 2 : days <= 14 ? 3 : 7;
+  const minTailGap = days <= 7 ? 1 : Math.max(2, Math.ceil(step / 2));
 
   return slots.map((s, idx) => {
     const isLast = idx === slots.length - 1;
@@ -613,8 +630,23 @@ export function buildGuardianBoardSnapshot(
   const tier = resolveGuardianTier(power);
   const achievements = computeAchievements(events, monthMetrics, nodeSwitches30d, totalPatrols30d, profileSwitches30d);
   const pulse24h = build24hBuckets(events, now);
+  const pulse7d = buildDailyBuckets(7, events, now);
   const pulse14d = buildDailyBuckets(14, events, now);
   const pulse30d = buildDailyBuckets(30, events, now);
+  const deep = buildDeepAnalytics({
+    events,
+    rows: allRows,
+    weekEvents,
+    weekRows,
+    weekMetrics,
+    monthMetrics,
+    summary,
+    pulse7d,
+    pulse14d,
+    pulse30d,
+    weekStartTs,
+    now,
+  });
 
   const todayKey = dayKeyOf(now);
   const hasOlderThanToday = [...activeDayKeys].some((k) => k < todayKey);
@@ -651,8 +683,10 @@ export function buildGuardianBoardSnapshot(
     monthMetrics,
     achievements,
     pulse24h,
+    pulse7d,
     pulse14d,
     pulse30d,
+    deep,
     recommendedPulse: hasOlderThanToday ? "days14" : "day24h",
     unlockedCount: achievements.filter((a) => a.unlocked).length,
     guardSinceTs,
@@ -666,9 +700,18 @@ export function filterDayGroups(
   scope: EventsTimeScope,
   weekStartTs: number,
   now = new Date(),
+  causeDetail: string | null = null,
+  spaceId: string | null = null,
 ): GuardianDayGroup[] {
+  const knownCauses = new Set(["drift", "offline", "backend_restart", "direct_mode", "utun_changed"]);
   const scoped = snapshot.allRows.filter((r) => {
     if (scope === "week" && r.event.ts < weekStartTs) return false;
+    if (spaceId && r.event.profile_id !== spaceId) return false;
+    if (causeDetail) {
+      if (r.event.kind !== "gate_trip" || isSleepRelated(r.event)) return false;
+      const norm = knownCauses.has(r.event.detail) ? r.event.detail : "unknown_exit";
+      return norm === causeDetail;
+    }
     return matchesCategory(r.event, filter) || (filter === "leaks" && r.blockedDuringPause > 0 && !isSleepRelated(r.event));
   });
 

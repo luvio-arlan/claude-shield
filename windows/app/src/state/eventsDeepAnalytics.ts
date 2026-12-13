@@ -1,0 +1,502 @@
+import type { ShieldEvent, ShieldEventsWeeklySummary } from "@/types/core";
+import type {
+  EventsCategoryFilter,
+  GuardianPulseBucket,
+  GuardianScopedMetrics,
+  ShieldTimelineRow,
+} from "./eventsAnalytics";
+
+export interface GuardianPeriodDelta {
+  current: number;
+  previous: number;
+  percentChange: number | null;
+  badgeText: string | null;
+  isUp: boolean;
+  isDown: boolean;
+}
+
+export interface GuardianScopedDeltas {
+  protections: GuardianPeriodDelta;
+  trips: GuardianPeriodDelta;
+  leaks: GuardianPeriodDelta;
+}
+
+export interface GuardianCauseSlice {
+  id: string;
+  label: string;
+  count: number;
+  share: number;
+  category: EventsCategoryFilter;
+}
+
+export interface GuardianHeatCell {
+  id: number;
+  dayOfMonth: number;
+  shortDate: string;
+  weekdayLabel: string;
+  trips: number;
+  leaks: number;
+  total: number;
+  intensity: number;
+  isToday: boolean;
+}
+
+export interface GuardianHourSlot {
+  id: number;
+  label: string;
+  riskCount: number;
+  totalCount: number;
+  intensity: number;
+}
+
+export interface GuardianRecoveryBucket {
+  id: string;
+  label: string;
+  count: number;
+  share: number;
+}
+
+export interface GuardianRecoveryStats {
+  sampleCount: number;
+  fastest: number | null;
+  median: number | null;
+  average: number | null;
+  p90: number | null;
+  buckets: GuardianRecoveryBucket[];
+}
+
+export interface GuardianPurityPoint {
+  id: string;
+  ts: number;
+  label: string;
+  score: number;
+  grade: string;
+}
+
+export interface GuardianSpaceShare {
+  id: string;
+  count: number;
+  share: number;
+}
+
+export interface GuardianSparklineSet {
+  protections: number[];
+  trips: number[];
+  leaks: number[];
+  restoreAvg: number[];
+}
+
+export interface GuardianDeepAnalytics {
+  weekDeltas: GuardianScopedDeltas;
+  monthDeltas: GuardianScopedDeltas;
+  weekSparklines: GuardianSparklineSet;
+  monthSparklines: GuardianSparklineSet;
+  weekCauses: GuardianCauseSlice[];
+  monthCauses: GuardianCauseSlice[];
+  weekComposition: GuardianCauseSlice[];
+  monthComposition: GuardianCauseSlice[];
+  dailyHeat30d: GuardianHeatCell[];
+  quietDays30d: number;
+  hourlyRhythm24h: GuardianHourSlot[];
+  peakHourSlot: GuardianHourSlot | null;
+  weekRecovery: GuardianRecoveryStats;
+  monthRecovery: GuardianRecoveryStats;
+  purityTrend: GuardianPurityPoint[];
+  weekSpaces: GuardianSpaceShare[];
+  monthSpaces: GuardianSpaceShare[];
+}
+
+function makeDelta(current: number, previous: number): GuardianPeriodDelta {
+  const percentChange = previous > 0 ? Math.round(((current - previous) / previous) * 100) : null;
+  let badgeText: string | null = null;
+  if (current > 0 || previous > 0) {
+    if (previous === 0) badgeText = `新增 +${current}`;
+    else if (percentChange === 0) badgeText = "较上期持平";
+    else badgeText = percentChange !== null && percentChange > 0 ? `+${percentChange}%` : `${percentChange ?? 0}%`;
+  }
+  return {
+    current,
+    previous,
+    percentChange,
+    badgeText,
+    isUp: current > previous,
+    isDown: current < previous,
+  };
+}
+
+function heatLevel(value: number, maxVal: number): number {
+  if (value <= 0) return 0;
+  const ratio = Math.sqrt(value) / Math.sqrt(Math.max(1, maxVal));
+  if (ratio < 0.25) return 1;
+  if (ratio < 0.52) return 2;
+  if (ratio < 0.78) return 3;
+  return 4;
+}
+
+function isSleepEv(ev: ShieldEvent): boolean {
+  return ev.detail === "wake" && (ev.kind === "gate_trip" || ev.kind === "leak_blocked");
+}
+
+function isEnvEv(ev: ShieldEvent): boolean {
+  return (
+    ev.kind === "purity_change" ||
+    ev.kind === "node_switch" ||
+    ev.kind === "profile_switch" ||
+    ev.kind === "space_purify" ||
+    ev.kind === "patrol_result" ||
+    ev.kind === "usage_alert" ||
+    ev.kind === "usage_blocked"
+  );
+}
+
+function gradeForScore(score: number): string {
+  if (score >= 90) return "S";
+  if (score >= 75) return "A";
+  if (score >= 55) return "B";
+  return "C";
+}
+
+function buildSparklines(
+  buckets: GuardianPulseBucket[],
+  rows: ShieldTimelineRow[],
+  days: number,
+  now: Date,
+): GuardianSparklineSet {
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const earliestMs = todayStart - (days - 1) * 86_400_000;
+  const sums = Array.from({ length: days }, () => 0);
+  const counts = Array.from({ length: days }, () => 0);
+  for (const r of rows) {
+    if (r.event.kind !== "gate_trip" || isSleepEv(r.event) || r.pausedSeconds === null) continue;
+    const d = new Date(r.event.ts * 1000);
+    const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const idx = Math.round((dayStart - earliestMs) / 86_400_000);
+    if (idx >= 0 && idx < days) {
+      sums[idx] = (sums[idx] ?? 0) + Math.max(1, r.pausedSeconds);
+      counts[idx] = (counts[idx] ?? 0) + 1;
+    }
+  }
+  const restoreAvg = sums.map((s, idx) => {
+    const c = counts[idx] ?? 0;
+    return c > 0 ? s / c : 0;
+  });
+  return {
+    protections: buckets.map((b) => b.riskCount),
+    trips: buckets.map((b) => b.trips),
+    leaks: buckets.map((b) => b.leaks),
+    restoreAvg,
+  };
+}
+
+function buildCauseSlices(events: ShieldEvent[]): GuardianCauseSlice[] {
+  const counts = new Map<string, number>();
+  const known = new Set(["drift", "offline", "backend_restart", "direct_mode", "utun_changed"]);
+  for (const ev of events) {
+    if (ev.kind !== "gate_trip" || isSleepEv(ev)) continue;
+    const key = known.has(ev.detail) ? ev.detail : "unknown_exit";
+    counts.set(key, (counts.get(key) ?? 0) + ev.count);
+  }
+  let total = 0;
+  for (const v of counts.values()) total += v;
+  if (total === 0) return [];
+  const labels: Record<string, string> = {
+    drift: "出口 IP 变化",
+    offline: "代理中断防裸连",
+    backend_restart: "代理后端重启",
+    direct_mode: "切入直连模式",
+    utun_changed: "虚拟网卡变化",
+    unknown_exit: "出口无法核验",
+  };
+  return [...counts.entries()]
+    .map(([id, count]) => ({
+      id,
+      label: labels[id] ?? "其他异常",
+      count,
+      share: count / total,
+      category: "trips" as const,
+    }))
+    .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.id.localeCompare(b.id)));
+}
+
+function buildCompositionSlices(metrics: GuardianScopedMetrics, events: ShieldEvent[]): GuardianCauseSlice[] {
+  const envCount = events.filter(isEnvEv).reduce((acc, e) => acc + e.count, 0);
+  const candidates: ReadonlyArray<{ id: string; label: string; count: number; category: EventsCategoryFilter }> = [
+    { id: "leaks", label: "拦截泄露", count: metrics.leaksBlocked, category: "leaks" },
+    { id: "trips", label: "自动断流", count: metrics.gateTrips, category: "trips" },
+    { id: "telemetry", label: "拦截遥测", count: metrics.telemetryBlocked, category: "leaks" },
+    { id: "env", label: "环境与空间", count: envCount, category: "env" },
+  ];
+  const raw = candidates.filter((x) => x.count > 0);
+  const total = raw.reduce((acc, x) => acc + x.count, 0);
+  if (total === 0) return [];
+  return raw.map((x) => ({ ...x, share: x.count / total }));
+}
+
+function buildHeat30d(
+  pulse30d: GuardianPulseBucket[],
+  now: Date,
+): { cells: GuardianHeatCell[]; quietDays: number } {
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const maxRisk = Math.max(1, ...pulse30d.map((b) => b.riskCount));
+  const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+  let quietDays = 0;
+  const cells = pulse30d.map((b, idx) => {
+    const offset = idx - (pulse30d.length - 1);
+    const d = new Date(todayStart + offset * 86_400_000);
+    if (b.riskCount === 0) quietDays += 1;
+    return {
+      id: idx,
+      dayOfMonth: d.getDate(),
+      shortDate: b.title,
+      weekdayLabel: `周${weekdays[d.getDay()] ?? ""}`,
+      trips: b.trips,
+      leaks: b.leaks,
+      total: b.totalCount,
+      intensity: heatLevel(b.riskCount, maxRisk),
+      isToday: b.isCurrent,
+    };
+  });
+  return { cells, quietDays };
+}
+
+function buildHourlyRhythm(events: ShieldEvent[]): { slots: GuardianHourSlot[]; peak: GuardianHourSlot | null } {
+  const risks = Array.from({ length: 24 }, () => 0);
+  const totals = Array.from({ length: 24 }, () => 0);
+  for (const ev of events) {
+    if (isSleepEv(ev)) continue;
+    const h = new Date(ev.ts * 1000).getHours();
+    if (ev.kind === "gate_trip" || ev.kind === "leak_blocked") {
+      risks[h] = (risks[h] ?? 0) + ev.count;
+      totals[h] = (totals[h] ?? 0) + ev.count;
+    } else if (ev.kind === "telemetry_blocked" || isEnvEv(ev)) {
+      totals[h] = (totals[h] ?? 0) + ev.count;
+    }
+  }
+  const maxRisk = Math.max(1, ...risks);
+  const slots: GuardianHourSlot[] = risks.map((r, h) => ({
+    id: h,
+    label: `${String(h).padStart(2, "0")}:00`,
+    riskCount: r,
+    totalCount: totals[h] ?? 0,
+    intensity: heatLevel(r, maxRisk),
+  }));
+  let peak: GuardianHourSlot | null = null;
+  for (const s of slots) {
+    if (s.riskCount > 0 && (!peak || s.riskCount > peak.riskCount)) peak = s;
+  }
+  return { slots, peak };
+}
+
+function buildRecoveryStats(rows: ShieldTimelineRow[]): GuardianRecoveryStats {
+  const sorted = rows
+    .filter((r) => r.event.kind === "gate_trip" && !isSleepEv(r.event) && r.pausedSeconds !== null)
+    .map((r) => Math.max(1, r.pausedSeconds ?? 1))
+    .sort((a, b) => a - b);
+  const n = sorted.length;
+  if (n === 0) {
+    return { sampleCount: 0, fastest: null, median: null, average: null, p90: null, buckets: [] };
+  }
+  const fastest = sorted[0] ?? null;
+  const median = sorted[Math.floor(n / 2)] ?? null;
+  const p90 = sorted[Math.min(n - 1, Math.floor((n - 1) * 0.9))] ?? null;
+  const average = Math.round(sorted.reduce((a, b) => a + b, 0) / n);
+  const b1 = sorted.filter((s) => s < 15).length;
+  const b2 = sorted.filter((s) => s >= 15 && s < 60).length;
+  const b3 = sorted.filter((s) => s >= 60 && s < 300).length;
+  const b4 = sorted.filter((s) => s >= 300).length;
+  return {
+    sampleCount: n,
+    fastest,
+    median,
+    average,
+    p90,
+    buckets: [
+      { id: "fast", label: "15 秒内", count: b1, share: b1 / n },
+      { id: "quick", label: "15–60 秒", count: b2, share: b2 / n },
+      { id: "normal", label: "1–5 分钟", count: b3, share: b3 / n },
+      { id: "slow", label: "5 分钟以上", count: b4, share: b4 / n },
+    ],
+  };
+}
+
+function buildPurityTrend(events: ShieldEvent[]): GuardianPurityPoint[] {
+  const pts: Array<{ ts: number; score: number; grade: string }> = [];
+  for (const ev of events) {
+    if (ev.kind !== "purity_change") continue;
+    const parts = ev.detail.split(":").map(Number);
+    const to = parts[1];
+    if (parts.length === 2 && to !== undefined && !Number.isNaN(to) && to >= 1 && to <= 100) {
+      pts.push({ ts: ev.ts, score: to, grade: gradeForScore(to) });
+    }
+  }
+  pts.sort((a, b) => a.ts - b.ts);
+  return pts.slice(-20).map((pt, idx) => {
+    const d = new Date(pt.ts * 1000);
+    return {
+      id: `${pt.ts}-${idx}`,
+      ts: pt.ts,
+      label: `${d.getMonth() + 1}/${d.getDate()}`,
+      score: pt.score,
+      grade: pt.grade,
+    };
+  });
+}
+
+function buildSpaceShares(events: ShieldEvent[]): GuardianSpaceShare[] {
+  const counts = new Map<string, number>();
+  for (const ev of events) {
+    if (isSleepEv(ev) || !ev.profile_id) continue;
+    if (ev.kind === "gate_trip" || ev.kind === "leak_blocked" || ev.kind === "telemetry_blocked") {
+      counts.set(ev.profile_id, (counts.get(ev.profile_id) ?? 0) + ev.count);
+    }
+  }
+  let total = 0;
+  for (const v of counts.values()) total += v;
+  if (total === 0) return [];
+  return [...counts.entries()]
+    .map(([id, count]) => ({ id, count, share: count / total }))
+    .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.id.localeCompare(b.id)));
+}
+
+export interface SvgPoint {
+  x: number;
+  y: number;
+}
+
+export function monotoneSvgPath(points: ReadonlyArray<SvgPoint>): string {
+  const first = points[0];
+  if (!first) return "";
+  const n = points.length;
+  if (n === 1) return `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+  const second = points[1];
+  if (n === 2 && second) {
+    return `M ${first.x.toFixed(1)} ${first.y.toFixed(1)} L ${second.x.toFixed(1)} ${second.y.toFixed(1)}`;
+  }
+
+  const dx: number[] = [];
+  const slope: number[] = [];
+  for (let i = 0; i < n - 1; i += 1) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    if (!p0 || !p1) continue;
+    const d = Math.max(0.001, p1.x - p0.x);
+    dx.push(d);
+    slope.push((p1.y - p0.y) / d);
+  }
+  const m = Array.from({ length: n }, () => 0);
+  m[0] = slope[0] ?? 0;
+  m[n - 1] = slope[n - 2] ?? 0;
+  for (let i = 1; i < n - 1; i += 1) {
+    const sPrev = slope[i - 1] ?? 0;
+    const sCur = slope[i] ?? 0;
+    m[i] = sPrev * sCur <= 0 ? 0 : (sPrev + sCur) * 0.5;
+  }
+  for (let i = 0; i < n - 1; i += 1) {
+    const s = slope[i] ?? 0;
+    if (Math.abs(s) < 0.0001) {
+      m[i] = 0;
+      m[i + 1] = 0;
+    } else {
+      const a = (m[i] ?? 0) / s;
+      const b = (m[i + 1] ?? 0) / s;
+      const h = Math.hypot(a, b);
+      if (h > 3) {
+        const t = 3 / h;
+        m[i] = t * a * s;
+        m[i + 1] = t * b * s;
+      }
+    }
+  }
+
+  let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+  for (let i = 0; i < n - 1; i += 1) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    if (!p0 || !p1) continue;
+    const step = (dx[i] ?? 1) / 3;
+    const c1x = p0.x + step;
+    const c1y = p0.y + (m[i] ?? 0) * step;
+    const c2x = p1.x - step;
+    const c2y = p1.y - (m[i + 1] ?? 0) * step;
+    d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+export function buildDeepAnalytics(params: {
+  events: ShieldEvent[];
+  rows: ShieldTimelineRow[];
+  weekEvents: ShieldEvent[];
+  weekRows: ShieldTimelineRow[];
+  weekMetrics: GuardianScopedMetrics;
+  monthMetrics: GuardianScopedMetrics;
+  summary: ShieldEventsWeeklySummary | null;
+  pulse7d: GuardianPulseBucket[];
+  pulse14d: GuardianPulseBucket[];
+  pulse30d: GuardianPulseBucket[];
+  weekStartTs: number;
+  now: Date;
+}): GuardianDeepAnalytics {
+  const {
+    events,
+    rows,
+    weekEvents,
+    weekRows,
+    weekMetrics,
+    monthMetrics,
+    summary,
+    pulse7d,
+    pulse14d,
+    pulse30d,
+    weekStartTs,
+    now,
+  } = params;
+
+  const prevWeekStart = weekStartTs - 7 * 86_400;
+  const prevWeekEvents = events.filter((e) => e.ts >= prevWeekStart && e.ts < weekStartTs && !isSleepEv(e));
+  const prevTrips = prevWeekEvents.filter((e) => e.kind === "gate_trip").reduce((a, e) => a + e.count, 0);
+  const prevLeaks = prevWeekEvents.filter((e) => e.kind === "leak_blocked").reduce((a, e) => a + e.count, 0);
+  const prevProt = summary?.last_week_protections ?? prevTrips + prevLeaks;
+  const weekDeltas: GuardianScopedDeltas = {
+    protections: makeDelta(weekMetrics.protections, prevProt),
+    trips: makeDelta(weekMetrics.gateTrips, prevTrips),
+    leaks: makeDelta(weekMetrics.leaksBlocked, prevLeaks),
+  };
+
+  const nowTs = Math.floor(now.getTime() / 1000);
+  const midMonthTs = nowTs - 15 * 86_400;
+  const recentHalf = events.filter((e) => e.ts >= midMonthTs && !isSleepEv(e));
+  const earlierHalf = events.filter((e) => e.ts < midMonthTs && !isSleepEv(e));
+  const rTrips = recentHalf.filter((e) => e.kind === "gate_trip").reduce((a, e) => a + e.count, 0);
+  const eTrips = earlierHalf.filter((e) => e.kind === "gate_trip").reduce((a, e) => a + e.count, 0);
+  const rLeaks = recentHalf.filter((e) => e.kind === "leak_blocked").reduce((a, e) => a + e.count, 0);
+  const eLeaks = earlierHalf.filter((e) => e.kind === "leak_blocked").reduce((a, e) => a + e.count, 0);
+  const monthDeltas: GuardianScopedDeltas = {
+    protections: makeDelta(rTrips + rLeaks, eTrips + eLeaks),
+    trips: makeDelta(rTrips, eTrips),
+    leaks: makeDelta(rLeaks, eLeaks),
+  };
+
+  const { cells: dailyHeat30d, quietDays: quietDays30d } = buildHeat30d(pulse30d, now);
+  const { slots: hourlyRhythm24h, peak: peakHourSlot } = buildHourlyRhythm(events);
+
+  return {
+    weekDeltas,
+    monthDeltas,
+    weekSparklines: buildSparklines(pulse7d, rows, 7, now),
+    monthSparklines: buildSparklines(pulse14d, rows, 14, now),
+    weekCauses: buildCauseSlices(weekEvents),
+    monthCauses: buildCauseSlices(events),
+    weekComposition: buildCompositionSlices(weekMetrics, weekEvents),
+    monthComposition: buildCompositionSlices(monthMetrics, events),
+    dailyHeat30d,
+    quietDays30d,
+    hourlyRhythm24h,
+    peakHourSlot,
+    weekRecovery: buildRecoveryStats(weekRows),
+    monthRecovery: buildRecoveryStats(rows),
+    purityTrend: buildPurityTrend(events),
+    weekSpaces: buildSpaceShares(weekEvents),
+    monthSpaces: buildSpaceShares(events),
+  };
+}

@@ -284,6 +284,27 @@
   background: var(--border-hover);
 }
 
+/* ── 3D Physical Collectible Card Stage ── */
+.card-3d-stage {
+  perspective: 1100px;
+}
+
+.card-3d-rotator {
+  transform-style: preserve-3d;
+  transition: transform 560ms var(--ease-decel);
+}
+
+.card-3d-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.card-3d-face-back {
+  transform: rotateY(180deg);
+}
+
 /* ── Reduced Motion Safety ── */
 @media (prefers-reduced-motion: reduce) {
   *,

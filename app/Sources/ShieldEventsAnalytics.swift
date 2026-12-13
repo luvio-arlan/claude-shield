@@ -12,6 +12,7 @@ enum EventsTimeScope: String, CaseIterable, Identifiable {
 
 enum EventsPulseGranularity: String, CaseIterable, Identifiable {
     case day24h
+    case days7
     case days14
     case days30
 
@@ -19,6 +20,7 @@ enum EventsPulseGranularity: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .day24h: return "24小时"
+        case .days7: return "7天"
         case .days14: return "14天"
         case .days30: return "30天"
         }
@@ -204,8 +206,10 @@ struct GuardianBoardSnapshot: Equatable {
     let monthMetrics: GuardianScopedMetrics
     let achievements: [GuardianAchievement]
     let pulse24h: [GuardianPulseBucket]
+    let pulse7d: [GuardianPulseBucket]
     let pulse14d: [GuardianPulseBucket]
     let pulse30d: [GuardianPulseBucket]
+    let deep: GuardianDeepAnalytics
     let recommendedPulse: EventsPulseGranularity
     let guardSinceTs: Int64?
     let guardedDays: Int
@@ -226,15 +230,29 @@ struct GuardianBoardSnapshot: Equatable {
     func pulse(for granularity: EventsPulseGranularity) -> [GuardianPulseBucket] {
         switch granularity {
         case .day24h: return pulse24h
+        case .days7: return pulse7d
         case .days14: return pulse14d
         case .days30: return pulse30d
         }
     }
 
-    func filteredGroups(filter: EventsCategoryFilter, scope: EventsTimeScope, weekStartTs: Int64) -> [GuardianDayGroup] {
+    func filteredGroups(
+        filter: EventsCategoryFilter,
+        scope: EventsTimeScope,
+        weekStartTs: Int64,
+        causeDetail: String? = nil,
+        spaceID: String? = nil
+    ) -> [GuardianDayGroup] {
         let cal = Calendar.current
         let scoped = allRows.filter { row in
             if scope == .week && row.event.ts < weekStartTs { return false }
+            if let sp = spaceID, !sp.isEmpty, row.event.profile_id != sp { return false }
+            if let cause = causeDetail, !cause.isEmpty {
+                guard row.event.kind == "gate_trip", !row.event.isSleepRelated else { return false }
+                let known: Set<String> = ["drift", "offline", "backend_restart", "direct_mode", "utun_changed"]
+                let normalized = known.contains(row.event.detail) ? row.event.detail : "unknown_exit"
+                return normalized == cause
+            }
             return filter.matches(row.event)
                 || (filter == .leaks && row.blockedDuringPause > 0 && !row.event.isSleepRelated)
         }
@@ -283,7 +301,12 @@ struct GuardianBoardSnapshot: Equatable {
 
     // MARK: - Factory
 
-    static func build(events rawEvents: [ShieldEventModel], summary: ShieldEventsWeeklySummaryModel?, now: Date = Date()) -> GuardianBoardSnapshot {
+    static func build(
+        events rawEvents: [ShieldEventModel],
+        summary: ShieldEventsWeeklySummaryModel?,
+        patrolHistory: [PatrolDigest] = [],
+        now: Date = Date()
+    ) -> GuardianBoardSnapshot {
         let events = ShieldEventModel.tagSleepEpisodes(rawEvents)
         let rows = ShieldTimelineRow.build(from: events)
         let cal = Calendar.current
@@ -320,8 +343,25 @@ struct GuardianBoardSnapshot: Equatable {
         )
 
         let pulse24h = build24hBuckets(events: events, now: now, cal: cal)
+        let pulse7d = buildDailyBuckets(days: 7, events: events, now: now, cal: cal)
         let pulse14d = buildDailyBuckets(days: 14, events: events, now: now, cal: cal)
         let pulse30d = buildDailyBuckets(days: 30, events: events, now: now, cal: cal)
+        let deep = GuardianDeepAnalytics.build(
+            events: events,
+            rows: rows,
+            weekEvents: weekEvents,
+            weekRows: weekRows,
+            weekMetrics: weekMetrics,
+            monthMetrics: monthMetrics,
+            summary: summary,
+            patrolHistory: patrolHistory,
+            pulse7d: pulse7d,
+            pulse14d: pulse14d,
+            pulse30d: pulse30d,
+            weekStartTs: weekStartTs,
+            now: now,
+            cal: cal
+        )
 
         let todayStart = cal.startOfDay(for: now)
         let hasOlderThanToday = activeDays.contains(where: { $0 < todayStart })
@@ -352,8 +392,10 @@ struct GuardianBoardSnapshot: Equatable {
             monthMetrics: monthMetrics,
             achievements: achievements,
             pulse24h: pulse24h,
+            pulse7d: pulse7d,
             pulse14d: pulse14d,
             pulse30d: pulse30d,
+            deep: deep,
             recommendedPulse: recommended,
             guardSinceTs: guardSinceTs,
             guardedDays: guardedDays
@@ -607,8 +649,8 @@ struct GuardianBoardSnapshot: Equatable {
                 accumulate(&slots[diff], event: ev)
             }
         }
-        let step = days <= 14 ? 3 : 7
-        let minTailGap = max(2, step / 2)
+        let step = days <= 7 ? 2 : (days <= 14 ? 3 : 7)
+        let minTailGap = days <= 7 ? 1 : max(2, (step + 1) / 2)
         return slots.enumerated().map { idx, s in
             let md = cal.dateComponents([.month, .day], from: s.start)
             let shortDate = "\(md.month ?? 0)/\(md.day ?? 0)"

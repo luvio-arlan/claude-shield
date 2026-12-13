@@ -13,6 +13,7 @@ const VALID_SECTIONS: ReadonlySet<string> = new Set([
   "browser",
   "purity",
   "events",
+  "gallery",
   "settings",
 ]);
 

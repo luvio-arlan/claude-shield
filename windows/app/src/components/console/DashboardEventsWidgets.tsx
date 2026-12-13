@@ -1,5 +1,4 @@
-import { GuardianCardArtwork } from "../guardian/GuardianCardArtwork";
-import { useState } from "react";
+import { useId, useState, type MouseEvent } from "react";
 import {
   ChevronRight,
   Flame,
@@ -12,21 +11,38 @@ import {
   Zap,
 } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
+import type { IdentityProfile } from "@/types/core";
 import {
   formatDuration,
   formatGuardSinceDate,
   getDisplayEditionForWardrobe,
   type EventsCategoryFilter,
-  type EventsPulseGranularity,
   type EventsTimeScope,
   type GuardianAchievement,
   type GuardianBoardSnapshot,
-  type GuardianPulseBucket,
+  type GuardianPeriodDelta,
+  type GuardianPurityPoint,
+  type GuardianRecoveryStats,
+  type GuardianSpaceShare,
   type LiveGateState,
 } from "@/state/eventsAnalytics";
-import { GUARDIAN_RANK_EDITIONS, rankCssVars } from "@/state/guardianCatalog";
+import { rankCssVars } from "@/state/guardianCatalog";
 import { ShieldCard, ShieldMeterBar, ShieldSegmentedControl } from "@/components/ui/ShieldPrimitives";
-import { GuardianIdCard } from "@/components/guardian/GuardianIdCard";
+import { GuardianCardArtwork } from "../guardian/GuardianCardArtwork";
+import { MiniSparklineSvg } from "./DashboardEventsCharts";
+import { monotoneSvgPath } from "@/state/eventsDeepAnalytics";
+
+function deltaToneVar(delta: GuardianPeriodDelta, positiveIsGood: boolean): string {
+  if (!delta.isUp && !delta.isDown) return "var(--subtle-label)";
+  const good = positiveIsGood ? delta.isUp : delta.isDown;
+  return good ? "var(--safe-green)" : "var(--warn-amber)";
+}
+
+function deltaBgVar(delta: GuardianPeriodDelta, positiveIsGood: boolean): string {
+  if (!delta.isUp && !delta.isDown) return "var(--recessed-tray)";
+  const good = positiveIsGood ? delta.isUp : delta.isDown;
+  return good ? "var(--safe-green-soft)" : "var(--warn-amber-soft)";
+}
 
 export function GuardianHeroBanner({
   snapshot,
@@ -34,24 +50,23 @@ export function GuardianHeroBanner({
   onScopeChange,
   activeFilter,
   onToggleFilter,
-  serialText,
-  holderLabel,
   equippedCardLevel,
   gateState,
-  onOpenPromotion,
+  onOpenGallery,
 }: {
   snapshot: GuardianBoardSnapshot;
   scope: EventsTimeScope;
   onScopeChange: (s: EventsTimeScope) => void;
   activeFilter: EventsCategoryFilter;
   onToggleFilter: (f: EventsCategoryFilter) => void;
-  serialText: string;
-  holderLabel: string;
   equippedCardLevel: number | null;
   gateState: LiveGateState;
-  onOpenPromotion: (level: number) => void;
+  onOpenGallery: () => void;
 }) {
   const metrics = scope === "week" ? snapshot.weekMetrics : snapshot.monthMetrics;
+  const deltas = scope === "week" ? snapshot.deep.weekDeltas : snapshot.deep.monthDeltas;
+  const sparks = scope === "week" ? snapshot.deep.weekSparklines : snapshot.deep.monthSparklines;
+  const recovery = scope === "week" ? snapshot.deep.weekRecovery : snapshot.deep.monthRecovery;
   const wornEdition = getDisplayEditionForWardrobe(equippedCardLevel, snapshot.tier);
   const surfaceAccent = rankCssVars(snapshot.tier.level).surfaceAccent;
 
@@ -96,301 +111,459 @@ export function GuardianHeroBanner({
       : `已累计持续守护 ${snapshot.guardedDays} 天`
     : gateStatusMeta.text;
 
+  const dailyAvg = Math.floor(metrics.protections / (scope === "week" ? 7 : 30));
+  const leakShareText =
+    metrics.protections > 0
+      ? `占总防护 ${Math.round((metrics.leaksBlocked / metrics.protections) * 100)}%`
+      : "暂无拦截";
+  const tripSubText =
+    metrics.telemetryBlocked > 0
+      ? `同步拦遥测 ${metrics.telemetryBlocked}`
+      : metrics.wakeTrips > 0
+        ? `另有睡眠暂停 ${metrics.wakeTrips}`
+        : "零误断守护";
   const recoveryDisplay = metrics.avgRestoreSeconds !== null ? formatDuration(metrics.avgRestoreSeconds) : "—";
+  const recoverySubText =
+    recovery.fastest !== null ? `最快 ${formatDuration(recovery.fastest)}复原` : "暂无复原样本";
 
-  const curLevel = snapshot.tier.level;
-  const progressText =
-    snapshot.tier.remaining !== null && snapshot.tier.nextTitle
-      ? `${snapshot.tier.power} 分 · 再得 ${snapshot.tier.remaining} 分解锁「${snapshot.tier.nextTitle}」`
-      : `${snapshot.tier.power} 分 · 已集齐`;
-
-  return (
-    <ShieldCard padding="p-6">
-      <div className="space-y-5">
-        {/* Top Stage */}
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-center">
-          <div className="flex flex-col items-center gap-2.5">
-            <GuardianIdCard
-              edition={wornEdition}
-              serialText={serialText}
-              holderLabel={holderLabel}
-              width={290}
-              onClick={() => {
-                soundEngine.play("softTap");
-                onOpenPromotion(wornEdition.level);
-              }}
-            />
-          </div>
-
-          <div className="min-w-0 flex-1 space-y-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                title={tenureTooltip}
-                className="inline-flex h-[30px] items-center rounded-full border transition-colors"
-                style={{
-                  background: hasTenure
-                    ? `linear-gradient(90deg, ${gateStatusMeta.softBg}, var(--recessed-tray))`
-                    : gateStatusMeta.softBg,
-                  borderColor: gateStatusMeta.border,
-                }}
-              >
-                <span
-                  className={`inline-flex items-center gap-1.5 pl-2.5 text-[12px] font-semibold ${hasTenure ? "pr-2.5" : "pr-3"}`}
-                  style={{ color: gateStatusMeta.color }}
-                >
-                  <span className="relative flex h-3 w-3 items-center justify-center">
-                    {gateStatusMeta.pulse && (
-                      <span
-                        className="animate-pulse-soft absolute inset-0 rounded-full opacity-35"
-                        style={{ background: gateStatusMeta.color }}
-                      />
-                    )}
-                    <span
-                      className="relative h-1.5 w-1.5 rounded-full"
-                      style={{ background: gateStatusMeta.color }}
-                    />
-                  </span>
-                  <span className="whitespace-nowrap">{gateStatusMeta.text}</span>
-                </span>
-
-                {hasTenure && (
-                  <span
-                    className="mr-[3px] inline-flex h-6 items-center gap-1 rounded-full border px-2.5 whitespace-nowrap"
-                    style={{
-                      background: "var(--active-segment-fill)",
-                      borderColor: "var(--card-border)",
-                      boxShadow: "var(--card-shadow)",
-                    }}
-                  >
-                    <ShieldCheck className="h-3 w-3 shrink-0" style={{ color: surfaceAccent }} />
-                    <span className="inline-flex items-baseline gap-0.5 text-[11.5px] font-medium" style={{ color: "var(--label-color)" }}>
-                      <span>已守护</span>
-                      <span
-                        className="font-mono-num text-[13.5px] font-bold leading-none"
-                        style={{ color: "var(--ink-primary)" }}
-                      >
-                        {snapshot.guardedDays}
-                      </span>
-                      <span>天</span>
-                    </span>
-                  </span>
-                )}
-              </div>
-              <ShieldSegmentedControl<EventsTimeScope>
-                items={[
-                  { id: "week", title: "本周" },
-                  { id: "month", title: "近 30 天" },
-                ]}
-                value={scope}
-                onChange={onScopeChange}
-                height={26}
-              />
-            </div>
-
-            <div>
-              <div className="flex items-baseline gap-2" style={{ color: "var(--ink-primary)" }}>
-                <span className="font-mono-num text-[42px] font-medium leading-none">{metrics.protections}</span>
-                <span className="text-[13px] font-medium">次防护</span>
-              </div>
-            </div>
-
-            {/* 4-Column Stat Strip */}
-            <div className="grid grid-cols-4 divide-x pt-1" style={{ borderColor: "var(--divider-color)" }}>
-              {[
-                {
-                  val: String(metrics.gateTrips),
-                  label: "自动断流",
-                  selected: activeFilter === "trips",
-                  onClick: () => onToggleFilter("trips"),
-                },
-                {
-                  val: String(metrics.leaksBlocked),
-                  label: "拦截泄露",
-                  selected: activeFilter === "leaks",
-                  onClick: () => onToggleFilter("leaks"),
-                },
-                {
-                  val: recoveryDisplay,
-                  label: "平均恢复",
-                  selected: false,
-                  onClick: () => onToggleFilter("trips"),
-                },
-                metrics.telemetryBlocked > 0
-                  ? {
-                      val: String(metrics.telemetryBlocked),
-                      label: "拦截遥测",
-                      selected: false,
-                      onClick: () => onToggleFilter("leaks"),
-                    }
-                  : {
-                      val: String(metrics.purityChanges),
-                      label: "纯净变化",
-                      selected: activeFilter === "env",
-                      onClick: () => onToggleFilter("env"),
-                    },
-              ].map((s, idx) => (
-                <button
-                  key={s.label}
-                  type="button"
-                  onClick={s.onClick}
-                  className={`cursor-pointer text-left ${idx > 0 ? "pl-3" : ""}`}
-                  style={{ borderColor: "var(--divider-color)" }}
-                >
-                  <div
-                    className="font-mono-num text-[19px] font-bold leading-tight"
-                    style={{ color: s.selected ? "var(--claude-spark)" : "var(--ink-primary)" }}
-                  >
-                    {s.val}
-                  </div>
-                  <div
-                    className="mt-0.5 text-[12px]"
-                    style={{ color: s.selected ? "var(--claude-spark)" : "var(--subtle-label)" }}
-                  >
-                    {s.label}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="h-px" style={{ background: "var(--divider-color)" }} />
-
-        {/* 9-Rank Promotion Road Strip */}
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-baseline gap-2.5">
-              <span className="text-[13px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                九景 · 第 {curLevel} 级
-              </span>
-              <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>
-                {progressText}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onOpenPromotion(curLevel)}
-              className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-semibold"
-              style={{ background: "var(--recessed-tray)", color: "var(--label-color)" }}
-            >
-              <span>打开卡册</span>
-              <ChevronRight className="h-3 w-3" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-9 gap-2">
-            {GUARDIAN_RANK_EDITIONS.map(item => (
-              <button key={item.level} type="button" onClick={() => onOpenPromotion(item.level)}
-                title={item.level <= curLevel ? item.title : `${item.title} · ${item.minPower} 分解锁`}
-                className="relative aspect-[1.6] cursor-pointer overflow-hidden rounded-[7px] transition-opacity hover:opacity-80"
-                style={{ outline: item.level === wornEdition.level ? "2px solid var(--ink-primary)" : undefined }}>
-                <GuardianCardArtwork level={item.level} />
-                {item.level > curLevel && <span className="absolute inset-0 grid place-items-center bg-black/40 backdrop-grayscale">
-                  <Lock className="h-3 w-3 text-white" />
-                </span>}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-    </ShieldCard>
-  );
-}
-
-export function GuardianPulseChartCard({
-  buckets,
-  granularity,
-  onGranularityChange,
-}: {
-  buckets: GuardianPulseBucket[];
-  granularity: EventsPulseGranularity;
-  onGranularityChange: (g: EventsPulseGranularity) => void;
-}) {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const maxVal = Math.max(1, ...buckets.map((b) => b.totalCount));
-  const activeSlots = buckets.filter((b) => b.totalCount > 0).length;
-  const hovered = hoverIdx !== null ? buckets[hoverIdx] ?? null : null;
+  const cards = [
+    {
+      title: scope === "week" ? "本周防护" : "近 30 天防护",
+      value: metrics.protections.toLocaleString(),
+      unit: "次",
+      subtitle: metrics.protections > 0 ? `日均约 ${Math.max(1, dailyAvg).toLocaleString()} 次` : "持续平稳守护",
+      delta: deltas.protections,
+      sparkline: sparks.protections,
+      tint: "var(--claude-spark)",
+      selected: false,
+      onClick: () => onToggleFilter("all"),
+    },
+    {
+      title: "自动断流",
+      value: metrics.gateTrips.toLocaleString(),
+      unit: "次",
+      subtitle: tripSubText,
+      delta: deltas.trips,
+      sparkline: sparks.trips,
+      tint: "var(--warn-amber)",
+      selected: activeFilter === "trips",
+      onClick: () => onToggleFilter("trips"),
+    },
+    {
+      title: "拦截泄露",
+      value: metrics.leaksBlocked.toLocaleString(),
+      unit: "次",
+      subtitle: leakShareText,
+      delta: deltas.leaks,
+      sparkline: sparks.leaks,
+      tint: "var(--safe-green)",
+      selected: activeFilter === "leaks",
+      onClick: () => onToggleFilter("leaks"),
+    },
+    {
+      title: "平均恢复",
+      value: recoveryDisplay,
+      unit: null,
+      subtitle: recoverySubText,
+      delta: null,
+      sparkline: sparks.restoreAvg,
+      tint: "var(--titanium-accent)",
+      selected: false,
+      onClick: () => onToggleFilter("trips"),
+    },
+  ];
 
   return (
-    <ShieldCard padding="p-4.5">
-      <div className="flex h-full flex-col gap-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-            活动趋势
-          </h3>
-          <ShieldSegmentedControl<EventsPulseGranularity>
-            items={[
-              { id: "day24h", title: "24小时" },
-              { id: "days14", title: "14天" },
-              { id: "days30", title: "30天" },
-            ]}
-            value={granularity}
-            onChange={(g) => {
-              setHoverIdx(null);
-              onGranularityChange(g);
-            }}
-            height={23}
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-2 text-[12px]">
+    <div className="space-y-3.5">
+      {/* Command Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div
+          title={tenureTooltip}
+          className="inline-flex h-[30px] items-center rounded-full border transition-colors"
+          style={{
+            background: hasTenure
+              ? `linear-gradient(90deg, ${gateStatusMeta.softBg}, var(--recessed-tray))`
+              : gateStatusMeta.softBg,
+            borderColor: gateStatusMeta.border,
+          }}
+        >
           <span
-            className="truncate"
-            style={{ color: hovered ? "var(--ink-primary)" : "var(--subtle-label)" }}
+            className={`inline-flex items-center gap-1.5 pl-2.5 text-[12px] font-semibold ${hasTenure ? "pr-2.5" : "pr-3"}`}
+            style={{ color: gateStatusMeta.color }}
           >
-            {hovered ? hovered.hoverSummary : activeSlots === 0 ? "这段时间暂无记录" : ""}
+            <span className="relative flex h-3 w-3 items-center justify-center">
+              {gateStatusMeta.pulse && (
+                <span
+                  className="animate-pulse-soft absolute inset-0 rounded-full opacity-35"
+                  style={{ background: gateStatusMeta.color }}
+                />
+              )}
+              <span className="relative h-1.5 w-1.5 rounded-full" style={{ background: gateStatusMeta.color }} />
+            </span>
+            <span className="whitespace-nowrap">{gateStatusMeta.text}</span>
           </span>
-          {activeSlots > 0 && !hovered && (
-            <span className="font-mono-num shrink-0" style={{ color: "var(--subtle-label)" }}>
-              峰值 {maxVal}
+
+          {hasTenure && (
+            <span
+              className="mr-[3px] inline-flex h-6 items-center gap-1 rounded-full border px-2.5 whitespace-nowrap"
+              style={{
+                background: "var(--active-segment-fill)",
+                borderColor: "var(--card-border)",
+                boxShadow: "var(--card-shadow)",
+              }}
+            >
+              <ShieldCheck className="h-3 w-3 shrink-0" style={{ color: surfaceAccent }} />
+              <span className="inline-flex items-baseline gap-0.5 text-[11.5px] font-medium" style={{ color: "var(--label-color)" }}>
+                <span>已守护</span>
+                <span className="font-mono-num text-[13.5px] font-bold leading-none" style={{ color: "var(--ink-primary)" }}>
+                  {snapshot.guardedDays}
+                </span>
+                <span>天</span>
+              </span>
             </span>
           )}
         </div>
 
-        <div
-          className="flex h-[132px] items-end gap-1 rounded-[12px] px-2.5 pt-5 pb-2.5"
-          style={{ background: "var(--recessed-tray)" }}
-          onMouseLeave={() => setHoverIdx(null)}
-        >
-          {buckets.map((b, idx) => {
-            const pct = b.totalCount === 0 ? 4 : Math.max(10, Math.round((Math.sqrt(b.totalCount) / Math.sqrt(maxVal)) * 100));
-            const isHov = hoverIdx === idx;
-            return (
-              <div
-                key={b.id}
-                onMouseEnter={() => setHoverIdx(idx)}
-                className="flex h-full flex-1 items-end justify-center rounded-[5px]"
-                style={{ background: isHov ? "var(--card-border)" : "transparent" }}
-              >
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.play("softTap");
+              onOpenGallery();
+            }}
+            title="前往「九景藏馆」查看 3D 身份卡与守护里程碑"
+            className="inline-flex h-[30px] cursor-pointer items-center gap-2 rounded-full border pr-2.5 pl-1.5 transition-colors"
+            style={{
+              background: "var(--card-surface)",
+              borderColor: "var(--card-border)",
+              boxShadow: "var(--card-shadow)",
+            }}
+          >
+            <span className="relative h-[18px] w-[28px] overflow-hidden rounded-[4px]">
+              <GuardianCardArtwork level={wornEdition.level} />
+            </span>
+            <span className="text-[12px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+              {wornEdition.title}
+            </span>
+            <span className="font-mono-num text-[11px]" style={{ color: "var(--subtle-label)" }}>
+              · 第{snapshot.tier.level}级
+            </span>
+            <ChevronRight className="h-3 w-3" style={{ color: "var(--subtle-label)" }} />
+          </button>
+
+          <ShieldSegmentedControl<EventsTimeScope>
+            items={[
+              { id: "week", title: "本周" },
+              { id: "month", title: "近 30 天" },
+            ]}
+            value={scope}
+            onChange={onScopeChange}
+            height={28}
+          />
+        </div>
+      </div>
+
+      {/* 4-Card Sparkline KPI Grid */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {cards.map((c) => (
+          <button
+            key={c.title}
+            type="button"
+            onClick={c.onClick}
+            className="flex cursor-pointer flex-col gap-2.5 rounded-[18px] border px-4 py-3.5 text-left transition-all"
+            style={{
+              background: c.selected ? "var(--claude-spark-soft)" : "var(--card-surface)",
+              borderColor: c.selected ? c.tint : "var(--card-border)",
+              boxShadow: "var(--card-shadow)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="inline-flex items-center gap-1.5 truncate text-[12px] font-medium" style={{ color: c.selected ? c.tint : "var(--label-color)" }}>
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: c.tint }} />
+                {c.title}
+              </span>
+              {c.delta?.badgeText && (
                 <span
-                  className="block w-full max-w-[12px] rounded-full transition-all"
+                  className="font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-semibold leading-none"
                   style={{
-                    height: `${pct}%`,
-                    background:
-                      b.totalCount === 0
-                        ? b.isCurrent
-                          ? "var(--safe-green)"
-                          : "var(--subtle-label)"
-                        : b.riskCount > 0
-                          ? "var(--claude-spark)"
-                          : "var(--titanium-accent)",
-                    opacity: b.totalCount === 0 ? (b.isCurrent ? 0.55 : 0.22) : isHov ? 1 : 0.86,
+                    color: deltaToneVar(c.delta, false),
+                    background: deltaBgVar(c.delta, false),
                   }}
-                />
+                >
+                  {c.delta.badgeText}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-baseline gap-1">
+              <span className="font-mono-num text-[26px] font-bold leading-none" style={{ color: "var(--ink-primary)" }}>
+                {c.value}
+              </span>
+              {c.unit && (
+                <span className="text-[12px] font-medium" style={{ color: "var(--subtle-label)" }}>
+                  {c.unit}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-end justify-between gap-2">
+              <span className="truncate text-[11px] font-medium" style={{ color: "var(--subtle-label)" }}>
+                {c.subtitle}
+              </span>
+              <MiniSparklineSvg values={c.sparkline} colorVar={c.tint} />
+            </div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function profileAccentVar(token: string | undefined): string {
+  switch ((token ?? "").toLowerCase()) {
+    case "amber": return "var(--profile-amber)";
+    case "indigo": return "var(--profile-indigo)";
+    case "violet": return "var(--profile-violet)";
+    case "coral": return "var(--profile-coral)";
+    case "teal": return "var(--profile-teal)";
+    case "slate": return "var(--profile-slate)";
+    default: return "var(--profile-jade)";
+  }
+}
+
+function purityScoreColor(score: number): string {
+  if (score >= 75) return "var(--safe-green)";
+  if (score >= 55) return "var(--warn-amber)";
+  return "var(--danger-red)";
+}
+
+export function GuardianRecoveryPurityCard({
+  recovery,
+  purityTrend,
+  spaces,
+  profiles,
+  selectedSpaceId,
+  onSelectSpace,
+}: {
+  recovery: GuardianRecoveryStats;
+  purityTrend: GuardianPurityPoint[];
+  spaces: GuardianSpaceShare[];
+  profiles: IdentityProfile[];
+  selectedSpaceId: string | null;
+  onSelectSpace: (id: string) => void;
+}) {
+  const gradId = useId();
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const profilesById = new Map(profiles.map((p) => [p.id, p]));
+  const showSpaces = profiles.length > 1 && spaces.length > 1;
+  const focusPt = (hoverIdx !== null ? purityTrend[hoverIdx] : undefined) ?? purityTrend[purityTrend.length - 1] ?? null;
+
+  const bucketColors = ["var(--safe-green)", "var(--titanium-accent)", "var(--warn-amber)", "var(--claude-spark)"];
+
+  const handlePurityMove = (e: MouseEvent<HTMLDivElement>) => {
+    if (purityTrend.length < 2) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const frac = (e.clientX - rect.left) / Math.max(1, rect.width);
+    setHoverIdx(Math.max(0, Math.min(purityTrend.length - 1, Math.round(frac * (purityTrend.length - 1)))));
+  };
+
+  return (
+    <ShieldCard padding="p-4.5">
+      <div className="space-y-4">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          {/* Recovery Efficiency */}
+          <div className="space-y-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                自动复原效能
+              </h3>
+              <span className="font-mono-num text-[11px]" style={{ color: "var(--subtle-label)" }}>
+                {recovery.sampleCount > 0 ? `${recovery.sampleCount} 次复原样本` : "暂无复原样本"}
+              </span>
+            </div>
+
+            {recovery.sampleCount === 0 ? (
+              <div className="flex min-h-[112px] items-center justify-center text-center text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                当网络波动触发断流并自动核验复原后，这里会展示真实耗时分布。
               </div>
-            );
-          })}
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {[
+                    { label: "最快", val: recovery.fastest !== null ? formatDuration(recovery.fastest) : "—", color: "var(--safe-green)" },
+                    { label: "中位", val: recovery.median !== null ? formatDuration(recovery.median) : "—", color: "var(--titanium-accent)" },
+                    { label: "平均", val: recovery.average !== null ? formatDuration(recovery.average) : "—", color: "var(--ink-primary)" },
+                  ].map((s) => (
+                    <div key={s.label} className="rounded-[10px] px-2.5 py-2" style={{ background: "var(--recessed-tray)" }}>
+                      <div className="text-[10.5px]" style={{ color: "var(--subtle-label)" }}>{s.label}</div>
+                      <div className="font-mono-num mt-0.5 text-[14px] font-bold" style={{ color: s.color }}>{s.val}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="space-y-2">
+                  {recovery.buckets.map((b, idx) => (
+                    <div key={b.id} className="flex items-center gap-2 text-[11px]">
+                      <span className="w-[62px] shrink-0" style={{ color: "var(--label-color)" }}>{b.label}</span>
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full" style={{ background: "var(--recessed-tray)" }}>
+                        {b.count > 0 && (
+                          <div
+                            className="h-full rounded-full"
+                            style={{ width: `${Math.max(4, Math.round(b.share * 100))}%`, background: bucketColors[idx % bucketColors.length] }}
+                          />
+                        )}
+                      </div>
+                      <span className="font-mono-num w-10 text-right font-semibold" style={{ color: b.count > 0 ? "var(--ink-primary)" : "var(--subtle-label)" }}>
+                        {b.count} 次
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Purity History Trend */}
+          <div className="space-y-2.5 lg:border-l lg:pl-5" style={{ borderColor: "var(--divider-color)" }}>
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                出口纯净度走势
+              </h3>
+              {focusPt ? (
+                <span className="font-mono-num text-[12px] font-semibold" style={{ color: purityScoreColor(focusPt.score) }}>
+                  {focusPt.score} 分 · {focusPt.grade} 级（{focusPt.label}）
+                </span>
+              ) : (
+                <span className="text-[11px]" style={{ color: "var(--subtle-label)" }}>待巡检积累</span>
+              )}
+            </div>
+
+            {purityTrend.length < 2 ? (
+              <div className="flex min-h-[112px] flex-col items-center justify-center gap-1 text-center">
+                {focusPt ? (
+                  <>
+                    <div className="font-mono-num text-[20px] font-bold" style={{ color: purityScoreColor(focusPt.score) }}>
+                      {focusPt.score} 分（{focusPt.grade} 级）
+                    </div>
+                    <div className="text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                      已记录 1 次有效巡检，累积 2 次后自动绘制纯净度走势曲线。
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                    暂无已完成的纯净度变化记录，开启日常巡检或手动体检后将如实记录。
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div onMouseMove={handlePurityMove} onMouseLeave={() => setHoverIdx(null)}>
+                {(() => {
+                  const vbW = 360;
+                  const vbH = 114;
+                  const padX = 10;
+                  const topP = 10;
+                  const botP = 20;
+                  const plotW = vbW - padX * 2;
+                  const plotH = vbH - topP - botP;
+                  const minS = Math.max(0, Math.min(...purityTrend.map((p) => p.score)) - 10);
+                  const span = Math.max(15, 100 - minS);
+                  const pts = purityTrend.map((pt, idx) => ({
+                    x: padX + (plotW * idx) / Math.max(1, purityTrend.length - 1),
+                    y: topP + plotH * (1 - Math.max(0, Math.min(1, (pt.score - minS) / span))),
+                  }));
+                  const line = monotoneSvgPath(pts);
+                  const first = pts[0];
+                  const last = pts[pts.length - 1];
+                  const area = first && last ? `${line} L ${last.x} ${topP + plotH} L ${first.x} ${topP + plotH} Z` : "";
+                  const y90 = topP + plotH * (1 - Math.max(0, (90 - minS) / span));
+                  const lineCol = purityScoreColor(purityTrend[purityTrend.length - 1]?.score ?? 90);
+                  return (
+                    <svg viewBox={`0 0 ${vbW} ${vbH}`} className="block h-[116px] w-full overflow-visible">
+                      <defs>
+                        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={lineCol} stopOpacity="0.24" />
+                          <stop offset="100%" stopColor={lineCol} stopOpacity="0.01" />
+                        </linearGradient>
+                      </defs>
+                      <rect x={padX} y={topP} width={plotW} height={Math.max(0, y90 - topP)} fill="var(--safe-green-soft)" />
+                      <line x1={padX} y1={y90} x2={vbW - padX} y2={y90} stroke="var(--safe-green)" strokeOpacity="0.35" strokeDasharray="3 4" />
+                      {area && <path d={area} fill={`url(#${gradId})`} />}
+                      <path d={line} fill="none" stroke={lineCol} strokeWidth="2" strokeLinecap="round" />
+                      {pts.map((pt, idx) => {
+                        if (idx !== hoverIdx && idx !== pts.length - 1) return null;
+                        const col = purityScoreColor(purityTrend[idx]?.score ?? 90);
+                        return (
+                          <g key={purityTrend[idx]?.id ?? idx}>
+                            <circle cx={pt.x} cy={pt.y} r="4.5" fill={col} fillOpacity="0.24" />
+                            <circle cx={pt.x} cy={pt.y} r="2.7" fill={col} />
+                          </g>
+                        );
+                      })}
+                      <text x={padX} y={vbH - 3} fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
+                        {purityTrend[0]?.label}
+                      </text>
+                      <text x={vbW / 2} y={vbH - 3} textAnchor="middle" fontSize="10" fill="var(--safe-green)">
+                        S 级基线 90+
+                      </text>
+                      <text x={vbW - padX} y={vbH - 3} textAnchor="end" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
+                        {purityTrend[purityTrend.length - 1]?.label}
+                      </text>
+                    </svg>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="flex justify-between px-1 text-[11px]" style={{ color: "var(--subtle-label)" }}>
-          {buckets
-            .filter((b) => b.axisLabel !== null)
-            .map((b) => (
-              <span key={b.id} style={{ color: b.isCurrent ? "var(--ink-primary)" : undefined }}>
-                {b.axisLabel}
-              </span>
-            ))}
-        </div>
+        {showSpaces && (
+          <div className="space-y-2 border-t pt-3.5" style={{ borderColor: "var(--divider-color)" }}>
+            <div className="flex items-center justify-between text-[12px]">
+              <span className="font-semibold" style={{ color: "var(--ink-primary)" }}>多身份空间防护分布</span>
+              <span className="text-[11px]" style={{ color: "var(--subtle-label)" }}>点击空间标签筛选明细</span>
+            </div>
+            <div className="flex h-2 gap-1 overflow-hidden rounded-full">
+              {spaces.map((sp) => {
+                const col = profileAccentVar(profilesById.get(sp.id)?.color);
+                return (
+                  <div
+                    key={sp.id}
+                    className="h-full rounded-full"
+                    style={{
+                      flexGrow: Math.max(0.06, sp.share),
+                      background: col,
+                      opacity: selectedSpaceId === null || selectedSpaceId === sp.id ? 0.88 : 0.3,
+                    }}
+                  />
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {spaces.slice(0, 5).map((sp) => {
+                const prof = profilesById.get(sp.id);
+                const col = profileAccentVar(prof?.color);
+                const active = selectedSpaceId === sp.id;
+                return (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    onClick={() => onSelectSpace(sp.id)}
+                    className="inline-flex h-[22px] cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold"
+                    style={{
+                      background: active ? "var(--recessed-hover)" : "var(--recessed-tray)",
+                      color: active ? col : "var(--label-color)",
+                    }}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full" style={{ background: col }} />
+                    <span>{prof?.name ?? sp.id}</span>
+                    <span className="font-mono-num text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
+                      {Math.round(sp.share * 100)}%
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </ShieldCard>
   );
@@ -398,18 +571,12 @@ export function GuardianPulseChartCard({
 
 function achievementIcon(id: string) {
   switch (id) {
-    case "fast_cut":
-      return Zap;
-    case "iron_wall":
-      return Hand;
-    case "wave_breaker":
-      return Flame;
-    case "night_watch":
-      return MoonStar;
-    case "purity_surge":
-      return Sparkles;
-    default:
-      return Users;
+    case "fast_cut": return Zap;
+    case "iron_wall": return Hand;
+    case "wave_breaker": return Flame;
+    case "night_watch": return MoonStar;
+    case "purity_surge": return Sparkles;
+    default: return Users;
   }
 }
 
@@ -428,34 +595,51 @@ export function GuardianAchievementWallCard({
     null;
 
   return (
-    <ShieldCard padding="p-4.5">
-      <div className="flex h-full flex-col gap-3">
-        <div className="flex items-baseline justify-between">
-          <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-            守护里程碑
-          </h3>
-          <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>
-            {unlockedCount} / {achievements.length}
+    <ShieldCard padding="p-5">
+      <div className="flex h-full flex-col gap-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+              守护里程碑
+            </h3>
+            <p className="text-[11px]" style={{ color: "var(--subtle-label)" }}>
+              每一枚勋章均由本机真实防护记录自动解锁
+            </p>
+          </div>
+          <span
+            className="font-mono-num rounded-full px-2.5 py-0.5 text-[12px]"
+            style={{ background: "var(--recessed-tray)", color: "var(--label-color)" }}
+          >
+            已点亮 {unlockedCount} / {achievements.length}
           </span>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
           {achievements.map((badge) => {
             const Icon = achievementIcon(badge.id);
             const selected = active?.id === badge.id;
             const tint = badge.accent === "emerald" || badge.accent === "teal" ? "var(--safe-green)" : "var(--claude-spark)";
+            const softBg = badge.accent === "emerald" || badge.accent === "teal" ? "var(--safe-green-soft)" : "var(--claude-spark-soft)";
             return (
               <button
                 key={badge.id}
                 type="button"
                 onClick={() => setSelectedId(badge.id)}
-                className="flex cursor-pointer flex-col gap-1 rounded-[12px] border px-2.5 py-2.5 text-left transition-colors"
+                className="flex cursor-pointer flex-col gap-1.5 rounded-[13px] border px-3 py-2.5 text-left transition-colors"
                 style={{
                   background: selected ? "var(--recessed-hover)" : "var(--recessed-tray)",
                   borderColor: selected ? (badge.unlocked ? tint : "var(--border-hover)") : "transparent",
                 }}
               >
-                <Icon className="h-4 w-4" style={{ color: badge.unlocked ? tint : "var(--subtle-label)" }} />
+                <div className="flex items-center justify-between">
+                  <span
+                    className="inline-flex h-6.5 w-6.5 items-center justify-center rounded-[8px]"
+                    style={{ background: badge.unlocked ? softBg : "var(--card-surface)" }}
+                  >
+                    <Icon className="h-3.5 w-3.5" style={{ color: badge.unlocked ? tint : "var(--subtle-label)" }} />
+                  </span>
+                  {badge.unlocked && <span className="h-1.5 w-1.5 rounded-full" style={{ background: tint }} />}
+                </div>
                 <div
                   className="truncate text-[12px] font-semibold"
                   style={{ color: badge.unlocked ? "var(--ink-primary)" : "var(--label-color)" }}
@@ -478,7 +662,7 @@ export function GuardianAchievementWallCard({
 
         {active && (
           <div
-            className="mt-auto flex items-start gap-2 rounded-[10px] px-3 py-2 text-[12px]"
+            className="flex items-start gap-2.5 rounded-[11px] px-3 py-2.5 text-[12px]"
             style={{ background: "var(--recessed-tray)", color: "var(--label-color)" }}
           >
             {active.unlocked ? (

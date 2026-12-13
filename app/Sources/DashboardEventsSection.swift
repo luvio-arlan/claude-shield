@@ -1,55 +1,80 @@
 import SwiftUI
 
-
 struct DashboardEventsSection: View {
     @ObservedObject var store: ShieldEventsStore
-    @ObservedObject var serialStore = GuardianSerialStore.shared
     let palette: ShieldPalette
     let wide: Bool
-    /// Live gate truth (zero-fake: never shows "静默守护中" when gate is stopped or unknown).
     var gateState: LiveGateState = .unknown
     var profiles: [IdentityProfileModel] = []
-    var activeProfileName: String = "主力身份"
-    var proxyPort: Int = 7897
     var isVisible: Bool = true
-    var onOpenPromotionRoad: ((Int) -> Void)? = nil
+    var onOpenGallery: (() -> Void)? = nil
 
-    @StateObject private var scope = LocalState<EventsTimeScope>(.week)
+    @StateObject private var scope = LocalState<EventsTimeScope>(.month)
     @StateObject private var categoryFilter = LocalState<EventsCategoryFilter>(.all)
+    @StateObject private var causeFilter = LocalState<String?>(nil)
+    @StateObject private var spaceFilter = LocalState<String?>(nil)
     @StateObject private var pulseGranularityOverride = LocalState<EventsPulseGranularity?>(nil)
     @StateObject private var expandedDays = LocalState<Set<Date>>([])
 
-    private static let collapsedDayRowLimit = 15
+    private static let collapsedDayRowLimit = 12
 
     var body: some View {
         let snapshot = store.boardSnapshot
         let activePulse = pulseGranularityOverride.value ?? snapshot.recommendedPulse
 
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
             if !store.hasLoaded {
                 loadingSkeleton
             } else {
                 GuardianHeroBanner(
                     snapshot: snapshot,
                     scope: $scope.value,
-                    activeFilter: $categoryFilter.value,
-                    serialText: serialStore.formattedSerial,
-                    holderLabel: activeProfileName,
+                    activeFilter: Binding(
+                        get: { categoryFilter.value },
+                        set: { next in
+                            causeFilter.value = nil
+                            categoryFilter.value = next
+                        }
+                    ),
                     gateState: gateState,
                     isVisible: isVisible,
                     wide: wide,
                     palette: palette
-                ) { level in
-                    onOpenPromotionRoad?(level)
+                ) {
+                    onOpenGallery?()
+                }
+
+                GuardianTrendAreaChartCard(
+                    buckets: snapshot.pulse(for: activePulse),
+                    granularity: Binding(
+                        get: { pulseGranularityOverride.value ?? snapshot.recommendedPulse },
+                        set: { pulseGranularityOverride.value = $0 }
+                    ),
+                    palette: palette
+                )
+
+                midBentoRow(snapshot: snapshot)
+
+                GuardianRecoveryPurityCard(
+                    recovery: snapshot.deep.recovery(for: scope.value),
+                    purityTrend: snapshot.deep.purityTrend,
+                    spaces: snapshot.deep.spaces(for: scope.value),
+                    profiles: profiles,
+                    selectedSpaceID: spaceFilter.value,
+                    wide: wide,
+                    palette: palette
+                ) { spID in
+                    withAnimation(ShieldMotion.snappySpring) {
+                        spaceFilter.value = (spaceFilter.value == spID) ? nil : spID
+                    }
                 }
 
                 cleanTimeline(snapshot: snapshot)
-                bentoRow(snapshot: snapshot, activePulse: activePulse)
             }
 
             privacyFooter
         }
-        // Live while visible: cancelled automatically when the window minimizes or closes → 0% idle CPU.
+        // Live while visible: cancelled automatically when the window minimizes or closes -> 0% idle CPU.
         .task(id: isVisible) {
             guard isVisible else { return }
             while !Task.isCancelled {
@@ -59,52 +84,60 @@ struct DashboardEventsSection: View {
         }
     }
 
-    // MARK: - Bento Analytics Row
-
     @ViewBuilder
-    private func bentoRow(snapshot: GuardianBoardSnapshot, activePulse: EventsPulseGranularity) -> some View {
-        let pulseBinding = Binding<EventsPulseGranularity>(
-            get: { pulseGranularityOverride.value ?? snapshot.recommendedPulse },
-            set: { pulseGranularityOverride.value = $0 }
+    private func midBentoRow(snapshot: GuardianBoardSnapshot) -> some View {
+        let donut = GuardianCauseDonutCard(
+            causes: snapshot.deep.causes(for: scope.value),
+            composition: snapshot.deep.composition(for: scope.value),
+            selectedCause: causeFilter.value,
+            palette: palette
+        ) { slice, isCauseMode in
+            withAnimation(ShieldMotion.snappySpring) {
+                if isCauseMode {
+                    if causeFilter.value == slice.id {
+                        causeFilter.value = nil
+                    } else {
+                        causeFilter.value = slice.id
+                        categoryFilter.value = .trips
+                    }
+                } else {
+                    causeFilter.value = nil
+                    categoryFilter.value = (categoryFilter.value == slice.category) ? .all : slice.category
+                }
+            }
+        }
+
+        let heatmap = GuardianRhythmHeatmapCard(
+            dailyHeat: snapshot.deep.dailyHeat30d,
+            quietDays: snapshot.deep.quietDays30d,
+            hourlySlots: snapshot.deep.hourlyRhythm24h,
+            peakHour: snapshot.deep.peakHourSlot,
+            palette: palette
         )
 
         if wide {
             HStack(alignment: .top, spacing: 14) {
-                GuardianPulseChartCard(
-                    buckets: snapshot.pulse(for: activePulse),
-                    granularity: pulseBinding,
-                    palette: palette
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                GuardianAchievementWallCard(
-                    achievements: snapshot.achievements,
-                    unlockedCount: snapshot.unlockedCount,
-                    palette: palette
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                donut.frame(maxWidth: .infinity, maxHeight: .infinity)
+                heatmap.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .fixedSize(horizontal: false, vertical: true)
         } else {
             VStack(spacing: 14) {
-                GuardianPulseChartCard(
-                    buckets: snapshot.pulse(for: activePulse),
-                    granularity: pulseBinding,
-                    palette: palette
-                )
-                GuardianAchievementWallCard(
-                    achievements: snapshot.achievements,
-                    unlockedCount: snapshot.unlockedCount,
-                    palette: palette
-                )
+                donut
+                heatmap
             }
         }
     }
 
-
     private func cleanTimeline(snapshot: GuardianBoardSnapshot) -> some View {
         let weekStart = store.summary?.week_start_ts ?? GuardianBoardSnapshot.mondayStartTimestamp(for: Date(), calendar: Calendar.current)
-        let groups = snapshot.filteredGroups(filter: categoryFilter.value, scope: scope.value, weekStartTs: weekStart)
+        let groups = snapshot.filteredGroups(
+            filter: categoryFilter.value,
+            scope: scope.value,
+            weekStartTs: weekStart,
+            causeDetail: causeFilter.value,
+            spaceID: spaceFilter.value
+        )
         let filteredCount = groups.reduce(0) { $0 + $1.rows.count }
         let openPauseID = snapshot.latestOpenPauseID()
         let profileLookup = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
@@ -121,6 +154,18 @@ struct DashboardEventsSection: View {
                         .monospacedDigit()
                 }
 
+                if let cause = causeFilter.value {
+                    activeSubFilterChip(label: causeDisplayName(cause)) {
+                        withAnimation(ShieldMotion.snappySpring) { causeFilter.value = nil }
+                    }
+                }
+                if let spID = spaceFilter.value {
+                    let name = profileLookup[spID]?.name ?? spID
+                    activeSubFilterChip(label: "空间 · \(name)") {
+                        withAnimation(ShieldMotion.snappySpring) { spaceFilter.value = nil }
+                    }
+                }
+
                 Spacer(minLength: 8)
 
                 ShieldSegmentedControl(
@@ -129,7 +174,10 @@ struct DashboardEventsSection: View {
                     fullWidth: false,
                     height: 26,
                     palette: palette
-                ) { categoryFilter.value = $0 }
+                ) { next in
+                    causeFilter.value = nil
+                    categoryFilter.value = next
+                }
                 .fixedSize(horizontal: true, vertical: false)
             }
 
@@ -150,14 +198,18 @@ struct DashboardEventsSection: View {
                             icon: "line.3.horizontal.decrease.circle",
                             title: "当前筛选条件下没有记录",
                             detail: scope.value == .week
-                                ? "本周暂无该类别记录，可切换至「近 30 天」或查看「全部」。"
+                                ? "本周暂无该类别记录，可切换至「近 30 天」或清除筛选条件。"
                                 : "近 30 天内没有该类别记录。",
                             palette: palette
                         )
                         HStack(spacing: 10) {
-                            if categoryFilter.value != .all {
+                            if categoryFilter.value != .all || causeFilter.value != nil || spaceFilter.value != nil {
                                 ShieldSecondaryButton(title: "查看全部", icon: "arrow.uturn.backward", height: 32, palette: palette) {
-                                    withAnimation(ShieldMotion.snappySpring) { categoryFilter.value = .all }
+                                    withAnimation(ShieldMotion.snappySpring) {
+                                        categoryFilter.value = .all
+                                        causeFilter.value = nil
+                                        spaceFilter.value = nil
+                                    }
                                 }
                             }
                             if scope.value == .week {
@@ -171,13 +223,37 @@ struct DashboardEventsSection: View {
                 }
             } else {
                 ForEach(groups) { group in
-                    dayGroupCard(
-                        group: group,
-                        openPauseID: openPauseID,
-                        profileLookup: profileLookup
-                    )
+                    dayGroupCard(group: group, openPauseID: openPauseID, profileLookup: profileLookup)
                 }
             }
+        }
+    }
+
+    private func activeSubFilterChip(label: String, onClear: @escaping () -> Void) -> some View {
+        Button(action: onClear) {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(ShieldType.caption2Semibold)
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+            }
+            .foregroundColor(palette.claudeSpark)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Capsule().fill(palette.claudeSpark.opacity(palette.isDark ? 0.18 : 0.11)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func causeDisplayName(_ detail: String) -> String {
+        switch detail {
+        case "drift": return "出口 IP 变化"
+        case "offline": return "代理中断"
+        case "backend_restart": return "后端重启"
+        case "direct_mode": return "直连模式"
+        case "utun_changed": return "虚拟网卡变化"
+        default: return "出口无法核验"
         }
     }
 
@@ -264,24 +340,21 @@ struct DashboardEventsSection: View {
         }
     }
 
-    // MARK: - Loading Skeleton & Quiet Privacy Footer
-
     private var loadingSkeleton: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            ShieldCard(palette: palette, padding: 22, radius: 20) {
-                HStack(spacing: 22) {
-                    ShieldSkeleton(height: 180, radius: 18, palette: palette).frame(width: 288)
-                    VStack(alignment: .leading, spacing: 12) {
-                        ShieldSkeleton(height: 28, radius: 6, palette: palette).frame(width: 200)
-                        ShieldSkeleton(height: 14, radius: 5, palette: palette).frame(width: 300)
-                        ShieldSkeleton(height: 36, radius: 6, palette: palette)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                ForEach(0..<4, id: \.self) { _ in
+                    ShieldCard(palette: palette, padding: 16, radius: 18) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ShieldSkeleton(height: 12, radius: 4, palette: palette).frame(width: 72)
+                            ShieldSkeleton(height: 28, radius: 6, palette: palette).frame(width: 96)
+                            ShieldSkeleton(height: 14, radius: 4, palette: palette)
+                        }
                     }
                 }
             }
             ShieldCard(palette: palette, padding: 20, radius: 18) {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(0..<4, id: \.self) { _ in ShieldSkeleton(height: 18, palette: palette) }
-                }
+                ShieldSkeleton(height: 180, radius: 12, palette: palette)
             }
         }
     }
@@ -299,7 +372,6 @@ struct DashboardEventsSection: View {
     }
 }
 
-
 private struct CleanTimelineRow: View {
     let row: ShieldTimelineRow
     let isOpenPause: Bool
@@ -310,12 +382,10 @@ private struct CleanTimelineRow: View {
     @StateObject private var hover = LocalState(false)
     @StateObject private var expanded = LocalState(false)
 
-    /// Patrol rows open to the plain list of what was found / what Shield did about it.
     private var patrolLines: [(icon: String, text: String)] {
         guard let p = patrol else { return [] }
         var lines = p.alerts.map { (icon: "exclamationmark.circle", text: $0) }
         if p.offline {
-            // Older builds still acted on such a run — say so instead of "nothing was done".
             let note = p.autoHealed.isEmpty
                 ? PatrolDigest.offlineNote
                 : "巡检时连不上网络（电脑在睡眠或代理没开），这次其实没能检测；旧版本当时把它误判成了异常，并做了下面的处理"
@@ -427,7 +497,6 @@ private struct CleanTimelineRow: View {
             HStack(spacing: 4) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10.5, weight: .semibold))
-                // A sleep pause lasts as long as the Mac slept — that is not a recovery time.
                 Text(ev.isSleepRelated ? "唤醒后已恢复" : "已恢复 · \(ShieldTimelineRow.durationText(sec))")
                     .font(ShieldType.captionMedium)
                     .monospacedDigit()
@@ -469,8 +538,6 @@ private struct CleanTimelineRow: View {
         return f
     }()
 }
-
-// MARK: - Popover radar line: "本周已自动保护 N 次" (>= 11pt)
 
 struct ShieldWeeklyProtectionLine: View {
     @ObservedObject var store: ShieldEventsStore

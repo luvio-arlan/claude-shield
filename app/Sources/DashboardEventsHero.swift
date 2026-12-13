@@ -1,148 +1,174 @@
 import SwiftUI
 
-
 struct GuardianHeroBanner: View {
     let snapshot: GuardianBoardSnapshot
     @Binding var scope: EventsTimeScope
     @Binding var activeFilter: EventsCategoryFilter
-    let serialText: String
-    let holderLabel: String
     let gateState: LiveGateState
     let isVisible: Bool
     let wide: Bool
     let palette: ShieldPalette
-    let onOpenPromotion: (Int) -> Void
+    let onOpenGallery: () -> Void
 
-    @StateObject private var roadHover = LocalState(false)
     @StateObject private var tenureHover = LocalState(false)
+    @StateObject private var galleryHover = LocalState(false)
     @ObservedObject private var wardrobe = GuardianCardWardrobe.shared
 
     private var metrics: GuardianScopedMetrics { snapshot.metrics(for: scope) }
-    /// The worn card face (cosmetic only); level, power and the road always use `snapshot.tier`.
+    private var deltas: GuardianScopedDeltas { snapshot.deep.deltas(for: scope) }
+    private var sparks: GuardianSparklineSet { snapshot.deep.sparklines(for: scope) }
+    private var recovery: GuardianRecoveryStats { snapshot.deep.recovery(for: scope) }
     private var wornEdition: GuardianRankEdition { wardrobe.displayEdition(for: snapshot.tier) }
-    private var finish: GuardianCardFinish { GuardianCardFinish.forLevel(wornEdition.level) }
     private var surfaceAccent: Color { GuardianCardFinish.surfaceAccent(forLevel: snapshot.tier.level, palette: palette) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            if wide {
-                HStack(alignment: .center, spacing: 26) {
-                    cardStage
-                    summaryStage
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 18) {
-                    cardStage
-                    summaryStage
-                }
-            }
-
-            Rectangle().fill(palette.dividerColor).frame(height: 1)
-
-            promotionRoadStrip
-        }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 22)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(palette.cardSurface)
-                LinearGradient(
-                    colors: [
-                        finish.foilPrimary.opacity(palette.isDark ? 0.08 : 0.045),
-                        Color.clear
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .center
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            }
-            .shadow(color: palette.cardShadow, radius: 10, y: 3)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(palette.cardBorder, lineWidth: 0.9)
-        )
-    }
-
-    private var cardStage: some View {
-        GuardianIdCardView(
-            edition: wornEdition, serialText: serialText, holderLabel: holderLabel,
-            cardWidth: wide ? 292 : 280
-        ) {
-            ShieldSoundEngine.shared.play(.softTap)
-            onOpenPromotion(wornEdition.level)
-        }
-        .help("打开九景卡册")
-    }
-
-    private var summaryStage: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 10) {
-                    statusAndTenureBadge
-                    Spacer(minLength: 8)
-                    scopeToggle
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    statusAndTenureBadge
-                    scopeToggle
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text("\(metrics.protections)")
-                        .font(.system(size: 42, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundColor(palette.inkPrimary)
-                    Text("次防护")
-                        .font(ShieldType.body2Medium)
-                        .foregroundColor(palette.labelColor)
-                }
-            }
-
-            HStack(spacing: 0) {
-                inlineStatButton(
-                    value: "\(metrics.gateTrips)",
-                    label: "自动断流",
-                    selected: activeFilter == .trips
-                ) { toggleFilter(.trips) }
-
-                statDivider
-
-                inlineStatButton(
-                    value: "\(metrics.leaksBlocked)",
-                    label: "拦截泄露",
-                    selected: activeFilter == .leaks
-                ) { toggleFilter(.leaks) }
-
-                statDivider
-
-                inlineStatButton(
-                    value: recoveryDisplayValue,
-                    label: "平均恢复",
-                    selected: false
-                ) { toggleFilter(.trips) }
-
-                statDivider
-
-                if metrics.telemetryBlocked > 0 {
-                    inlineStatButton(
-                        value: "\(metrics.telemetryBlocked)",
-                        label: "拦截遥测",
-                        selected: false
-                    ) { toggleFilter(.leaks) }
-                } else {
-                    inlineStatButton(
-                        value: "\(metrics.purityChanges)",
-                        label: "纯净变化",
-                        selected: activeFilter == .env
-                    ) { toggleFilter(.env) }
-                }
-            }
-            .padding(.top, 2)
+            commandBar
+            kpiGrid
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var commandBar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 10) {
+                statusAndTenureBadge
+                Spacer(minLength: 8)
+                galleryShortcutPill
+                scopeToggle
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    statusAndTenureBadge
+                    Spacer(minLength: 4)
+                    scopeToggle
+                }
+                galleryShortcutPill
+            }
+        }
+    }
+
+    private var kpiGrid: some View {
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 4 : 2)
+        let dailyAvg = metrics.protections / UInt64(scope == .week ? 7 : 30)
+        let leakShareText: String = {
+            guard metrics.protections > 0 else { return "暂无拦截" }
+            let pct = Int((Double(metrics.leaksBlocked) / Double(metrics.protections) * 100.0).rounded())
+            return "占总防护 \(pct)%"
+        }()
+        let tripSubText: String = {
+            if metrics.telemetryBlocked > 0 { return "同步拦遥测 \(metrics.telemetryBlocked)" }
+            return metrics.wakeTrips > 0 ? "另有睡眠暂停 \(metrics.wakeTrips)" : "零误断守护"
+        }()
+        let recoverySubText: String = {
+            if let fast = recovery.fastest { return "最快 \(ShieldTimelineRow.durationText(fast))复原" }
+            return "暂无复原样本"
+        }()
+
+        return LazyVGrid(columns: cols, spacing: 12) {
+            CommercialKpiCard(
+                title: scope == .week ? "本周防护" : "近 30 天防护",
+                value: formatNumber(metrics.protections),
+                unit: "次",
+                subtitle: metrics.protections > 0 ? "日均约 \(formatNumber(max(1, dailyAvg))) 次" : "持续平稳守护",
+                delta: deltas.protections,
+                deltaPositiveIsGood: false,
+                sparkline: sparks.protections,
+                tint: palette.claudeSpark,
+                selected: activeFilter == .all && false,
+                palette: palette
+            ) {
+                withAnimation(ShieldMotion.snappySpring) { activeFilter = .all }
+            }
+
+            CommercialKpiCard(
+                title: "自动断流",
+                value: formatNumber(metrics.gateTrips),
+                unit: "次",
+                subtitle: tripSubText,
+                delta: deltas.trips,
+                deltaPositiveIsGood: false,
+                sparkline: sparks.trips,
+                tint: palette.warnAmber,
+                selected: activeFilter == .trips,
+                palette: palette
+            ) { toggleFilter(.trips) }
+
+            CommercialKpiCard(
+                title: "拦截泄露",
+                value: formatNumber(metrics.leaksBlocked),
+                unit: "次",
+                subtitle: leakShareText,
+                delta: deltas.leaks,
+                deltaPositiveIsGood: false,
+                sparkline: sparks.leaks,
+                tint: palette.safeGreen,
+                selected: activeFilter == .leaks,
+                palette: palette
+            ) { toggleFilter(.leaks) }
+
+            CommercialKpiCard(
+                title: "平均恢复",
+                value: recoveryDisplayValue,
+                unit: nil,
+                subtitle: recoverySubText,
+                delta: nil,
+                deltaPositiveIsGood: true,
+                sparkline: sparks.restoreAvg,
+                tint: palette.titaniumAccent,
+                selected: false,
+                palette: palette
+            ) { toggleFilter(.trips) }
+        }
+    }
+
+    private var galleryShortcutPill: some View {
+        let hovered = galleryHover.value
+        return Button {
+            ShieldSoundEngine.shared.play(.softTap)
+            onOpenGallery()
+        } label: {
+            HStack(spacing: 8) {
+                GuardianCardArtworkLayer(level: wornEdition.level)
+                    .frame(width: 28, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.6)
+                    )
+
+                HStack(spacing: 4) {
+                    Text(wornEdition.title)
+                        .font(ShieldType.captionSemibold)
+                        .foregroundColor(palette.inkPrimary)
+                    Text("· 第\(snapshot.tier.level)级")
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(palette.subtleLabelColor)
+                        .monospacedDigit()
+                }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(hovered ? palette.inkPrimary : palette.subtleLabelColor)
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 10)
+            .frame(height: 30)
+            .background(
+                Capsule()
+                    .fill(hovered ? palette.cardSurfaceHover : palette.cardSurface)
+                    .shadow(color: palette.cardShadow, radius: hovered ? 5 : 2.5, y: 1)
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(hovered ? palette.borderHover : palette.cardBorder, lineWidth: 0.85)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
+        .onHover { h in withAnimation(ShieldMotion.hoverEase) { galleryHover.value = h } }
+        .help("前往「九景藏馆」查看 3D 身份卡与守护里程碑")
     }
 
     private var scopeToggle: some View {
@@ -150,7 +176,7 @@ struct GuardianHeroBanner: View {
             items: EventsTimeScope.allCases.map { .init(id: $0, title: $0.title) },
             selection: scope,
             fullWidth: false,
-            height: 26,
+            height: 28,
             palette: palette
         ) { scope = $0 }
         .fixedSize(horizontal: true, vertical: false)
@@ -176,7 +202,6 @@ struct GuardianHeroBanner: View {
         }()
 
         return HStack(spacing: 0) {
-            // Left chamber: live gate state with soft concentric radar beacon
             HStack(spacing: 6) {
                 ZStack {
                     if shouldPulse {
@@ -200,7 +225,6 @@ struct GuardianHeroBanner: View {
             .padding(.leading, 9.5)
             .padding(.trailing, hasTenure ? 9 : 11)
 
-            // Right chamber: elevated porcelain inlay displaying honest cumulative guarded days
             if hasTenure {
                 HStack(spacing: 4.5) {
                     Image(systemName: "checkmark.shield.fill")
@@ -287,103 +311,164 @@ struct GuardianHeroBanner: View {
         }
     }
 
-    private var statDivider: some View {
-        Rectangle()
-            .fill(palette.dividerColor)
-            .frame(width: 1, height: 28)
-            .padding(.horizontal, 6)
+    private func formatNumber(_ value: UInt64) -> String {
+        Self.numFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
-    private func inlineStatButton(value: String, label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private static let numFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f
+    }()
+}
+
+private struct CommercialKpiCard: View {
+    let title: String
+    let value: String
+    let unit: String?
+    let subtitle: String
+    let delta: GuardianPeriodDelta?
+    let deltaPositiveIsGood: Bool
+    let sparkline: [Double]
+    let tint: Color
+    let selected: Bool
+    let palette: ShieldPalette
+    let action: () -> Void
+
+    @StateObject private var hover = LocalState(false)
+
+    var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(value)
-                    .font(ShieldType.kpiMedium)
-                    .foregroundColor(selected ? palette.claudeSpark : palette.inkPrimary)
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-                Text(label)
-                    .font(ShieldType.captionRegular)
-                    .foregroundColor(selected ? palette.claudeSpark : palette.subtleLabelColor)
-                    .lineLimit(1)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 6) {
+                    Circle()
+                        .fill(tint)
+                        .frame(width: 6, height: 6)
+                    Text(title)
+                        .font(ShieldType.captionMedium)
+                        .foregroundColor(selected ? tint : palette.labelColor)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let text = delta?.badgeText {
+                        deltaBadge(text: text, delta: delta!)
+                    }
+                }
+
+                HStack(alignment: .lastTextBaseline, spacing: 4) {
+                    Text(value)
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .foregroundColor(palette.inkPrimary)
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                    if let unit {
+                        Text(unit)
+                            .font(ShieldType.captionMedium)
+                            .foregroundColor(palette.subtleLabelColor)
+                    }
+                }
+
+                HStack(alignment: .bottom, spacing: 8) {
+                    Text(subtitle)
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(palette.subtleLabelColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 4)
+                    MiniSparklineCanvas(values: sparkline, tint: tint, isDark: palette.isDark)
+                        .frame(width: 68, height: 24)
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+            .background(
+                ZStack(alignment: .top) {
+                    RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous)
+                        .fill(selected ? tint.opacity(palette.isDark ? 0.12 : 0.06) : (hover.value ? palette.cardSurfaceHover : palette.cardSurface))
+                        .shadow(color: palette.cardShadow, radius: hover.value ? 8 : 5, y: 2)
+                    if palette.isGlassActive && !selected {
+                        RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous)
+                            .fill(palette.cardGlassSheen)
+                    }
+                }
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous)
+                    .strokeBorder(
+                        selected
+                            ? AnyShapeStyle(tint.opacity(palette.isDark ? 0.55 : 0.45))
+                            : (hover.value ? AnyShapeStyle(palette.borderHover) : AnyShapeStyle(palette.cardBorder)),
+                        lineWidth: selected ? 1.2 : 0.9
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: ShieldRadius.card, style: .continuous))
         }
-        .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
+        .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.015))
+        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
     }
 
-
-    private var promotionRoadStrip: some View {
-        let curLevel = snapshot.tier.level
-        let progressText: String = {
-            if let rem = snapshot.tier.remaining, let next = snapshot.tier.nextTitle {
-                return "\(snapshot.tier.power) 分 · 再得 \(rem) 分解锁「\(next)」"
-            }
-            return "\(snapshot.tier.power) 分 · 已集齐"
+    private func deltaBadge(text: String, delta: GuardianPeriodDelta) -> some View {
+        let color: Color = {
+            if !delta.isUp && !delta.isDown { return palette.subtleLabelColor }
+            let good = deltaPositiveIsGood ? delta.isUp : delta.isDown
+            return good ? palette.safeGreen : palette.warnAmber
         }()
+        return Text(text)
+            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+            .foregroundColor(color)
+            .padding(.horizontal, 6)
+            .frame(height: 18)
+            .background(Capsule().fill(color.opacity(palette.isDark ? 0.16 : 0.10)))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+}
 
-        return VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .center) {
-                Text("九景 · 第 \(curLevel) 级")
-                    .font(ShieldType.body2Semibold)
-                    .foregroundColor(palette.inkPrimary)
+private struct MiniSparklineCanvas: View {
+    let values: [Double]
+    let tint: Color
+    let isDark: Bool
 
-                Text(progressText)
-                    .font(ShieldType.captionRegular)
-                    .foregroundColor(palette.subtleLabelColor)
-                    .monospacedDigit()
-
-                Spacer(minLength: 8)
-
-                Button {
-                    onOpenPromotion(curLevel)
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("打开卡册")
-                            .font(ShieldType.captionSemibold)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundColor(roadHover.value ? palette.inkPrimary : palette.labelColor)
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .background(
-                        Capsule().fill(roadHover.value ? palette.recessedHover : palette.recessedTray)
-                    )
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(ShieldTonalPressStyle())
-                .onHover { h in withAnimation(ShieldMotion.hoverEase) { roadHover.value = h } }
+    var body: some View {
+        Canvas { ctx, size in
+            let pts = values.count >= 2 ? values : [0, 0]
+            let maxV = pts.max() ?? 0
+            let w = size.width
+            let h = size.height
+            let padY: CGFloat = 3
+            let usableH = max(2, h - padY * 2)
+            let coords: [CGPoint] = pts.enumerated().map { idx, val in
+                let x = w * CGFloat(idx) / CGFloat(max(1, pts.count - 1))
+                let norm = maxV > 0 ? CGFloat(val / maxV) : 0
+                let y = h - padY - usableH * norm
+                return CGPoint(x: x, y: y)
             }
-
-            HStack(spacing: 7) {
-                ForEach(GuardianRankEdition.all) { item in
-                    let unlocked = item.level <= curLevel
-                    Button {
-                        onOpenPromotion(item.level)
-                    } label: {
-                        GuardianCardArtworkLayer(level: item.level)
-                            .aspectRatio(1.6, contentMode: .fit)
-                            .saturation(unlocked ? 1 : 0.25)
-                            .overlay {
-                                if !unlocked {
-                                    ZStack {
-                                        Color.black.opacity(0.36)
-                                        Image(systemName: "lock.fill").foregroundColor(.white)
-                                    }
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7)
-                                .strokeBorder(item.level == wornEdition.level ? palette.inkPrimary : .clear, lineWidth: 2))
-                    }
-                    .buttonStyle(ShieldTonalPressStyle())
-                    .accessibilityLabel(item.title + (unlocked ? "，已解锁" : "，未解锁"))
-                    .help(item.title + (unlocked ? "" : " · \(item.minPower) 分解锁"))
-                }
+            let line = SmoothChartPath.monotoneCurve(through: coords)
+            var area = line
+            if let last = coords.last, let first = coords.first {
+                area.addLine(to: CGPoint(x: last.x, y: h))
+                area.addLine(to: CGPoint(x: first.x, y: h))
+                area.closeSubpath()
+            }
+            ctx.fill(
+                area,
+                with: .linearGradient(
+                    Gradient(colors: [tint.opacity(isDark ? 0.30 : 0.22), tint.opacity(0.01)]),
+                    startPoint: CGPoint(x: 0, y: 0),
+                    endPoint: CGPoint(x: 0, y: h)
+                )
+            )
+            ctx.stroke(
+                line,
+                with: .color(maxV > 0 ? tint : tint.opacity(0.35)),
+                style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round)
+            )
+            if maxV > 0, let end = coords.last {
+                ctx.fill(Path(ellipseIn: CGRect(x: end.x - 2.3, y: end.y - 2.3, width: 4.6, height: 4.6)), with: .color(tint))
             }
         }
+        .allowsHitTesting(false)
     }
 }

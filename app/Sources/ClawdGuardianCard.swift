@@ -357,52 +357,38 @@ struct GuardianIdCardView: View {
     let holderLabel: String
     var isLocked: Bool = false
     var cardWidth: CGFloat = 294
-    var onTap: (() -> Void)? = nil
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var hoverNorm = LocalState<CGPoint>(.zero)
-    @StateObject private var hovering = LocalState(false)
+    var nx: CGFloat = -0.25
+    var ny: CGFloat = -0.25
+    var hovering: Bool = false
+    var animateSheen: Bool = false
 
     private var cardHeight: CGFloat { round(cardWidth * 0.625) }
     private var finish: GuardianCardFinish { GuardianCardFinish.forLevel(edition.level) }
+    private var corner: CGFloat { cardWidth >= 320 ? 18 : 16 }
 
     var body: some View {
-        Group {
-            if let onTap {
-                Button(action: onTap) { cardVisual }
-                    .buttonStyle(.plain)
-            } else {
-                cardVisual
-            }
-        }
-    }
+        let px = hovering ? nx : 0
+        let py = hovering ? ny : 0
+        let mutedInk = Color.white.opacity(0.90)
 
-    private var cardVisual: some View {
-        let nx = hovering.value ? hoverNorm.value.x : -0.25
-        let ny = hovering.value ? hoverNorm.value.y : -0.25
-        let mutedInk = Color.white.opacity(0.88)
-        let corner: CGFloat = cardWidth >= 320 ? 18 : 16
-
-        return ZStack {
+        ZStack {
             RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: finish.bgGradient,
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(LinearGradient(colors: finish.bgGradient, startPoint: .topLeading, endPoint: .bottomTrailing))
 
+            // Layer 0: Artwork with subtle counter-parallax depth
             GuardianCardArtworkLayer(level: edition.level)
+                .scaleEffect(1.045)
+                .offset(x: -px * 4.2, y: -py * 3.0)
                 .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
                 .allowsHitTesting(false)
 
+            // Layer 1: Bespoke nine-scene optical sheen + diagonal specular foil
             GuardianCardSheen(
                 level: edition.level,
                 nx: nx,
                 ny: ny,
-                hovering: hovering.value,
-                animate: hovering.value && !reduceMotion
+                hovering: hovering,
+                animate: animateSheen
             )
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             .allowsHitTesting(false)
@@ -412,27 +398,28 @@ struct GuardianIdCardView: View {
                                startPoint: UnitPoint(x: 0.27, y: 0.5),
                                endPoint: UnitPoint(x: 0.62, y: 0.5))
             } else {
-                LinearGradient(colors: [.black.opacity(0.56), .black.opacity(0.24), .clear],
+                LinearGradient(colors: [.black.opacity(0.56), .black.opacity(0.22), .clear],
                                startPoint: .leading, endPoint: .trailing)
             }
             LinearGradient(colors: [.clear, .black.opacity(0.58)],
                            startPoint: UnitPoint(x: 0.5, y: 0.70), endPoint: .bottom)
 
+            // Layer 2: Embossed foreground typography & seal with forward parallax
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     Text(edition.sealGlyph)
                         .font(.custom("Songti SC", size: 12).weight(.heavy))
                         .frame(width: 19, height: 21)
                         .background(GuardianCardFinish.sealVermilion)
-                        .overlay(Rectangle().inset(by: 1.5).stroke(.white.opacity(0.6), lineWidth: 0.6))
+                        .overlay(Rectangle().inset(by: 1.5).stroke(.white.opacity(0.62), lineWidth: 0.6))
                     Text("CLAUDE SHIELD")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .tracking(1.5)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .tracking(1.6)
                 }
                 Spacer()
                 Text(edition.title)
-                    .font(.custom("Songti SC", size: cardWidth * 0.083).weight(.bold))
-                    .tracking(2)
+                    .font(.custom("Songti SC", size: cardWidth * 0.084).weight(.bold))
+                    .tracking(2.2)
                     .foregroundColor(.white)
                 Text(edition.realm.name + "   /   " + edition.editionName)
                     .font(.system(size: 12, weight: .medium))
@@ -451,42 +438,73 @@ struct GuardianIdCardView: View {
                 .font(.system(size: 12, weight: .medium))
             }
             .foregroundColor(mutedInk)
-            .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
+            .offset(x: px * 3.4, y: py * 2.4)
+            .shadow(color: .black.opacity(0.62), radius: 3.5, x: -px * 2.2, y: 1.2 - py * 1.5)
             .padding(.horizontal, cardWidth >= 320 ? 22 : 19)
             .padding(.vertical, cardWidth >= 320 ? 18 : 16)
         }
         .frame(width: cardWidth, height: cardHeight)
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(hovering.value ? 0.52 : 0.24),
-                            finish.rimAccent.opacity(hovering.value ? 0.65 : 0.34),
-                            Color.white.opacity(0.08)
-                        ],
-                        startPoint: UnitPoint(x: 0.5 + nx * 0.5, y: 0.0),
-                        endPoint: UnitPoint(x: 0.5 - nx * 0.5, y: 1.0)
-                    ),
-                    lineWidth: hovering.value ? 1.3 : 0.95
-                )
+    }
+}
+
+struct GuardianFlipCard3D: View {
+    let edition: GuardianRankEdition
+    let serialText: String
+    let holderLabel: String
+    let unlocked: Bool
+    let guardedDays: Int
+    let power30d: Int
+    @Binding var isFlipped: Bool
+    var cardWidth: CGFloat = 388
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var hoverNorm = LocalState<CGPoint>(.zero)
+    @StateObject private var hovering = LocalState(false)
+    @StateObject private var dragAngle = LocalState<CGSize>(.zero)
+    @StateObject private var dragging = LocalState(false)
+    @StateObject private var flipAngle = LocalState<Double>(0)
+
+    private var cardHeight: CGFloat { round(cardWidth * 0.625) }
+    private var finish: GuardianCardFinish { GuardianCardFinish.forLevel(edition.level) }
+    private var corner: CGFloat { cardWidth >= 320 ? 18 : 16 }
+
+    var body: some View {
+        let baseNx = hovering.value ? hoverNorm.value.x : -0.22
+        let baseNy = hovering.value ? hoverNorm.value.y : -0.22
+        let dragNx = max(-1, min(1, dragAngle.value.width / 22.0))
+        let dragNy = max(-1, min(1, dragAngle.value.height / 18.0))
+        let effNx = dragging.value ? dragNx : baseNx
+        let effNy = dragging.value ? dragNy : baseNy
+        let activeInteract = hovering.value || dragging.value
+        let pitch: Double = reduceMotion ? 0 : (dragging.value ? Double(-dragAngle.value.height) : (hovering.value ? Double(-baseNy) * 10.0 : 0))
+        let yaw: Double = reduceMotion ? 0 : (dragging.value ? Double(dragAngle.value.width) : (hovering.value ? Double(baseNx) * 11.0 : 0))
+
+        Card3DFlipStage(
+            flipAngle: reduceMotion ? (isFlipped ? 180 : 0) : flipAngle.value,
+            edition: edition,
+            serialText: serialText,
+            holderLabel: holderLabel,
+            unlocked: unlocked,
+            guardedDays: guardedDays,
+            power30d: power30d,
+            cardWidth: cardWidth,
+            cardHeight: cardHeight,
+            corner: corner,
+            finish: finish,
+            nx: effNx,
+            ny: effNy,
+            hovering: activeInteract,
+            animateSheen: activeInteract && !reduceMotion,
+            reduceMotion: reduceMotion
         )
-        .background(
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .fill(finish.bgGradient.first ?? .black)
-                .shadow(
-                    color: (hovering.value ? finish.foilPrimary : Color.black).opacity(hovering.value ? 0.28 : 0.18),
-                    radius: hovering.value ? 24 : 13,
-                    x: CGFloat(nx) * -6,
-                    y: hovering.value ? 13 : 7
-                )
-        )
-        .scaleEffect((hovering.value && !reduceMotion) ? 1.022 : 1.0)
-        .rotation3DEffect(.degrees((hovering.value && !reduceMotion) ? Double(-ny) * 3 : 0), axis: (x: 1, y: 0, z: 0), perspective: 0.48)
-        .rotation3DEffect(.degrees((hovering.value && !reduceMotion) ? Double(nx) * 4 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.48)
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78), value: hovering.value)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hoverNorm.value)
+        .rotation3DEffect(.degrees(pitch), axis: (x: 1, y: 0, z: 0), perspective: 0.42)
+        .rotation3DEffect(.degrees(yaw), axis: (x: 0, y: 1, z: 0), perspective: 0.42)
+        .scaleEffect((activeInteract && !reduceMotion) ? (dragging.value ? 1.032 : 1.022) : 1.0)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78), value: hovering.value)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: hoverNorm.value)
+        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.72), value: dragging.value)
+        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.80), value: dragAngle.value)
         .contentShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .onContinuousHover { phase in
             switch phase {
@@ -497,7 +515,7 @@ struct GuardianIdCardView: View {
                 }
                 let x = max(-1, min(1, (loc.x / max(1, cardWidth)) * 2 - 1))
                 let y = max(-1, min(1, (loc.y / max(1, cardHeight)) * 2 - 1))
-                if abs(x - hoverNorm.value.x) > 0.018 || abs(y - hoverNorm.value.y) > 0.018 {
+                if abs(x - hoverNorm.value.x) > 0.015 || abs(y - hoverNorm.value.y) > 0.015 {
                     hoverNorm.value = CGPoint(x: x, y: y)
                 }
                 if !hovering.value { hovering.value = true }
@@ -506,5 +524,166 @@ struct GuardianIdCardView: View {
                 hoverNorm.value = .zero
             }
         }
+        // Combined click-to-flip and free 3D drag inspection.
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { val in
+                    let dist = hypot(val.translation.width, val.translation.height)
+                    if dist > 6, !reduceMotion {
+                        dragging.value = true
+                        let clampedW = max(-24, min(24, val.translation.width * 0.20))
+                        let clampedH = max(-18, min(18, val.translation.height * 0.18))
+                        dragAngle.value = CGSize(width: clampedW, height: clampedH)
+                    }
+                }
+                .onEnded { val in
+                    let dist = hypot(val.translation.width, val.translation.height)
+                    if dragging.value {
+                        dragging.value = false
+                        dragAngle.value = .zero
+                    } else if dist <= 6 {
+                        ShieldSoundEngine.shared.play(.softTap)
+                        isFlipped.toggle()
+                    }
+                }
+        )
+        .onAppear {
+            flipAngle.value = isFlipped ? 180 : 0
+        }
+        .onChange(of: isFlipped) { flipped in
+            if reduceMotion {
+                flipAngle.value = flipped ? 180 : 0
+            } else {
+                withAnimation(.spring(response: 0.56, dampingFraction: 0.78)) {
+                    flipAngle.value = flipped ? 180 : 0
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isFlipped ? "\(edition.title) 卡背" : "\(edition.title) 正面")
+        .accessibilityHint("点击翻面，拖动可 3D 旋转检视")
+    }
+}
+
+private struct Card3DFlipStage: View, Animatable {
+    var flipAngle: Double
+    let edition: GuardianRankEdition
+    let serialText: String
+    let holderLabel: String
+    let unlocked: Bool
+    let guardedDays: Int
+    let power30d: Int
+    let cardWidth: CGFloat
+    let cardHeight: CGFloat
+    let corner: CGFloat
+    let finish: GuardianCardFinish
+    let nx: CGFloat
+    let ny: CGFloat
+    let hovering: Bool
+    let animateSheen: Bool
+    let reduceMotion: Bool
+
+    var animatableData: Double {
+        get { flipAngle }
+        set { flipAngle = newValue }
+    }
+
+    var body: some View {
+        let clamped = max(0, min(180, flipAngle))
+        let showBack = clamped >= 90
+        let faceRotation = showBack ? (clamped - 180) : clamped
+        let flipMidIntensity = sin(clamped * .pi / 180.0)
+        let sweepOffset = CGFloat((clamped / 180.0) * 2.0 - 1.0)
+        let glareShift = hovering ? nx * 0.48 : sweepOffset * 0.75
+
+        ZStack {
+            if showBack {
+                GuardianCardReverse(
+                    edition: edition,
+                    unlocked: unlocked,
+                    serial: serialText,
+                    guardedDays: guardedDays,
+                    power30d: power30d,
+                    nx: nx,
+                    ny: ny,
+                    hovering: hovering,
+                    cardWidth: cardWidth
+                )
+            } else {
+                GuardianIdCardView(
+                    edition: edition,
+                    serialText: serialText,
+                    holderLabel: holderLabel,
+                    isLocked: !unlocked,
+                    cardWidth: cardWidth,
+                    nx: nx,
+                    ny: ny,
+                    hovering: hovering,
+                    animateSheen: animateSheen
+                )
+            }
+
+            // Holographic diagonal specular glare band (responds to tilt & mid-flip flash)
+            if !reduceMotion {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: Color.white.opacity((hovering ? 0.14 : 0.0) + flipMidIntensity * 0.28), location: 0.44),
+                        .init(color: finish.foilPrimary.opacity((hovering ? 0.22 : 0.0) + flipMidIntensity * 0.34), location: 0.50),
+                        .init(color: Color.white.opacity((hovering ? 0.10 : 0.0) + flipMidIntensity * 0.22), location: 0.56),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: UnitPoint(x: 0.1 + glareShift, y: 0.0),
+                    endPoint: UnitPoint(x: 0.9 + glareShift, y: 1.0)
+                )
+                .blendMode(.plusLighter)
+                .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+                .allowsHitTesting(false)
+            }
+
+            // Machined metallic / jade double beveled edge
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(hovering ? 0.65 : 0.30),
+                            finish.rimAccent.opacity(hovering ? 0.85 : 0.45),
+                            finish.foilPrimary.opacity(hovering ? 0.50 : 0.22),
+                            Color.white.opacity(0.12)
+                        ],
+                        startPoint: UnitPoint(x: 0.5 + nx * 0.55, y: 0.0),
+                        endPoint: UnitPoint(x: 0.5 - nx * 0.55, y: 1.0)
+                    ),
+                    lineWidth: hovering ? 1.5 : 1.1
+                )
+                .allowsHitTesting(false)
+
+            RoundedRectangle(cornerRadius: max(10, corner - 1.5), style: .continuous)
+                .inset(by: 1.5)
+                .strokeBorder(Color.white.opacity(hovering ? 0.22 : 0.08), lineWidth: 0.55)
+                .allowsHitTesting(false)
+        }
+        .frame(width: cardWidth, height: cardHeight)
+        .background(
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(Color.black.opacity(0.45))
+                .shadow(
+                    color: finish.foilPrimary.opacity(hovering ? 0.34 : 0.18),
+                    radius: hovering ? 32 : 18,
+                    x: CGFloat(-nx) * 10,
+                    y: hovering ? 16 : 10
+                )
+                .shadow(
+                    color: Color.black.opacity(0.55),
+                    radius: 22 + CGFloat(flipMidIntensity) * 14,
+                    x: CGFloat(-nx) * 6,
+                    y: 14 + CGFloat(flipMidIntensity) * 8
+                )
+        )
+        .rotation3DEffect(
+            .degrees(reduceMotion ? 0 : faceRotation),
+            axis: (x: 0, y: 1, z: 0),
+            perspective: 0.42
+        )
     }
 }

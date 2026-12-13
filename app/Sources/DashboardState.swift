@@ -288,12 +288,13 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
     case browser
     case purity
     case events
+    case gallery
     case settings
 
     var id: String { rawValue }
 
     static let primarySections: [ShieldDashboardSection] = [.radar, .spaces, .browser]
-    static let utilitySections: [ShieldDashboardSection] = [.purity, .events, .settings]
+    static let utilitySections: [ShieldDashboardSection] = [.purity, .events, .gallery, .settings]
 
     var title: String {
         switch self {
@@ -302,6 +303,7 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
         case .browser: return "隔离浏览器"
         case .purity: return "网络体检"
         case .events: return "防护记录"
+        case .gallery: return "九景藏馆"
         case .settings: return "系统设置"
         }
     }
@@ -313,6 +315,7 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
         case .browser: return "globe"
         case .purity: return "sparkle.magnifyingglass"
         case .events: return "clock.arrow.circlepath"
+        case .gallery: return "sparkles.rectangle.stack"
         case .settings: return "gearshape"
         }
     }
@@ -323,7 +326,8 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
         case .spaces: return "多账号隔离与出口绑定"
         case .browser: return "固定身份 · 独立访问"
         case .purity: return "IP 纯净度与防泄露"
-        case .events: return "自动保护时间线"
+        case .events: return "防护趋势与事件分析"
+        case .gallery: return "3D 守护身份卡与里程碑"
         case .settings: return "自动防护与系统防火墙"
         }
     }

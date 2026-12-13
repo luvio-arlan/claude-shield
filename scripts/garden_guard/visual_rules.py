@@ -37,5 +37,5 @@ def check_desktop_visuals(errors: list[str]) -> None:
     console = (win / "components/console/DashboardConsoleView.tsx").read_text(encoding="utf-8")
     swift_items = re.findall(r'case \.(\w+): return "([^"]+)"', nav.partition("var icon:")[0])
     ts_items = re.findall(r'id: "(\w+)", title: "([^"]+)", icon:', console.partition("const ALL_SECTIONS")[0])
-    if len(swift_items) != 6 or swift_items != ts_items or any(len(title) > 6 for _, title in swift_items):
-        errors.append(fail("CONSOLE_NAV", "Sidebar labels or order differ.", "Keep six short single-line destinations in identical order."))
+    if len(swift_items) != 7 or swift_items != ts_items or any(len(title) > 6 for _, title in swift_items):
+        errors.append(fail("CONSOLE_NAV", "Sidebar labels or order differ.", "Keep seven short single-line destinations in identical order."))

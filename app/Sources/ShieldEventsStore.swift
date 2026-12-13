@@ -18,6 +18,7 @@ final class ShieldEventsStore: ObservableObject {
     @Published private(set) var hasLoaded = false
     /// What each `patrol_result` row found, keyed by the event's timestamp (local patrol-history.jsonl).
     @Published private(set) var patrolDetails: [Int64: PatrolDigest] = [:]
+    @Published private(set) var patrolHistory: [PatrolDigest] = []
     @Published var weeklyDigestEnabled: Bool {
         didSet { UserDefaults.standard.set(weeklyDigestEnabled, forKey: Self.digestKey) }
     }
@@ -48,12 +49,13 @@ final class ShieldEventsStore: ObservableObject {
     func refreshSummary(checkDigest: Bool = false) {
         let currentEvents = events
         let currentDetails = patrolDetails
+        let currentHistory = patrolHistory
         let gen = snapshotGeneration
         Task.detached(priority: .utility) {
             let s = CoreWorkerClient.shared.fetchWeeklyEventSummary()
             let now = Date()
             let rebuilt: GuardianBoardSnapshot? = s.map {
-                GuardianBoardSnapshot.build(events: PatrolDigest.normalize(currentEvents, details: currentDetails), summary: $0, now: now)
+                GuardianBoardSnapshot.build(events: PatrolDigest.normalize(currentEvents, details: currentDetails), summary: $0, patrolHistory: currentHistory, now: now)
             }
             await MainActor.run {
                 let store = ShieldEventsStore.shared
@@ -80,6 +82,7 @@ final class ShieldEventsStore: ObservableObject {
         let fallbackEvents = events
         let prevSummary = summary
         let prevDetails = patrolDetails
+        let prevHistory = patrolHistory
         let prevHour = lastSnapshotHour
         let hadLoaded = hasLoaded
         snapshotGeneration &+= 1
@@ -94,14 +97,16 @@ final class ShieldEventsStore: ObservableObject {
             let now = Date()
             let curHour = Int64(now.timeIntervalSince1970) / 3600
             let changed = details != prevDetails
+                || history != prevHistory
                 || (list != nil && list != fallbackEvents)
                 || (s != nil && s != prevSummary)
             let nextBoard: GuardianBoardSnapshot? = (changed || !hadLoaded || curHour != prevHour)
-                ? GuardianBoardSnapshot.build(events: PatrolDigest.normalize(effectiveEvents, details: details), summary: effectiveSummary, now: now)
+                ? GuardianBoardSnapshot.build(events: PatrolDigest.normalize(effectiveEvents, details: details), summary: effectiveSummary, patrolHistory: history, now: now)
                 : nil
             await MainActor.run {
                 let store = ShieldEventsStore.shared
                 if details != store.patrolDetails { store.patrolDetails = details }
+                if history != store.patrolHistory { store.patrolHistory = history }
                 if let list, list != store.events { store.events = list }
                 if let s, s != store.summary { store.summary = s }
                 if let nextBoard, store.snapshotGeneration == gen {
@@ -128,9 +133,10 @@ final class ShieldEventsStore: ObservableObject {
         let gen = snapshotGeneration
         let evs = events
         let dets = patrolDetails
+        let hist = patrolHistory
         let sum = summary
         Task.detached(priority: .utility) {
-            let next = GuardianBoardSnapshot.build(events: PatrolDigest.normalize(evs, details: dets), summary: sum, now: now)
+            let next = GuardianBoardSnapshot.build(events: PatrolDigest.normalize(evs, details: dets), summary: sum, patrolHistory: hist, now: now)
             await MainActor.run {
                 let store = ShieldEventsStore.shared
                 guard store.snapshotGeneration == gen, next != store.boardSnapshot else { return }
@@ -332,14 +338,13 @@ extension ShieldEventModel {
 /// One patrol run from the local `patrol-history.jsonl` (never leaves the Mac).
 struct PatrolDigest: Equatable, Sendable {
     let ts: Int64
-    /// Real findings only (an unmeasurable network produces none).
     let alerts: [String]
     let autoHealed: [String]
-    /// The network could not be measured at all (Mac asleep / proxy not up): nothing was judged.
     let offline: Bool
+    let purityScore: Int?
+    let grade: String?
 
     static let offlineNote = "巡检时连不上网络（电脑在睡眠或代理没开），这次没有检测，也没有做任何处理"
-    /// Findings older builds derived from an unreachable network (all of them meant "no network").
     private static let legacyOfflinePrefixes = ["出口地区", "出口 IP 漂移", "DNS 泄露探测未完成", "IP 纯净度评分偏低", "目标时区"]
 
     private struct Line: Decodable {
@@ -352,6 +357,8 @@ struct PatrolDigest: Equatable, Sendable {
         let auto_healed: [String]
         let status: String?
         let unix_ts: Int64?
+        let purity_score: Int?
+        let grade: String?
         let purity: Purity
     }
 
@@ -389,7 +396,9 @@ struct PatrolDigest: Equatable, Sendable {
             let alerts = line.alerts.filter { a in
                 a != offlineNote && !(offline && legacyOfflinePrefixes.contains { a.hasPrefix($0) })
             }
-            return PatrolDigest(ts: ts, alerts: alerts, autoHealed: line.auto_healed, offline: offline)
+            let score = offline ? nil : line.purity_score.flatMap { (1...100).contains($0) ? $0 : nil }
+            let grade = offline ? nil : line.grade.flatMap { $0.isEmpty ? nil : $0 }
+            return PatrolDigest(ts: ts, alerts: alerts, autoHealed: line.auto_healed, offline: offline, purityScore: score, grade: grade)
         }
         if let mtime {
             HistoryCache.shared.lock.withLock {

@@ -588,7 +588,7 @@ export interface PurifyExecutionReport {
 
 export type ShieldTone = "good" | "warn" | "danger" | "info" | "neutral";
 export type ThemePreference = "system" | "light" | "dark";
-export type DashboardSection = "radar" | "spaces" | "browser" | "purity" | "events" | "settings";
+export type DashboardSection = "radar" | "spaces" | "browser" | "purity" | "events" | "gallery" | "settings";
 export type WindowSurface = "console" | "popover" | "tray-menu" | "launch-guard";
 export type NetworkPhase = "steady" | "settling" | "offline" | "retrying";
 

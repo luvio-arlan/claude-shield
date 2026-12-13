@@ -11,7 +11,7 @@ from .common import *  # noqa: F401,F403
 # window-drag safety, plain commercial copy, and no manual gate controls.
 CONSOLE_UI_FILES = {
     "ClawdGuardianCard.swift",
-    "GuardianPromotionSheet.swift",
+    "GuardianCardReverse.swift",
     "SpaceEditorSheet.swift",
     "SpacePurifySheet.swift",
     "SpacePurifyVisuals.swift",

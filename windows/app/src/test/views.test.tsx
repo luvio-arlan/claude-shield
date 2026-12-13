@@ -3,6 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "@/App";
 import { parseSurfaceRoute } from "@/state/routing";
+import { buildGuardianBoardSnapshot } from "@/state/eventsAnalytics";
 import { PurifyHonestChecklist } from "@/components/modals/SpacePurifyVisuals";
 import { LaunchGuardView } from "@/components/modals/LaunchGuardView";
 import { AppUpdateView } from "@/components/modals/AppUpdateView";
@@ -15,6 +16,11 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     expect(parseSurfaceRoute("?view=popover", "")).toEqual({ surface: "popover", section: "radar", firstRun: false });
     expect(parseSurfaceRoute("?view=tray-menu", "")).toEqual({ surface: "tray-menu", section: "radar", firstRun: false });
     expect(parseSurfaceRoute("?view=launch-guard", "")).toEqual({ surface: "launch-guard", section: "radar", firstRun: false });
+    expect(parseSurfaceRoute("?view=console&section=gallery", "")).toEqual({
+      surface: "console",
+      section: "gallery",
+      firstRun: false,
+    });
     expect(parseSurfaceRoute("?view=console&section=purity&firstRun=1", "")).toEqual({
       surface: "console",
       section: "purity",
@@ -41,7 +47,7 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     expect(lg.launchGuardContext?.gateOK).toBe(false);
   });
 
-  it("renders the Studio Console with all 6 navigation sections and switches tabs", async () => {
+  it("renders the Studio Console with all 7 navigation sections and switches tabs", async () => {
     const user = userEvent.setup();
     render(<App initialRoute={{ surface: "console", section: "radar", firstRun: false }} />);
 
@@ -54,6 +60,7 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     expect(screen.getByRole("button", { name: /隔离浏览器/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /网络体检/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /防护记录/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /九景藏馆/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /系统设置/ })).toBeInTheDocument();
 
     // Navigate to Purity tab and verify exact weights are displayed
@@ -66,25 +73,33 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     expect(screen.getByText("权重 21%")).toBeInTheDocument();
     expect(screen.getByText("权重 15%")).toBeInTheDocument();
 
-    // Navigate to Guardian Pass / Events tab
+    // Navigate to Protection Analytics Dashboard (防护记录)
     await user.click(screen.getByRole("button", { name: /防护记录/ }));
     await waitFor(() => {
-      expect(screen.getByText("打开卡册")).toBeInTheDocument();
-      expect(screen.getByText("活动趋势")).toBeInTheDocument();
-      expect(screen.getByText("守护里程碑")).toBeInTheDocument();
+      expect(screen.getByText("防护趋势分析")).toBeInTheDocument();
+      expect(screen.getByText("守护节律热力")).toBeInTheDocument();
+      expect(screen.getByText("自动复原效能")).toBeInTheDocument();
+      expect(screen.getByText("出口纯净度走势")).toBeInTheDocument();
       expect(screen.getByText("已守护")).toBeInTheDocument();
     });
 
-    await user.click(screen.getByText("打开卡册"));
-    const dialog = await screen.findByRole("dialog", { name: "九景 · 守护卡册" });
-    expect(dialog.querySelectorAll("img")).toHaveLength(10);
-    for (const image of dialog.querySelectorAll("img")) expect(image.src).toContain("scene-");
-    await user.click(screen.getByText("查看卡背"));
+    // Navigate to dedicated Nine-Scenes Gallery (九景藏馆)
+    await user.click(screen.getByRole("button", { name: /九景藏馆/ }));
+    const vault = await screen.findByRole("region", { name: "九景藏馆主展台" });
+    expect(vault).toBeInTheDocument();
+    expect(screen.getByText("三卷九景")).toBeInTheDocument();
+    expect(screen.getAllByText("卷一 · 人间").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("卷二 · 山水").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("卷三 · 云霄").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("守护里程碑")).toBeInTheDocument();
+
+    const sceneImgs = document.querySelectorAll('img[src*="scene-"]');
+    expect(sceneImgs.length).toBeGreaterThanOrEqual(11);
+
+    await user.click(screen.getByText("翻转卡背"));
     expect(screen.getByText("查看正面")).toBeInTheDocument();
     await user.keyboard("{ArrowRight}");
-    expect(screen.getByText("查看卡背")).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    expect(dialog).not.toBeInTheDocument();
+    expect(screen.getByText("翻转卡背")).toBeInTheDocument();
 
     // Navigate to Settings tab and verify Windows WFP copy
     await user.click(screen.getByRole("button", { name: /系统设置/ }));
@@ -92,6 +107,32 @@ describe("Multi-Window Surface Routing & Core Views", () => {
       expect(screen.getByText("WFP 内核防泄露")).toBeInTheDocument();
       expect(screen.getByText("用法守则")).toBeInTheDocument();
     });
+  });
+
+  it("derives deep analytics accurately while excluding sleep pauses from incidents and recovery", () => {
+    const now = new Date("2026-12-13T15:00:00Z");
+    const nowTs = Math.floor(now.getTime() / 1000);
+    const snap = buildGuardianBoardSnapshot(
+      [
+        { ts: nowTs - 7200, kind: "gate_trip", profile_id: "p1", detail: "wake", count: 1 },
+        { ts: nowTs - 7150, kind: "leak_blocked", profile_id: "p1", detail: "", count: 40 },
+        { ts: nowTs - 3600, kind: "gate_restore", profile_id: "p1", detail: "", count: 1 },
+        { ts: nowTs - 1800, kind: "gate_trip", profile_id: "p1", detail: "drift", count: 1 },
+        { ts: nowTs - 1788, kind: "gate_restore", profile_id: "p1", detail: "", count: 1 },
+        { ts: nowTs - 900, kind: "gate_trip", profile_id: "p2", detail: "offline", count: 1 },
+        { ts: nowTs - 870, kind: "gate_restore", profile_id: "p2", detail: "", count: 1 },
+        { ts: nowTs - 600, kind: "purity_change", profile_id: "p1", detail: "72:94", count: 1 },
+      ],
+      null,
+      now,
+    );
+    expect(snap.deep.monthCauses.map((c) => c.id).sort()).toEqual(["drift", "offline"]);
+    expect(snap.deep.monthRecovery.sampleCount).toBe(2);
+    expect(snap.deep.monthRecovery.fastest).toBe(12);
+    expect(snap.deep.dailyHeat30d).toHaveLength(30);
+    expect(snap.deep.hourlyRhythm24h).toHaveLength(24);
+    expect(snap.deep.purityTrend.at(-1)?.score).toBe(94);
+    expect(snap.deep.monthSpaces).toHaveLength(2);
   });
 
   it("renders the 420px Tray Popover with Radar and Purity tabs", async () => {

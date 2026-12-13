@@ -24,7 +24,6 @@ struct ShieldDashboardView: View {
     @StateObject private var launchHover = LocalState(false)
     @StateObject var showPfRules = LocalState(false)
     @StateObject var phoneCheckOpen = LocalState(false)
-    @StateObject var promotionRoadLevel = LocalState<Int?>(nil)
     @StateObject var purityFilter = LocalState<String>("all")
     @StateObject var spaceEditorMode = LocalState<SpaceEditorMode?>(nil)
     @StateObject var purifyingProfile = LocalState<IdentityProfileModel?>(nil)
@@ -115,20 +114,6 @@ struct ShieldDashboardView: View {
                         .zIndex(21)
                     }
 
-                    if let promoLevel = promotionRoadLevel.value {
-                        GuardianPromotionSheet(
-                            snapshot: events.boardSnapshot,
-                            serialText: serialStore.formattedSerial,
-                            holderLabel: vm.profileStore?.activeProfile?.name ?? "主力身份",
-                            initialLevel: promoLevel,
-                            palette: palette
-                        ) {
-                            withAnimation(ShieldMotion.modalEase) { promotionRoadLevel.value = nil }
-                        }
-                        .transition(.opacity)
-                        .zIndex(22)
-                    }
-
                     if let purifyTarget = purifyingProfile.value {
                         SpacePurifySheet(
                             profile: purifyTarget,
@@ -185,6 +170,12 @@ struct ShieldDashboardView: View {
             }
             if newSection == .browser || newSection == .radar || newSection == .settings {
                 vm.refreshProtectionStatus()
+            }
+            if newSection == .gallery && !events.hasLoaded {
+                events.refreshTimeline()
+            }
+            if newSection != .gallery {
+                ShieldSoundEngine.shared.stopCardSound()
             }
             if newSection == .settings {
                 vm.checkForUpdatesIfStale(minInterval: ShieldViewModel.settingsOpenRecheckInterval)
@@ -355,6 +346,7 @@ struct ShieldDashboardView: View {
             purityColor: vm.purity.map { purityColor($0.purity_score) },
             aegisRunning: section == .browser && (vm.aegisStatus?.running == true),
             profileCount: section == .spaces ? (vm.profileStore?.profiles.count ?? 0) : 0,
+            gallerySeal: section == .gallery && events.hasLoaded ? events.boardSnapshot.tier.edition.sealGlyph : nil,
             settingsBadgeColor: section == .settings
                 ? (vm.availableUpdate != nil
                     ? titaniumAccent
@@ -424,14 +416,19 @@ struct ShieldDashboardView: View {
                                     wide: contentWidth >= 664,
                                     gateState: LiveGateState(status: vm.gateStatus),
                                     profiles: vm.profileStore?.profiles ?? [],
-                                    activeProfileName: vm.profileStore?.activeProfile?.name ?? "主力身份",
-                                    proxyPort: vm.snapshot.proxy_port,
                                     isVisible: vm.isDashboardVisible,
-                                    onOpenPromotionRoad: { level in
-                                        withAnimation(ShieldMotion.modalEase) {
-                                            promotionRoadLevel.value = level
+                                    onOpenGallery: {
+                                        withAnimation(ShieldMotion.snappySpring) {
+                                            nav.selectedSection = .gallery
                                         }
                                     }
+                                )
+                            case .gallery:
+                                DashboardGallerySection(
+                                    store: events,
+                                    holderLabel: vm.profileStore?.activeProfile?.name ?? "主力身份",
+                                    wide: contentWidth >= 664,
+                                    palette: palette
                                 )
                             case .settings:
                                 settingsSectionContent(onUninstall: onUninstall)
@@ -596,6 +593,7 @@ private struct DashboardSidebarNavButton: View {
     let purityColor: Color?
     let aegisRunning: Bool
     let profileCount: Int
+    let gallerySeal: String?
     let settingsBadgeColor: Color?
     let palette: ShieldPalette
     let namespace: Namespace.ID
@@ -646,6 +644,12 @@ private struct DashboardSidebarNavButton: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(palette.recessedTray))
+                    } else if let seal = gallerySeal {
+                        Text(seal)
+                            .font(.custom("Songti SC", size: 11).weight(.bold))
+                            .foregroundColor(palette.claudeSpark)
+                            .frame(width: 20, height: 20)
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(palette.claudeSpark.opacity(palette.isDark ? 0.18 : 0.10)))
                     } else if let badgeColor = settingsBadgeColor {
                         Circle().fill(badgeColor).frame(width: 7, height: 7)
                     }

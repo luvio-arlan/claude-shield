@@ -13,6 +13,7 @@ import {
   SearchCheck,
   Sparkles,
   Users,
+  X,
   Zap,
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
@@ -37,11 +38,12 @@ import {
   ShieldSegmentedControl,
   ShieldSkeleton,
 } from "@/components/ui/ShieldPrimitives";
+import { GuardianHeroBanner, GuardianRecoveryPurityCard } from "./DashboardEventsWidgets";
 import {
-  GuardianAchievementWallCard,
-  GuardianHeroBanner,
-  GuardianPulseChartCard,
-} from "./DashboardEventsWidgets";
+  GuardianCauseDonutCard,
+  GuardianRhythmHeatmapCard,
+  GuardianTrendAreaChartCard,
+} from "./DashboardEventsCharts";
 
 function rowIcon(row: ShieldTimelineRow) {
   const { kind, detail } = row.event;
@@ -73,14 +75,27 @@ function formatHHMM(ts: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+function causeLabel(detail: string): string {
+  switch (detail) {
+    case "drift": return "出口 IP 变化";
+    case "offline": return "代理中断";
+    case "backend_restart": return "后端重启";
+    case "direct_mode": return "直连模式";
+    case "utun_changed": return "虚拟网卡变化";
+    default: return "出口无法核验";
+  }
+}
+
 export function DashboardEventsSection({
-  onOpenPromotionRoad,
+  onOpenGallery,
 }: {
-  onOpenPromotionRoad: (level: number) => void;
+  onOpenGallery: () => void;
 }) {
   const shield = useShield();
-  const [scope, setScope] = useState<EventsTimeScope>("week");
+  const [scope, setScope] = useState<EventsTimeScope>("month");
   const [category, setCategory] = useState<EventsCategoryFilter>("all");
+  const [causeFilter, setCauseFilter] = useState<string | null>(null);
+  const [spaceFilter, setSpaceFilter] = useState<string | null>(null);
   const [pulseOverride, setPulseOverride] = useState<EventsPulseGranularity | null>(null);
   const [expandedDays, setExpandedDays] = useState<Set<string>>(() => new Set());
 
@@ -90,16 +105,17 @@ export function DashboardEventsSection({
   const pulseBuckets =
     activePulse === "day24h"
       ? snapshot.pulse24h
-      : activePulse === "days14"
-        ? snapshot.pulse14d
-        : snapshot.pulse30d;
+      : activePulse === "days7"
+        ? snapshot.pulse7d
+        : activePulse === "days14"
+          ? snapshot.pulse14d
+          : snapshot.pulse30d;
 
   const weekStartTs = shield.weeklySummary?.week_start_ts ?? mondayStartTimestamp(new Date());
-  const groups = filterDayGroups(snapshot, category, scope, weekStartTs);
+  const groups = filterDayGroups(snapshot, category, scope, weekStartTs, new Date(), causeFilter, spaceFilter);
   const filteredCount = groups.reduce((acc, g) => acc + g.rows.length, 0);
-  const profilesById = new Map((shield.profileStore?.profiles ?? []).map((p) => [p.id, p]));
-  const activeProfileName =
-    shield.profileStore?.profiles.find((p) => p.id === shield.profileStore?.active_profile_id)?.name ?? "主力身份";
+  const profiles = shield.profileStore?.profiles ?? [];
+  const profilesById = new Map(profiles.map((p) => [p.id, p]));
 
   const newestGate = snapshot.allRows.find((r) => r.event.kind === "gate_trip" || r.event.kind === "gate_restore");
   const openPauseId = newestGate && newestGate.event.kind === "gate_trip" && newestGate.pausedSeconds === null ? newestGate.id : null;
@@ -107,44 +123,114 @@ export function DashboardEventsSection({
   if (!shield.eventsLoaded) {
     return (
       <div className="space-y-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => (
+            <ShieldCard key={i}>
+              <div className="space-y-2.5">
+                <ShieldSkeleton height={12} width={72} />
+                <ShieldSkeleton height={28} width={96} />
+                <ShieldSkeleton height={16} />
+              </div>
+            </ShieldCard>
+          ))}
+        </div>
         <ShieldCard>
-          <div className="flex gap-5">
-            <ShieldSkeleton height={180} width={288} rounded={18} />
-            <div className="flex-1 space-y-3">
-              <ShieldSkeleton height={28} width={200} />
-              <ShieldSkeleton height={14} width={280} />
-              <ShieldSkeleton height={36} />
-            </div>
-          </div>
+          <ShieldSkeleton height={180} rounded={12} />
         </ShieldCard>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4.5">
+    <div className="space-y-4">
       <GuardianHeroBanner
         snapshot={snapshot}
         scope={scope}
         onScopeChange={setScope}
         activeFilter={category}
-        onToggleFilter={(target) => setCategory((cur) => (cur === target ? "all" : target))}
-        serialText={shield.serialFormatted}
-        holderLabel={activeProfileName}
+        onToggleFilter={(target) => {
+          setCauseFilter(null);
+          setCategory((cur) => (target === "all" || cur === target ? "all" : target));
+        }}
         equippedCardLevel={shield.equippedCardLevel}
         gateState={gateState}
-        onOpenPromotion={onOpenPromotionRoad}
+        onOpenGallery={onOpenGallery}
       />
 
+      <GuardianTrendAreaChartCard
+        buckets={pulseBuckets}
+        granularity={activePulse}
+        onGranularityChange={setPulseOverride}
+      />
+
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+        <GuardianCauseDonutCard
+          causes={scope === "week" ? snapshot.deep.weekCauses : snapshot.deep.monthCauses}
+          composition={scope === "week" ? snapshot.deep.weekComposition : snapshot.deep.monthComposition}
+          selectedCause={causeFilter}
+          onSelectSlice={(slice, isCauseMode) => {
+            if (isCauseMode) {
+              if (causeFilter === slice.id) {
+                setCauseFilter(null);
+              } else {
+                setCauseFilter(slice.id);
+                setCategory("trips");
+              }
+            } else {
+              setCauseFilter(null);
+              setCategory((cur) => (cur === slice.category ? "all" : slice.category));
+            }
+          }}
+        />
+        <GuardianRhythmHeatmapCard
+          dailyHeat={snapshot.deep.dailyHeat30d}
+          quietDays={snapshot.deep.quietDays30d}
+          hourlySlots={snapshot.deep.hourlyRhythm24h}
+          peakHour={snapshot.deep.peakHourSlot}
+        />
+      </div>
+
+      <GuardianRecoveryPurityCard
+        recovery={scope === "week" ? snapshot.deep.weekRecovery : snapshot.deep.monthRecovery}
+        purityTrend={snapshot.deep.purityTrend}
+        spaces={scope === "week" ? snapshot.deep.weekSpaces : snapshot.deep.monthSpaces}
+        profiles={profiles}
+        selectedSpaceId={spaceFilter}
+        onSelectSpace={(id) => setSpaceFilter((cur) => (cur === id ? null : id))}
+      />
+
+      {/* Event Audit Log */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-baseline gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
               事件明细
             </h3>
             <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>
               {filteredCount} 条
             </span>
+            {causeFilter && (
+              <button
+                type="button"
+                onClick={() => setCauseFilter(null)}
+                className="inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-full px-2 text-[11px] font-semibold"
+                style={{ background: "var(--claude-spark-soft)", color: "var(--claude-spark)" }}
+              >
+                <span>{causeLabel(causeFilter)}</span>
+                <X className="h-3 w-3" />
+              </button>
+            )}
+            {spaceFilter && (
+              <button
+                type="button"
+                onClick={() => setSpaceFilter(null)}
+                className="inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-full px-2 text-[11px] font-semibold"
+                style={{ background: "var(--claude-spark-soft)", color: "var(--claude-spark)" }}
+              >
+                <span>空间 · {profilesById.get(spaceFilter)?.name ?? spaceFilter}</span>
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
           <ShieldSegmentedControl<EventsCategoryFilter>
             items={[
@@ -154,7 +240,10 @@ export function DashboardEventsSection({
               { id: "env", title: "环境与空间" },
             ]}
             value={category}
-            onChange={setCategory}
+            onChange={(next) => {
+              setCauseFilter(null);
+              setCategory(next);
+            }}
             height={26}
           />
         </div>
@@ -172,11 +261,19 @@ export function DashboardEventsSection({
             <ShieldEmptyState
               icon={<Filter className="h-5 w-5" />}
               title="当前筛选条件下没有记录"
-              detail={scope === "week" ? "本周暂无该类别记录，可切换至「近 30 天」或查看「全部」。" : "近 30 天内没有该类别记录。"}
+              detail={scope === "week" ? "本周暂无该类别记录，可切换至「近 30 天」或清除筛选条件。" : "近 30 天内没有该类别记录。"}
             />
             <div className="flex justify-center gap-2 pb-2">
-              {category !== "all" && (
-                <ShieldSecondaryButton title="查看全部" height={32} onClick={() => setCategory("all")} />
+              {(category !== "all" || causeFilter !== null || spaceFilter !== null) && (
+                <ShieldSecondaryButton
+                  title="查看全部"
+                  height={32}
+                  onClick={() => {
+                    setCategory("all");
+                    setCauseFilter(null);
+                    setSpaceFilter(null);
+                  }}
+                />
               )}
               {scope === "week" && (
                 <ShieldSecondaryButton title="切换近 30 天" height={32} onClick={() => setScope("month")} />
@@ -185,8 +282,8 @@ export function DashboardEventsSection({
           </ShieldCard>
         ) : (
           groups.map((group) => {
-            const isExp = expandedDays.has(group.dayKey) || group.rows.length <= 15;
-            const visibleRows = isExp ? group.rows : group.rows.slice(0, 15);
+            const isExp = expandedDays.has(group.dayKey) || group.rows.length <= 12;
+            const visibleRows = isExp ? group.rows : group.rows.slice(0, 12);
             const hiddenCount = group.rows.length - visibleRows.length;
             const statsParts: string[] = [];
             if (group.trips > 0) statsParts.push(`断流 ${group.trips}`);
@@ -293,9 +390,7 @@ export function DashboardEventsSection({
                     <div className="h-px" style={{ background: "var(--divider-color)" }} />
                     <button
                       type="button"
-                      onClick={() =>
-                        setExpandedDays((prev) => new Set([...prev, group.dayKey]))
-                      }
+                      onClick={() => setExpandedDays((prev) => new Set([...prev, group.dayKey]))}
                       className="flex h-9 w-full cursor-pointer items-center justify-center gap-1 text-[12px] font-semibold"
                       style={{ color: "var(--label-color)" }}
                     >
@@ -310,20 +405,6 @@ export function DashboardEventsSection({
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
-        <GuardianPulseChartCard
-          buckets={pulseBuckets}
-          granularity={activePulse}
-          onGranularityChange={setPulseOverride}
-        />
-        <GuardianAchievementWallCard
-          achievements={snapshot.achievements}
-          unlockedCount={snapshot.unlockedCount}
-        />
-      </div>
-
-      {/* Editorial Timeline */}
-      {/* Quiet Privacy Footer */}
       <div className="flex items-center gap-1.5 px-1 text-[12px]" style={{ color: "var(--subtle-label)" }}>
         <Lock className="h-3 w-3 shrink-0" />
         <span>记录仅存本机，不记录访问网址或内容。</span>
