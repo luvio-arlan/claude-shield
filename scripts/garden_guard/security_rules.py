@@ -177,11 +177,11 @@ def check_repo_hygiene_and_docs_truth(errors: list[str]) -> None:
 
     agents = ROOT / "AGENTS.md"
     agents_lines = len(agents.read_text(encoding="utf-8").splitlines()) if agents.exists() else 0
-    if agents_lines > 55:
+    if agents_lines > 30:
         errors.append(fail(
             "AGENTS_MD_CONCISE",
-            f"AGENTS.md is {agents_lines}L (max 55).",
-            "Keep AGENTS.md terse and map-only; move enforceable rules into CI guards.",
+            f"AGENTS.md is {agents_lines}L (max 30).",
+            "Keep AGENTS.md <= 30 lines (commands, doc links, and CI-enforced rules).",
         ))
     for path in sorted((ROOT / "docs").glob("*.md")):
         n = len(path.read_text(encoding="utf-8").splitlines())
