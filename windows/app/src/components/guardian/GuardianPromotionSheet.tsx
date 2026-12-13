@@ -240,7 +240,7 @@ export function GuardianPromotionSheet({
                     <GuardianCardArtwork level={item.level} />
                     {!itemUnlocked && (
                       <div
-                        className="absolute inset-0 flex items-start justify-end p-1"
+                        className="absolute inset-0 flex items-start justify-start p-1"
                         style={{ background: "var(--card-locked-scrim)" }}
                       >
                         <Lock className="h-2.5 w-2.5" style={{ color: "var(--card-face-ink-light)" }} />
@@ -248,7 +248,7 @@ export function GuardianPromotionSheet({
                     )}
                     {itemWearing && (
                       <span
-                        className="absolute top-1 right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full"
+                        className="absolute top-1 left-1 flex h-3.5 w-3.5 items-center justify-center rounded-full"
                         style={{ background: "var(--safe-green)", color: "var(--solid-fill-fg)" }}
                       >
                         <Check className="h-2.5 w-2.5" />

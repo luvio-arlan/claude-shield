@@ -362,7 +362,7 @@ private struct PromotionEditionThumb: View {
                     }
                 }
                 .aspectRatio(1.6, contentMode: .fit)
-                .overlay(alignment: .topTrailing) {
+                .overlay(alignment: .topLeading) {
                     if isWearing {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 13, weight: .bold))

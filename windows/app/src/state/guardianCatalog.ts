@@ -119,7 +119,7 @@ export const GUARDIAN_RANK_EDITIONS: readonly [GuardianRankEdition, ...GuardianR
     title: "飞龙在天",
     editionName: "云海",
     soundName: "云磬",
-    inscription: "长风开碧落，俯首见山河",
+    inscription: "长风开碧落，曙色上龙鳞",
     minPower: 1800,
     lightName: "云海流金",
     sealGlyph: "玖",

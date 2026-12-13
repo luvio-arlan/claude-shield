@@ -107,7 +107,7 @@ struct GuardianRankEdition: Identifiable, Equatable {
             title: "飞龙在天",
             editionName: "云海",
             soundName: "云磬",
-            inscription: "长风开碧落，俯首见山河",
+            inscription: "长风开碧落，曙色上龙鳞",
             minPower: 1800
         )
     ]
