@@ -61,6 +61,8 @@ impl Engine {
                                 mark,
                                 reply,
                             } => {
+                                let observed_ms = core::exit_lease::current_unix_ms();
+                                let lease_epoch = core::exit_lease::current_lease_epoch();
                                 let audit_cfg = cfg.clone();
                                 let defenses = tokio::task::spawn_blocking(move || {
                                     guard::audit_local_defenses(&audit_cfg)
@@ -84,20 +86,35 @@ impl Engine {
                                 };
                                 let payload = defenses.await.map_err(err).map(|audit| {
                                     let t = core::build_telemetry_payload(&cfg, net, audit);
-                                    core::exit_lease::sync_verified_exit_lease_from_telemetry(
-                                        &cfg, &t,
-                                    );
-                                    if !light {
-                                        cfg.write_cache_json("last_telemetry.json", &t);
-                                    }
                                     if let Ok(mut guard) = worker_cache.lock() {
                                         guard.telemetry = serde_json::to_value(&t).ok();
                                     }
                                     t
                                 });
+                                let persist_t = payload.as_ref().ok().cloned();
                                 let _ = reply.send(payload);
+                                if let Some(t) = persist_t {
+                                    tokio::task::spawn_blocking(move || {
+                                        core::exit_lease::sync_verified_exit_lease_from_telemetry_at(
+                                            &cfg,
+                                            &t,
+                                            observed_ms,
+                                            Some(lease_epoch),
+                                        );
+                                        if !light
+                                            && !core::exit_lease::is_timestamp_revoked(
+                                                &cfg,
+                                                observed_ms,
+                                            )
+                                        {
+                                            cfg.write_cache_json("last_telemetry.json", &t);
+                                        }
+                                    });
+                                }
                             }
                             ProbeJob::Gate { reset, reply } => {
+                                let observed_ms = core::exit_lease::current_unix_ms();
+                                let lease_epoch = core::exit_lease::current_lease_epoch();
                                 let start = Instant::now();
                                 let (p, t, e) = pool.probe_gate(&cfg, reset).await;
                                 let g = core::evaluate_gate_with_probes(
@@ -107,8 +124,16 @@ impl Engine {
                                     e,
                                     start.elapsed().as_millis() as u64,
                                 );
-                                core::exit_lease::sync_verified_exit_lease_from_gate(&cfg, &g);
+                                let persist_g = g.clone();
                                 let _ = reply.send(g);
+                                tokio::task::spawn_blocking(move || {
+                                    core::exit_lease::sync_verified_exit_lease_from_gate_at(
+                                        &cfg,
+                                        &persist_g,
+                                        observed_ms,
+                                        Some(lease_epoch),
+                                    );
+                                });
                             }
                         }
                     }

@@ -73,6 +73,7 @@ pub struct ShellState {
     pub overlay_wv: Option<ICoreWebView2>,
     pub overlay_html: RefCell<String>,
     pub live_tabs: HashMap<u64, LiveTab>,
+    pub creating_tabs: std::collections::HashSet<u64>,
     pub self_test_started: bool,
     pub verify_in_flight: bool,
     pub heartbeat_in_flight: bool,
@@ -304,14 +305,15 @@ fn take_pending(tab: &mut crate::window::TabMeta) -> Option<String> {
 
 pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
     let (env, hwnd, aid, tz, is_private) = {
-        let st = state.borrow();
+        let mut st = state.borrow_mut();
         let Some(env) = st.env.clone() else { return };
         let Some(aid) = st.deck.active_id else { return };
-        if st.live_tabs.contains_key(&aid) {
+        if st.live_tabs.contains_key(&aid) || st.creating_tabs.contains(&aid) {
             relayout_all_controllers(&st);
             push_chrome_state(&st);
             return;
         }
+        st.creating_tabs.insert(aid);
         let tz = st.guard.active_timezone.clone().unwrap_or_default();
         (env, st.hwnd, aid, tz, st.is_private)
     };
@@ -319,6 +321,7 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
     let st_cb = state.clone();
     let env_cb = env.clone();
     if let Err(err) = win_webview::create_controller_for_mode(&env, hwnd, is_private, move |res| {
+        st_cb.borrow_mut().creating_tabs.remove(&aid);
         let Ok(ctrl) = res else {
             if is_private {
                 st_cb.borrow_mut().guard.pause("无痕容器初始化失败（WebView2 InPrivate 不可用），已阻止联网");
@@ -326,12 +329,20 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
             }
             return;
         };
-        let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else { return };
+        if st_cb.borrow().deck.tab(aid).is_none() || st_cb.borrow().live_tabs.contains_key(&aid) {
+            unsafe { let _ = ctrl.Close(); }
+            return;
+        }
+        let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else {
+            unsafe { let _ = ctrl.Close(); }
+            return;
+        };
         let _ = win_webview::apply_hardened_settings(&wv);
         attach_browser_shortcuts(&ctrl, hwnd);
 
         let top_url_cell = Rc::new(RefCell::new(String::new()));
         if win_webview::attach_content_blocker(&env_cb, &wv, top_url_cell.clone()).is_err() {
+            unsafe { let _ = ctrl.Close(); }
             st_cb.borrow_mut().guard.pause("本地防探测规则挂载失败，已暂停联网");
             refresh_overlay_visibility(&st_cb.borrow());
             return;
@@ -395,6 +406,7 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
             }
         }
     }) {
+        state.borrow_mut().creating_tabs.remove(&aid);
         if is_private {
             state.borrow_mut().guard.pause(&format!("无痕容器初始化失败（{}），已阻止联网", err));
             refresh_overlay_visibility(&state.borrow());
@@ -487,6 +499,7 @@ fn attach_tab_events(
                 if let Some(tab) = st.deck.tab_mut(tab_id) {
                     tab.upgraded_https_host = Some(target_host);
                 }
+                drop(st);
                 unsafe { let _ = args.SetCancel(true); }
                 let u = HSTRING::from(&upgraded);
                 unsafe { let _ = wv_nav.Navigate(PCWSTR(u.as_ptr())); }

@@ -71,6 +71,21 @@ async fn read_bounded_bytes(mut response: Response, cap: usize) -> Reply<Vec<u8>
     Ok(out)
 }
 
+const RELEASES_PAGE: &str = "https://github.com/luvio-arlan/claude-shield/releases";
+
+fn sanitize_release_html_url(raw: &str) -> String {
+    match Url::parse(raw.trim()) {
+        Ok(url)
+            if github(&url)
+                && url.host_str() == Some("github.com")
+                && url.path().starts_with("/luvio-arlan/claude-shield/") =>
+        {
+            url.into()
+        }
+        _ => RELEASES_PAGE.to_owned(),
+    }
+}
+
 fn github(url: &Url) -> bool {
     url.scheme() == "https"
         && url.port().is_none()
@@ -423,7 +438,7 @@ impl Release {
             notes_summary,
             version: normalized(&self.tag_name).into(),
             tag_name: self.tag_name.clone(),
-            html_url: self.html_url.clone(),
+            html_url: sanitize_release_html_url(&self.html_url),
             download_url: self.asset(&setup).map(str::to_owned),
         }
     }
@@ -671,6 +686,22 @@ mod tests {
             "bad Setup.exe".into(),
         ] {
             assert!(checksum(&text, "Setup.exe").is_err());
+        }
+    }
+    #[test]
+    fn release_html_url_is_restricted_to_repo_github_https() {
+        assert_eq!(
+            sanitize_release_html_url("https://github.com/luvio-arlan/claude-shield/releases/tag/v7.0.0"),
+            "https://github.com/luvio-arlan/claude-shield/releases/tag/v7.0.0"
+        );
+        for untrusted in [
+            "javascript:alert(1)",
+            "http://github.com/luvio-arlan/claude-shield/releases",
+            "https://github.com:8443/luvio-arlan/claude-shield/releases",
+            "https://evil.example/luvio-arlan/claude-shield/releases",
+            "https://github.com/other-org/other-repo/releases",
+        ] {
+            assert_eq!(sanitize_release_html_url(untrusted), RELEASES_PAGE);
         }
     }
 }
