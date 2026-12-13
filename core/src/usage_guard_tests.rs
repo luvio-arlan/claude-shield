@@ -79,12 +79,11 @@ fn api_billed_settings_json_recognizes_keys_and_cloud() {
 
 #[test]
 fn api_billed_config_dir_reads_settings_files() {
-    let dir = std::env::temp_dir().join(format!("cs-api-{}-{}", std::process::id(), crate::shield_events::now_ts()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-api-{}-{}", std::process::id(), crate::shield_events::now_ts())));
+    fs::create_dir_all(&*dir).unwrap();
     assert!(!is_api_billed_in_config_dir(&dir));
     fs::write(dir.join("settings.local.json"), r#"{"env":{"ANTHROPIC_API_KEY":"sk-ant"}}"#).unwrap();
     assert!(is_api_billed_in_config_dir(&dir));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -208,7 +207,7 @@ fn usage_lines_parse_output_and_cache_tokens() {
 
 #[test]
 fn hourly_scan_is_incremental_deduplicated_and_windowed() {
-    let root = std::env::temp_dir().join(format!("cs-usage-{}-{}", std::process::id(), crate::shield_events::now_ts()));
+    let root = crate::TestTempPath(std::env::temp_dir().join(format!("cs-usage-{}-{}", std::process::id(), crate::shield_events::now_ts())));
     let proj = root.join("-Users-x-proj");
     fs::create_dir_all(&proj).unwrap();
     let now = crate::shield_events::now_ts();
@@ -231,7 +230,7 @@ fn hourly_scan_is_incremental_deduplicated_and_windowed() {
         line("future", now + 600, 50_000, 50_000)
     );
     fs::write(&file, body).unwrap();
-    let mut st = BurstState { root: root.clone(), ..BurstState::default() };
+    let mut st = BurstState { root: root.0.clone(), ..BurstState::default() };
     assert_eq!(
         scan_projects(&mut st, &root, now),
         Some(HourlyUsageStats { output_tokens: 500, cache_tokens: 10_000, turns: 1 })
@@ -245,7 +244,6 @@ fn hourly_scan_is_incremental_deduplicated_and_windowed() {
         Some(HourlyUsageStats { output_tokens: 1200, cache_tokens: 35_000, turns: 2 })
     );
     assert_eq!(scan_projects(&mut BurstState::default(), &root.join("missing"), now), None);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

@@ -772,10 +772,8 @@ pub async fn run_gate_daemon_with_listeners(tcp_listener: TcpListener, ipc_liste
 pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
     let _ = fs::create_dir_all(&cfg.config_dir);
     crate::platform::set_file_private_mode(&cfg.config_dir, 0o700);
-    let bind_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cfg.gate_port));
-    let tcp_listener = TcpListener::bind(bind_addr)
-        .await
-        .map_err(|e| format!("无法绑定本地保护端口 127.0.0.1:{}: {}", cfg.gate_port, e))?;
+    crate::gate_lifecycle::trim_gate_log_in_place(&cfg.config_dir.join("gate.log"), crate::gate_lifecycle::GATE_LOG_MAX_BYTES, crate::gate_lifecycle::GATE_LOG_KEEP_BYTES);
+    let tcp_listener = crate::gate_lifecycle::bind_gate_tcp_with_retry(cfg.gate_port).await?;
 
     let sock_path = cfg.gate_socket_path();
     #[cfg(unix)] if sock_path.exists() {
@@ -786,6 +784,7 @@ pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
     #[cfg(unix)] crate::platform::set_file_private_mode(&sock_path, 0o600);
 
     let rt = GateRuntime::new_for_config(cfg);
+    #[cfg(unix)] let _sig_guard = crate::gate_lifecycle::install_term_signal_bridge(Arc::clone(&rt));
     let verifier = Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg.clone()));
     rt.set_verifier(Arc::clone(&verifier));
     crate::gate_supervisor::spawn_gate_supervisor(Arc::clone(&rt), verifier, Duration::from_secs(1));

@@ -45,18 +45,22 @@ def _check_gate_and_preempt_hardening(errors: list[str]) -> None:
 
     autopilot_rs = _read(ROOT / "core" / "src" / "autopilot.rs").split("#[cfg(test)]", 1)[0]
     gate_ipc_rs = _read(ROOT / "core" / "src" / "gate_ipc.rs").split("#[cfg(test)]", 1)[0]
+    lifecycle_rs = _read(ROOT / "core" / "src" / "gate_lifecycle.rs")
+    main_rs = _read(ROOT / "core" / "src" / "main.rs")
     updater_sw = _read(APP_SOURCES_DIR / "Updater.swift")
     sync_missing = (
-        _missing(gate_rs, ('core_version: Some(env!("CARGO_PKG_VERSION")',))
+        _missing(gate_rs, ('core_version: Some(env!("CARGO_PKG_VERSION")', "trim_gate_log_in_place(", "bind_gate_tcp_with_retry(", "install_term_signal_bridge("))
         + _missing(autopilot_rs, ("sync_core_binary(", "is_stale_gate_daemon(", "restart_stale_gate_daemon(", '"upgrade_restart"'))
-        + _missing(gate_ipc_rs, ('"未知控制指令"', 'resp.status.mode != "paused"', "fn ensure_gate_open_after_verified_exit("))
+        + _missing(gate_ipc_rs, ('"未知控制指令"', 'resp.status.mode != "paused"', "fn ensure_gate_open_after_verified_exit(", "bootout_gate_launch_agent(", "wait_until_gate_stopped("))
+        + _missing(lifecycle_rs, ("fn trim_gate_log_in_place(", "fn bind_gate_tcp_with_retry(", "fn install_term_signal_bridge("))
+        + _missing(main_rs, ('chrono::Local::now().format("%Y-%m-%d %H:%M:%S")',))
         + _missing(updater_sw, ('gate-control shutdown',))
     )
     if sync_missing:
         errors.append(fail(
             "GATE_CORE_DAEMON_SYNC",
-            f"Stale gate-daemon sync / legacy `open_auto` recovery guard is incomplete: {sync_missing}.",
-            "Stamp `core_version` in `ProxyGateStatus`, sync `~/.local/bin/claude-shield-core` + restart stale daemons in `autopilot.rs`, guard legacy `open_auto` fallback with `mode != \"paused\"`, and shut down fallback daemons before `launchctl kickstart -k`.",
+            f"Stale gate-daemon sync / lifecycle collision / legacy `open_auto` guard is incomplete: {sync_missing}.",
+            "Stamp `core_version` in `ProxyGateStatus`, sync `~/.local/bin/claude-shield-core` + restart stale daemons in `autopilot.rs`, serialize LaunchAgent bootout/shutdown/wait before bootstrap and bootout before fallback in `gate_ipc.rs`, wire `SIGTERM` exit-0 + handoff bind retry + bounded in-place `gate.log` trim + timestamped errors, and shut down fallback daemons before `launchctl kickstart -k`.",
         ))
 
     preempt_ok = (

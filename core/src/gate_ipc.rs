@@ -8,6 +8,8 @@ use std::fs;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
+use std::net::{Ipv4Addr, SocketAddr};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
@@ -436,6 +438,35 @@ pub fn resolve_core_binary_for_daemon(cfg: &ShieldConfig) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
+fn bootout_gate_launch_agent(cfg: &ShieldConfig) {
+    if !crate::aegis_install::is_real_home(cfg) {
+        return;
+    }
+    let gui = format!("gui/{}", current_uid());
+    let p = gate_plist_path(&cfg.home_dir).to_string_lossy().to_string();
+    let _ = Command::new("/bin/launchctl")
+        .args(["bootout", &gui, &p])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(unix)]
+fn wait_until_gate_stopped(cfg: &ShieldConfig, max_wait: Duration) -> bool {
+    let deadline = std::time::Instant::now() + max_wait;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cfg.gate_port));
+    loop {
+        if !query_gate_status_brief(cfg).running && std::net::TcpListener::bind(addr).is_ok() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(unix)]
 pub fn install_gate_launch_agent(cfg: &ShieldConfig, keep_alive: bool) -> bool {
     let Some(core_bin) = resolve_core_binary_for_daemon(cfg) else {
         return false;
@@ -477,20 +508,29 @@ pub fn install_gate_launch_agent(cfg: &ShieldConfig, keep_alive: bool) -> bool {
     if !crate::aegis_install::is_real_home(cfg) {
         return true;
     }
+    bootout_gate_launch_agent(cfg);
+    if query_gate_status_brief(cfg).running {
+        let _ = send_gate_control(cfg, "shutdown", Some("reinstall_agent"));
+    }
+    let _ = wait_until_gate_stopped(cfg, Duration::from_millis(1500));
     let gui = format!("gui/{}", current_uid());
     let p = plist_path.to_string_lossy().to_string();
-    let _ = Command::new("/bin/launchctl")
-        .args(["bootout", &gui, &p])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    Command::new("/bin/launchctl")
-        .args(["bootstrap", &gui, &p])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    for attempt in 0..5 {
+        if Command::new("/bin/launchctl")
+            .args(["bootstrap", &gui, &p])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        if attempt < 4 {
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+    false
 }
 
 #[cfg(unix)]
@@ -499,15 +539,7 @@ pub fn remove_gate_launch_agent(cfg: &ShieldConfig) -> bool {
     let plist_path = gate_plist_path(&cfg.home_dir);
     let mut removed = false;
     if plist_path.exists() {
-        if crate::aegis_install::is_real_home(cfg) {
-            let gui = format!("gui/{}", current_uid());
-            let p = plist_path.to_string_lossy().to_string();
-            let _ = Command::new("/bin/launchctl")
-                .args(["bootout", &gui, &p])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
+        bootout_gate_launch_agent(cfg);
         removed = fs::remove_file(&plist_path).is_ok();
     }
     let _ = fs::remove_file(cfg.gate_socket_path());
@@ -529,14 +561,22 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
     }
 
     #[cfg(unix)]
-    if cfg.gate_keep_alive && install_gate_launch_agent(cfg, true) {
-        for _ in 0..24 {
+    if cfg.gate_keep_alive && crate::aegis_install::is_real_home(cfg) && install_gate_launch_agent(cfg, true) {
+        for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(25));
             let st = query_gate_status_brief(cfg);
             if st.running {
                 return Ok(st);
             }
         }
+        bootout_gate_launch_agent(cfg);
+        let _ = wait_until_gate_stopped(cfg, Duration::from_millis(500));
+    }
+
+    if current.running {
+        let _ = send_gate_control(cfg, "shutdown", Some("port_change"));
+        #[cfg(unix)]
+        let _ = wait_until_gate_stopped(cfg, Duration::from_millis(1000));
     }
 
     let Some(core_bin) = resolve_core_binary_for_daemon(cfg) else {
@@ -595,8 +635,8 @@ mod tests {
     #[cfg(unix)]
     fn lost_open_reply_does_not_replay_command() {
         use std::os::unix::net::UnixListener;
-        let path = std::env::temp_dir().join(format!("cs-ack-{}.sock", std::process::id()));
-        let listener = UnixListener::bind(&path).unwrap();
+        let path = crate::TestTempPath(std::env::temp_dir().join(format!("cs-ack-{}.sock", std::process::id())));
+        let listener = UnixListener::bind(&*path).unwrap();
         let peer = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();
@@ -609,16 +649,15 @@ mod tests {
         let listener = peer.join().unwrap();
         listener.set_nonblocking(true).unwrap();
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-        fs::remove_file(path).unwrap();
     }
 
     #[test]
     #[cfg(unix)]
     fn legacy_open_auto_falls_back_for_drift_but_never_reopens_paused() {
         use std::os::unix::net::UnixListener;
-        let home = PathBuf::from(format!("/tmp/cs-lg-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        let cfg = ShieldConfig::from_home(home.clone());
+        let home = crate::TestTempPath(PathBuf::from(format!("/tmp/cs-lg-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&*home);
+        let cfg = ShieldConfig::from_home(home.0.clone());
         fs::create_dir_all(&cfg.config_dir).unwrap();
         let sock = cfg.gate_socket_path();
 
@@ -666,6 +705,5 @@ mod tests {
                 assert_eq!(seen, vec!["open_auto"]);
             }
         }
-        let _ = fs::remove_dir_all(&home);
     }
 }

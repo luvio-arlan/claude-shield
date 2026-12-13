@@ -4,12 +4,26 @@ mod suite {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_store_dir(tag: &str) -> PathBuf {
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn path_buf(&self) -> PathBuf {
+            self.0.clone()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_store_dir(tag: &str) -> TempDir {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        std::env::temp_dir().join(format!("aegis-store-{}-{}", tag, nanos))
+        TempDir(std::env::temp_dir().join(format!("aegis-store-{}-{}", tag, nanos)))
     }
 
     #[test]
@@ -22,7 +36,7 @@ mod suite {
     #[test]
     fn ui_language_loads_legacy_data_and_round_trips_without_losing_it() {
         let dir = temp_store_dir("ui-language");
-        let mut store = AegisStore::new_in_dir(dir.clone());
+        let mut store = AegisStore::new_in_dir(dir.path_buf());
         let path = store.store_file_path("primary");
         let legacy = br#"{"search_engine":"bing","favorites":[],"bookmarks":[],"history":[]}"#;
         write_atomic(&path, legacy).expect("legacy fixture");
@@ -42,7 +56,6 @@ mod suite {
         let saved: serde_json::Value =
             serde_json::from_slice(&fs::read(path).expect("saved")).expect("JSON");
         assert_eq!(saved["ui_language"], "en");
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -50,7 +63,7 @@ mod suite {
         let dir = temp_store_dir("load-before-save");
 
         // 1. Create and persist initial store with bookmark + history
-        let mut s1 = AegisStore::new_in_dir(dir.clone());
+        let mut s1 = AegisStore::new_in_dir(dir.path_buf());
         s1.load_profile("primary");
         assert!(s1.is_loaded());
         s1.toggle_bookmark("https://claude.ai/chat", "Claude Chat");
@@ -60,7 +73,7 @@ mod suite {
         s1.flush().expect("history persisted before second reader");
 
         // 2. New instance BEFORE load_profile(): mutating MUST NOT overwrite disk!
-        let mut s2 = AegisStore::new_in_dir(dir.clone());
+        let mut s2 = AegisStore::new_in_dir(dir.path_buf());
         assert!(!s2.is_loaded());
         s2.record_visit("https://status.claude.com/", "Status");
         assert!(!s2.save_if_loaded().expect("no error"));
@@ -82,14 +95,12 @@ mod suite {
             .history
             .iter()
             .any(|h| h.url == "https://status.claude.com/"));
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn history_is_capped_at_1000_entries_and_search_engines_work() {
         let dir = temp_store_dir("cap");
-        let mut store = AegisStore::new_in_dir(dir.clone());
+        let mut store = AegisStore::new_in_dir(dir.path_buf());
         store.load_profile("id-abcd1234");
         for i in 0..1015 {
             store.record_visit(
@@ -117,13 +128,12 @@ mod suite {
             resolve_omnibox_input("aegis browser", SearchEngine::GitHub),
             Some("https://github.com/search?q=aegis+browser".to_string())
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn read_only_private_store_never_records_visits_or_writes_disk() {
         let dir = temp_store_dir("readonly");
-        let mut normal = AegisStore::new_in_dir(dir.clone());
+        let mut normal = AegisStore::new_in_dir(dir.path_buf());
         normal.load_profile("primary");
         normal.toggle_bookmark("https://claude.ai/", "Claude");
         normal.record_visit("https://claude.ai/", "Claude");
@@ -134,7 +144,7 @@ mod suite {
         let disk_before =
             fs::read_to_string(normal.store_file_path("primary")).expect("disk before");
 
-        let mut priv_store = AegisStore::new_in_dir(dir.clone());
+        let mut priv_store = AegisStore::new_in_dir(dir.path_buf());
         priv_store.set_read_only(true);
         priv_store.load_profile("primary");
         assert!(priv_store.is_read_only());
@@ -154,7 +164,6 @@ mod suite {
         assert!(normal.history.is_empty());
         assert_eq!(normal.favorites, AegisStore::default_favorites());
         assert!(normal.is_bookmarked("https://claude.ai/"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     const FIXTURE: &str = r#"{"search_engine":"bing","favorites":[],"bookmarks":[{"url":"https://example.com/","title":"saved","added_at":"2025-10-01T01:01:01Z"}],"history":[]}"#;
@@ -162,7 +171,7 @@ mod suite {
     #[test]
     fn failed_decode_or_read_never_authorizes_writes_and_can_retry() {
         let dir = temp_store_dir("load-failure");
-        let mut store = AegisStore::new_in_dir(dir.clone());
+        let mut store = AegisStore::new_in_dir(dir.path_buf());
         let path = store.store_file_path("primary");
         let bad = FIXTURE.replace("\"history\":[]", "\"history\":null");
         for denied in [false, true] {
@@ -185,13 +194,12 @@ mod suite {
             assert!(store.is_loaded() && !store.is_read_only());
             assert!(store.is_bookmarked("https://example.com/"));
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn early_history_does_not_override_search_preferences() {
         let dir = temp_store_dir("early-engine");
-        let mut store = AegisStore::new_in_dir(dir.clone());
+        let mut store = AegisStore::new_in_dir(dir.path_buf());
         let path = store.store_file_path("primary");
         for override_engine in [false, true] {
             store.begin_load("primary");
@@ -213,13 +221,12 @@ mod suite {
             assert_eq!(store.history.len(), 1);
             assert!(store.is_bookmarked("https://example.com/"));
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn history_batches_and_flushes_before_bookmarks_profile_switch_and_exit() {
         let dir = temp_store_dir("history");
-        let mut store = AegisStore::new_in_dir(dir.clone());
+        let mut store = AegisStore::new_in_dir(dir.path_buf());
         store.load_profile("primary");
         let start = std::time::Instant::now();
         for i in 0..1000 {
@@ -231,7 +238,7 @@ mod suite {
         assert!((1..100).contains(&count));
         store.record_visit("https://example.org/1", "revisit");
         store.toggle_bookmark("https://example.org/1", "saved");
-        let mut reader = AegisStore::new_in_dir(dir.clone());
+        let mut reader = AegisStore::new_in_dir(dir.path_buf());
         reader.load_profile("primary");
         assert!(reader.is_bookmarked("https://example.org/1"));
         assert_eq!(reader.history, store.history);
@@ -246,13 +253,12 @@ mod suite {
         reader.load_profile("other");
         assert_eq!(reader.history.len(), 1);
         assert_eq!(reader.history[0].title, "exit");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn scheduled_history_does_not_overwrite_external_changes() {
         let dir = temp_store_dir("external-change");
-        let mut store = AegisStore::new_in_dir(dir.clone());
+        let mut store = AegisStore::new_in_dir(dir.path_buf());
         store.load_profile("primary");
         let path = store.store_file_path("primary");
         write_atomic(&path, FIXTURE.as_bytes()).unwrap();
@@ -261,13 +267,12 @@ mod suite {
         store.load_profile("primary");
         assert!(store.is_bookmarked("https://example.com/"));
         assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn scheduled_history_commits_without_manual_flush() {
         let dir = temp_store_dir("scheduled");
-        let mut store = AegisStore::new_in_dir(dir.clone());
+        let mut store = AegisStore::new_in_dir(dir.path_buf());
         store.load_profile("primary");
         let path = store.store_file_path("primary");
         store.record_visit("https://example.org/", "background");
@@ -277,7 +282,5 @@ mod suite {
         }
         let saved: StoreSnapshot = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(saved.history, store.history);
-        drop(store);
-        fs::remove_dir_all(dir).unwrap();
     }
 }

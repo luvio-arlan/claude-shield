@@ -1,3 +1,6 @@
+mod common;
+
+use common::TempPath;
 use claude_shield_core::config::ShieldConfig;
 use claude_shield_core::profiles::{load_profiles, upsert_profile, ProfileUpsertInput};
 use claude_shield_core::space_purify::PurifyOptions;
@@ -13,20 +16,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
     fn libc_geteuid() -> u32;
 }
 
-fn temp_cfg(tag: &str) -> ShieldConfig {
+fn temp_cfg(tag: &str) -> (ShieldConfig, TempPath) {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let home = std::env::temp_dir().join(format!("cs-purify-int-{}-{}", tag, nanos));
+    let home = TempPath(std::env::temp_dir().join(format!("cs-purify-int-{}-{}", tag, nanos)));
     fs::create_dir_all(home.join(".config/claude-guard")).unwrap();
-    let mut cfg = ShieldConfig::from_home(home);
+    let mut cfg = ShieldConfig::from_home(home.to_path_buf());
     cfg.expected_ip = "45.77.88.99".to_string();
     cfg.proxy_port = 7897;
     cfg.target_tz = "America/Los_Angeles".to_string();
-    cfg
+    (cfg, home)
 }
 
 #[test]
 #[cfg(unix)] fn purify_preserves_engineering_assets_defeats_symlink_escape_and_rotates_uuid() {
-    let cfg = temp_cfg("full");
+    let (cfg, _home) = temp_cfg("full");
 
     // External user repo that must NEVER be touched even if symlinked inside Desktop cache
     let precious_repo = cfg.home_dir.join("precious-user-code");
@@ -91,13 +94,11 @@ fn temp_cfg(tag: &str) -> ShieldConfig {
     assert!(load_pending_webkit_purges(&cfg).contains(&report.old_store_uuid));
     let remaining_json = dispatch_ffi(&cfg, "webkit_queue", [Some(&report.old_store_uuid), None, None]).unwrap();
     assert_eq!(remaining_json, "[]");
-
-    let _ = fs::remove_dir_all(&cfg.home_dir);
 }
 
 #[test]
 #[cfg(unix)] fn purify_never_fakes_clean_when_deletion_fails() {
-    let cfg = temp_cfg("readonly");
+    let (cfg, _home) = temp_cfg("readonly");
     let locked_dir = cfg.home_dir.join(".claude");
     fs::create_dir_all(&locked_dir).unwrap();
     fs::write(locked_dir.join(".credentials.json"), r#"{"token":"stuck"}"#).unwrap();
@@ -116,12 +117,11 @@ fn temp_cfg(tag: &str) -> ShieldConfig {
         assert!(!report.verified_clean);
         assert!(!report.residuals.is_empty());
     }
-    let _ = fs::remove_dir_all(&cfg.home_dir);
 }
 
 #[test]
 fn purify_isolated_space_never_touches_primary_or_sibling() {
-    let cfg = temp_cfg("iso");
+    let (cfg, _home) = temp_cfg("iso");
     let _ = load_profiles(&cfg);
     let created = upsert_profile(
         &cfg,
@@ -175,12 +175,11 @@ fn purify_isolated_space_never_touches_primary_or_sibling() {
         r#"{"userID":"primary-user"}"#
     );
     assert_eq!(fs::read(primary_desk.join("Cookies")).unwrap(), b"primary-cookie");
-    let _ = fs::remove_dir_all(&cfg.home_dir);
 }
 
 #[test]
 fn purify_cleans_secret_settings_json_and_rehardens_clean_sandbox_without_false_positive() {
-    let cfg = temp_cfg("settings");
+    let (cfg, _home) = temp_cfg("settings");
     let cli_dir = cfg.home_dir.join(".claude");
     fs::create_dir_all(&cli_dir).unwrap();
     fs::write(
@@ -200,5 +199,4 @@ fn purify_cleans_secret_settings_json_and_rehardens_clean_sandbox_without_false_
         serde_json::from_str(&fs::read_to_string(cli_dir.join("settings.json")).unwrap()).unwrap();
     assert_eq!(hardened.pointer("/sandbox/enabled").and_then(|v| v.as_bool()), Some(true));
     assert!(hardened.pointer("/env/ANTHROPIC_API_KEY").is_none());
-    let _ = fs::remove_dir_all(&cfg.home_dir);
 }

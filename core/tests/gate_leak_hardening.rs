@@ -1,6 +1,9 @@
 //! End-to-end hermetic integration tests for event-driven leak hardening, mandatory pre-restore
 //! exit-IP verification, lease revocation, and forensic audit log completeness (`gate-audit.jsonl`).
 
+mod common;
+
+use common::TempPath;
 use claude_shield_core::config::ShieldConfig;
 use claude_shield_core::exit_lease::{check_verified_exit_lease, record_verified_exit_lease};
 use claude_shield_core::gate_audit::load_records;
@@ -25,25 +28,25 @@ use claude_shield_core::platform::windows::ipc_win::ControlListener;
 const EXPECTED_IP: &str = "192.220.27.106";
 const DIRECT_ISP_IP: &str = "114.114.114.99";
 
-fn temp_cfg(tag: &str, proxy_port: u16, gate_port: u16) -> (ShieldConfig, PathBuf) {
+fn temp_cfg(tag: &str, proxy_port: u16, gate_port: u16) -> (ShieldConfig, TempPath) {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     #[cfg(unix)]
     let base = PathBuf::from("/tmp");
     #[cfg(not(unix))]
     let base = std::env::temp_dir();
-    let home = base.join(format!(
+    let home = TempPath(base.join(format!(
         "cs-h-{}-{}-{}",
         tag,
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    )));
     let _ = fs::remove_dir_all(&home);
     let cfg_dir = home.join(".config/claude-guard");
     fs::create_dir_all(&cfg_dir).unwrap();
     fs::write(cfg_dir.join("expected_ip"), format!("{}\n", EXPECTED_IP)).unwrap();
     fs::write(cfg_dir.join("proxy_port"), format!("{}\n", proxy_port)).unwrap();
     fs::write(cfg_dir.join("gate_port"), format!("{}\n", gate_port)).unwrap();
-    (ShieldConfig::from_home(home.clone()), home)
+    (ShieldConfig::from_home(home.to_path_buf()), home)
 }
 
 async fn spawn_trace_server(ip: Arc<Mutex<String>>) -> (u16, tokio::task::JoinHandle<()>) {
@@ -199,7 +202,7 @@ async fn mihomo_direct_mode_and_selected_direct_trip_immediately_and_write_compl
 
     let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gate_port = tcp_listener.local_addr().unwrap().port();
-    let (cfg, home) = temp_cfg("dir", proxy_port, gate_port);
+    let (cfg, _home) = temp_cfg("dir", proxy_port, gate_port);
     let sock_path = cfg.gate_socket_path();
     let ipc_listener = ControlListener::bind(&sock_path).unwrap();
 
@@ -305,7 +308,6 @@ async fn mihomo_direct_mode_and_selected_direct_trip_immediately_and_write_compl
     let _ = tokio::join!(sup, srv, proxy_task);
     trace_task.abort();
     mihomo_task.abort();
-    let _ = fs::remove_dir_all(&home);
 }
 
 #[tokio::test]
@@ -317,7 +319,7 @@ async fn backend_restart_and_port_rebind_trips_and_blocks_until_reverified() {
 
     let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gate_port = tcp_listener.local_addr().unwrap().port();
-    let (cfg, home) = temp_cfg("rst", proxy_port, gate_port);
+    let (cfg, _home) = temp_cfg("rst", proxy_port, gate_port);
     let sock_path = cfg.gate_socket_path();
     let ipc_listener = ControlListener::bind(&sock_path).unwrap();
 
@@ -378,7 +380,6 @@ async fn backend_restart_and_port_rebind_trips_and_blocks_until_reverified() {
     let _ = proxy_stop2.send(());
     let _ = tokio::join!(sup, srv, proxy_task2);
     trace_task.abort();
-    let _ = fs::remove_dir_all(&home);
 }
 
 #[tokio::test]
@@ -398,7 +399,7 @@ async fn utun_interface_state_change_trips_immediately_and_revokes_lease() {
 
     let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gate_port = tcp_listener.local_addr().unwrap().port();
-    let (cfg, home) = temp_cfg("tun", proxy_port, gate_port);
+    let (cfg, _home) = temp_cfg("tun", proxy_port, gate_port);
     let sock_path = cfg.gate_socket_path();
     let ipc_listener = ControlListener::bind(&sock_path).unwrap();
 
@@ -445,7 +446,6 @@ async fn utun_interface_state_change_trips_immediately_and_revokes_lease() {
     let _ = proxy_stop.send(());
     let _ = tokio::join!(sup, srv, proxy_task);
     trace_task.abort();
-    let _ = fs::remove_dir_all(&home);
 }
 
 #[tokio::test]
@@ -457,7 +457,7 @@ async fn data_plane_connect_refused_trips_at_zero_ms_without_waiting_for_poll() 
 
     let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gate_port = tcp_listener.local_addr().unwrap().port();
-    let (cfg, home) = temp_cfg("dp0", proxy_port, gate_port);
+    let (cfg, _home) = temp_cfg("dp0", proxy_port, gate_port);
     let sock_path = cfg.gate_socket_path();
     let ipc_listener = ControlListener::bind(&sock_path).unwrap();
 
@@ -509,7 +509,6 @@ async fn data_plane_connect_refused_trips_at_zero_ms_without_waiting_for_poll() 
     rt.trigger_shutdown();
     let _ = srv.await;
     trace_task.abort();
-    let _ = fs::remove_dir_all(&home);
 }
 
 #[tokio::test]
@@ -545,7 +544,7 @@ async fn remote_connect_eof_returns_502_without_tripping_live_gate() {
 
     let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gate_port = tcp_listener.local_addr().unwrap().port();
-    let (cfg, home) = temp_cfg("eof", proxy_port, gate_port);
+    let (cfg, _home) = temp_cfg("eof", proxy_port, gate_port);
     let sock_path = cfg.gate_socket_path();
     let ipc_listener = ControlListener::bind(&sock_path).unwrap();
 
@@ -578,5 +577,4 @@ async fn remote_connect_eof_returns_502_without_tripping_live_gate() {
     rt.trigger_shutdown();
     let _ = srv.await;
     proxy_task.abort();
-    let _ = fs::remove_dir_all(&home);
 }

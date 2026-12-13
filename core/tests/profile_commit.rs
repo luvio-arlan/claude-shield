@@ -1,3 +1,6 @@
+mod common;
+
+use common::TempPath;
 use claude_shield_core::{config::ShieldConfig, profiles::*};
 use std::{fs, path::Path};
 
@@ -16,18 +19,18 @@ fn input(id: Option<String>) -> ProfileUpsertInput {
 
 #[test]
 fn failed_switch_and_edits_preserve_disk_and_return_original_snapshot() {
-    let home = std::env::temp_dir().join(format!(
+    let home = TempPath(std::env::temp_dir().join(format!(
         "shield-profile-{}-{:?}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    ));
+    )));
     let dir = home.join(".config/claude-guard");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("expected_ip"), "203.0.113.6").unwrap();
-    let cfg = ShieldConfig::from_home(home.clone());
+    let cfg = ShieldConfig::from_home(home.to_path_buf());
     let created = upsert_profile(&cfg, input(None));
     assert!(created.ok);
     let target = &created.store.profiles[1];
@@ -37,7 +40,7 @@ fn failed_switch_and_edits_preserve_disk_and_return_original_snapshot() {
     let result = switch_active_profile(&cfg, &target.id);
     assert!(!result.ok);
     assert_eq!(result.store.active_profile_id, "primary");
-    let fresh = ShieldConfig::from_home(home.clone());
+    let fresh = ShieldConfig::from_home(home.to_path_buf());
     assert_eq!(active_profile(&fresh).id, "primary");
     assert_eq!(fs::read(&settings).unwrap(), b"{");
     let mut edit = input(Some(target.id.clone()));
@@ -55,5 +58,4 @@ fn failed_switch_and_edits_preserve_disk_and_return_original_snapshot() {
     assert!(!upsert_profile(&fresh, input(None)).ok);
     assert_eq!(fs::read(dir.join("profiles.json")).unwrap(), before);
     assert_eq!(fs::read(dir.join("expected_ip")).unwrap(), b"203.0.113.6");
-    fs::remove_dir_all(home).unwrap();
 }

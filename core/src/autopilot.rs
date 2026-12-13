@@ -305,8 +305,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let home = std::env::temp_dir().join(format!("cs-autopilot-{}-{}", std::process::id(), nanos));
-        let cfg = ShieldConfig::from_home(home.clone());
+        let home = crate::TestTempPath(
+            std::env::temp_dir().join(format!("cs-autopilot-{}-{}", std::process::id(), nanos)),
+        );
+        let cfg = ShieldConfig::from_home(home.0.clone());
         let path = home.join(".local/lib/claude-guard-bin/open");
         fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
 
@@ -317,7 +319,6 @@ mod tests {
         assert!(refresh_legacy_oauth_interceptor(&cfg));
         assert!(fs::read_to_string(&path).expect("read").contains("aegis open-oauth"));
         assert!(!refresh_legacy_oauth_interceptor(&cfg));
-        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -344,7 +345,9 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!("cs-sync-core-{}-{}", std::process::id(), nanos));
+        let root = crate::TestTempPath(
+            std::env::temp_dir().join(format!("cs-sync-core-{}-{}", std::process::id(), nanos)),
+        );
         let home = root.join("home");
         let bundle = root.join("Claude Shield.app");
         let embedded = bundle.join("Contents/MacOS/claude-shield-core");
@@ -359,6 +362,5 @@ mod tests {
         assert!(sync_core_binary(&cfg, Some(&bundle)).unwrap());
         assert_eq!(fs::read(&dst).unwrap(), b"core-v5.1.6-payload");
         assert!(!sync_core_binary(&cfg, Some(&bundle)).unwrap());
-        let _ = fs::remove_dir_all(&root);
     }
 }

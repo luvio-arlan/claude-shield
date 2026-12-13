@@ -118,11 +118,11 @@ pub(crate) mod suite {
 
     #[tokio::test]
     async fn open_fails_closed_when_mode_persistence_fails() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::TestTempPath(std::env::temp_dir().join(format!(
             "claude-shield-gate-persist-err-{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        )));
+        std::fs::create_dir_all(&*dir).unwrap();
         let blocked_state_path = dir.join("mode_as_dir");
         std::fs::create_dir_all(&blocked_state_path).unwrap();
 
@@ -130,7 +130,6 @@ pub(crate) mod suite {
         let res = rt.set_mode_async(GateMode::Open, None).await;
         assert!(res.is_err());
         assert_eq!(rt.status().mode, "tripped_drift");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -67,7 +67,7 @@ async fn main() {
         }
         "gate-daemon" => {
             if let Err(err) = run_gate_daemon(&cfg).await {
-                eprintln!("❌ {}", err);
+                eprintln!("[{}] ❌ {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), err);
                 std::process::exit(1);
             }
         }

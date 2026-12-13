@@ -15,6 +15,7 @@ pub mod ffi_usage;
 pub mod fs_atomic;
 pub mod gate_audit;
 pub mod gate_ipc;
+pub mod gate_lifecycle;
 pub mod gate_net_watch;
 pub mod gate_supervisor;
 pub(crate) mod gate_watch;
@@ -177,6 +178,28 @@ pub fn evaluate_gate_with_probes(
         claude_loc: edge.loc,
         claude_colo: edge.colo,
         elapsed_ms,
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestTempPath(pub std::path::PathBuf);
+
+#[cfg(test)]
+impl std::ops::Deref for TestTempPath {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestTempPath {
+    fn drop(&mut self) {
+        if self.0.is_dir() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        } else {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 }
 

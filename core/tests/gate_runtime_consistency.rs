@@ -1,17 +1,20 @@
 //! Gate fail-closed invariants that need `GateRuntime` from many OS threads at once.
 
+mod common;
+
+use common::TempPath;
 use claude_shield_core::config::ShieldConfig;
 use claude_shield_core::proxy_gate::{GateMode, GateRuntime};
 use std::fs;
 use std::sync::{Arc, Barrier};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn temp_cfg(tag: &str) -> (ShieldConfig, std::path::PathBuf) {
+fn temp_cfg(tag: &str) -> (ShieldConfig, TempPath) {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("claude-shield-gate-{}-{}-{}", tag, std::process::id(), nanos));
+    let dir = TempPath(std::env::temp_dir().join(format!("claude-shield-gate-{}-{}-{}", tag, std::process::id(), nanos)));
     fs::create_dir_all(&dir).expect("mkdir");
-    let mut cfg = ShieldConfig::from_home(dir.clone());
-    cfg.config_dir = dir.clone();
+    let mut cfg = ShieldConfig::from_home(dir.to_path_buf());
+    cfg.config_dir = dir.to_path_buf();
     (cfg, dir)
 }
 
@@ -19,7 +22,7 @@ fn temp_cfg(tag: &str) -> (ShieldConfig, std::path::PathBuf) {
 /// (a restart would then resurrect `Open` without a verified exit).
 #[test]
 fn concurrent_set_mode_keeps_persisted_state_identical_to_memory() {
-    let (cfg, dir) = temp_cfg("race");
+    let (cfg, _dir) = temp_cfg("race");
     let rt = GateRuntime::new_for_config(&cfg);
     for round in 0..12 {
         let barrier = Arc::new(Barrier::new(2));
@@ -41,7 +44,6 @@ fn concurrent_set_mode_keeps_persisted_state_identical_to_memory() {
         let restored = GateRuntime::new_for_config(&cfg).status_brief().mode;
         assert_eq!(restored, in_memory, "round {round}: disk and memory disagree");
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -50,10 +52,9 @@ fn ipv6_expected_ip_is_canonicalised_on_load() {
     let cfg_dir = dir.join(".config/claude-guard");
     fs::create_dir_all(&cfg_dir).expect("mkdir");
     fs::write(cfg_dir.join("expected_ip"), "2606:4700:0:0::1111\n").expect("write");
-    assert_eq!(ShieldConfig::from_home(dir.clone()).expected_ip, "2606:4700::1111");
+    assert_eq!(ShieldConfig::from_home(dir.to_path_buf()).expected_ip, "2606:4700::1111");
     fs::write(cfg_dir.join("expected_ip"), "未配置").expect("write");
-    assert!(!ShieldConfig::from_home(dir.clone()).is_ip_configured());
-    let _ = fs::remove_dir_all(&dir);
+    assert!(!ShieldConfig::from_home(dir.to_path_buf()).is_ip_configured());
 }
 
 #[tokio::test]
@@ -69,7 +70,6 @@ async fn persistence_failure_reports_error_without_undoing_trip() {
     assert!(rt.set_mode_async(GateMode::TrippedDrift, Some("ip_drift".into())).await.is_err());
     assert_eq!(rt.status_brief().mode, "tripped_drift");
     assert!(!lease.exists());
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -87,7 +87,6 @@ async fn persistence_failure_reports_error_without_undoing_trip() {
     assert!(fs::symlink_metadata(&link).expect("lstat").file_type().is_symlink(), "rc symlink was replaced by a file");
     assert_eq!(fs::read_to_string(&real).expect("read"), "export FOO=1\n");
     assert_eq!(fs::metadata(&real).expect("stat").permissions().mode() & 0o777, 0o600);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Plain HTTP through the gate is vetted per request. A client that pipelines a second request
@@ -127,14 +126,15 @@ async fn pipelined_second_http_request_never_reaches_upstream() {
 
     let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gate_port = gate.local_addr().unwrap().port();
-    let sock = std::env::temp_dir().join(format!(
+    let sock = TempPath(std::env::temp_dir().join(format!(
         "cs-pipe-{}.sock",
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    let ipc = UnixListener::bind(&sock).unwrap();
+    )));
+    let ipc = UnixListener::bind(&*sock).unwrap();
     let rt = GateRuntime::new(gate_port, up_port, true);
     let rt_srv = Arc::clone(&rt);
-    let srv = tokio::spawn(async move { run_gate_daemon_with_listeners(gate, ipc, &sock, rt_srv).await });
+    let srv_sock = sock.to_path_buf();
+    let srv = tokio::spawn(async move { run_gate_daemon_with_listeners(gate, ipc, &srv_sock, rt_srv).await });
 
     let mut c = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
     c.write_all(
@@ -160,4 +160,130 @@ async fn pipelined_second_http_request_never_reaches_upstream() {
 
     rt.trigger_shutdown();
     let _ = srv.await;
+}
+
+#[test]
+fn gate_log_trim_preserves_inode_and_line_boundary() {
+    use claude_shield_core::gate_lifecycle::trim_gate_log_in_place;
+    use std::io::Write;
+    let (_, dir) = temp_cfg("logtrim");
+    let log = dir.join("gate.log");
+    let mut initial = String::new();
+    for i in 0..200 {
+        initial.push_str(&format!("[2026-12-13 00:00:00] line-{i:03}\n"));
+    }
+    fs::write(&log, &initial).unwrap();
+    let mut append_fd = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    #[cfg(unix)]
+    let ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&log).unwrap().ino()
+    };
+
+    trim_gate_log_in_place(&log, 1024, 512);
+    let after = fs::read_to_string(&log).unwrap();
+    assert!(after.len() <= 512 && !after.is_empty());
+    assert!(after.starts_with("[2026-12-13 00:00:00] line-"), "trimmed log must start on a line boundary: {after:?}");
+    assert!(after.ends_with("line-199\n"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(&log).unwrap().ino(), ino_before, "in-place trim must preserve inode for launchd fd");
+    }
+
+    writeln!(append_fd, "[2026-12-13 00:00:01] live-after-trim").unwrap();
+    assert!(fs::read_to_string(&log).unwrap().ends_with("live-after-trim\n"));
+}
+
+#[tokio::test]
+async fn bind_gate_tcp_retries_transient_addr_in_use_and_fails_when_held() {
+    use claude_shield_core::gate_lifecycle::bind_gate_tcp_with_retry;
+    use tokio::net::TcpListener;
+
+    let holder = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = holder.local_addr().unwrap().port();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        drop(holder);
+    });
+    let rebound = bind_gate_tcp_with_retry(port).await.expect("must absorb transient handoff");
+    release.await.unwrap();
+
+    let err = bind_gate_tcp_with_retry(port).await.expect_err("permanently held port must fail closed");
+    assert!(err.contains("无法绑定本地保护端口"), "unexpected err: {err}");
+    drop(rebound);
+}
+
+#[test]
+#[cfg(unix)]
+fn gate_daemon_handles_sigterm_cleanly_and_timestamps_port_conflict() {
+    use claude_shield_core::gate_ipc::query_gate_status_brief;
+    use std::net::TcpListener;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let home = TempPath(std::path::PathBuf::from(format!("/tmp/cs-gd-{}-{}", std::process::id(), nanos)));
+    let cfg_dir = home.join(".config/claude-guard");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let gate_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    fs::write(cfg_dir.join("gate_port"), format!("{gate_port}\n")).unwrap();
+    fs::write(cfg_dir.join("expected_ip"), "192.220.61.94\n").unwrap();
+    let cfg = ShieldConfig::from_home(home.to_path_buf());
+    let bin = env!("CARGO_BIN_EXE_claude-shield-core");
+
+    let mut daemon = ChildGuard(
+        Command::new(bin)
+            .arg("gate-daemon")
+            .env("HOME", home.as_ref())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn gate-daemon"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && !query_gate_status_brief(&cfg).running {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(query_gate_status_brief(&cfg).running, "gate-daemon failed to start");
+
+    let conflict = Command::new(bin)
+        .arg("gate-daemon")
+        .env("HOME", home.as_ref())
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn conflicting gate-daemon");
+    assert!(!conflict.status.success(), "conflicting daemon must exit non-zero");
+    let stderr = String::from_utf8_lossy(&conflict.stderr);
+    assert!(
+        stderr.starts_with("[20") && stderr.contains("] ❌ 无法绑定本地保护端口"),
+        "port conflict must log a timestamped error: {stderr:?}"
+    );
+
+    assert_eq!(unsafe { kill(daemon.0.id() as i32, 15) }, 0);
+    let wait_deadline = Instant::now() + Duration::from_secs(3);
+    let status = loop {
+        if let Some(st) = daemon.0.try_wait().unwrap() {
+            break st;
+        }
+        assert!(Instant::now() < wait_deadline, "gate-daemon did not exit promptly on SIGTERM");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0), "SIGTERM must exit 0 cleanly instead of -15: {status:?}");
+    assert!(!cfg.gate_socket_path().exists(), "clean SIGTERM shutdown must remove gate.sock");
+    assert!(TcpListener::bind(("127.0.0.1", gate_port)).is_ok(), "gate_port must be free after SIGTERM");
 }
