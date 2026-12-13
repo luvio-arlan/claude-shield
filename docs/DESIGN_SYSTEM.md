@@ -1,6 +1,6 @@
 # Claude Shield 桌面设计规范（BoardUI）
 
-> 适用于 macOS 菜单栏雷达、配置向导、控制台与 Aegis，并与 Windows BoardUI（`windows/app/src/styles/tokens.css`）保持语义令牌 1:1 对齐。macOS 唯一实现：`ShieldPalette.swift`、`AegisEmblem.swift`、`ShieldPrimitives.swift`、`ShieldButtons.swift`（原样编译进 Aegis，`scripts/toolchain.sh`）。机械约束由 `scripts/garden_guard/ux_release_rules.py` 与 `windows_rules.py` 守护。
+> 适用于 macOS 菜单栏雷达、配置向导、控制台与 Aegis，并与 Windows BoardUI（`windows/app/src/styles/tokens.css`）共享单一设计令牌源 [`design/tokens.json`](../design/tokens.json)。macOS 唯一实现：`ShieldPalette.swift`、`AegisEmblem.swift`、`ShieldPrimitives.swift`、`ShieldButtons.swift`（原样编译进 Aegis，`scripts/toolchain.sh`）。两端对齐由 `scripts/garden_guard/visual_rules.py`（`DESIGN_TOKEN_PARITY`）、`ux_release_rules.py` 与 `windows_rules.py` 机械守护。
 
 ## 1. 基础令牌
 
