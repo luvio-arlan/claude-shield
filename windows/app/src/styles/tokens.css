@@ -81,9 +81,9 @@
   --danger-red: rgb(201 55 62);
   --danger-red-soft: rgb(201 55 62 / 0.10);
   --danger-red-border: rgb(201 55 62 / 0.28);
-  --titanium-accent: rgb(28 131 105);
-  --titanium-accent-soft: rgb(28 131 105 / 0.10);
-  --titanium-accent-border: rgb(28 131 105 / 0.24);
+  --titanium-accent: rgb(56 99 145);
+  --titanium-accent-soft: rgb(56 99 145 / 0.10);
+  --titanium-accent-border: rgb(56 99 145 / 0.24);
   --solid-fill-fg: rgb(255 255 255);
 
   --amber-banner-bg: rgb(253 247 234);
@@ -127,6 +127,9 @@
   --badge-spark-safe: rgb(217 118 85);
 
   /* ── Guardian Pass Seal & Card Face Tokens ── */
+  --art-shade: rgb(0 0 0 / 56%);
+  --art-base: rgb(0 0 0 / 60%);
+  --art-silver: rgb(255 255 255 / 9%);
   --seal-vermilion: rgb(190 48 37);
   --seal-ink: rgb(252 242 230);
   --card-face-ink-dark: rgb(31 28 26);
@@ -184,21 +187,21 @@
   --rank7-bg-1: rgb(11 18 36);
   --rank7-bg-2: rgb(24 26 49);
   --rank7-bg-3: rgb(43 20 24);
-  --rank7-foil-1: rgb(250 235 194);
+  --rank7-foil-1: rgb(195 224 255);
   --rank7-foil-2: rgb(230 97 69);
   --rank7-rim: rgb(230 153 112);
 
   --rank8-bg-1: rgb(11 42 62);
   --rank8-bg-2: rgb(18 72 91);
   --rank8-bg-3: rgb(29 106 94);
-  --rank8-foil-1: rgb(122 224 189);
+  --rank8-foil-1: rgb(255 190 94);
   --rank8-foil-2: rgb(247 207 120);
   --rank8-rim: rgb(133 209 191);
 
   --rank9-bg-1: rgb(13 58 91);
   --rank9-bg-2: rgb(31 99 136);
   --rank9-bg-3: rgb(79 148 175);
-  --rank9-foil-1: rgb(252 217 125);
+  --rank9-foil-1: rgb(185 248 245);
   --rank9-foil-2: rgb(247 250 252);
   --rank9-rim: rgb(247 212 133);
 
@@ -289,9 +292,9 @@
     --danger-red: rgb(241 112 113);
     --danger-red-soft: rgb(241 112 113 / 0.16);
     --danger-red-border: rgb(241 112 113 / 0.40);
-    --titanium-accent: rgb(82 205 163);
-    --titanium-accent-soft: rgb(82 205 163 / 0.18);
-    --titanium-accent-border: rgb(82 205 163 / 0.34);
+    --titanium-accent: rgb(143 191 235);
+    --titanium-accent-soft: rgb(143 191 235 / 0.18);
+    --titanium-accent-border: rgb(143 191 235 / 0.34);
     --solid-fill-fg: rgb(22 25 29);
 
     --amber-banner-bg: rgb(56 45 24 / 0.72);
@@ -380,9 +383,9 @@
   --danger-red: rgb(241 112 113);
   --danger-red-soft: rgb(241 112 113 / 0.16);
   --danger-red-border: rgb(241 112 113 / 0.40);
-  --titanium-accent: rgb(82 205 163);
-  --titanium-accent-soft: rgb(82 205 163 / 0.18);
-  --titanium-accent-border: rgb(82 205 163 / 0.34);
+  --titanium-accent: rgb(143 191 235);
+  --titanium-accent-soft: rgb(143 191 235 / 0.18);
+  --titanium-accent-border: rgb(143 191 235 / 0.34);
   --solid-fill-fg: rgb(22 25 29);
 
   --amber-banner-bg: rgb(56 45 24 / 0.72);

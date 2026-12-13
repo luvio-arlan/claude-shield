@@ -26,6 +26,7 @@ import {
   type WindowSurface,
   type WslBridgeStatus,
 } from "@/types/core";
+import { recordUnlocks } from "./cardHistory";
 import { buildGuardianBoardSnapshot } from "./eventsAnalytics";
 import { INITIAL_TELEMETRY } from "./nodeHelpers";
 import {
@@ -164,6 +165,7 @@ export function ShieldProvider({
         bridge.get_events({ since_ts: since }),
         bridge.get_events_weekly_summary(),
       ]);
+      recordUnlocks(buildGuardianBoardSnapshot(evList, summary).tier.level);
       setEvents(evList);
       setWeeklySummary(summary);
       setEventsLoaded(true);

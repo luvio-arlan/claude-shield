@@ -315,10 +315,10 @@ export function TrayPopoverView() {
         {/* Segmented Tab Bar */}
         <ShieldSegmentedControl<PopoverTab>
           items={[
-            { id: "radar", title: "实时雷达", icon: <Shield className="h-3 w-3" /> },
+            { id: "radar", title: "防护概览", icon: <Shield className="h-3 w-3" /> },
             {
               id: "purity",
-              title: "纯净度体检",
+              title: "网络体检",
               icon: <SearchCheck className="h-3 w-3" />,
               badge: purity ? `${purity.purity_score}分` : undefined,
               badgeColor: purity ? toneColorVar(purityTone(purity.purity_score)) : undefined,

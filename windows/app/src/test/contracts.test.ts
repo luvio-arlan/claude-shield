@@ -144,14 +144,14 @@ describe("DTO Parity & Honesty Contracts", () => {
     expect(total).toBe(100);
   });
 
-  it("preserves the 三境九品 Guardian Rank Catalog and power progression", () => {
+  it("preserves the 九景 Guardian Rank Catalog and power progression", () => {
     expect(GUARDIAN_RANK_EDITIONS).toHaveLength(9);
     expect(GUARDIAN_RANK_EDITIONS.map((e) => e.sealGlyph)).toEqual([
       "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖",
     ]);
-    expect(realmForLevel(1).name).toBe("初境 · 守一隅");
-    expect(realmForLevel(5).name).toBe("中境 · 御八方");
-    expect(realmForLevel(9).name).toBe("上境 · 镇山河");
+    expect(realmForLevel(1).name).toBe("卷一 · 人间");
+    expect(realmForLevel(5).name).toBe("卷二 · 山水");
+    expect(realmForLevel(9).name).toBe("卷三 · 云霄");
 
     expect(resolveGuardianTier(0).level).toBe(1);
     expect(resolveGuardianTier(40).level).toBe(2);

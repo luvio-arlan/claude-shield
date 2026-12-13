@@ -6,8 +6,8 @@ import Network
 // MARK: - ViewModel
 
 enum ShieldTab: String, CaseIterable {
-    case radar = "实时雷达"
-    case purity = "纯净度体检"
+    case radar = "防护概览"
+    case purity = "网络体检"
 }
 
 @MainActor

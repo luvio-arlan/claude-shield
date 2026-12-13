@@ -188,7 +188,7 @@ export function DashboardSettingsSection() {
             {
               icon: Zap,
               title: "开机自动启动系统托盘雷达",
-              subtitle: "登录后在后台静默守护休眠唤醒与网络变动",
+              subtitle: "登录后自动监测唤醒和网络变化",
               checked: shield.loginAutoStart,
               onToggle: () => void shield.toggleLoginAutoStart(),
             },
@@ -202,14 +202,14 @@ export function DashboardSettingsSection() {
             {
               icon: Clock,
               title: "每周一防护周报",
-              subtitle: "每周一首次唤醒时汇总上周自动拦截次数",
+              subtitle: "周一首次唤醒时汇总上周拦截次数",
               checked: shield.weeklyDigest,
               onToggle: shield.toggleWeeklyDigest,
             },
             {
               icon: Volume2,
               title: "界面交互与卡册音效",
-              subtitle: "按钮交互与翻卡音效",
+              subtitle: "按钮反馈和卡册声景",
               checked: shield.soundEnabled,
               onToggle: shield.toggleSoundEnabled,
             },

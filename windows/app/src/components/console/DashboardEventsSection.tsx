@@ -136,24 +136,11 @@ export function DashboardEventsSection({
         onOpenPromotion={onOpenPromotionRoad}
       />
 
-      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
-        <GuardianPulseChartCard
-          buckets={pulseBuckets}
-          granularity={activePulse}
-          onGranularityChange={setPulseOverride}
-        />
-        <GuardianAchievementWallCard
-          achievements={snapshot.achievements}
-          unlockedCount={snapshot.unlockedCount}
-        />
-      </div>
-
-      {/* Editorial Timeline */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-baseline gap-2">
             <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-              明细记录
+              事件明细
             </h3>
             <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>
               {filteredCount} 条
@@ -323,6 +310,19 @@ export function DashboardEventsSection({
         )}
       </div>
 
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+        <GuardianPulseChartCard
+          buckets={pulseBuckets}
+          granularity={activePulse}
+          onGranularityChange={setPulseOverride}
+        />
+        <GuardianAchievementWallCard
+          achievements={snapshot.achievements}
+          unlockedCount={snapshot.unlockedCount}
+        />
+      </div>
+
+      {/* Editorial Timeline */}
       {/* Quiet Privacy Footer */}
       <div className="flex items-center gap-1.5 px-1 text-[12px]" style={{ color: "var(--subtle-label)" }}>
         <Lock className="h-3 w-3 shrink-0" />

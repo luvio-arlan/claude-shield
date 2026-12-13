@@ -141,7 +141,7 @@ export function DashboardBrowserSection() {
       <ShieldCard padding="p-6">
         <div className="space-y-4.5">
           <h3 className="text-[17px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-            全自动隐私护航
+            隔离与隐私
           </h3>
 
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
@@ -149,22 +149,22 @@ export function DashboardBrowserSection() {
               {
                 icon: Layers,
                 title: "独立存储空间",
-                detail: "WebView2 数据目录、登录态与 Cookie 完全隔离，与日常浏览器互不干扰",
+                detail: "每个空间单独存储登录信息和网站数据",
               },
               {
                 icon: UserSquare2,
                 title: "固定身份环境",
-                detail: `自动锁定 ${city} 时区与英文语言，页面与后台请求头完全一致`,
+                detail: `使用 ${city} 时区和英语`,
               },
               {
                 icon: Zap,
                 title: "断线自动保护",
-                detail: "电脑唤醒或节点变动瞬间暂停访问，防止暴露真实 IP",
+                detail: "唤醒或网络变动时，核验出口后再恢复访问",
               },
               {
                 icon: ShieldOff,
-                title: "全面防追踪与防泄露",
-                detail: "自动屏蔽 WebRTC、本地端口探测与第三方追踪脚本",
+                title: "追踪防护",
+                detail: "限制本地端口探测和第三方追踪",
               },
             ].map((item) => (
               <div

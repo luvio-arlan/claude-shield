@@ -1,6 +1,5 @@
 import SwiftUI
 
-// MARK: - 防护记录 Luxury Hero Showcase (Floating 3D Clawd ID Card + Minimalist Stats + Promotion Road)
 
 struct GuardianHeroBanner: View {
     let snapshot: GuardianBoardSnapshot
@@ -15,7 +14,6 @@ struct GuardianHeroBanner: View {
     let onOpenPromotion: (Int) -> Void
 
     @StateObject private var roadHover = LocalState(false)
-    @StateObject private var cardHover = LocalState(false)
     @StateObject private var tenureHover = LocalState(false)
     @ObservedObject private var wardrobe = GuardianCardWardrobe.shared
 
@@ -27,7 +25,6 @@ struct GuardianHeroBanner: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            // Top Stage: Floating 3D Clawd ID Card + Quiet Editorial Summary
             if wide {
                 HStack(alignment: .center, spacing: 26) {
                     cardStage
@@ -42,7 +39,6 @@ struct GuardianHeroBanner: View {
 
             Rectangle().fill(palette.dividerColor).frame(height: 1)
 
-            // Bottom Strip: Interactive 9-Rank Promotion Road (晋升之路)
             promotionRoadStrip
         }
         .padding(.horizontal, 24)
@@ -69,75 +65,18 @@ struct GuardianHeroBanner: View {
     }
 
     private var cardStage: some View {
-        let hovered = cardHover.value
-        return VStack(alignment: .center, spacing: 9) {
-            GuardianIdCardView(
-                edition: wornEdition,
-                serialText: serialText,
-                holderLabel: holderLabel,
-                isLocked: false,
-                holderLevel: snapshot.tier.level,
-                cardWidth: wide ? 292 : 280
-            ) {
-                ShieldSoundEngine.shared.play(.softTap)
-                onOpenPromotion(wornEdition.level)
-            }
-
-            // Dedicated clickable gallery plaque directly below the card (zero overlap, zero layout shift)
-            Button {
-                ShieldSoundEngine.shared.play(.softTap)
-                onOpenPromotion(wornEdition.level)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(hovered ? surfaceAccent : palette.subtleLabelColor)
-                    Text("\(wornEdition.lightName) · 点击打开卡册")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(hovered ? palette.inkPrimary : palette.labelColor)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(hovered ? surfaceAccent.opacity(0.85) : palette.subtleLabelColor.opacity(0.8))
-                }
-                .padding(.horizontal, 11)
-                .frame(height: 24)
-                .background(
-                    Capsule()
-                        .fill(
-                            hovered
-                                ? surfaceAccent.opacity(palette.isDark ? 0.22 : 0.12)
-                                : palette.recessedTray.opacity(palette.isDark ? 0.65 : 0.72)
-                        )
-                        .shadow(
-                            color: hovered
-                                ? (palette.isDark ? Color.black.opacity(0.24) : surfaceAccent.opacity(0.14))
-                                : Color.clear,
-                            radius: hovered ? 6 : 0,
-                            y: hovered ? 2 : 0
-                        )
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            hovered
-                                ? surfaceAccent.opacity(0.42)
-                                : palette.cardBorder.opacity(0.7),
-                            lineWidth: 0.75
-                        )
-                )
-                .contentShape(Capsule())
-                .animation(ShieldMotion.hoverEase, value: hovered)
-            }
-            .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
+        GuardianIdCardView(
+            edition: wornEdition, serialText: serialText, holderLabel: holderLabel,
+            cardWidth: wide ? 292 : 280
+        ) {
+            ShieldSoundEngine.shared.play(.softTap)
+            onOpenPromotion(wornEdition.level)
         }
-        .onHover { h in cardHover.value = h }
+        .help("打开九景卡册")
     }
 
     private var summaryStage: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Unified Living Status + Guarded-Days Porcelain-Inlay Capsule + Time Scope toggle
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: 10) {
                     statusAndTenureBadge
@@ -150,49 +89,18 @@ struct GuardianHeroBanner: View {
                 }
             }
 
-            // Hero Big Number + Single Crisp Sentence
             VStack(alignment: .leading, spacing: 6) {
-                if metrics.protections > 0 {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(metrics.protections)")
-                            .font(.system(size: 40, weight: .bold, design: .rounded))
-                            .foregroundColor(palette.inkPrimary)
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .animation(ShieldMotion.decelEase, value: metrics.protections)
-                        Text(scope == .week ? "次风险本周已挡下" : "次风险近 30 天已挡下")
-                            .font(.system(size: 16, weight: .semibold, design: .rounded))
-                            .foregroundColor(palette.labelColor)
-                    }
-                } else if gateState == .open {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("稳如磐石")
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
-                            .foregroundColor(palette.inkPrimary)
-                        Text(scope == .week ? "本周 0 次突发险情" : "近 30 天 0 次险情")
-                            .font(ShieldType.body2Medium)
-                            .foregroundColor(palette.safeGreen)
-                    }
-                } else {
-                    // Zero records while the gate is stopped / paused / unread is not "safe" — say so plainly.
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(gateState == .stopped ? "保护未运行" : (gateState == .paused ? "正在核验" : "读取中"))
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
-                            .foregroundColor(palette.inkPrimary)
-                        Text(scope == .week ? "本周暂无防护记录" : "近 30 天暂无防护记录")
-                            .font(ShieldType.body2Medium)
-                            .foregroundColor(palette.subtleLabelColor)
-                    }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("\(metrics.protections)")
+                        .font(.system(size: 42, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(palette.inkPrimary)
+                    Text("次防护")
+                        .font(ShieldType.body2Medium)
+                        .foregroundColor(palette.labelColor)
                 }
-
-                Text(conciseStoryline)
-                    .font(ShieldType.body2Regular)
-                    .foregroundColor(palette.labelColor)
-                    .lineSpacing(2.5)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            // Clean 4-Column Typographic Stat Strip (Zero Box Clutter)
             HStack(spacing: 0) {
                 inlineStatButton(
                     value: "\(metrics.gateTrips)",
@@ -212,7 +120,7 @@ struct GuardianHeroBanner: View {
 
                 inlineStatButton(
                     value: recoveryDisplayValue,
-                    label: metrics.avgRestoreSeconds != nil ? "平均复原" : "断流响应",
+                    label: "平均恢复",
                     selected: false
                 ) { toggleFilter(.trips) }
 
@@ -368,42 +276,9 @@ struct GuardianHeroBanner: View {
         .help(helpText)
     }
 
-    private var conciseStoryline: String {
-        switch gateState {
-        case .paused:
-            return "出口正在核验中，本地闸门已暂停放行，待安全确认后自动恢复。"
-        case .stopped:
-            return "本地断线保护闸门当前未运行，请重启状态栏雷达或前往「系统设置」恢复守护。"
-        case .unknown:
-            return "正在读取本地断线保护闸门实时状态，历史防护统计仍可随时查阅。"
-        case .open:
-            break
-        }
-        if metrics.gateTrips > 0 && metrics.leaksBlocked > 0 {
-            let avg = metrics.avgRestoreSeconds.map { "，平均 \(ShieldTimelineRow.durationText($0))复原" } ?? ""
-            return "\(metrics.gateTrips) 次网络波动全部瞬间切流\(avg)，暂停期挡下 \(metrics.leaksBlocked) 次后台重连。"
-        }
-        if metrics.gateTrips > 0 {
-            let avg = metrics.avgRestoreSeconds.map { "，平均 \(ShieldTimelineRow.durationText($0))恢复" } ?? ""
-            return "\(metrics.gateTrips) 次网络突变均已自动断流\(avg)，全程静默护航。"
-        }
-        if metrics.leaksBlocked > 0 {
-            return "在暂停保护窗口挡下 \(metrics.leaksBlocked) 次后台连接尝试，严守固定出口边界。"
-        }
-        return "0ms 闸门已就位，睡眠、断网或出口漂移的瞬间将自动为你切流护航。"
-    }
-
     private var recoveryDisplayValue: String {
-        switch gateState {
-        case .paused: return "锁定"
-        case .stopped: return "未开启"
-        case .unknown: return "—"
-        case .open:
-            if let avg = metrics.avgRestoreSeconds {
-                return ShieldTimelineRow.durationText(avg)
-            }
-            return "0ms"
-        }
+        guard let avg = metrics.avgRestoreSeconds else { return "—" }
+        return ShieldTimelineRow.durationText(avg)
     }
 
     private func toggleFilter(_ target: EventsCategoryFilter) {
@@ -416,7 +291,7 @@ struct GuardianHeroBanner: View {
         Rectangle()
             .fill(palette.dividerColor)
             .frame(width: 1, height: 28)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 6)
     }
 
     private func inlineStatButton(value: String, label: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -432,26 +307,26 @@ struct GuardianHeroBanner: View {
                     .foregroundColor(selected ? palette.claudeSpark : palette.subtleLabelColor)
                     .lineLimit(1)
             }
-            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
     }
 
-    // MARK: - Interactive 9-Node Promotion Road Strip
 
     private var promotionRoadStrip: some View {
         let curLevel = snapshot.tier.level
         let progressText: String = {
             if let rem = snapshot.tier.remaining, let next = snapshot.tier.nextTitle {
-                return "战力 \(snapshot.tier.power) · 距 LV.\(curLevel + 1) \(next) 还差 \(rem)"
+                return "\(snapshot.tier.power) 分 · 再得 \(rem) 分解锁「\(next)」"
             }
-            return "战力 \(snapshot.tier.power) · 已达满级段位"
+            return "\(snapshot.tier.power) 分 · 已集齐"
         }()
 
         return VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .center) {
-                Text("晋升之路")
+                Text("九景 · 第 \(curLevel) 级")
                     .font(ShieldType.body2Semibold)
                     .foregroundColor(palette.inkPrimary)
 
@@ -466,7 +341,7 @@ struct GuardianHeroBanner: View {
                     onOpenPromotion(curLevel)
                 } label: {
                     HStack(spacing: 4) {
-                        Text("查看全部卡面")
+                        Text("打开卡册")
                             .font(ShieldType.captionSemibold)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -483,89 +358,30 @@ struct GuardianHeroBanner: View {
                 .onHover { h in withAnimation(ShieldMotion.hoverEase) { roadHover.value = h } }
             }
 
-            // 9-Node Equal-Width Centered Progression Rail (Zero Truncation)
-            ZStack(alignment: .top) {
-                // Continuous baseline rail passing cleanly through node centers
-                GeometryReader { geo in
-                    let count = CGFloat(GuardianRankEdition.all.count)
-                    let step = geo.size.width / count
-                    let startX = step * 0.5
-                    let spanW = max(1, geo.size.width - step)
-                    let completedFrac = CGFloat(max(0, min(GuardianRankEdition.all.count - 1, curLevel - 1))) / max(1, count - 1)
-                    let partialFrac = CGFloat(snapshot.tier.progress) / max(1, count - 1)
-                    let fillFrac = min(1.0, completedFrac + (curLevel < GuardianRankEdition.all.count ? partialFrac : 0))
-
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(palette.dividerColor)
-                            .frame(width: spanW, height: 2)
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [palette.safeGreen, surfaceAccent],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(2, spanW * fillFrac), height: 2)
-                    }
-                    .offset(x: startX, y: 11)
-                }
-                .frame(height: 24)
-
-                HStack(spacing: 0) {
-                    ForEach(GuardianRankEdition.all) { ed in
-                        let reached = snapshot.tier.power >= ed.minPower
-                        let isCurrent = curLevel == ed.level
-                        let nodeAccent = GuardianCardFinish.surfaceAccent(forLevel: ed.level, palette: palette)
-
-                        Button {
-                            onOpenPromotion(ed.level)
-                        } label: {
-                            VStack(spacing: 6) {
-                                ZStack {
-                                    Circle()
-                                        .fill(palette.cardSurface)
-                                        .frame(width: 24, height: 24)
-
-                                    Circle()
-                                        .fill(
-                                            isCurrent
-                                                ? nodeAccent
-                                                : (reached ? palette.safeGreen.opacity(palette.isDark ? 0.26 : 0.16) : palette.recessedTray)
-                                        )
-                                        .frame(width: isCurrent ? 22 : 18, height: isCurrent ? 22 : 18)
-
-                                    if isCurrent {
-                                        Circle()
-                                            .fill(Color.white)
-                                            .frame(width: 7, height: 7)
-                                    } else if reached {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundColor(palette.safeGreen)
-                                    } else {
-                                        Text("\(ed.level)")
-                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                            .foregroundColor(palette.subtleLabelColor)
+            HStack(spacing: 7) {
+                ForEach(GuardianRankEdition.all) { item in
+                    let unlocked = item.level <= curLevel
+                    Button {
+                        onOpenPromotion(item.level)
+                    } label: {
+                        GuardianCardArtworkLayer(level: item.level)
+                            .aspectRatio(1.6, contentMode: .fit)
+                            .saturation(unlocked ? 1 : 0.25)
+                            .overlay {
+                                if !unlocked {
+                                    ZStack {
+                                        Color.black.opacity(0.36)
+                                        Image(systemName: "lock.fill").foregroundColor(.white)
                                     }
                                 }
-
-                                VStack(spacing: 1.5) {
-                                    Text("LV.\(ed.level)")
-                                        .font(.system(size: 10.5, weight: isCurrent ? .bold : .semibold, design: .monospaced))
-                                        .foregroundColor(isCurrent ? palette.inkPrimary : (reached ? palette.labelColor : palette.subtleLabelColor))
-                                    Text(ed.title)
-                                        .font(ShieldType.caption2Medium)
-                                        .foregroundColor(isCurrent ? palette.inkPrimary : palette.subtleLabelColor)
-                                        .lineLimit(1)
-                                }
                             }
-                            .frame(maxWidth: .infinity)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(ShieldTonalPressStyle())
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7)
+                                .strokeBorder(item.level == wornEdition.level ? palette.inkPrimary : .clear, lineWidth: 2))
                     }
+                    .buttonStyle(ShieldTonalPressStyle())
+                    .accessibilityLabel(item.title + (unlocked ? "，已解锁" : "，未解锁"))
+                    .help(item.title + (unlocked ? "" : " · \(item.minPower) 分解锁"))
                 }
             }
         }

@@ -15,7 +15,10 @@ from .security_rules import check_root_runs_bundled_core_only, check_self_use_no
 from .ux_release_rules import check_default_browser_copy, check_design_system_spec, check_auto_update_honesty
 from .hardening_rules import check_hardening_and_hygiene
 
+from .visual_rules import check_desktop_visuals
+
 CHECKS = [
+    check_desktop_visuals,
     check_swift_guardrails,
     check_rust_guardrails,
     check_rust_swift_dto_parity,

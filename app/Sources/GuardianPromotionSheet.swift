@@ -1,11 +1,5 @@
 import SwiftUI
 
-// MARK: - 守护者卡册 (Apple-white, minimal copy, fixed layout)
-//
-// One quiet white sheet: the card on the left, a fixed-height detail panel on the right, nine thumbnails
-// below. Every text line is single-line in a fixed frame, so switching cards never moves anything.
-// 已得之卡可随时佩戴（仅装扮）；守护等级、战力与晋升进度不随卡面改变。
-
 struct GuardianPromotionSheet: View {
     let snapshot: GuardianBoardSnapshot
     let serialText: String
@@ -16,12 +10,13 @@ struct GuardianPromotionSheet: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var wardrobe = GuardianCardWardrobe.shared
+    @StateObject private var reversed = LocalState(false)
     @StateObject private var selectedLevel: LocalState<Int>
     @StateObject private var presented = LocalState(ShieldSnapshot.isRendering)
     @StateObject private var isDismissing = LocalState(false)
     private let tier: GuardianTier
 
-    private static let cardWidth: CGFloat = 340
+    private static let cardWidth: CGFloat = 372
     private static var detailHeight: CGFloat { round(cardWidth * 0.625) }
 
     init(
@@ -64,8 +59,8 @@ struct GuardianPromotionSheet: View {
 
     var body: some View {
         GeometryReader { geo in
-            let modalW = min(800, max(540, geo.size.width - 48))
-            let wide = modalW >= 720
+            let modalW = min(860, max(540, geo.size.width - 48))
+            let wide = modalW >= 788
             ZStack {
                 Button(action: dismissAnimated) {
                     ShieldModalBackdropScrim(palette: palette)
@@ -100,20 +95,23 @@ struct GuardianPromotionSheet: View {
         .onAppear {
             guard !ShieldSnapshot.isRendering, !presented.value else { return }
             ShieldSoundEngine.shared.play(.sheetOpen)
-            let startLevel = selectedLevel.value
-            let startUnlocked = tier.power >= selectedEdition.minPower
-            DispatchQueue.main.async {
-                presented.value = true
-            }
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 90_000_000)
-                guard !isDismissing.value else { return }
-                ShieldSoundEngine.shared.playCardSignature(level: startLevel, unlocked: startUnlocked)
-            }
+            presented.value = true
+        }
+        .focusable()
+        .onMoveCommand { direction in
+            guard direction == .left || direction == .right else { return }
+            select((selectedLevel.value + (direction == .left ? 7 : 9)) % 9 + 1)
         }
         .onDisappear {
             ShieldSoundEngine.shared.stopCardSound()
         }
+    }
+
+    private func select(_ level: Int) {
+        reversed.value = false
+        let item = GuardianRankEdition.all[level - 1]
+        ShieldSoundEngine.shared.playCardSignature(level: level, unlocked: tier.power >= item.minPower)
+        withAnimation(reduceMotion ? nil : ShieldMotion.hoverEase) { selectedLevel.value = level }
     }
 
     private func sheet(wide: Bool) -> some View {
@@ -143,10 +141,10 @@ struct GuardianPromotionSheet: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("守护者卡册")
+                Text("九景 · 守护卡册")
                     .font(ShieldType.title2)
                     .foregroundColor(palette.inkPrimary)
-                Text("LV.\(tier.level) \(tier.title) · 战力 \(tier.power)")
+                Text("第 \(tier.level) 级 · \(tier.title)   /   近 30 天积分 \(tier.power)")
                     .font(ShieldType.captionMedium)
                     .foregroundColor(palette.subtleLabelColor)
                     .monospacedDigit()
@@ -160,18 +158,25 @@ struct GuardianPromotionSheet: View {
     // MARK: Card
 
     private func preview(edition: GuardianRankEdition) -> some View {
-        ZStack {
-            GuardianIdCardView(
-                edition: edition,
-                serialText: serialText,
-                holderLabel: holderLabel,
-                isLocked: tier.power < edition.minPower,
-                cardWidth: Self.cardWidth
-            )
+        Button {
+            withAnimation(reduceMotion ? nil : ShieldMotion.modalEase) { reversed.value.toggle() }
+        } label: {
+            ZStack {
+                if reversed.value {
+                    GuardianCardReverse(edition: edition, unlocked: tier.power >= edition.minPower, serial: serialText)
+                } else {
+                    GuardianIdCardView(edition: edition, serialText: serialText, holderLabel: holderLabel,
+                                       isLocked: tier.power < edition.minPower, cardWidth: Self.cardWidth)
+                }
+            }
             .id(edition.level)
+            .frame(width: Self.cardWidth, height: Self.detailHeight)
             .transition(.opacity)
         }
-        .frame(width: Self.cardWidth, height: Self.detailHeight)
+        .buttonStyle(.plain)
+        .help(reversed.value ? "查看正面" : "翻面查看获得时间")
+        .accessibilityLabel(reversed.value ? "查看正面" : "翻面查看获得时间")
+        .accessibilityValue(reversed.value ? GuardianAcquisitions.label(for: edition, unlocked: tier.power >= edition.minPower) : edition.title)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: edition.level)
     }
 
@@ -183,20 +188,17 @@ struct GuardianPromotionSheet: View {
         let accent = GuardianCardFinish.surfaceAccent(forLevel: edition.level, palette: palette)
 
         return VStack(alignment: .leading, spacing: 0) {
-            Text(edition.realm.name)
+            Text(edition.realm.name + "    /    " + edition.soundName)
                 .font(ShieldType.captionSemibold)
                 .foregroundColor(accent)
                 .frame(height: 16)
 
             HStack(alignment: .center, spacing: 10) {
                 Text(edition.title)
-                    .font(.custom("Songti SC", size: 30).weight(.heavy))
+                    .font(.custom("Songti SC", size: 28).weight(.heavy))
                     .foregroundColor(palette.inkPrimary)
                     .lineLimit(1)
                     .fixedSize()
-                Text("LV.\(edition.level)")
-                    .font(ShieldType.monoCaption)
-                    .foregroundColor(palette.subtleLabelColor)
                 Button {
                     ShieldSoundEngine.shared.playCardSignature(level: edition.level, unlocked: unlocked)
                 } label: {
@@ -208,30 +210,31 @@ struct GuardianPromotionSheet: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(ShieldTonalPressStyle())
-                .help("试听「\(edition.editionName)」专属声景")
+                .accessibilityLabel("试听\(edition.soundName)")
+                .help("试听 · \(edition.soundName)")
                 Spacer(minLength: 0)
                 statusChip(unlocked: unlocked, wearing: wearing, isCurrentLevel: tier.level == edition.level)
             }
             .frame(height: 46)
 
-            Text("「\(edition.inscription)」")
-                .font(.custom("Songti SC", size: 15).weight(.semibold))
-                .foregroundColor(palette.labelColor)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(height: 22, alignment: .leading)
-
-            Spacer(minLength: 10)
-
-            VStack(spacing: 0) {
-                factRow("卡面", edition.editionName)
-                Rectangle().fill(palette.dividerColor).frame(height: 1).padding(.leading, 14)
-                factRow("光效", edition.lightName)
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(edition.inscription.components(separatedBy: "，"), id: \.self) { line in
+                    Text(line).tracking(3)
+                }
             }
-            .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray))
-
-            Spacer(minLength: 10)
-
+            .font(.custom("Songti SC", size: 20).weight(.medium))
+            .foregroundColor(palette.labelColor)
+            .padding(.top, 6)
+            Spacer()
+            Button {
+                withAnimation(reduceMotion ? nil : ShieldMotion.modalEase) { reversed.value.toggle() }
+            } label: {
+                Label(reversed.value ? "查看正面" : "查看卡背", systemImage: "arrow.triangle.2.circlepath")
+                    .font(ShieldType.captionSemibold)
+                    .foregroundColor(palette.labelColor)
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 12)
             Group {
                 if unlocked {
                     wearRow(edition: edition, wearing: wearing)
@@ -245,22 +248,6 @@ struct GuardianPromotionSheet: View {
         .frame(height: Self.detailHeight, alignment: .top)
     }
 
-    private func factRow(_ label: String, _ value: String) -> some View {
-        HStack {
-            Text(label)
-                .font(ShieldType.body2Medium)
-                .foregroundColor(palette.subtleLabelColor)
-            Spacer()
-            Text(value)
-                .font(ShieldType.body2Semibold)
-                .foregroundColor(palette.inkPrimary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 36)
-    }
-
-    @ViewBuilder
     private func statusChip(unlocked: Bool, wearing: Bool, isCurrentLevel: Bool) -> some View {
         if wearing {
             ShieldChip(text: "佩戴中", icon: "checkmark", tone: .good, palette: palette)
@@ -273,18 +260,13 @@ struct GuardianPromotionSheet: View {
         }
     }
 
-    private static let powerRules = "战力（近 30 天）：自动断流 +15 · 同区换节点 +20 · 守护一天 +12 · 自动巡检 +10 · 每次拦截 +1"
+    private static let powerRules = "积分（近 30 天）：自动断流 +15 · 切换节点 +20 · 有记录的每一天 +12 · 巡检通过 +10 · 每次拦截 +1"
 
     private func wearRow(edition: GuardianRankEdition, wearing: Bool) -> some View {
         HStack(spacing: 10) {
-            if wearing {
-                Text("正在佩戴")
-                    .font(ShieldType.bodyMedium)
-                    .foregroundColor(palette.subtleLabelColor)
-                    .padding(.horizontal, 18)
-                    .frame(height: 38)
-                    .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(palette.recessedTray))
-            } else {
+            if wearing && wardrobe.followsLevel {
+                Text("自动跟随等级").font(ShieldType.captionMedium).foregroundColor(palette.labelColor)
+            } else if !wearing {
                 ShieldPrimaryButton(title: "佩戴此卡面", icon: "sparkles", palette: palette) {
                     ShieldSoundEngine.shared.play(.equipChime)
                     withAnimation(ShieldMotion.snappySpring) { wardrobe.equip(edition.level, tier: tier) }
@@ -300,7 +282,7 @@ struct GuardianPromotionSheet: View {
             Image(systemName: "info.circle")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundColor(palette.subtleLabelColor)
-                .help("只换卡面，等级与战力不变。\n" + Self.powerRules)
+                .help("只换卡面，等级与积分不变。\n" + Self.powerRules)
         }
     }
 
@@ -308,7 +290,7 @@ struct GuardianPromotionSheet: View {
         let frac = min(1.0, Double(tier.power) / Double(max(1, edition.minPower)))
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("战力 \(edition.minPower) 解锁")
+                Text("积分 \(edition.minPower) 解锁")
                     .font(ShieldType.captionMedium)
                     .foregroundColor(palette.subtleLabelColor)
                 Spacer()
@@ -317,7 +299,7 @@ struct GuardianPromotionSheet: View {
                     .foregroundColor(accent)
                     .monospacedDigit()
             }
-            ShieldMeterBar(value: max(0.04, frac), tint: accent, palette: palette, height: 5)
+            ShieldMeterBar(value: frac, tint: accent, palette: palette, height: 5)
         }
         .help(Self.powerRules)
     }
@@ -326,10 +308,10 @@ struct GuardianPromotionSheet: View {
 
     private func gallery(wide: Bool) -> some View {
         let owned = GuardianRankEdition.all.filter { tier.power >= $0.minPower }.count
-        let columns = wide ? 9 : 5
+        let columns = wide ? 9 : 3
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("全部卡面")
+                Text("已解锁")
                     .font(ShieldType.body2Semibold)
                     .foregroundColor(palette.inkPrimary)
                 Text("\(owned) / \(GuardianRankEdition.all.count)")
@@ -348,8 +330,7 @@ struct GuardianPromotionSheet: View {
                         isSelected: selectedLevel.value == item.level,
                         palette: palette
                     ) {
-                        ShieldSoundEngine.shared.playCardSignature(level: item.level, unlocked: unlocked)
-                        withAnimation(ShieldMotion.snappySpring) { selectedLevel.value = item.level }
+                        select(item.level)
                     }
                 }
             }
@@ -376,8 +357,6 @@ private struct PromotionEditionThumb: View {
                         .fill(LinearGradient(colors: finish.bgGradient, startPoint: .topLeading, endPoint: .bottomTrailing))
                     GuardianCardArtworkLayer(level: edition.level)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    ClawdPixelMascot(level: edition.level, pixelSize: 1.5, showShadow: false)
-                        .offset(y: 4)
                     if !unlocked {
                         RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.28))
                     }
@@ -412,6 +391,6 @@ private struct PromotionEditionThumb: View {
         }
         .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
-        .help(unlocked ? edition.title : "\(edition.title) · 战力 \(edition.minPower) 解锁")
+        .help(unlocked ? edition.title : "\(edition.title) · 积分 \(edition.minPower) 解锁")
     }
 }

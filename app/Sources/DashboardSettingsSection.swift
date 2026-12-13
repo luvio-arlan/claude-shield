@@ -447,7 +447,7 @@ extension ShieldDashboardView {
                 policyRow(
                     icon: "bolt.shield.fill",
                     title: "开机自动启动状态栏雷达",
-                    subtitle: "登录后在后台静默守护休眠唤醒与网络变动",
+                    subtitle: "登录后自动监测唤醒和网络变化",
                     isOn: vm.loginAutoStart
                 ) {
                     let next = !vm.loginAutoStart
@@ -464,7 +464,7 @@ extension ShieldDashboardView {
                 policyRow(
                     icon: "clock.arrow.circlepath",
                     title: "每周一防护周报",
-                    subtitle: "每周一首次唤醒时汇总上周自动拦截次数",
+                    subtitle: "周一首次唤醒时汇总上周拦截次数",
                     isOn: events.weeklyDigestEnabled
                 ) {
                     events.weeklyDigestEnabled.toggle()
@@ -475,7 +475,7 @@ extension ShieldDashboardView {
                 policyRow(
                     icon: "speaker.wave.2.fill",
                     title: "界面交互与卡册音效",
-                    subtitle: "按钮交互与翻卡音效",
+                    subtitle: "按钮反馈和卡册声景",
                     isOn: soundEngine.isEnabled
                 ) {
                     soundEngine.toggleEnabled()

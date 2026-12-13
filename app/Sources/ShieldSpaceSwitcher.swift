@@ -60,7 +60,7 @@ struct ShieldSpaceSwitcherButton: View {
     private var sidebarTrigger: some View {
         let accent = palette.profileColor(active.color)
         return HStack(spacing: 9.5) {
-            SpaceGlyph(colorToken: active.color, name: active.name, isPrimary: active.is_primary, size: 30)
+            SpaceGlyph(colorToken: active.color, name: active.name, isPrimary: active.is_primary, size: 32)
 
             VStack(alignment: .leading, spacing: 1.5) {
                 HStack(spacing: 5) {
@@ -68,17 +68,9 @@ struct ShieldSpaceSwitcherButton: View {
                         .font(ShieldType.captionSemibold)
                         .foregroundColor(palette.inkPrimary)
                         .lineLimit(1)
-                    if profiles.count > 1 {
-                        Text("\(profiles.count)")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(accent)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 0.5)
-                            .background(Capsule().fill(accent.opacity(palette.isDark ? 0.20 : 0.12)))
-                    }
                 }
-                Text("\(active.expected_ip) · \(active.cityName)")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                Text(active.expected_ip)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundColor(palette.subtleLabelColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -91,7 +83,8 @@ struct ShieldSpaceSwitcherButton: View {
                 .foregroundColor(isOpen.value || hover.value ? accent : palette.subtleLabelColor)
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 7.5)
+        .padding(.vertical, 10)
+        .help("切换空间 · \(active.name) · \(active.cityName)")
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(hover.value || isOpen.value ? palette.cardSurfaceHover : palette.cardSurface)
@@ -644,7 +637,7 @@ private struct ShieldPolicyGroupRow: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7.5)
+            .padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                     .fill(isSelected || hover.value ? palette.recessedTray : Color.clear)

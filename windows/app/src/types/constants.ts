@@ -1,4 +1,4 @@
-export const APP_VERSION = "5.3.1";
+export const APP_VERSION = "6.0.0";
 export const APP_SHORT_VERSION = `v${APP_VERSION}`;
 export const SAFE_PURITY_THRESHOLD = 78;
 

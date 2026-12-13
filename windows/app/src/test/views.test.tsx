@@ -49,15 +49,15 @@ describe("Multi-Window Surface Routing & Core Views", () => {
       expect(screen.getByText("防护正常运行")).toBeInTheDocument();
     });
 
-    expect(screen.getByRole("button", { name: /实时雷达/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /防护概览/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /身份空间/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Aegis 浏览器/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /纯净度体检/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /隔离浏览器/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /网络体检/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /防护记录/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /系统设置/ })).toBeInTheDocument();
 
     // Navigate to Purity tab and verify exact weights are displayed
-    await user.click(screen.getByRole("button", { name: /纯净度体检/ }));
+    await user.click(screen.getByRole("button", { name: /网络体检/ }));
     await waitFor(() => {
       expect(screen.getByText("风控评分明细")).toBeInTheDocument();
     });
@@ -69,11 +69,22 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     // Navigate to Guardian Pass / Events tab
     await user.click(screen.getByRole("button", { name: /防护记录/ }));
     await waitFor(() => {
-      expect(screen.getByText("晋升之路")).toBeInTheDocument();
-      expect(screen.getByText("拦截脉冲")).toBeInTheDocument();
-      expect(screen.getByText("守护功业")).toBeInTheDocument();
+      expect(screen.getByText("打开卡册")).toBeInTheDocument();
+      expect(screen.getByText("活动趋势")).toBeInTheDocument();
+      expect(screen.getByText("守护里程碑")).toBeInTheDocument();
       expect(screen.getByText("已守护")).toBeInTheDocument();
     });
+
+    await user.click(screen.getByText("打开卡册"));
+    const dialog = await screen.findByRole("dialog", { name: "九景 · 守护卡册" });
+    expect(dialog.querySelectorAll("img")).toHaveLength(10);
+    for (const image of dialog.querySelectorAll("img")) expect(image.src).toContain("scene-");
+    await user.click(screen.getByText("查看卡背"));
+    expect(screen.getByText("查看正面")).toBeInTheDocument();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByText("查看卡背")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(dialog).not.toBeInTheDocument();
 
     // Navigate to Settings tab and verify Windows WFP copy
     await user.click(screen.getByRole("button", { name: /系统设置/ }));
@@ -98,7 +109,7 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     expect(screen.getByText("快速切换身份空间")).toBeInTheDocument();
     expect(spaceBtn).toHaveTextContent("收起");
 
-    await user.click(screen.getByRole("button", { name: /纯净度体检/ }));
+    await user.click(screen.getByRole("button", { name: /网络体检/ }));
     await waitFor(() => {
       expect(screen.getByText(/重新全面体检/)).toBeInTheDocument();
     });

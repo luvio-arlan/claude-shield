@@ -97,7 +97,7 @@ struct StatusBarContextMenuView: View {
                     }
                     StatusBarMenuRow(
                         icon: "sparkle.magnifyingglass",
-                        title: "IP 纯净度体检",
+                        title: "网络体检",
                         tint: palette.labelColor,
                         badge: vm.purity.map { StatusBarMenuBadge(text: "\($0.purity_score)分 · \($0.grade)", color: purityTint($0.purity_score), showDot: false) },
                         palette: palette

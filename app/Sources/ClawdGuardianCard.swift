@@ -230,7 +230,6 @@ struct ClawdPixelMascot: View {
 
 struct GuardianCardFinish {
     let bgGradient: [Color]
-    let isLightFace: Bool
     let foilPrimary: Color
     let foilSecondary: Color
     let rimAccent: Color
@@ -244,7 +243,6 @@ struct GuardianCardFinish {
                     Color(red: 0.953, green: 0.925, blue: 0.867),
                     Color(red: 0.910, green: 0.867, blue: 0.776)
                 ],
-                isLightFace: true,
                 foilPrimary: Color(red: 0.780, green: 0.450, blue: 0.240),
                 foilSecondary: Color(red: 0.360, green: 0.560, blue: 0.500),
                 rimAccent: Color(red: 0.780, green: 0.660, blue: 0.480)
@@ -256,7 +254,6 @@ struct GuardianCardFinish {
                     Color(red: 0.165, green: 0.196, blue: 0.224),
                     Color(red: 0.235, green: 0.271, blue: 0.298)
                 ],
-                isLightFace: false,
                 foilPrimary: Color(red: 0.880, green: 0.910, blue: 0.910),
                 foilSecondary: Color(red: 0.860, green: 0.740, blue: 0.550),
                 rimAccent: Color(red: 0.640, green: 0.700, blue: 0.720)
@@ -268,7 +265,6 @@ struct GuardianCardFinish {
                     Color(red: 0.922, green: 0.867, blue: 0.776),
                     Color(red: 0.867, green: 0.788, blue: 0.671)
                 ],
-                isLightFace: true,
                 foilPrimary: Color(red: 0.760, green: 0.200, blue: 0.240),
                 foilSecondary: Color(red: 0.320, green: 0.270, blue: 0.240),
                 rimAccent: Color(red: 0.740, green: 0.600, blue: 0.440)
@@ -280,7 +276,6 @@ struct GuardianCardFinish {
                     Color(red: 0.761, green: 0.847, blue: 0.831),
                     Color(red: 0.655, green: 0.769, blue: 0.757)
                 ],
-                isLightFace: true,
                 foilPrimary: Color(red: 0.170, green: 0.420, blue: 0.440),
                 foilSecondary: Color(red: 0.560, green: 0.520, blue: 0.440),
                 rimAccent: Color(red: 0.520, green: 0.680, blue: 0.680)
@@ -292,7 +287,6 @@ struct GuardianCardFinish {
                     Color(red: 0.067, green: 0.078, blue: 0.114),
                     Color(red: 0.020, green: 0.024, blue: 0.031)
                 ],
-                isLightFace: false,
                 foilPrimary: Color(red: 0.400, green: 0.740, blue: 1.000),
                 foilSecondary: Color(red: 0.720, green: 0.550, blue: 0.980),
                 rimAccent: Color(red: 0.440, green: 0.620, blue: 0.920)
@@ -304,7 +298,6 @@ struct GuardianCardFinish {
                     Color(red: 0.235, green: 0.192, blue: 0.145),
                     Color(red: 0.118, green: 0.098, blue: 0.071)
                 ],
-                isLightFace: false,
                 foilPrimary: Color(red: 0.920, green: 0.820, blue: 0.620),
                 foilSecondary: Color(red: 0.800, green: 0.580, blue: 0.380),
                 rimAccent: Color(red: 0.760, green: 0.660, blue: 0.480)
@@ -316,8 +309,7 @@ struct GuardianCardFinish {
                     Color(red: 0.094, green: 0.102, blue: 0.192),
                     Color(red: 0.169, green: 0.078, blue: 0.094)
                 ],
-                isLightFace: false,
-                foilPrimary: Color(red: 0.980, green: 0.920, blue: 0.760),
+                foilPrimary: Color(red: 0.76, green: 0.88, blue: 1),
                 foilSecondary: Color(red: 0.900, green: 0.380, blue: 0.270),
                 rimAccent: Color(red: 0.900, green: 0.600, blue: 0.440)
             )
@@ -328,8 +320,7 @@ struct GuardianCardFinish {
                     Color(red: 0.071, green: 0.282, blue: 0.357),
                     Color(red: 0.114, green: 0.416, blue: 0.369)
                 ],
-                isLightFace: false,
-                foilPrimary: Color(red: 0.480, green: 0.880, blue: 0.740),
+                foilPrimary: Color(red: 1, green: 0.75, blue: 0.37),
                 foilSecondary: Color(red: 0.970, green: 0.810, blue: 0.470),
                 rimAccent: Color(red: 0.520, green: 0.820, blue: 0.750)
             )
@@ -340,8 +331,7 @@ struct GuardianCardFinish {
                     Color(red: 0.122, green: 0.388, blue: 0.533),
                     Color(red: 0.310, green: 0.580, blue: 0.686)
                 ],
-                isLightFace: false,
-                foilPrimary: Color(red: 0.990, green: 0.850, blue: 0.490),
+                foilPrimary: Color(red: 0.73, green: 0.97, blue: 0.96),
                 foilSecondary: Color(red: 0.970, green: 0.980, blue: 0.990),
                 rimAccent: Color(red: 0.970, green: 0.830, blue: 0.520)
             )
@@ -366,7 +356,6 @@ struct GuardianIdCardView: View {
     let serialText: String
     let holderLabel: String
     var isLocked: Bool = false
-    var holderLevel: Int? = nil
     var cardWidth: CGFloat = 294
     var onTap: (() -> Void)? = nil
 
@@ -391,10 +380,8 @@ struct GuardianIdCardView: View {
     private var cardVisual: some View {
         let nx = hovering.value ? hoverNorm.value.x : -0.25
         let ny = hovering.value ? hoverNorm.value.y : -0.25
-        let primaryInk: Color = finish.isLightFace ? Color(red: 0.12, green: 0.11, blue: 0.10) : Color.white
-        let mutedInk: Color = finish.isLightFace ? Color(red: 0.44, green: 0.40, blue: 0.36) : Color.white.opacity(0.66)
-        let corner: CGFloat = cardWidth >= 320 ? 20 : 18
-        let pxScale: CGFloat = cardWidth >= 320 ? 4.4 : 3.8
+        let mutedInk = Color.white.opacity(0.88)
+        let corner: CGFloat = cardWidth >= 320 ? 18 : 16
 
         return ZStack {
             RoundedRectangle(cornerRadius: corner, style: .continuous)
@@ -420,139 +407,58 @@ struct GuardianIdCardView: View {
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             .allowsHitTesting(false)
 
+            LinearGradient(colors: [.black.opacity(0.56), .black.opacity(0.24), .clear],
+                           startPoint: .leading, endPoint: .trailing)
+            LinearGradient(colors: [.clear, .black.opacity(0.58)],
+                           startPoint: UnitPoint(x: 0.5, y: 0.70), endPoint: .bottom)
+
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .center) {
+                HStack(spacing: 8) {
+                    Text(edition.sealGlyph)
+                        .font(.custom("Songti SC", size: 12).weight(.heavy))
+                        .frame(width: 19, height: 21)
+                        .background(GuardianCardFinish.sealVermilion)
+                        .overlay(Rectangle().inset(by: 1.5).stroke(.white.opacity(0.6), lineWidth: 0.6))
                     Text("CLAUDE SHIELD")
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .tracking(1.8)
-                        .foregroundColor(mutedInk)
-
-                    Spacer(minLength: 6)
-
-                    Text("LV.\(holderLevel ?? edition.level)")
-                        .font(.system(size: 11, weight: .heavy, design: .monospaced))
-                        .foregroundColor(finish.isLightFace ? primaryInk : finish.foilPrimary)
-                        .padding(.horizontal, 8.5)
-                        .frame(height: 20)
-                        .background(
-                            Capsule().fill(
-                                finish.isLightFace
-                                    ? Color.black.opacity(0.055)
-                                    : Color.black.opacity(0.28)
-                            )
-                        )
-                        .overlay(
-                            Capsule().strokeBorder(finish.rimAccent.opacity(0.48), lineWidth: 0.75)
-                        )
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .tracking(1.5)
                 }
-
-                Spacer(minLength: 8)
-
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [finish.foilPrimary, finish.foilSecondary],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: 22, height: 2.5)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(alignment: .center, spacing: 7) {
-                                Text(edition.title)
-                                    .font(.custom("Songti SC", size: cardWidth >= 320 ? 25 : 22).weight(.heavy))
-                                    .foregroundColor(primaryInk)
-                                    .lineLimit(1)
-                                    .fixedSize()
-                                Text(edition.sealGlyph)
-                                    .font(.custom("Songti SC", size: cardWidth >= 320 ? 13 : 12).weight(.bold))
-                                    .foregroundColor(Color(red: 0.99, green: 0.95, blue: 0.90))
-                                    .frame(width: cardWidth >= 320 ? 21 : 19, height: cardWidth >= 320 ? 21 : 19)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                            .fill(GuardianCardFinish.sealVermilion.opacity(0.92))
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                            .inset(by: 1.5)
-                                            .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.6)
-                                    )
-                                    .rotationEffect(.degrees(-4))
-                            }
-                            Text("\(edition.editionName) · \(edition.realm.name.components(separatedBy: " · ").first ?? "")")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(mutedInk)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    ZStack {
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [
-                                        finish.foilPrimary.opacity(finish.isLightFace ? 0.20 : 0.26),
-                                        Color.clear
-                                    ],
-                                    center: .center,
-                                    startRadius: 2,
-                                    endRadius: 46
-                                )
-                            )
-                            .frame(width: 88, height: 88)
-
-                        ClawdPixelMascot(level: edition.level, pixelSize: pxScale, showShadow: true)
-                            .offset(
-                                x: (hovering.value && !reduceMotion) ? CGFloat(nx) * 4.5 : 0,
-                                y: (hovering.value && !reduceMotion) ? CGFloat(ny) * 3.0 : 0
-                            )
-                    }
-                    .frame(width: CGFloat(19) * pxScale, height: CGFloat(13) * pxScale)
-                }
-
-                Spacer(minLength: 8)
-
-                HStack(alignment: .center) {
-                    Text(serialText)
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .tracking(1.3)
-                        .foregroundColor(mutedInk)
-
-                    Spacer(minLength: 6)
-
+                Spacer()
+                Text(edition.title)
+                    .font(.custom("Songti SC", size: cardWidth * 0.083).weight(.bold))
+                    .tracking(2)
+                    .foregroundColor(.white)
+                Text(edition.realm.name + "   /   " + edition.editionName)
+                    .font(.system(size: 12, weight: .medium))
+                    .tracking(1)
+                    .padding(.top, 5)
+                Spacer()
+                HStack {
+                    Text(serialText).monospaced().fixedSize()
+                    Spacer()
                     if isLocked {
-                        HStack(spacing: 4) {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("战力 \(edition.minPower) 解锁")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        .foregroundColor(mutedInk)
+                        Label("\(edition.minPower) 分解锁", systemImage: "lock.fill")
                     } else {
-                        Text(holderLabel)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(mutedInk)
-                            .lineLimit(1)
+                        Text(holderLabel).lineLimit(1)
                     }
                 }
+                .font(.system(size: 12, weight: .medium))
             }
+            .foregroundColor(mutedInk)
+            .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
             .padding(.horizontal, cardWidth >= 320 ? 22 : 19)
             .padding(.vertical, cardWidth >= 320 ? 18 : 16)
         }
         .frame(width: cardWidth, height: cardHeight)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: corner, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(finish.isLightFace ? 0.88 : (hovering.value ? 0.52 : 0.24)),
+                            Color.white.opacity(hovering.value ? 0.52 : 0.24),
                             finish.rimAccent.opacity(hovering.value ? 0.65 : 0.34),
-                            Color.white.opacity(finish.isLightFace ? 0.30 : 0.08)
+                            Color.white.opacity(0.08)
                         ],
                         startPoint: UnitPoint(x: 0.5 + nx * 0.5, y: 0.0),
                         endPoint: UnitPoint(x: 0.5 - nx * 0.5, y: 1.0)
@@ -571,8 +477,8 @@ struct GuardianIdCardView: View {
                 )
         )
         .scaleEffect((hovering.value && !reduceMotion) ? 1.022 : 1.0)
-        .rotation3DEffect(.degrees((hovering.value && !reduceMotion) ? Double(-ny) * 6.5 : 0), axis: (x: 1, y: 0, z: 0), perspective: 0.48)
-        .rotation3DEffect(.degrees((hovering.value && !reduceMotion) ? Double(nx) * 8.5 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.48)
+        .rotation3DEffect(.degrees((hovering.value && !reduceMotion) ? Double(-ny) * 3 : 0), axis: (x: 1, y: 0, z: 0), perspective: 0.48)
+        .rotation3DEffect(.degrees((hovering.value && !reduceMotion) ? Double(nx) * 4 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.48)
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78), value: hovering.value)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hoverNorm.value)
         .contentShape(RoundedRectangle(cornerRadius: corner, style: .continuous))

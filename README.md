@@ -1,12 +1,17 @@
 <p align="center"><img src="./assets/icon.png" width="112" height="112" alt="Claude Shield Icon" /></p>
 
 <h1 align="center">Claude Shield</h1>
-<p align="center">
-  <strong>macOS &amp; Windows x64 本地网络一致性诊断、进程环境隔离与 Fail-Closed 出口闸门工具（Rust + Swift / Tauri · MIT）</strong>
-</p>
+<p align="center"><strong>macOS 与 Windows x64 本地网络诊断、进程环境隔离与出口防护工具 · MIT</strong></p>
 
 > [!NOTE]
 > 本项目为纯本地系统工程与开源技术分享工具，**不提供、不内置、也不推荐任何代理、VPN、节点或联网通道**，仅在用户自身合法合规的本地网络环境之上运行。
+
+## 6.0 · 防护记录与九景
+在「防护记录」按时段或类型查看事件。打开卡册后，用方向键选卡，点击卡片翻面查看本机记录的解锁时间。旧卡缺少日期时会注明。积分取自近 30 天的活动，仅用于解锁卡面。声音在本机合成，可在设置中关闭。
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="./docs/images/gallery-dark.jpg"><img src="./docs/images/gallery.jpg" alt="九景守护卡册，含题句、试听、翻面及佩戴操作"></picture>
+
+[查看九张卡面](./docs/images/nine-scenes.jpg) · macOS 界面使用演示数据，原画由 AI 辅助创作。
 
 ## 架构概览
 

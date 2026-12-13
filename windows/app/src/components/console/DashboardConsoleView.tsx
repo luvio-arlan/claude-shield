@@ -78,13 +78,13 @@ const DashboardSettingsSection = lazy(() =>
 );
 
 const PRIMARY_SECTIONS: ReadonlyArray<{ id: DashboardSection; title: string; icon: typeof Shield }> = [
-  { id: "radar", title: "实时雷达", icon: Shield },
+  { id: "radar", title: "防护概览", icon: Shield },
   { id: "spaces", title: "身份空间", icon: Layers },
-  { id: "browser", title: "Aegis 浏览器", icon: Globe },
+  { id: "browser", title: "隔离浏览器", icon: Globe },
 ];
 
 const UTILITY_SECTIONS: ReadonlyArray<{ id: DashboardSection; title: string; icon: typeof Shield }> = [
-  { id: "purity", title: "纯净度体检", icon: SearchCheck },
+  { id: "purity", title: "网络体检", icon: SearchCheck },
   { id: "events", title: "防护记录", icon: Clock },
   { id: "settings", title: "系统设置", icon: Settings },
 ];
@@ -124,7 +124,7 @@ export function DashboardConsoleView() {
 
   const accentTone = status.tone;
 
-  const currentSectionTitle = ALL_SECTIONS.find((s) => s.id === shield.section)?.title ?? "实时雷达";
+  const currentSectionTitle = ALL_SECTIONS.find((s) => s.id === shield.section)?.title ?? "防护概览";
   const fw = shield.firewallStatus;
   const fwHasArtifact = Boolean(fw && (fw.anchor_file_exists || fw.pf_conf_hooked || fw.launch_daemon_installed || fw.active));
 
@@ -149,12 +149,13 @@ export function DashboardConsoleView() {
     return (
       <button
         key={item.id}
+        aria-current={active ? "page" : undefined}
         type="button"
         onClick={() => {
           if (!active) soundEngine.play("softTap");
           shield.setSection(item.id);
         }}
-        className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] border py-2.5 pr-2.5 pl-2 text-left transition-all"
+        className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] border h-[42px] pr-2.5 pl-2 text-left transition-all"
         style={{
           background: active ? "var(--card-surface)" : "transparent",
           borderColor: active ? "var(--card-border)" : "transparent",
@@ -163,7 +164,7 @@ export function DashboardConsoleView() {
       >
         <span
           className="h-4.5 w-[3px] shrink-0 rounded-full"
-          style={{ background: active ? "var(--safe-green)" : "transparent" }}
+          style={{ background: active ? "var(--claude-spark)" : "transparent" }}
         />
         <Icon
           className="h-4 w-4 shrink-0"
@@ -205,9 +206,9 @@ export function DashboardConsoleView() {
 
   return (
     <div className="relative flex h-full min-h-[580px] w-full overflow-hidden" style={{ background: "var(--canvas-bg)" }}>
-      {/* 236px Sidebar */}
+      {/* 224px Sidebar */}
       <aside
-        className="flex w-[236px] shrink-0 flex-col border-r"
+        className="flex w-[224px] shrink-0 flex-col border-r"
         style={{ background: "var(--sidebar-bg)", borderColor: "var(--divider-color)" }}
       >
         <div className="flex items-center gap-2.5 px-4 pt-6 pb-4">
@@ -228,7 +229,7 @@ export function DashboardConsoleView() {
           {UTILITY_SECTIONS.map(renderNavButton)}
         </nav>
 
-        <div className="space-y-3 border-t px-3.5 pt-3.5 pb-4.5" style={{ borderColor: "var(--divider-color)" }}>
+        <div className="space-y-3 border-t px-3 pt-3.5 pb-4.5" style={{ borderColor: "var(--divider-color)" }}>
           {shield.profileStore && activeProfile && (
             <ShieldSpaceSwitcher
               active={activeProfile}
@@ -243,29 +244,6 @@ export function DashboardConsoleView() {
               onManageSpaces={() => shield.setSection("spaces")}
             />
           )}
-
-          <div className="space-y-1 px-1">
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: toneColorVar(accentTone) }}>
-                <span
-                  className="animate-pulse-soft h-2 w-2 rounded-full"
-                  style={{ background: toneColorVar(accentTone) }}
-                />
-                {flags.isSafe ? "静默守护中" : "需要关注"}
-              </span>
-              <span className="font-mono-num text-[11px] font-semibold" style={{ color: "var(--subtle-label)" }}>
-                {flags.defenseScore}/8
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-mono-num truncate text-[12.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                {shield.snapshot.expected_ip}
-              </span>
-              <span className="font-mono-num text-[11px] font-semibold" style={{ color: "var(--subtle-label)" }}>
-                {shield.snapshot.region_short}
-              </span>
-            </div>
-          </div>
 
           <button
             type="button"
@@ -290,8 +268,8 @@ export function DashboardConsoleView() {
               {shield.isCheckingLaunch
                 ? "正在检测出口…"
                 : flags.desktopRunning
-                  ? "切回 Claude 桌面版"
-                  : "安全启动 Claude"}
+                  ? "切回 Claude"
+                  : "启动 Claude"}
             </span>
           </button>
         </div>
@@ -308,7 +286,7 @@ export function DashboardConsoleView() {
         <header className="relative px-6 pt-6 pb-4">
           <div className="mx-auto flex w-full max-w-[1020px] items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <h1 className="text-[20px] font-bold" style={{ color: "var(--ink-primary)" }}>
+            <h1 className="text-[22px] font-bold" style={{ color: "var(--ink-primary)" }}>
               {currentSectionTitle}
             </h1>
             {status.headerChip && (
@@ -416,7 +394,7 @@ export function DashboardConsoleView() {
         </header>
 
         {/* Scrollable Content */}
-        <div className="relative flex-1 overflow-y-auto px-6 pb-6">
+        <div key={shield.section} className="relative flex-1 overflow-y-auto px-6 pb-6">
           <div className="mx-auto max-w-[1020px] space-y-4">
             {fw && !fw.active && !shield.dismissedFirewallReminder && shield.section !== "settings" && (
               <ShieldAnnouncementBanner
@@ -443,7 +421,6 @@ export function DashboardConsoleView() {
             <Suspense fallback={null}>
               {shield.section === "spaces" && (
                 <DashboardProfilesSection
-                  onCreateSpace={() => setSpaceEditorMode({ open: true, editing: null })}
                   onEditSpace={(prof) => setSpaceEditorMode({ open: true, editing: prof })}
                   onPurifySpace={(prof) => setPurifyingProfile(prof)}
                 />

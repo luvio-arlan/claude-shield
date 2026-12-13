@@ -186,6 +186,7 @@ assemble_shield_bundle() {
   strip -x "${app_dir}/Contents/MacOS/ClaudeShield" 2>/dev/null || true
   chmod +x "${app_dir}/Contents/MacOS/ClaudeShield"
   assemble_aegis_bundle "${app_dir}/Contents/Helpers/Aegis.app" "${version}"
+  cp "${TOOLCHAIN_ROOT}/assets/guardian/"scene-*.jpg "${app_dir}/Contents/Resources/"
   build_icns "${TOOLCHAIN_ROOT}/assets/icon.png" "${app_dir}/Contents/Resources/app.icns"
   if [[ -f "${TOOLCHAIN_ROOT}/assets/claude-spark-template.png" ]]; then
     cp "${TOOLCHAIN_ROOT}/assets/claude-spark-template.png" "${app_dir}/Contents/Resources/claude-spark-template.png"

@@ -1,6 +1,5 @@
 import SwiftUI
 
-// MARK: - Studio Console Section: 防护记录 (Floating Clawd ID Card + Quiet Editorial Timeline)
 
 struct DashboardEventsSection: View {
     @ObservedObject var store: ShieldEventsStore
@@ -30,7 +29,6 @@ struct DashboardEventsSection: View {
             if !store.hasLoaded {
                 loadingSkeleton
             } else {
-                // 1. Luxury Hero Showcase (Floating 3D Clawd ID Card + Clean Summary + Promotion Road)
                 GuardianHeroBanner(
                     snapshot: snapshot,
                     scope: $scope.value,
@@ -45,11 +43,8 @@ struct DashboardEventsSection: View {
                     onOpenPromotionRoad?(level)
                 }
 
-                // 2. Quiet Bento Row: Single-Tone Terracotta Pulse + Minimalist Milestone Shelf
-                bentoRow(snapshot: snapshot, activePulse: activePulse)
-
-                // 3. Ultra-Clean Editorial Timeline (Zero Rainbow Pill Clutter)
                 cleanTimeline(snapshot: snapshot)
+                bentoRow(snapshot: snapshot, activePulse: activePulse)
             }
 
             privacyFooter
@@ -106,7 +101,6 @@ struct DashboardEventsSection: View {
         }
     }
 
-    // MARK: - Ultra-Clean Editorial Timeline
 
     private func cleanTimeline(snapshot: GuardianBoardSnapshot) -> some View {
         let weekStart = store.summary?.week_start_ts ?? GuardianBoardSnapshot.mondayStartTimestamp(for: Date(), calendar: Calendar.current)
@@ -116,10 +110,9 @@ struct DashboardEventsSection: View {
         let profileLookup = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
 
         return VStack(alignment: .leading, spacing: 12) {
-            // Minimal Monochrome Header + Clean Filter Control
             HStack(alignment: .center, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("明细记录")
+                    Text("事件明细")
                         .font(ShieldType.headline)
                         .foregroundColor(palette.inkPrimary)
                     Text("\(filteredCount) 条")
@@ -208,7 +201,6 @@ struct DashboardEventsSection: View {
 
         return ShieldCard(palette: palette, padding: 0, radius: 18) {
             VStack(alignment: .leading, spacing: 0) {
-                // Clean Editorial Day Header (Plain Quiet Text, Zero Colored Pills)
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(group.label)
                         .font(ShieldType.body2Semibold)
@@ -307,7 +299,6 @@ struct DashboardEventsSection: View {
     }
 }
 
-// MARK: - Ultra-Clean Editorial Timeline Row (Calm Monochrome + Single Subtle Accent)
 
 private struct CleanTimelineRow: View {
     let row: ShieldTimelineRow

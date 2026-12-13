@@ -88,17 +88,9 @@ export function ShieldSpaceSwitcher({
               <span className="truncate text-[12px] font-semibold" style={{ color: "var(--ink-primary)" }}>
                 {active.name}
               </span>
-              {profiles.length > 1 && (
-                <span
-                  className="font-mono-num rounded-full px-1.5 text-[10px] font-bold"
-                  style={{ color: accent, background: "var(--recessed-tray)" }}
-                >
-                  {profiles.length}
-                </span>
-              )}
             </div>
-            <div className="font-mono-num truncate text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
-              {active.expected_ip} · {cityFromTimezone(active.target_tz)}
+            <div className="font-mono-num truncate text-[12px]" style={{ color: "var(--subtle-label)" }}>
+              {active.expected_ip}
             </div>
           </div>
           <ChevronsUpDown className="h-3.5 w-3.5 shrink-0" style={{ color: open ? accent : "var(--subtle-label)" }} />

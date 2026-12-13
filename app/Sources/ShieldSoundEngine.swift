@@ -34,6 +34,7 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
 
     private var wavCache: [String: Data] = [:]
     private var activeUISounds: [NSSound] = []
+    private var previewGeneration = 0
     private var activeCardSound: NSSound?
     private var lastTapAt: CFAbsoluteTime = 0
 
@@ -60,6 +61,7 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
     }
 
     func stopCardSound() {
+        previewGeneration &+= 1
         activeCardSound?.stop()
         activeCardSound = nil
     }
@@ -92,6 +94,7 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
         let clamped = max(1, min(9, level))
         stopCardSound()
 
+        let generation = previewGeneration
         let key = "card.\(clamped).\(unlocked ? "u" : "l")"
         if let cached = wavCache[key] {
             playCardWAV(cached, unlocked: unlocked)
@@ -100,6 +103,7 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
         Task.detached(priority: .userInitiated) {
             let data = ShieldCardSounds.synthesize(level: clamped, muted: !unlocked)
             await MainActor.run {
+                guard self.previewGeneration == generation, self.isEnabled else { return }
                 self.wavCache[key] = data
                 self.playCardWAV(data, unlocked: unlocked)
             }
@@ -109,7 +113,7 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
     private func playCardWAV(_ data: Data, unlocked: Bool) {
         guard let ns = NSSound(data: data) else { return }
         ns.delegate = self
-        ns.volume = unlocked ? 1.0 : 0.68
+        ns.volume = unlocked ? 0.66 : 0.42
         activeCardSound = ns
         ns.play()
     }

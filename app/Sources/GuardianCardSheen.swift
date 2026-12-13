@@ -33,11 +33,11 @@ struct GuardianCardSheen: View {
         case 2: rainSilk(ctx, size, t)
         case 3: driftingFragrance(ctx, size, t)
         case 4: lightThroughClouds(ctx, size)
-        case 5: yohenIridescence(ctx, size, t)
+        case 5: starlight(ctx, size, t)
         case 6: mountainMist(ctx, size, t)
-        case 7: moonOnRiver(ctx, size, t)
+        case 7: brushedSilver(ctx, size)
         case 8: goldLeafGlint(ctx, size, t)
-        default: craneGoldRim(ctx, size, t)
+        default: jadeRim(ctx, size, t)
         }
     }
 
@@ -107,43 +107,19 @@ struct GuardianCardSheen: View {
             Path(CGRect(x: -w * 0.16, y: -h * 1.2, width: w * 0.32, height: h * 2.4)),
             with: .linearGradient(Gradient(colors: [.clear, Color.white.opacity(0.42 * k), .clear]), startPoint: CGPoint(x: -w * 0.16, y: 0), endPoint: CGPoint(x: w * 0.16, y: 0))
         )
-        let shine = GraphicsContext.Shading.radialGradient(
-            Gradient(colors: [Color.white.opacity(0.95 * k), Color.white.opacity(0.25 * k), .clear]),
-            center: c, startRadius: 0, endRadius: h * 0.55
-        )
-        for crack in GuardianSceneGeometry.ruCracks(size: size) {
-            ctx.stroke(crack.path, with: shine, lineWidth: crack.gold ? 1.0 : 0.8)
-        }
+        glow(ctx, at: c, radius: h * 0.58, color: Color(red: 0.68, green: 1, blue: 0.86), opacity: 0.18 * k)
     }
 
-    private func yohenIridescence(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
-        let bowl = GuardianSceneGeometry.yohenBowl(size: size)
+    private func starlight(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
+        var rng = GuardianSeededRNG(seed: 55)
         let c = cursor(size)
-        var g = ctx
-        g.clip(to: Path(ellipseIn: CGRect(x: bowl.center.x - bowl.radius, y: bowl.center.y - bowl.radius, width: bowl.radius * 2, height: bowl.radius * 2)))
-        g.blendMode = .plusLighter
-        g.opacity = Double(0.20 * k)
-        let spin = Double(nx) * 2.4 + (animate ? t * 0.35 : 0)
-        g.fill(
-            Path(CGRect(origin: .zero, size: size)),
-            with: .conicGradient(
-                Gradient(colors: [
-                    Color(red: 0.20, green: 0.55, blue: 1.0), Color(red: 0.58, green: 0.36, blue: 1.0),
-                    Color(red: 0.16, green: 0.86, blue: 0.84), Color(red: 0.96, green: 0.80, blue: 0.40),
-                    Color(red: 0.20, green: 0.55, blue: 1.0)
-                ]),
-                center: bowl.center, angle: .radians(spin)
-            )
-        )
-        var lit = ctx
-        lit.blendMode = .plusLighter
-        glow(lit, at: c, radius: bowl.radius * 0.9, color: Color(red: 0.40, green: 0.70, blue: 1.0), opacity: 0.12 * k)
-        let sigma = size.height * 0.30
-        for (i, spot) in GuardianSceneGeometry.yohenSpots(size: size).enumerated() {
-            let d2 = (spot.center.x - c.x) * (spot.center.x - c.x) + (spot.center.y - c.y) * (spot.center.y - c.y)
-            let twinkle = animate ? CGFloat(0.7 + 0.3 * sin(t * 2.6 + Double(i) * 1.9)) : 1
-            let a = k * twinkle * CGFloat(exp(-Double(d2 / (2 * sigma * sigma))))
-            glow(lit, at: spot.center, radius: spot.radius * 1.5, color: Color(red: 0.55, green: 0.85, blue: 1.0), opacity: 0.75 * a)
+        glow(ctx, at: c, radius: size.height * 0.65, color: Color(red: 0.54, green: 0.64, blue: 1), opacity: 0.17 * k)
+        for i in 0..<80 {
+            let x = 0.32 + 0.68 * rng.next()
+            let y = (1 - x) * 0.85 + (rng.next() - 0.5) * 0.29
+            let point = CGPoint(x: size.width * x, y: size.height * y)
+            let twinkle = 0.5 + 0.45 * sin(t * 2.4 + Double(i) * 1.83)
+            sparkle(ctx, at: point, r: rng.next() * 1.35, color: .white, opacity: k * twinkle)
         }
     }
 
@@ -164,22 +140,17 @@ struct GuardianCardSheen: View {
         glow(g, at: p, radius: 5, color: .white, opacity: 0.9 * CGFloat(sin(Double(fall) * .pi)))
     }
 
-    private func moonOnRiver(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
-        let w = size.width, h = size.height
-        var g = ctx
-        g.blendMode = .plusLighter
-        glow(g, at: CGPoint(x: w * 0.74, y: h * 0.21), radius: h * 0.40, color: Color(red: 1.0, green: 0.90, blue: 0.70), opacity: 0.22 * k)
-        let col = w * (0.74 + nx * 0.09)
+    private func brushedSilver(_ ctx: GraphicsContext, _ size: CGSize) {
+        let c = cursor(size)
+        let silver = Color(red: 0.76, green: 0.88, blue: 1)
         var rng = GuardianSeededRNG(seed: 77)
-        for i in 0..<26 {
-            let y = h * (0.62 + rng.next() * 0.36)
-            let spread = (y / h - 0.6) * w * 0.10
-            let x = col + (rng.next() - 0.5) * spread * 2
-            let shimmer = animate ? CGFloat(abs(sin(t * 3.2 + Double(i) * 1.7))) : 0.6
-            let len = 3 + rng.next() * 6
-            g.fill(Path(CGRect(x: x - len / 2, y: y, width: len, height: 0.9)), with: .color(Color(red: 1.0, green: 0.90, blue: 0.62).opacity(0.75 * k * shimmer)))
+        for _ in 0..<170 {
+            let y = rng.next() * size.height
+            let x = c.x + (size.height / 2 - y) * 0.4 + (rng.next() - 0.5) * 56
+            let width = rng.next() * 95
+            ctx.fill(Path(CGRect(x: x, y: y, width: width, height: 0.5)), with: .color(silver.opacity(k * 0.13)))
         }
-        glow(g, at: cursor(size), radius: h * 0.5, color: Color(red: 0.70, green: 0.78, blue: 1.0), opacity: 0.08 * k)
+        glow(ctx, at: c, radius: size.height * 0.68, color: silver, opacity: k * 0.24)
     }
 
     private func goldLeafGlint(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
@@ -204,15 +175,15 @@ struct GuardianCardSheen: View {
         }
     }
 
-    private func craneGoldRim(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
+    private func jadeRim(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
         let w = size.width, h = size.height
         let c = cursor(size)
         var g = ctx
         g.blendMode = .plusLighter
-        glow(g, at: c, radius: h * 0.9, color: Color(red: 1.0, green: 0.86, blue: 0.56), opacity: 0.16 * k)
+        glow(g, at: c, radius: h * 0.9, color: Color(red: 0.58, green: 1, blue: 0.93), opacity: 0.16 * k)
         let angle = atan2(Double(ny), Double(nx == 0 && ny == 0 ? 1 : nx)) + (animate ? t * 0.25 : 0)
         let rim = Path(roundedRect: CGRect(x: 4.5, y: 4.5, width: w - 9, height: h - 9), cornerRadius: 14, style: .continuous)
-        let gold = Color(red: 1.0, green: 0.88, blue: 0.56)
+        let gold = Color(red: 0.79, green: 1, blue: 0.94)
         g.stroke(
             rim,
             with: .conicGradient(
@@ -255,44 +226,6 @@ struct GuardianCardSheen: View {
 }
 
 enum GuardianSceneGeometry {
-    struct Crack { let path: Path; let gold: Bool }
-    struct Spot { let center: CGPoint; let radius: CGFloat; let hue: Int }
-
-    static func ruCracks(size: CGSize) -> [Crack] {
-        let w = size.width, h = size.height
-        var rng = GuardianSeededRNG(seed: 4)
-        var out: [Crack] = []
-        for i in 0..<30 {
-            var p = Path()
-            var pt = CGPoint(x: w * rng.next(), y: h * rng.next())
-            p.move(to: pt)
-            var ang = Double(rng.next()) * Double.pi * 2
-            for _ in 0..<(3 + i % 3) {
-                ang += Double(rng.next() - 0.5) * 1.6
-                let len = 9 + rng.next() * 20
-                pt = CGPoint(x: pt.x + CGFloat(cos(ang)) * len, y: pt.y + CGFloat(sin(ang)) * len)
-                p.addLine(to: pt)
-            }
-            out.append(Crack(path: p, gold: i % 4 == 0))
-        }
-        return out
-    }
-
-    static func yohenBowl(size: CGSize) -> (center: CGPoint, radius: CGFloat) {
-        (CGPoint(x: size.width * 0.76, y: size.height * 0.54), size.height * 0.62)
-    }
-
-    static func yohenSpots(size: CGSize) -> [Spot] {
-        let bowl = yohenBowl(size: size)
-        var rng = GuardianSeededRNG(seed: 55)
-        return (0..<26).map { i in
-            let a = Double(rng.next()) * Double.pi * 2
-            let d = bowl.radius * 0.78 * CGFloat(sqrt(Double(rng.next())))
-            let c = CGPoint(x: bowl.center.x + CGFloat(cos(a)) * d, y: bowl.center.y + CGFloat(sin(a)) * d)
-            return Spot(center: c, radius: 3.0 + rng.next() * 5.5, hue: i % 4)
-        }
-    }
-
     static func goldFlecks(size: CGSize) -> [CGPoint] {
         var rng = GuardianSeededRNG(seed: 8)
         return (0..<34).map { _ in

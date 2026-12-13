@@ -297,10 +297,10 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .radar: return "实时雷达"
+        case .radar: return "防护概览"
         case .spaces: return "身份空间"
-        case .browser: return "Aegis 浏览器"
-        case .purity: return "纯净度体检"
+        case .browser: return "隔离浏览器"
+        case .purity: return "网络体检"
         case .events: return "防护记录"
         case .settings: return "系统设置"
         }

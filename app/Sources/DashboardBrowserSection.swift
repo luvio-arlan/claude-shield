@@ -174,7 +174,7 @@ extension ShieldDashboardView {
         ]
         return ShieldCard(palette: palette, padding: 24, radius: 18) {
             VStack(alignment: .leading, spacing: 18) {
-                Text("全自动隐私护航")
+                Text("隔离与隐私")
                     .font(ShieldType.title3)
                     .foregroundColor(inkPrimary)
 
@@ -182,25 +182,25 @@ extension ShieldDashboardView {
                     ShieldFeatureTile(
                         icon: "lock.square.stack.fill",
                         title: "独立存储空间",
-                        detail: "登录态与 Cookie 完全隔离，与日常浏览器互不干扰",
+                        detail: "每个空间单独存储登录信息和网站数据",
                         palette: palette
                     )
                     ShieldFeatureTile(
                         icon: "person.crop.square.fill",
                         title: "固定身份环境",
-                        detail: "自动锁定 \(city) 时区与英文语言，页面与后台一致",
+                        detail: "使用 \(city) 时区和英语",
                         palette: palette
                     )
                     ShieldFeatureTile(
                         icon: "bolt.shield.fill",
                         title: "断线自动保护",
-                        detail: "电脑唤醒或节点变动瞬间暂停访问，防止暴露真实 IP",
+                        detail: "唤醒或网络变动时，核验出口后再恢复访问",
                         palette: palette
                     )
                     ShieldFeatureTile(
                         icon: "shield.slash.fill",
-                        title: "全面防追踪与防泄露",
-                        detail: "自动屏蔽 WebRTC、本地端口探测与第三方追踪脚本",
+                        title: "追踪防护",
+                        detail: "限制本地端口探测和第三方追踪",
                         palette: palette
                     )
                 }

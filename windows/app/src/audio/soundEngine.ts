@@ -237,6 +237,12 @@ export function synthesizeUISamples(kind: UISoundKind): Float32Array {
   }
 }
 
+const motifs = [
+        [369.99, 554.37, 739.99], [293.66, 440, 329.63], [440, 659.25, 493.88],
+        [329.63, 493.88, 659.25], [196, 293.66, 392, 587.33], [110, 164.81, 220],
+        [196, 146.83, 98], [261.63, 392, 523.25, 783.99], [146.83, 220, 293.66, 440, 587.33]
+    ] as const;
+
 export function synthesizeCardSamples(level: number, muted: boolean): Float32Array {
   const lv = Math.max(1, Math.min(9, level));
   let buf: Float32Array;
@@ -266,8 +272,7 @@ export function synthesizeCardSamples(level: number, muted: boolean): Float32Arr
       break;
     case 4:
       buf = new Float32Array(Math.floor(0.92 * SAMPLE_RATE));
-      addTone(buf, 0.015, 0.032, 3240, 0.28, { endFreq: 3060, attack: 0.0005, decay: 105 });
-      addTone(buf, 0.075, 0.028, 4180, 0.24, { endFreq: 3940, attack: 0.0005, decay: 120 });
+      addFilteredNoise(buf, 0, 0.82, 4401n, 0.22, 0.15, 0.36, Biquad.bandpass(1450, 0.82));
       addTone(buf, 0.04, 0.82, 659.25, 0.38, { decay: 4.2 });
       addTone(buf, 0.14, 0.72, 987.77, 0.34, { decay: 4.5 });
       break;
@@ -315,7 +320,16 @@ export function synthesizeCardSamples(level: number, muted: boolean): Float32Arr
       addTone(buf, 0.36, 0.68, 1318.51, 0.22, { attack: 0.004, decay: 4.2 });
       break;
   }
-  return finalizeSamples(buf, muted);
+  const mix = new Float32Array(buf.length + Math.floor(SAMPLE_RATE * 0.64));
+  for (let i = 0; i < buf.length; i++) mix[i] = (buf[i] ?? 0) * 0.55;
+  (motifs[lv - 1] ?? motifs[0]).forEach((hz, i) => {
+    const start = 0.04 + i * (lv === 7 ? 0.24 : 0.155);
+    addTone(mix, start, 0.98, hz, 0.28, { attack: lv >= 7 ? 0.055 : 0.009, decay: 3.8 });
+    addTone(mix, start + 0.02, 0.65, hz * 2.004, 0.07, { attack: 0.012, decay: 6 });
+  });
+  const delay = Math.floor(SAMPLE_RATE * 0.129);
+  for (let i = delay; i < mix.length; i++) mix[i] = (mix[i] ?? 0) + (mix[i - delay] ?? 0) * 0.18;
+  return finalizeSamples(mix, muted, 0.76);
 }
 
 const UI_VOLUMES: Record<UISoundKind, number> = {

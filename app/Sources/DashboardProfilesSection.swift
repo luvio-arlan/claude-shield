@@ -39,9 +39,7 @@ extension ShieldDashboardView {
                     .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
 
-            if others.isEmpty {
-                multiAccountInviteCard
-            } else {
+            if !others.isEmpty {
                 otherSpacesSection(others)
             }
         }
@@ -171,7 +169,7 @@ extension ShieldDashboardView {
                     Spacer(minLength: 8)
 
                     ShieldSecondaryButton(
-                        title: "净尘换新",
+                        title: "重置环境",
                         icon: "sparkles",
                         height: 34,
                         palette: palette
@@ -188,39 +186,6 @@ extension ShieldDashboardView {
                     ) {
                         openSpaceEditor(.edit(prof))
                     }
-                }
-            }
-        }
-    }
-
-    // MARK: Empty Multi-Account Callout (1 space only)
-
-    private var multiAccountInviteCard: some View {
-        ShieldCard(palette: palette, padding: 20, radius: 18) {
-            HStack(spacing: 16) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(palette.recessedTray)
-                        .frame(width: 44, height: 44)
-                    Image(systemName: "person.2.crop.square.stack")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(titaniumAccent)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("管理多个 Claude 账号")
-                        .font(ShieldType.bodyMedium)
-                        .foregroundColor(inkPrimary)
-                    Text("独立保存浏览器、桌面版与终端登录；可绑独立出口，或在独享干净 IP 下串行轮换")
-                        .font(ShieldType.captionRegular)
-                        .foregroundColor(labelColor)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 12)
-
-                ShieldSecondaryButton(title: "新建空间", icon: "plus", height: 34, palette: palette) {
-                    beginNewIdentity()
                 }
             }
         }
@@ -325,7 +290,7 @@ extension ShieldDashboardView {
                 }
             } else {
                 ShieldSecondaryButton(
-                    title: "切换进入",
+                    title: "切换",
                     icon: "arrow.right.circle",
                     isEnabled: !spaceTransition.isBusy,
                     height: 32,
@@ -358,7 +323,7 @@ extension ShieldDashboardView {
                 }
             }
             if !active { Divider() }
-            Button("净尘换新（清痕迹换容器）…") {
+            Button("重置环境（清痕迹换容器）…") {
                 openSpacePurify(prof)
             }
             if !prof.is_primary, !active {

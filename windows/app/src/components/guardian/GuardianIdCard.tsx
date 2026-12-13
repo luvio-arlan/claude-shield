@@ -1,7 +1,6 @@
 import { useState, type MouseEvent } from "react";
 import { Lock } from "lucide-react";
 import { rankCssVars, type GuardianRankEdition } from "@/state/guardianCatalog";
-import { ClawdPixelMascot } from "./ClawdPixelMascot";
 import { GuardianCardArtwork } from "./GuardianCardArtwork";
 
 export function GuardianIdCard({
@@ -9,7 +8,6 @@ export function GuardianIdCard({
   serialText,
   holderLabel,
   isLocked = false,
-  holderLevel,
   width = 294,
   onClick,
 }: {
@@ -17,7 +15,6 @@ export function GuardianIdCard({
   serialText: string;
   holderLabel: string;
   isLocked?: boolean;
-  holderLevel?: number;
   width?: number;
   onClick?: () => void;
 }) {
@@ -26,9 +23,8 @@ export function GuardianIdCard({
 
   const height = Math.round(width * 0.625);
   const vars = rankCssVars(edition.level);
-  const primaryInk = edition.isLightFace ? "var(--card-face-ink-dark)" : "var(--card-face-ink-light)";
-  const mutedInk = edition.isLightFace ? "var(--card-face-muted-dark)" : "var(--card-face-muted-light)";
-  const pxScale = width >= 320 ? 4.2 : 3.6;
+  const primaryInk = "var(--card-face-ink-light)";
+  const mutedInk = primaryInk;
 
   const handleMove = (e: MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -37,8 +33,8 @@ export function GuardianIdCard({
     setNorm({ x, y });
   };
 
-  const rotateX = hover ? -norm.y * 6.5 : 0;
-  const rotateY = hover ? norm.x * 8.5 : 0;
+  const rotateX = hover ? -norm.y * 3 : 0;
+  const rotateY = hover ? norm.x * 4 : 0;
   const sheenX = `${Math.round((0.5 + norm.x * 0.5) * 100)}%`;
   const sheenY = `${Math.round((0.5 + norm.y * 0.5) * 100)}%`;
 
@@ -50,7 +46,7 @@ export function GuardianIdCard({
         setNorm({ x: -0.25, y: -0.25 });
       }}
       onMouseMove={handleMove}
-      className="relative overflow-hidden select-none transition-transform duration-200"
+      className="relative overflow-hidden select-none transition-transform duration-200 motion-reduce:transform-none!"
       style={{
         width,
         height,
@@ -67,49 +63,24 @@ export function GuardianIdCard({
       <div
         className="pointer-events-none absolute inset-0 transition-opacity duration-200"
         style={{
-          opacity: hover ? 0.55 : 0.22,
+          opacity: hover ? 0.32 : 0.04,
           background: `radial-gradient(circle at ${sheenX} ${sheenY}, ${vars.foil1} 0%, transparent 62%)`,
-          mixBlendMode: edition.isLightFace ? "soft-light" : "screen",
+          mixBlendMode: "screen",
         }}
       />
 
-      {/* Editorial Collector Pass Layout */}
+      <div className="pointer-events-none absolute inset-0" style={{
+        background: "linear-gradient(90deg, var(--art-shade), transparent 85%), linear-gradient(transparent 68%, var(--art-base))",
+      }} />
+      {hover && edition.level === 7 && <div className="pointer-events-none absolute inset-0" style={{
+        background: "repeating-linear-gradient(0deg, transparent 0 2px, var(--art-silver) 2px 3px)",
+        maskImage: `radial-gradient(at ${sheenX} ${sheenY}, black, transparent 60%)`,
+      }} />}
       <div
         className="relative flex h-full flex-col justify-between"
         style={{ padding: width >= 320 ? "18px 22px" : "15px 18px" }}
       >
-        <div className="flex items-center justify-between gap-2">
-          <span
-            className="font-mono-num text-[10.5px] font-bold tracking-[1.8px]"
-            style={{ color: mutedInk }}
-          >
-            CLAUDE SHIELD
-          </span>
-          <span
-            className="font-mono-num inline-flex h-5 items-center rounded-full border px-2 text-[11px] font-extrabold"
-            style={{
-              color: edition.isLightFace ? primaryInk : vars.foil1,
-              background: edition.isLightFace ? "var(--card-face-scrim-light)" : "var(--card-face-scrim-dark)",
-              borderColor: vars.rim,
-            }}
-          >
-            LV.{holderLevel ?? edition.level}
-          </span>
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div
-              className="mb-1.5 h-[2.5px] w-6 rounded-full"
-              style={{ background: `linear-gradient(90deg, ${vars.foil1}, ${vars.foil2})` }}
-            />
-            <div className="flex items-center gap-2">
-              <span
-                className="font-song font-extrabold whitespace-nowrap"
-                style={{ fontSize: width >= 320 ? 24 : 21, color: primaryInk }}
-              >
-                {edition.title}
-              </span>
+        <div className="flex items-center gap-2">
               <span
                 className="font-song inline-flex items-center justify-center rounded-[3px] font-bold"
                 style={{
@@ -123,19 +94,27 @@ export function GuardianIdCard({
               >
                 {edition.sealGlyph}
               </span>
+          <span
+            className="font-mono-num text-[10.5px] font-bold tracking-[1.8px]"
+            style={{ color: mutedInk }}
+          >
+            CLAUDE SHIELD
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span
+                className="font-song font-extrabold whitespace-nowrap"
+                style={{ fontSize: width * 0.083, letterSpacing: 2, color: primaryInk }}
+              >
+                {edition.title}
+              </span>
             </div>
             <div className="mt-1 truncate text-[12px] font-medium" style={{ color: mutedInk }}>
-              {edition.editionName} · {edition.realm.name.split(" · ")[0]}
+              {edition.realm.name} / {edition.editionName}
             </div>
-          </div>
-
-          <div
-            className="transition-transform duration-150"
-            style={{
-              transform: hover ? `translate(${(norm.x * 4.5).toFixed(1)}px, ${(norm.y * 3).toFixed(1)}px)` : undefined,
-            }}
-          >
-            <ClawdPixelMascot level={edition.level} pixelSize={pxScale} showShadow />
           </div>
         </div>
 
@@ -149,7 +128,7 @@ export function GuardianIdCard({
           {isLocked ? (
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold" style={{ color: mutedInk }}>
               <Lock className="h-3 w-3" />
-              战力 {edition.minPower} 解锁
+              {edition.minPower} 分解锁
             </span>
           ) : (
             <span className="truncate text-[11px] font-medium" style={{ color: mutedInk }}>

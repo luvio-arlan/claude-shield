@@ -2,7 +2,6 @@ import SwiftUI
 
 // MARK: - 防护记录 Quiet Bento Widgets: Single-Tone Pulse Rhythm & Minimalist Milestone Shelf
 
-// MARK: - 1. Restrained Terracotta Pulse Bar Chart (24h / 14d / 30d with Hover Scrub)
 
 struct GuardianPulseChartCard: View {
     let buckets: [GuardianPulseBucket]
@@ -23,14 +22,14 @@ struct GuardianPulseChartCard: View {
         if let idx = hoverIdx.value, idx >= 0, idx < buckets.count {
             return buckets[idx].hoverSummary
         }
-        return activeSlotsCount == 0 ? "所选周期平稳运行" : nil
+        return activeSlotsCount == 0 ? "这段时间暂无记录" : nil
     }
 
     var body: some View {
         ShieldCard(palette: palette, padding: 18, radius: 18) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text("拦截脉冲")
+                    Text("活动趋势")
                         .font(ShieldType.headline)
                         .foregroundColor(palette.inkPrimary)
                         .lineLimit(1)
@@ -215,7 +214,6 @@ struct GuardianPulseChartCard: View {
     }
 }
 
-// MARK: - 2. Minimalist Milestone Shelf (Zero Micro-Tag Clutter)
 
 struct GuardianAchievementWallCard: View {
     let achievements: [GuardianAchievement]
@@ -241,7 +239,7 @@ struct GuardianAchievementWallCard: View {
         return ShieldCard(palette: palette, padding: 18, radius: 18) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("守护功业")
+                    Text("守护里程碑")
                         .font(ShieldType.headline)
                         .foregroundColor(palette.inkPrimary)
                     Spacer()

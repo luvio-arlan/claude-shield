@@ -7,11 +7,9 @@ import {
   Layers,
   Loader2,
   Pencil,
-  Plus,
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  Users,
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
 import { cityFromTimezone, computeTelemetryFlags, type IdentityProfile } from "@/types/core";
@@ -27,11 +25,9 @@ import {
 import { profileColorVar } from "@/components/ui/toneStyles";
 
 export function DashboardProfilesSection({
-  onCreateSpace,
   onEditSpace,
   onPurifySpace,
 }: {
-  onCreateSpace: () => void;
   onEditSpace: (profile: IdentityProfile) => void;
   onPurifySpace: (profile: IdentityProfile) => void;
 }) {
@@ -129,7 +125,7 @@ export function DashboardProfilesSection({
               />
               <div className="ml-auto flex items-center gap-2">
                 <ShieldSecondaryButton
-                  title="净尘换新"
+                  title="重置环境"
                   icon={<Sparkles className="h-3.5 w-3.5" />}
                   height={34}
                   titleAttr="清空当前空间的旧账号本地痕迹与浏览器容器，为启用新号做准备"
@@ -181,32 +177,7 @@ export function DashboardProfilesSection({
         </div>
       )}
 
-      {others.length === 0 ? (
-        <ShieldCard padding="p-5">
-          <div className="flex flex-wrap items-center gap-4">
-            <span
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px]"
-              style={{ background: "var(--recessed-tray)", color: "var(--titanium-accent)" }}
-            >
-              <Users className="h-5 w-5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
-                管理多个 Claude 账号
-              </div>
-              <div className="mt-0.5 text-[12px]" style={{ color: "var(--label-color)" }}>
-                独立登录、出口 IP 与时区，隔离网络与浏览器身份
-              </div>
-            </div>
-            <ShieldSecondaryButton
-              title="新建空间"
-              icon={<Plus className="h-3.5 w-3.5" />}
-              height={34}
-              onClick={onCreateSpace}
-            />
-          </div>
-        </ShieldCard>
-      ) : (
+      {others.length > 0 && (
         <div className="space-y-2.5">
           <div className="flex items-center justify-between px-0.5">
             <div className="flex items-baseline gap-2">
@@ -265,7 +236,7 @@ export function DashboardProfilesSection({
                     ) : (
                       <div className="flex items-center gap-2">
                         <ShieldSecondaryButton
-                          title="切换进入"
+                          title="切换"
                           icon={<ArrowRightCircle className="h-3.5 w-3.5" />}
                           disabled={shield.isSwitchingSpace}
                           height={32}
@@ -277,8 +248,8 @@ export function DashboardProfilesSection({
                         />
                         <button
                           type="button"
-                          title="净尘换新"
-                          aria-label={`净尘换新 ${prof.name}`}
+                          title="重置环境"
+                          aria-label={`重置环境 ${prof.name}`}
                           onClick={() => onPurifySpace(prof)}
                           className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-[10px] border"
                           style={{ background: "var(--card-surface)", borderColor: "var(--card-border)", color: "var(--label-color)" }}

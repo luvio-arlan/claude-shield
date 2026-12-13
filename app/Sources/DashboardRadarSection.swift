@@ -203,7 +203,7 @@ extension ShieldDashboardView {
             // Clickable Local Defense Matrix
             VStack(alignment: .leading, spacing: 11) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("安全防线一览")
+                    Text("防护项目")
                         .font(ShieldType.body2Semibold)
                         .foregroundColor(labelColor)
                     Spacer()
@@ -298,7 +298,7 @@ extension ShieldDashboardView {
             LazyVGrid(columns: twoEqualCols, spacing: 14) {
                 dashboardToggleCard(
                     icon: "bolt.shield.fill",
-                    title: "异常与唤醒自动保护",
+                    title: "唤醒与异常处理",
                     subtitle: "出口异常时瞬间断网，并立即关闭 Claude",
                     isOn: vm.autoKillOnBreach
                 ) {

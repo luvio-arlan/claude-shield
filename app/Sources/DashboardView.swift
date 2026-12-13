@@ -82,7 +82,7 @@ struct ShieldDashboardView: View {
                 ZStack {
                     HStack(spacing: 0) {
                         sidebarColumn
-                            .frame(width: 236)
+                            .frame(width: 224)
 
                         if !palette.isGlassActive || reduceTransparency || ShieldSnapshot.isRendering {
                             Rectangle()
@@ -209,7 +209,7 @@ struct ShieldDashboardView: View {
                 HStack(spacing: 11) {
                     let sidebarTone: ShieldTone = vm.showsSafe ? .good : (state.isFirstRun ? .info : vm.statusPresentation.tone)
                     ShieldStatusBadge(
-                        isSafe: vm.showsSafe || state.setupReport != nil,
+                        isSafe: vm.showsSafe,
                         tone: sidebarTone,
                         accentColor: palette.color(for: sidebarTone),
                         isDark: isDark,
@@ -276,45 +276,6 @@ struct ShieldDashboardView: View {
                         )
                     }
 
-                    VStack(alignment: .leading, spacing: 4.5) {
-                        HStack(spacing: 6) {
-                            PulsingOpacityView(
-                                isActive: vm.isDashboardVisible,
-                                duration: 2.2,
-                                minOpacity: 0.42,
-                                maxOpacity: 1.0
-                            ) {
-                                Circle().fill(accentColor)
-                            }
-                            .frame(width: 7, height: 7)
-
-                            Text(vm.showsSafe ? "静默守护中" : "需要关注")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(accentColor)
-
-                            Spacer(minLength: 4)
-
-                            Text("\(vm.snapshot.defenseScore)/8")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundColor(subtleLabelColor)
-                        }
-
-                        HStack(spacing: 6) {
-                            Text(vm.snapshot.expected_ip)
-                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                .foregroundColor(inkPrimary.opacity(0.84))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-
-                            Spacer(minLength: 4)
-
-                            Text(vm.snapshot.region_short)
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundColor(subtleLabelColor)
-                        }
-                    }
-                    .padding(.horizontal, 4)
-
                     Button {
                         ShieldHapticSound.play?(.primaryTap)
                         onLaunchClaude()
@@ -332,7 +293,7 @@ struct ShieldDashboardView: View {
                             Text(
                                 vm.isCheckingLaunch
                                     ? "正在检测出口…"
-                                    : (vm.snapshot.desktopRunning ? "切回 Claude 桌面版" : "安全启动 Claude")
+                                    : (vm.snapshot.desktopRunning ? "切回 Claude" : "启动 Claude")
                             )
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(inkPrimary)
@@ -352,7 +313,7 @@ struct ShieldDashboardView: View {
                     .onHover { h in withAnimation(ShieldGlass.hoverSpring) { launchHover.value = h } }
                     .disabled(vm.isCheckingLaunch)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.bottom, isFloatingGlass ? 14 : 18)
             }
             .background(floatingSidebarGlassBackdrop(isFloatingGlass: isFloatingGlass, shape: sidebarShape))
@@ -460,7 +421,7 @@ struct ShieldDashboardView: View {
                                 DashboardEventsSection(
                                     store: events,
                                     palette: palette,
-                                    wide: useThreeMatrixCols,
+                                    wide: contentWidth >= 664,
                                     gateState: LiveGateState(status: vm.gateStatus),
                                     profiles: vm.profileStore?.profiles ?? [],
                                     activeProfileName: vm.profileStore?.activeProfile?.name ?? "主力身份",
@@ -482,6 +443,7 @@ struct ShieldDashboardView: View {
                         .frame(maxWidth: 1040, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
+                    .id(nav.selectedSection)
                 }
             }
 
@@ -503,7 +465,7 @@ struct ShieldDashboardView: View {
         HStack(alignment: .center, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(state.isFirstRun && nav.selectedSection == .settings ? "欢迎使用 Claude Shield" : nav.selectedSection.title)
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
                     .foregroundColor(inkPrimary)
 
                 if !vm.showsSafe {
@@ -645,7 +607,7 @@ private struct DashboardSidebarNavButton: View {
         Button(action: action) {
             HStack(spacing: 0) {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(active ? palette.safeGreen : Color.clear)
+                    .fill(active ? palette.claudeSpark : Color.clear)
                     .frame(width: 3, height: 18)
                     .padding(.trailing, 9)
 
@@ -692,7 +654,7 @@ private struct DashboardSidebarNavButton: View {
             }
             .padding(.leading, 8)
             .padding(.trailing, 10)
-            .padding(.vertical, 10)
+            .frame(height: 42)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .background(
                 ZStack {
@@ -721,6 +683,8 @@ private struct DashboardSidebarNavButton: View {
             )
         }
         .buttonStyle(.plain)
+        .help(section.caption)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
     }
 }

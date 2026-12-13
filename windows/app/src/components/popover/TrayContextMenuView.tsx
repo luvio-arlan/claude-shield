@@ -212,7 +212,7 @@ export function TrayContextMenuView({
         />
         <MenuRow
           icon={<SearchCheck className="h-3 w-3" />}
-          title="IP 纯净度体检"
+          title="网络体检"
           tint="var(--label-color)"
           badge={
             purity

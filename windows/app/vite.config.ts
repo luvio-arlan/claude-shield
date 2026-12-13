@@ -12,6 +12,7 @@ export default defineConfig({
   },
   clearScreen: false,
   server: {
+    fs: { allow: [__dirname, path.resolve(__dirname, "../../assets/guardian")] },
     port: 1420,
     strictPort: true,
     watch: {

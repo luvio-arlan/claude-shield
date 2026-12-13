@@ -362,7 +362,7 @@ struct ShieldPalette {
     }
 
     var titaniumAccent: Color {
-        isDark ? Color(red: 0.320, green: 0.805, blue: 0.640) : Color(red: 0.110, green: 0.515, blue: 0.410)
+        isDark ? Color(red: 0.56, green: 0.75, blue: 0.92) : Color(red: 0.22, green: 0.39, blue: 0.57)
     }
 
     var amberBannerBg: Color {

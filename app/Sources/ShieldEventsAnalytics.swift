@@ -18,7 +18,7 @@ enum EventsPulseGranularity: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .day24h: return "24h"
+        case .day24h: return "24小时"
         case .days14: return "14天"
         case .days30: return "30天"
         }

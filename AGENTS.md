@@ -41,3 +41,4 @@
 3. **Plain commercial Chinese copy.** No jargon, abbreviations, or bang prefixes in UI copy.
 4. **Fail closed.** Unverified exit ⇒ no traffic; confirmed drift trips the 0ms gate with TCP RST.
 5. **Network & runtime layer only, stated honestly.** Never claim guarantees beyond local network hygiene.
+6. **Desktop visuals.** Follow `docs/DESIGN_SYSTEM.md` §5 and `scripts/garden_guard/visual_rules.py`. Preserve unknown dates and reduced motion. Use synthetic data for screenshots.

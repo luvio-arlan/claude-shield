@@ -302,7 +302,7 @@ export function DashboardRadarSection({
       <div className="space-y-2.5">
         <div className="flex items-baseline justify-between">
           <span className="text-[13px] font-semibold" style={{ color: "var(--label-color)" }}>
-            安全防线一览
+            防护项目
           </span>
           <span
             className="font-mono-num text-[12px] font-medium"
@@ -357,7 +357,7 @@ export function DashboardRadarSection({
         {[
           {
             icon: Zap,
-            title: "异常与唤醒自动保护",
+            title: "唤醒与异常处理",
             subtitle: "出口异常时瞬间断网，并立即关闭 Claude",
             checked: shield.autoKillOnBreach,
             onToggle: shield.toggleAutoKillOnBreach,
