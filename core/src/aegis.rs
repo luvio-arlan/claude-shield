@@ -499,6 +499,12 @@ pub fn copy_to_clipboard(text: &str) {
     }
 }
 
+/// Returns `true` when CLI `argv[1]` is a direct HTTP(S) URL passed via `$BROWSER`.
+pub fn is_direct_oauth_url_arg(arg: &str) -> bool {
+    let trimmed = arg.trim();
+    trimmed.starts_with("https://") || trimmed.starts_with("http://")
+}
+
 /// OAuth handoff shared by the CLI `open` interceptor and the macOS URL router (Claude Desktop):
 /// Opens directly in Aegis without polluting Universal Clipboard with OAuth tokens; only copies
 /// to clipboard when takeover is disabled or Aegis launch fails.
@@ -627,5 +633,14 @@ mod tests {
         assert_eq!(plist_string_value(plist, "Missing"), None);
         let mismatched = "<key>A</key><true/><key>B</key><string>v</string>";
         assert_eq!(plist_string_value(mismatched, "A"), None);
+    }
+
+    #[test]
+    fn direct_oauth_url_arg_matches_http_and_https_only() {
+        assert!(is_direct_oauth_url_arg("https://claude.ai/oauth?code=1"));
+        assert!(is_direct_oauth_url_arg("http://localhost:54321/callback"));
+        assert!(!is_direct_oauth_url_arg("gate-daemon"));
+        assert!(!is_direct_oauth_url_arg("javascript:alert(1)"));
+        assert!(!is_direct_oauth_url_arg("file:///C:/Windows/System32"));
     }
 }
