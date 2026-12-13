@@ -329,7 +329,9 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
             }
             return;
         };
-        if st_cb.borrow().deck.tab(aid).is_none() || st_cb.borrow().live_tabs.contains_key(&aid) {
+        if !st_cb.borrow().deck.tabs.iter().any(|t| t.id == aid)
+            || st_cb.borrow().live_tabs.contains_key(&aid)
+        {
             unsafe { let _ = ctrl.Close(); }
             return;
         }

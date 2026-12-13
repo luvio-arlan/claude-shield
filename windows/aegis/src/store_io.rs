@@ -1,6 +1,6 @@
 use super::{AegisHistoryEntry, StoreSnapshot, MAX_HISTORY_ENTRIES};
 use std::fs::{self, File};
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
