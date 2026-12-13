@@ -14,6 +14,7 @@ use claude_shield_core::proxy_gate::{run_gate_daemon_with_listeners, GateRuntime
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
