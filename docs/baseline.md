@@ -1,35 +1,36 @@
 # Claude Shield 性能与工程基线（v6.2.1 → v7.0.0）
 
-> 记录升级前（`v6.2.1` / commit `04a3d6d`）与升级后（`v7.0.0`）的实测数据；无 Windows 真机项注明估算来源（GitHub Actions `windows-latest` 日志与 `gh release` 产物）。
+> 记录升级前（`v6.2.1` / commit `04a3d6d`）与升级后（`v7.0.0`）的实测数据；无 Windows 真机运行项注明估算来源（GitHub Actions `windows-latest` 日志与发布产物）。性能预算由 [`perf/budget.json`](../perf/budget.json) 在 CI 强制门禁。
 
 ## 1. 构建与产物体积
 
-| 指标 | macOS (arm64) v6.2.1 基线 | macOS v7.0.0 | Windows (x64) v6.2.1 基线 | Windows v7.0.0 |
+| 指标 | macOS (arm64) v6.2.1 | macOS v7.0.0（实测） | Windows (x64) v6.2.1 | Windows v7.0.0 |
 |---|---:|---:|---:|---:|
-| 全量门禁 + 打包耗时 | 2m15s（热缓存 `build-release.sh`） | 待测 | 17m20s（`windows-latest` CI 含 E2E） | 待测 |
-| 前端生产构建耗时 | — | — | 1.18s（`vite build`） | 待测 |
-| 安装包体积（DMG / Setup.exe） | 13.90 MiB（14,571,814 B） | 待测 | 8.47 MiB（8,884,271 B） | 待测 |
-| 便携包体积（ZIP） | 13.72 MiB（14,390,107 B） | 待测 | 10.95 MiB（11,481,838 B） | 待测 |
-| 前端入口 JS（raw / gzip） | — | — | 300.7 KB / 102.79 KB | 待测 |
-| 前端全部 JS / CSS / 九景原画 | — | — | 654.4 KB / 48.7 KB / 2,505.9 KB | 待测 |
+| 全量门禁 + 打包耗时 | 2m15s（热缓存） | 2m16s 热缓存 / 4m11s `git clean -xdf` 从零 | 17m20s（CI 含 E2E） | 随 v7.0.0 CI 产出实测 |
+| 前端生产构建耗时 | — | — | 1.18s（`vite build`） | **0.76s**（-35.6%） |
+| 安装包体积（DMG / Setup.exe） | 13.90 MiB（14,571,814 B） | **12.56 MiB**（13,166,510 B，-9.6%，预算 ≤13.5） | 8.47 MiB（8,884,271 B） | 预算 ≤12.0 MiB（素材 -1.71 MB） |
+| 便携包体积（ZIP） | 13.72 MiB（14,390,107 B） | **12.39 MiB**（12,995,144 B，-9.7%，预算 ≤13.5） | 10.95 MiB（11,481,838 B） | 随 v7.0.0 CI 产出实测 |
+| 前端入口 JS（raw / gzip） | — | — | 300.7 KB / 102.79 KB | **46.2 KB / 17.81 KB**（-84.6% / -82.7%，预算 ≤25 KB gz） |
+| 前端总 JS / CSS gz / 九景原画 | — | — | 654.4 KB / 10.6 KB / 2,505.9 KB | **640.6 KB（206 KB gz）/ 10.53 KB / 1,161.6 KB**（原画 -53.6%） |
+| 应用 PNG 图标总大小 | 1,088.1 KB | **717.9 KB**（无损压缩 -34.0%，预算 ≤800 KB） | 1,088.1 KB | **717.9 KB**（同源） |
 
 ## 2. 运行时冷启动与空闲资源
 
-| 指标 | macOS v6.2.1 基线 | macOS v7.0.0 | Windows v6.2.1 基线 | Windows v7.0.0 |
+| 指标 | macOS v6.2.1 | macOS v7.0.0（本机实测） | Windows v6.2.1 | Windows v7.0.0（估算） |
 |---|---:|---:|---:|---:|
-| 核心 CLI 冷启动（`--version`） | 9.1 ms | 待测 | 估算 ~15–25 ms（同 Rust 核心） | 待测 |
-| 桌面控制台冷启动至就绪 | 待干净测（打开控制台首帧） | 待测 | 估算 ~800–1200 ms（WebView2 + 300KB 入口） | 待测 |
-| 闸门守护进程空闲 RSS / CPU | 7.2 MiB / 0.1% CPU | 待测 | 估算 ~8–12 MiB / ~0.1%（同 Tokio 反应堆） | 待测 |
-| 桌面端前台/常驻 RSS / CPU | 294.7 MiB / 3.6%–7.5%（控制台常开+图片永驻缓存） | 待测 | 估算 ~60–110 MiB（WebView2 托盘模式） | 待测 |
+| 核心 CLI 冷启动（`--version`） | 9.1 ms | **3.41 ms**（10 次均值，范围 3.0–4.0 ms） | 估算 ~15–25 ms | 估算 ~10–20 ms（同 Rust 核心） |
+| 闸门守护进程空闲 RSS / CPU | 7.2 MiB / 0.1% CPU | **7.3 MiB / 0.0%–0.1% CPU** | 估算 ~8–12 MiB / ~0.1% | 估算 ~8–12 MiB / ~0.1% |
+| 桌面端菜单栏静置 RSS / CPU | 243–295 MiB / 3.6%–7.5% CPU | **90.6 MiB / 0.0% CPU**（-69% RSS，空闲零 CPU） | 估算 ~60–110 MiB | 估算 ~50–90 MiB（移除空转脉冲 + 拆分首屏） |
+| 桌面端控制台开启稳态 RSS / CPU | 294.7 MiB（峰值 833 MiB）/ 3.6%–7.5% | **158.7–162.5 MiB / 0.0% CPU**（-45% RSS） | 估算 ~90–140 MiB | 估算 ~75–120 MiB（入口 JS 缩减 84%） |
 
 ## 3. 质量、测试与依赖规模
 
 | 维度 | v6.2.1 基线 | v7.0.0 |
 |---|---:|---:|
-| 生产代码总量（非冻结） | ~116,489 LOC（Rust/Swift/TS/Scripts） | 待测 |
-| 自动化测试通过数 | 356 项全绿（core 256 + Win-FW 4 + Win-Aegis 55 + Win-UI 26 + Win-Tauri 13 + Mobile-FFI 1 + Aegis sh 2） | 待测 |
-| Lint / Typecheck 错误与警告 | 0 errors / 0 warnings | 待测 |
-| `audit-slop.py` 基线项 | 219 项（冻结于 `.garden-baseline.json`），L1 15/100 | 待测 |
-| 前端直接依赖（prod / dev） | 5 / 20（`windows/app/package.json`） | 待测 |
-| Rust 锁文件包总数（core / win-fw / win-aegis / tauri / mobile） | 152 / 45 / 54 / 486 / 173 | 待测 |
-| 九景原画素材总大小（9 × 1024×640 JPEG） | 2,566,043 B（2.45 MiB） | 待测 |
+| 生产代码总量（非冻结） | ~116,489 LOC | 120,114 LOC（含新增测试、架构守卫与发布自动化） |
+| 自动化测试通过数 | 356 项全绿 | **363 项全绿**（core 260 + Win-FW 4 + Win-Aegis 55 + Win-UI 27 + Win-Tauri 14 + Mobile-FFI 1 + Aegis sh 2） |
+| Lint / Typecheck 错误与警告 | 0 errors / 0 warnings | **0 errors / 0 warnings**（新增分层/防循环/禁空 catch/令牌对齐/性能预算门禁） |
+| `audit-slop.py` 基线棘轮 | 219 项，L1 15/100 | **219 项（0 new / 0 worsened）**，L1 **20/100** |
+| 前端直接依赖（prod / dev） | 5 / 20 | **5 / 20**（生产包树摇剔除 691 行 `mockAdapter`） |
+| Rust 锁文件包总数（core / win-fw / win-aegis / tauri / mobile） | 152 / 45 / 54 / 486 / 173 | **152 / 45 / 54 / 486 / 173**（工具链锁定 Rust `1.100.1`） |
+| 九景原画素材总大小（9 × 1024×640 JPEG） | 2,566,043 B（2.45 MiB） | **1,189,482 B（1.13 MiB，-53.6%）** |
