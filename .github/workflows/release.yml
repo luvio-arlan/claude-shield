@@ -286,6 +286,7 @@ jobs:
       - name: Verify All 6 Assets & Publish Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.create-draft-release.outputs.tag }}
         run: |
           set -euo pipefail
