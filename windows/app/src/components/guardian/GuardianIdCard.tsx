@@ -187,7 +187,10 @@ function GuardianCardBackFace({
   const sheenX = `${Math.round((0.5 + nx * 0.5) * 100)}%`;
   const sheenY = `${Math.round((0.5 + ny * 0.5) * 100)}%`;
   const radius = width >= 320 ? 18 : 16;
-  const footprint = guardedDays > 0 ? `已守护 ${guardedDays} 天 · 30天积分 ${power30d}` : `近 30 天积分 ${power30d}`;
+  const footprint =
+    guardedDays > 0
+      ? `已守护 ${guardedDays} 天 · 30天积分 ${power30d.toLocaleString()}`
+      : `近 30 天积分 ${power30d.toLocaleString()}`;
 
   return (
     <div

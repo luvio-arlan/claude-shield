@@ -106,6 +106,7 @@ struct GuardianRecoveryPurityCard: View {
                 .foregroundColor(tint)
                 .monospacedDigit()
                 .lineLimit(1)
+                .minimumScaleFactor(0.76)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -119,10 +120,19 @@ struct GuardianRecoveryPurityCard: View {
         let focusPt = hovered ?? latest
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 6) {
                 Text("出口纯净度走势")
                     .font(ShieldType.headline)
                     .foregroundColor(palette.inkPrimary)
+                    .lineLimit(1)
+                if purityTrend.count >= 2 {
+                    Text("S 级 ≥90")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(palette.safeGreen)
+                        .padding(.horizontal, 6)
+                        .frame(height: 18)
+                        .background(Capsule().fill(palette.safeGreen.opacity(palette.isDark ? 0.16 : 0.10)))
+                }
                 Spacer(minLength: 4)
                 if let pt = focusPt {
                     HStack(spacing: 5) {
@@ -132,6 +142,7 @@ struct GuardianRecoveryPurityCard: View {
                         Text("\(pt.grade) 级 · \(pt.label)")
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(palette.subtleLabelColor)
+                            .lineLimit(1)
                     }
                 } else {
                     Text("待巡检积累")
@@ -169,36 +180,43 @@ struct GuardianRecoveryPurityCard: View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
             let h = max(1, geo.size.height)
-            let padX: CGFloat = 10
+            let leftPad: CGFloat = 28
+            let rightPad: CGFloat = 10
             let topPad: CGFloat = 10
             let bottomPad: CGFloat = 20
-            let plotW = max(1, w - padX * 2)
+            let plotW = max(1, w - leftPad - rightPad)
             let plotH = max(1, h - topPad - bottomPad)
             let scores = purityTrend.map(\.score)
-            let minS = max(0, (scores.min() ?? 60) - 10)
+            let rawMin = scores.min() ?? 60
+            let minS = max(0, min(70, (rawMin / 10) * 10 - 10))
             let maxS = 100
-            let span = max(15, maxS - minS)
+            let span = max(20, maxS - minS)
             let count = purityTrend.count
             let stepX = plotW / CGFloat(max(1, count - 1))
-            let coords: [CGPoint] = purityTrend.enumerated().map { idx, pt in
-                let x = padX + stepX * CGFloat(idx)
-                let norm = Double(pt.score - minS) / Double(span)
-                let y = topPad + plotH * CGFloat(1.0 - max(0, min(1, norm)))
-                return CGPoint(x: x, y: y)
+            let yForScore: (Int) -> CGFloat = { s in
+                let norm = Double(s - minS) / Double(span)
+                return topPad + plotH * CGFloat(1.0 - max(0, min(1, norm)))
             }
+            let coords: [CGPoint] = purityTrend.enumerated().map { idx, pt in
+                CGPoint(x: leftPad + stepX * CGFloat(idx), y: yForScore(pt.score))
+            }
+            let y90 = yForScore(90)
 
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, _ in
-                    // Safe S-tier band (90..100)
-                    let y90 = topPad + plotH * CGFloat(1.0 - Double(max(0, 90 - minS)) / Double(span))
                     ctx.fill(
-                        Path(CGRect(x: padX, y: topPad, width: plotW, height: max(0, y90 - topPad))),
+                        Path(CGRect(x: leftPad, y: topPad, width: plotW, height: max(0, y90 - topPad))),
                         with: .color(palette.safeGreen.opacity(palette.isDark ? 0.09 : 0.06))
                     )
                     var ref90 = Path()
-                    ref90.move(to: CGPoint(x: padX, y: y90))
-                    ref90.addLine(to: CGPoint(x: w - padX, y: y90))
-                    ctx.stroke(ref90, with: .color(palette.safeGreen.opacity(0.32)), style: StrokeStyle(lineWidth: 0.8, dash: [3, 4]))
+                    ref90.move(to: CGPoint(x: leftPad, y: y90))
+                    ref90.addLine(to: CGPoint(x: w - rightPad, y: y90))
+                    ctx.stroke(ref90, with: .color(palette.safeGreen.opacity(0.36)), style: StrokeStyle(lineWidth: 0.85, dash: [3, 4]))
+
+                    var baseLine = Path()
+                    baseLine.move(to: CGPoint(x: leftPad, y: topPad + plotH))
+                    baseLine.addLine(to: CGPoint(x: w - rightPad, y: topPad + plotH))
+                    ctx.stroke(baseLine, with: .color(palette.dividerColor), style: StrokeStyle(lineWidth: 0.85))
 
                     let curve = SmoothChartPath.monotoneCurve(through: coords)
                     var area = curve
@@ -211,7 +229,7 @@ struct GuardianRecoveryPurityCard: View {
                     ctx.fill(
                         area,
                         with: .linearGradient(
-                            Gradient(colors: [lineColor.opacity(palette.isDark ? 0.28 : 0.18), lineColor.opacity(0.01)]),
+                            Gradient(colors: [lineColor.opacity(palette.isDark ? 0.26 : 0.16), lineColor.opacity(0.0)]),
                             startPoint: CGPoint(x: 0, y: topPad),
                             endPoint: CGPoint(x: 0, y: topPad + plotH)
                         )
@@ -229,18 +247,32 @@ struct GuardianRecoveryPurityCard: View {
                     }
                 }
 
+                // Clean Y-axis ticks (guard 100 vs 90 collision when minS is low)
+                let yTicks: [(Int, CGFloat)] = (y90 - topPad >= 14)
+                    ? [(100, topPad), (90, y90), (minS, topPad + plotH)]
+                    : [(90, y90), (minS, topPad + plotH)]
+                ForEach(yTicks, id: \.0) { val, y in
+                    Text("\(val)")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundColor(val == 90 ? palette.safeGreen.opacity(0.88) : palette.subtleLabelColor)
+                        .frame(width: leftPad - 6, alignment: .trailing)
+                        .position(x: (leftPad - 6) / 2, y: y)
+                }
+
                 if let first = purityTrend.first, let last = purityTrend.last {
                     HStack {
                         Text(first.label)
                         Spacer()
-                        Text("S 级基线 90+")
-                            .foregroundColor(palette.safeGreen.opacity(0.8))
-                        Spacer()
+                        if purityTrend.count >= 5 {
+                            Text(purityTrend[purityTrend.count / 2].label)
+                            Spacer()
+                        }
                         Text(last.label)
                     }
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundColor(palette.subtleLabelColor)
-                    .padding(.horizontal, padX)
+                    .padding(.leading, leftPad)
+                    .padding(.trailing, rightPad)
                     .offset(y: topPad + plotH + 5)
                 }
             }
@@ -248,7 +280,7 @@ struct GuardianRecoveryPurityCard: View {
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let loc):
-                    let frac = (loc.x - padX) / max(1, plotW)
+                    let frac = (loc.x - leftPad) / max(1, plotW)
                     let idx = max(0, min(count - 1, Int((frac * CGFloat(max(1, count - 1))).rounded())))
                     if idx != hoverPurityIdx.value { hoverPurityIdx.value = idx }
                 case .ended:
@@ -282,33 +314,46 @@ struct GuardianRecoveryPurityCard: View {
             }
             .frame(height: 7)
 
-            HStack(spacing: 10) {
-                ForEach(spaces.prefix(5)) { sp in
-                    let prof = lookup[sp.id]
-                    let col = palette.profileColor(prof?.color ?? "jade")
-                    let active = selectedSpaceID == sp.id
-                    Button {
-                        onSelectSpace(sp.id)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle().fill(col).frame(width: 6, height: 6)
-                            Text(prof?.name ?? sp.id)
-                                .font(ShieldType.caption2Semibold)
-                                .foregroundColor(active ? col : palette.labelColor)
-                                .lineLimit(1)
-                            Text("\(Int((sp.share * 100).rounded()))%")
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                .foregroundColor(palette.subtleLabelColor)
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(Capsule().fill(active ? col.opacity(palette.isDark ? 0.18 : 0.12) : palette.recessedTray.opacity(0.65)))
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    spaceChipButtons(lookup: lookup)
                 }
-                Spacer(minLength: 0)
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 112), spacing: 8)],
+                    alignment: .leading,
+                    spacing: 6
+                ) {
+                    spaceChipButtons(lookup: lookup)
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func spaceChipButtons(lookup: [String: IdentityProfileModel]) -> some View {
+        ForEach(spaces) { sp in
+            let prof = lookup[sp.id]
+            let col = palette.profileColor(prof?.color ?? "jade")
+            let active = selectedSpaceID == sp.id
+            Button {
+                onSelectSpace(sp.id)
+            } label: {
+                HStack(spacing: 5) {
+                    Circle().fill(col).frame(width: 6, height: 6)
+                    Text(prof?.name ?? sp.id)
+                        .font(ShieldType.caption2Semibold)
+                        .foregroundColor(active ? col : palette.labelColor)
+                        .lineLimit(1)
+                    Text("\(Int((sp.share * 100).rounded()))%")
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundColor(palette.subtleLabelColor)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(Capsule().fill(active ? col.opacity(palette.isDark ? 0.18 : 0.12) : palette.recessedTray.opacity(0.65)))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -345,12 +390,12 @@ struct GuardianAchievementWallCard: View {
                         Text("守护里程碑")
                             .font(ShieldType.headline)
                             .foregroundColor(palette.inkPrimary)
-                        Text("每一枚勋章均由本机真实防护记录自动解锁")
+                        Text("近 30 天真实防护达成")
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(palette.subtleLabelColor)
                     }
                     Spacer()
-                    Text("已点亮 \(unlockedCount) / \(achievements.count)")
+                    Text("\(unlockedCount) / \(achievements.count)")
                         .font(ShieldType.monoCaption)
                         .foregroundColor(palette.labelColor)
                         .padding(.horizontal, 9)

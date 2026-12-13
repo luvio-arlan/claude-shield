@@ -66,7 +66,7 @@ struct GuardianHeroBanner: View {
 
         return LazyVGrid(columns: cols, spacing: 12) {
             CommercialKpiCard(
-                title: scope == .week ? "本周防护" : "近 30 天防护",
+                title: "累计防护",
                 value: formatNumber(metrics.protections),
                 unit: "次",
                 subtitle: metrics.protections > 0 ? "日均约 \(formatNumber(max(1, dailyAvg))) 次" : "持续平稳守护",
@@ -74,7 +74,7 @@ struct GuardianHeroBanner: View {
                 deltaPositiveIsGood: false,
                 sparkline: sparks.protections,
                 tint: palette.claudeSpark,
-                selected: activeFilter == .all && false,
+                selected: false,
                 palette: palette
             ) {
                 withAnimation(ShieldMotion.snappySpring) { activeFilter = .all }
@@ -377,7 +377,7 @@ private struct CommercialKpiCard: View {
                         .minimumScaleFactor(0.85)
                     Spacer(minLength: 4)
                     MiniSparklineCanvas(values: sparkline, tint: tint, isDark: palette.isDark)
-                        .frame(width: 68, height: 24)
+                        .frame(width: 72, height: 24)
                 }
             }
             .padding(.horizontal, 16)
@@ -433,14 +433,16 @@ private struct MiniSparklineCanvas: View {
 
     var body: some View {
         Canvas { ctx, size in
-            let pts = values.count >= 2 ? values : [0, 0]
+            let pts = SmoothChartPath.smoothedSparkline(values, targetPoints: 7)
             let maxV = pts.max() ?? 0
             let w = size.width
             let h = size.height
-            let padY: CGFloat = 3
+            let padX: CGFloat = 2
+            let padY: CGFloat = 3.5
+            let usableW = max(2, w - padX * 2)
             let usableH = max(2, h - padY * 2)
             let coords: [CGPoint] = pts.enumerated().map { idx, val in
-                let x = w * CGFloat(idx) / CGFloat(max(1, pts.count - 1))
+                let x = padX + usableW * CGFloat(idx) / CGFloat(max(1, pts.count - 1))
                 let norm = maxV > 0 ? CGFloat(val / maxV) : 0
                 let y = h - padY - usableH * norm
                 return CGPoint(x: x, y: y)
@@ -455,18 +457,18 @@ private struct MiniSparklineCanvas: View {
             ctx.fill(
                 area,
                 with: .linearGradient(
-                    Gradient(colors: [tint.opacity(isDark ? 0.30 : 0.22), tint.opacity(0.01)]),
+                    Gradient(colors: [tint.opacity(isDark ? 0.28 : 0.20), tint.opacity(0.0)]),
                     startPoint: CGPoint(x: 0, y: 0),
                     endPoint: CGPoint(x: 0, y: h)
                 )
             )
             ctx.stroke(
                 line,
-                with: .color(maxV > 0 ? tint : tint.opacity(0.35)),
-                style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round)
+                with: .color(maxV > 0 ? tint : tint.opacity(0.32)),
+                style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
             )
             if maxV > 0, let end = coords.last {
-                ctx.fill(Path(ellipseIn: CGRect(x: end.x - 2.3, y: end.y - 2.3, width: 4.6, height: 4.6)), with: .color(tint))
+                ctx.fill(Path(ellipseIn: CGRect(x: end.x - 2.2, y: end.y - 2.2, width: 4.4, height: 4.4)), with: .color(tint))
             }
         }
         .allowsHitTesting(false)

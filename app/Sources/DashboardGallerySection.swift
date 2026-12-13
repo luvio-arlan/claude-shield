@@ -13,6 +13,7 @@ struct DashboardGallerySection: View {
     @StateObject private var isFlipped = LocalState(false)
     @StateObject private var flipBtnHover = LocalState(false)
     @StateObject private var soundHover = LocalState(false)
+    @StateObject private var keyMonitor = GalleryArrowKeyMonitor()
 
     private static let powerRules = "积分（近 30 天）：自动断流 +15 · 切换节点 +20 · 有记录的每一天 +12 · 巡检通过 +10 · 每次拦截 +1"
 
@@ -40,16 +41,15 @@ struct DashboardGallerySection: View {
                 palette: palette
             )
         }
-        .focusable()
-        .onMoveCommand { direction in
-            guard direction == .left || direction == .right else { return }
-            let next = (activeLevel + (direction == .left ? 7 : 9)) % 9 + 1
-            selectCard(next)
-        }
         .onAppear {
             if !store.hasLoaded { store.refreshTimeline() }
+            keyMonitor.start { delta in
+                let next = (activeLevel + (delta < 0 ? 7 : 9)) % 9 + 1
+                selectCard(next)
+            }
         }
         .onDisappear {
+            keyMonitor.stop()
             ShieldSoundEngine.shared.stopCardSound()
         }
     }
@@ -543,5 +543,43 @@ private struct GalleryRealmThumb: View {
         .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
         .help(unlocked ? "\(edition.title) · \(edition.lightName)" : "\(edition.title) · 积分 \(edition.minPower) 解锁")
+    }
+}
+
+@MainActor
+private final class GalleryArrowKeyMonitor: ObservableObject {
+    private var token: Any?
+    private var onStep: ((Int) -> Void)?
+
+    func start(onStep: @escaping (Int) -> Void) {
+        self.onStep = onStep
+        guard token == nil, !ShieldSnapshot.isRendering else { return }
+        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            guard mods.isEmpty, event.keyCode == 123 || event.keyCode == 124 else { return event }
+            if let responder = NSApp.keyWindow?.firstResponder,
+               responder is NSTextView || responder is NSTextField {
+                return event
+            }
+            let step = event.keyCode == 123 ? -1 : 1
+            Task { @MainActor [weak self] in
+                self?.onStep?(step)
+            }
+            return nil
+        }
+    }
+
+    func stop() {
+        onStep = nil
+        if let token {
+            NSEvent.removeMonitor(token)
+            self.token = nil
+        }
+    }
+
+    deinit {
+        if let token {
+            NSEvent.removeMonitor(token)
+        }
     }
 }

@@ -458,6 +458,16 @@ struct GuardianBoardSnapshot: Equatable {
         )
     }
 
+    private static func formatCount(_ v: UInt64) -> String {
+        countFormatter.string(from: NSNumber(value: v)) ?? "\(v)"
+    }
+
+    private static let countFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f
+    }()
+
     private static func computeAchievements(
         events: [ShieldEventModel],
         monthMetrics: GuardianScopedMetrics,
@@ -465,23 +475,23 @@ struct GuardianBoardSnapshot: Equatable {
         totalPatrols30d: Int,
         profileSwitches30d: Int
     ) -> [GuardianAchievement] {
-        // 1. Fast Reflex (自动断流并复原)
+        // 1. Fast Reflex
         let fastUnlocked = monthMetrics.restoredTripsCount > 0
         let fastest = monthMetrics.fastestRestoreSeconds
         let fastBadge = GuardianAchievement(
             id: "fast_cut",
-            title: "电掣断流",
+            title: "极速复原",
             icon: "bolt.shield.fill",
             unlocked: fastUnlocked,
-            statLine: fastest.map { "最快 \($0) 秒复原" } ?? "待首次触发",
+            statLine: fastest.map { "最快 \(ShieldTimelineRow.durationText($0))" } ?? "待触发",
             story: fastUnlocked
-                ? "共完成 \(monthMetrics.restoredTripsCount) 次自动断流并核验复原，最快仅暂停 \(ShieldTimelineRow.durationText(fastest ?? 1))即恢复安全访问。"
-                : "当网络波动或出口变化触发自动断流并自动恢复后解锁。",
+                ? "近 30 天自动断流复原 \(monthMetrics.restoredTripsCount) 次，最快 \(ShieldTimelineRow.durationText(fastest ?? 1)) 恢复。"
+                : "首次触发自动断流并核验复原后解锁。",
             progress: fastUnlocked ? 1.0 : 0.0,
             accent: .amber
         )
 
-        // 2. Iron Wall (累计拦停阶梯)
+        // 2. Cumulative Blocks
         let leaks = monthMetrics.leaksBlocked
         let wallSteps: [(Int, UInt64)] = [(1, 10), (2, 50), (3, 100), (4, 500), (5, 1000)]
         var wallLv = 0
@@ -498,52 +508,52 @@ struct GuardianBoardSnapshot: Equatable {
         let wallProgress = wallMaxed ? 1.0 : min(1.0, Double(leaks) / Double(nextGoal))
         let wallBadge = GuardianAchievement(
             id: "iron_wall",
-            title: "固若金汤",
+            title: "累计拦截",
             icon: "hand.raised.fill",
             unlocked: wallLv > 0,
-            statLine: leaks > 0 ? "累计 \(leaks) 次" : "0 / 10",
+            statLine: leaks > 0 ? "累计 \(formatCount(leaks)) 次" : "0 / 10",
             story: wallLv > 0
-                ? "近 30 天在暂停保护期累计挡下 \(leaks) 次后台连接尝试" + (wallMaxed ? "，已达金汤满阶！" : "，距离下一阶（\(nextGoal) 次）还差 \(nextGoal - leaks) 次。")
-                : "累计在暂停保护期挡下 10 次后台连接尝试即可点亮第一阶「固若金汤」。",
+                ? "近 30 天累计拦下 \(formatCount(leaks)) 次异常连接" + (wallMaxed ? "，已达最高阶。" : "，再拦 \(formatCount(nextGoal - leaks)) 次进阶。")
+                : "暂停保护期间累计拦下 10 次异常连接后解锁。",
             progress: wallProgress,
             accent: .terracotta
         )
 
-        // 3. Wave Breaker (单波高能连挡)
+        // 3. Peak Burst Blocks
         let peakEvent = events.filter { $0.kind == "leak_blocked" && !$0.isSleepRelated }.max(by: { $0.count < $1.count })
         let peakCount = peakEvent?.count ?? 0
         let waveUnlocked = peakCount >= 15
         let peakTimeText = peakEvent.map { Self.shortDateTimeFormatter.string(from: $0.date) } ?? ""
         let waveBadge = GuardianAchievement(
             id: "wave_breaker",
-            title: "中流砥柱",
+            title: "单次连挡",
             icon: "flame.fill",
             unlocked: waveUnlocked,
-            statLine: peakCount > 0 ? "最高 \(peakCount) 连挡" : "0 / 15",
+            statLine: peakCount > 0 ? "最高 \(formatCount(peakCount)) 次" : "0 / 15",
             story: waveUnlocked
-                ? "\(peakTimeText) 单次暂停窗口内连续拦下 \(peakCount) 次后台重连尝试，如中流砥柱，稳稳守住出口防线。"
-                : "单次暂停保护窗口内连续挡下 15 次及以上连接尝试时解锁（当前最高 \(peakCount) 次）。",
+                ? "\(peakTimeText) 单次断流期间连续拦下 \(formatCount(peakCount)) 次重连。"
+                : "单次断流期间连续拦下 15 次后解锁（当前最高 \(formatCount(peakCount)) 次）。",
             progress: min(1.0, Double(peakCount) / 15.0),
             accent: .amber
         )
 
-        // 4. Night Watch (唤醒 / 代理中断护航)
+        // 4. Offline & Sleep Guard
         let nightCount = monthMetrics.wakeTrips + monthMetrics.offlineTrips
         let nightUnlocked = nightCount > 0
         let nightBadge = GuardianAchievement(
             id: "night_watch",
-            title: "夜阑守望",
+            title: "离线护航",
             icon: "moon.stars.fill",
             unlocked: nightUnlocked,
-            statLine: nightUnlocked ? "护航 \(nightCount) 次" : "待唤醒触发",
+            statLine: nightUnlocked ? "护航 \(formatCount(nightCount)) 次" : "待触发",
             story: nightUnlocked
-                ? "在电脑休眠唤醒（\(monthMetrics.wakeTrips) 次）或代理中断（\(monthMetrics.offlineTrips) 次）的瞬间抢先锁闸，防住裸连窗口。"
-                : "当电脑合盖唤醒或代理突然中断、Shield 抢先切断直连时解锁。",
+                ? "休眠暂停 \(monthMetrics.wakeTrips) 次、代理中断断流 \(monthMetrics.offlineTrips) 次，全程防裸连。"
+                : "电脑休眠或代理中断自动锁闸后解锁。",
             progress: nightUnlocked ? 1.0 : 0.0,
             accent: .indigo
         )
 
-        // 5. Purity Surge (拨云见日 / 同区换节点)
+        // 5. Purity Improvement / Auto Switch
         let bestSurge = events.compactMap { ev -> (from: Int, to: Int, delta: Int, date: Date)? in
             guard ev.kind == "purity_change", let p = ev.purityDelta else { return nil }
             return (p.from, p.to, p.to - p.from, ev.date)
@@ -552,21 +562,21 @@ struct GuardianBoardSnapshot: Equatable {
         let surgeQualified = surgeFromImprovement || nodeSwitches30d > 0
         let surgeStat: String = {
             if let s = bestSurge, s.delta > 0 { return "\(s.from) → \(s.to)" }
-            if nodeSwitches30d > 0 { return "自动换节点 \(nodeSwitches30d) 次" }
-            return "等待纯净跃升"
+            if nodeSwitches30d > 0 { return "换节点 \(nodeSwitches30d) 次" }
+            return "待达成"
         }()
         let surgeStory: String = {
             if let s = bestSurge, s.delta > 0 && (s.delta >= 15 || s.to >= 90) {
-                return "\(Self.shortDateTimeFormatter.string(from: s.date)) 出口纯净度从 \(s.from) 跃升至 \(s.to)（+\(s.delta)），通道环境重回高纯净状态。"
+                return "\(Self.shortDateTimeFormatter.string(from: s.date)) 出口纯净度从 \(s.from) 升至 \(s.to)（+\(s.delta)）。"
             }
             if nodeSwitches30d > 0 {
-                return "近 30 天已自动切换到同地区更优节点 \(nodeSwitches30d) 次，主动远离劣化出口。"
+                return "近 30 天自动切至同地区更优节点 \(nodeSwitches30d) 次。"
             }
-            return "出口纯净度单次提升 15 分以上、升至 90+ 或完成同地区自动换节点后解锁。"
+            return "纯净度单次提升 15 分、达 90 分或自动换节点后解锁。"
         }()
         let surgeBadge = GuardianAchievement(
             id: "purity_surge",
-            title: "拨云见日",
+            title: "纯净跃升",
             icon: "sparkles",
             unlocked: surgeQualified,
             statLine: surgeStat,
@@ -575,26 +585,26 @@ struct GuardianBoardSnapshot: Equatable {
             accent: .emerald
         )
 
-        // 6. Multi-Space & Patrol Sentinel (秩序巡检 / 空间隔离)
+        // 6. Multi-Space & Patrol
         let sentinelTotal = profileSwitches30d + totalPatrols30d
         let sentinelUnlocked = sentinelTotal > 0
         let sentinelStat: String = {
             if profileSwitches30d > 0 && totalPatrols30d > 0 {
                 return "空间 \(profileSwitches30d) · 巡检 \(totalPatrols30d)"
             }
-            if profileSwitches30d > 0 { return "空间切换 \(profileSwitches30d) 次" }
-            if totalPatrols30d > 0 { return "自动巡检 \(totalPatrols30d) 次" }
-            return "待巡检或切换"
+            if profileSwitches30d > 0 { return "切换 \(profileSwitches30d) 次" }
+            if totalPatrols30d > 0 { return "巡检 \(totalPatrols30d) 次" }
+            return "待触发"
         }()
         let sentinelBadge = GuardianAchievement(
             id: "space_sentinel",
-            title: "泾渭分明",
+            title: "空间巡检",
             icon: "person.2.crop.square.stack.fill",
             unlocked: sentinelUnlocked,
             statLine: sentinelStat,
             story: sentinelUnlocked
-                ? "近 30 天记录了 \(profileSwitches30d) 次独立身份空间切换与 \(totalPatrols30d) 次自动巡检，各空间泾渭分明、互不相扰。"
-                : "切换独立身份空间或完成一次每日自动巡检后即可点亮。",
+                ? "近 30 天完成 \(profileSwitches30d) 次空间切换、\(totalPatrols30d) 次自动巡检。"
+                : "切换身份空间或完成一次自动巡检后解锁。",
             progress: sentinelUnlocked ? 1.0 : 0.0,
             accent: .teal
         )

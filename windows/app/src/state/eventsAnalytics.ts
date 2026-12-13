@@ -515,80 +515,80 @@ function computeAchievements(
   return [
     {
       id: "fast_cut",
-      title: "电掣断流",
+      title: "极速复原",
       unlocked: fastUnlocked,
-      statLine: fastest !== null ? `最快 ${fastest} 秒复原` : "待首次触发",
+      statLine: fastest !== null ? `最快 ${formatDuration(fastest)}` : "待触发",
       story: fastUnlocked
-        ? `共完成 ${monthMetrics.restoredTripsCount} 次自动断流并核验复原，最快仅暂停 ${formatDuration(fastest ?? 1)}即恢复安全访问。`
-        : "当网络波动或出口变化触发自动断流并自动恢复后解锁。",
+        ? `近 30 天自动断流复原 ${monthMetrics.restoredTripsCount} 次，最快 ${formatDuration(fastest ?? 1)} 恢复。`
+        : "首次触发自动断流并核验复原后解锁。",
       progress: fastUnlocked ? 1 : 0,
       accent: "amber",
     },
     {
       id: "iron_wall",
-      title: "固若金汤",
+      title: "累计拦截",
       unlocked: wallLv > 0,
-      statLine: leaks > 0 ? `累计 ${leaks} 次` : "0 / 10",
+      statLine: leaks > 0 ? `累计 ${leaks.toLocaleString()} 次` : "0 / 10",
       story:
         wallLv > 0
-          ? `近 30 天在暂停保护期累计挡下 ${leaks} 次后台连接尝试${leaks >= 1000 ? "，已达金汤满阶！" : `，距离下一阶（${nextGoal} 次）还差 ${nextGoal - leaks} 次。`}`
-          : "累计在暂停保护期挡下 10 次后台连接尝试即可点亮第一阶「固若金汤」。",
+          ? `近 30 天累计拦下 ${leaks.toLocaleString()} 次异常连接${leaks >= 1000 ? "，已达最高阶。" : `，再拦 ${(nextGoal - leaks).toLocaleString()} 次进阶。`}`
+          : "暂停保护期间累计拦下 10 次异常连接后解锁。",
       progress: leaks >= 1000 ? 1 : Math.min(1, leaks / nextGoal),
       accent: "terracotta",
     },
     {
       id: "wave_breaker",
-      title: "中流砥柱",
+      title: "单次连挡",
       unlocked: peakLeak >= 15,
-      statLine: peakLeak > 0 ? `最高 ${peakLeak} 连挡` : "0 / 15",
+      statLine: peakLeak > 0 ? `最高 ${peakLeak.toLocaleString()} 次` : "0 / 15",
       story:
         peakLeak >= 15
-          ? `单次暂停窗口内连续拦下 ${peakLeak} 次后台重连尝试，如中流砥柱，稳稳守住出口防线。`
-          : `单次暂停保护窗口内连续挡下 15 次及以上连接尝试时解锁（当前最高 ${peakLeak} 次）。`,
+          ? `单次断流期间连续拦下 ${peakLeak.toLocaleString()} 次重连。`
+          : `单次断流期间连续拦下 15 次后解锁（当前最高 ${peakLeak.toLocaleString()} 次）。`,
       progress: Math.min(1, peakLeak / 15),
       accent: "amber",
     },
     {
       id: "night_watch",
-      title: "夜阑守望",
+      title: "离线护航",
       unlocked: nightCount > 0,
-      statLine: nightCount > 0 ? `护航 ${nightCount} 次` : "待唤醒触发",
+      statLine: nightCount > 0 ? `护航 ${nightCount.toLocaleString()} 次` : "待触发",
       story:
         nightCount > 0
-          ? `在电脑休眠唤醒（${monthMetrics.wakeTrips} 次）或代理中断（${monthMetrics.offlineTrips} 次）的瞬间抢先锁闸，防住裸连窗口。`
-          : "当电脑休眠唤醒或代理突然中断、Shield 抢先切断直连时解锁。",
+          ? `休眠暂停 ${monthMetrics.wakeTrips} 次、代理中断断流 ${monthMetrics.offlineTrips} 次，全程防裸连。`
+          : "电脑休眠或代理中断自动锁闸后解锁。",
       progress: nightCount > 0 ? 1 : 0,
       accent: "indigo",
     },
     {
       id: "purity_surge",
-      title: "拨云见日",
+      title: "纯净跃升",
       unlocked: surgeQualified,
-      statLine: bestSurge ? `${bestSurge.from} → ${bestSurge.to}` : nodeSwitches30d > 0 ? `换节点 ${nodeSwitches30d} 次` : "等待纯净跃升",
+      statLine: bestSurge ? `${bestSurge.from} → ${bestSurge.to}` : nodeSwitches30d > 0 ? `换节点 ${nodeSwitches30d} 次` : "待达成",
       story: surgeQualified
         ? bestSurge
-          ? `出口纯净度从 ${bestSurge.from} 跃升至 ${bestSurge.to}（+${bestSurgeDelta}），通道环境重回高纯净状态。`
-          : `近 30 天已自动切换到同地区更优节点 ${nodeSwitches30d} 次，主动远离劣化出口。`
-        : "出口纯净度单次提升 15 分以上、升至 90+ 或完成同地区自动换节点后解锁。",
+          ? `出口纯净度从 ${bestSurge.from} 升至 ${bestSurge.to}（+${bestSurgeDelta}）。`
+          : `近 30 天自动切至同地区更优节点 ${nodeSwitches30d} 次。`
+        : "纯净度单次提升 15 分、达 90 分或自动换节点后解锁。",
       progress: surgeQualified ? 1 : Math.min(0.85, Math.max(0, bestSurgeDelta) / 15),
       accent: "emerald",
     },
     {
       id: "space_sentinel",
-      title: "泾渭分明",
+      title: "空间巡检",
       unlocked: sentinelTotal > 0,
       statLine:
         profileSwitches30d > 0 && totalPatrols30d > 0
           ? `空间 ${profileSwitches30d} · 巡检 ${totalPatrols30d}`
           : profileSwitches30d > 0
-            ? `空间切换 ${profileSwitches30d} 次`
+            ? `切换 ${profileSwitches30d} 次`
             : totalPatrols30d > 0
-              ? `自动巡检 ${totalPatrols30d} 次`
-              : "待巡检或切换",
+              ? `巡检 ${totalPatrols30d} 次`
+              : "待触发",
       story:
         sentinelTotal > 0
-          ? `近 30 天记录了 ${profileSwitches30d} 次独立身份空间切换与 ${totalPatrols30d} 次自动巡检，各空间泾渭分明、互不相扰。`
-          : "切换独立身份空间或完成一次每日自动巡检后即可点亮。",
+          ? `近 30 天完成 ${profileSwitches30d} 次空间切换、${totalPatrols30d} 次自动巡检。`
+          : "切换身份空间或完成一次自动巡检后解锁。",
       progress: sentinelTotal > 0 ? 1 : 0,
       accent: "teal",
     },

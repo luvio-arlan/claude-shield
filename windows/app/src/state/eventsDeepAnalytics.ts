@@ -110,8 +110,8 @@ function makeDelta(current: number, previous: number): GuardianPeriodDelta {
   const percentChange = previous > 0 ? Math.round(((current - previous) / previous) * 100) : null;
   let badgeText: string | null = null;
   if (current > 0 || previous > 0) {
-    if (previous === 0) badgeText = `新增 +${current}`;
-    else if (percentChange === 0) badgeText = "较上期持平";
+    if (previous === 0) badgeText = `+${current}`;
+    else if (percentChange === 0) badgeText = "持平";
     else badgeText = percentChange !== null && percentChange > 0 ? `+${percentChange}%` : `${percentChange ?? 0}%`;
   }
   return {
@@ -363,6 +363,48 @@ export interface SvgPoint {
   y: number;
 }
 
+export function niceCeiling(rawMax: number): number {
+  const v = Math.max(4, rawMax);
+  const mag = Math.pow(10, Math.floor(Math.log10(v)));
+  const norm = v / mag;
+  let step = 10;
+  if (norm <= 1) step = 1;
+  else if (norm <= 1.5) step = 1.5;
+  else if (norm <= 2) step = 2;
+  else if (norm <= 2.5) step = 2.5;
+  else if (norm <= 4) step = 4;
+  else if (norm <= 5) step = 5;
+  else if (norm <= 8) step = 8;
+  return Math.max(4, step * mag);
+}
+
+export function smoothedSparkline(values: ReadonlyArray<number>, targetPoints = 7): number[] {
+  if (values.length === 0) return [0, 0];
+  let binned: number[];
+  if (values.length <= targetPoints) {
+    binned = [...values];
+  } else {
+    const k = Math.max(2, targetPoints);
+    binned = Array.from({ length: k }, (_, i) => {
+      const start = Math.floor((i * values.length) / k);
+      const end = Math.max(start + 1, Math.floor(((i + 1) * values.length) / k));
+      let sum = 0;
+      let cnt = 0;
+      for (let j = start; j < Math.min(values.length, end); j += 1) {
+        sum += values[j] ?? 0;
+        cnt += 1;
+      }
+      return cnt > 0 ? sum / cnt : 0;
+    });
+  }
+  if (binned.length < 4) return binned.length >= 2 ? binned : [0, 0];
+  const out = [...binned];
+  for (let i = 1; i < binned.length - 1; i += 1) {
+    out[i] = (binned[i - 1] ?? 0) * 0.22 + (binned[i] ?? 0) * 0.56 + (binned[i + 1] ?? 0) * 0.22;
+  }
+  return out;
+}
+
 export function monotoneSvgPath(points: ReadonlyArray<SvgPoint>): string {
   const first = points[0];
   if (!first) return "";
@@ -400,8 +442,8 @@ export function monotoneSvgPath(points: ReadonlyArray<SvgPoint>): string {
       const a = (m[i] ?? 0) / s;
       const b = (m[i + 1] ?? 0) / s;
       const h = Math.hypot(a, b);
-      if (h > 3) {
-        const t = 3 / h;
+      if (h > 2.2) {
+        const t = 2.2 / h;
         m[i] = t * a * s;
         m[i + 1] = t * b * s;
       }

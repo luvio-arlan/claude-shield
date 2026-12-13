@@ -128,7 +128,7 @@ export function GuardianHeroBanner({
 
   const cards = [
     {
-      title: scope === "week" ? "本周防护" : "近 30 天防护",
+      title: "累计防护",
       value: metrics.protections.toLocaleString(),
       unit: "次",
       subtitle: metrics.protections > 0 ? `日均约 ${Math.max(1, dailyAvg).toLocaleString()} 次` : "持续平稳守护",
@@ -424,10 +424,20 @@ export function GuardianRecoveryPurityCard({
 
           {/* Purity History Trend */}
           <div className="space-y-2.5 lg:border-l lg:pl-5" style={{ borderColor: "var(--divider-color)" }}>
-            <div className="flex items-baseline justify-between gap-2">
-              <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                出口纯净度走势
-              </h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                  出口纯净度走势
+                </h3>
+                {purityTrend.length >= 2 && (
+                  <span
+                    className="font-mono-num rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                    style={{ background: "var(--safe-green-soft)", color: "var(--safe-green)" }}
+                  >
+                    S 级 ≥90
+                  </span>
+                )}
+              </div>
               {focusPt ? (
                 <span className="font-mono-num text-[12px] font-semibold" style={{ color: purityScoreColor(focusPt.score) }}>
                   {focusPt.score} 分 · {focusPt.grade} 级（{focusPt.label}）
@@ -459,33 +469,37 @@ export function GuardianRecoveryPurityCard({
                 {(() => {
                   const vbW = 360;
                   const vbH = 114;
-                  const padX = 10;
+                  const leftP = 28;
+                  const rightP = 10;
                   const topP = 10;
                   const botP = 20;
-                  const plotW = vbW - padX * 2;
+                  const plotW = vbW - leftP - rightP;
                   const plotH = vbH - topP - botP;
-                  const minS = Math.max(0, Math.min(...purityTrend.map((p) => p.score)) - 10);
-                  const span = Math.max(15, 100 - minS);
+                  const rawMin = Math.min(...purityTrend.map((p) => p.score));
+                  const minS = Math.max(0, Math.min(70, Math.floor(rawMin / 10) * 10 - 10));
+                  const span = Math.max(20, 100 - minS);
+                  const yFor = (s: number) => topP + plotH * (1 - Math.max(0, Math.min(1, (s - minS) / span)));
                   const pts = purityTrend.map((pt, idx) => ({
-                    x: padX + (plotW * idx) / Math.max(1, purityTrend.length - 1),
-                    y: topP + plotH * (1 - Math.max(0, Math.min(1, (pt.score - minS) / span))),
+                    x: leftP + (plotW * idx) / Math.max(1, purityTrend.length - 1),
+                    y: yFor(pt.score),
                   }));
                   const line = monotoneSvgPath(pts);
                   const first = pts[0];
                   const last = pts[pts.length - 1];
                   const area = first && last ? `${line} L ${last.x} ${topP + plotH} L ${first.x} ${topP + plotH} Z` : "";
-                  const y90 = topP + plotH * (1 - Math.max(0, (90 - minS) / span));
+                  const y90 = yFor(90);
                   const lineCol = purityScoreColor(purityTrend[purityTrend.length - 1]?.score ?? 90);
                   return (
                     <svg viewBox={`0 0 ${vbW} ${vbH}`} className="block h-[116px] w-full overflow-visible">
                       <defs>
                         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
                           <stop offset="0%" stopColor={lineCol} stopOpacity="0.24" />
-                          <stop offset="100%" stopColor={lineCol} stopOpacity="0.01" />
+                          <stop offset="100%" stopColor={lineCol} stopOpacity="0" />
                         </linearGradient>
                       </defs>
-                      <rect x={padX} y={topP} width={plotW} height={Math.max(0, y90 - topP)} fill="var(--safe-green-soft)" />
-                      <line x1={padX} y1={y90} x2={vbW - padX} y2={y90} stroke="var(--safe-green)" strokeOpacity="0.35" strokeDasharray="3 4" />
+                      <rect x={leftP} y={topP} width={plotW} height={Math.max(0, y90 - topP)} fill="var(--safe-green-soft)" />
+                      <line x1={leftP} y1={y90} x2={vbW - rightP} y2={y90} stroke="var(--safe-green)" strokeOpacity="0.36" strokeDasharray="3 4" />
+                      <line x1={leftP} y1={topP + plotH} x2={vbW - rightP} y2={topP + plotH} stroke="var(--divider-color)" strokeWidth="0.9" />
                       {area && <path d={area} fill={`url(#${gradId})`} />}
                       <path d={line} fill="none" stroke={lineCol} strokeWidth="2" strokeLinecap="round" />
                       {pts.map((pt, idx) => {
@@ -498,13 +512,38 @@ export function GuardianRecoveryPurityCard({
                           </g>
                         );
                       })}
-                      <text x={padX} y={vbH - 3} fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
+                      {(y90 - topP >= 14
+                        ? [
+                            { val: 100, y: topP + 3 },
+                            { val: 90, y: y90 + 3 },
+                            { val: minS, y: topP + plotH + 3 },
+                          ]
+                        : [
+                            { val: 90, y: y90 + 3 },
+                            { val: minS, y: topP + plotH + 3 },
+                          ]
+                      ).map((t) => (
+                        <text
+                          key={t.val}
+                          x={leftP - 6}
+                          y={t.y}
+                          textAnchor="end"
+                          fontSize="10"
+                          fill={t.val === 90 ? "var(--safe-green)" : "var(--subtle-label)"}
+                          className="font-mono-num"
+                        >
+                          {t.val}
+                        </text>
+                      ))}
+                      <text x={leftP} y={vbH - 3} fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
                         {purityTrend[0]?.label}
                       </text>
-                      <text x={vbW / 2} y={vbH - 3} textAnchor="middle" fontSize="10" fill="var(--safe-green)">
-                        S 级基线 90+
-                      </text>
-                      <text x={vbW - padX} y={vbH - 3} textAnchor="end" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
+                      {purityTrend.length >= 5 && (
+                        <text x={leftP + plotW / 2} y={vbH - 3} textAnchor="middle" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
+                          {purityTrend[Math.floor(purityTrend.length / 2)]?.label}
+                        </text>
+                      )}
+                      <text x={vbW - rightP} y={vbH - 3} textAnchor="end" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
                         {purityTrend[purityTrend.length - 1]?.label}
                       </text>
                     </svg>
@@ -603,14 +642,14 @@ export function GuardianAchievementWallCard({
               守护里程碑
             </h3>
             <p className="text-[11px]" style={{ color: "var(--subtle-label)" }}>
-              每一枚勋章均由本机真实防护记录自动解锁
+              近 30 天真实防护达成
             </p>
           </div>
           <span
             className="font-mono-num rounded-full px-2.5 py-0.5 text-[12px]"
             style={{ background: "var(--recessed-tray)", color: "var(--label-color)" }}
           >
-            已点亮 {unlockedCount} / {achievements.length}
+            {unlockedCount} / {achievements.length}
           </span>
         </div>
 

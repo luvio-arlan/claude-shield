@@ -7,7 +7,12 @@ import type {
   GuardianHourSlot,
   GuardianPulseBucket,
 } from "@/state/eventsAnalytics";
-import { monotoneSvgPath, type SvgPoint } from "@/state/eventsDeepAnalytics";
+import {
+  monotoneSvgPath,
+  niceCeiling,
+  smoothedSparkline,
+  type SvgPoint,
+} from "@/state/eventsDeepAnalytics";
 import { ShieldCard, ShieldSegmentedControl } from "@/components/ui/ShieldPrimitives";
 
 export function MiniSparklineSvg({
@@ -18,14 +23,16 @@ export function MiniSparklineSvg({
   colorVar: string;
 }) {
   const gradId = useId();
-  const pts = values.length >= 2 ? values : [0, 0];
+  const pts = smoothedSparkline(values, 7);
   const maxV = Math.max(0, ...pts);
-  const w = 68;
+  const w = 72;
   const h = 24;
-  const padY = 3;
+  const padX = 2;
+  const padY = 3.5;
+  const usableW = w - padX * 2;
   const usableH = h - padY * 2;
   const coords: SvgPoint[] = pts.map((val, idx) => ({
-    x: (w * idx) / Math.max(1, pts.length - 1),
+    x: padX + (usableW * idx) / Math.max(1, pts.length - 1),
     y: h - padY - (maxV > 0 ? (val / maxV) * usableH : 0),
   }));
   const line = monotoneSvgPath(coords);
@@ -37,8 +44,8 @@ export function MiniSparklineSvg({
     <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0 overflow-visible" aria-hidden="true">
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={colorVar} stopOpacity="0.28" />
-          <stop offset="100%" stopColor={colorVar} stopOpacity="0.01" />
+          <stop offset="0%" stopColor={colorVar} stopOpacity="0.26" />
+          <stop offset="100%" stopColor={colorVar} stopOpacity="0" />
         </linearGradient>
       </defs>
       {area && <path d={area} fill={`url(#${gradId})`} />}
@@ -46,25 +53,50 @@ export function MiniSparklineSvg({
         d={line}
         fill="none"
         stroke={colorVar}
-        strokeOpacity={maxV > 0 ? 0.95 : 0.35}
-        strokeWidth="1.7"
+        strokeOpacity={maxV > 0 ? 0.95 : 0.32}
+        strokeWidth="1.75"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      {maxV > 0 && last && <circle cx={last.x} cy={last.y} r="2.3" fill={colorVar} />}
+      {maxV > 0 && last && <circle cx={last.x} cy={last.y} r="2.2" fill={colorVar} />}
     </svg>
   );
 }
 
-type TrendSeriesFocus = "all" | "leaks" | "trips" | "telemetry" | "env";
+type TrendSeriesFocus = "total" | "leaks" | "trips" | "telemetry" | "env";
 
 const SERIES_META: ReadonlyArray<{ key: TrendSeriesFocus; label: string; colorVar: string }> = [
-  { key: "all", label: "全部", colorVar: "var(--ink-primary)" },
-  { key: "leaks", label: "拦截泄露", colorVar: "var(--claude-spark)" },
+  { key: "total", label: "总防护", colorVar: "var(--claude-spark)" },
+  { key: "leaks", label: "拦截泄露", colorVar: "var(--safe-green)" },
   { key: "trips", label: "自动断流", colorVar: "var(--warn-amber)" },
-  { key: "telemetry", label: "遥测", colorVar: "var(--titanium-accent)" },
-  { key: "env", label: "环境", colorVar: "var(--safe-green)" },
+  { key: "telemetry", label: "拦截遥测", colorVar: "var(--titanium-accent)" },
+  { key: "env", label: "环境空间", colorVar: "var(--profile-violet)" },
 ];
+
+function bucketMetric(b: GuardianPulseBucket, focus: TrendSeriesFocus): number {
+  if (focus === "total") return b.riskCount;
+  if (focus === "leaks") return b.leaks;
+  if (focus === "trips") return b.trips;
+  if (focus === "telemetry") return b.telemetry;
+  return b.envOps;
+}
+
+function evenlySpacedIndices(n: number): number[] {
+  if (n <= 0) return [];
+  if (n === 1) return [0];
+  const raw = [0, Math.floor((n - 1) / 4), Math.floor((n - 1) / 2), Math.floor(((n - 1) * 3) / 4), n - 1];
+  const out: number[] = [];
+  for (const idx of raw) {
+    const last = out[out.length - 1];
+    if (last !== undefined && idx - last < 2 && idx !== n - 1) continue;
+    if (idx === n - 1 && last !== undefined && idx - last < 2) {
+      out[out.length - 1] = idx;
+    } else {
+      out.push(idx);
+    }
+  }
+  return out;
+}
 
 export function GuardianTrendAreaChartCard({
   buckets,
@@ -76,34 +108,50 @@ export function GuardianTrendAreaChartCard({
   onGranularityChange: (g: EventsPulseGranularity) => void;
 }) {
   const uid = useId();
-  const [focus, setFocus] = useState<TrendSeriesFocus>("all");
+  const [focus, setFocus] = useState<TrendSeriesFocus>("total");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const allSeries = [
-    { key: "leaks" as const, label: "拦截泄露", color: "var(--claude-spark)", values: buckets.map((b) => b.leaks) },
-    { key: "trips" as const, label: "自动断流", color: "var(--warn-amber)", values: buckets.map((b) => b.trips) },
-    { key: "telemetry" as const, label: "拦截遥测", color: "var(--titanium-accent)", values: buckets.map((b) => b.telemetry) },
-    { key: "env" as const, label: "环境与空间", color: "var(--safe-green)", values: buckets.map((b) => b.envOps) },
-  ];
-  const activeSeries = focus === "all" ? allSeries : allSeries.filter((s) => s.key === focus);
-  const peakVal = Math.max(1, ...activeSeries.flatMap((s) => s.values));
-  const hasAnyData = activeSeries.some((s) => s.values.some((v) => v > 0));
+  const activeMeta = SERIES_META.find((m) => m.key === focus) ?? SERIES_META[0];
+  const activeColor = activeMeta?.colorVar ?? "var(--claude-spark)";
+  const activeLabel = activeMeta?.label ?? "总防护";
+
+  const vals = buckets.map((b) => bucketMetric(b, focus));
+  const rawPeak = Math.max(0, ...vals);
+  const totalSum = vals.reduce((a, b) => a + b, 0);
+  const yCeiling = rawPeak > 0 ? niceCeiling(rawPeak) : 4;
   const hovered = hoverIdx !== null ? buckets[hoverIdx] ?? null : null;
 
   const vbW = 760;
   const vbH = 190;
-  const leftPad = 36;
+  const leftPad = 40;
   const rightPad = 14;
-  const topPad = 14;
+  const topPad = 12;
   const bottomPad = 24;
   const plotW = vbW - leftPad - rightPad;
   const plotH = vbH - topPad - bottomPad;
   const count = Math.max(1, buckets.length);
   const stepX = count > 1 ? plotW / (count - 1) : plotW;
+  const ticks = evenlySpacedIndices(buckets.length);
+
+  const pts: SvgPoint[] = vals.map((v, idx) => ({
+    x: leftPad + stepX * idx,
+    y: topPad + plotH * (1 - (rawPeak > 0 ? Math.min(1, v / yCeiling) : 0)),
+  }));
+  const line = monotoneSvgPath(pts);
+  const firstPt = pts[0];
+  const lastPt = pts[pts.length - 1];
+  const area =
+    firstPt && lastPt
+      ? `${line} L ${lastPt.x.toFixed(1)} ${(topPad + plotH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(topPad + plotH).toFixed(1)} Z`
+      : "";
 
   const formatTick = (v: number): string => {
     const n = Math.round(v);
-    return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+    if (n >= 1000) {
+      const k = n / 1000;
+      return Number.isInteger(k) ? `${k}k` : `${k.toFixed(1)}k`;
+    }
+    return String(n);
   };
 
   const handleMove = (e: MouseEvent<HTMLDivElement>) => {
@@ -114,28 +162,15 @@ export function GuardianTrendAreaChartCard({
     setHoverIdx(idx);
   };
 
-  const hoverX = hoverIdx !== null ? leftPad + stepX * hoverIdx : null;
-  const tipLeftPct = hoverX !== null ? (hoverX / vbW) * 100 : 50;
+  const hoverPt = hoverIdx !== null ? pts[hoverIdx] ?? null : null;
 
   return (
     <ShieldCard padding="p-5">
-      <div className="space-y-3.5">
+      <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-baseline gap-2.5">
-            <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-              防护趋势分析
-            </h3>
-            <span
-              className="font-mono-num truncate text-[12px]"
-              style={{ color: hovered ? "var(--label-color)" : "var(--subtle-label)" }}
-            >
-              {hovered
-                ? hovered.hoverSummary
-                : hasAnyData
-                  ? `峰值 ${peakVal} · 悬停查看时段明细`
-                  : "所选时段暂无风险事件"}
-            </span>
-          </div>
+          <h3 className="text-[15.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+            防护趋势分析
+          </h3>
 
           <ShieldSegmentedControl<EventsPulseGranularity>
             items={[
@@ -153,29 +188,63 @@ export function GuardianTrendAreaChartCard({
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {SERIES_META.map((item) => {
-            const active = focus === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setFocus(item.key)}
-                className="inline-flex h-[22px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold transition-colors"
-                style={{
-                  background: active ? "var(--active-segment-fill)" : "var(--recessed-tray)",
-                  borderColor: active ? "var(--border-hover)" : "transparent",
-                  color: active ? "var(--ink-primary)" : "var(--label-color)",
-                  boxShadow: active ? "var(--card-shadow)" : "none",
-                }}
-              >
-                {item.key !== "all" && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {SERIES_META.map((item) => {
+              const active = focus === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setFocus(item.key)}
+                  className="inline-flex h-[24px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold transition-colors"
+                  style={{
+                    background: active ? "var(--active-segment-fill)" : "var(--recessed-tray)",
+                    borderColor: active ? item.colorVar : "transparent",
+                    color: active ? "var(--ink-primary)" : "var(--label-color)",
+                    boxShadow: active ? "var(--card-shadow)" : "none",
+                  }}
+                >
                   <span className="h-1.5 w-1.5 rounded-full" style={{ background: item.colorVar }} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            className="font-mono-num inline-flex h-[24px] items-center gap-1.5 rounded-full px-2.5 text-[11px]"
+            style={{
+              background: hovered ? "var(--recessed-hover)" : "var(--recessed-tray)",
+              color: "var(--subtle-label)",
+            }}
+          >
+            {hovered ? (
+              <>
+                <span className="font-semibold" style={{ color: "var(--ink-primary)" }}>
+                  {hovered.title}
+                </span>
+                <span>·</span>
+                <span className="font-bold" style={{ color: activeColor }}>
+                  {activeLabel} {bucketMetric(hovered, focus).toLocaleString()}
+                </span>
+                {focus === "total" && (hovered.leaks > 0 || hovered.trips > 0) && (
+                  <span>
+                    (拦截 {hovered.leaks.toLocaleString()} · 断流 {hovered.trips})
+                  </span>
                 )}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+              </>
+            ) : rawPeak > 0 ? (
+              <>
+                <span className="font-semibold" style={{ color: "var(--label-color)" }}>
+                  区间合计 {totalSum.toLocaleString()}
+                </span>
+                <span>· 峰值 {rawPeak.toLocaleString()}</span>
+              </>
+            ) : (
+              <span>所选时段无触发记录</span>
+            )}
+          </div>
         </div>
 
         <div
@@ -183,14 +252,13 @@ export function GuardianTrendAreaChartCard({
           onMouseMove={handleMove}
           onMouseLeave={() => setHoverIdx(null)}
         >
-          <svg viewBox={`0 0 ${vbW} ${vbH}`} className="block h-[194px] w-full overflow-visible">
+          <svg viewBox={`0 0 ${vbW} ${vbH}`} className="block h-[192px] w-full overflow-visible">
             <defs>
-              {activeSeries.map((spec) => (
-                <linearGradient key={spec.key} id={`${uid}-${spec.key}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={spec.color} stopOpacity={focus === "all" ? "0.24" : "0.34"} />
-                  <stop offset="100%" stopColor={spec.color} stopOpacity="0.01" />
-                </linearGradient>
-              ))}
+              <linearGradient id={uid} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={activeColor} stopOpacity="0.28" />
+                <stop offset="75%" stopColor={activeColor} stopOpacity="0.04" />
+                <stop offset="100%" stopColor={activeColor} stopOpacity="0" />
+              </linearGradient>
             </defs>
 
             {[0, 0.5, 1].map((frac) => {
@@ -207,123 +275,76 @@ export function GuardianTrendAreaChartCard({
                     strokeDasharray={frac === 0 ? undefined : "3 4"}
                   />
                   <text
-                    x={leftPad - 7}
+                    x={leftPad - 8}
                     y={y + 3.5}
                     textAnchor="end"
                     fontSize="10.5"
                     fill="var(--subtle-label)"
                     className="font-mono-num"
                   >
-                    {frac === 0 ? "0" : formatTick(peakVal * frac)}
+                    {frac === 0 ? "0" : formatTick(yCeiling * frac)}
                   </text>
                 </g>
               );
             })}
 
-            {[...activeSeries].reverse().map((spec) => {
-              const pts: SvgPoint[] = spec.values.map((v, idx) => ({
-                x: leftPad + stepX * idx,
-                y: topPad + plotH * (1 - (hasAnyData ? Math.min(1, v / peakVal) : 0)),
-              }));
-              const line = monotoneSvgPath(pts);
-              const first = pts[0];
-              const last = pts[pts.length - 1];
-              const area =
-                first && last
-                  ? `${line} L ${last.x.toFixed(1)} ${(topPad + plotH).toFixed(1)} L ${first.x.toFixed(1)} ${(topPad + plotH).toFixed(1)} Z`
-                  : "";
-              const nonZero = spec.values.some((v) => v > 0);
-              return (
-                <g key={spec.key}>
-                  {area && <path d={area} fill={`url(#${uid}-${spec.key})`} />}
-                  <path
-                    d={line}
-                    fill="none"
-                    stroke={spec.color}
-                    strokeOpacity={nonZero ? 0.94 : 0.24}
-                    strokeWidth={focus === "all" ? 1.9 : 2.3}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </g>
-              );
-            })}
+            {area && <path d={area} fill={`url(#${uid})`} />}
+            {line && (
+              <path
+                d={line}
+                fill="none"
+                stroke={activeColor}
+                strokeOpacity={rawPeak > 0 ? 0.96 : 0.32}
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
 
-            {hoverIdx !== null && hoverX !== null && (
+            {hoverPt && (
               <g>
                 <line
-                  x1={hoverX}
+                  x1={hoverPt.x}
                   y1={topPad}
-                  x2={hoverX}
+                  x2={hoverPt.x}
                   y2={topPad + plotH}
-                  stroke="var(--ink-primary)"
-                  strokeOpacity="0.28"
+                  stroke={activeColor}
+                  strokeOpacity="0.36"
                   strokeWidth="1"
                   strokeDasharray="3 3"
                 />
-                {activeSeries.map((spec) => {
-                  const v = spec.values[hoverIdx] ?? 0;
-                  const hy = topPad + plotH * (1 - (hasAnyData ? Math.min(1, v / peakVal) : 0));
-                  return (
-                    <g key={spec.key}>
-                      <circle cx={hoverX} cy={hy} r="5.5" fill={spec.color} fillOpacity="0.22" />
-                      <circle cx={hoverX} cy={hy} r="3" fill={spec.color} stroke="var(--card-surface)" strokeWidth="1.4" />
-                    </g>
-                  );
-                })}
+                <circle cx={hoverPt.x} cy={hoverPt.y} r="6" fill={activeColor} fillOpacity="0.24" />
+                <circle cx={hoverPt.x} cy={hoverPt.y} r="3.5" fill={activeColor} stroke="var(--card-surface)" strokeWidth="1.6" />
               </g>
             )}
 
-            {buckets.map((b, idx) => {
-              if (!b.axisLabel) return null;
-              const cx = Math.min(vbW - rightPad - 14, Math.max(leftPad + 14, leftPad + stepX * idx));
+            {ticks.map((idx, pos) => {
+              const b = buckets[idx];
+              if (!b) return null;
+              const isFirst = pos === 0;
+              const isLast = pos === ticks.length - 1;
+              const cx = leftPad + stepX * idx;
+              const label =
+                idx === count - 1
+                  ? granularity === "day24h"
+                    ? "现在"
+                    : "今天"
+                  : (b.title.split("–")[0] ?? b.title);
               return (
                 <text
                   key={b.id}
-                  x={cx}
+                  x={isFirst ? Math.max(leftPad + 16, cx) : isLast ? Math.min(vbW - rightPad - 14, cx) : cx}
                   y={vbH - 5}
                   textAnchor="middle"
                   fontSize="10.5"
                   fontWeight={b.isCurrent ? 600 : 500}
                   fill={b.isCurrent ? "var(--ink-primary)" : "var(--subtle-label)"}
                 >
-                  {b.axisLabel}
+                  {label}
                 </text>
               );
             })}
           </svg>
-
-          {hovered && (
-            <div
-              className="pointer-events-none absolute top-3 w-[156px] rounded-[10px] border px-2.5 py-2"
-              style={{
-                left: tipLeftPct > 62 ? `calc(${tipLeftPct}% - 168px)` : `calc(${tipLeftPct}% + 12px)`,
-                background: "var(--popover-card-surface)",
-                borderColor: "var(--border-hover)",
-                boxShadow: "var(--card-shadow-elevated)",
-              }}
-            >
-              <div className="mb-1 text-[11px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                {hovered.title}
-              </div>
-              {[
-                { label: "拦截泄露", val: hovered.leaks, color: "var(--claude-spark)" },
-                { label: "自动断流", val: hovered.trips, color: "var(--warn-amber)" },
-                ...(hovered.telemetry > 0 ? [{ label: "拦截遥测", val: hovered.telemetry, color: "var(--titanium-accent)" }] : []),
-                ...(hovered.envOps > 0 ? [{ label: "环境空间", val: hovered.envOps, color: "var(--safe-green)" }] : []),
-              ].map((r) => (
-                <div key={r.label} className="flex items-center justify-between text-[11px]">
-                  <span className="inline-flex items-center gap-1.5" style={{ color: "var(--label-color)" }}>
-                    <span className="h-1.5 w-1.5 rounded-full" style={{ background: r.color }} />
-                    {r.label}
-                  </span>
-                  <span className="font-mono-num font-bold" style={{ color: "var(--ink-primary)" }}>
-                    {r.val}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       </div>
     </ShieldCard>
@@ -335,8 +356,6 @@ const CAUSE_PALETTE = [
   "var(--warn-amber)",
   "var(--titanium-accent)",
   "var(--safe-green)",
-  "var(--profile-violet)",
-  "var(--subtle-label)",
 ];
 
 function colorForSlice(showingCauses: boolean, slice: GuardianCauseSlice, idx: number): string {
@@ -364,7 +383,21 @@ export function GuardianCauseDonutCard({
   const [hoverId, setHoverId] = useState<string | null>(null);
 
   const showingCauses = causes.length > 0 && mode === "causes";
-  const slices = showingCauses ? causes : composition;
+  const rawSlices = showingCauses ? causes : composition;
+  const slices: GuardianCauseSlice[] =
+    rawSlices.length > 4
+      ? [
+          ...rawSlices.slice(0, 3),
+          {
+            id: "__other__",
+            label: "其他原因",
+            count: rawSlices.slice(3).reduce((a, s) => a + s.count, 0),
+            share: rawSlices.slice(3).reduce((a, s) => a + s.share, 0),
+            category: "trips",
+          },
+        ]
+      : rawSlices;
+
   const focused =
     slices.find((s) => s.id === hoverId) ??
     (showingCauses && selectedCause ? slices.find((s) => s.id === selectedCause) : undefined) ??
@@ -373,12 +406,18 @@ export function GuardianCauseDonutCard({
 
   const radius = 44;
   const circ = 2 * Math.PI * radius;
+  const gap = slices.length > 1 ? 3.2 : 0;
+  const avail = Math.max(10, circ - gap * slices.length);
+  const minArc = slices.length > 1 ? 5.5 : avail;
+  const rawArcs = slices.map((s) => Math.max(minArc, s.share * avail));
+  const sumArcs = rawArcs.reduce((a, b) => a + b, 0);
+  const normScale = sumArcs > 0 ? avail / sumArcs : 1;
+
   const segments = slices.reduce<Array<{ slice: GuardianCauseSlice; idx: number; offset: number; len: number }>>(
     (acc, slice, idx) => {
       const prev = acc[acc.length - 1];
-      const start = prev ? prev.offset + prev.len + (slices.length > 1 ? 5 : 0) : 0;
-      const gap = slices.length > 1 ? 5 : 0;
-      const len = Math.max(4, slice.share * circ - gap);
+      const start = prev ? prev.offset + prev.len + gap : 0;
+      const len = (rawArcs[idx] ?? minArc) * normScale;
       acc.push({ slice, idx, offset: start, len });
       return acc;
     },
@@ -406,7 +445,7 @@ export function GuardianCauseDonutCard({
         </div>
 
         {slices.length === 0 ? (
-          <div className="flex min-h-[154px] flex-1 flex-col items-center justify-center gap-1.5 text-center">
+          <div className="flex min-h-[152px] flex-1 flex-col items-center justify-center gap-1.5 text-center">
             <ShieldCheck className="h-5 w-5" style={{ color: "var(--safe-green)" }} />
             <div className="text-[13px] font-medium" style={{ color: "var(--ink-primary)" }}>
               当前时段无异常触发
@@ -416,8 +455,8 @@ export function GuardianCauseDonutCard({
             </div>
           </div>
         ) : (
-          <div className="flex min-h-[154px] flex-1 items-center gap-5">
-            <div className="relative h-[120px] w-[120px] shrink-0">
+          <div className="flex min-h-[152px] flex-1 items-center gap-5">
+            <div className="relative h-[126px] w-[126px] shrink-0">
               <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
                 {segments.map(({ slice, idx, offset, len }) => {
                   const active = hoverId === slice.id || (showingCauses && selectedCause === slice.id);
@@ -430,7 +469,7 @@ export function GuardianCauseDonutCard({
                       fill="none"
                       stroke={colorForSlice(showingCauses, slice, idx)}
                       strokeWidth={active ? 15 : 13}
-                      strokeLinecap="round"
+                      strokeLinecap="butt"
                       strokeDasharray={`${len} ${Math.max(1, circ - len)}`}
                       strokeDashoffset={-offset}
                       strokeOpacity={hoverId === null || active ? 1 : 0.34}
@@ -443,17 +482,18 @@ export function GuardianCauseDonutCard({
                   <span className="font-mono-num text-[18px] font-bold leading-tight" style={{ color: "var(--ink-primary)" }}>
                     {Math.round(focused.share * 100)}%
                   </span>
-                  <span className="max-w-[74px] truncate text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
+                  <span className="max-w-[76px] truncate text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
                     {focused.label}
                   </span>
                 </div>
               )}
             </div>
 
-            <div className="min-w-0 flex-1 space-y-2">
-              {slices.slice(0, 5).map((slice, idx) => {
+            <div className="min-w-0 flex-1 space-y-2.5">
+              {slices.map((slice, idx) => {
+                const canFilter = slice.id !== "__other__";
                 const col = colorForSlice(showingCauses, slice, idx);
-                const isSelected = showingCauses && selectedCause === slice.id;
+                const isSelected = canFilter && showingCauses && selectedCause === slice.id;
                 const isHovered = hoverId === slice.id;
                 return (
                   <button
@@ -461,9 +501,11 @@ export function GuardianCauseDonutCard({
                     type="button"
                     onMouseEnter={() => setHoverId(slice.id)}
                     onMouseLeave={() => setHoverId(null)}
-                    onClick={() => onSelectSlice(slice, showingCauses)}
-                    className="flex w-full cursor-pointer flex-col gap-1 rounded-[7px] px-1.5 py-1 text-left transition-colors"
-                    style={{ background: isSelected || isHovered ? "var(--recessed-tray)" : "transparent" }}
+                    onClick={() => {
+                      if (canFilter) onSelectSlice(slice, showingCauses);
+                    }}
+                    className={`flex w-full flex-col gap-1 rounded-[7px] px-1.5 py-1 text-left transition-colors ${canFilter ? "cursor-pointer" : "cursor-default"}`}
+                    style={{ background: (isSelected || isHovered) && canFilter ? "var(--recessed-tray)" : "transparent" }}
                   >
                     <div className="flex items-center gap-1.5 text-[12px]">
                       <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: col }} />
@@ -503,6 +545,12 @@ function heatBgVar(intensity: number): string {
   if (intensity === 2) return "var(--heat-lv2)";
   if (intensity === 3) return "var(--heat-lv3)";
   return "var(--heat-lv4)";
+}
+
+function heatInkVar(intensity: number): string {
+  if (intensity >= 3) return "var(--solid-fill-fg)";
+  if (intensity >= 1) return "var(--ink-primary)";
+  return "var(--subtle-label)";
 }
 
 export function GuardianRhythmHeatmapCard({
@@ -565,7 +613,7 @@ export function GuardianRhythmHeatmapCard({
         </div>
 
         <div
-          className="font-mono-num truncate text-[12px]"
+          className="font-mono-num h-4 truncate text-[12px]"
           style={{ color: hoverDayIdx !== null || hoverHourIdx !== null ? "var(--ink-primary)" : "var(--subtle-label)" }}
         >
           {subtitle}
@@ -579,7 +627,7 @@ export function GuardianRhythmHeatmapCard({
                 <div
                   key={cell.id}
                   onMouseEnter={() => setHoverDayIdx(idx)}
-                  className="font-mono-num flex h-7 items-center justify-center rounded-[6px] border text-[10.5px] font-medium transition-colors"
+                  className="font-mono-num flex h-[29px] items-center justify-center rounded-[7px] border text-[10.5px] font-medium transition-colors"
                   style={{
                     background: heatBgVar(cell.intensity),
                     borderColor: hov
@@ -587,7 +635,8 @@ export function GuardianRhythmHeatmapCard({
                       : cell.isToday
                         ? "var(--safe-green)"
                         : "var(--card-border)",
-                    color: cell.intensity >= 3 ? "var(--solid-fill-fg)" : "var(--subtle-label)",
+                    color: heatInkVar(cell.intensity),
+                    fontWeight: cell.isToday || cell.intensity >= 3 ? 700 : 500,
                   }}
                 >
                   {cell.isToday ? "今" : cell.dayOfMonth}
@@ -597,7 +646,7 @@ export function GuardianRhythmHeatmapCard({
           </div>
         ) : (
           <div className="flex flex-col gap-1.5" onMouseLeave={() => setHoverHourIdx(null)}>
-            <div className="flex h-[90px] items-end gap-0.5">
+            <div className="flex h-[90px] items-end gap-1">
               {hourlySlots.map((slot, idx) => {
                 const ratio = slot.riskCount > 0 ? Math.sqrt(slot.riskCount) / Math.sqrt(maxHourRisk) : 0;
                 const pct = slot.riskCount > 0 ? Math.max(14, Math.round(ratio * 100)) : 6;
@@ -609,7 +658,7 @@ export function GuardianRhythmHeatmapCard({
                     className="flex h-full flex-1 items-end"
                   >
                     <span
-                      className="block w-full rounded-[3px] border"
+                      className="block w-full rounded-full border"
                       style={{
                         height: `${pct}%`,
                         background: heatBgVar(slot.intensity),

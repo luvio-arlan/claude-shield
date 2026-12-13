@@ -209,9 +209,16 @@ struct GuardianCardReverse: View {
     }
 
     private var guardFootprintText: String {
+        let p = Self.numFormatter.string(from: NSNumber(value: power30d)) ?? "\(power30d)"
         if guardedDays > 0 {
-            return "已守护 \(guardedDays) 天 · 30天积分 \(power30d)"
+            return "已守护 \(guardedDays) 天 · 30天积分 \(p)"
         }
-        return "近 30 天积分 \(power30d)"
+        return "近 30 天积分 \(p)"
     }
+
+    private static let numFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f
+    }()
 }

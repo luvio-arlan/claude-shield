@@ -12,9 +12,9 @@ struct GuardianPeriodDelta: Equatable {
 
     var badgeText: String? {
         if current == 0 && previous == 0 { return nil }
-        if previous == 0 { return "新增 +\(current)" }
+        if previous == 0 { return "+\(current)" }
         let pct = percentChange ?? 0
-        if pct == 0 { return "较上期持平" }
+        if pct == 0 { return "持平" }
         return pct > 0 ? "+\(pct)%" : "\(pct)%"
     }
 

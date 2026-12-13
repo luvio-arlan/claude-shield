@@ -1,6 +1,44 @@
 import SwiftUI
 
 enum SmoothChartPath {
+    static func niceCeiling(_ rawMax: Double) -> Double {
+        let v = max(4.0, rawMax)
+        let mag = pow(10.0, floor(log10(v)))
+        let norm = v / mag
+        let step: Double
+        if norm <= 1.0 { step = 1.0 }
+        else if norm <= 1.5 { step = 1.5 }
+        else if norm <= 2.0 { step = 2.0 }
+        else if norm <= 2.5 { step = 2.5 }
+        else if norm <= 4.0 { step = 4.0 }
+        else if norm <= 5.0 { step = 5.0 }
+        else if norm <= 8.0 { step = 8.0 }
+        else { step = 10.0 }
+        return max(4.0, step * mag)
+    }
+
+    static func smoothedSparkline(_ values: [Double], targetPoints: Int = 7) -> [Double] {
+        guard !values.isEmpty else { return [0, 0] }
+        let binned: [Double]
+        if values.count <= targetPoints {
+            binned = values
+        } else {
+            let k = max(2, targetPoints)
+            binned = (0..<k).map { i in
+                let start = Int(floor(Double(i) * Double(values.count) / Double(k)))
+                let end = max(start + 1, Int(floor(Double(i + 1) * Double(values.count) / Double(k))))
+                let slice = values[start..<min(values.count, end)]
+                return slice.reduce(0, +) / Double(max(1, slice.count))
+            }
+        }
+        guard binned.count >= 4 else { return binned.count >= 2 ? binned : [0, 0] }
+        var out = binned
+        for i in 1..<(binned.count - 1) {
+            out[i] = binned[i - 1] * 0.22 + binned[i] * 0.56 + binned[i + 1] * 0.22
+        }
+        return out
+    }
+
     static func monotoneCurve(through points: [CGPoint]) -> Path {
         var path = Path()
         guard let first = points.first else { return path }
@@ -35,8 +73,8 @@ enum SmoothChartPath {
                 let a = m[i] / slope[i]
                 let b = m[i + 1] / slope[i]
                 let h = hypot(a, b)
-                if h > 3.0 {
-                    let t = 3.0 / h
+                if h > 2.2 {
+                    let t = 2.2 / h
                     m[i] = t * a * slope[i]
                     m[i + 1] = t * b * slope[i]
                 }
@@ -53,15 +91,15 @@ enum SmoothChartPath {
 }
 
 enum TrendSeriesFocus: String, CaseIterable, Identifiable {
-    case all, leaks, trips, telemetry, env
+    case total, leaks, trips, telemetry, env
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .all: return "全部"
+        case .total: return "总防护"
         case .leaks: return "拦截泄露"
         case .trips: return "自动断流"
-        case .telemetry: return "遥测"
-        case .env: return "环境"
+        case .telemetry: return "拦截遥测"
+        case .env: return "环境空间"
         }
     }
 }
@@ -72,149 +110,199 @@ struct GuardianTrendAreaChartCard: View {
     let palette: ShieldPalette
 
     @StateObject private var hoverIdx = LocalState<Int?>(nil)
-    @StateObject private var focus = LocalState<TrendSeriesFocus>(.all)
+    @StateObject private var focus = LocalState<TrendSeriesFocus>(.total)
 
-    private struct SeriesSpec {
-        let key: TrendSeriesFocus
-        let label: String
-        let color: Color
-        let values: [Double]
-        let fillAlpha: Double
+    private var activeTint: Color {
+        switch focus.value {
+        case .total: return palette.claudeSpark
+        case .leaks: return palette.safeGreen
+        case .trips: return palette.warnAmber
+        case .telemetry: return palette.titaniumAccent
+        case .env: return palette.profileColor("violet")
+        }
     }
 
-    private var activeSeries: [SeriesSpec] {
-        let all: [SeriesSpec] = [
-            SeriesSpec(key: .leaks, label: "拦截泄露", color: palette.claudeSpark, values: buckets.map { Double($0.leaks) }, fillAlpha: 0.24),
-            SeriesSpec(key: .trips, label: "自动断流", color: palette.warnAmber, values: buckets.map { Double($0.trips) }, fillAlpha: 0.18),
-            SeriesSpec(key: .telemetry, label: "拦截遥测", color: palette.titaniumAccent, values: buckets.map { Double($0.telemetry) }, fillAlpha: 0.14),
-            SeriesSpec(key: .env, label: "环境与空间", color: palette.safeGreen, values: buckets.map { Double($0.envOps) }, fillAlpha: 0.14)
-        ]
-        if focus.value == .all { return all }
-        return all.filter { $0.key == focus.value }
+    private func value(of b: GuardianPulseBucket) -> UInt64 {
+        switch focus.value {
+        case .total: return b.riskCount
+        case .leaks: return b.leaks
+        case .trips: return b.trips
+        case .telemetry: return b.telemetry
+        case .env: return b.envOps
+        }
     }
 
-    private var peakValue: Double {
-        let m = activeSeries.flatMap(\.values).max() ?? 0
-        return max(1, m)
+    private var seriesValues: [Double] {
+        buckets.map { Double(value(of: $0)) }
     }
 
-    private var hasAnyData: Bool {
-        activeSeries.flatMap(\.values).contains { $0 > 0 }
+    private var rawPeak: UInt64 {
+        buckets.map(value(of:)).max() ?? 0
+    }
+
+    private var totalSum: UInt64 {
+        buckets.map(value(of:)).reduce(0, +)
+    }
+
+    private var yCeiling: Double {
+        rawPeak > 0 ? SmoothChartPath.niceCeiling(Double(rawPeak)) : 4.0
+    }
+
+    private var tickIndices: [Int] {
+        let n = buckets.count
+        guard n >= 2 else { return n == 1 ? [0] : [] }
+        let raw = [0, (n - 1) / 4, (n - 1) / 2, ((n - 1) * 3) / 4, n - 1]
+        var out: [Int] = []
+        for idx in raw {
+            if let last = out.last, idx - last < 2 && idx != n - 1 { continue }
+            if idx == n - 1, let last = out.last, idx - last < 2 {
+                out[out.count - 1] = idx
+            } else {
+                out.append(idx)
+            }
+        }
+        return out
     }
 
     var body: some View {
         ShieldCard(palette: palette, padding: 20, radius: ShieldRadius.card) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 headerRow
-                seriesLegendRow
-                chartBody.frame(height: 196)
+                seriesTabsAndReadout
+                chartBody.frame(height: 192)
             }
         }
     }
 
     private var headerRow: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 10) {
-                titleCluster
-                Spacer(minLength: 8)
-                granularityPicker
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                titleCluster
-                granularityPicker
-            }
-        }
-    }
-
-    private var titleCluster: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .center, spacing: 10) {
             Text("防护趋势分析")
                 .font(ShieldType.headline)
                 .foregroundColor(palette.inkPrimary)
-            if let idx = hoverIdx.value, idx >= 0, idx < buckets.count {
-                Text(buckets[idx].hoverSummary)
-                    .font(ShieldType.captionRegular)
-                    .foregroundColor(palette.labelColor)
-                    .lineLimit(1)
-            } else {
-                Text(hasAnyData ? "峰值 \(Int(peakValue)) · 悬停查看时段明细" : "所选时段暂无风险事件")
-                    .font(ShieldType.captionRegular)
-                    .foregroundColor(palette.subtleLabelColor)
-                    .monospacedDigit()
-                    .lineLimit(1)
+            Spacer(minLength: 8)
+            ShieldSegmentedControl(
+                items: EventsPulseGranularity.allCases.map { .init(id: $0, title: $0.title) },
+                selection: granularity,
+                fullWidth: false,
+                height: 25,
+                palette: palette
+            ) { next in
+                hoverIdx.value = nil
+                granularity = next
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private var seriesTabsAndReadout: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 10) {
+                seriesTabs
+                Spacer(minLength: 8)
+                readoutPill
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                seriesTabs
+                readoutPill
             }
         }
     }
 
-    private var granularityPicker: some View {
-        ShieldSegmentedControl(
-            items: EventsPulseGranularity.allCases.map { .init(id: $0, title: $0.title) },
-            selection: granularity,
-            fullWidth: false,
-            height: 25,
-            palette: palette
-        ) { next in
-            hoverIdx.value = nil
-            granularity = next
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var seriesLegendRow: some View {
+    private var seriesTabs: some View {
         HStack(spacing: 6) {
             ForEach(TrendSeriesFocus.allCases) { item in
                 let active = focus.value == item
                 let dotColor: Color = {
                     switch item {
-                    case .all: return palette.inkPrimary
-                    case .leaks: return palette.claudeSpark
+                    case .total: return palette.claudeSpark
+                    case .leaks: return palette.safeGreen
                     case .trips: return palette.warnAmber
                     case .telemetry: return palette.titaniumAccent
-                    case .env: return palette.safeGreen
+                    case .env: return palette.profileColor("violet")
                     }
                 }()
                 Button {
                     withAnimation(ShieldMotion.snappySpring) { focus.value = item }
                 } label: {
                     HStack(spacing: 5) {
-                        if item != .all {
-                            Circle().fill(dotColor).frame(width: 6, height: 6)
-                        }
+                        Circle().fill(dotColor).frame(width: 6, height: 6)
                         Text(item.title)
                             .font(ShieldType.caption2Semibold)
                             .foregroundColor(active ? palette.inkPrimary : palette.labelColor)
                     }
                     .padding(.horizontal, 9)
-                    .frame(height: 22)
+                    .frame(height: 24)
                     .background(
-                        Capsule().fill(active ? palette.activeSegmentFill : palette.recessedTray.opacity(0.65))
+                        Capsule().fill(active ? palette.activeSegmentFill : palette.recessedTray.opacity(0.68))
                             .shadow(color: active ? palette.cardShadow : .clear, radius: 2, y: 0.5)
                     )
                     .overlay(
-                        Capsule().strokeBorder(active ? palette.borderHover : Color.clear, lineWidth: 0.7)
+                        Capsule().strokeBorder(active ? dotColor.opacity(0.42) : Color.clear, lineWidth: 0.8)
                     )
                     .contentShape(Capsule())
                 }
                 .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
             }
-            Spacer(minLength: 0)
         }
+    }
+
+    private var readoutPill: some View {
+        let hovered = hoverIdx.value.flatMap { i in (0..<buckets.count).contains(i) ? buckets[i] : nil }
+        return HStack(spacing: 6) {
+            if let b = hovered {
+                Text(b.title)
+                    .font(ShieldType.caption2Semibold)
+                    .foregroundColor(palette.inkPrimary)
+                Text("·")
+                    .foregroundColor(palette.subtleLabelColor)
+                Text("\(focus.value.title) \(formatNum(value(of: b)))")
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .foregroundColor(activeTint)
+                if focus.value == .total && (b.trips > 0 || b.leaks > 0) {
+                    Text("(拦截 \(formatNum(b.leaks)) · 断流 \(b.trips))")
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(palette.subtleLabelColor)
+                        .monospacedDigit()
+                }
+            } else if rawPeak > 0 {
+                Text("区间合计 \(formatNum(totalSum))")
+                    .font(ShieldType.caption2Semibold)
+                    .foregroundColor(palette.labelColor)
+                    .monospacedDigit()
+                Text("· 峰值 \(formatNum(rawPeak))")
+                    .font(ShieldType.caption2Medium)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .monospacedDigit()
+            } else {
+                Text("所选时段无触发记录")
+                    .font(ShieldType.caption2Medium)
+                    .foregroundColor(palette.subtleLabelColor)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .background(
+            Capsule().fill(hovered != nil ? activeTint.opacity(palette.isDark ? 0.14 : 0.08) : palette.recessedTray.opacity(0.65))
+        )
+        .lineLimit(1)
     }
 
     private var chartBody: some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
             let h = max(1, geo.size.height)
-            let leftPad: CGFloat = 34
-            let rightPad: CGFloat = 12
-            let topPad: CGFloat = 14
+            let leftPad: CGFloat = 40
+            let rightPad: CGFloat = 14
+            let topPad: CGFloat = 12
             let bottomPad: CGFloat = 24
             let plotW = max(1, w - leftPad - rightPad)
             let plotH = max(1, h - topPad - bottomPad)
             let count = max(1, buckets.count)
             let stepX = count > 1 ? plotW / CGFloat(count - 1) : plotW
-            let yMax = peakValue
-            let series = activeSeries
+            let yMax = yCeiling
+            let vals = seriesValues
+            let tint = activeTint
+            let ticks = tickIndices
 
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, _ in
@@ -226,92 +314,79 @@ struct GuardianTrendAreaChartCard: View {
                         ctx.stroke(
                             grid,
                             with: .color(palette.dividerColor),
-                            style: StrokeStyle(lineWidth: frac == 0 ? 0.9 : 0.7, dash: frac == 0 ? [] : [3, 4])
+                            style: StrokeStyle(lineWidth: frac == 0 ? 0.95 : 0.75, dash: frac == 0 ? [] : [3, 4])
                         )
                     }
 
-                    for spec in series.reversed() {
-                        let vals = spec.values
-                        guard vals.count >= 2 else { continue }
-                        let pts: [CGPoint] = vals.enumerated().map { idx, v in
-                            let x = leftPad + stepX * CGFloat(idx)
-                            let norm = hasAnyData ? min(1.0, max(0.0, v / yMax)) : 0
-                            let y = topPad + plotH * CGFloat(1.0 - norm)
-                            return CGPoint(x: x, y: y)
-                        }
-                        let curve = SmoothChartPath.monotoneCurve(through: pts)
-                        var area = curve
-                        if let last = pts.last, let first = pts.first {
-                            area.addLine(to: CGPoint(x: last.x, y: topPad + plotH))
-                            area.addLine(to: CGPoint(x: first.x, y: topPad + plotH))
-                            area.closeSubpath()
-                        }
-                        let peakBoost = focus.value == .all ? 1.0 : 1.35
-                        ctx.fill(
-                            area,
-                            with: .linearGradient(
-                                Gradient(colors: [
-                                    spec.color.opacity(spec.fillAlpha * peakBoost * (palette.isDark ? 1.15 : 1.0)),
-                                    spec.color.opacity(0.01)
-                                ]),
-                                startPoint: CGPoint(x: 0, y: topPad),
-                                endPoint: CGPoint(x: 0, y: topPad + plotH)
-                            )
-                        )
-                        ctx.stroke(
-                            curve,
-                            with: .color(spec.color.opacity(vals.contains { $0 > 0 } ? 0.95 : 0.25)),
-                            style: StrokeStyle(lineWidth: focus.value == .all ? 1.85 : 2.3, lineCap: .round, lineJoin: .round)
-                        )
+                    guard vals.count >= 2 else { return }
+                    let pts: [CGPoint] = vals.enumerated().map { idx, v in
+                        let x = leftPad + stepX * CGFloat(idx)
+                        let norm = rawPeak > 0 ? min(1.0, max(0.0, v / yMax)) : 0
+                        let y = topPad + plotH * CGFloat(1.0 - norm)
+                        return CGPoint(x: x, y: y)
                     }
+                    let curve = SmoothChartPath.monotoneCurve(through: pts)
+                    var area = curve
+                    if let last = pts.last, let first = pts.first {
+                        area.addLine(to: CGPoint(x: last.x, y: topPad + plotH))
+                        area.addLine(to: CGPoint(x: first.x, y: topPad + plotH))
+                        area.closeSubpath()
+                    }
+                    ctx.fill(
+                        area,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                tint.opacity(palette.isDark ? 0.30 : 0.22),
+                                tint.opacity(palette.isDark ? 0.06 : 0.03),
+                                tint.opacity(0.0)
+                            ]),
+                            startPoint: CGPoint(x: 0, y: topPad),
+                            endPoint: CGPoint(x: 0, y: topPad + plotH)
+                        )
+                    )
+                    ctx.stroke(
+                        curve,
+                        with: .color(rawPeak > 0 ? tint : tint.opacity(0.32)),
+                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                    )
 
-                    if let idx = hoverIdx.value, idx >= 0, idx < count {
-                        let hx = leftPad + stepX * CGFloat(idx)
+                    if let idx = hoverIdx.value, idx >= 0, idx < pts.count {
+                        let p = pts[idx]
                         var guide = Path()
-                        guide.move(to: CGPoint(x: hx, y: topPad))
-                        guide.addLine(to: CGPoint(x: hx, y: topPad + plotH))
-                        ctx.stroke(guide, with: .color(palette.inkPrimary.opacity(0.28)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        guide.move(to: CGPoint(x: p.x, y: topPad))
+                        guide.addLine(to: CGPoint(x: p.x, y: topPad + plotH))
+                        ctx.stroke(guide, with: .color(tint.opacity(0.36)), style: StrokeStyle(lineWidth: 1.0, dash: [3, 3]))
 
-                        for spec in series where idx < spec.values.count {
-                            let v = spec.values[idx]
-                            let norm = hasAnyData ? min(1.0, max(0.0, v / yMax)) : 0
-                            let hy = topPad + plotH * CGFloat(1.0 - norm)
-                            ctx.fill(Path(ellipseIn: CGRect(x: hx - 5, y: hy - 5, width: 10, height: 10)), with: .color(spec.color.opacity(0.24)))
-                            ctx.fill(Path(ellipseIn: CGRect(x: hx - 3, y: hy - 3, width: 6, height: 6)), with: .color(spec.color))
-                            ctx.stroke(Path(ellipseIn: CGRect(x: hx - 3, y: hy - 3, width: 6, height: 6)), with: .color(palette.cardSurface), lineWidth: 1.4)
-                        }
+                        ctx.fill(Path(ellipseIn: CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)), with: .color(tint.opacity(0.24)))
+                        ctx.fill(Path(ellipseIn: CGRect(x: p.x - 3.5, y: p.y - 3.5, width: 7, height: 7)), with: .color(tint))
+                        ctx.stroke(Path(ellipseIn: CGRect(x: p.x - 3.5, y: p.y - 3.5, width: 7, height: 7)), with: .color(palette.cardSurface), lineWidth: 1.6)
                     }
                 }
 
-                // Y-axis labels
+                // Clean rounded Y-axis labels
                 ForEach([(1.0, formatTick(yMax)), (0.5, formatTick(yMax * 0.5)), (0.0, "0")], id: \.0) { frac, text in
                     Text(text)
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                         .foregroundColor(palette.subtleLabelColor)
-                        .frame(width: leftPad - 6, alignment: .trailing)
-                        .position(x: (leftPad - 6) / 2, y: topPad + plotH * CGFloat(1.0 - frac))
+                        .frame(width: leftPad - 8, alignment: .trailing)
+                        .position(x: (leftPad - 8) / 2, y: topPad + plotH * CGFloat(1.0 - frac))
                 }
 
-                // X-axis labels
-                ForEach(Array(buckets.enumerated()), id: \.element.id) { idx, bucket in
-                    if let label = bucket.axisLabel {
-                        let cx = leftPad + stepX * CGFloat(idx)
-                        let clampedX = min(max(cx, leftPad + 16), w - rightPad - 16)
-                        Text(label)
-                            .font(.system(size: 10.5, weight: bucket.isCurrent ? .semibold : .medium))
-                            .foregroundColor(bucket.isCurrent ? palette.inkPrimary : palette.subtleLabelColor)
-                            .position(x: clampedX, y: topPad + plotH + 14)
-                    }
-                }
-
-                // Floating crosshair tooltip
-                if let idx = hoverIdx.value, idx >= 0, idx < buckets.count {
+                // Guaranteed non-overlapping evenly spaced X-axis ticks
+                ForEach(ticks, id: \.self) { idx in
                     let b = buckets[idx]
-                    let hx = leftPad + stepX * CGFloat(idx)
-                    let placeLeft = hx > w * 0.62
-                    let tipX = placeLeft ? max(leftPad + 86, hx - 92) : min(w - rightPad - 86, hx + 92)
-                    floatingTooltip(bucket: b)
-                        .position(x: tipX, y: topPad + 42)
+                    let cx = leftPad + stepX * CGFloat(idx)
+                    let label: String = {
+                        if idx == count - 1 { return granularity == .day24h ? "现在" : "今天" }
+                        return b.title.split(separator: "–").first.map(String.init) ?? b.title
+                    }()
+                    let isFirst = idx == ticks.first
+                    let isLast = idx == ticks.last
+                    let clampedX = isFirst ? max(leftPad + 18, cx) : (isLast ? min(w - rightPad - 16, cx) : cx)
+                    Text(label)
+                        .font(.system(size: 10.5, weight: b.isCurrent ? .semibold : .medium))
+                        .foregroundColor(b.isCurrent ? palette.inkPrimary : palette.subtleLabelColor)
+                        .position(x: clampedX, y: topPad + plotH + 14)
                 }
             }
             .contentShape(Rectangle())
@@ -328,49 +403,24 @@ struct GuardianTrendAreaChartCard: View {
         }
     }
 
-    private func floatingTooltip(bucket: GuardianPulseBucket) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(bucket.title)
-                .font(ShieldType.caption2Semibold)
-                .foregroundColor(palette.inkPrimary)
-            tooltipRow(color: palette.claudeSpark, label: "拦截泄露", value: bucket.leaks)
-            tooltipRow(color: palette.warnAmber, label: "自动断流", value: bucket.trips)
-            if bucket.telemetry > 0 { tooltipRow(color: palette.titaniumAccent, label: "拦截遥测", value: bucket.telemetry) }
-            if bucket.envOps > 0 { tooltipRow(color: palette.safeGreen, label: "环境空间", value: bucket.envOps) }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(width: 152, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(palette.dialogCardSurface)
-                .shadow(color: palette.cardShadow.opacity(1.6), radius: 10, y: 4)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.borderHover, lineWidth: 0.8)
-        )
-        .allowsHitTesting(false)
-    }
-
-    private func tooltipRow(color: Color, label: String, value: UInt64) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 5.5, height: 5.5)
-            Text(label)
-                .font(ShieldType.caption2Medium)
-                .foregroundColor(palette.labelColor)
-            Spacer(minLength: 4)
-            Text("\(value)")
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundColor(palette.inkPrimary)
-        }
-    }
-
     private func formatTick(_ val: Double) -> String {
         let v = Int(val.rounded())
-        if v >= 1000 { return String(format: "%.1fk", Double(v) / 1000.0) }
+        if v >= 1000 {
+            let k = Double(v) / 1000.0
+            return k.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(k))k" : String(format: "%.1fk", k)
+        }
         return "\(v)"
     }
+
+    private func formatNum(_ v: UInt64) -> String {
+        Self.numFormatter.string(from: NSNumber(value: v)) ?? "\(v)"
+    }
+
+    private static let numFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f
+    }()
 }
 
 struct GuardianCauseDonutCard: View {
@@ -388,22 +438,27 @@ struct GuardianCauseDonutCard: View {
         return mode.value == 0
     }
 
-    private var activeSlices: [GuardianCauseSlice] {
-        showingCauses ? causes : composition
-    }
-
-    private var totalCount: UInt64 {
-        activeSlices.reduce(0) { $0 + $1.count }
+    private var displaySlices: [GuardianCauseSlice] {
+        let source = showingCauses ? causes : composition
+        guard source.count > 4 else { return source }
+        let top = Array(source.prefix(3))
+        let tail = source.dropFirst(3)
+        let otherCount = tail.reduce(0 as UInt64) { $0 + $1.count }
+        let otherShare = tail.reduce(0.0) { $0 + $1.share }
+        let other = GuardianCauseSlice(id: "__other__", label: "其他原因", count: otherCount, share: otherShare, category: .trips)
+        return top + [other]
     }
 
     private var focusedSlice: GuardianCauseSlice? {
-        if let id = hoverID.value, let found = activeSlices.first(where: { $0.id == id }) { return found }
-        if let sel = selectedCause, showingCauses, let found = activeSlices.first(where: { $0.id == sel }) { return found }
-        return activeSlices.first
+        let slices = displaySlices
+        if let id = hoverID.value, let found = slices.first(where: { $0.id == id }) { return found }
+        if let sel = selectedCause, showingCauses, let found = slices.first(where: { $0.id == sel }) { return found }
+        return slices.first
     }
 
     var body: some View {
-        ShieldCard(palette: palette, padding: 18, radius: ShieldRadius.card) {
+        let slices = displaySlices
+        return ShieldCard(palette: palette, padding: 18, radius: ShieldRadius.card) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(showingCauses ? "断流成因分布" : "防护类型构成")
@@ -422,7 +477,7 @@ struct GuardianCauseDonutCard: View {
                     }
                 }
 
-                if activeSlices.isEmpty {
+                if slices.isEmpty {
                     VStack(spacing: 6) {
                         Image(systemName: "checkmark.shield")
                             .font(.system(size: 22, weight: .medium))
@@ -434,45 +489,51 @@ struct GuardianCauseDonutCard: View {
                             .font(ShieldType.captionRegular)
                             .foregroundColor(palette.subtleLabelColor)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 156)
+                    .frame(maxWidth: .infinity, minHeight: 152)
                 } else {
-                    HStack(alignment: .center, spacing: 18) {
-                        donutRing.frame(width: 122, height: 122)
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(Array(activeSlices.prefix(5).enumerated()), id: \.element.id) { idx, slice in
+                    HStack(alignment: .center, spacing: 20) {
+                        donutRing(slices: slices).frame(width: 126, height: 126)
+                        VStack(alignment: .leading, spacing: 9) {
+                            ForEach(Array(slices.enumerated()), id: \.element.id) { idx, slice in
                                 sliceRow(slice: slice, color: sliceColor(index: idx, slice: slice))
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(minHeight: 156)
+                    .frame(minHeight: 152)
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
-    private var donutRing: some View {
+    private func donutRing(slices: [GuardianCauseSlice]) -> some View {
         ZStack {
             Canvas { ctx, size in
                 let center = CGPoint(x: size.width / 2, y: size.height / 2)
                 let radius = min(size.width, size.height) * 0.41
-                let lineW: CGFloat = 13.5
-                var startAngle = -Double.pi / 2
-                let gap = activeSlices.count > 1 ? 0.055 : 0.0
+                let lineW: CGFloat = 13.0
+                let gap = slices.count > 1 ? 0.045 : 0.0
+                let totalGap = gap * Double(slices.count)
+                let avail = max(0.2, 2.0 * Double.pi - totalGap)
+                let minArc = slices.count > 1 ? 0.075 : avail
+                let rawArcs = slices.map { max(minArc, $0.share * avail) }
+                let sumArcs = rawArcs.reduce(0, +)
+                let scale = sumArcs > 0 ? avail / sumArcs : 1.0
 
-                for (idx, slice) in activeSlices.enumerated() {
-                    let sweep = max(0.04, slice.share * 2 * Double.pi - gap)
-                    let endAngle = startAngle + sweep
+                var start = -Double.pi / 2
+                for (idx, slice) in slices.enumerated() {
+                    let sweep = rawArcs[idx] * scale
+                    let end = start + sweep
                     let isFocused = hoverID.value == slice.id || (showingCauses && selectedCause == slice.id)
                     var arc = Path()
-                    arc.addArc(center: center, radius: radius, startAngle: .radians(startAngle), endAngle: .radians(endAngle), clockwise: false)
+                    arc.addArc(center: center, radius: radius, startAngle: .radians(start), endAngle: .radians(end), clockwise: false)
                     ctx.stroke(
                         arc,
-                        with: .color(sliceColor(index: idx, slice: slice).opacity(hoverID.value == nil || isFocused ? 1.0 : 0.35)),
-                        style: StrokeStyle(lineWidth: isFocused ? lineW + 2.5 : lineW, lineCap: .round)
+                        with: .color(sliceColor(index: idx, slice: slice).opacity(hoverID.value == nil || isFocused ? 1.0 : 0.34)),
+                        style: StrokeStyle(lineWidth: isFocused ? lineW + 2.2 : lineW, lineCap: .butt)
                     )
-                    startAngle += slice.share * 2 * Double.pi
+                    start = end + gap
                 }
             }
 
@@ -486,22 +547,18 @@ struct GuardianCauseDonutCard: View {
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundColor(palette.subtleLabelColor)
                         .lineLimit(1)
-                        .frame(maxWidth: 74)
-                } else {
-                    Text("\(totalCount)")
-                        .font(.system(size: 19, weight: .bold, design: .rounded))
-                        .foregroundColor(palette.inkPrimary)
-                        .monospacedDigit()
+                        .frame(maxWidth: 78)
                 }
             }
         }
     }
 
     private func sliceRow(slice: GuardianCauseSlice, color: Color) -> some View {
-        let isSelected = showingCauses && selectedCause == slice.id
+        let canFilter = slice.id != "__other__"
+        let isSelected = canFilter && showingCauses && selectedCause == slice.id
         let isHovered = hoverID.value == slice.id
         return Button {
-            onSelectSlice(slice, showingCauses)
+            if canFilter { onSelectSlice(slice, showingCauses) }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -523,17 +580,17 @@ struct GuardianCauseDonutCard: View {
                     ZStack(alignment: .leading) {
                         Capsule().fill(palette.recessedTray)
                         Capsule()
-                            .fill(color.opacity(isHovered || isSelected ? 1.0 : 0.82))
+                            .fill(color.opacity(isHovered || isSelected ? 1.0 : 0.85))
                             .frame(width: max(4, g.size.width * CGFloat(slice.share)))
                     }
                 }
-                .frame(height: 4)
+                .frame(height: 4.5)
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isSelected || isHovered ? palette.recessedTray.opacity(0.65) : Color.clear)
+                    .fill((isSelected || isHovered) && canFilter ? palette.recessedTray.opacity(0.68) : Color.clear)
             )
             .contentShape(Rectangle())
         }
@@ -550,7 +607,7 @@ struct GuardianCauseDonutCard: View {
             default: return palette.safeGreen
             }
         }
-        let tones: [Color] = [palette.claudeSpark, palette.warnAmber, palette.titaniumAccent, palette.safeGreen, palette.profileColor("violet"), palette.subtleLabelColor]
+        let tones: [Color] = [palette.claudeSpark, palette.warnAmber, palette.titaniumAccent, palette.safeGreen]
         return tones[index % tones.count]
     }
 }
@@ -588,7 +645,7 @@ struct GuardianRhythmHeatmapCard: View {
                     .fixedSize(horizontal: true, vertical: false)
                 }
 
-                subtitleReadout
+                subtitleReadout.frame(height: 16, alignment: .leading)
 
                 if mode.value == 0 {
                     calendarGrid
@@ -633,20 +690,20 @@ struct GuardianRhythmHeatmapCard: View {
         return LazyVGrid(columns: cols, spacing: 6) {
             ForEach(Array(dailyHeat.enumerated()), id: \.element.id) { idx, cell in
                 let hovered = hoverDayIdx.value == idx
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(heatColor(intensity: cell.intensity))
-                    .frame(height: 28)
+                    .frame(height: 29)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .strokeBorder(
-                                hovered ? palette.inkPrimary.opacity(0.65) : (cell.isToday ? palette.safeGreen.opacity(0.85) : palette.cardBorder.opacity(0.55)),
-                                lineWidth: hovered || cell.isToday ? 1.3 : 0.6
+                                hovered ? palette.inkPrimary.opacity(0.75) : (cell.isToday ? palette.safeGreen : palette.cardBorder.opacity(0.5)),
+                                lineWidth: hovered || cell.isToday ? 1.4 : 0.6
                             )
                     )
                     .overlay(
                         Text(cell.isToday ? "今" : "\(Calendar.current.component(.day, from: cell.date))")
-                            .font(.system(size: 10, weight: cell.isToday ? .bold : .medium, design: .monospaced))
-                            .foregroundColor(cell.intensity >= 3 ? .white.opacity(0.92) : palette.subtleLabelColor.opacity(0.85))
+                            .font(.system(size: 10.5, weight: cell.isToday || cell.intensity >= 3 ? .bold : .medium, design: .monospaced))
+                            .foregroundColor(heatInkColor(intensity: cell.intensity))
                     )
                     .onHover { h in hoverDayIdx.value = h ? idx : (hoverDayIdx.value == idx ? nil : hoverDayIdx.value) }
             }
@@ -657,23 +714,22 @@ struct GuardianRhythmHeatmapCard: View {
     private var hourlyRhythmGrid: some View {
         let maxR = max(1, hourlySlots.map(\.riskCount).max() ?? 1)
         return VStack(spacing: 6) {
-            HStack(alignment: .bottom, spacing: 3) {
+            HStack(alignment: .bottom, spacing: 3.5) {
                 ForEach(Array(hourlySlots.enumerated()), id: \.element.id) { idx, slot in
                     let hovered = hoverHourIdx.value == idx
                     let ratio = slot.riskCount > 0 ? sqrt(Double(slot.riskCount)) / sqrt(Double(maxR)) : 0
-                    let barH = slot.riskCount > 0 ? max(12, CGFloat(ratio) * 86) : 5
+                    let barH = slot.riskCount > 0 ? max(12, CGFloat(ratio) * 84) : 5
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        Capsule()
                             .fill(heatColor(intensity: slot.intensity))
                             .frame(height: barH)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                    .strokeBorder(hovered ? palette.inkPrimary.opacity(0.65) : Color.clear, lineWidth: 1)
+                                Capsule().strokeBorder(hovered ? palette.inkPrimary.opacity(0.7) : Color.clear, lineWidth: 1)
                             )
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 92)
+                    .frame(height: 90)
                     .contentShape(Rectangle())
                     .onHover { h in hoverHourIdx.value = h ? idx : (hoverHourIdx.value == idx ? nil : hoverHourIdx.value) }
                 }
@@ -719,12 +775,18 @@ struct GuardianRhythmHeatmapCard: View {
         }
     }
 
+    private func heatInkColor(intensity: Int) -> Color {
+        if intensity >= 3 { return palette.isDark ? Color(red: 0.08, green: 0.09, blue: 0.11) : .white }
+        if intensity >= 1 { return palette.inkPrimary }
+        return palette.subtleLabelColor
+    }
+
     private func heatColor(intensity: Int) -> Color {
         switch intensity {
         case 0: return palette.recessedTray.opacity(palette.isDark ? 0.72 : 0.88)
-        case 1: return palette.warnAmber.opacity(palette.isDark ? 0.30 : 0.24)
-        case 2: return palette.warnAmber.opacity(palette.isDark ? 0.58 : 0.52)
-        case 3: return palette.claudeSpark.opacity(palette.isDark ? 0.78 : 0.72)
+        case 1: return palette.warnAmber.opacity(palette.isDark ? 0.30 : 0.22)
+        case 2: return palette.warnAmber.opacity(palette.isDark ? 0.56 : 0.48)
+        case 3: return palette.claudeSpark.opacity(palette.isDark ? 0.82 : 0.76)
         default: return palette.claudeSpark
         }
     }
