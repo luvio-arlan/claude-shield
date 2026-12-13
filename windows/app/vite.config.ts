@@ -24,10 +24,17 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ["react", "react-dom"],
-          icons: ["lucide-react"],
-          qr: ["qrcode"],
+        manualChunks(id) {
+          if (id.includes("node_modules")) {
+            if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return "react";
+            if (/node_modules[\\/]lucide-react[\\/]/.test(id)) return "icons";
+            if (/node_modules[\\/]qrcode[\\/]/.test(id)) return "qr";
+            if (/node_modules[\\/]@tauri-apps[\\/]/.test(id)) return "tauri";
+          }
+          if (id.includes("eventsAnalytics") || id.includes("eventsDeepAnalytics")) {
+            return "analytics";
+          }
+          return undefined;
         },
       },
     },

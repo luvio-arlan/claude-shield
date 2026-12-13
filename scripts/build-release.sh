@@ -93,6 +93,7 @@ if [[ -n "${NOTARY_PROFILE}" ]]; then
 fi
 
 (cd "${WORK_DIR}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${ZIP_OUT}")
+python3 "${REPO_ROOT}/scripts/check-perf-budget.py" --artifact "${DMG_OUT}" macos_dmg_max_mib --artifact "${ZIP_OUT}" macos_zip_max_mib
 (cd "${DIST_DIR}" && shasum -a 256 "$(basename "${DMG_OUT}")" "$(basename "${ZIP_OUT}")" > SHA256SUMS.txt)
 
 echo "✅ Release artifacts ready in ${DIST_DIR}:"

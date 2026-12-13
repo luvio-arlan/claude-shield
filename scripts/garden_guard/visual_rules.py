@@ -197,15 +197,31 @@ def check_desktop_visuals(errors: list[str]) -> None:
             errors.append(fail("CARD_PROGRESS", "Existing unlock thresholds changed.", "Preserve the rolling 30-day progression."))
     assets = ROOT / "assets/guardian"
     faces = set()
+    guardian_bytes = 0
     for level in range(1, 10):
         path = assets / f"scene-{level}.jpg"
         data = path.read_bytes() if path.is_file() else b""
+        guardian_bytes += len(data)
         # SOF0/2 stores height and width after length and precision.
         frame = re.search(rb'\xff[\xc0\xc2]..\x08(.{4})', data, re.S)
         if (not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9') or
                 not frame or frame[1] != b'\x02\x80\x04\x00' or data in faces):
             errors.append(fail("CARD_ART", f"Invalid or duplicate {path.name}.", "Export a unique 1024 × 640 JPEG for each level."))
         faces.add(data)
+    budget_path = ROOT / "perf/budget.json"
+    if budget_path.is_file():
+        asset_limits = json.loads(budget_path.read_text(encoding="utf-8")).get("assets", {})
+        max_guard_kb = asset_limits.get("guardian_assets_total_kb", 1300)
+        if guardian_bytes / 1024.0 > max_guard_kb:
+            errors.append(fail("PERF_ASSET_BUDGET",
+                               f"Guardian artwork total is {guardian_bytes / 1024.0:.1f} KB (budget <= {max_guard_kb} KB).",
+                               "Re-encode scene-1..9.jpg cleanly within perf/budget.json."))
+        icon_bytes = sum(p.stat().st_size for p in (ROOT / "assets").glob("*.png") if p.is_file())
+        max_icon_kb = asset_limits.get("app_icons_total_kb", 800)
+        if icon_bytes / 1024.0 > max_icon_kb:
+            errors.append(fail("PERF_ASSET_BUDGET",
+                               f"App PNG icons total is {icon_bytes / 1024.0:.1f} KB (budget <= {max_icon_kb} KB).",
+                               "Losslessly compress assets/*.png within perf/budget.json."))
     nav = (APP_SOURCES_DIR / "DashboardState.swift").read_text(encoding="utf-8").partition("enum ShieldDashboardSection")[2]
     console = (win / "components/console/DashboardConsoleView.tsx").read_text(encoding="utf-8")
     swift_items = re.findall(r'case \.(\w+): return "([^"]+)"', nav.partition("var icon:")[0])
