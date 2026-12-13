@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "claude-shield-core"
-version = "7.0.0"
+version = "7.0.1"
 dependencies = [
  "chrono",
  "reqwest",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "claude-shield-mobile-ffi"
-version = "7.0.0"
+version = "7.0.1"
 dependencies = [
  "claude-shield-core",
  "jni",
