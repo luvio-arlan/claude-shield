@@ -122,7 +122,7 @@ pub(crate) mod suite {
             "claude-shield-gate-persist-err-{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         )));
-        std::fs::create_dir_all(&*dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
         let blocked_state_path = dir.join("mode_as_dir");
         std::fs::create_dir_all(&blocked_state_path).unwrap();
 

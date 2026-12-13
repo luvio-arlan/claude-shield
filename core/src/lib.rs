@@ -193,6 +193,13 @@ impl std::ops::Deref for TestTempPath {
 }
 
 #[cfg(test)]
+impl AsRef<std::path::Path> for TestTempPath {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
 impl Drop for TestTempPath {
     fn drop(&mut self) {
         if self.0.is_dir() {

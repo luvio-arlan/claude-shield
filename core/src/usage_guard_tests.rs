@@ -80,7 +80,7 @@ fn api_billed_settings_json_recognizes_keys_and_cloud() {
 #[test]
 fn api_billed_config_dir_reads_settings_files() {
     let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-api-{}-{}", std::process::id(), crate::shield_events::now_ts())));
-    fs::create_dir_all(&*dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     assert!(!is_api_billed_in_config_dir(&dir));
     fs::write(dir.join("settings.local.json"), r#"{"env":{"ANTHROPIC_API_KEY":"sk-ant"}}"#).unwrap();
     assert!(is_api_billed_in_config_dir(&dir));

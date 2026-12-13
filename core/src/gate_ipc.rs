@@ -636,7 +636,7 @@ mod tests {
     fn lost_open_reply_does_not_replay_command() {
         use std::os::unix::net::UnixListener;
         let path = crate::TestTempPath(std::env::temp_dir().join(format!("cs-ack-{}.sock", std::process::id())));
-        let listener = UnixListener::bind(&*path).unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
         let peer = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();
@@ -656,7 +656,7 @@ mod tests {
     fn legacy_open_auto_falls_back_for_drift_but_never_reopens_paused() {
         use std::os::unix::net::UnixListener;
         let home = crate::TestTempPath(PathBuf::from(format!("/tmp/cs-lg-{}", std::process::id())));
-        let _ = fs::remove_dir_all(&*home);
+        let _ = fs::remove_dir_all(&home);
         let cfg = ShieldConfig::from_home(home.0.clone());
         fs::create_dir_all(&cfg.config_dir).unwrap();
         let sock = cfg.gate_socket_path();

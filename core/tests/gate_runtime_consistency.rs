@@ -130,7 +130,7 @@ async fn pipelined_second_http_request_never_reaches_upstream() {
         "cs-pipe-{}.sock",
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
     )));
-    let ipc = UnixListener::bind(&*sock).unwrap();
+    let ipc = UnixListener::bind(&sock).unwrap();
     let rt = GateRuntime::new(gate_port, up_port, true);
     let rt_srv = Arc::clone(&rt);
     let srv_sock = sock.to_path_buf();
