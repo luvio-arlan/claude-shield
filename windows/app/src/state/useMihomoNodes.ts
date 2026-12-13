@@ -13,6 +13,16 @@ const AUTO_SWITCH_KEY = "claude-shield.node-auto-switch";
 const PREFERRED_GROUP_KEY = "claude-shield.node-preferred-group";
 const IGNORED_PROXY_NODES = new Set(["DIRECT", "REJECT", "PASS", "COMPATIBLE"]);
 
+function filterSelectableNodes(all: string[]): string[] {
+  const out: string[] = [];
+  for (const node of all) {
+    if (!IGNORED_PROXY_NODES.has(node.toUpperCase())) {
+      out.push(node);
+    }
+  }
+  return out;
+}
+
 function readKey(key: string): string | null {
   try {
     return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
@@ -70,7 +80,7 @@ export function useMihomoNodes(params: {
       for (const [name, entry] of Object.entries(proxies)) {
         const t = entry.type ?? "";
         if (t === "Selector" && Array.isArray(entry.all)) {
-          const cleanNodes = entry.all.filter((n) => !IGNORED_PROXY_NODES.has(n.toUpperCase()));
+          const cleanNodes = filterSelectableNodes(entry.all);
           if (cleanNodes.length > 0) {
             groups.push(name);
             nodesByGroup[name] = cleanNodes;
