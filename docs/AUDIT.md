@@ -1,6 +1,7 @@
 # Claude Shield v7.0.0 全仓技术审计报告
 
 > 审计基准：`release/v7.0`（基于 `v6.2.1` + 九景藏馆清理），覆盖 Rust 核心、IPC/FFI、macOS SwiftUI & Aegis、Windows BoardUI/Tauri/Aegis/WFP、构建与发布链路。
+> **收口状态**：全部 23 项问题（P0 × 5、P1 × 8、P2 × 6、P3 × 4）已于 `v7.0.0` 全部修复，均补齐复现/回归测试或机检门禁，无遗留未修项。
 
 ## P0｜阻断级（必须全修）
 
