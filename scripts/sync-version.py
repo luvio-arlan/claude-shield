@@ -77,7 +77,7 @@ def sync_all(version: str, check_only: bool) -> int:
 
     rules: list[tuple[Path, str, str]] = [
         (ROOT / "core/Cargo.toml", r'^version = "[0-9]+\.[0-9]+\.[0-9]+"', f'version = "{version}"'),
-        (ROOT / "app/Sources/AppVersion.swift", r'return "[0-9]+\.[0-9]+\.[0-9]+"', f'return "{version}"'),
+        (ROOT / "app/Sources/State/AppVersion.swift", r'return "[0-9]+\.[0-9]+\.[0-9]+"', f'return "{version}"'),
         (ROOT / "windows/app/package.json", r'"version": "[0-9]+\.[0-9]+\.[0-9]+"', f'"version": "{version}"'),
         (ROOT / "windows/app/src/types/constants.ts", r'^export const APP_VERSION = "[0-9]+\.[0-9]+\.[0-9]+";', f'export const APP_VERSION = "{version}";'),
         (ROOT / "windows/app/src-tauri/Cargo.toml", r'^version = "[0-9]+\.[0-9]+\.[0-9]+"', f'version = "{version}"'),

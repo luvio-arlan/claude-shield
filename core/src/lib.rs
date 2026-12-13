@@ -1,68 +1,130 @@
+#[path = "runtime/aegis.rs"]
 pub mod aegis;
-#[cfg(unix)] pub mod aegis_install;
-#[cfg(windows)] pub use platform::windows::aegis_win as aegis_install;
-#[cfg(unix)] pub mod app_vault;
+#[cfg(unix)]
+#[path = "runtime/aegis_install.rs"]
+pub mod aegis_install;
+#[cfg(windows)]
+pub use platform::windows::aegis_win as aegis_install;
+#[cfg(unix)]
+#[path = "runtime/app_vault.rs"]
+pub mod app_vault;
+#[path = "runtime/autopilot.rs"]
 pub mod autopilot;
+#[path = "sys/config.rs"]
 pub mod config;
-#[cfg(unix)] pub mod desktop_locale;
-#[cfg(windows)] pub use platform::windows::guard_win as desktop_locale;
+#[cfg(unix)]
+#[path = "runtime/desktop_locale.rs"]
+pub mod desktop_locale;
+#[cfg(windows)]
+pub use platform::windows::guard_win as desktop_locale;
+#[path = "sys/detect.rs"]
 pub mod detect;
+#[path = "purity/dns_leak.rs"]
 pub mod dns_leak;
+#[path = "gate/exit_lease.rs"]
 pub mod exit_lease;
+#[path = "sys/ffi.rs"]
 pub mod ffi;
+#[path = "sys/ffi_gate.rs"]
 pub mod ffi_gate;
+#[path = "sys/ffi_usage.rs"]
 pub mod ffi_usage;
+#[path = "sys/fs_atomic.rs"]
 pub mod fs_atomic;
+#[path = "gate/gate_audit.rs"]
 pub mod gate_audit;
+#[path = "gate/gate_ipc.rs"]
 pub mod gate_ipc;
+#[path = "gate/gate_lifecycle.rs"]
 pub mod gate_lifecycle;
+#[path = "gate/gate_net_watch.rs"]
 pub mod gate_net_watch;
+#[path = "gate/gate_supervisor.rs"]
 pub mod gate_supervisor;
+#[path = "gate/gate_watch.rs"]
 pub(crate) mod gate_watch;
+#[path = "gate/gate_policy.rs"]
 pub mod gate_policy;
+#[path = "runtime/guard.rs"]
 pub mod guard;
+#[path = "purity/http_single.rs"]
 pub mod http_single;
+#[path = "purity/latency.rs"]
 pub mod latency;
 #[cfg(target_os = "macos")]
+#[path = "runtime/macos_spawn.rs"]
 pub mod macos_spawn;
+#[path = "runtime/patrol.rs"]
 pub mod patrol;
 pub mod platform;
 #[cfg(unix)]
+#[path = "gate/pf_guard.rs"]
 pub mod pf_guard;
 #[cfg(windows)]
 pub use platform::windows::wfp_client as pf_guard;
 #[cfg(unix)]
+#[path = "gate/pf_rules.rs"]
 pub mod pf_rules;
+#[path = "gate/pf_sign_verify.rs"]
 pub mod pf_sign_verify;
+#[path = "spaces/mihomo_ctl.rs"]
 pub mod mihomo_ctl;
 pub mod mobile;
+#[path = "spaces/node_reputation.rs"]
 pub mod node_reputation;
+#[path = "spaces/node_switch.rs"]
 pub mod node_switch;
+#[path = "spaces/node_switch_exec.rs"]
 pub mod node_switch_exec;
+#[path = "purity/phone_check.rs"]
 pub mod phone_check;
+#[path = "purity/phone_check_verdict.rs"]
 pub mod phone_check_verdict;
+#[path = "purity/probe.rs"]
 pub mod probe;
+#[path = "purity/probe_pool.rs"]
 pub mod probe_pool;
+#[path = "runtime/proc_ancestry.rs"]
 pub mod proc_ancestry;
+#[path = "runtime/proc_audit.rs"]
 pub mod proc_audit;
+#[path = "spaces/profiles.rs"]
 pub mod profiles;
+#[path = "gate/proxy_gate.rs"]
 pub mod proxy_gate;
+#[path = "spaces/purify_history.rs"]
 pub mod purify_history;
+#[path = "purity/purity.rs"]
 pub mod purity;
+#[path = "purity/purity_fields.rs"]
 pub mod purity_fields;
+#[path = "purity/purity_intel.rs"]
 pub mod purity_intel;
+#[path = "purity/purity_score.rs"]
 pub mod purity_score;
+#[path = "purity/risk_level.rs"]
 pub mod risk_level;
+#[path = "sys/setup.rs"]
 pub mod setup;
+#[path = "sys/setup_scripts.rs"]
 pub mod setup_scripts;
+#[path = "sys/shield_events.rs"]
 pub mod shield_events;
+#[path = "spaces/space_exit.rs"]
 pub mod space_exit;
+#[path = "spaces/space_purify.rs"]
 pub mod space_purify;
+#[path = "spaces/space_purify_exec.rs"]
 pub mod space_purify_exec;
+#[path = "spaces/space_purify_scan.rs"]
 pub mod space_purify_scan;
+#[path = "spaces/space_switch.rs"]
 pub mod space_switch;
+#[path = "sys/uninstall.rs"]
 pub mod uninstall;
+#[path = "runtime/usage_guard.rs"]
 pub mod usage_guard;
+#[path = "sys/worker.rs"]
 pub mod worker;
 
 use chrono::Local;

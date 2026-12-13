@@ -22,7 +22,7 @@ const MAX_BODY_BYTES: usize = 16 * 1024;
 const MAX_CONCURRENT_CONNS: usize = 8;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const SCORE_TIMEOUT: Duration = Duration::from_secs(15);
-const PAGE_HTML: &str = include_str!("../assets/phone-check.html");
+const PAGE_HTML: &str = include_str!("../../assets/phone-check.html");
 
 /// What the Console sheet polls. `phase`: idle | waiting | checking | done | expired | error.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
