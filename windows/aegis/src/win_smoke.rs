@@ -445,7 +445,10 @@ pub fn poll_smoke_timer(state: Rc<RefCell<ShellState>>) {
     if is_loading || probing {
         return;
     }
-    let wv_opt = state.borrow().live_tabs.get(&aid).map(|l| l.webview.clone());
+    let wv_opt = {
+        let st = state.borrow();
+        st.live_tabs.get(&aid).map(|l| &l.webview).cloned()
+    };
     let Some(wv) = wv_opt else { return };
     if let Some(ref mut s) = state.borrow_mut().smoke {
         s.probing = true;

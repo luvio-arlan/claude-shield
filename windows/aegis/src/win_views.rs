@@ -218,7 +218,7 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             if let Some((url, title)) = st
                 .deck
                 .active_tab()
-                .and_then(|t| t.url.clone().map(|u| (u, t.title.clone())))
+                .and_then(|t| t.url.as_deref().map(|u| (u.to_owned(), t.title.to_owned())))
             {
                 st.store.toggle_bookmark(&url, &title);
             }

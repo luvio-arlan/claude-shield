@@ -578,19 +578,23 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
                 last_cause = cur_cause;
             }
             if has_pending_events() || rt.audit_ring().has_pending() {
-                let c = cfg.clone();
-                let audit_ring = Arc::clone(rt.audit_ring());
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = flush(&c);
-                    let _ = audit_ring.flush(&c);
-                })
-                .await;
+                flush_pending_events(&cfg, rt.audit_ring()).await;
             }
             if shutting_down {
                 break;
             }
         }
     });
+}
+
+async fn flush_pending_events(cfg: &ShieldConfig, audit_ring: &Arc<crate::gate_audit::GateAuditRing>) {
+    let c = cfg.clone();
+    let ring = Arc::clone(audit_ring);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = flush(&c);
+        let _ = ring.flush(&c);
+    })
+    .await;
 }
 
 #[cfg(test)]

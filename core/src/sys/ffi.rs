@@ -65,6 +65,76 @@ enum EngineJob {
 
 const ENGINE_QUEUE_CAP: usize = 64;
 
+#[allow(clippy::too_many_arguments)]
+async fn handle_telemetry_job(
+    pool: &mut ProbePool, preempt: &Arc<ProbePreempt>,
+    last_cache_sig: &mut Option<String>, last_cache_written: &mut Option<Instant>,
+    light: bool, reset_pool: bool, skip_api: bool, mark: u64,
+    reply: mpsc::SyncSender<Option<String>>,
+) {
+    let cfg = ShieldConfig::load_cached();
+    let (observed_ms, lease_epoch) = (current_unix_ms(), current_lease_epoch());
+    let cfg_for_def = cfg.clone();
+    let def_task = tokio::task::spawn_blocking(move || audit_local_defenses(&cfg_for_def));
+    let net = if light {
+        pool.probe_light_preemptible(&cfg, reset_pool, skip_api, preempt, mark).await
+    } else {
+        Some(pool.probe_full(&cfg, reset_pool).await)
+    };
+    let Some(net) = net else {
+        let _ = reply.send(Some("{\"superseded\":true}".to_string()));
+        return;
+    };
+    let defenses = def_task.await.unwrap_or_else(|_| audit_local_defenses(&cfg));
+    let payload = build_telemetry_payload(&cfg, net, defenses);
+    let (sig, now) = (telemetry_cache_signature(&payload), Instant::now());
+    let flush_cache = !light
+        || should_flush_telemetry_cache(last_cache_sig.as_deref(), &sig, *last_cache_written, now);
+    let json = serde_json::to_string(&payload).ok();
+    if flush_cache {
+        *last_cache_sig = Some(sig);
+        *last_cache_written = Some(now);
+    }
+    let _ = reply.send(json);
+    tokio::task::spawn_blocking(move || {
+        sync_verified_exit_lease_from_telemetry_at(&cfg, &payload, observed_ms, Some(lease_epoch));
+        if flush_cache && !is_timestamp_revoked(&cfg, observed_ms) {
+            cfg.write_cache_json("last_telemetry.json", &payload);
+        }
+    });
+}
+
+async fn handle_launch_desktop_job(
+    pool: &mut ProbePool, skip_gate: bool, verified_ip: Option<String>,
+    reply: mpsc::SyncSender<Option<String>>,
+) {
+    let cfg = ShieldConfig::load();
+    let mut approved_ip = verified_ip;
+    if !skip_gate {
+        let (observed_ms, lease_epoch, t0) = (current_unix_ms(), current_lease_epoch(), Instant::now());
+        let (proxy, tun, edge) = pool.probe_gate(&cfg, false).await;
+        let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, t0.elapsed().as_millis() as u64);
+        let (cfg_lease, gate_ok, gate_proxy_ip, gate_err) = (cfg.clone(), gate.ok, gate.proxy_ip.clone(), gate.error.clone());
+        tokio::task::spawn_blocking(move || {
+            sync_verified_exit_lease_from_gate_at(&cfg_lease, &gate, observed_ms, Some(lease_epoch));
+        });
+        if !gate_ok {
+            let out = LaunchDesktopOutcome { ok: false, already_running: false, pid: None, message: gate_err.unwrap_or_else(|| "出口 IP 校验未通过".into()) };
+            let _ = reply.send(serde_json::to_string(&out).ok());
+            return;
+        }
+        if !gate_proxy_ip.is_empty() && gate_proxy_ip != "无法连通" { approved_ip = Some(gate_proxy_ip); }
+        if cfg.gate_enabled {
+            let cfg_open = cfg.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::gate_ipc::ensure_gate_open_after_verified_exit(&cfg_open, "launch_verified")).await;
+        }
+    }
+    tokio::task::spawn_blocking(move || {
+        let out = spawn_hardened_claude_desktop(&cfg, approved_ip.as_deref());
+        let _ = reply.send(serde_json::to_string(&out).ok());
+    });
+}
+
 struct FfiEngine {
     tx: Mutex<Option<tokio::sync::mpsc::Sender<EngineJob>>>,
     preempt: Arc<ProbePreempt>,
@@ -113,52 +183,18 @@ impl FfiEngine {
                                 mark,
                                 reply,
                             } => {
-                                let cfg = ShieldConfig::load_cached();
-                                let observed_ms = current_unix_ms();
-                                let lease_epoch = current_lease_epoch();
-                                let cfg_for_def = cfg.clone();
-                                let def_task = tokio::task::spawn_blocking(move || {
-                                    audit_local_defenses(&cfg_for_def)
-                                });
-                                let net = if light {
-                                    pool.probe_light_preemptible(&cfg, reset_pool, skip_api, &preempt, mark).await
-                                } else {
-                                    Some(pool.probe_full(&cfg, reset_pool).await)
-                                };
-                                let Some(net) = net else {
-                                    let _ = reply.send(Some("{\"superseded\":true}".to_string()));
-                                    continue;
-                                };
-                                let defenses = def_task
-                                    .await
-                                    .unwrap_or_else(|_| audit_local_defenses(&cfg));
-                                let payload = build_telemetry_payload(&cfg, net, defenses);
-                                let sig = telemetry_cache_signature(&payload);
-                                let now = Instant::now();
-                                let flush_cache = !light
-                                    || should_flush_telemetry_cache(
-                                        last_cache_sig.as_deref(),
-                                        &sig,
-                                        last_cache_written,
-                                        now,
-                                    );
-                                let json = serde_json::to_string(&payload).ok();
-                                if flush_cache {
-                                    last_cache_sig = Some(sig);
-                                    last_cache_written = Some(now);
-                                }
-                                let _ = reply.send(json);
-                                tokio::task::spawn_blocking(move || {
-                                    sync_verified_exit_lease_from_telemetry_at(
-                                        &cfg,
-                                        &payload,
-                                        observed_ms,
-                                        Some(lease_epoch),
-                                    );
-                                    if flush_cache && !is_timestamp_revoked(&cfg, observed_ms) {
-                                        cfg.write_cache_json("last_telemetry.json", &payload);
-                                    }
-                                });
+                                handle_telemetry_job(
+                                    &mut pool,
+                                    &preempt,
+                                    &mut last_cache_sig,
+                                    &mut last_cache_written,
+                                    light,
+                                    reset_pool,
+                                    skip_api,
+                                    mark,
+                                    reply,
+                                )
+                                .await;
                             }
                             EngineJob::Gate { reset_pool, reply } => {
                                 let cfg = ShieldConfig::load_cached();
@@ -183,58 +219,8 @@ impl FfiEngine {
                                 verified_ip,
                                 reply,
                             } => {
-                                let cfg = ShieldConfig::load();
-                                let mut approved_ip = verified_ip;
-                                if !skip_gate {
-                                    let observed_ms = current_unix_ms();
-                                    let lease_epoch = current_lease_epoch();
-                                    let t0 = Instant::now();
-                                    let (proxy, tun, edge) = pool.probe_gate(&cfg, false).await;
-                                    let elapsed_ms = t0.elapsed().as_millis() as u64;
-                                    let gate =
-                                        evaluate_gate_with_probes(&cfg, proxy, tun, edge, elapsed_ms);
-                                    let cfg_lease = cfg.clone();
-                                    let gate_ok = gate.ok;
-                                    let gate_proxy_ip = gate.proxy_ip.clone();
-                                    let gate_err = gate.error.clone();
-                                    tokio::task::spawn_blocking(move || {
-                                        sync_verified_exit_lease_from_gate_at(
-                                            &cfg_lease,
-                                            &gate,
-                                            observed_ms,
-                                            Some(lease_epoch),
-                                        );
-                                    });
-                                    if !gate_ok {
-                                        let out = LaunchDesktopOutcome {
-                                            ok: false,
-                                            already_running: false,
-                                            pid: None,
-                                            message: gate_err
-                                                .unwrap_or_else(|| "出口 IP 校验未通过".into()),
-                                        };
-                                        let _ = reply.send(serde_json::to_string(&out).ok());
-                                        continue;
-                                    }
-                                    if !gate_proxy_ip.is_empty() && gate_proxy_ip != "无法连通" {
-                                        approved_ip = Some(gate_proxy_ip);
-                                    }
-                                    if cfg.gate_enabled {
-                                        let cfg_open = cfg.clone();
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            crate::gate_ipc::ensure_gate_open_after_verified_exit(
-                                                &cfg_open,
-                                                "launch_verified",
-                                            )
-                                        })
-                                        .await;
-                                    }
-                                }
-                                tokio::task::spawn_blocking(move || {
-                                    let out =
-                                        spawn_hardened_claude_desktop(&cfg, approved_ip.as_deref());
-                                    let _ = reply.send(serde_json::to_string(&out).ok());
-                                });
+                                handle_launch_desktop_job(&mut pool, skip_gate, verified_ip, reply)
+                                    .await;
                             }
                             // Independent long-running jobs spawn concurrently on the same single-threaded
                             // Tokio reactor so they NEVER head-of-line block Telemetry or Gate checks.

@@ -28,7 +28,6 @@ mod suite {
         let ver = take_c(claude_shield_mobile_version());
         assert_eq!(ver, env!("CARGO_PKG_VERSION"));
 
-        // Rules
         let rules_list = take_c(claude_shield_mobile_rules_list_json());
         assert!(rules_list.contains("shadowrocket") && rules_list.contains("singbox"));
         let cid = CString::new("singbox").unwrap();
@@ -84,7 +83,6 @@ mod suite {
         ));
         assert!(stale_old_gate.contains("\"ok\":false"));
 
-        // Unguarded set_mode("open") MUST be rejected!
         let mode_open = CString::new("open").unwrap();
         let rejected = take_c(claude_shield_mobile_gate_set_mode_json(
             mode_open.as_ptr(),
@@ -92,7 +90,6 @@ mod suite {
         ));
         assert!(rejected.contains("\"ok\":false"));
 
-        // Stale generation open MUST be rejected!
         let stale = take_c(claude_shield_mobile_gate_open_verified_json(
             sp.as_ptr(),
             g2 + 99,
@@ -100,7 +97,6 @@ mod suite {
         ));
         assert!(stale.contains("\"ok\":false"));
 
-        // Bound generation open succeeds
         let opened = take_c(claude_shield_mobile_gate_open_verified_json(
             sp.as_ptr(),
             g2,
@@ -109,7 +105,6 @@ mod suite {
         assert!(opened.contains("\"mode\":\"open\""));
         assert!(claude_shield_mobile_gate_stop());
 
-        // Space upsert + export QR + parse QR
         let upsert_payload = CString::new(
         r#"{"id":"primary","name":"主力美西","color":"jade","expected_ip":"45.77.12.34","target_tz":"America/Los_Angeles","country_code":"US"}"#,
     )

@@ -281,7 +281,13 @@ fn load_pending_tab(state: Rc<RefCell<ShellState>>, aid: u64) {
         push_chrome_state(&state.borrow());
         return;
     }
-    let existing = state.borrow().live_tabs.get(&aid).map(|l| (l.webview.clone(), l.tz_pinned));
+    let existing = {
+        let st = state.borrow();
+        match st.live_tabs.get(&aid) {
+            Some(l) => Some((l.webview.clone(), l.tz_pinned)),
+            None => None,
+        }
+    };
     if let Some((wv, true)) = existing {
         let url = state.borrow_mut().deck.tab_mut(aid).and_then(take_pending);
         if let Some(url) = url {
@@ -697,47 +703,55 @@ pub fn poll_inbox_timer(state: Rc<RefCell<ShellState>>) {
     });
 }
 
-pub fn handle_async_results(state: Rc<RefCell<ShellState>>) {
-    for item in drain_async_results() {
-        match item {
-            AsyncCoreResult::ExitVerify { epoch, exit, gate, profiles } => {
-                let action = {
-                    let mut st = state.borrow_mut();
-                    st.verify_in_flight = false;
-                    st.guard.apply_exit_check(exit, gate, profiles, epoch)
-                };
-                apply_guard_action(state.clone(), action);
-            }
-            AsyncCoreResult::Heartbeat { ready_snapshot, gate, profiles } => {
-                let (should_verify, action) = {
-                    let mut st = state.borrow_mut();
-                    st.heartbeat_in_flight = false;
-                    if !st.guard.is_ready() {
-                        let trigger = st.guard.engine_configured
-                            && st.guard.tick_recovery(gate.as_ref());
-                        (trigger, None)
-                    } else if ready_snapshot {
-                        let act = st.guard.apply_heartbeat(gate, profiles);
-                        (false, Some(act))
-                    } else {
-                        (false, None)
-                    }
-                };
-                if should_verify {
-                    run_exit_verify(state.clone());
-                } else if let Some(act) = action {
-                    apply_guard_action(state.clone(), act);
+fn open_inbox_url(state: &Rc<RefCell<ShellState>>, url: &str) {
+    if let Ok(clean) = validate_launch_url(url) {
+        state.borrow_mut().deck.open_tab(Some(clean), true);
+        materialize_active_tab(state.clone());
+    }
+}
+
+fn dispatch_async_result(state: &Rc<RefCell<ShellState>>, item: AsyncCoreResult) {
+    match item {
+        AsyncCoreResult::ExitVerify { epoch, exit, gate, profiles } => {
+            let action = {
+                let mut st = state.borrow_mut();
+                st.verify_in_flight = false;
+                st.guard.apply_exit_check(exit, gate, profiles, epoch)
+            };
+            apply_guard_action(state.clone(), action);
+        }
+        AsyncCoreResult::Heartbeat { ready_snapshot, gate, profiles } => {
+            let (should_verify, action) = {
+                let mut st = state.borrow_mut();
+                st.heartbeat_in_flight = false;
+                if !st.guard.is_ready() {
+                    let trigger = st.guard.engine_configured
+                        && st.guard.tick_recovery(gate.as_ref());
+                    (trigger, None)
+                } else if ready_snapshot {
+                    let act = st.guard.apply_heartbeat(gate, profiles);
+                    (false, Some(act))
+                } else {
+                    (false, None)
                 }
-            }
-            AsyncCoreResult::Inbox { urls } => {
-                state.borrow_mut().inbox_in_flight = false;
-                for url in urls {
-                    if let Ok(clean) = validate_launch_url(&url) {
-                        state.borrow_mut().deck.open_tab(Some(clean), true);
-                        materialize_active_tab(state.clone());
-                    }
-                }
+            };
+            if should_verify {
+                run_exit_verify(state.clone());
+            } else if let Some(act) = action {
+                apply_guard_action(state.clone(), act);
             }
         }
+        AsyncCoreResult::Inbox { urls } => {
+            state.borrow_mut().inbox_in_flight = false;
+            for url in urls {
+                open_inbox_url(state, &url);
+            }
+        }
+    }
+}
+
+pub fn handle_async_results(state: Rc<RefCell<ShellState>>) {
+    for item in drain_async_results() {
+        dispatch_async_result(&state, item);
     }
 }

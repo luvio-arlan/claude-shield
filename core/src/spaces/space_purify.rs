@@ -480,7 +480,7 @@ fn remove_dir_symlink_safe(dir: &Path, allowed_roots: &[PathBuf]) -> Result<(u64
             count = count.saturating_add(1);
         } else if child_meta.is_dir() {
             // Re-verify child remains inside allowed roots before descending.
-            let _ = SafePurifyTarget::resolve(allowed_roots, child_path.clone())?;
+            let _ = SafePurifyTarget::resolve(allowed_roots, child_path.to_path_buf())?;
             let (sub_b, sub_c) = remove_dir_symlink_safe(&child_path, allowed_roots)?;
             freed = freed.saturating_add(sub_b);
             count = count.saturating_add(sub_c);

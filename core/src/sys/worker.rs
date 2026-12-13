@@ -130,6 +130,11 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result
     Ok(Some(Ok(String::from_utf8_lossy(&buf).into_owned())))
 }
 
+fn spawn_defenses_audit(cfg: &ShieldConfig) -> tokio::task::JoinHandle<crate::guard::LocalDefenseAudit> {
+    let cfg_def = cfg.clone();
+    tokio::task::spawn_blocking(move || audit_local_defenses(&cfg_def))
+}
+
 /// Persistent single-threaded worker reading NDJSON requests on stdin and writing
 /// NDJSON responses on stdout. Keeps HTTP/2 + TLS 1.3 connection pools warm across
 /// cycles and exits cleanly when the parent process closes stdin.
@@ -199,8 +204,7 @@ pub async fn run_worker_loop() {
         let wrote = match req.cmd.as_str() {
             "telemetry" => {
                 let is_light = req.mode.as_deref() == Some("light");
-                let cfg_def = cfg.clone();
-                let defenses_task = tokio::task::spawn_blocking(move || audit_local_defenses(&cfg_def));
+                let defenses_task = spawn_defenses_audit(&cfg);
                 let net_fut = async {
                     if is_light {
                         pool.probe_light_opts(&cfg, req.reset_pool, req.skip_api).await

@@ -11,26 +11,18 @@ _MAX_ACTIVE_COMMENT_RATIO = 0.20
 _MIN_COMMENT_CHECK_LINES = 40
 
 
-def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8") if path.exists() else ""
-
-
-def _missing(text: str, tokens: tuple[str, ...]) -> list[str]:
-    return [tok for tok in tokens if tok not in text]
-
-
 def _check_gate_and_preempt_hardening(errors: list[str]) -> None:
-    gate_rs = _read(ROOT / "core" / "src" / "proxy_gate.rs")
-    vm_sw = _read(APP_SOURCES_DIR / "ShieldViewModel.swift")
-    ag_sw = _read(BROWSER_SOURCES_DIR / "AegisGuard.swift")
+    gate_rs = read_text(core_file("proxy_gate.rs"))
+    vm_sw = read_text(app_file("ShieldViewModel.swift"))
+    ag_sw = read_text(BROWSER_SOURCES_DIR / "AegisGuard.swift")
 
-    if _missing(gate_rs, ('"open_auto"', "fn try_open_auto_async(", "mode_seq")):
+    if missing_tokens(gate_rs, ('"open_auto"', "fn try_open_auto_async(", "mode_seq")):
         errors.append(fail(
             "GATE_AUTO_REOPEN_GUARDED",
             "core/src/proxy_gate.rs lacks `open_auto` / `try_open_auto_async` / `mode_seq` persistence ordering.",
             "Keep `open_auto` refusing `GateMode::Paused` and serialize `mode_seq` so delayed opens cannot override closes.",
         ))
-    if _missing(vm_sw, ('action: "open_auto"', "!self.isSystemAsleep && !self.spaceTransitionActive")):
+    if missing_tokens(vm_sw, ('action: "open_auto"', "!self.isSystemAsleep && !self.spaceTransitionActive")):
         errors.append(fail(
             "GATE_AUTO_REOPEN_GUARDED",
             "ShieldViewModel.swift auto-reopens the gate without `open_auto` or sleep/transition guards.",
@@ -43,18 +35,18 @@ def _check_gate_and_preempt_hardening(errors: list[str]) -> None:
             "Default `cutBeforeProbe` to `false` and lift automatic cuts via `AegisCore.controlGate(\"open_auto\")`.",
         ))
 
-    autopilot_rs = _read(ROOT / "core" / "src" / "autopilot.rs").split("#[cfg(test)]", 1)[0]
-    gate_ipc_rs = _read(ROOT / "core" / "src" / "gate_ipc.rs").split("#[cfg(test)]", 1)[0]
-    lifecycle_rs = _read(ROOT / "core" / "src" / "gate_lifecycle.rs")
-    main_rs = _read(ROOT / "core" / "src" / "main.rs")
-    updater_sw = _read(APP_SOURCES_DIR / "Updater.swift")
+    autopilot_rs = read_prod(core_file("autopilot.rs"))
+    gate_ipc_rs = read_prod(core_file("gate_ipc.rs"))
+    lifecycle_rs = read_text(core_file("gate_lifecycle.rs"))
+    main_rs = read_text(core_file("main.rs"))
+    updater_sw = read_text(app_file("Updater.swift"))
     sync_missing = (
-        _missing(gate_rs, ('core_version: Some(env!("CARGO_PKG_VERSION")', "trim_gate_log_in_place(", "bind_gate_tcp_with_retry(", "install_term_signal_bridge("))
-        + _missing(autopilot_rs, ("sync_core_binary(", "is_stale_gate_daemon(", "restart_stale_gate_daemon(", '"upgrade_restart"'))
-        + _missing(gate_ipc_rs, ('"未知控制指令"', 'resp.status.mode != "paused"', "fn ensure_gate_open_after_verified_exit(", "bootout_gate_launch_agent(", "wait_until_gate_stopped("))
-        + _missing(lifecycle_rs, ("fn trim_gate_log_in_place(", "fn bind_gate_tcp_with_retry(", "fn install_term_signal_bridge("))
-        + _missing(main_rs, ('chrono::Local::now().format("%Y-%m-%d %H:%M:%S")',))
-        + _missing(updater_sw, ('gate-control shutdown',))
+        missing_tokens(gate_rs, ('core_version: Some(env!("CARGO_PKG_VERSION")', "trim_gate_log_in_place(", "bind_gate_tcp_with_retry(", "install_term_signal_bridge("))
+        + missing_tokens(autopilot_rs, ("sync_core_binary(", "is_stale_gate_daemon(", "restart_stale_gate_daemon(", '"upgrade_restart"'))
+        + missing_tokens(gate_ipc_rs, ('"未知控制指令"', 'resp.status.mode != "paused"', "fn ensure_gate_open_after_verified_exit(", "bootout_gate_launch_agent(", "wait_until_gate_stopped("))
+        + missing_tokens(lifecycle_rs, ("fn trim_gate_log_in_place(", "fn bind_gate_tcp_with_retry(", "fn install_term_signal_bridge("))
+        + missing_tokens(main_rs, ('chrono::Local::now().format("%Y-%m-%d %H:%M:%S")',))
+        + missing_tokens(updater_sw, ('gate-control shutdown',))
     )
     if sync_missing:
         errors.append(fail(
@@ -64,9 +56,9 @@ def _check_gate_and_preempt_hardening(errors: list[str]) -> None:
         ))
 
     preempt_ok = (
-        '\\"superseded\\":true' in _read(ROOT / "core" / "src" / "ffi.rs")
-        and "SupersededProbeReply" in _read(APP_SOURCES_DIR / "CoreWorkerClient.swift")
-        and "case .superseded:" in _read(APP_SOURCES_DIR / "RustCoreBridge.swift")
+        '\\"superseded\\":true' in read_text(core_file("ffi.rs"))
+        and "SupersededProbeReply" in read_text(app_file("CoreWorkerClient.swift"))
+        and "case .superseded:" in read_text(app_file("RustCoreBridge.swift"))
     )
     if not preempt_ok:
         errors.append(fail(
@@ -77,16 +69,16 @@ def _check_gate_and_preempt_hardening(errors: list[str]) -> None:
 
 
 def _check_purify_and_updater_hardening(errors: list[str]) -> None:
-    exec_rs = _read(ROOT / "core" / "src" / "space_purify_exec.rs").split("#[cfg(test)]", 1)[0]
-    if _missing(exec_rs, ("try_resolve_target_profile(", "rotate_profile_store_uuid(", "stage_cli_assets(")):
+    exec_rs = read_prod(core_file("space_purify_exec.rs"))
+    if missing_tokens(exec_rs, ("try_resolve_target_profile(", "rotate_profile_store_uuid(", "stage_cli_assets(")):
         errors.append(fail(
             "PURIFY_EXPLICIT_TARGET_STRICT",
             "core/src/space_purify_exec.rs lost strict target resolution, staged CLI asset protection, or gated UUID rotation.",
             "Keep `try_resolve_target_profile`, `stage_cli_assets`, and gated `rotate_profile_store_uuid` before WebKit purge.",
         ))
 
-    updater_sw = _read(APP_SOURCES_DIR / "Updater.swift")
-    missing = _missing(updater_sw, (
+    updater_sw = read_text(app_file("Updater.swift"))
+    missing = missing_tokens(updater_sw, (
         r"\A[0-9]+(\.[0-9]+){1,3}\z",
         "lastPathComponent",
         "private static func runTool(",
@@ -103,15 +95,15 @@ def _check_purify_and_updater_hardening(errors: list[str]) -> None:
 
 
 def _check_aegis_and_bounded_io_hardening(errors: list[str]) -> None:
-    tab_sw = _read(BROWSER_SOURCES_DIR / "AegisTab.swift")
-    del_sw = _read(BROWSER_SOURCES_DIR / "AegisTabDelegates.swift")
-    if _missing(tab_sw, ("pendingIsUserInitiated", "guard canLoad || !isPrivateTarget else { return }")):
+    tab_sw = read_text(BROWSER_SOURCES_DIR / "AegisTab.swift")
+    del_sw = read_text(BROWSER_SOURCES_DIR / "AegisTabDelegates.swift")
+    if missing_tokens(tab_sw, ("pendingIsUserInitiated", "guard canLoad || !isPrivateTarget else { return }")):
         errors.append(fail(
             "AEGIS_PENDING_URL_AND_PRIVATE_DOWNLOADS",
             "browser/Sources/AegisTab.swift allows private/loopback deferral or drops user-initiated intent on pendingURL replay.",
             "Reject private/loopback targets before deferring `pendingURL` and preserve `pendingIsUserInitiated`.",
         ))
-    if _missing(del_sw, ("privateDownloadFlags", "isBodylessGET")):
+    if missing_tokens(del_sw, ("privateDownloadFlags", "isBodylessGET")):
         errors.append(fail(
             "AEGIS_PENDING_URL_AND_PRIVATE_DOWNLOADS",
             "browser/Sources/AegisTabDelegates.swift lost eager private-download tracking or bodyless-GET HTTPS upgrade guard.",
@@ -119,9 +111,9 @@ def _check_aegis_and_bounded_io_hardening(errors: list[str]) -> None:
         ))
 
     bounded_ok = (
-        "checked_add(2)" in _read(ROOT / "core" / "src" / "mihomo_ctl.rs")
-        and not _missing(_read(ROOT / "core" / "src" / "probe.rs"), ("fn read_bounded_bytes(", "fn split_primary_edge_probe("))
-        and "fn read_bounded_line" in _read(ROOT / "core" / "src" / "worker.rs")
+        "checked_add(2)" in read_text(core_file("mihomo_ctl.rs"))
+        and not missing_tokens(read_text(core_file("probe.rs")), ("fn read_bounded_bytes(", "fn split_primary_edge_probe("))
+        and "fn read_bounded_line" in read_text(core_file("worker.rs"))
     )
     if not bounded_ok:
         errors.append(fail(
@@ -132,7 +124,7 @@ def _check_aegis_and_bounded_io_hardening(errors: list[str]) -> None:
 
 
 def _comment_ratio_violation(path: Path) -> str | None:
-    lines = [ln.strip() for ln in _read(path).splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in read_text(path).splitlines() if ln.strip()]
     if len(lines) < _MIN_COMMENT_CHECK_LINES:
         return None
     comment_lines = sum(1 for ln in lines if ln.startswith("//"))
@@ -166,34 +158,38 @@ def _duration_ms(src: str, name: str) -> int | None:
     return val * 1000 if m.group(1) == "secs" else val
 
 
-def _check_probe_budget_and_transient_ui_resilience(errors: list[str]) -> None:
-    probe_rs = _read(ROOT / "core" / "src" / "probe.rs").split("#[cfg(test)]", 1)[0]
-    pool_rs = _read(ROOT / "core" / "src" / "probe_pool.rs").split("#[cfg(test)]", 1)[0]
+def _strip_line_comments(text: str) -> str:
+    return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("//"))
+
+
+def _check_probe_budgets_and_split_egress(errors: list[str]) -> None:
+    probe_rs = read_prod(core_file("probe.rs"))
     ka_ms = _duration_ms(probe_rs, "HTTP2_KEEPALIVE_TIMEOUT")
     att_ms = _duration_ms(probe_rs, "LIVE_TRACE_ATTEMPT_BUDGET")
     tot_ms = _duration_ms(probe_rs, "LIVE_TRACE_TOTAL_BUDGET")
-    budgets_ok = (
-        ka_ms is not None and att_ms is not None and tot_ms is not None
-        and ka_ms < att_ms and att_ms * 2 <= tot_ms
-        and "live_trace_attempt_timeout(" in probe_rs
-        and "fn fetch_trace_body(" in probe_rs
-    )
+    budgets_ok = all((
+        ka_ms is not None,
+        att_ms is not None,
+        tot_ms is not None,
+        (ka_ms or 0) < (att_ms or 0),
+        (att_ms or 0) * 2 <= (tot_ms or 0),
+        has_all(probe_rs, "live_trace_attempt_timeout(", "fn fetch_trace_body("),
+    ))
     if not budgets_ok:
         errors.append(fail(
             "PROBE_BUDGET_AND_TRANSIENT_UI_RESILIENCE",
             f"core/src/probe.rs trace timeouts risk starving fallback URLs (keepalive={ka_ms}ms, attempt={att_ms}ms, total={tot_ms}ms).",
             "Keep HTTP2_KEEPALIVE_TIMEOUT < LIVE_TRACE_ATTEMPT_BUDGET and 2 * LIVE_TRACE_ATTEMPT_BUDGET <= LIVE_TRACE_TOTAL_BUDGET, enforced via `fetch_trace_body` + `live_trace_attempt_timeout`.",
         ))
+    _check_split_egress_and_backend_errors(probe_rs, errors)
 
-    sup_rs = _read(ROOT / "core" / "src" / "gate_supervisor.rs").split("#[cfg(test)]", 1)[0]
-    gate_rs = _read(ROOT / "core" / "src" / "proxy_gate.rs").split("#[cfg(test)]", 1)[0]
-    probe_code = "\n".join(ln for ln in probe_rs.splitlines() if not ln.lstrip().startswith("//"))
-    sup_code = "\n".join(ln for ln in sup_rs.splitlines() if not ln.lstrip().startswith("//"))
-    split_bad = [
-        bad for bad in ("www.cloudflare.com", "api.ipify.org", "ifconfig.me")
-        if bad in probe_code or bad in sup_code
-    ]
-    if split_bad or _missing(probe_code, ('"https://claude.ai/cdn-cgi/trace"', '"https://claude.com/cdn-cgi/trace"')):
+
+def _check_split_egress_and_backend_errors(probe_rs: str, errors: list[str]) -> None:
+    sup_code = _strip_line_comments(read_prod(core_file("gate_supervisor.rs")))
+    probe_code = _strip_line_comments(probe_rs)
+    combined = probe_code + "\n" + sup_code
+    split_bad = [b for b in ("www.cloudflare.com", "api.ipify.org", "ifconfig.me") if b in combined]
+    if split_bad or missing_tokens(probe_code, ('"https://claude.ai/cdn-cgi/trace"', '"https://claude.com/cdn-cgi/trace"')):
         errors.append(fail(
             "SPLIT_EGRESS_SAFE_LIVE_TRACE",
             f"core/src/probe.rs or gate_supervisor.rs falls back to non-Claude third-party IP echo hosts ({split_bad}), causing false `ip_drift` kills on split-egress nodes.",
@@ -201,6 +197,7 @@ def _check_probe_budget_and_transient_ui_resilience(errors: list[str]) -> None:
         ))
 
     err_fn = sup_code.split("fn is_local_backend_connect_error(", 1)[-1].split("\n}", 1)[0]
+    gate_rs = read_prod(core_file("proxy_gate.rs"))
     if "上游代理提前关闭连接" in err_fn or "supervisor_wake().notify_one()" not in gate_rs:
         errors.append(fail(
             "BACKEND_CONNECT_ERROR_LOCAL_ONLY",
@@ -208,26 +205,28 @@ def _check_probe_budget_and_transient_ui_resilience(errors: list[str]) -> None:
             "Match only local loopback connect failures (`无法连接上游代理` / `上游代理连接超时`) in `is_local_backend_connect_error` and wake `supervisor_wake().notify_one()` on CONNECT EOF.",
         ))
 
+
+def _check_probe_budget_and_transient_ui_resilience(errors: list[str]) -> None:
+    _check_probe_budgets_and_split_egress(errors)
+    pool_rs = read_prod(core_file("probe_pool.rs"))
     cycle_body = pool_rs.split("fn run_telemetry_cycle", 1)[-1]
-    if _missing(cycle_body, ("self.rebuild_proxy_client(", "self.rebuild_direct_client(")) or cycle_body.count("LiveTraceBudget::FRESH_RETRY") < 2:
+    if missing_tokens(cycle_body, ("self.rebuild_proxy_client(", "self.rebuild_direct_client(")) or cycle_body.count("LiveTraceBudget::FRESH_RETRY") < 2:
         errors.append(fail(
             "PROBE_BUDGET_AND_TRANSIENT_UI_RESILIENCE",
             "core/src/probe_pool.rs no longer evicts failed channel clients or self-heals warm sockets via `LiveTraceBudget::FRESH_RETRY`.",
             "Rebuild failed proxy/direct clients immediately in `run_telemetry_cycle` and run one bounded fresh-socket retry on warm channels before returning `unreachable`.",
         ))
 
-    vm_sw = _read(APP_SOURCES_DIR / "ShieldViewModel.swift")
-    net_sw = _read(APP_SOURCES_DIR / "ShieldNetworkState.swift")
-    app_sw = _read(APP_SOURCES_DIR / "AppDelegate.swift")
-    theme_sw = _read(APP_SOURCES_DIR / "ThemeAndComponents.swift")
-    apply_body = vm_sw.split("private func applyTelemetryResult(", 1)[-1]
-    unsafe_tail = apply_body.split("if result.isSafe {", 1)[-1]
-    unsafe_tail = unsafe_tail.split("\n            return\n        }", 1)[-1]
+    vm_sw = read_text(app_file("ShieldViewModel.swift"))
+    net_sw = read_text(app_file("ShieldNetworkState.swift"))
+    app_sw = read_text(app_file("AppDelegate.swift"))
+    theme_sw = read_text(app_file("ThemeAndComponents.swift"))
+    unsafe_tail = vm_sw.split("private func applyTelemetryResult(", 1)[-1].split("if result.isSafe {", 1)[-1].split("\n            return\n        }", 1)[-1]
     handle_idx = unsafe_tail.find("self.handleUnsafeTelemetry(result)")
     status_idx = unsafe_tail.rfind("self.onStatusChange?(result, self.purity)")
     ui_ok = (
-        handle_idx != -1 and status_idx != -1 and handle_idx < status_idx
-        and not _missing(net_sw, ("if !gateAlreadyClosed {", "isRetryingTransientProbe = true"))
+        0 <= handle_idx < status_idx
+        and has_all(net_sw, "if !gateAlreadyClosed {", "isRetryingTransientProbe = true")
         and "viewModel.isRetryingTransientProbe" in app_sw
         and "isRetryingTransientProbe" in theme_sw
     )
@@ -240,42 +239,41 @@ def _check_probe_budget_and_transient_ui_resilience(errors: list[str]) -> None:
 
 
 def _check_v52_security_invariants(errors: list[str]) -> None:
-    purify_rs = _read(ROOT / "core" / "src" / "space_purify.rs").split("#[cfg(test)]", 1)[0]
+    purify_rs = read_prod(core_file("space_purify.rs"))
     if "roots.push(cfg.home_dir.clone())" in purify_rs or "canon_parent" not in purify_rs:
         errors.append(fail(
             "PURIFY_PRIMARY_ROOTS_TIGHT",
             "core/src/space_purify.rs exposes broad home_dir root or lacks parent-only symlink resolution.",
             "Keep explicit leaf roots for primary space and resolve via `canon_parent.join(file_name)` without following leaf symlinks.",
         ))
-    live_watch = _read(APP_SOURCES_DIR / "LiveExitWatch.swift")
-    if "class GateControlQueue" not in live_watch or "generation" not in live_watch:
+    live_watch = read_text(app_file("LiveExitWatch.swift"))
+    if not has_all(live_watch, "class GateControlQueue", "generation"):
         errors.append(fail(
             "GATE_CONTROL_QUEUE_SERIAL",
             "app/Sources/LiveExitWatch.swift lost serialized `GateControlQueue` with monotonic generation.",
             "Keep FIFO `GateControlQueue` so `open`/`open_auto` cannot race ahead of newer `trip`/`freeze`/`pause` commands.",
         ))
-    http_single = _read(ROOT / "core" / "src" / "http_single.rs").rsplit("#[cfg(test)]", 1)[0]
-    gate_policy = _read(ROOT / "core" / "src" / "gate_policy.rs").rsplit("#[cfg(test)]", 1)[0]
-    if "is_ascii_digit" not in http_single or "host_header.is_some()" not in gate_policy or "!h_host.eq_ignore_ascii_case(&u_host)" not in gate_policy:
+    http_single = read_text(core_file("http_single.rs")).rsplit("#[cfg(test)]", 1)[0]
+    gate_policy = read_text(core_file("gate_policy.rs")).rsplit("#[cfg(test)]", 1)[0]
+    if "is_ascii_digit" not in http_single or not has_all(gate_policy, "host_header.is_some()", "!h_host.eq_ignore_ascii_case(&u_host)"):
         errors.append(fail(
             "HTTP_HEADER_SMUGGLING_BLOCKED",
             "core/src/http_single.rs or gate_policy.rs lost strict ASCII-digit Content-Length or duplicate/conflicting Host rejection.",
             "Reject bare CR/LF, signed Content-Length, and duplicate/conflicting Host headers in core/src/http_single.rs & gate_policy.rs.",
         ))
-    router_sw = _read(APP_SOURCES_DIR / "SystemURLRouter.swift")
-    app_del_sw = _read(APP_SOURCES_DIR / "AppDelegate.swift")
-    toolchain_sh = _read(TOOLCHAIN_SH)
-    shield_plist = toolchain_sh.split("write_shield_info_plist()", 1)[-1].split("assemble_aegis_bundle()", 1)[0]
-    if (
-        "static func routeTarget(" not in router_sw
-        or "isClaudeDesktop(" not in router_sw
-        or "openInAegisExplicitly(" not in router_sw
-        or "extractHTTPURLs(from pasteboard:" not in router_sw
-        or "NSApp.servicesProvider = self" not in app_del_sw
-        or "@objc func openURLInAegis(" not in app_del_sw
-        or "<key>NSServices</key>" not in shield_plist
-        or "<string>openURLInAegis</string>" not in shield_plist
-    ):
+    _check_explicit_aegis_routing(errors)
+
+
+def _check_explicit_aegis_routing(errors: list[str]) -> None:
+    router_sw = read_text(app_file("SystemURLRouter.swift"))
+    app_del_sw = read_text(app_file("AppDelegate.swift"))
+    shield_plist = read_text(TOOLCHAIN_SH).split("write_shield_info_plist()", 1)[-1].split("assemble_aegis_bundle()", 1)[0]
+    ok = (
+        has_all(router_sw, "static func routeTarget(", "isClaudeDesktop(", "openInAegisExplicitly(", "extractHTTPURLs(from pasteboard:")
+        and has_all(app_del_sw, "NSApp.servicesProvider = self", "@objc func openURLInAegis(")
+        and has_all(shield_plist, "<key>NSServices</key>", "<string>openURLInAegis</string>")
+    )
+    if not ok:
         errors.append(fail(
             "EXPLICIT_AEGIS_URL_ROUTING_AND_SERVICES",
             "macOS URL router lost explicit Aegis routing (`!isDefaultBrowser` / browser / Claude Desktop handoff / Option-click) or `NSServices` `openURLInAegis` wiring.",

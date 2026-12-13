@@ -81,6 +81,14 @@ pub(crate) fn is_phase2_cacheable(intel: &CachedPhase2Intel) -> bool {
     fraud_hits >= min_hits
 }
 
+fn evict_oldest_intel_entry(map: &mut HashMap<String, CachedPhase2Intel>) -> bool {
+    let oldest = map.iter().min_by_key(|(_, v)| v.cached_at).map(|(k, _)| k.to_owned());
+    match oldest {
+        Some(k) => map.remove(&k).is_some(),
+        None => false,
+    }
+}
+
 pub(crate) fn put_cached_phase2_intel(exit_ip: &str, entry: CachedPhase2Intel) {
     const MAX_INTEL_CACHE: usize = 32;
     if let Ok(mut g) = intel_cache().lock() {
@@ -88,15 +96,8 @@ pub(crate) fn put_cached_phase2_intel(exit_ip: &str, entry: CachedPhase2Intel) {
             g.retain(|_, v| v.cached_at.elapsed() < INTEL_CACHE_TTL);
         }
         while g.len() >= MAX_INTEL_CACHE {
-            let oldest = g
-                .iter()
-                .min_by_key(|(_, v)| v.cached_at)
-                .map(|(k, _)| k.clone());
-            match oldest {
-                Some(k) => {
-                    g.remove(&k);
-                }
-                None => break,
+            if !evict_oldest_intel_entry(&mut g) {
+                break;
             }
         }
         g.insert(exit_ip.to_string(), entry);

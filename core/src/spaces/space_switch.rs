@@ -304,7 +304,7 @@ pub fn verify_active_exit(base_cfg: &ShieldConfig, budget: Duration) -> (bool, O
     let mut pool = crate::probe_pool::ProbePool::new(&fresh0);
     let mut first = true;
     loop {
-        let cfg = ShieldConfig::from_home(base_cfg.home_dir.clone());
+        let cfg = ShieldConfig::from_home(base_cfg.home_dir.to_path_buf());
         let left = deadline.saturating_duration_since(Instant::now());
         let reset = !first;
         first = false;
@@ -314,10 +314,11 @@ pub fn verify_active_exit(base_cfg: &ShieldConfig, budget: Duration) -> (bool, O
                 .ok()
         });
         if let Some((p, t, e)) = probes {
-            if p.reachable {
-                observed = Some(p.ip.clone());
-            }
+            let p_reachable = p.reachable;
             let gate = crate::evaluate_gate_with_probes(&cfg, p, t, e, 0);
+            if p_reachable {
+                observed = Some(gate.proxy_ip.to_owned());
+            }
             if gate.ok {
                 crate::exit_lease::sync_verified_exit_lease_from_gate(&cfg, &gate);
                 return (true, observed);

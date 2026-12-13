@@ -273,12 +273,12 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
         residuals.push(PurifyResidual { category: "verify".into(), label: profile.name.clone(),
             reason: post_scan.headline.clone(), hint: "请检查身份空间配置".into() });
     }
-    for cat in &post_scan.categories {
-        for item in &cat.items {
+    for cat in post_scan.categories {
+        for item in cat.items {
             if !residuals.iter().any(|r| r.label == item.label) {
                 residuals.push(PurifyResidual {
-                    category: cat.id.clone(),
-                    label: item.label.clone(),
+                    category: cat.id.to_owned(),
+                    label: item.label,
                     reason: "二次复检时仍检测到该残留项".to_string(),
                     hint: residual_hint(&cat.id),
                 });
@@ -436,7 +436,7 @@ fn purify_desktop(
         if fs::symlink_metadata(&path).is_err() {
             continue;
         }
-        match SafePurifyTarget::resolve(allowed_roots, path.clone())
+        match SafePurifyTarget::resolve(allowed_roots, path.to_path_buf())
             .and_then(|t| t.remove_safely())
         {
             Ok((b, c)) => {
@@ -505,7 +505,7 @@ fn purify_cli_and_keychain(
         if fs::symlink_metadata(&path).is_err() {
             continue;
         }
-        match SafePurifyTarget::resolve(allowed_roots, path.clone())
+        match SafePurifyTarget::resolve(allowed_roots, path.to_path_buf())
             .and_then(|t| t.remove_safely())
         {
             Ok((b, c)) => {

@@ -12,27 +12,30 @@ if [[ -x "${HOME}/.cargo/bin/cargo" && "$(command -v cargo)" != "${HOME}/.cargo/
 fi
 TOOLCHAIN_ARCH="$(uname -m)"
 CORE_STATICLIB="${TOOLCHAIN_ROOT}/core/target/release/libclaude_shield_core.a"
-CORE_HEADER="${TOOLCHAIN_ROOT}/app/Sources/ClaudeShieldCore.h"
+CORE_HEADER="${TOOLCHAIN_ROOT}/app/Sources/Shell/ClaudeShieldCore.h"
 
 SHIELD_MIN_MACOS="13.0"
 AEGIS_MIN_MACOS="14.0"
 SHIELD_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework Network -framework QuartzCore -framework Security -framework SystemConfiguration -framework IOKit -framework UserNotifications)
 AEGIS_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework WebKit -framework Network)
 # SwiftUI-only files compiled verbatim into BOTH apps.
-AEGIS_SHARED_SOURCES=("app/Sources/ShieldPalette.swift" "app/Sources/ShieldPrimitives.swift" "app/Sources/ShieldButtons.swift" "app/Sources/AegisEmblem.swift")
+AEGIS_SHARED_SOURCES=("app/Sources/Design/ShieldPalette.swift" "app/Sources/Design/ShieldPrimitives.swift" "app/Sources/Design/ShieldButtons.swift" "app/Sources/Design/AegisEmblem.swift")
 AEGIS_BUNDLE_ID="com.local.claude.shield.aegis"
 
 # shield_swiftc -typecheck | shield_swiftc -O -o <out>   (links the Rust staticlib when -o is given)
 shield_swiftc() {
-  local link=() extra=()
+  local link=() extra=() sources=() src
   [[ " $* " == *" -O "* ]] && extra+=(-whole-module-optimization)
   if [[ " $* " == *" -o "* ]]; then
     link=("${CORE_STATICLIB}")
     extra+=(-Xlinker -dead_strip)
   fi
+  while IFS= read -r src; do
+    sources+=("${src}")
+  done < <(find "${TOOLCHAIN_ROOT}/app/Sources" -name '*.swift' | sort)
   swiftc "$@" ${extra[@]+"${extra[@]}"} -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
     -import-objc-header "${CORE_HEADER}" "${SHIELD_FRAMEWORKS[@]}" \
-    "${TOOLCHAIN_ROOT}/app/Sources/"*.swift ${link[@]+"${link[@]}"}
+    "${sources[@]}" ${link[@]+"${link[@]}"}
 }
 
 # aegis_swiftc -typecheck | aegis_swiftc -O -o <out>

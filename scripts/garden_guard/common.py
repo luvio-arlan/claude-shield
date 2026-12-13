@@ -11,14 +11,38 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 APP_SOURCES_DIR = ROOT / "app" / "Sources"
 BROWSER_SOURCES_DIR = ROOT / "browser" / "Sources"
-MODELS_SWIFT = APP_SOURCES_DIR / "Models.swift"
+CORE_SRC_DIR = ROOT / "core" / "src"
 CARGO_TOML = ROOT / "core" / "Cargo.toml"
 BUILD_SH = ROOT / "scripts" / "build-release.sh"
 CHECK_SH = ROOT / "scripts" / "check.sh"
 INSTALL_SH = ROOT / "scripts" / "install.sh"
 DEV_RELOAD_SH = ROOT / "scripts" / "dev-reload.sh"
 TOOLCHAIN_SH = ROOT / "scripts" / "toolchain.sh"
-FFI_HEADER = APP_SOURCES_DIR / "ClaudeShieldCore.h"
+
+
+def app_file(name: str) -> pathlib.Path:
+    direct = APP_SOURCES_DIR / name
+    if direct.exists():
+        return direct
+    for match in sorted(APP_SOURCES_DIR.rglob(name)):
+        if match.is_file():
+            return match
+    return direct
+
+
+def core_file(name: str) -> pathlib.Path:
+    direct = CORE_SRC_DIR / name
+    if direct.exists() or "/" in name:
+        return direct
+    for match in sorted(CORE_SRC_DIR.rglob(name)):
+        rel_parts = match.relative_to(CORE_SRC_DIR).parts
+        if match.is_file() and rel_parts[0] not in ("mobile", "platform"):
+            return match
+    return direct
+
+
+MODELS_SWIFT = app_file("Models.swift")
+FFI_HEADER = app_file("ClaudeShieldCore.h")
 
 # Zero ratchet debt: every source file in app/Sources, browser/Sources and core/src must stay <= 800 lines.
 LINE_RATCHET: dict[str, int] = {}
@@ -29,12 +53,45 @@ def fail(code: str, message: str, fix: str) -> str:
     return f"[{code}] {message}\n  -> Fix: {fix}"
 
 
+def read_text(path: pathlib.Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8") if path.exists() else ""
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def read_prod(path: pathlib.Path) -> str:
+    return read_text(path).split("#[cfg(test)]", 1)[0]
+
+
+def has_all(text: str, *needles: str) -> bool:
+    return all(n in text for n in needles)
+
+
+def has_any(text: str, *needles: str) -> bool:
+    return any(n in text for n in needles)
+
+
+def missing_tokens(text: str, tokens: tuple[str, ...]) -> list[str]:
+    return [tok for tok in tokens if tok not in text]
+
+
+def check_invariants(
+    errors: list[str],
+    checks: list[tuple[str, bool, str]] | tuple[tuple[str, bool, str], ...],
+    label: str = "Invariant",
+) -> None:
+    for code, ok, fix in checks:
+        if not ok:
+            errors.append(fail(code, f"{label} `{code}` is violated.", fix))
+
+
 def swift_files() -> list[pathlib.Path]:
-    return sorted(APP_SOURCES_DIR.glob("*.swift"))
+    return sorted(APP_SOURCES_DIR.rglob("*.swift"))
 
 
 def browser_swift_files() -> list[pathlib.Path]:
-    return sorted(BROWSER_SOURCES_DIR.glob("*.swift"))
+    return sorted(BROWSER_SOURCES_DIR.rglob("*.swift"))
 
 
 def rust_files() -> list[pathlib.Path]:

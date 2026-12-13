@@ -325,7 +325,7 @@ pub fn decide_driver(chain: &[Ancestor]) -> Option<String> {
         match a {
             Ancestor::Transparent => continue,
             Ancestor::Human | Ancestor::ClaudeDesktop => return None,
-            Ancestor::Driver(name) => return Some(name.clone()),
+            Ancestor::Driver(name) => return Some(name.to_owned()),
         }
     }
     // Running out of chain (empty / unreadable / depth limit) proves nothing.
@@ -699,7 +699,12 @@ fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsa
                 }
             }
         }
-        st.cursors.insert(path.clone(), start + last_nl as u64 + 1);
+        let next_pos = start + last_nl as u64 + 1;
+        if let Some(cur) = st.cursors.get_mut(path.as_path()) {
+            *cur = next_pos;
+        } else {
+            st.cursors.insert(path.to_path_buf(), next_pos);
+        }
     }
     st.messages.retain(|_, (ts, _, _)| *ts <= now + 60 && now - *ts <= BURST_WINDOW_SECS);
     let live: std::collections::HashSet<&PathBuf> = files.iter().map(|(p, _)| p).collect();

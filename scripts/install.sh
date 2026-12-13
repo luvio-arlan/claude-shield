@@ -65,7 +65,7 @@ rm -rf "/Applications/Claude Safe.app" "/Applications/Claude Guard.app"
 
 # 2. Build Unified Native SwiftUI App + Embed Rust Core Binary
 SHIELD_APP="/Applications/Claude Shield.app"
-if command -v swiftc >/dev/null 2>&1 && compgen -G "${REPO_ROOT}/app/Sources/*.swift" >/dev/null; then
+if command -v swiftc >/dev/null 2>&1 && [[ -n "$(find "${REPO_ROOT}/app/Sources" -name '*.swift' -print -quit 2>/dev/null)" ]]; then
   STAGE="$(mktemp -d "${TMPDIR:-/tmp}/claude-shield-install.XXXXXX")"
   trap 'rm -rf "${STAGE}"' EXIT
   echo "🦅 Assembling Claude Shield.app + embedded Aegis.app (static Rust FFI, signed)..."

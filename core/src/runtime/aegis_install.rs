@@ -288,15 +288,15 @@ pub fn sync_aegis_bundle(cfg: &ShieldConfig, src: &Path) -> Result<Option<PathBu
         return Ok(None);
     }
     // Keep the user's chosen location when Aegis already lives in ~/Applications.
-    let targets: Vec<&PathBuf> = if user_dst.exists() && !system_dst.exists() {
-        vec![&user_dst]
+    let targets: Vec<PathBuf> = if user_dst.exists() && !system_dst.exists() {
+        vec![user_dst]
     } else {
-        vec![&system_dst, &user_dst]
+        vec![system_dst, user_dst]
     };
     let mut last_err = String::new();
     for dst in targets {
-        match install_into(src, dst) {
-            Ok(()) => return Ok(Some(dst.clone())),
+        match install_into(src, &dst) {
+            Ok(()) => return Ok(Some(dst)),
             Err(e) => last_err = e,
         }
     }

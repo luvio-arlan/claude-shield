@@ -196,8 +196,8 @@ fn capture_backend_snapshot(
     let info = ProxyBackendInfo {
         upstream_port,
         pid: listener.as_ref().map(|l| l.pid),
-        process: listener.as_ref().map(|l| l.process.clone()),
-        mihomo_mode: mihomo_state.map(|s| s.mode.clone()),
+        process: listener.as_ref().map(|l| l.process.to_owned()),
+        mihomo_mode: mihomo_state.map(|s| s.mode.to_owned()),
         selected_node: mihomo_state.and_then(|s| format_selected_node(s, bound_group)),
     };
     (info, listener)
@@ -299,7 +299,7 @@ pub async fn verify_exit_for_restore(
         capture_backend_snapshot(upstream_port, m_clone.as_ref(), bg.as_deref())
     })
     .await
-    .unwrap_or_else(|_| (port_only_backend(upstream_port, mihomo_state.as_ref().map(|s| s.mode.clone())), None));
+    .unwrap_or_else(|_| (port_only_backend(upstream_port, mihomo_state.as_ref().map(|s| s.mode.to_owned())), None));
 
     let fail = |reason: &'static str, observed: Option<String>, exp: Option<String>, msg: String| {
         Err(Box::new(ExitVerifyFailure { reason, observed_exit_ip: observed, expected_ip: exp, backend: backend.clone(), message: msg }))
@@ -486,6 +486,19 @@ async fn trip_from_supervisor(
     rt.event_notify().notify_one();
 }
 
+type SupervisorSample = (Option<String>, BTreeMap<String, Vec<Ipv4Addr>>, Option<mihomo_ctl::MihomoControlState>, ProxyBackendInfo, Option<BackendListenerIdentity>);
+
+async fn sample_supervisor_state(verifier: &Arc<GateVerifierConfig>, upstream_port: u16, active_tunnels: usize) -> SupervisorSample {
+    let (ctl_override, v_utun) = (verifier.mihomo_override.clone(), Arc::clone(verifier));
+    tokio::task::spawn_blocking(move || {
+        let cfg_snap = v_utun.fresh_config();
+        let (bg_snap, utun) = (active_profile(&cfg_snap).mihomo_group, v_utun.snapshot_utun());
+        let m = mihomo_ctl::fetch_control_state(&cfg_snap, ctl_override.as_ref(), active_tunnels > 0);
+        let (info, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
+        (bg_snap, utun, m, info, listener)
+    }).await.unwrap_or_else(|_| (None, BTreeMap::new(), None, port_only_backend(upstream_port, None), None))
+}
+
 /// Spawn the event-driven fail-closed supervisor inside `gate-daemon`.
 pub fn spawn_gate_supervisor(
     rt: Arc<GateRuntime>,
@@ -519,23 +532,8 @@ pub fn spawn_gate_supervisor(
             }
 
             let active_tunnels = rt.status_brief().active_tunnels;
-            let ctl_override = verifier.mihomo_override.clone();
-            let v_utun = Arc::clone(&verifier);
             let (bound_group, cur_utun, mihomo_state, backend_info, cur_listener) =
-                tokio::task::spawn_blocking(move || {
-                    let cfg_snap = v_utun.fresh_config();
-                    let bg_snap = active_profile(&cfg_snap).mihomo_group;
-                    let utun = v_utun.snapshot_utun();
-                    let m = mihomo_ctl::fetch_control_state(
-                        &cfg_snap,
-                        ctl_override.as_ref(),
-                        active_tunnels > 0,
-                    );
-                    let (info, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
-                    (bg_snap, utun, m, info, listener)
-                })
-                .await
-                .unwrap_or_else(|_| (None, BTreeMap::new(), None, port_only_backend(upstream_port, None), None));
+                sample_supervisor_state(&verifier, upstream_port, active_tunnels).await;
 
             if let Some(ref state) = mihomo_state {
                 let prev_m = baseline.as_ref().and_then(|b| b.mihomo.as_ref());
@@ -589,7 +587,7 @@ pub fn spawn_gate_supervisor(
                     p.watch_pid(cur_listener.as_ref().map(|l| l.pid));
                 }
                 let mihomo_base = mihomo_state.as_ref().map(|s| MihomoBaseline {
-                    mode: s.mode.clone(),
+                    mode: s.mode.to_owned(),
                     chain: active_mihomo_chain(s, bound_group.as_deref()),
                 });
                 baseline = Some(OpenBaseline {

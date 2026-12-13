@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from .common import ROOT, APP_SOURCES_DIR, fail
+from .common import ROOT, app_file, fail
 
 _RGB_RE = re.compile(r"Color\(red:\s*([\d.]+),\s*green:\s*([\d.]+),\s*blue:\s*([\d.]+)\)")
 _CSS_RGB_RE = re.compile(r"rgb\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)")
@@ -161,7 +161,7 @@ def _check_design_token_parity(errors: list[str]) -> None:
                            "Maintain design/tokens.json as the canonical macOS + Windows token source."))
         return
     tokens = json.loads(tok_path.read_text(encoding="utf-8"))
-    swift = (APP_SOURCES_DIR / "ShieldPalette.swift").read_text(encoding="utf-8")
+    swift = app_file("ShieldPalette.swift").read_text(encoding="utf-8")
     css = (ROOT / "windows/app/src/styles/tokens.css").read_text(encoding="utf-8")
     media_marker, explicit_marker = "@media (prefers-color-scheme: dark)", ':root[data-theme="dark"]'
     if media_marker not in css or explicit_marker not in css:
@@ -180,60 +180,87 @@ def _check_design_token_parity(errors: list[str]) -> None:
     _check_palette_parity(tokens, swift, light_vars, explicit_dark_vars, errors)
 
     sw = tokens["layout"]["sidebarWidth"]
-    dash_swift = (APP_SOURCES_DIR / "DashboardView.swift").read_text(encoding="utf-8")
+    dash_swift = app_file("DashboardView.swift").read_text(encoding="utf-8")
     dash_ts = (ROOT / "windows/app/src/components/console/DashboardConsoleView.tsx").read_text(encoding="utf-8")
     if f".frame(width: {sw})" not in dash_swift or f"w-[{sw}px]" not in dash_ts:
         errors.append(fail("DESIGN_TOKEN_PARITY", f"Console sidebar width drifted from {sw}px.",
                            "Keep macOS DashboardView.swift and Windows DashboardConsoleView.tsx aligned with design/tokens.json."))
 
 
-def check_desktop_visuals(errors: list[str]) -> None:
-    _check_design_token_parity(errors)
-    win = ROOT / "windows/app/src"
-    mac = (APP_SOURCES_DIR / "GuardianRankCatalog.swift").read_text(encoding="utf-8")
-    ts = (win / "state/guardianCatalog.ts").read_text(encoding="utf-8")
+def _extract_catalog_values(text: str, key: str) -> list[str]:
+    pattern = rf'\b{key}:\s*(?:"([^"]+)"|(\d+))'
+    return [s or n for s, n in re.findall(pattern, text)]
+
+
+def _check_nine_scenes_catalog(mac: str, ts: str, errors: list[str]) -> None:
     for key in ("level", "title", "minPower", "inscription", "editionName", "soundName", "lightName"):
-        pattern = rf'\b{key}:\s*(?:"([^"]+)"|(\d+))'
-        def values(text):
-            return [s or n for s, n in re.findall(pattern, text)]
-        left, right = values(mac), values(ts)
-        if key == "lightName":
-            left = re.findall(r'"([^"]+)"', mac.partition("var lightName:")[2].partition("}")[0])
-        if len(left) != 9 or left != right or len(set(left)) != 9:
+        left = (
+            re.findall(r'"([^"]+)"', mac.partition("var lightName:")[2].partition("}")[0])
+            if key == "lightName"
+            else _extract_catalog_values(mac, key)
+        )
+        right = _extract_catalog_values(ts, key)
+        if not all((len(left) == 9, left == right, len(set(left)) == 9)):
             errors.append(fail("NINE_SCENES", f"Missing, repeated or unequal {key} in the desktop catalogs.",
                                "Match each edition in GuardianRankCatalog.swift and guardianCatalog.ts."))
         if key == "inscription" and any(not re.fullmatch(r'[^，]{5}，[^，]{5}', s) for s in left):
             errors.append(fail("CARD_VERSE", "The two-line card poem will not fit.", "Use two five-character lines joined with ，."))
         if key == "minPower" and left != ["0", "40", "100", "200", "350", "550", "800", "1200", "1800"]:
             errors.append(fail("CARD_PROGRESS", "Existing unlock thresholds changed.", "Preserve the rolling 30-day progression."))
+
+
+def _is_valid_guardian_jpeg(data: bytes, seen: set[bytes]) -> bool:
+    # SOF0/2 stores height and width after length and precision.
+    frame = re.search(rb'\xff[\xc0\xc2]..\x08(.{4})', data, re.S)
+    return (
+        data.startswith(b'\xff\xd8')
+        and data.endswith(b'\xff\xd9')
+        and frame is not None
+        and frame[1] == b'\x02\x80\x04\x00'
+        and data not in seen
+    )
+
+
+def _check_guardian_art_and_budgets(errors: list[str]) -> None:
     assets = ROOT / "assets/guardian"
-    faces = set()
+    faces: set[bytes] = set()
     guardian_bytes = 0
     for level in range(1, 10):
         path = assets / f"scene-{level}.jpg"
         data = path.read_bytes() if path.is_file() else b""
         guardian_bytes += len(data)
-        # SOF0/2 stores height and width after length and precision.
-        frame = re.search(rb'\xff[\xc0\xc2]..\x08(.{4})', data, re.S)
-        if (not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9') or
-                not frame or frame[1] != b'\x02\x80\x04\x00' or data in faces):
+        if not _is_valid_guardian_jpeg(data, faces):
             errors.append(fail("CARD_ART", f"Invalid or duplicate {path.name}.", "Export a unique 1024 × 640 JPEG for each level."))
         faces.add(data)
+    _check_asset_budgets(guardian_bytes, errors)
+
+
+def _check_asset_budgets(guardian_bytes: int, errors: list[str]) -> None:
     budget_path = ROOT / "perf/budget.json"
-    if budget_path.is_file():
-        asset_limits = json.loads(budget_path.read_text(encoding="utf-8")).get("assets", {})
-        max_guard_kb = asset_limits.get("guardian_assets_total_kb", 1300)
-        if guardian_bytes / 1024.0 > max_guard_kb:
-            errors.append(fail("PERF_ASSET_BUDGET",
-                               f"Guardian artwork total is {guardian_bytes / 1024.0:.1f} KB (budget <= {max_guard_kb} KB).",
-                               "Re-encode scene-1..9.jpg cleanly within perf/budget.json."))
-        icon_bytes = sum(p.stat().st_size for p in (ROOT / "assets").glob("*.png") if p.is_file())
-        max_icon_kb = asset_limits.get("app_icons_total_kb", 800)
-        if icon_bytes / 1024.0 > max_icon_kb:
-            errors.append(fail("PERF_ASSET_BUDGET",
-                               f"App PNG icons total is {icon_bytes / 1024.0:.1f} KB (budget <= {max_icon_kb} KB).",
-                               "Losslessly compress assets/*.png within perf/budget.json."))
-    nav = (APP_SOURCES_DIR / "DashboardState.swift").read_text(encoding="utf-8").partition("enum ShieldDashboardSection")[2]
+    if not budget_path.is_file():
+        return
+    asset_limits = json.loads(budget_path.read_text(encoding="utf-8")).get("assets", {})
+    max_guard_kb = asset_limits.get("guardian_assets_total_kb", 1300)
+    if guardian_bytes / 1024.0 > max_guard_kb:
+        errors.append(fail("PERF_ASSET_BUDGET",
+                           f"Guardian artwork total is {guardian_bytes / 1024.0:.1f} KB (budget <= {max_guard_kb} KB).",
+                           "Re-encode scene-1..9.jpg cleanly within perf/budget.json."))
+    icon_bytes = sum(p.stat().st_size for p in (ROOT / "assets").glob("*.png") if p.is_file())
+    max_icon_kb = asset_limits.get("app_icons_total_kb", 800)
+    if icon_bytes / 1024.0 > max_icon_kb:
+        errors.append(fail("PERF_ASSET_BUDGET",
+                           f"App PNG icons total is {icon_bytes / 1024.0:.1f} KB (budget <= {max_icon_kb} KB).",
+                           "Losslessly compress assets/*.png within perf/budget.json."))
+
+
+def check_desktop_visuals(errors: list[str]) -> None:
+    _check_design_token_parity(errors)
+    win = ROOT / "windows/app/src"
+    mac = app_file("GuardianRankCatalog.swift").read_text(encoding="utf-8")
+    ts = (win / "state/guardianCatalog.ts").read_text(encoding="utf-8")
+    _check_nine_scenes_catalog(mac, ts, errors)
+    _check_guardian_art_and_budgets(errors)
+    nav = app_file("DashboardState.swift").read_text(encoding="utf-8").partition("enum ShieldDashboardSection")[2]
     console = (win / "components/console/DashboardConsoleView.tsx").read_text(encoding="utf-8")
     swift_items = re.findall(r'case \.(\w+): return "([^"]+)"', nav.partition("var icon:")[0])
     ts_items = re.findall(r'id: "(\w+)", title: "([^"]+)", icon:', console.partition("const ALL_SECTIONS")[0])

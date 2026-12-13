@@ -1,8 +1,4 @@
-/* ============================================================================
- * Claude Shield Windows — BoardUI Ivory Porcelain & Brushed Titanium Tokens
- * 1:1 semantic mapping from app/Sources/ShieldPalette.swift
- * Zero magic colors or z-index literals anywhere outside this stylesheet.
- * ============================================================================ */
+/* Claude Shield Windows BoardUI tokens — 1:1 semantic parity with design/tokens.json & ShieldPalette.swift */
 
 :root {
   color-scheme: light dark;
@@ -48,7 +44,6 @@
   --recessed-hover: rgb(233 233 229);
   --active-segment-fill: rgb(255 255 255);
 
-  /* ── Borders & Elevation ── */
   --card-border: rgb(20 23 28 / 0.085);
   --border-hover: rgb(20 23 28 / 0.165);
   --divider-color: rgb(0 0 0 / 0.065);
@@ -57,12 +52,10 @@
   --modal-shadow: 0 14px 36px rgb(0 0 0 / 0.18);
   --backdrop-scrim: rgb(0 0 0 / 0.28);
 
-  /* ── Typography Inks ── */
   --ink-primary: rgb(17 19 23);
   --label-color: rgb(93 100 109);
   --subtle-label: rgb(116 123 132);
 
-  /* ── Input & Controls ── */
   --input-surface: rgb(255 255 255);
   --switch-track-off: rgb(0 0 0 / 0.15);
   --switch-thumb: rgb(255 255 255);
@@ -107,7 +100,6 @@
   --primary-cta-border: rgb(255 255 255 / 0.16);
   --primary-cta-shadow: 0 2px 6px rgb(18 23 31 / 0.22);
 
-  /* ── Atmosphere Glows ── */
   --glow-safe: linear-gradient(180deg, rgb(17 150 101 / 0.085) 0%, rgb(17 150 101 / 0.025) 55%, transparent 100%);
   --glow-warn: linear-gradient(180deg, rgb(190 119 19 / 0.115) 0%, rgb(190 119 19 / 0.03) 55%, transparent 100%);
   --glow-danger: linear-gradient(180deg, rgb(201 55 62 / 0.13) 0%, rgb(201 55 62 / 0.035) 55%, transparent 100%);
@@ -119,7 +111,6 @@
   --aegis-compass-ink: rgb(249 249 241);
   --aegis-shadow: rgb(5 71 51 / 0.28);
 
-  /* ── Status Badge Tile ── */
   --badge-tile-top: rgb(255 255 255);
   --badge-tile-bot: rgb(238 240 237);
   --badge-wing-ul: rgb(29 28 26);

@@ -133,6 +133,27 @@ fn owned_socket(path: &Path) -> bool {
 #[cfg(windows)]
 use crate::platform::windows::mihomo_win::candidates;
 #[cfg(unix)]
+fn push_parsed_controllers(
+    out: &mut Vec<Controller>,
+    tcp: Option<String>,
+    unix: Option<String>,
+    secret: Option<String>,
+    fallback_secret: Option<&str>,
+) {
+    let resolved = secret.or_else(|| fallback_secret.map(str::to_owned));
+    let addr = tcp.as_deref().and_then(loopback_addr);
+    match (unix, addr) {
+        (Some(u), Some(a)) => {
+            out.push(Controller { transport: Transport::Unix(PathBuf::from(u)), secret: resolved.clone() });
+            out.push(Controller { transport: Transport::Tcp(a), secret: resolved });
+        }
+        (Some(u), None) => out.push(Controller { transport: Transport::Unix(PathBuf::from(u)), secret: resolved }),
+        (None, Some(a)) => out.push(Controller { transport: Transport::Tcp(a), secret: resolved }),
+        (None, None) => {}
+    }
+}
+
+#[cfg(unix)]
 fn candidates(cfg: &ShieldConfig) -> Vec<Controller> {
     let home = &cfg.home_dir;
     let verge = home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev");
@@ -149,14 +170,8 @@ fn candidates(cfg: &ShieldConfig) -> Vec<Controller> {
         let service_sock = PathBuf::from(format!("/var/run/clash-verge-service/users/{}/verge-mihomo.sock", current_uid()));
         out.push(Controller { transport: Transport::Unix(service_sock), secret: secret_any.clone() });
     }
-    for (tcp, unix, secret) in &parsed {
-        let secret = secret.clone().or_else(|| secret_any.clone());
-        if let Some(u) = unix {
-            out.push(Controller { transport: Transport::Unix(PathBuf::from(u)), secret: secret.clone() });
-        }
-        if let Some(addr) = tcp.as_deref().and_then(loopback_addr) {
-            out.push(Controller { transport: Transport::Tcp(addr), secret });
-        }
+    for (tcp, unix, secret) in parsed {
+        push_parsed_controllers(&mut out, tcp, unix, secret, secret_any.as_deref());
     }
     out.retain(|c| match &c.transport {
         Transport::Unix(p) => owned_socket(p),

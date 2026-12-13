@@ -80,9 +80,10 @@ fn api_billed_settings_json_recognizes_keys_and_cloud() {
 #[test]
 fn api_billed_config_dir_reads_settings_files() {
     let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-api-{}-{}", std::process::id(), crate::shield_events::now_ts())));
-    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).expect("create temp config dir");
     assert!(!is_api_billed_in_config_dir(&dir));
-    fs::write(dir.join("settings.local.json"), r#"{"env":{"ANTHROPIC_API_KEY":"sk-ant"}}"#).unwrap();
+    fs::write(dir.join("settings.local.json"), r#"{"env":{"ANTHROPIC_API_KEY":"sk-ant"}}"#)
+        .expect("write settings.local.json");
     assert!(is_api_billed_in_config_dir(&dir));
 }
 
@@ -209,9 +210,13 @@ fn usage_lines_parse_output_and_cache_tokens() {
 fn hourly_scan_is_incremental_deduplicated_and_windowed() {
     let root = crate::TestTempPath(std::env::temp_dir().join(format!("cs-usage-{}-{}", std::process::id(), crate::shield_events::now_ts())));
     let proj = root.join("-Users-x-proj");
-    fs::create_dir_all(&proj).unwrap();
+    fs::create_dir_all(&proj).expect("create project dir");
     let now = crate::shield_events::now_ts();
-    let iso = |ts: i64| chrono::DateTime::from_timestamp(ts, 0).unwrap().to_rfc3339();
+    let iso = |ts: i64| {
+        chrono::DateTime::from_timestamp(ts, 0)
+            .expect("valid unix timestamp")
+            .to_rfc3339()
+    };
     let line = |id: &str, ts: i64, t: u64, c: u64| {
         format!(
             r#"{{"type":"assistant","timestamp":"{}","message":{{"id":"{}","usage":{{"output_tokens":{},"cache_read_input_tokens":{}}}}}}}"#,
@@ -229,16 +234,16 @@ fn hourly_scan_is_incremental_deduplicated_and_windowed() {
         line("old", now - 7200, 9_000, 50_000),
         line("future", now + 600, 50_000, 50_000)
     );
-    fs::write(&file, body).unwrap();
+    fs::write(&file, body).expect("write initial usage jsonl");
     let mut st = BurstState { root: root.0.clone(), ..BurstState::default() };
     assert_eq!(
         scan_projects(&mut st, &root, now),
         Some(HourlyUsageStats { output_tokens: 500, cache_tokens: 10_000, turns: 1 })
     );
-    let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+    let mut f = fs::OpenOptions::new().append(true).open(&file).expect("open jsonl for append");
     use std::io::Write;
-    write!(f, "{}\n{{\"type\":\"assist", line("b", now - 10, 700, 25_000)).unwrap();
-    f.flush().unwrap();
+    write!(f, "{}\n{{\"type\":\"assist", line("b", now - 10, 700, 25_000)).expect("append usage line");
+    f.flush().expect("flush appended usage line");
     assert_eq!(
         scan_projects(&mut st, &root, now),
         Some(HourlyUsageStats { output_tokens: 1200, cache_tokens: 35_000, turns: 2 })
@@ -266,6 +271,7 @@ fn usage_report_serde_handles_legacy_and_structured_hourly_fields() {
         warmup_elapsed_hours: Some(6),
         concurrent_sessions: 4,
     };
-    let roundtrip: UsageReport = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+    let json = serde_json::to_string(&full).expect("serialize full UsageReport");
+    let roundtrip: UsageReport = serde_json::from_str(&json).expect("deserialize roundtrip UsageReport");
     assert_eq!(roundtrip, full);
 }

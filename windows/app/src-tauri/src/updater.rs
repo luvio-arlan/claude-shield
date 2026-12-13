@@ -144,7 +144,7 @@ async fn github_get(url: &str, proxy_port: u16, timeout: Duration) -> Reply<(Res
         });
         let (client, proxied) = client(port, policy, timeout).await?;
         match client
-            .get(url.clone())
+            .get(url.as_str())
             .header(reqwest::header::CACHE_CONTROL, "no-cache")
             .send()
             .await
