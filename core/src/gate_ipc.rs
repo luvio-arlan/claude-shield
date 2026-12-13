@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
-#[cfg(unix)]
 use std::net::{Ipv4Addr, SocketAddr};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;

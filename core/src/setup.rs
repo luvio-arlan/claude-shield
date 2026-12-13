@@ -9,6 +9,7 @@ use crate::gate_ipc::{install_gate_launch_agent, remove_gate_launch_agent};
 use crate::guard::{current_uid, hide_original_claude_app};
 #[cfg(unix)]
 use crate::profiles::sync_primary_on_setup;
+#[cfg(unix)]
 pub(crate) use crate::setup_scripts::OAUTH_INTERCEPTOR_SCRIPT;
 #[cfg(unix)] use crate::setup_scripts::{render_cli_wrapper, render_guard_sh, render_patrol_plist, render_radar_plist};
 #[cfg(unix)]

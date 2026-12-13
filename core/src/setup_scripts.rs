@@ -5,6 +5,7 @@
 /// OAuth interceptor placed first on PATH for Claude Code sessions (`open` / `$BROWSER`).
 /// Strictly matches Claude/Anthropic hosts or known OAuth IdPs carrying Claude redirect targets,
 /// and delegates to `claude-shield-core aegis open-oauth` without double-copying/double-notifying.
+#[cfg(unix)]
 pub(crate) const OAUTH_INTERCEPTOR_SCRIPT: &str = r#"#!/usr/bin/env bash
 # Claude Shield Managed Wrapper
 set -euo pipefail

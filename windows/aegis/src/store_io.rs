@@ -219,7 +219,7 @@ fn create_private_new(path: &Path) -> io::Result<File> {
             &wide,
             FILE_GENERIC_WRITE.0,
             FILE_SHARE_NONE,
-            Some(&sa),
+            Some(&sa as *const _),
             CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL,
             None,
