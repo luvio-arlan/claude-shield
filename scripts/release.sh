@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# One-command release pipeline: verify clean tree -> sync version -> update CHANGELOG -> full gate -> tag -> push
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "${REPO_ROOT}"
+
+DRY_RUN=0
+ALLOW_BRANCH=0
+VERSION=""
+
+for arg in "$@"; do
+  case "${arg}" in
+    --dry-run) DRY_RUN=1 ;;
+    --allow-branch) ALLOW_BRANCH=1 ;;
+    -h|--help)
+      echo "Usage: ./scripts/release.sh <X.Y.Z> [--dry-run] [--allow-branch]"
+      exit 0
+      ;;
+    *)
+      if [[ -z "${VERSION}" ]]; then
+        VERSION="${arg}"
+      else
+        echo "❌ Unexpected argument: ${arg}" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "❌ Usage: ./scripts/release.sh <X.Y.Z> [--dry-run] [--allow-branch]" >&2
+  exit 1
+fi
+
+TAG="v${VERSION}"
+BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+
+if [[ "${ALLOW_BRANCH}" -eq 0 && "${BRANCH}" != "main" ]]; then
+  echo "❌ Release must run from 'main' (current branch: '${BRANCH}'). Pass --allow-branch only for dry-run checks." >&2
+  exit 1
+fi
+
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "❌ Working tree is not clean. Commit or stash all changes before releasing." >&2
+  git status -s >&2
+  exit 1
+fi
+
+if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+  echo "❌ Tag '${TAG}' already exists locally. Never rewrite published tags." >&2
+  exit 1
+fi
+
+if git ls-remote --tags origin "refs/tags/${TAG}" | grep -q "${TAG}"; then
+  echo "❌ Tag '${TAG}' already exists on origin. Never rewrite published tags." >&2
+  exit 1
+fi
+
+echo "🔢 [1/5] Syncing single-source VERSION -> ${VERSION}..."
+python3 "${SCRIPT_DIR}/sync-version.py" "${VERSION}"
+
+echo "📝 [2/5] Updating CHANGELOG.md for ${TAG}..."
+python3 "${SCRIPT_DIR}/gen-changelog.py" "${VERSION}"
+
+echo "🛡️  [3/5] Running full quality gate..."
+"${SCRIPT_DIR}/check.sh"
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "🧪 [dry-run] Release checks passed. Diff summary (not committed/tagged/pushed):"
+  git status -s
+  exit 0
+fi
+
+echo "🏷️  [4/5] Committing and creating annotated tag ${TAG}..."
+git add -A
+git commit -m "chore(release): ${TAG}"
+NOTES_FILE="$(mktemp "${TMPDIR:-/tmp}/shield-release-notes.XXXXXX")"
+trap 'rm -f "${NOTES_FILE}"' EXIT
+python3 "${SCRIPT_DIR}/gen-changelog.py" "${VERSION}" --notes-only > "${NOTES_FILE}"
+git tag -a "${TAG}" -F "${NOTES_FILE}"
+
+echo "🚀 [5/5] Pushing ${BRANCH} and tag ${TAG} to origin..."
+git push origin "${BRANCH}"
+git push origin "${TAG}"
+
+echo "✅ Released ${TAG}. Monitor GitHub Actions dual-OS matrix with: gh run watch"
