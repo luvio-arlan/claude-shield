@@ -35,7 +35,6 @@ async fn mobile_gate_starts_fail_closed_blocks_telemetry_self_loop_and_cuts_on_r
     let g_init = gate.current_generation();
     assert!(g_init >= 1);
 
-    // Fail-closed by default -> 503
     let mut c0 = TcpStream::connect(("127.0.0.1", port)).await.expect("c0");
     let req = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", echo_port, echo_port);
     c0.write_all(req.as_bytes()).await.expect("w0");
@@ -48,7 +47,6 @@ async fn mobile_gate_starts_fail_closed_blocks_telemetry_self_loop_and_cuts_on_r
     assert_eq!(gate.current_mode(), GateMode::FrozenSleep);
     assert!(gate.set_mode_guarded(GateMode::Open, None, Some("primary"), None).is_err());
 
-    // Open gate with bound space + generation -> telemetry and self-loop still blocked
     let opened = gate.open_if_generation("primary", g_init, None).expect("open gen");
     assert_eq!(opened.mode, "open");
     assert_eq!(opened.generation, g_init);
@@ -115,11 +113,9 @@ async fn stale_probe_cannot_reopen_gate_after_network_trip_toctou() {
     assert!(stale.is_err());
     assert_eq!(gate.current_mode(), GateMode::TrippedDrift);
 
-    // Wrong space_id even with fresh g2 MUST also fail
     assert!(gate.open_if_generation("other-space", g2, None).is_err());
     assert_eq!(gate.current_mode(), GateMode::TrippedDrift);
 
-    // Fresh probe bound to (primary, g2) succeeds
     let fresh = gate.open_if_generation("primary", g2, None).expect("open g2");
     assert_eq!(fresh.mode, "open");
 
@@ -158,7 +154,6 @@ async fn mobile_gate_blocks_loopback_and_private_destinations_even_when_open() {
         assert!(resp.contains("403 Forbidden"), "expected 403 for {}, got {}", target, resp);
     }
 
-    // Plain HTTP to private IP blocked
     let mut h = TcpStream::connect(("127.0.0.1", port)).await.expect("http");
     h.write_all(b"GET http://192.168.1.1/admin HTTP/1.1\r\nHost: 192.168.1.1\r\n\r\n")
         .await

@@ -1,7 +1,5 @@
-// ============================================================================
 // Claude Shield Core DTOs — 1:1 Parity with Rust Serialize structs (44 DTOs)
 // Verified against scripts/garden_guard/contracts.py & core/src/risk_level.rs
-// ============================================================================
 
 export {
   APP_VERSION,
@@ -13,7 +11,6 @@ export {
   FRAUD_SOURCE_WEIGHTS,
 } from "./constants";
 
-// 1. ChannelProbe
 export interface ChannelProbe {
   ip: string;
   latency_ms: number | null;
@@ -25,7 +22,6 @@ export interface ChannelProbe {
   reachable: boolean;
 }
 
-// 2. ApiLatencyMetrics
 export interface ApiLatencyMetrics {
   warm_rtt_ms: number | null;
   cold_connect_ms: number | null;
@@ -37,7 +33,6 @@ export interface ApiLatencyMetrics {
   grade: string | null;
 }
 
-// 3. LocalDefenseAudit
 export interface LocalDefenseAudit {
   oauth_locked: boolean;
   original_hidden: boolean;
@@ -63,7 +58,6 @@ export interface LocalDefenseAudit {
   usage: UsageReport | null;
 }
 
-// 3b. UsageReport (用法守则)
 export interface UsageFinding {
   kind: string;
   pids: string[];
@@ -82,7 +76,6 @@ export interface UsageReport {
   concurrent_sessions: number;
 }
 
-// 4. LaunchDesktopOutcome
 export interface LaunchDesktopOutcome {
   ok: boolean;
   already_running: boolean;
@@ -90,13 +83,11 @@ export interface LaunchDesktopOutcome {
   message: string;
 }
 
-// 5. KillOutcome
 export interface KillOutcome {
   killed_desktop: number;
   killed_cli: number;
 }
 
-// 6. TelemetryJson
 export interface TelemetryJson {
   expected_ip: string;
   proxy_port: number;
@@ -111,7 +102,6 @@ export interface TelemetryJson {
   checked_at: string;
 }
 
-// 7. RiskFactor
 export interface RiskFactor {
   severity: string;
   title: string;
@@ -119,14 +109,12 @@ export interface RiskFactor {
   penalty: number;
 }
 
-// 8. DnsProbeInfo
 export interface DnsProbeInfo {
   ip: string | null;
   geo: string | null;
   leaked: boolean;
 }
 
-// 9. PurityReport
 export interface PurityReport {
   checked_at: string;
   exit_ip: string;
@@ -174,7 +162,6 @@ export interface PurityReport {
   factors: RiskFactor[];
 }
 
-// 10. PatrolReport
 export interface PatrolReport {
   timestamp: string;
   passed: boolean;
@@ -188,7 +175,6 @@ export interface PatrolReport {
   unix_ts: number | null;
 }
 
-// 11. DetectResult
 export interface DetectResult {
   proxy_port: number;
   proxy_reachable: boolean;
@@ -205,7 +191,6 @@ export interface DetectResult {
   already_configured: boolean;
 }
 
-// 12. SetupReport
 export interface SetupReport {
   ok: boolean;
   actions: string[];
@@ -215,14 +200,12 @@ export interface SetupReport {
   target_tz: string;
 }
 
-// 13. UninstallReport
 export interface UninstallReport {
   ok: boolean;
   restored: string[];
   warnings: string[];
 }
 
-// 14. GateJson
 export interface GateJson {
   ok: boolean;
   error: string | null;
@@ -235,7 +218,6 @@ export interface GateJson {
   elapsed_ms: number;
 }
 
-// 15. GateAuditEntry
 export interface GateAuditEntry {
   timestamp: string;
   host: string;
@@ -244,7 +226,6 @@ export interface GateAuditEntry {
   action: string;
 }
 
-// 16. ProxyGateStatus
 export interface ProxyGateStatus {
   running: boolean;
   mode: string;
@@ -265,7 +246,6 @@ export interface ProxyGateStatus {
   core_version?: string | null;
 }
 
-// 17. PfGuardStatus (WFP Firewall Status on Windows)
 export interface PfGuardStatus {
   anchor_name: string;
   anchor_file_exists: boolean;
@@ -279,7 +259,6 @@ export interface PfGuardStatus {
   note: string;
 }
 
-// 18. AegisIdentity
 export interface AegisIdentity {
   profile_id: string;
   profile_name: string;
@@ -292,7 +271,6 @@ export interface AegisIdentity {
   webrtc: string;
 }
 
-// 19. AegisStatus
 export interface AegisStatus {
   brand: string;
   installed: boolean;
@@ -307,7 +285,6 @@ export interface AegisStatus {
   proxy_mode: string | null;
 }
 
-// 20. AegisLaunchOutcome
 export interface AegisLaunchOutcome {
   ok: boolean;
   action: string;
@@ -315,7 +292,6 @@ export interface AegisLaunchOutcome {
   message: string;
 }
 
-// 21. ProtectionReport
 export interface ProtectionReport {
   configured: boolean;
   gate_running: boolean;
@@ -326,7 +302,6 @@ export interface ProtectionReport {
   warnings: string[];
 }
 
-// 22. IdentityProfile
 export interface IdentityProfile {
   id: string;
   name: string;
@@ -341,20 +316,17 @@ export interface IdentityProfile {
   mihomo_node: string | null;
 }
 
-// 23. ProfileStoreSnapshot
 export interface ProfileStoreSnapshot {
   active_profile_id: string;
   profiles: IdentityProfile[];
 }
 
-// 24. ProfileActionOutcome
 export interface ProfileActionOutcome {
   ok: boolean;
   message: string;
   store: ProfileStoreSnapshot;
 }
 
-// 25. SpaceSwitchOutcome
 export interface SpaceSwitchOutcome {
   ok: boolean;
   stage: string;
@@ -366,7 +338,6 @@ export interface SpaceSwitchOutcome {
   store: ProfileStoreSnapshot;
 }
 
-// 26. SpaceSwitchInflight
 export interface SpaceSwitchInflight {
   from_id: string;
   to_id: string;
@@ -376,7 +347,6 @@ export interface SpaceSwitchInflight {
   started_at: number;
 }
 
-// 27. SpaceExitMeasurement
 export interface SpaceExitMeasurement {
   ok: boolean;
   message: string;
@@ -390,7 +360,6 @@ export interface SpaceExitMeasurement {
   burned_detail?: string | null;
 }
 
-// 28. ShieldEvent
 export interface ShieldEvent {
   ts: number;
   kind: string;
@@ -399,7 +368,6 @@ export interface ShieldEvent {
   count: number;
 }
 
-// 29. ShieldEventsWeeklySummary
 export interface ShieldEventsWeeklySummary {
   week_start_ts: number;
   gate_trips: number;
@@ -414,7 +382,6 @@ export interface ShieldEventsWeeklySummary {
   guarded_days: number;
 }
 
-// 30. PhoneCheckItem
 export interface PhoneCheckItem {
   key: string;
   group: string;
@@ -424,7 +391,6 @@ export interface PhoneCheckItem {
   penalty: number;
 }
 
-// 31. RiskLevel
 export interface RiskLevel {
   grade: string;
   label: string;
@@ -433,7 +399,6 @@ export interface RiskLevel {
   headline: string;
 }
 
-// 32. PhoneCheckResult
 export interface PhoneCheckResult {
   score: number | null;
   level: RiskLevel;
@@ -446,7 +411,6 @@ export interface PhoneCheckResult {
   checked_at: number;
 }
 
-// 33. PhoneCheckSession
 export interface PhoneCheckSession {
   phase: string;
   url: string | null;
@@ -456,7 +420,6 @@ export interface PhoneCheckSession {
   result: PhoneCheckResult | null;
 }
 
-// 34. NodeSwitchPlan
 export interface NodeSwitchPlan {
   action: string;
   trigger: string | null;
@@ -466,7 +429,6 @@ export interface NodeSwitchPlan {
   probe_names: string[];
 }
 
-// 35. NodeSwitchOutcome
 export interface NodeSwitchOutcome {
   ok: boolean;
   message: string;
@@ -474,7 +436,6 @@ export interface NodeSwitchOutcome {
   country: string | null;
 }
 
-// 36. NodeSwitchInflight
 export interface NodeSwitchInflight {
   group: string;
   from: string;
@@ -484,7 +445,6 @@ export interface NodeSwitchInflight {
   started_at: number;
 }
 
-// 37. MihomoResponse
 export interface MihomoResponse {
   ok: boolean;
   status: number;
@@ -492,7 +452,6 @@ export interface MihomoResponse {
   error: string | null;
 }
 
-// 38. PurifyItem
 export interface PurifyItem {
   id: string;
   label: string;
@@ -502,7 +461,6 @@ export interface PurifyItem {
   kind: string;
 }
 
-// 39. PurifyCategoryReport
 export interface PurifyCategoryReport {
   id: string;
   title: string;
@@ -513,14 +471,12 @@ export interface PurifyCategoryReport {
   items: PurifyItem[];
 }
 
-// 40. EnvSecretWarning
 export interface EnvSecretWarning {
   file_label: string;
   var_name: string;
   line_number: number;
 }
 
-// 41. PurifyScanReport
 export interface PurifyScanReport {
   profile_id: string;
   profile_name: string;
@@ -542,7 +498,6 @@ export interface PurifyScanReport {
   pending_webkit_purges: number;
 }
 
-// 42. PurifyStepResult
 export interface PurifyStepResult {
   id: string;
   title: string;
@@ -553,7 +508,6 @@ export interface PurifyStepResult {
   duration_ms: number;
 }
 
-// 43. PurifyResidual
 export interface PurifyResidual {
   category: string;
   label: string;
@@ -561,7 +515,6 @@ export interface PurifyResidual {
   hint: string;
 }
 
-// 44. PurifyExecutionReport
 export interface PurifyExecutionReport {
   ok: boolean;
   verified_clean: boolean;
@@ -582,9 +535,7 @@ export interface PurifyExecutionReport {
   summary: string;
 }
 
-// ============================================================================
 // Additional Windows UI & Bridge Helper Types
-// ============================================================================
 
 export type ShieldTone = "good" | "warn" | "danger" | "info" | "neutral";
 export type ThemePreference = "system" | "light" | "dark";
