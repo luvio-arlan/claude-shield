@@ -41,6 +41,7 @@ jobs:
           pnpm run lint
           pnpm run test:unit
           pnpm run build
+          python3 ../../scripts/check-perf-budget.py --assets --frontend
 
   verify-macos:
     name: macOS Quality Gate
@@ -51,7 +52,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
 
@@ -85,7 +86,7 @@ jobs:
           }
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
 

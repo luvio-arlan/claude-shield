@@ -1,10 +1,15 @@
 # Build & release artifacts
 core/target/
 **/target/
+target-win/
 dist/
 windows/app/dist/
+windows/app/coverage/
+windows/app/.vite/
+windows/app/src-tauri/gen/
 **/node_modules/
 **/__pycache__/
+*.pyc
 
 # Mobile build artifacts (Android Gradle/NDK & iOS XcodeGen/Vendor)
 mobile/android/.gradle/
@@ -23,8 +28,19 @@ mobile/ios/ClaudeShieldWidget/Info.plist
 **/.claude/
 promo/
 
-# macOS clutter
+# Secrets, certificates, logs & temporary files
+.env
+.env.*
+*.pfx
+*.p8
+*.mobileprovision
+*.keychain-db
+*.log
+*.tmp
+
+# OS & editor clutter
 .DS_Store
 **/.DS_Store
+Thumbs.db
 *.swp
 *.swo
