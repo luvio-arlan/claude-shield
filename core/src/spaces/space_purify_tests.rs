@@ -458,3 +458,109 @@ fn live_purify_is_not_recovered_and_newer_edits_are_never_overwritten() {
     assert_eq!(must_read(&staging.join("CLAUDE.md")), b"original");
     fs::remove_dir_all(cfg.home_dir).expect("cleanup temp home");
 }
+
+#[cfg(target_os = "macos")]
+fn write_binary_plist(path: &Path, json: &serde_json::Value) {
+    let parent = path.parent().expect("plist parent");
+    must_mkdir(parent);
+    let tmp_json = parent.join(format!(".seed-{}.json", std::process::id()));
+    must_write(&tmp_json, serde_json::to_vec(json).expect("serialize plist json"));
+    let status = Command::new("/usr/bin/plutil")
+        .args(["-convert", "binary1", "-o"])
+        .arg(path)
+        .arg(&tmp_json)
+        .status()
+        .expect("run plutil");
+    let _ = fs::remove_file(&tmp_json);
+    assert!(status.success(), "plutil binary1 conversion must succeed");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn purify_ignores_shield_pinned_desktop_locale_plist_but_cleans_dirty_or_symlinked_plists() {
+    let cfg = temp_cfg("locale-plist");
+    let prefs_dir = cfg.home_dir.join("Library/Preferences");
+    let plist_path = prefs_dir.join("com.anthropic.claudefordesktop.plist");
+
+    // 1. Exact 92-byte Shield locale pin must NOT trigger false positives on scan or post-wipe verify.
+    write_binary_plist(
+        &plist_path,
+        &serde_json::json!({ "AppleLanguages": ["en-US"], "AppleLocale": "en_US" }),
+    );
+    let clean_scan = scan_space_traces(&cfg, None);
+    assert_eq!(clean_scan.total_items, 0, "clean locale pin must not be flagged: {:?}", clean_scan.categories);
+    assert_eq!(clean_scan.risk_grade, "clean");
+    let clean_exec = crate::space_purify_exec::execute_space_purify(
+        &cfg,
+        &crate::space_purify::PurifyOptions::default(),
+    );
+    assert!(clean_exec.verified_clean, "residuals: {:?}", clean_exec.residuals);
+    assert!(plist_path.is_file(), "clean locale pin should remain intact");
+
+    // 2. Adding real Claude Desktop keys or a ByHost plist MUST still be detected and wiped cleanly.
+    write_binary_plist(
+        &plist_path,
+        &serde_json::json!({
+            "AppleLanguages": ["en-US"],
+            "AppleLocale": "en_US",
+            "SUHasLaunchedBefore": true
+        }),
+    );
+    let byhost = prefs_dir.join("ByHost/com.anthropic.claudefordesktop.TEST.plist");
+    write_binary_plist(
+        &byhost,
+        &serde_json::json!({ "AppleLanguages": ["en-US"], "AppleLocale": "en_US" }),
+    );
+    let dirty_scan = scan_space_traces(&cfg, None);
+    let desk = dirty_scan.categories.iter().find(|c| c.id == "desktop").expect("desktop cat");
+    assert!(
+        desk.items.iter().any(|i| i.id == "desktop_system_caches" && i.count == 2),
+        "dirty plist + ByHost plist must both be flagged: {:?}",
+        desk.items
+    );
+    let dirty_exec = crate::space_purify_exec::execute_space_purify(
+        &cfg,
+        &crate::space_purify::PurifyOptions::default(),
+    );
+    assert!(dirty_exec.verified_clean, "residuals: {:?}", dirty_exec.residuals);
+    assert!(!plist_path.exists() && !byhost.exists());
+
+    // 3. Negative control: a symlink pointing to an external clean plist must NEVER be skipped or followed.
+    let external = cfg.home_dir.join("external-pin.plist");
+    write_binary_plist(
+        &external,
+        &serde_json::json!({ "AppleLanguages": ["en-US"], "AppleLocale": "en_US" }),
+    );
+    std::os::unix::fs::symlink(&external, &plist_path).expect("symlink plist");
+    assert!(!crate::desktop_locale::is_shield_locale_pin_only_plist(&plist_path));
+    assert_eq!(scan_space_traces(&cfg, None).total_items, 1);
+    let sym_exec = crate::space_purify_exec::execute_space_purify(
+        &cfg,
+        &crate::space_purify::PurifyOptions::default(),
+    );
+    assert!(sym_exec.verified_clean);
+    assert!(fs::symlink_metadata(&plist_path).is_err(), "symlink itself must be unlinked");
+    assert!(external.is_file(), "external symlink target must never be deleted");
+
+    fs::remove_dir_all(cfg.home_dir).expect("cleanup temp home");
+}
+
+#[test]
+fn win_locale_pin_dir_guard_distinguishes_clean_pin_from_dirty_desktop_data() {
+    let cfg = temp_cfg("win-locale-dir");
+    let dir = cfg.home_dir.join("ClaudeWinData");
+    must_mkdir(&dir);
+    assert!(!is_shield_win_locale_pin_dir(&dir));
+
+    must_write(&dir.join("Preferences"), r#"{"locale":"en-US"}"#);
+    assert!(is_shield_win_locale_pin_dir(&dir));
+
+    must_write(&dir.join("Preferences"), r#"{"locale":"en-US","account":"old"}"#);
+    assert!(!is_shield_win_locale_pin_dir(&dir));
+
+    must_write(&dir.join("Preferences"), r#"{"locale":"en-US"}"#);
+    must_write(&dir.join("Cookies"), "session");
+    assert!(!is_shield_win_locale_pin_dir(&dir));
+
+    fs::remove_dir_all(cfg.home_dir).expect("cleanup temp home");
+}

@@ -310,6 +310,85 @@ pub fn ensure_desktop_locale_pin_fresh(cfg: &ShieldConfig) -> Result<bool, Strin
     ensure_desktop_locale_pin_inner(cfg, false)
 }
 
+/// Evict any cached `cfprefsd` keys for Claude Desktop's bundle domain after purging its plist
+/// so re-pinning `AppleLanguages`/`AppleLocale` never resurrects stale Electron/Cocoa state.
+pub(crate) fn clear_desktop_prefs_domain(cfg: &ShieldConfig) {
+    if !is_real_home(cfg) {
+        return;
+    }
+    if let Ok(mut g) = desktop_locale_verified_cache().lock() {
+        *g = None;
+    }
+    let _ = Command::new(DEFAULTS_BIN)
+        .args(["delete", CLAUDE_DESKTOP_BUNDLE_ID])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_shield_locale_pin_only_json(val: &serde_json::Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if obj.is_empty() {
+        return false;
+    }
+    obj.iter().all(|(k, v)| match k.as_str() {
+        KEY_LANGUAGES => v
+            .as_array()
+            .is_some_and(|arr| {
+                arr.len() == DESKTOP_LANGUAGES.len()
+                    && arr
+                        .iter()
+                        .zip(DESKTOP_LANGUAGES.iter())
+                        .all(|(item, want)| item.as_str() == Some(*want))
+            }),
+        KEY_LOCALE => v.as_str() == Some(DESKTOP_LOCALE),
+        _ => false,
+    })
+}
+
+/// Returns `true` strictly when `path` is `.../Preferences/com.anthropic.claudefordesktop.plist`,
+/// a regular file (never a symlink) whose entire contents are Claude Shield's own English locale pin.
+pub(crate) fn is_shield_locale_pin_only_plist(path: &Path) -> bool {
+    let is_target_name = path.file_name().and_then(|n| n.to_str())
+        == Some("com.anthropic.claudefordesktop.plist")
+        && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("Preferences");
+    if !is_target_name {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > 4096 {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(out) = Command::new("/usr/bin/plutil")
+            .args(["-convert", "json", "-o", "-", "--"])
+            .arg(path)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        serde_json::from_slice::<serde_json::Value>(&out.stdout)
+            .map(|v| is_shield_locale_pin_only_json(&v))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 fn ensure_desktop_locale_pin_inner(cfg: &ShieldConfig, use_cache: bool) -> Result<bool, String> {
     if !is_real_home(cfg) {
         return Ok(false);
@@ -503,5 +582,26 @@ mod tests {
         let backup = DesktopLocaleBackup::default();
         assert_eq!(restore_desktop_locale(&cfg, Some(&backup)), Ok(false));
         assert!(!cfg.config_dir.exists());
+    }
+
+    #[test]
+    fn shield_locale_pin_only_json_accepts_only_exact_pinned_keys() {
+        assert!(is_shield_locale_pin_only_json(&serde_json::json!({
+            "AppleLanguages": ["en-US"],
+            "AppleLocale": "en_US"
+        })));
+        assert!(is_shield_locale_pin_only_json(&serde_json::json!({
+            "AppleLanguages": ["en-US"]
+        })));
+        assert!(!is_shield_locale_pin_only_json(&serde_json::json!({})));
+        assert!(!is_shield_locale_pin_only_json(&serde_json::json!({
+            "AppleLanguages": ["zh-Hans-CN"],
+            "AppleLocale": "zh_CN"
+        })));
+        assert!(!is_shield_locale_pin_only_json(&serde_json::json!({
+            "AppleLanguages": ["en-US"],
+            "AppleLocale": "en_US",
+            "SUHasLaunchedBefore": true
+        })));
     }
 }

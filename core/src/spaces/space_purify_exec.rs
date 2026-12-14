@@ -12,7 +12,7 @@
 use crate::aegis::invalidate_verified_exit_lease;
 use crate::aegis_install::{find_aegis_app, is_aegis_running, is_real_home};
 use crate::config::ShieldConfig;
-use crate::desktop_locale::ensure_desktop_locale_pin;
+use crate::desktop_locale::ensure_desktop_locale_pin_fresh;
 use crate::fs_atomic::{ensure_dir_private, write_atomic};
 use crate::gate_ipc::send_gate_control;
 use crate::profiles::{load_profiles, rotate_profile_store_uuid};
@@ -168,7 +168,11 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
     total_freed = total_freed.saturating_add(desk_freed);
     total_removed = total_removed.saturating_add(desk_removed);
     if is_real_home(cfg) {
-        let _ = ensure_desktop_locale_pin(cfg);
+        #[cfg(unix)]
+        if profile.is_primary && desk_removed > 0 {
+            crate::desktop_locale::clear_desktop_prefs_domain(cfg);
+        }
+        let _ = ensure_desktop_locale_pin_fresh(cfg);
     }
     steps.push(PurifyStepResult {
         id: "desktop".to_string(),
@@ -428,7 +432,15 @@ fn purify_desktop(
     let mut removed = 0u32;
     let mut ok = true;
 
-    let mut targets = vec![desktop_dir_for_profile(cfg, profile)];
+    let data_dir = desktop_dir_for_profile(cfg, profile);
+    #[cfg(windows)]
+    let mut targets = if crate::space_purify_scan::is_shield_win_locale_pin_dir(&data_dir) {
+        Vec::new()
+    } else {
+        vec![data_dir]
+    };
+    #[cfg(not(windows))]
+    let mut targets = vec![data_dir];
     if profile.is_primary {
         targets.extend(primary_desktop_aux_paths(&cfg.home_dir));
     }

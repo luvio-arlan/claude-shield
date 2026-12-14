@@ -261,8 +261,12 @@ fn scan_aegis_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (Purify
 fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> PurifyCategoryReport {
     let mut items = Vec::new();
     let data_dir = desktop_dir_for_profile(cfg, profile);
+    #[cfg(windows)]
+    let skip_data_dir = is_shield_win_locale_pin_dir(&data_dir);
+    #[cfg(not(windows))]
+    let skip_data_dir = false;
 
-    if data_dir.exists() {
+    if data_dir.exists() && !skip_data_dir {
         let tier1_subpaths: &[(&str, &str)] = &[
             ("Cookies", "桌面版 Cookies 数据库"),
             ("Network/Cookies", "桌面版网络 Cookies 数据库"),
@@ -373,7 +377,10 @@ fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Purif
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with(CLAUDE_DESKTOP_BUNDLE_PREFIX) {
-                found.push(entry.path());
+                let p = entry.path();
+                if !crate::desktop_locale::is_shield_locale_pin_only_plist(&p) {
+                    found.push(p);
+                }
             }
         }
     }
@@ -399,6 +406,44 @@ fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Purif
     }
     found.sort();
     found
+}
+
+/// On Windows, `ensure_desktop_locale_pin` creates `<Claude data dir>/Preferences` containing only
+/// `{"locale":"en-US"}`. Exclude that single clean file so post-purify verification stays honest.
+#[cfg(any(windows, test))]
+pub(crate) fn is_shield_win_locale_pin_dir(dir: &Path) -> bool {
+    #[cfg(windows)]
+    if dir.ancestors().any(crate::platform::windows::fs_win::is_reparse_point) {
+        return false;
+    }
+    let Ok(mut rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    let Some(Ok(first)) = rd.next() else {
+        return false;
+    };
+    if rd.next().is_some() || first.file_name().to_string_lossy() != "Preferences" {
+        return false;
+    }
+    let pref_path = first.path();
+    #[cfg(windows)]
+    if crate::platform::windows::fs_win::is_reparse_point(&pref_path) {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(&pref_path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > 256 {
+        return false;
+    }
+    fs::read(&pref_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|val| {
+            val.as_object().is_some_and(|obj| {
+                obj.len() == 1 && obj.get("locale").and_then(|v| v.as_str()) == Some("en-US")
+            })
+        })
 }
 
 fn scan_cli_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (PurifyCategoryReport, Vec<String>) {
