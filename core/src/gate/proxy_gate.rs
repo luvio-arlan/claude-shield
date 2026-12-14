@@ -773,17 +773,16 @@ pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
     let _ = fs::create_dir_all(&cfg.config_dir);
     crate::platform::set_file_private_mode(&cfg.config_dir, 0o700);
     crate::gate_lifecycle::trim_gate_log_in_place(&cfg.config_dir.join("gate.log"), crate::gate_lifecycle::GATE_LOG_MAX_BYTES, crate::gate_lifecycle::GATE_LOG_KEEP_BYTES);
-    let tcp_listener = crate::gate_lifecycle::bind_gate_tcp_with_retry(cfg.gate_port).await?;
-
+    let (tcp_listener, cfg) = match crate::gate_lifecycle::bind_gate_tcp_with_retry(cfg.gate_port).await {
+        Ok(l) => (l, cfg.clone()),
+        Err(e) => crate::gate_lifecycle::relocate_gate_port_on_conflict(cfg, e).await?,
+    };
     let sock_path = cfg.gate_socket_path();
-    #[cfg(unix)] if sock_path.exists() {
-        let _ = fs::remove_file(&sock_path);
-    }
+    #[cfg(unix)] if sock_path.exists() { let _ = fs::remove_file(&sock_path); }
     let ipc_listener = ControlListener::bind(&sock_path)
         .map_err(|e| format!("无法创建控制套接字 {}: {}", sock_path.display(), e))?;
     #[cfg(unix)] crate::platform::set_file_private_mode(&sock_path, 0o600);
-
-    let rt = GateRuntime::new_for_config(cfg);
+    let rt = GateRuntime::new_for_config(&cfg);
     #[cfg(unix)] let _sig_guard = crate::gate_lifecycle::install_term_signal_bridge(Arc::clone(&rt));
     let verifier = Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg.clone()));
     rt.set_verifier(Arc::clone(&verifier));

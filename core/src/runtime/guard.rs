@@ -624,9 +624,14 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
         }
     }
 
+    let mut effective_cfg = cfg.clone();
     if cfg.gate_enabled {
         match ensure_gate_daemon_started(cfg) {
-            Ok(st) if st.running && st.mode == "open" => {}
+            Ok(st) if st.running && st.mode == "open" => {
+                if st.gate_port > 0 {
+                    effective_cfg.gate_port = st.gate_port;
+                }
+            }
             Ok(st) => {
                 return LaunchDesktopOutcome {
                     ok: false,
@@ -648,12 +653,12 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
 
     // `--lang` does not reach Chromium's Cocoa language list (navigator.languages,
     // window.desktopPreferredLanguages): re-verify uncached right before Desktop starts.
-    let _ = ensure_desktop_locale_pin_fresh(cfg);
+    let _ = ensure_desktop_locale_pin_fresh(&effective_cfg);
 
     let bin = app_path.join("Contents/MacOS/Claude");
     let mut cmd = Command::new(&bin);
     cmd.args([
-        &format!("--proxy-server=http://127.0.0.1:{}", cfg.client_proxy_port()),
+        &format!("--proxy-server=http://127.0.0.1:{}", effective_cfg.client_proxy_port()),
         "--proxy-bypass-list=<-loopback>",
         "--disable-quic",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -665,7 +670,7 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
         let _ = fs::create_dir_all(&dir);
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }
-    apply_hardened_env(&mut cmd, cfg);
+    apply_hardened_env(&mut cmd, &effective_cfg);
 
     #[cfg(target_os = "macos")]
     let spawn_result = crate::macos_spawn::spawn_disclaimed(&cmd);

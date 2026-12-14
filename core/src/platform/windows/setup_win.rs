@@ -65,12 +65,7 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions) -> Result<Vec<String>, String
             ("proxy_port", opts.proxy_port.to_string()),
             (
                 "gate_port",
-                (if opts.proxy_port == 17897 {
-                    17898
-                } else {
-                    17897
-                })
-                .to_string(),
+                crate::gate_lifecycle::choose_gate_port_for_setup(cfg, opts.proxy_port).to_string(),
             ),
             ("gate_enabled", u8::from(opts.enable_proxy_gate).to_string()),
             (

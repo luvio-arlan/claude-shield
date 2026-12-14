@@ -287,3 +287,131 @@ fn gate_daemon_handles_sigterm_cleanly_and_timestamps_port_conflict() {
     assert!(!cfg.gate_socket_path().exists(), "clean SIGTERM shutdown must remove gate.sock");
     assert!(TcpListener::bind(("127.0.0.1", gate_port)).is_ok(), "gate_port must be free after SIGTERM");
 }
+
+#[test]
+#[cfg(unix)]
+fn gate_daemon_auto_relocates_when_foreign_process_holds_gate_port() {
+    use claude_shield_core::gate_ipc::query_gate_status_brief;
+    use std::net::TcpListener;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    let foreign = TcpListener::bind("127.0.0.1:0").expect("bind foreign listener");
+    let occupied_port = foreign.local_addr().expect("foreign local_addr").port();
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let home = TempPath(std::path::PathBuf::from(format!("/tmp/cs-reloc-{}-{}", std::process::id(), nanos)));
+    let cfg_dir = home.join(".config/claude-guard");
+    let claude_dir = home.join(".claude");
+    fs::create_dir_all(&cfg_dir).expect("mkdir config");
+    fs::create_dir_all(&claude_dir).expect("mkdir .claude");
+    fs::write(cfg_dir.join("gate_port"), format!("{occupied_port}\n")).expect("write gate_port");
+    fs::write(cfg_dir.join("expected_ip"), "192.220.61.94\n").expect("write expected_ip");
+    fs::write(cfg_dir.join("setup_complete"), "1\n").expect("write setup_complete");
+    fs::write(
+        claude_dir.join("settings.json"),
+        format!(
+            "{{\"env\":{{\"HTTP_PROXY\":\"http://127.0.0.1:{occupied_port}\",\"HTTPS_PROXY\":\"http://127.0.0.1:{occupied_port}\"}}}}\n"
+        ),
+    )
+    .expect("seed settings.json");
+    let cfg = ShieldConfig::from_home(home.to_path_buf());
+    let bin = env!("CARGO_BIN_EXE_claude-shield-core");
+
+    let mut daemon = ChildGuard(Some(
+        Command::new(bin)
+            .arg("gate-daemon")
+            .env("HOME", home.as_ref())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn gate-daemon under foreign conflict"),
+    ));
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let live = loop {
+        let st = query_gate_status_brief(&cfg);
+        if st.running {
+            break st;
+        }
+        assert!(Instant::now() < deadline, "gate-daemon failed to relocate away from occupied port {occupied_port}");
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    assert_ne!(live.gate_port, occupied_port, "relocated gate must pick a free port");
+    assert_eq!(
+        ShieldConfig::from_home(home.to_path_buf()).gate_port,
+        live.gate_port,
+        "relocated gate_port must be persisted to disk"
+    );
+    let synced_settings = fs::read_to_string(claude_dir.join("settings.json")).expect("read synced settings");
+    assert!(
+        synced_settings.contains(&format!("http://127.0.0.1:{}", live.gate_port)),
+        "CLI settings.json must sync to relocated gate port: {synced_settings}"
+    );
+
+    let child = daemon.0.take().expect("daemon child");
+    assert_eq!(unsafe { kill(child.id() as i32, 15) }, 0);
+    let out = child.wait_with_output().expect("wait relocated daemon");
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!("已自动切换至 127.0.0.1:{}", live.gate_port)),
+        "stderr must record automatic port relocation: {stderr:?}"
+    );
+    drop(foreign);
+}
+
+#[test]
+#[cfg(unix)]
+fn ensure_gate_daemon_started_heals_foreign_port_conflict_and_stays_idempotent() {
+    use claude_shield_core::gate_ipc::{ensure_gate_daemon_started, send_gate_control};
+    use std::net::TcpListener;
+
+    let foreign = TcpListener::bind("127.0.0.1:0").expect("bind foreign listener");
+    let occupied_port = foreign.local_addr().expect("foreign local_addr").port();
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let home = TempPath(std::path::PathBuf::from(format!("/tmp/cs-ensure-{}-{}", std::process::id(), nanos)));
+    let cfg_dir = home.join(".config/claude-guard");
+    let bin_dir = home.join(".local/bin");
+    fs::create_dir_all(&cfg_dir).expect("mkdir config");
+    fs::create_dir_all(&bin_dir).expect("mkdir bin");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_claude-shield-core"), bin_dir.join("claude-shield-core"))
+        .expect("symlink core binary");
+    fs::write(cfg_dir.join("gate_port"), format!("{occupied_port}\n")).expect("write gate_port");
+    fs::write(cfg_dir.join("gate_keep_alive"), "0\n").expect("disable launchd in temp test");
+    fs::write(cfg_dir.join("expected_ip"), "192.220.61.94\n").expect("write expected_ip");
+
+    let stale_cfg = ShieldConfig::from_home(home.to_path_buf());
+    let started = ensure_gate_daemon_started(&stale_cfg).expect("must auto-heal foreign port conflict");
+    assert!(started.running);
+    assert_ne!(started.gate_port, occupied_port);
+    assert_eq!(ShieldConfig::from_home(home.to_path_buf()).gate_port, started.gate_port);
+
+    // A caller still holding the pre-relocation config snapshot must reuse the live relocated daemon.
+    let second = ensure_gate_daemon_started(&stale_cfg).expect("idempotent reuse with stale cfg");
+    assert_eq!(second.gate_port, started.gate_port);
+    assert_eq!(second.daemon_pid, started.daemon_pid);
+
+    let _ = send_gate_control(&ShieldConfig::from_home(home.to_path_buf()), "shutdown", Some("test_done"));
+    drop(foreign);
+}

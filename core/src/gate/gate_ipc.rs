@@ -546,48 +546,62 @@ pub fn remove_gate_launch_agent(cfg: &ShieldConfig) -> bool {
 
 /// Ensure the 0ms local Fail-Closed Proxy Gate daemon is listening and aligned with current config.
 pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus, String> {
-    let current = query_gate_status_brief(cfg);
-    if current.running && current.gate_port == cfg.gate_port {
-        if current.upstream_port != cfg.proxy_port
-            || current.telemetry_block_enabled != cfg.gate_block_telemetry
-        {
-            if let Ok(reloaded) = send_gate_control(cfg, "reload", None) {
-                return Ok(reloaded);
+    let mut effective_cfg = cfg.clone();
+    let current = query_gate_status_brief(&effective_cfg);
+    if current.running {
+        if current.gate_port != effective_cfg.gate_port {
+            let disk = ShieldConfig::from_home(effective_cfg.home_dir.clone());
+            if disk.gate_port == current.gate_port {
+                effective_cfg.gate_port = current.gate_port;
             }
         }
-        return Ok(current);
+        if current.gate_port == effective_cfg.gate_port {
+            if current.upstream_port != effective_cfg.proxy_port
+                || current.telemetry_block_enabled != effective_cfg.gate_block_telemetry
+            {
+                if let Ok(reloaded) = send_gate_control(&effective_cfg, "reload", None) {
+                    return Ok(reloaded);
+                }
+            }
+            return Ok(current);
+        }
+    } else if let Some(ready) = crate::gate_lifecycle::resolve_gate_port_before_start(&mut effective_cfg) {
+        return Ok(ready);
     }
 
     #[cfg(unix)]
-    if cfg.gate_keep_alive && crate::aegis_install::is_real_home(cfg) && install_gate_launch_agent(cfg, true) {
+    if effective_cfg.gate_keep_alive
+        && crate::aegis_install::is_real_home(&effective_cfg)
+        && install_gate_launch_agent(&effective_cfg, true)
+    {
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(25));
-            let st = query_gate_status_brief(cfg);
+            let st = query_gate_status_brief(&effective_cfg);
             if st.running {
                 return Ok(st);
             }
         }
-        bootout_gate_launch_agent(cfg);
-        let _ = wait_until_gate_stopped(cfg, Duration::from_millis(500));
+        bootout_gate_launch_agent(&effective_cfg);
+        let _ = wait_until_gate_stopped(&effective_cfg, Duration::from_millis(500));
     }
 
     if current.running {
-        let _ = send_gate_control(cfg, "shutdown", Some("port_change"));
-        let _ = wait_until_gate_stopped(cfg, Duration::from_millis(1000));
+        let _ = send_gate_control(&effective_cfg, "shutdown", Some("port_change"));
+        let _ = wait_until_gate_stopped(&effective_cfg, Duration::from_millis(1000));
     }
 
-    let Some(core_bin) = resolve_core_binary_for_daemon(cfg) else {
+    let Some(core_bin) = resolve_core_binary_for_daemon(&effective_cfg) else {
         return Err("未找到 claude-shield-core 可执行文件，无法启动本地 0ms 安全闸门".to_string());
     };
-    let _ = fs::create_dir_all(&cfg.config_dir);
+    let _ = fs::create_dir_all(&effective_cfg.config_dir);
     #[cfg(windows)]
-    crate::platform::windows::ipc_win::spawn_gate_daemon_detached(&core_bin, &cfg.home_dir)
+    crate::platform::windows::ipc_win::spawn_gate_daemon_detached(&core_bin, &effective_cfg.home_dir)
         .map_err(|e| format!("拉起本地安全闸门守护进程失败: {}", e))?;
     #[cfg(not(windows))]
     {
         let mut child = Command::new(&core_bin)
             .arg("gate-daemon")
-            .env("HOME", &cfg.home_dir)
+            .env("HOME", &effective_cfg.home_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -603,14 +617,14 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
 
     for _ in 0..28 {
         std::thread::sleep(Duration::from_millis(25));
-        let st = query_gate_status(cfg);
+        let st = query_gate_status(&effective_cfg);
         if st.running {
             return Ok(st);
         }
     }
     Err(format!(
         "本地安全闸门在 127.0.0.1:{} 未能在超时内就绪",
-        cfg.gate_port
+        effective_cfg.gate_port
     ))
 }
 

@@ -38,6 +38,7 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
     let mut warnings = Vec::new();
     let configured = cfg.is_ip_configured();
     let mut gate_running = false;
+    let mut effective_gate_port = cfg.client_proxy_port();
 
     let mut core_updated = false;
     if configured {
@@ -65,7 +66,18 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
             actions.push("已重启本地 0ms 断线保护以应用新版本内核".to_string());
         }
         match ensure_gate_daemon_started(cfg) {
-            Ok(st) => gate_running = st.running,
+            Ok(st) => {
+                gate_running = st.running;
+                if st.gate_port > 0 {
+                    if st.gate_port != cfg.gate_port {
+                        actions.push(format!(
+                            "检测到本地保护端口 :{} 已被占用，已自动切换至 :{}",
+                            cfg.gate_port, st.gate_port
+                        ));
+                    }
+                    effective_gate_port = st.gate_port;
+                }
+            }
             Err(e) => warnings.push(e),
         }
         if gate_running && recover_orphaned_switch_pause(cfg) {
@@ -106,7 +118,7 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
     ProtectionReport {
         configured,
         gate_running,
-        gate_port: cfg.client_proxy_port(),
+        gate_port: effective_gate_port,
         aegis_installed: aegis.is_some(),
         aegis_path: aegis.map(|p| p.display().to_string()),
         actions,

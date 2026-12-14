@@ -234,7 +234,7 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
         let _ = fs::create_dir_all(d);
     }
 
-    let gate_port: u16 = if opts.proxy_port == 17897 { 17898 } else { 17897 };
+    let gate_port: u16 = crate::gate_lifecycle::choose_gate_port_for_setup(cfg, opts.proxy_port);
     let effective_client_port = if opts.enable_proxy_gate {
         gate_port
     } else {

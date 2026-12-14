@@ -269,11 +269,12 @@ pub fn ensure_aegis_network(cfg: &ShieldConfig) -> Result<u16, String> {
 
 pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
     let app = find_aegis_app(cfg);
-    let gate_ready = if cfg.gate_enabled {
+    let (gate_ready, gate_port) = if cfg.gate_enabled {
         let gate = query_gate_status_brief(cfg);
-        gate.running && gate.mode == "open"
+        let port = if gate.running && gate.gate_port > 0 { gate.gate_port } else { cfg.client_proxy_port() };
+        (gate.running && gate.mode == "open", port)
     } else {
-        true
+        (true, cfg.client_proxy_port())
     };
     AegisStatus {
         brand: AEGIS_BRAND.to_string(),
@@ -284,7 +285,7 @@ pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
         configured: cfg.is_ip_configured(),
         oauth_takeover: cfg.oauth_takeover(),
         gate_ready,
-        gate_port: cfg.client_proxy_port(),
+        gate_port,
         identity: aegis_identity(cfg),
         proxy_mode: crate::mihomo_ctl::current_proxy_mode(cfg),
     }

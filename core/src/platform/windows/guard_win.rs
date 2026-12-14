@@ -142,6 +142,9 @@ fn locale(cfg: &ShieldConfig, restore: bool) -> Result<bool, String> {
 pub fn ensure_desktop_locale_pin(cfg: &ShieldConfig) -> Result<bool, String> {
     locale(cfg, false)
 }
+pub fn ensure_desktop_locale_pin_fresh(cfg: &ShieldConfig) -> Result<bool, String> {
+    locale(cfg, false)
+}
 pub fn restore_desktop_locale(cfg: &ShieldConfig) -> Result<bool, String> {
     locale(cfg, true)
 }
@@ -253,6 +256,10 @@ pub fn spawn_hardened_claude_desktop(
             return Err("当前配置无法安全启动桌面版".into());
         }
         let gate = gate_ipc::ensure_gate_daemon_started(cfg)?;
+        let mut effective_cfg = cfg.clone();
+        if gate.gate_port > 0 {
+            effective_cfg.gate_port = gate.gate_port;
+        }
         if gate.mode != "open"
             || gate.upstream_port != cfg.proxy_port
             || verified_ip.is_some_and(|ip| ip != cfg.expected_ip)
@@ -282,11 +289,11 @@ pub fn spawn_hardened_claude_desktop(
         if candidates.is_empty() {
             return Err("未检测到 Claude 桌面版".into());
         }
-        ensure_desktop_locale_pin(cfg)?;
+        ensure_desktop_locale_pin(&effective_cfg)?;
         let mut last_err = None;
         for exe in candidates {
             let mut cmd = Command::new(&exe);
-            crate::guard::apply_hardened_env(&mut cmd, cfg);
+            crate::guard::apply_hardened_env(&mut cmd, &effective_cfg);
             cmd.arg(format!(
                 "--proxy-server=http://127.0.0.1:{}",
                 gate.gate_port
