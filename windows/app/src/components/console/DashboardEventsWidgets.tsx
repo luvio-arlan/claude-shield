@@ -32,16 +32,16 @@ import { GuardianCardArtwork } from "../guardian/GuardianCardArtwork";
 import { MiniSparklineSvg } from "./DashboardEventsCharts";
 import { formatSharePercent, monotoneSvgPath, resolveSpaceDisplayRows } from "@/state/eventsDeepAnalytics";
 
-function deltaToneVar(delta: GuardianPeriodDelta, positiveIsGood: boolean): string {
-  if (!delta.isUp && !delta.isDown) return "var(--subtle-label)";
-  const good = positiveIsGood ? delta.isUp : delta.isDown;
-  return good ? "var(--safe-green)" : "var(--warn-amber)";
+function deltaToneVar(delta: GuardianPeriodDelta): string {
+  if (delta.tone === "better") return "var(--safe-green)";
+  if (delta.tone === "worse") return "var(--warn-amber)";
+  return "var(--subtle-label)";
 }
 
-function deltaBgVar(delta: GuardianPeriodDelta, positiveIsGood: boolean): string {
-  if (!delta.isUp && !delta.isDown) return "var(--recessed-tray)";
-  const good = positiveIsGood ? delta.isUp : delta.isDown;
-  return good ? "var(--safe-green-soft)" : "var(--warn-amber-soft)";
+function deltaBgVar(delta: GuardianPeriodDelta): string {
+  if (delta.tone === "better") return "var(--safe-green-soft)";
+  if (delta.tone === "worse") return "var(--warn-amber-soft)";
+  return "var(--recessed-tray)";
 }
 
 export function GuardianHeroBanner({
@@ -111,7 +111,8 @@ export function GuardianHeroBanner({
       : `已累计持续守护 ${snapshot.guardedDays} 天`
     : gateStatusMeta.text;
 
-  const dailyAvg = Math.floor(metrics.protections / (scope === "week" ? 7 : 30));
+  const elapsedDays = scope === "week" ? snapshot.weekElapsedDays : snapshot.monthElapsedDays;
+  const dailyAvg = Math.floor(metrics.protections / Math.max(1, elapsedDays));
   const leakShareText =
     metrics.protections > 0
       ? `占总防护 ${Math.round((metrics.leaksBlocked / metrics.protections) * 100)}%`
@@ -270,6 +271,7 @@ export function GuardianHeroBanner({
             key={c.title}
             type="button"
             onClick={c.onClick}
+            title={c.delta?.tooltipText ?? undefined}
             className="flex cursor-pointer flex-col gap-2.5 rounded-[18px] border px-4 py-3.5 text-left transition-all"
             style={{
               background: c.selected ? "var(--claude-spark-soft)" : "var(--card-surface)",
@@ -284,10 +286,11 @@ export function GuardianHeroBanner({
               </span>
               {c.delta?.badgeText && (
                 <span
-                  className="font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-semibold leading-none"
+                  title={c.delta.tooltipText ?? undefined}
+                  className="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold leading-none"
                   style={{
-                    color: deltaToneVar(c.delta, false),
-                    background: deltaBgVar(c.delta, false),
+                    color: deltaToneVar(c.delta),
+                    background: deltaBgVar(c.delta),
                   }}
                 >
                   {c.delta.badgeText}

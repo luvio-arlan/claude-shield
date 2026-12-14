@@ -213,6 +213,8 @@ struct GuardianBoardSnapshot: Equatable {
     let recommendedPulse: EventsPulseGranularity
     let guardSinceTs: Int64?
     let guardedDays: Int
+    let weekElapsedDays: Int
+    let monthElapsedDays: Int
 
     var unlockedCount: Int {
         achievements.filter(\.unlocked).count
@@ -225,6 +227,10 @@ struct GuardianBoardSnapshot: Equatable {
 
     func metrics(for scope: EventsTimeScope) -> GuardianScopedMetrics {
         scope == .week ? weekMetrics : monthMetrics
+    }
+
+    func elapsedDays(for scope: EventsTimeScope) -> Int {
+        scope == .week ? weekElapsedDays : monthElapsedDays
     }
 
     func pulse(for granularity: EventsPulseGranularity) -> [GuardianPulseBucket] {
@@ -342,27 +348,6 @@ struct GuardianBoardSnapshot: Equatable {
             profileSwitches30d: profileSwitches30d
         )
 
-        let pulse24h = build24hBuckets(events: events, now: now, cal: cal)
-        let pulse7d = buildDailyBuckets(days: 7, events: events, now: now, cal: cal)
-        let pulse14d = buildDailyBuckets(days: 14, events: events, now: now, cal: cal)
-        let pulse30d = buildDailyBuckets(days: 30, events: events, now: now, cal: cal)
-        let deep = GuardianDeepAnalytics.build(
-            events: events,
-            rows: rows,
-            weekEvents: weekEvents,
-            weekRows: weekRows,
-            weekMetrics: weekMetrics,
-            monthMetrics: monthMetrics,
-            summary: summary,
-            patrolHistory: patrolHistory,
-            pulse7d: pulse7d,
-            pulse14d: pulse14d,
-            pulse30d: pulse30d,
-            weekStartTs: weekStartTs,
-            now: now,
-            cal: cal
-        )
-
         let todayStart = cal.startOfDay(for: now)
         let hasOlderThanToday = activeDays.contains(where: { $0 < todayStart })
         let recommended: EventsPulseGranularity = hasOlderThanToday ? .days14 : .day24h
@@ -384,6 +369,32 @@ struct GuardianBoardSnapshot: Equatable {
             let computed = max(0, cal.dateComponents([.day], from: startDay, to: todayStart).day ?? 0) + 1
             return max(computed, fromSummary)
         }()
+        let weekStartDay = cal.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(weekStartTs)))
+        let rawWeekDays = max(1, min(7, (cal.dateComponents([.day], from: weekStartDay, to: todayStart).day ?? 0) + 1))
+        let weekElapsedDays = guardedDays > 0 ? min(rawWeekDays, guardedDays) : rawWeekDays
+        let monthElapsedDays = guardedDays > 0 ? min(30, guardedDays) : 30
+
+        let pulse24h = build24hBuckets(events: events, now: now, cal: cal)
+        let pulse7d = buildDailyBuckets(days: 7, events: events, now: now, cal: cal)
+        let pulse14d = buildDailyBuckets(days: 14, events: events, now: now, cal: cal)
+        let pulse30d = buildDailyBuckets(days: 30, events: events, now: now, cal: cal)
+        let deep = GuardianDeepAnalytics.build(
+            events: events,
+            rows: rows,
+            weekEvents: weekEvents,
+            weekRows: weekRows,
+            weekMetrics: weekMetrics,
+            monthMetrics: monthMetrics,
+            summary: summary,
+            patrolHistory: patrolHistory,
+            pulse7d: pulse7d,
+            pulse14d: pulse14d,
+            pulse30d: pulse30d,
+            weekStartTs: weekStartTs,
+            guardSinceTs: guardSinceTs,
+            now: now,
+            cal: cal
+        )
 
         return GuardianBoardSnapshot(
             allRows: rows,
@@ -398,7 +409,9 @@ struct GuardianBoardSnapshot: Equatable {
             deep: deep,
             recommendedPulse: recommended,
             guardSinceTs: guardSinceTs,
-            guardedDays: guardedDays
+            guardedDays: guardedDays,
+            weekElapsedDays: weekElapsedDays,
+            monthElapsedDays: monthElapsedDays
         )
     }
 

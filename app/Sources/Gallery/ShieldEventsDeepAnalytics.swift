@@ -98,32 +98,99 @@ enum SmoothChartPath {
     }
 }
 
+enum GuardianDeltaTone: Equatable {
+    case better
+    case steady
+    case worse
+}
+
 struct GuardianPeriodDelta: Equatable {
     let current: UInt64
     let previous: UInt64
+    let currentDays: Double
+    let previousDays: Double
+    let scope: EventsTimeScope
+    let hasBaseline: Bool
+
+    var baselineExpected: Double {
+        guard hasBaseline, previousDays > 0, currentDays > 0 else { return 0 }
+        return Double(previous) * (currentDays / previousDays)
+    }
 
     var percentChange: Int? {
-        guard previous > 0 else { return nil }
-        let diff = Double(current) - Double(previous)
-        return Int((diff / Double(previous) * 100.0).rounded())
+        guard hasBaseline, baselineExpected > 0 else { return nil }
+        let diff = Double(current) - baselineExpected
+        return Int((diff / baselineExpected * 100.0).rounded())
     }
 
-    var badgeText: String? {
-        if current == 0 && previous == 0 { return nil }
-        if previous == 0 {
-            if current >= 1000 {
-                return String(format: "+%.1fk", Double(current) / 1000.0)
-            }
-            return "+\(current)"
+    private var status: (label: String, tone: GuardianDeltaTone)? {
+        guard hasBaseline, current > 0 || previous > 0 else { return nil }
+        if current == 0 { return baselineExpected >= 1.0 ? ("零异常", .better) : nil }
+        if previous == 0 { return current >= 2 ? ("波动偏多", .worse) : nil }
+        let diff = Double(current) - baselineExpected
+        if abs(diff) < 1.5 && max(Double(current), baselineExpected) < 4.0 {
+            return ("基本持平", .steady)
         }
         let pct = percentChange ?? 0
-        if pct == 0 { return "持平" }
-        if pct >= 1000 { return "+999%+" }
-        return pct > 0 ? "+\(pct)%" : "\(pct)%"
+        if pct <= -30 { return ("更稳了", .better) }
+        if pct <= -10 { return ("趋于平稳", .better) }
+        if pct < 10 { return ("基本持平", .steady) }
+        return ("波动偏多", .worse)
     }
 
-    var isUp: Bool { current > previous }
-    var isDown: Bool { current < previous }
+    var badgeText: String? { status?.label }
+    var tone: GuardianDeltaTone { status?.tone ?? .steady }
+
+    var tooltipText: String? {
+        guard let resolved = status else { return nil }
+        let curStr = Self.fmt(current)
+        let prevStr = Self.fmt(previous)
+        let curLabel = scope == .week ? "本周" : "近 15 天"
+        if previous == 0 {
+            return "\(curLabel)累计 \(curStr) 次，上周期为 0 次 · 异常触发偏多"
+        }
+        let refLabel = referenceLabel(prevStr: prevStr)
+        if current == 0 {
+            return "\(curLabel)暂未触发，\(refLabel) · 当前网络平稳"
+        }
+        if resolved.tone == .steady {
+            return "\(curLabel) \(curStr) 次，与\(refLabel)基本持平 · 异常越少说明网络越稳"
+        }
+        if baselineExpected < 1.0 && resolved.tone == .worse {
+            return "\(curLabel) \(curStr) 次，高于\(refLabel) · 异常触发偏多"
+        }
+        let pct = abs(percentChange ?? 0)
+        let pctText = pct >= 1000 ? "999%+" : "\(pct)%"
+        if resolved.tone == .better {
+            return "\(curLabel) \(curStr) 次，较\(refLabel)减少 \(pctText) · 异常越少说明网络越稳"
+        }
+        return "\(curLabel) \(curStr) 次，较\(refLabel)增加 \(pctText) · 异常触发偏多"
+    }
+
+    private func referenceLabel(prevStr: String) -> String {
+        let expStr = baselineExpected >= 1.0
+            ? "约 \(Self.fmt(UInt64(baselineExpected.rounded()))) 次"
+            : "不足 1 次，上期共 \(prevStr) 次"
+        if scope == .week {
+            let fullWeek = currentDays >= 6.95 && previousDays >= 6.95
+            return fullWeek ? "上周（\(prevStr) 次）" : "上周同进度（\(expStr)）"
+        }
+        if previousDays >= 14.5 {
+            return "前 15 天（\(prevStr) 次）"
+        }
+        let days = max(1, Int(previousDays.rounded()))
+        return "前 \(days) 天同节奏（\(expStr)）"
+    }
+
+    private static func fmt(_ value: UInt64) -> String {
+        numFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+
+    private static let numFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f
+    }()
 }
 
 struct GuardianScopedDeltas: Equatable {
@@ -236,32 +303,96 @@ struct GuardianDeepAnalytics: Equatable {
         pulse14d: [GuardianPulseBucket],
         pulse30d: [GuardianPulseBucket],
         weekStartTs: Int64,
+        guardSinceTs: Int64?,
         now: Date,
         cal: Calendar
     ) -> GuardianDeepAnalytics {
+        let nowTs = Int64(now.timeIntervalSince1970)
+        let elapsedWeekSec = max(0, min(7 * 86_400, nowTs - weekStartTs))
+        let curWeekDays = max(0.25, Double(elapsedWeekSec) / 86_400.0)
         let prevWeekStart = weekStartTs - 7 * 86_400
         let prevWeekEvents = events.filter { $0.ts >= prevWeekStart && $0.ts < weekStartTs && !$0.isSleepRelated }
         let prevWeekTrips = prevWeekEvents.filter { $0.kind == "gate_trip" }.reduce(0 as UInt64) { $0 + $1.count }
         let prevWeekLeaks = prevWeekEvents.filter { $0.kind == "leak_blocked" }.reduce(0 as UInt64) { $0 + $1.count }
         let prevWeekProt = summary?.last_week_protections ?? (prevWeekTrips + prevWeekLeaks)
+        let hasPriorWeekEvents = events.contains(where: { $0.ts < weekStartTs })
+        let prevWeekDays = resolveBaselineDays(
+            windowStart: prevWeekStart,
+            windowEnd: weekStartTs,
+            guardSinceTs: guardSinceTs,
+            hasFallbackCount: prevWeekProt > 0 || prevWeekTrips > 0 || prevWeekLeaks > 0,
+            hasPriorEvents: hasPriorWeekEvents
+        )
+        let hasWeekBase = prevWeekDays > 0 && elapsedWeekSec >= 3_600
+        let hasEventHistory = !events.isEmpty || (prevWeekTrips + prevWeekLeaks) > 0
         let weekDeltas = GuardianScopedDeltas(
-            protections: GuardianPeriodDelta(current: weekMetrics.protections, previous: prevWeekProt),
-            trips: GuardianPeriodDelta(current: weekMetrics.gateTrips, previous: prevWeekTrips),
-            leaks: GuardianPeriodDelta(current: weekMetrics.leaksBlocked, previous: prevWeekLeaks)
+            protections: GuardianPeriodDelta(
+                current: weekMetrics.protections,
+                previous: prevWeekProt,
+                currentDays: curWeekDays,
+                previousDays: prevWeekDays,
+                scope: .week,
+                hasBaseline: hasWeekBase
+            ),
+            trips: GuardianPeriodDelta(
+                current: weekMetrics.gateTrips,
+                previous: prevWeekTrips,
+                currentDays: curWeekDays,
+                previousDays: prevWeekDays,
+                scope: .week,
+                hasBaseline: hasWeekBase && hasEventHistory
+            ),
+            leaks: GuardianPeriodDelta(
+                current: weekMetrics.leaksBlocked,
+                previous: prevWeekLeaks,
+                currentDays: curWeekDays,
+                previousDays: prevWeekDays,
+                scope: .week,
+                hasBaseline: hasWeekBase && hasEventHistory
+            )
         )
 
-        let nowTs = Int64(now.timeIntervalSince1970)
         let midMonthTs = nowTs - 15 * 86_400
+        let monthStartTs = nowTs - 30 * 86_400
         let recentHalf = events.filter { $0.ts >= midMonthTs && !$0.isSleepRelated }
-        let earlierHalf = events.filter { $0.ts < midMonthTs && !$0.isSleepRelated }
+        let earlierHalf = events.filter { $0.ts >= monthStartTs && $0.ts < midMonthTs && !$0.isSleepRelated }
         let rTrips = recentHalf.filter { $0.kind == "gate_trip" }.reduce(0 as UInt64) { $0 + $1.count }
         let eTrips = earlierHalf.filter { $0.kind == "gate_trip" }.reduce(0 as UInt64) { $0 + $1.count }
         let rLeaks = recentHalf.filter { $0.kind == "leak_blocked" }.reduce(0 as UInt64) { $0 + $1.count }
         let eLeaks = earlierHalf.filter { $0.kind == "leak_blocked" }.reduce(0 as UInt64) { $0 + $1.count }
+        let prevMonthDays = resolveBaselineDays(
+            windowStart: monthStartTs,
+            windowEnd: midMonthTs,
+            guardSinceTs: guardSinceTs,
+            hasFallbackCount: (eTrips + eLeaks) > 0,
+            hasPriorEvents: events.contains(where: { $0.ts >= monthStartTs && $0.ts < midMonthTs })
+        )
+        let hasMonthBase = prevMonthDays > 0
         let monthDeltas = GuardianScopedDeltas(
-            protections: GuardianPeriodDelta(current: rTrips + rLeaks, previous: eTrips + eLeaks),
-            trips: GuardianPeriodDelta(current: rTrips, previous: eTrips),
-            leaks: GuardianPeriodDelta(current: rLeaks, previous: eLeaks)
+            protections: GuardianPeriodDelta(
+                current: rTrips + rLeaks,
+                previous: eTrips + eLeaks,
+                currentDays: 15.0,
+                previousDays: prevMonthDays,
+                scope: .month,
+                hasBaseline: hasMonthBase
+            ),
+            trips: GuardianPeriodDelta(
+                current: rTrips,
+                previous: eTrips,
+                currentDays: 15.0,
+                previousDays: prevMonthDays,
+                scope: .month,
+                hasBaseline: hasMonthBase
+            ),
+            leaks: GuardianPeriodDelta(
+                current: rLeaks,
+                previous: eLeaks,
+                currentDays: 15.0,
+                previousDays: prevMonthDays,
+                scope: .month,
+                hasBaseline: hasMonthBase
+            )
         )
 
         let weekSparks = buildSparklines(buckets: pulse7d, rows: rows, days: 7, now: now, cal: cal)
@@ -289,6 +420,22 @@ struct GuardianDeepAnalytics: Equatable {
             weekSpaces: buildSpaceShares(events: weekEvents),
             monthSpaces: buildSpaceShares(events: events)
         )
+    }
+
+    private static func resolveBaselineDays(
+        windowStart: Int64,
+        windowEnd: Int64,
+        guardSinceTs: Int64?,
+        hasFallbackCount: Bool,
+        hasPriorEvents: Bool
+    ) -> Double {
+        let fullDays = max(1.0, Double(windowEnd - windowStart) / 86_400.0)
+        if let since = guardSinceTs {
+            let avail = windowEnd - max(windowStart, since)
+            if avail >= 86_400 { return min(fullDays, Double(avail) / 86_400.0) }
+            return hasFallbackCount ? fullDays : 0
+        }
+        return (hasFallbackCount || hasPriorEvents) ? fullDays : 0
     }
 
     private static func buildSparklines(

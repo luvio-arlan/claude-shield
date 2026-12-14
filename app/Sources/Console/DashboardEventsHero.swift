@@ -49,7 +49,7 @@ struct GuardianHeroBanner: View {
 
     private var kpiGrid: some View {
         let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: wide ? 4 : 2)
-        let dailyAvg = metrics.protections / UInt64(scope == .week ? 7 : 30)
+        let dailyAvg = metrics.protections / UInt64(max(1, snapshot.elapsedDays(for: scope)))
         let leakShareText: String = {
             guard metrics.protections > 0 else { return "暂无拦截" }
             let pct = Int((Double(metrics.leaksBlocked) / Double(metrics.protections) * 100.0).rounded())
@@ -71,7 +71,6 @@ struct GuardianHeroBanner: View {
                 unit: "次",
                 subtitle: metrics.protections > 0 ? "日均约 \(formatNumber(max(1, dailyAvg))) 次" : "持续平稳守护",
                 delta: deltas.protections,
-                deltaPositiveIsGood: false,
                 sparkline: sparks.protections,
                 tint: palette.claudeSpark,
                 selected: false,
@@ -86,7 +85,6 @@ struct GuardianHeroBanner: View {
                 unit: "次",
                 subtitle: tripSubText,
                 delta: deltas.trips,
-                deltaPositiveIsGood: false,
                 sparkline: sparks.trips,
                 tint: palette.warnAmber,
                 selected: activeFilter == .trips,
@@ -99,7 +97,6 @@ struct GuardianHeroBanner: View {
                 unit: "次",
                 subtitle: leakShareText,
                 delta: deltas.leaks,
-                deltaPositiveIsGood: false,
                 sparkline: sparks.leaks,
                 tint: palette.safeGreen,
                 selected: activeFilter == .leaks,
@@ -112,7 +109,6 @@ struct GuardianHeroBanner: View {
                 unit: nil,
                 subtitle: recoverySubText,
                 delta: nil,
-                deltaPositiveIsGood: true,
                 sparkline: sparks.restoreAvg,
                 tint: palette.titaniumAccent,
                 selected: false,
@@ -328,7 +324,6 @@ private struct CommercialKpiCard: View {
     let unit: String?
     let subtitle: String
     let delta: GuardianPeriodDelta?
-    let deltaPositiveIsGood: Bool
     let sparkline: [Double]
     let tint: Color
     let selected: Bool
@@ -349,8 +344,8 @@ private struct CommercialKpiCard: View {
                         .foregroundColor(selected ? tint : palette.labelColor)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if let text = delta?.badgeText {
-                        deltaBadge(text: text, delta: delta!)
+                    if let d = delta, let text = d.badgeText {
+                        deltaBadge(text: text, delta: d)
                     }
                 }
 
@@ -407,18 +402,21 @@ private struct CommercialKpiCard: View {
         }
         .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.015))
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
+        .help(delta?.tooltipText ?? "")
     }
 
     private func deltaBadge(text: String, delta: GuardianPeriodDelta) -> some View {
         let color: Color = {
-            if !delta.isUp && !delta.isDown { return palette.subtleLabelColor }
-            let good = deltaPositiveIsGood ? delta.isUp : delta.isDown
-            return good ? palette.safeGreen : palette.warnAmber
+            switch delta.tone {
+            case .better: return palette.safeGreen
+            case .worse: return palette.warnAmber
+            case .steady: return palette.subtleLabelColor
+            }
         }()
         return Text(text)
-            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+            .font(.system(size: 10.5, weight: .semibold))
             .foregroundColor(color)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 6.5)
             .frame(height: 18)
             .background(Capsule().fill(color.opacity(palette.isDark ? 0.16 : 0.10)))
             .lineLimit(1)

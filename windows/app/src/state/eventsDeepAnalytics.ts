@@ -1,6 +1,8 @@
 import type { ShieldEvent, ShieldEventsWeeklySummary } from "@/types/core";
 
 export type EventsCategoryFilter = "all" | "trips" | "leaks" | "env";
+export type EventsTimeScope = "week" | "month";
+export type GuardianDeltaTone = "better" | "steady" | "worse";
 
 export interface ShieldTimelineRow {
   id: string;
@@ -39,10 +41,12 @@ export interface GuardianScopedMetrics {
 export interface GuardianPeriodDelta {
   current: number;
   previous: number;
+  baselineExpected: number;
   percentChange: number | null;
   badgeText: string | null;
-  isUp: boolean;
-  isDown: boolean;
+  tone: GuardianDeltaTone;
+  tooltipText: string | null;
+  hasBaseline: boolean;
 }
 
 export interface GuardianScopedDeltas {
@@ -136,28 +140,117 @@ export interface GuardianDeepAnalytics {
   monthSpaces: GuardianSpaceShare[];
 }
 
-function makeDelta(current: number, previous: number): GuardianPeriodDelta {
-  const percentChange = previous > 0 ? Math.round(((current - previous) / previous) * 100) : null;
-  let badgeText: string | null = null;
-  if (current > 0 || previous > 0) {
-    if (previous === 0) {
-      badgeText = current >= 1000 ? `+${(current / 1000).toFixed(1)}k` : `+${current}`;
-    } else if (percentChange === 0) {
-      badgeText = "持平";
-    } else if (percentChange !== null && percentChange >= 1000) {
-      badgeText = "+999%+";
-    } else {
-      badgeText = percentChange !== null && percentChange > 0 ? `+${percentChange}%` : `${percentChange ?? 0}%`;
-    }
+function resolveDeltaStatus(
+  current: number,
+  previous: number,
+  baselineExpected: number,
+  percentChange: number | null,
+  hasBaseline: boolean,
+): { label: string; tone: GuardianDeltaTone } | null {
+  if (!hasBaseline || (current === 0 && previous === 0)) return null;
+  if (current === 0) return baselineExpected >= 1 ? { label: "零异常", tone: "better" } : null;
+  if (previous === 0) return current >= 2 ? { label: "波动偏多", tone: "worse" } : null;
+  const diff = current - baselineExpected;
+  if (Math.abs(diff) < 1.5 && Math.max(current, baselineExpected) < 4) {
+    return { label: "基本持平", tone: "steady" };
   }
+  const pct = percentChange ?? 0;
+  if (pct <= -30) return { label: "更稳了", tone: "better" };
+  if (pct <= -10) return { label: "趋于平稳", tone: "better" };
+  if (pct < 10) return { label: "基本持平", tone: "steady" };
+  return { label: "波动偏多", tone: "worse" };
+}
+
+function formatReferenceLabel(
+  scope: EventsTimeScope,
+  previous: number,
+  baselineExpected: number,
+  currentDays: number,
+  previousDays: number,
+): string {
+  const prevStr = previous.toLocaleString();
+  const expStr =
+    baselineExpected >= 1
+      ? `约 ${Math.round(baselineExpected).toLocaleString()} 次`
+      : `不足 1 次，上期共 ${prevStr} 次`;
+  if (scope === "week") {
+    const fullWeek = currentDays >= 6.95 && previousDays >= 6.95;
+    return fullWeek ? `上周（${prevStr} 次）` : `上周同进度（${expStr}）`;
+  }
+  if (previousDays >= 14.5) return `前 15 天（${prevStr} 次）`;
+  return `前 ${Math.max(1, Math.round(previousDays))} 天同节奏（${expStr}）`;
+}
+
+function buildDeltaTooltip(
+  status: { label: string; tone: GuardianDeltaTone },
+  current: number,
+  previous: number,
+  baselineExpected: number,
+  percentChange: number | null,
+  currentDays: number,
+  previousDays: number,
+  scope: EventsTimeScope,
+): string {
+  const curStr = current.toLocaleString();
+  const curLabel = scope === "week" ? "本周" : "近 15 天";
+  if (previous === 0) return `${curLabel}累计 ${curStr} 次，上周期为 0 次 · 异常触发偏多`;
+  const refLabel = formatReferenceLabel(scope, previous, baselineExpected, currentDays, previousDays);
+  if (current === 0) return `${curLabel}暂未触发，${refLabel} · 当前网络平稳`;
+  if (status.tone === "steady") {
+    return `${curLabel} ${curStr} 次，与${refLabel}基本持平 · 异常越少说明网络越稳`;
+  }
+  if (baselineExpected < 1 && status.tone === "worse") {
+    return `${curLabel} ${curStr} 次，高于${refLabel} · 异常触发偏多`;
+  }
+  const absPct = Math.abs(percentChange ?? 0);
+  const pctText = absPct >= 1000 ? "999%+" : `${absPct}%`;
+  if (status.tone === "better") {
+    return `${curLabel} ${curStr} 次，较${refLabel}减少 ${pctText} · 异常越少说明网络越稳`;
+  }
+  return `${curLabel} ${curStr} 次，较${refLabel}增加 ${pctText} · 异常触发偏多`;
+}
+
+function makeDelta(
+  current: number,
+  previous: number,
+  currentDays: number,
+  previousDays: number,
+  scope: EventsTimeScope,
+  hasBaseline: boolean,
+): GuardianPeriodDelta {
+  const baselineExpected = hasBaseline && previousDays > 0 && currentDays > 0 ? previous * (currentDays / previousDays) : 0;
+  const percentChange =
+    hasBaseline && baselineExpected > 0 ? Math.round(((current - baselineExpected) / baselineExpected) * 100) : null;
+  const status = resolveDeltaStatus(current, previous, baselineExpected, percentChange, hasBaseline);
+  const tooltipText = status
+    ? buildDeltaTooltip(status, current, previous, baselineExpected, percentChange, currentDays, previousDays, scope)
+    : null;
   return {
     current,
     previous,
+    baselineExpected,
     percentChange,
-    badgeText,
-    isUp: current > previous,
-    isDown: current < previous,
+    badgeText: status?.label ?? null,
+    tone: status?.tone ?? "steady",
+    tooltipText,
+    hasBaseline,
   };
+}
+
+function resolveBaselineDays(
+  windowStart: number,
+  windowEnd: number,
+  guardSinceTs: number | null,
+  hasFallbackCount: boolean,
+  hasPriorEvents: boolean,
+): number {
+  const fullDays = Math.max(1, (windowEnd - windowStart) / 86_400);
+  if (guardSinceTs !== null) {
+    const avail = windowEnd - Math.max(windowStart, guardSinceTs);
+    if (avail >= 86_400) return Math.min(fullDays, avail / 86_400);
+    return hasFallbackCount ? fullDays : 0;
+  }
+  return hasFallbackCount || hasPriorEvents ? fullDays : 0;
 }
 
 function heatLevel(value: number, maxVal: number): number {
@@ -584,6 +677,7 @@ export function buildDeepAnalytics(params: {
   pulse14d: GuardianPulseBucket[];
   pulse30d: GuardianPulseBucket[];
   weekStartTs: number;
+  guardSinceTs: number | null;
   now: Date;
 }): GuardianDeepAnalytics {
   const {
@@ -598,32 +692,53 @@ export function buildDeepAnalytics(params: {
     pulse14d,
     pulse30d,
     weekStartTs,
+    guardSinceTs,
     now,
   } = params;
 
+  const nowTs = Math.floor(now.getTime() / 1000);
+  const elapsedWeekSec = Math.max(0, Math.min(7 * 86_400, nowTs - weekStartTs));
+  const curWeekDays = Math.max(0.25, elapsedWeekSec / 86_400);
   const prevWeekStart = weekStartTs - 7 * 86_400;
   const prevWeekEvents = events.filter((e) => e.ts >= prevWeekStart && e.ts < weekStartTs && !isSleepEv(e));
   const prevTrips = prevWeekEvents.filter((e) => e.kind === "gate_trip").reduce((a, e) => a + e.count, 0);
   const prevLeaks = prevWeekEvents.filter((e) => e.kind === "leak_blocked").reduce((a, e) => a + e.count, 0);
   const prevProt = summary?.last_week_protections ?? prevTrips + prevLeaks;
+  const prevWeekDays = resolveBaselineDays(
+    prevWeekStart,
+    weekStartTs,
+    guardSinceTs,
+    prevProt > 0 || prevTrips > 0 || prevLeaks > 0,
+    events.some((e) => e.ts < weekStartTs),
+  );
+  const hasWeekBase = prevWeekDays > 0 && elapsedWeekSec >= 3_600;
+  const hasEventHistory = events.length > 0 || prevTrips + prevLeaks > 0;
   const weekDeltas: GuardianScopedDeltas = {
-    protections: makeDelta(weekMetrics.protections, prevProt),
-    trips: makeDelta(weekMetrics.gateTrips, prevTrips),
-    leaks: makeDelta(weekMetrics.leaksBlocked, prevLeaks),
+    protections: makeDelta(weekMetrics.protections, prevProt, curWeekDays, prevWeekDays, "week", hasWeekBase),
+    trips: makeDelta(weekMetrics.gateTrips, prevTrips, curWeekDays, prevWeekDays, "week", hasWeekBase && hasEventHistory),
+    leaks: makeDelta(weekMetrics.leaksBlocked, prevLeaks, curWeekDays, prevWeekDays, "week", hasWeekBase && hasEventHistory),
   };
 
-  const nowTs = Math.floor(now.getTime() / 1000);
   const midMonthTs = nowTs - 15 * 86_400;
+  const monthStartTs = nowTs - 30 * 86_400;
   const recentHalf = events.filter((e) => e.ts >= midMonthTs && !isSleepEv(e));
-  const earlierHalf = events.filter((e) => e.ts < midMonthTs && !isSleepEv(e));
+  const earlierHalf = events.filter((e) => e.ts >= monthStartTs && e.ts < midMonthTs && !isSleepEv(e));
   const rTrips = recentHalf.filter((e) => e.kind === "gate_trip").reduce((a, e) => a + e.count, 0);
   const eTrips = earlierHalf.filter((e) => e.kind === "gate_trip").reduce((a, e) => a + e.count, 0);
   const rLeaks = recentHalf.filter((e) => e.kind === "leak_blocked").reduce((a, e) => a + e.count, 0);
   const eLeaks = earlierHalf.filter((e) => e.kind === "leak_blocked").reduce((a, e) => a + e.count, 0);
+  const prevMonthDays = resolveBaselineDays(
+    monthStartTs,
+    midMonthTs,
+    guardSinceTs,
+    eTrips + eLeaks > 0,
+    events.some((e) => e.ts >= monthStartTs && e.ts < midMonthTs),
+  );
+  const hasMonthBase = prevMonthDays > 0;
   const monthDeltas: GuardianScopedDeltas = {
-    protections: makeDelta(rTrips + rLeaks, eTrips + eLeaks),
-    trips: makeDelta(rTrips, eTrips),
-    leaks: makeDelta(rLeaks, eLeaks),
+    protections: makeDelta(rTrips + rLeaks, eTrips + eLeaks, 15, prevMonthDays, "month", hasMonthBase),
+    trips: makeDelta(rTrips, eTrips, 15, prevMonthDays, "month", hasMonthBase),
+    leaks: makeDelta(rLeaks, eLeaks, 15, prevMonthDays, "month", hasMonthBase),
   };
 
   const { cells: dailyHeat30d, quietDays: quietDays30d } = buildHeat30d(pulse30d, now);

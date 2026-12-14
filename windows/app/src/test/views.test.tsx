@@ -87,6 +87,11 @@ describe("Multi-Window Surface Routing & Core Views", () => {
       expect(screen.getByText("出口纯净度走势")).toBeInTheDocument();
       expect(screen.getByText("已守护")).toBeInTheDocument();
     });
+    // KPI status badges speak human-readable stability labels instead of cryptic negative percentages
+    const kpiBtn = screen.getByRole("button", { name: /累计防护/ });
+    expect(kpiBtn.textContent).not.toMatch(/-\d+%/);
+    await user.click(screen.getByRole("button", { name: "近 30 天" }));
+    expect(screen.getByRole("button", { name: /累计防护/ }).textContent).not.toMatch(/-\d+%/);
 
     // Navigate to dedicated Nine-Scenes Gallery (九景藏馆)
     await user.click(screen.getByRole("button", { name: /九景藏馆/ }));

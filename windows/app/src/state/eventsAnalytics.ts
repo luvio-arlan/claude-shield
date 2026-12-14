@@ -3,6 +3,7 @@ import { GUARDIAN_RANK_EDITIONS, getGuardianEdition, type GuardianRankEdition } 
 import {
   buildDeepAnalytics,
   type EventsCategoryFilter,
+  type EventsTimeScope,
   type GuardianDeepAnalytics,
   type GuardianPulseBucket,
   type GuardianScopedMetrics,
@@ -11,8 +12,10 @@ import {
 
 export type {
   EventsCategoryFilter,
+  EventsTimeScope,
   GuardianCauseSlice,
   GuardianDeepAnalytics,
+  GuardianDeltaTone,
   GuardianHeatCell,
   GuardianHourSlot,
   GuardianPeriodDelta,
@@ -27,7 +30,6 @@ export type {
   ShieldTimelineRow,
 } from "./eventsDeepAnalytics";
 
-export type EventsTimeScope = "week" | "month";
 export type EventsPulseGranularity = "day24h" | "days7" | "days14" | "days30";
 export type LiveGateState = "unknown" | "stopped" | "open" | "paused";
 
@@ -109,6 +111,8 @@ export interface GuardianBoardSnapshot {
   unlockedCount: number;
   guardSinceTs: number | null;
   guardedDays: number;
+  weekElapsedDays: number;
+  monthElapsedDays: number;
 }
 
 const MIN_VALID_GUARD_TS = 1_577_836_800;
@@ -605,25 +609,6 @@ export function buildGuardianBoardSnapshot(
 
   const tier = resolveGuardianTier(power);
   const achievements = computeAchievements(events, monthMetrics, nodeSwitches30d, totalPatrols30d, profileSwitches30d);
-  const pulse24h = build24hBuckets(events, now);
-  const pulse7d = buildDailyBuckets(7, events, now);
-  const pulse14d = buildDailyBuckets(14, events, now);
-  const pulse30d = buildDailyBuckets(30, events, now);
-  const deep = buildDeepAnalytics({
-    events,
-    rows: allRows,
-    weekEvents,
-    weekRows,
-    weekMetrics,
-    monthMetrics,
-    summary,
-    pulse7d,
-    pulse14d,
-    pulse30d,
-    weekStartTs,
-    now,
-  });
-
   const todayKey = dayKeyOf(now);
   const hasOlderThanToday = [...activeDayKeys].some((k) => k < todayKey);
 
@@ -642,15 +627,40 @@ export function buildGuardianBoardSnapshot(
       ? Math.min(summarySince, earliestEventTs)
       : summarySince ?? earliestEventTs;
 
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const fromSummary = Math.max(0, summary?.guarded_days ?? 0);
   let guardedDays = fromSummary;
   if (guardSinceTs !== null) {
     const startDate = new Date(guardSinceTs * 1000);
     const startDay = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate()).getTime();
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const computed = Math.max(0, Math.round((todayStart - startDay) / 86_400_000)) + 1;
     guardedDays = Math.max(computed, fromSummary);
   }
+  const weekStartDate = new Date(weekStartTs * 1000);
+  const weekStartDay = new Date(weekStartDate.getFullYear(), weekStartDate.getMonth(), weekStartDate.getDate()).getTime();
+  const rawWeekDays = Math.max(1, Math.min(7, Math.round((todayStart - weekStartDay) / 86_400_000) + 1));
+  const weekElapsedDays = guardedDays > 0 ? Math.min(rawWeekDays, guardedDays) : rawWeekDays;
+  const monthElapsedDays = guardedDays > 0 ? Math.min(30, guardedDays) : 30;
+
+  const pulse24h = build24hBuckets(events, now);
+  const pulse7d = buildDailyBuckets(7, events, now);
+  const pulse14d = buildDailyBuckets(14, events, now);
+  const pulse30d = buildDailyBuckets(30, events, now);
+  const deep = buildDeepAnalytics({
+    events,
+    rows: allRows,
+    weekEvents,
+    weekRows,
+    weekMetrics,
+    monthMetrics,
+    summary,
+    pulse7d,
+    pulse14d,
+    pulse30d,
+    weekStartTs,
+    guardSinceTs,
+    now,
+  });
 
   return {
     allRows,
@@ -667,6 +677,8 @@ export function buildGuardianBoardSnapshot(
     unlockedCount: achievements.filter((a) => a.unlocked).length,
     guardSinceTs,
     guardedDays,
+    weekElapsedDays,
+    monthElapsedDays,
   };
 }
 
