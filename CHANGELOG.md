@@ -2,6 +2,24 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v7.1.1] - 2026-12-14
+
+> **双端稳定性补丁版**：解决部分代理客户端（如 Clearpath / mihomo 等）同时占用本地 `17897` 端口导致 0ms 闸门启动失败及 Aegis 无法打开的问题，并修复空间净尘复检将桌面端英文环境配置误报为残留项的问题。
+
+### 缺陷修复
+
+- **0ms 本地安全闸门端口冲突规避与自动自愈（macOS / Windows）**：
+  - **初始化避让**：首次配置与重新部署（`setup`）不再硬编码写入 `17897`，会自动探测回环与通配监听（含 `0.0.0.0` / `[::]`）以及 Windows 保留端口段，若当前端口已被其他进程占用则自动顺延至空闲端口（`17897–17927` 或系统分配空闲端口），并保留用户已配置的可用端口。
+  - **运行时无感自愈**：当已有配置中的 `gate_port` 被其他本地软件占用且本机未运行其他闸门实例时，`ensure_gate_daemon_started` 与 `gate-daemon` 会自动避让并切换至空闲端口、原子落盘新的 `gate_port`、同步刷新各身份空间的 CLI `settings.json`（及 Windows `wsl2-proxy.sh` / WFP 规则），并在 `gate.log` 输出带时间戳的切换记录，避免 Aegis 启动转圈与 `launchd` 循环报错；重复启动第二个闸门实例时仍保持 fail-closed 互斥退出。
+- **空间净尘英文环境配置误报修复（macOS / Windows）**：
+  - **精准识别自有配置**：macOS 扫描与清理阶段通过 `/usr/bin/plutil` 校验 `~/Library/Preferences/com.anthropic.claudefordesktop.plist`（严格限定普通文件且拒绝符号链接），当其仅包含 Claude Shield 写入的 `AppleLanguages = ["en-US"]` 与 `AppleLocale = "en_US"`（92 字节）时不再判为残留项；一旦包含其他桌面端键值、非美式英文键值或 `ByHost` 配置仍会正常检出并彻底清除。
+  - **消除 `cfprefsd` 缓存回弹与 60s 缓存跳过**：macOS 净尘第 3 步清理脏 plist 后主动执行 `defaults delete` 刷新 `cfprefsd` 内存缓存，并改用非缓存版 `ensure_desktop_locale_pin_fresh` 重钉英文环境，确保第 6 步二次复检 0 残留通过。
+  - **Windows 对等修复**：同步识别 Windows 桌面数据目录中仅包含 `Preferences`（`{"locale":"en-US"}`）的洁净状态，避免 Windows 净尘复检将刚重钉的英文配置误判为缓存残留。
+
+### 平滑升级说明
+
+- **零手工干预**：此前受 `17897` 端口冲突或净尘 1 项误报影响的用户，覆盖安装 `v7.1.1` 后自动生效，已手动改为 `17898` 等端口的配置将被完整保留。
+
 ## [v7.1.0] - 2026-12-14
 
 > **全仓静态工程债清零定稿版**：将 `v7.0.x` 冻结的 219 项 `audit-slop.py` 基线债彻底棘轮归零（`.garden-baseline.json` 为空，0 findings），完成 Rust 核心与 macOS SwiftUI 源码按领域模块化分层，显著提升热循环内存效率与工程可维护性。
