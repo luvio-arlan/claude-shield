@@ -1,36 +1,38 @@
-# Claude Shield v7.0.0 目标架构与演进路线
+# Claude Shield 架构规范
 
-## 1. 分层与单向依赖规则
+> 架构与双端对等唯一权威文档。macOS（SwiftUI + AppKit + WebKit）与 Windows x64（Tauri v2 + React/BoardUI + WebView2）保留各自原生 UI 与沙箱引擎以维持菜单栏液态玻璃、低内存与原生隔离，同时共享单一 Rust 核心（`core/`）与设计令牌源（`design/tokens.json`）。
 
-依赖严格单向：**UI 表示层 → 应用服务与状态层 → 领域核心层 → 平台与基础设施适配层**，禁止跨层反向依赖与同层循环依赖。
+## 1. 分层与单向依赖
+
+依赖严格单向：**UI 表示层 → 应用状态与桥接层 → Rust 领域核心层 → 平台与基础设施适配层**，禁止跨层反向依赖与循环依赖。
 
 ```mermaid
 flowchart TD
     subgraph UI["UI 表示层 (Presentation)"]
         MacUI["macOS SwiftUI / AppKit\napp/Sources/{Design,Console,Gallery,Modals,Shell}/"]
         WinUI["Windows React + BoardUI\nwindows/app/src/components/"]
-        Tokens["共享设计令牌真源\ndesign/tokens.json"]
+        Tokens["设计令牌真源\ndesign/tokens.json"]
         Tokens -. "机检 1:1 校验" .-> MacUI
         Tokens -. "机检 1:1 校验" .-> WinUI
     end
 
-    subgraph App["应用服务与状态层 (Application)"]
-        MacVM["ShieldViewModel · ShieldEventsStore\nSpaceTransition · SpacePurifyState · Updater"]
-        WinState["windows/app/src/state/\nShieldContext · useAppUpdater · useMihomoNodes · analytics"]
-        Bridge["类型化 IPC / FFI 边界\nRustCoreBridge.swift / src/bridge/ + src-tauri/commands/"]
+    subgraph App["应用状态与桥接层 (Application)"]
+        MacState["app/Sources/State/\nShieldViewModel · ShieldNetworkState · Updater"]
+        WinState["windows/app/src/state/\nShieldContext · useAppUpdater · useMihomoNodes"]
+        Bridge["类型化 IPC / FFI 边界\napp/Sources/Shell/{RustCoreBridge,CoreWorkerClient}.swift\nwindows/app/src/bridge/ + src-tauri/src/commands/"]
     end
 
     subgraph Domain["领域核心层 (Domain — 纯 Rust 零 UI 依赖)"]
-        CoreDomain["core/src/{gate,purity,spaces,runtime,sys}/\nproxy_gate · gate_policy · exit_lease · profiles\nspace_switch · space_purify · purity* · risk_level · usage_guard"]
+        CoreDomain["core/src/{gate,purity,spaces,runtime,sys}/\n单目录 ≤ 14 文件 · lib.rs 保持稳定模块路径"]
     end
 
     subgraph Infra["基础设施与平台适配层 (Platform Adapters)"]
-        MacInfra["macOS 适配\nmacos_spawn · pf_guard · Aegis WebKit (browser/)"]
-        WinInfra["Windows 适配\ncore/src/platform/windows/ · windows/aegis/ · windows/firewall-svc/"]
-        SharedIO["原子存储与网络\nfs_atomic · http_single · probe_pool · mihomo_ctl"]
+        MacInfra["macOS: core/src/gate/pf_guard.rs · core/src/runtime/macos_spawn.rs · browser/"]
+        WinInfra["Windows: core/src/platform/windows/ · windows/aegis/ · windows/firewall-svc/"]
+        SharedIO["原子存储与网络: sys/fs_atomic · purity/{http_single,probe_pool} · spaces/mihomo_ctl"]
     end
 
-    MacUI --> MacVM --> Bridge
+    MacUI --> MacState --> Bridge
     WinUI --> WinState --> Bridge
     Bridge --> CoreDomain
     CoreDomain --> SharedIO
@@ -38,7 +40,7 @@ flowchart TD
     CoreDomain --> WinInfra
 ```
 
-## 2. 强制依赖边界（由 CI 机检守护）
+## 2. 强制依赖边界（CI 机检守护）
 
 | 层次 | 路径 | 允许依赖 | 禁止依赖 |
 |---|---|---|---|
@@ -46,31 +48,29 @@ flowchart TD
 | **UI 元件与页面** | `windows/app/src/components/**`、`app/Sources/{Design,Console,Gallery,Modals,Shell}/` | `state/`、`types/`、`audio/`、`components/ui/` | 直接调用 `@tauri-apps/api`、绕过 `bridge/` 或 `RustCoreBridge` |
 | **应用状态与桥接** | `windows/app/src/state/**`、`src/bridge/**`、`app/Sources/State/`、`app/Sources/Shell/{RustCoreBridge,CoreWorkerClient}.swift` | `types/`、`bridge/`、`audio/` | `components/**`（严禁状态层反向依赖视图层） |
 | **领域类型** | `windows/app/src/types/**` | 仅 `types/` 内部无环依赖 | `state/`、`bridge/`、`components/` |
-| **Rust 核心领域** | `core/src/{gate,purity,spaces,runtime,sys}/`（排除 `platform/`、`sys/ffi*`） | `core` 内部模块、`platform` 适配接口 | 严禁在领域逻辑中散落未封装的平台原语（Windows 差异收敛于 `core/src/platform/windows/`） |
-| **平台与浏览器沙箱** | `browser/Sources/`、`windows/aegis/`、`windows/firewall-svc/`、`core/src/platform/` | `core` 协议与共享存储契约 | UI 框架或直接修改其他平台实现 |
+| **Rust 核心领域** | `core/src/{gate,purity,spaces,runtime,sys}/` | `core` 内部模块、`platform/` 适配接口 | 在领域逻辑中散落未封装的平台原语（Windows 差异收敛于 `core/src/platform/windows/`） |
+| **平台与沙箱浏览器** | `browser/Sources/`、`windows/aegis/`、`windows/firewall-svc/`、`core/src/platform/` | `core` 协议与共享存储契约 | UI 框架或直接修改其他平台实现 |
 
-## 3. 平台差异收敛策略
+## 3. 双端能力对等与平台惯例边界
 
-- **视觉与交互**：双端颜色、圆角、字号、间距、动效时长全部对齐 `design/tokens.json`；九景目录与原画由 `assets/guardian/scene-1..9.jpg` 与 `visual_rules.py` 锁定 1:1 一致。
-- **系统惯例**：仅保留系统级原生约定——macOS 液态玻璃/菜单栏 `NSPopover`/`⌘` 快捷键/左上红黄绿灯，Windows 托盘/标题栏控件/`Ctrl` 快捷键/WFP 服务与 UAC 提权——全部隔离在各自壳层与适配层。
-- **冻结区**：`mobile/` 维持归档冻结状态，仅保持版本同步与既有编译/测试绿灯，不扩展新特性。
+所有 44 组核心 DTO、风险分档、设计令牌、侧栏导航与九景目录由 `scripts/garden-guard.py` 跨 Rust / Swift / TypeScript 三向机检强对齐。
 
-## 4. 统一开发与工程入口
+| 能力域 | macOS 实现 | Windows x64 实现 | 共享 / 隔离方式 |
+|---|---|---|---|
+| **0ms 出口闸门** | `core/src/gate/proxy_gate.rs` + UDS 控制面 + TCP RST 熔断 | `core/src/gate/proxy_gate.rs` + cancel-safe 命名管道 + TCP RST 熔断 | 共享 Rust 核心 + 端口冲突自动避让与自愈 |
+| **内核防旁路** | `core/src/gate/pf_guard.rs`（`pf` 锚点 `com.claude-shield`） | `windows/firewall-svc/`（WFP 系统服务 + `BootIdentifier` + TUN 同步） | 平台适配层隔离，一键无损还原 |
+| **Aegis 隔离浏览器** | 原生 WebKit（`browser/Sources/`），独立数据存储与 HTTPS-First | 原生 WebView2（`windows/aegis/`），独立目录 ACL 与 `6/6` 自检 | 双端零 JS 注入，均含自动化自检/净化测试 |
+| **身份空间与净尘** | `core/src/spaces/{profiles,space_switch,space_purify*}.rs` + `SpacePurifySheet` | 同共享核心 + `SpacePurifyModal` + 断电自动恢复 | 原子事务与目录边界收敛 |
+| **纯净度与手机自检** | `core/src/purity/{purity*,dns_leak,latency,phone_check*}.rs` | 同共享核心（物理网卡优先跳过 Wintun） | 共享四维评分与单调风控标尺 |
+| **进程审计与节点切换** | `core/src/runtime/{usage_guard,proc_ancestry}.rs` · `core/src/spaces/mihomo_ctl.rs` | 同共享核心 + `LaunchGuardView.tsx` + `useMihomoNodes.ts` | 共享核心策略 |
+| **防护记录与九景藏馆** | `app/Sources/Gallery/` + `Console/Dashboard{Events,Gallery}Section.swift` | `windows/app/src/state/events*Analytics.ts` + `components/console/` | 同构指标口径、3D 翻面与本地合成声景 |
+| **自动更新与卸载** | `app/Sources/State/Updater.swift` · `core/src/sys/uninstall.rs` | `windows/app/src-tauri/src/updater.rs` · `core/src/sys/uninstall.rs` | GitHub Releases + SHA-256 校验 |
 
-所有开发、校验、构建与发布通过根目录统一 CLI `./scripts/shield.sh`（兼提供 `Makefile` 快捷目标）驱动：
+**仅保留系统级原生惯例（严格隔离于壳层/适配层）**：
+- **入口与窗口**：macOS 顶部菜单栏 + 液态玻璃 `NSPopover` + 左上红黄绿灯 + `⌘` 快捷键；Windows 右下系统托盘 + 浮窗 Popover + 右上窗口控件 + `Ctrl` / `Alt+F4` 隐藏托盘。
+- **提权与常驻**：macOS 系统授权弹窗 + `LaunchAgent` / `LaunchDaemon`；Windows UAC + `CREATE_NO_WINDOW` 计划任务 / WFP 服务。
 
-| 命令 | 职责 |
-|---|---|
-| `./scripts/shield.sh dev` | 本机热重载运行（macOS 编译重装 `/Applications/Claude Shield.app`；Windows 启动 Vite/Tauri） |
-| `./scripts/shield.sh lint` | AI 花园护栏、Rust `clippy -D warnings`、Swift 类型检查、前端 `tsc` + `eslint --max-warnings 0`、分层与未用代码校验 |
-| `./scripts/shield.sh test` | Rust 全量测试、Windows 前端单测、Aegis 持久化/净化与冒烟回归测试 |
-| `./scripts/shield.sh build` | 全量门禁 + 性能预算检验 + 生产包构建（macOS DMG/ZIP 或 Windows NSIS/ZIP） |
-| `./scripts/shield.sh release <X.Y.Z>` | 校验工作区干净 → 全量门禁 → 单源同步版本号 → 生成 `CHANGELOG.md` → 提交、打 tag 并推送触发双端 CI 矩阵发布 |
+## 4. 冻结区边界（`mobile/`）
 
-## 5. 从 v6.2.1 到 v7.0.0 迁移步骤
-
-1. **P0–P1 缺陷清零（TDD）**：按 `docs/AUDIT.md` 逐项先写失败复现测试再修根因（Windows 命名管道取消安全 & Overlapped 写、OAuth 零 `cmd.exe`、macOS 零空闲 CPU & 有界图片缓存、LaunchGuard 复用与租约防复活、Aegis 竞态与重入安全、前端 ErrorBoundary 与 Promise 异常处理）。
-2. **P2–P3 清理与冗余删除**：清零空 `catch`、未用文件 `cx.ts` 与冗余导出、解除类型/分析层循环引用、统一卸载清理与升级同步顺序。
-3. **规则入码与 `AGENTS.md` 瘦身**：落地分层机检、未用导出检测、性能预算门禁、提交信息校验与 `git hooks`，对新守卫执行负样本红灯验证，将 `AGENTS.md` 压至 ≤ 30 行。
-4. **双端令牌统一与性能优化**：建立 `design/tokens.json` 机检对齐与 `docs/PARITY.md`；压缩九景素材、修正 Vite 分包与懒加载、消除常驻轮询与动画开销，更新 `docs/baseline.md`。
-5. **干净构建与自动化发版**：锁定 `rust-toolchain.toml` 与 `.nvmrc`，验证 `git clean -xdf` 从零构建，落地单源版本同步与双端草稿→冒烟→正式发布矩阵，发布 `v7.0.0` 并本机覆盖验证。
+- `mobile/` 处于**归档冻结**状态，不扩展新特性，仅随根 `VERSION` 保持版本同步与既有 `./scripts/check.sh` 绿灯。
+- 内部结构：`core/src/mobile/` 复用 `purity` / `gate_policy` / `http_single`，经 `mobile/core-ffi/`（`mobile/shared/ClaudeShieldMobileCore.h`）提供防 panic C ABI；客户端位于 `mobile/android/`（Kotlin + Compose）与 `mobile/ios/`（SwiftUI + WKWebView），通过进程内 `MobileProxyGate` 与 5 款本地代理规则生成共存于既有网络配置之上。

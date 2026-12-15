@@ -6,8 +6,8 @@ import re
 
 from .common import *  # noqa: F401,F403
 
-# Open-source macOS & Windows build (AGENTS.md §0): the claudeshield.cn site, Guardian registry and
-# phone-check relay are permanently retired. GitHub Releases is active for dual-OS auto-updates only.
+# Open-source macOS & Windows build (AGENTS.md Scope Boundary): the claudeshield.cn site, Guardian
+# registry and phone-check relay are permanently retired. GitHub Releases is active for dual-OS auto-updates only.
 _RETIRED_ENDPOINTS = (
     "claudeshield.cn",
     "luvio8888.workers.dev",
@@ -68,7 +68,7 @@ def _scan_retired_endpoints_in_file(path: pathlib.Path, errors: list[str]) -> No
             errors.append(fail(
                 "SELF_USE_NO_RETIRED_ENDPOINTS",
                 f"{rel}:{idx} references retired `{hit}`.",
-                "Retired public service (AGENTS.md §0): remove the call; never re-add the site, registry or relay.",
+                "Retired public service (AGENTS.md Scope Boundary): remove the call; never re-add the site, registry or relay.",
             ))
 
 
@@ -94,15 +94,21 @@ def check_self_use_no_retired_endpoints(errors: list[str]) -> None:
             ))
 
 
-# Retired-for-good paths (AGENTS.md §0): site, Guardian registry, relay, SKILL.md and OPS diary.
-_RETIRED_PREFIXES = ("site/", "server/")
+# Retired-for-good paths: site, Guardian registry, relay, SKILL.md, OPS diary & retired/duplicate docs.
+_RETIRED_PREFIXES = ("site/", "server/", "docs/adr/")
 _RETIRED_FILES = (
     "SKILL.md",
+    "V7_PROGRESS.md",
     "scripts/deploy-site.sh",
     ".github/workflows/deploy-site.yml",
     "docs/OPS.md",
+    "docs/AUDIT.md",
+    "docs/PARITY.md",
+    "docs/MOBILE_ARCHITECTURE.md",
+    "docs/baseline.md",
+    "windows/installer/README.md",
 )
-# Stale / leaked / promotional tokens that must not survive in agent-facing docs.
+# Stale / leaked / promotional / retired-doc tokens that must not survive in active docs.
 _DOC_STALE_TOKENS = (
     "AltStore",
     "SideStore",
@@ -113,10 +119,25 @@ _DOC_STALE_TOKENS = (
     "编号待领取",
     "talent-ecs",
     "docs/OPS.md",
+    "docs/AUDIT.md",
+    "docs/PARITY.md",
+    "docs/MOBILE_ARCHITECTURE.md",
+    "docs/baseline.md",
+    "docs/adr/",
+    "V7_PROGRESS.md",
+    "windows/installer/README.md",
+    "AGENTS.md §0",
     "showcase-hero.png",
     "screenshot-console-",
 )
-# Legal-hygiene tokens that must never appear in public-facing repo docs (AGENTS.md §0).
+_ROOT_ALLOWED_DOCS = frozenset({"README.md", "AGENTS.md", "CHANGELOG.md"})
+_JUNK_DOC_RE = re.compile(
+    r"(?:^|/)(?:todo|todos|progress|notes|scratch|wip|audit)(?:[._-].*)?\.md$|(?:_progress|_todo|_audit)\.md$",
+    re.I,
+)
+_CHECKBOX_DONE_RE = re.compile(r"^\s*[-*]\s+\[[xX]\]\s+", re.M)
+_CHECKBOX_OPEN_RE = re.compile(r"^\s*[-*]\s+\[\s\]\s+", re.M)
+# Legal-hygiene tokens that must never appear in public-facing repo docs.
 _DOC_LEGAL_BANNED_TOKENS = (
     "防封号",
     "防封",
@@ -140,7 +161,7 @@ def _check_tracked_hygiene(errors: list[str]) -> None:
             errors.append(fail(
                 "RETIRED_FILES_ABSENT",
                 f"Retired path is still tracked: `{rel}`.",
-                "Delete retired site/registry/relay/SKILL/OPS files (AGENTS.md §0).",
+                "Delete retired site/registry/relay/SKILL/OPS and duplicate doc files.",
             ))
         if rel.endswith(".DS_Store") or "/.cc-writes/" in f"/{rel}/":
             errors.append(fail(
@@ -167,8 +188,49 @@ def _scan_doc_tokens(path: pathlib.Path, errors: list[str]) -> None:
             errors.append(fail(
                 "DOCS_LEGAL_HYGIENE",
                 f"{rel}:{idx} contains high-risk public term `{legal_hit}`.",
-                "Keep public docs in neutral geek tech-sharing / environment-config framing (AGENTS.md §0).",
+                "Keep public docs in neutral geek tech-sharing / environment-config framing (AGENTS.md Scope Boundary).",
             ))
+
+
+def _active_markdown_files() -> list[str]:
+    proc = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.md"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return sorted({line.strip() for line in proc.stdout.splitlines() if line.strip()})
+
+
+def _check_doc_governance(errors: list[str]) -> None:
+    """Enforce 'one topic, one authoritative doc' and immediate removal of completed TODOs."""
+    for rel in _active_markdown_files():
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        is_canonical_root = rel in _ROOT_ALLOWED_DOCS
+        is_flat_topic_doc = rel.startswith("docs/") and "/" not in rel[5:]
+        if not is_canonical_root and not is_flat_topic_doc:
+            errors.append(fail(
+                "DOCS_SINGLE_AUTHORITY",
+                f"Stray or nested Markdown doc `{rel}` breaks 'one topic, one authoritative doc'.",
+                "Keep only root README.md/AGENTS.md/CHANGELOG.md and flat topic docs in docs/<TOPIC>.md.",
+            ))
+        if _JUNK_DOC_RE.search(rel):
+            errors.append(fail(
+                "DOCS_NO_COMPLETED_CHECKLISTS",
+                f"Transient/scratch doc `{rel}` does not belong in the repository.",
+                "Remove finished checklist/progress/audit/notes files instead of archiving them in git.",
+            ))
+        if rel != "CHANGELOG.md":
+            text = path.read_text(encoding="utf-8")
+            if _CHECKBOX_DONE_RE.search(text) and not _CHECKBOX_OPEN_RE.search(text):
+                errors.append(fail(
+                    "DOCS_NO_COMPLETED_CHECKLISTS",
+                    f"`{rel}` contains only completed checklist items (- [x]).",
+                    "Remove finished checklist files or completed checklist blocks immediately.",
+                ))
 
 
 def _check_doc_lengths(errors: list[str]) -> None:
@@ -180,20 +242,16 @@ def _check_doc_lengths(errors: list[str]) -> None:
         n = len(path.read_text(encoding="utf-8").splitlines())
         if n > 240:
             errors.append(fail("DOCS_CONCISE", f"{path.relative_to(ROOT).as_posix()} is {n}L (max 240).", "Keep on-demand docs concise and scannable."))
-    for path in sorted((ROOT / "docs" / "adr").glob("*.md")):
-        n = len(path.read_text(encoding="utf-8").splitlines())
-        if n > 20:
-            errors.append(fail("ADR_CONCISE", f"{path.relative_to(ROOT).as_posix()} is {n}L (max 20).", "Keep each ADR to 3-15 concise lines."))
 
 
 def check_repo_hygiene_and_docs_truth(errors: list[str]) -> None:
-    """Retired files stay deleted and the docs never resurrect stale/leaked claims."""
+    """Retired files stay deleted and docs enforce single-authority + zero completed TODOs."""
     _check_tracked_hygiene(errors)
+    _check_doc_governance(errors)
     doc_paths = [
         ROOT / "AGENTS.md",
         ROOT / "README.md",
         *sorted((ROOT / "docs").glob("*.md")),
-        *sorted((ROOT / "docs" / "adr").glob("*.md")),
     ]
     for path in doc_paths:
         _scan_doc_tokens(path, errors)
