@@ -1,6 +1,6 @@
 name: Build Android APK
 
-# Frozen mobile tree (AGENTS.md §0): manual dispatch only.
+# Frozen mobile tree (AGENTS.md Scope Boundary): manual dispatch only.
 on:
   workflow_dispatch:
 

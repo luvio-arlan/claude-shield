@@ -1,6 +1,5 @@
 {
   "$schema": "Claude Shield v7 Performance & Resource Budgets (CI-Enforced)",
-  "version": "7.0.0",
   "assets": {
     "guardian_assets_total_kb": 1300,
     "app_icons_total_kb": 800
