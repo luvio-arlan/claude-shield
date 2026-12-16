@@ -10,7 +10,7 @@ import {
   SearchCheck,
   ShieldCheck,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
@@ -81,9 +81,19 @@ export function TrayContextMenuView({
   const { snapshot, purity, profileStore } = shield;
   const flags = computeTelemetryFlags(snapshot);
   const isInitialLoading = snapshot.expected_ip === "检测中...";
-  const status = resolveShieldStatusPresentation(snapshot, flags);
+  const status = resolveShieldStatusPresentation(snapshot, flags, shield.networkPhase);
   const statusTone = status.tone;
   const statusTitle = status.trayTitle;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        void bridge.window_hide();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [bridge]);
 
   const bestLatency = snapshot.api_latency.warm_rtt_ms;
   const activeSpace =

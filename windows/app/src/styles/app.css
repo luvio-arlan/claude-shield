@@ -75,7 +75,7 @@
   border: 1px solid var(--primary-cta-border);
   box-shadow: var(--primary-cta-shadow);
   border-radius: var(--radius-control);
-  transition: filter var(--motion-hover) ease-out, box-shadow var(--motion-hover) ease-out, opacity var(--motion-fast) ease-out;
+  transition: filter var(--motion-hover) ease-out, box-shadow var(--motion-hover) ease-out, opacity var(--motion-fast) ease-out, transform var(--motion-fast) ease-out;
 }
 
 .shield-primary-btn:hover:not(:disabled) {
@@ -84,6 +84,7 @@
 
 .shield-primary-btn:active:not(:disabled) {
   filter: brightness(0.95);
+  transform: scale(0.975);
 }
 
 .shield-secondary-btn {
@@ -92,12 +93,16 @@
   border: 1px solid var(--card-border);
   box-shadow: var(--card-shadow);
   border-radius: var(--radius-control);
-  transition: background var(--motion-hover) ease-out, border-color var(--motion-hover) ease-out, color var(--motion-hover) ease-out;
+  transition: background var(--motion-hover) ease-out, border-color var(--motion-hover) ease-out, color var(--motion-hover) ease-out, transform var(--motion-fast) ease-out;
 }
 
 .shield-secondary-btn:hover:not(:disabled) {
   background: var(--recessed-tray);
   border-color: var(--border-hover);
+}
+
+.shield-secondary-btn:active:not(:disabled) {
+  transform: scale(0.975);
 }
 
 .shield-ghost-btn {
@@ -117,21 +122,19 @@
   from {
     opacity: 0;
     transform: scale(0.96) translateY(8px);
-    filter: blur(2.5px);
   }
   to {
     opacity: 1;
     transform: scale(1) translateY(0);
-    filter: blur(0);
   }
 }
 
 @keyframes shield-pulse-soft {
   0%, 100% {
-    opacity: 0.42;
+    opacity: 0.1;
   }
   50% {
-    opacity: 1;
+    opacity: 0.28;
   }
 }
 

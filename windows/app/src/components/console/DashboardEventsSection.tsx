@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeftRight,
   Check,
   CheckCircle2,
@@ -11,6 +12,7 @@ import {
   Lock,
   MoonStar,
   SearchCheck,
+  ShieldCheck,
   Sparkles,
   Users,
   X,
@@ -18,6 +20,7 @@ import {
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
 import {
+  buildGuardianBoardSnapshot,
   deriveLiveGateState,
   filterDayGroups,
   formatDuration,
@@ -55,14 +58,16 @@ function rowIcon(row: ShieldTimelineRow) {
   if (kind === "node_switch") return ArrowLeftRight;
   if (kind === "profile_switch") return Users;
   if (kind === "space_purify") return Sparkles;
+  if (kind === "usage_alert") return AlertTriangle;
+  if (kind === "usage_blocked") return ShieldCheck;
   return CheckCircle2;
 }
 
 function rowIconColor(row: ShieldTimelineRow): string {
   const { kind } = row.event;
-  if (kind === "gate_trip") return "var(--warn-amber)";
+  if (kind === "gate_trip" || kind === "usage_alert") return "var(--warn-amber)";
   if (kind === "leak_blocked") return "var(--claude-spark)";
-  if (kind === "gate_restore") return "var(--safe-green)";
+  if (kind === "gate_restore" || kind === "usage_blocked") return "var(--safe-green)";
   if (kind === "purity_change") {
     const p = parsePurityDelta(row.event);
     return p && p.to >= p.from ? "var(--safe-green)" : "var(--warn-amber)";
@@ -99,7 +104,10 @@ export function DashboardEventsSection({
   const [pulseOverride, setPulseOverride] = useState<EventsPulseGranularity | null>(null);
   const [expandedDays, setExpandedDays] = useState<Set<string>>(() => new Set());
 
-  const snapshot = shield.boardSnapshot;
+  const snapshot = useMemo(
+    () => buildGuardianBoardSnapshot(shield.events, shield.weeklySummary),
+    [shield.events, shield.weeklySummary],
+  );
   const gateState = deriveLiveGateState(shield.gateStatus);
   const activePulse = pulseOverride ?? snapshot.recommendedPulse;
   const pulseBuckets =

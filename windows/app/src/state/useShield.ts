@@ -17,7 +17,6 @@ import type {
   UpdatePhase,
   WslBridgeStatus,
 } from "@/types/core";
-import type { GuardianBoardSnapshot } from "./eventsAnalytics";
 import type { MihomoNodeMeta } from "./nodeHelpers";
 import type { useUsageGuard } from "./useUsageGuard";
 
@@ -31,7 +30,6 @@ export interface ShieldContextValue extends ReturnType<typeof useUsageGuard> {
   wslStatus: WslBridgeStatus | null;
   events: ShieldEvent[];
   weeklySummary: ShieldEventsWeeklySummary | null;
-  boardSnapshot: GuardianBoardSnapshot;
   eventsLoaded: boolean;
   serialFormatted: string;
   equippedCardLevel: number | null;

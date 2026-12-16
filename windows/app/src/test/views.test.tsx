@@ -13,6 +13,7 @@ import { GuardianFlipCard3D } from "@/components/guardian/GuardianIdCard";
 import { getGuardianEdition } from "@/state/guardianCatalog";
 import { isTrustedGitHubUrl } from "@/state/trustedUrl";
 import { defaultPurity } from "@/bridge/mockFixtures";
+import { getShieldBridge } from "@/bridge/tauri";
 import { SAFE_PURITY_THRESHOLD, type AppUpdateInfo, type LaunchGuardContext } from "@/types/core";
 
 describe("Multi-Window Surface Routing & Core Views", () => {
@@ -502,5 +503,55 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     );
     expect(screen.getByRole("alert")).toHaveTextContent("simulated render crash");
     spyErr.mockRestore();
+  });
+
+  it("never auto-launches Claude when LaunchGuard is cancelled during an in-flight recheck", async () => {
+    const user = userEvent.setup();
+    const bridge = getShieldBridge();
+    let resolveGate!: (val: Awaited<ReturnType<typeof bridge.evaluate_gate>>) => void;
+    const gateSpy = vi.spyOn(bridge, "evaluate_gate").mockImplementation(
+      () => new Promise((resolve) => { resolveGate = resolve; }),
+    );
+    const launchSpy = vi.spyOn(bridge, "launch_desktop");
+    const onCancel = vi.fn();
+
+    const ctx: LaunchGuardContext = {
+      currentIP: "203.0.113.9",
+      lastLaunchIP: "45.77.128.42",
+      expectedIP: "45.77.128.42",
+      tunIP: "45.77.128.42",
+      gateOK: false,
+      gateError: "出口飘移",
+      claudeLoc: "US",
+      purity: null,
+      ipChangedFromLast: true,
+      purityBelowThreshold: false,
+      threshold: SAFE_PURITY_THRESHOLD,
+    };
+
+    const { unmount } = render(
+      <LaunchGuardView context={ctx} onCancel={onCancel} onForceLaunch={vi.fn()} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /重新检测并启动/ }));
+    await user.keyboard("{Escape}");
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    resolveGate({
+      ok: true,
+      proxy_ip: "45.77.128.42",
+      expected_ip: "45.77.128.42",
+      tun_ip: "45.77.128.42",
+      claude_edge_ip: "45.77.128.42",
+      claude_colo: "LAX",
+      claude_loc: "US",
+      elapsed_ms: 42,
+      error: null,
+    });
+    unmount();
+
+    await new Promise((r) => window.setTimeout(r, 750));
+    expect(launchSpy).not.toHaveBeenCalled();
+    gateSpy.mockRestore();
+    launchSpy.mockRestore();
   });
 });

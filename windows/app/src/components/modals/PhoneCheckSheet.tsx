@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { AlertTriangle, CheckCircle2, Clock, HelpCircle, Loader2, RefreshCw, Smartphone, WifiOff } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
@@ -12,7 +12,7 @@ import {
   ShieldSecondaryButton,
 } from "@/components/ui/ShieldPrimitives";
 import { ShieldRiskBadge, ShieldScoreRing } from "@/components/ui/RiskScaleViews";
-import { riskToneToShieldTone, toneBorderVar, toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
+import { riskToneToShieldTone, toneBorderVar, toneColorVar, toneSoftBgVar, useModalDismiss } from "@/components/ui/toneStyles";
 
 function formatMmSs(secs: number): string {
   const s = Math.max(0, Math.floor(secs));
@@ -39,13 +39,20 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
   const [session, setSession] = useState<PhoneCheckSession | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [remaining, setRemaining] = useState(0);
+  const mountedRef = useRef(true);
+  const sessionGenRef = useRef(0);
 
   const startSession = async () => {
+    const gen = ++sessionGenRef.current;
+    setSession(null);
+    setRemaining(0);
     try {
       const s = await bridge.start_phone_check();
+      if (!mountedRef.current || sessionGenRef.current !== gen) return;
       setSession(s);
       setRemaining(s.remaining_secs);
     } catch {
+      if (!mountedRef.current || sessionGenRef.current !== gen) return;
       setSession({
         phase: "error",
         url: null,
@@ -58,9 +65,12 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     soundEngine.play("sheetOpen");
     void startSession();
     return () => {
+      mountedRef.current = false;
+      sessionGenRef.current += 1;
       void bridge.stop_phone_check().catch((err) => console.warn("[phone-check] stop failed:", err));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -88,37 +98,37 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     if (phase !== "waiting" && phase !== "checking") return;
-    const timer = window.setInterval(() => {
-      void bridge
-        .get_phone_check_status()
-        .then((next) => {
-          setSession(next);
-          setRemaining(next.remaining_secs);
-        })
-        .catch((err) => {
-          console.warn("[phone-check] poll failed:", err);
-        });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [bridge, phase]);
+    let cancelled = false;
+    let timer: number | null = null;
+    const gen = sessionGenRef.current;
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        soundEngine.play("sheetClose");
-        void bridge.stop_phone_check().catch((err) => console.warn("[phone-check] stop failed:", err));
-        onClose();
+    const poll = async () => {
+      try {
+        const next = await bridge.get_phone_check_status();
+        if (cancelled || !mountedRef.current || sessionGenRef.current !== gen) return;
+        setSession(next);
+        setRemaining(next.remaining_secs);
+        if (next.phase !== "waiting" && next.phase !== "checking") return;
+      } catch (err) {
+        console.warn("[phone-check] poll failed:", err);
+      }
+      if (!cancelled && mountedRef.current && sessionGenRef.current === gen) {
+        timer = window.setTimeout(() => void poll(), 1000);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [bridge, onClose]);
+
+    timer = window.setTimeout(() => void poll(), 1000);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [bridge, phase]);
 
   const handleClose = () => {
     soundEngine.play("sheetClose");
-    void bridge.stop_phone_check().catch((err) => console.warn("[phone-check] stop failed:", err));
     onClose();
   };
+  const modalBackdrop = useModalDismiss(true, handleClose);
 
   const renderResult = (r: PhoneCheckResult) => {
     const tone = riskToneToShieldTone(r.level.tone);
@@ -266,7 +276,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
       aria-label="给手机体检"
       className="fixed inset-0 flex items-center justify-center p-6"
       style={{ zIndex: "var(--z-modal)", background: "var(--backdrop-scrim)" }}
-      onClick={handleClose}
+      {...modalBackdrop}
     >
       <div
         className="animate-condense-in w-full max-w-[740px] space-y-5 rounded-[22px] border p-6"

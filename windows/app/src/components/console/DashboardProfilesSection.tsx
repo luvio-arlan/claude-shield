@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
+import { formatVerifiedAgo } from "@/state/shieldSync";
 import { type IdentityProfile } from "@/types/core";
 import { cityFromTimezone, computeTelemetryFlags } from "@/types/helpers";
 import { SpaceGlyph } from "@/components/ui/AegisEmblem";
@@ -50,16 +51,6 @@ export function DashboardProfilesSection({
   };
   const flags = computeTelemetryFlags(shield.snapshot);
   const deletingTarget = confirmDeleteId ? profiles.find((p) => p.id === confirmDeleteId) ?? null : null;
-
-  const verifiedText = (id: string): string | null => {
-    const ts = shield.verifiedAtMap[id];
-    if (!ts) return null;
-    const mins = Math.max(0, Math.floor((Date.now() / 1000 - ts) / 60));
-    if (mins < 1) return "刚刚核验";
-    if (mins < 60) return `${mins} 分钟前核验`;
-    if (mins < 1440) return `${Math.floor(mins / 60)} 小时前核验`;
-    return `${Math.floor(mins / 1440)} 天前核验`;
-  };
 
   return (
     <div className="space-y-4.5">
@@ -195,7 +186,7 @@ export function DashboardProfilesSection({
             <div className="divide-y" style={{ borderColor: "var(--divider-color)" }}>
               {others.map((prof) => {
                 const busy = shield.isSwitchingSpace && shield.switchingTargetId === prof.id;
-                const vText = verifiedText(prof.id);
+                const vText = formatVerifiedAgo(shield.verifiedAtMap[prof.id], true);
                 return (
                   <div key={prof.id} className="flex flex-wrap items-center gap-3.5 px-4.5 py-3.5">
                     <SpaceGlyph colorToken={prof.color} name={prof.name} isPrimary={prof.is_primary} size={42} />

@@ -205,7 +205,7 @@ export function DashboardBrowserSection() {
             </div>
             <p className="text-[12px]" style={{ color: "var(--label-color)" }}>
               {oauthOn
-                ? "桌面版与终端发起的登录链接将自动直达 Aegis，其他网页仍使用你的日常浏览器"
+                ? "桌面版与终端发起的登录链接将自动直达 Aegis，其他网页仍使用你的默认浏览器"
                 : "已关闭，登录链接仅复制到剪贴板，由你手动打开"}
             </p>
           </div>

@@ -1,5 +1,6 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { SETTINGS_OPEN_RECHECK_INTERVAL_MS } from "@/state/useAppUpdater";
+import { computeGallerySealGlyph } from "@/state/shieldSync";
 import {
   ArrowDownCircle,
   CheckCircle2,
@@ -52,24 +53,19 @@ const OnboardingWizardView = lazy(() =>
 const LaunchGuardView = lazy(() =>
   import("@/components/modals/LaunchGuardView").then((m) => ({ default: m.LaunchGuardView })),
 );
-const DashboardBrowserSection = lazy(() =>
-  import("./DashboardBrowserSection").then((m) => ({ default: m.DashboardBrowserSection })),
-);
-const DashboardEventsSection = lazy(() =>
-  import("./DashboardEventsSection").then((m) => ({ default: m.DashboardEventsSection })),
-);
-const DashboardGallerySection = lazy(() =>
-  import("./DashboardGallerySection").then((m) => ({ default: m.DashboardGallerySection })),
-);
-const DashboardProfilesSection = lazy(() =>
-  import("./DashboardProfilesSection").then((m) => ({ default: m.DashboardProfilesSection })),
-);
-const DashboardPuritySection = lazy(() =>
-  import("./DashboardPuritySection").then((m) => ({ default: m.DashboardPuritySection })),
-);
-const DashboardSettingsSection = lazy(() =>
-  import("./DashboardSettingsSection").then((m) => ({ default: m.DashboardSettingsSection })),
-);
+const loadBrowser = () => import("./DashboardBrowserSection");
+const loadEvents = () => import("./DashboardEventsSection");
+const loadGallery = () => import("./DashboardGallerySection");
+const loadProfiles = () => import("./DashboardProfilesSection");
+const loadPurity = () => import("./DashboardPuritySection");
+const loadSettings = () => import("./DashboardSettingsSection");
+
+const DashboardBrowserSection = lazy(() => loadBrowser().then((m) => ({ default: m.DashboardBrowserSection })));
+const DashboardEventsSection = lazy(() => loadEvents().then((m) => ({ default: m.DashboardEventsSection })));
+const DashboardGallerySection = lazy(() => loadGallery().then((m) => ({ default: m.DashboardGallerySection })));
+const DashboardProfilesSection = lazy(() => loadProfiles().then((m) => ({ default: m.DashboardProfilesSection })));
+const DashboardPuritySection = lazy(() => loadPurity().then((m) => ({ default: m.DashboardPuritySection })));
+const DashboardSettingsSection = lazy(() => loadSettings().then((m) => ({ default: m.DashboardSettingsSection })));
 
 const PRIMARY_SECTIONS: ReadonlyArray<{ id: DashboardSection; title: string; icon: typeof Shield }> = [
   { id: "radar", title: "防护概览", icon: Shield },
@@ -86,17 +82,76 @@ const UTILITY_SECTIONS: ReadonlyArray<{ id: DashboardSection; title: string; ico
 
 const ALL_SECTIONS = [...PRIMARY_SECTIONS, ...UTILITY_SECTIONS];
 
+const SECTION_PREFETCH: Partial<Record<DashboardSection, () => Promise<unknown>>> = {
+  spaces: loadProfiles,
+  browser: loadBrowser,
+  purity: loadPurity,
+  events: loadEvents,
+  gallery: loadGallery,
+  settings: loadSettings,
+};
+
 export function DashboardConsoleView() {
   const shield = useShield();
   const bridge = getShieldBridge();
-  const { section, checkForUpdatesIfStale } = shield;
-  useEffect(() => {
-    checkForUpdatesIfStale(SETTINGS_OPEN_RECHECK_INTERVAL_MS);
-  }, [section, checkForUpdatesIfStale]);
+  const { section, setSection, checkForUpdatesIfStale, refreshAll, refreshPurity, refreshEvents, showOnboarding } = shield;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const [phoneCheckOpen, setPhoneCheckOpen] = useState(false);
   const [spaceEditorMode, setSpaceEditorMode] = useState<{ open: true; editing: IdentityProfile | null } | null>(null);
   const [purifyingProfile, setPurifyingProfile] = useState<IdentityProfile | null>(null);
+  const hasModalOpen = Boolean(
+    phoneCheckOpen || spaceEditorMode || purifyingProfile || shield.launchGuardContext || shield.updateOverlayOpen || showOnboarding,
+  );
+
+  useEffect(() => {
+    if (section === "settings") {
+      checkForUpdatesIfStale(SETTINGS_OPEN_RECHECK_INTERVAL_MS);
+    }
+  }, [section, checkForUpdatesIfStale]);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [section]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (hasModalOpen || (!e.ctrlKey && !e.metaKey) || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      const k = e.key.toLowerCase();
+      const idx = Number(k);
+      if (idx >= 1 && idx <= ALL_SECTIONS.length) {
+        const targetSec = ALL_SECTIONS[idx - 1];
+        if (targetSec) {
+          e.preventDefault();
+          if (targetSec.id !== section) soundEngine.play("softTap");
+          setSection(targetSec.id);
+        }
+        return;
+      }
+      if (k === ",") {
+        e.preventDefault();
+        setSection("settings");
+        return;
+      }
+      if (k === "r") {
+        e.preventDefault();
+        if (section === "purity") void refreshPurity(false);
+        else if (section === "events" || section === "gallery") void refreshEvents();
+        else void refreshAll({ full: true, userInitiated: true });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [hasModalOpen, refreshAll, refreshEvents, refreshPurity, section, setSection]);
+
+  const gallerySealGlyph = useMemo(
+    () => (shield.eventsLoaded ? computeGallerySealGlyph(shield.events) : null),
+    [shield.events, shield.eventsLoaded],
+  );
 
   if (shield.showOnboarding) {
     return (
@@ -131,7 +186,7 @@ export function DashboardConsoleView() {
     const scoreTone = score !== null ? purityTone(score) : null;
     const aegisRunning = item.id === "browser" && shield.aegisStatus?.running === true;
     const profileCount = item.id === "spaces" ? (shield.profileStore?.profiles.length ?? 0) : 0;
-    const gallerySeal = item.id === "gallery" && shield.eventsLoaded ? shield.boardSnapshot.tier.edition.sealGlyph : null;
+    const gallerySeal = item.id === "gallery" ? gallerySealGlyph : null;
     const settingsDot =
       item.id === "settings"
         ? shield.availableUpdate
@@ -146,11 +201,15 @@ export function DashboardConsoleView() {
         key={item.id}
         aria-current={active ? "page" : undefined}
         type="button"
+        onMouseEnter={() => {
+          const prefetch = SECTION_PREFETCH[item.id];
+          if (prefetch) void prefetch().catch(() => undefined);
+        }}
         onClick={() => {
           if (!active) soundEngine.play("softTap");
           shield.setSection(item.id);
         }}
-        className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] border h-[42px] pr-2.5 pl-2 text-left transition-all"
+        className="flex h-[42px] w-full cursor-pointer items-center gap-2.5 rounded-[10px] border pr-2.5 pl-2 text-left transition-colors hover:bg-[var(--recessed-tray)]"
         style={{
           background: active ? "var(--card-surface)" : "transparent",
           borderColor: active ? "var(--card-border)" : "transparent",
@@ -397,7 +456,7 @@ export function DashboardConsoleView() {
         </header>
 
         {/* Scrollable Content */}
-        <div key={shield.section} className="relative flex-1 overflow-y-auto px-6 pb-6">
+        <div ref={scrollRef} className="relative flex-1 overflow-y-auto px-6 pb-6">
           <div className="mx-auto max-w-[1020px] space-y-4">
             {fw && !fw.active && !shield.dismissedFirewallReminder && shield.section !== "settings" && (
               <ShieldAnnouncementBanner
@@ -442,13 +501,13 @@ export function DashboardConsoleView() {
         </div>
 
         {/* Toast */}
-        {shield.toastMessage && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
+        <div aria-live="polite" className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
+          {shield.toastMessage && (
             <div className="pointer-events-auto">
               <ShieldToastBanner message={shield.toastMessage} tone={toastTone} />
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </main>
 
       {/* Modals */}
@@ -474,7 +533,7 @@ export function DashboardConsoleView() {
             <LaunchGuardView
               context={shield.launchGuardContext}
               onCancel={() => shield.setLaunchGuardContext(null)}
-              onForceLaunch={() => void shield.forceLaunchClaude()}
+              onForceLaunch={() => void shield.forceLaunchClaude(shield.launchGuardContext?.currentIP)}
             />
           </div>
         )}

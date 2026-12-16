@@ -34,6 +34,9 @@ export default defineConfig({
           if (id.includes("eventsAnalytics") || id.includes("eventsDeepAnalytics")) {
             return "analytics";
           }
+          if (/[\\/]src[\\/]types[\\/]/.test(id)) {
+            return "types";
+          }
           return undefined;
         },
       },

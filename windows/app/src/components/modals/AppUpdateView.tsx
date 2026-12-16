@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { UpdateHighlights } from "@/components/ui/UpdateHighlights";
 import { ArrowDownToLine, ExternalLink, Minimize2, RotateCw } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
@@ -41,6 +41,8 @@ function resolveSpinnerStatus(phase: UpdatePhase): OrbitalSpinnerStatus {
       return "complete";
     case "failed":
       return "failed";
+    case "available":
+      return "idle";
     default:
       return "running";
   }
@@ -99,6 +101,17 @@ export function AppUpdateView({
     }
     return info ?? null;
   }, [info, phase]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        soundEngine.play("softTap");
+        onMinimize();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onMinimize]);
 
   const spinnerStatus = resolveSpinnerStatus(phase);
   const title = resolveTitle(phase);

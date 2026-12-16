@@ -243,6 +243,10 @@ export function formatEventTitle(ev: ShieldEvent): string {
       const n = ev.detail.split(":").pop();
       return n ? `自动巡检发现 ${n} 项需要注意` : "自动巡检发现需要注意的问题";
     }
+    case "usage_alert":
+      return ev.detail === "burst" ? "检测到高频自动化调用提醒" : "检测到自动化调用 Claude";
+    case "usage_blocked":
+      return "已按严格模式停止异常后台调用";
     default:
       return "防护事件";
   }
@@ -268,7 +272,9 @@ function matchesCategory(ev: ShieldEvent, filter: EventsCategoryFilter): boolean
     ev.kind === "node_switch" ||
     ev.kind === "profile_switch" ||
     ev.kind === "space_purify" ||
-    ev.kind === "patrol_result"
+    ev.kind === "patrol_result" ||
+    ev.kind === "usage_alert" ||
+    ev.kind === "usage_blocked"
   );
 }
 
@@ -390,7 +396,9 @@ function build24hBuckets(events: ShieldEvent[], now: Date): GuardianPulseBucket[
       ev.kind === "node_switch" ||
       ev.kind === "profile_switch" ||
       ev.kind === "space_purify" ||
-      ev.kind === "patrol_result"
+      ev.kind === "patrol_result" ||
+      ev.kind === "usage_alert" ||
+      ev.kind === "usage_blocked"
     ) {
       slot.env += ev.count;
     }
@@ -433,7 +441,9 @@ function buildDailyBuckets(days: number, events: ShieldEvent[], now: Date): Guar
       ev.kind === "node_switch" ||
       ev.kind === "profile_switch" ||
       ev.kind === "space_purify" ||
-      ev.kind === "patrol_result"
+      ev.kind === "patrol_result" ||
+      ev.kind === "usage_alert" ||
+      ev.kind === "usage_blocked"
     ) {
       slot.env += ev.count;
     }

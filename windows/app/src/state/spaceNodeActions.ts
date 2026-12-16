@@ -1,5 +1,6 @@
 import type { ShieldBridge } from "@/bridge/types";
-import type { PurityReport } from "@/types/core";
+import { SAFE_PURITY_THRESHOLD, type LaunchGuardContext, type PurityReport } from "@/types/core";
+import { isLaunchGuardCritical } from "@/types/helpers";
 import type { MihomoNodeMeta } from "./nodeHelpers";
 
 /** Switch a Mihomo selector group (and `GLOBAL` when Mihomo is in global mode). */
@@ -92,4 +93,44 @@ export async function evaluateAutoNodeFailover(params: {
   } catch (error) {
     return { switched: false, message: typeof error === "string" ? error : "无法确认节点状态，请稍后再试" };
   }
+}
+
+export async function runSafeLaunchCheck(params: {
+  bridge: ShieldBridge;
+  cachedPurity: PurityReport | null;
+  fallbackExpectedIp: string;
+  onPurityUpdated: (rep: PurityReport) => void;
+}): Promise<{ kind: "blocked"; ctx: LaunchGuardContext } | { kind: "launched"; ok: boolean; message: string }> {
+  const { bridge, fallbackExpectedIp, onPurityUpdated } = params;
+  const gate = await bridge.evaluate_gate({ reset_pool: true });
+  let currentPurity = params.cachedPurity;
+  if (!currentPurity || (gate.proxy_ip && currentPurity.exit_ip !== gate.proxy_ip)) {
+    try {
+      currentPurity = await bridge.run_purity_audit();
+      onPurityUpdated(currentPurity);
+    } catch (err) {
+      console.warn("[shield] pre-launch purity audit failed:", err);
+    }
+  }
+  const below = currentPurity ? currentPurity.purity_score < SAFE_PURITY_THRESHOLD : false;
+  const expectedIp = gate.expected_ip || fallbackExpectedIp;
+  const ipChanged = Boolean(gate.proxy_ip && expectedIp && gate.proxy_ip !== expectedIp);
+  const ctx: LaunchGuardContext = {
+    currentIP: gate.proxy_ip || "无法连通",
+    lastLaunchIP: expectedIp,
+    expectedIP: gate.expected_ip,
+    tunIP: gate.tun_ip,
+    gateOK: gate.ok,
+    gateError: gate.error,
+    claudeLoc: gate.claude_loc,
+    purity: currentPurity,
+    ipChangedFromLast: ipChanged,
+    purityBelowThreshold: below,
+    threshold: SAFE_PURITY_THRESHOLD,
+  };
+  if (!gate.ok || below || ipChanged || isLaunchGuardCritical(ctx)) {
+    return { kind: "blocked", ctx };
+  }
+  const outcome = await bridge.launch_desktop({ skip_gate: false, verified_ip: gate.proxy_ip });
+  return { kind: "launched", ok: outcome.ok, message: outcome.ok ? "已安全启动 Claude 桌面版" : outcome.message };
 }

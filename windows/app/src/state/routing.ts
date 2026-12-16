@@ -1,4 +1,4 @@
-import type { DashboardSection, LaunchGuardContext, WindowSurface } from "@/types/core";
+import { SAFE_PURITY_THRESHOLD, type DashboardSection, type LaunchGuardContext, type WindowSurface } from "@/types/core";
 
 export interface ParsedSurfaceRoute {
   surface: WindowSurface;
@@ -51,7 +51,7 @@ function parseLaunchGuardContext(raw: string | null): LaunchGuardContext | null 
       purity: validPurity,
       ipChangedFromLast: Boolean(obj.ipChangedFromLast),
       purityBelowThreshold: Boolean(obj.purityBelowThreshold),
-      threshold: typeof obj.threshold === "number" && Number.isFinite(obj.threshold) ? obj.threshold : 65,
+      threshold: typeof obj.threshold === "number" && Number.isFinite(obj.threshold) ? obj.threshold : SAFE_PURITY_THRESHOLD,
     };
   } catch (err) {
     console.warn("[routing] invalid launch-guard context query:", err);

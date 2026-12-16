@@ -204,6 +204,17 @@ function buildMascotPixels(level: number, showShadow: boolean): PixelRect[] {
   return rects;
 }
 
+const MASCOT_PIXEL_CACHE = new Map<string, PixelRect[]>();
+
+function getCachedMascotPixels(level: number, showShadow: boolean): PixelRect[] {
+  const key = `${level}:${showShadow ? 1 : 0}`;
+  const hit = MASCOT_PIXEL_CACHE.get(key);
+  if (hit) return hit;
+  const built = buildMascotPixels(level, showShadow);
+  MASCOT_PIXEL_CACHE.set(key, built);
+  return built;
+}
+
 export function ClawdPixelMascot({
   level,
   pixelSize = 3.8,
@@ -213,7 +224,7 @@ export function ClawdPixelMascot({
   pixelSize?: number;
   showShadow?: boolean;
 }) {
-  const rects = buildMascotPixels(level, showShadow);
+  const rects = getCachedMascotPixels(level, showShadow);
   return (
     <svg
       width={19 * pixelSize}

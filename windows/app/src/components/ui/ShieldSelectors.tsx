@@ -1,24 +1,39 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronRight, ChevronsUpDown, GitBranch, Layers, Plus, RefreshCw, Search, Wand2 } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import { detectNodeRegion, stripLeadingFlag, type MihomoNodeMeta } from "@/state/nodeHelpers";
+import { formatVerifiedAgo } from "@/state/shieldSync";
 import { type IdentityProfile } from "@/types/core";
 import { cityFromTimezone, latencyTone } from "@/types/helpers";
 import { SpaceGlyph } from "./AegisEmblem";
 import { profileColorVar, toneColorVar } from "./toneStyles";
 
-function useOutsideClose(open: boolean, onClose: () => void) {
+function useOutsideClose(open: boolean, onClose: () => void, extraRef?: RefObject<HTMLElement | null>) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
-    const handler = (ev: MouseEvent) => {
-      if (ref.current && !ref.current.contains(ev.target as Node)) {
-        onClose();
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Node;
+      if (ref.current?.contains(target) || extraRef?.current?.contains(target)) return;
+      onCloseRef.current();
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        onCloseRef.current();
       }
     };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open, onClose]);
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open, extraRef]);
   return ref;
 }
 
@@ -46,26 +61,18 @@ export function ShieldSpaceSwitcher({
   const containerRef = useOutsideClose(open, () => setOpen(false));
   const accent = profileColorVar(active.color);
 
-  const filtered = profiles.filter((p) => {
+  const filtered = useMemo(() => {
+    if (!open) return [];
     const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      p.name.toLowerCase().includes(q) ||
-      p.expected_ip.toLowerCase().includes(q) ||
-      cityFromTimezone(p.target_tz).toLowerCase().includes(q) ||
-      (p.mihomo_node?.toLowerCase().includes(q) ?? false)
+    if (!q) return profiles;
+    return profiles.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.expected_ip.toLowerCase().includes(q) ||
+        cityFromTimezone(p.target_tz).toLowerCase().includes(q) ||
+        (p.mihomo_node?.toLowerCase().includes(q) ?? false),
     );
-  });
-
-  const verifiedLabel = (id: string): string | null => {
-    const ts = verifiedAt[id];
-    if (!ts) return null;
-    const mins = Math.max(0, Math.floor((Date.now() / 1000 - ts) / 60));
-    if (mins < 1) return "刚刚核验";
-    if (mins < 60) return `${mins}分前`;
-    if (mins < 1440) return `${Math.floor(mins / 60)}时前`;
-    return `${Math.floor(mins / 1440)}天前`;
-  };
+  }, [open, profiles, query]);
 
   return (
     <div ref={containerRef} className="relative">
@@ -166,51 +173,57 @@ export function ShieldSpaceSwitcher({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="搜索空间名称或 IP…"
-                className="h-8 w-full rounded-[8px] border pr-2.5 pl-8 text-[12px] outline-none"
-                style={{ background: "var(--input-surface)", borderColor: "var(--card-border)", color: "var(--ink-primary)" }}
+                className="h-8 w-full rounded-[8px] border border-[var(--card-border)] pr-2.5 pl-8 text-[12px] transition-colors focus:border-[var(--titanium-accent)]"
+                style={{ background: "var(--input-surface)", color: "var(--ink-primary)" }}
               />
             </div>
           )}
 
           <div className="max-h-[260px] space-y-1 overflow-y-auto px-0.5 py-1">
-            {filtered.map((prof) => {
-              const isActive = prof.id === active.id;
-              const vText = verifiedLabel(prof.id);
-              return (
-                <button
-                  key={prof.id}
-                  type="button"
-                  disabled={isActive || isSwitching}
-                  onClick={() => {
-                    setOpen(false);
-                    onSwitch(prof);
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] border px-2.5 py-2 text-left transition-colors disabled:cursor-default"
-                  style={{
-                    background: isActive ? "var(--recessed-tray)" : "transparent",
-                    borderColor: isActive ? "var(--card-border)" : "transparent",
-                  }}
-                >
-                  <SpaceGlyph colorToken={prof.color} name={prof.name} isPrimary={prof.is_primary} size={30} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-medium" style={{ color: "var(--ink-primary)" }}>
-                        {prof.name}
-                      </span>
-                      {!isActive && vText && (
-                        <span className="text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
-                          {vText}
+            {filtered.length === 0 ? (
+              <div className="py-5 text-center text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                未找到匹配的身份空间
+              </div>
+            ) : (
+              filtered.map((prof) => {
+                const isActive = prof.id === active.id;
+                const vText = formatVerifiedAgo(verifiedAt[prof.id], false);
+                return (
+                  <button
+                    key={prof.id}
+                    type="button"
+                    disabled={isActive || isSwitching}
+                    onClick={() => {
+                      setOpen(false);
+                      onSwitch(prof);
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] border px-2.5 py-2 text-left transition-colors disabled:cursor-default"
+                    style={{
+                      background: isActive ? "var(--recessed-tray)" : "transparent",
+                      borderColor: isActive ? "var(--card-border)" : "transparent",
+                    }}
+                  >
+                    <SpaceGlyph colorToken={prof.color} name={prof.name} isPrimary={prof.is_primary} size={30} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[13px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                          {prof.name}
                         </span>
-                      )}
+                        {!isActive && vText && (
+                          <span className="text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
+                            {vText}
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono-num truncate text-[11px]" style={{ color: "var(--label-color)" }}>
+                        {prof.expected_ip} · {cityFromTimezone(prof.target_tz)}
+                      </div>
                     </div>
-                    <div className="font-mono-num truncate text-[11px]" style={{ color: "var(--label-color)" }}>
-                      {prof.expected_ip} · {cityFromTimezone(prof.target_tz)}
-                    </div>
-                  </div>
-                  {isActive && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--safe-green)" }} />}
-                </button>
-              );
-            })}
+                    {isActive && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--safe-green)" }} />}
+                  </button>
+                );
+              })
+            )}
           </div>
 
           <div className="my-1 h-px" style={{ background: "var(--divider-color)" }} />
@@ -272,27 +285,59 @@ export function ShieldProxyNodePicker({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [regionFilter, setRegionFilter] = useState<string | null>(null);
-  const ref = useOutsideClose(open, () => setOpen(false));
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const closeMenu = useCallback(() => setOpen(false), []);
+  const ref = useOutsideClose(open, closeMenu, menuRef);
+
+  useEffect(() => {
+    if (!open) return;
+    const syncPosition = () => {
+      const rect = ref.current?.getBoundingClientRect();
+      if (!rect) return;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const width = Math.min(410, Math.floor(vw * 0.92));
+      const left = Math.max(12, Math.min(rect.left, vw - width - 12));
+      const estHeight = 380;
+      const belowTop = rect.bottom + 6;
+      const top = belowTop + estHeight > vh - 12 && rect.top - estHeight - 6 >= 12 ? rect.top - estHeight - 6 : Math.min(belowTop, Math.max(12, vh - 260));
+      setMenuPos({ top, left, width });
+    };
+    syncPosition();
+    window.addEventListener("resize", syncPosition);
+    window.addEventListener("scroll", syncPosition, true);
+    return () => {
+      window.removeEventListener("resize", syncPosition);
+      window.removeEventListener("scroll", syncPosition, true);
+    };
+  }, [open, ref]);
 
   const selectedTag = selectedNode ? detectNodeRegion(selectedNode) : null;
-  const regionMap = new Map<string, { code: string; flag: string; label: string; count: number }>();
-  for (const n of nodes) {
-    const tag = detectNodeRegion(n);
-    if (tag) {
-      const prev = regionMap.get(tag.code);
-      regionMap.set(tag.code, { ...tag, count: (prev?.count ?? 0) + 1 });
+  const availableRegions = useMemo(() => {
+    if (!open) return [];
+    const regionMap = new Map<string, { code: string; flag: string; label: string; count: number }>();
+    for (const n of nodes) {
+      const tag = detectNodeRegion(n);
+      if (tag) {
+        const prev = regionMap.get(tag.code);
+        regionMap.set(tag.code, { ...tag, count: (prev?.count ?? 0) + 1 });
+      }
     }
-  }
-  const availableRegions = [...regionMap.values()].sort((a, b) => b.count - a.count);
+    return [...regionMap.values()].sort((a, b) => b.count - a.count);
+  }, [open, nodes]);
 
-  const filtered = nodes.filter((name) => {
-    if (regionFilter && detectNodeRegion(name)?.code !== regionFilter) return false;
+  const filtered = useMemo(() => {
+    if (!open) return [];
     const q = search.trim().toLowerCase();
-    if (!q) return true;
-    const tag = detectNodeRegion(name);
-    const proto = nodeMeta[name]?.protocol?.toLowerCase() ?? "";
-    return name.toLowerCase().includes(q) || proto.includes(q) || (tag?.label.toLowerCase().includes(q) ?? false);
-  });
+    return nodes.filter((name) => {
+      if (regionFilter && detectNodeRegion(name)?.code !== regionFilter) return false;
+      if (!q) return true;
+      const tag = detectNodeRegion(name);
+      const proto = nodeMeta[name]?.protocol?.toLowerCase() ?? "";
+      return name.toLowerCase().includes(q) || proto.includes(q) || (tag?.label.toLowerCase().includes(q) ?? false);
+    });
+  }, [open, nodes, regionFilter, search, nodeMeta]);
 
   return (
     <div ref={ref} className="relative min-w-0 flex-1">
@@ -300,7 +345,7 @@ export function ShieldProxyNodePicker({
         type="button"
         onClick={() => {
           soundEngine.play("softTap");
-          onRefreshNodes();
+          if (!open) onRefreshNodes();
           setOpen((v) => !v);
         }}
         className="flex h-10 w-full cursor-pointer items-center gap-2.5 rounded-[10px] border px-2.5 text-left transition-colors"
@@ -324,11 +369,15 @@ export function ShieldProxyNodePicker({
         <ChevronsUpDown className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--subtle-label)" }} />
       </button>
 
-      {open && (
+      {open && menuPos && typeof document !== "undefined" && createPortal(
         <div
-          className="animate-condense-in absolute top-full left-0 mt-1.5 w-[410px] max-w-[92vw] rounded-[14px] border p-3"
+          ref={menuRef}
+          className="animate-condense-in fixed rounded-[14px] border p-3"
           style={{
-            zIndex: "var(--z-dropdown)",
+            top: menuPos.top,
+            left: menuPos.left,
+            width: menuPos.width,
+            zIndex: "var(--z-toast)",
             background: "var(--card-surface)",
             borderColor: "var(--card-border)",
             boxShadow: "var(--modal-shadow)",
@@ -342,8 +391,8 @@ export function ShieldProxyNodePicker({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索节点名称、地区或协议…"
-                className="h-8.5 w-full rounded-[9px] border pr-3 pl-8 text-[12.5px] outline-none"
-                style={{ background: "var(--input-surface)", borderColor: "var(--card-border)", color: "var(--ink-primary)" }}
+                className="h-8.5 w-full rounded-[9px] border border-[var(--card-border)] pr-3 pl-8 text-[12.5px] transition-colors focus:border-[var(--titanium-accent)]"
+                style={{ background: "var(--input-surface)", color: "var(--ink-primary)" }}
               />
             </div>
             <button
@@ -504,7 +553,8 @@ export function ShieldProxyNodePicker({
               </button>
             </>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
@@ -536,7 +586,7 @@ export function ShieldPolicyGroupPicker({
       <button
         type="button"
         onClick={() => {
-          onRefresh();
+          if (!open) onRefresh();
           setOpen((v) => !v);
         }}
         className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-[9px] border px-3 text-[12px] font-semibold"

@@ -1,4 +1,4 @@
-import type { ShieldEvent, ShieldEventsWeeklySummary } from "@/types/core";
+import { RISK_GRADE_THRESHOLDS, type ShieldEvent, type ShieldEventsWeeklySummary } from "@/types/core";
 
 export type EventsCategoryFilter = "all" | "trips" | "leaks" | "env";
 export type EventsTimeScope = "week" | "month";
@@ -169,16 +169,17 @@ function formatReferenceLabel(
   previousDays: number,
 ): string {
   const prevStr = previous.toLocaleString();
+  const safeBaseline = Number.isFinite(baselineExpected) ? baselineExpected : 0;
   const expStr =
-    baselineExpected >= 1
-      ? `约 ${Math.round(baselineExpected).toLocaleString()} 次`
+    safeBaseline >= 1
+      ? `约 ${Math.round(safeBaseline).toLocaleString()} 次`
       : `不足 1 次，上期共 ${prevStr} 次`;
   if (scope === "week") {
     const fullWeek = currentDays >= 6.95 && previousDays >= 6.95;
     return fullWeek ? `上周（${prevStr} 次）` : `上周同进度（${expStr}）`;
   }
   if (previousDays >= 14.5) return `前 15 天（${prevStr} 次）`;
-  return `前 ${Math.max(1, Math.round(previousDays))} 天同节奏（${expStr}）`;
+  return `前 ${Math.max(1, Number.isFinite(previousDays) ? Math.round(previousDays) : 1)} 天同节奏（${expStr}）`;
 }
 
 function buildDeltaTooltip(
@@ -218,9 +219,10 @@ function makeDelta(
   scope: EventsTimeScope,
   hasBaseline: boolean,
 ): GuardianPeriodDelta {
-  const baselineExpected = hasBaseline && previousDays > 0 && currentDays > 0 ? previous * (currentDays / previousDays) : 0;
-  const percentChange =
-    hasBaseline && baselineExpected > 0 ? Math.round(((current - baselineExpected) / baselineExpected) * 100) : null;
+  const rawBaseline = hasBaseline && previousDays > 0 && currentDays > 0 ? previous * (currentDays / previousDays) : 0;
+  const baselineExpected = Number.isFinite(rawBaseline) ? rawBaseline : 0;
+  const rawPct = hasBaseline && baselineExpected > 0 ? ((current - baselineExpected) / baselineExpected) * 100 : null;
+  const percentChange = rawPct !== null && Number.isFinite(rawPct) ? Math.round(rawPct) : null;
   const status = resolveDeltaStatus(current, previous, baselineExpected, percentChange, hasBaseline);
   const tooltipText = status
     ? buildDeltaTooltip(status, current, previous, baselineExpected, percentChange, currentDays, previousDays, scope)
@@ -279,10 +281,11 @@ function isEnvEv(ev: ShieldEvent): boolean {
 }
 
 function gradeForScore(score: number): string {
-  if (score >= 90) return "S";
-  if (score >= 75) return "A";
-  if (score >= 55) return "B";
-  return "C";
+  if (score >= RISK_GRADE_THRESHOLDS.S) return "S";
+  if (score >= RISK_GRADE_THRESHOLDS.A) return "A";
+  if (score >= RISK_GRADE_THRESHOLDS.B) return "B";
+  if (score >= RISK_GRADE_THRESHOLDS.C) return "C";
+  return "F";
 }
 
 function buildSparklines(
@@ -551,13 +554,8 @@ export function resolveSpaceDisplayRows(
   return rows.map((r) => ({ ...r, share: r.share / sumShare }));
 }
 
-export interface SvgPoint {
-  x: number;
-  y: number;
-}
-
 export function niceCeiling(rawMax: number): number {
-  const v = Math.max(4, rawMax);
+  const v = Number.isFinite(rawMax) ? Math.max(4, rawMax) : 4;
   if (v <= 4) return 4;
   if (v <= 6) return 6;
   if (v <= 8) return 8;
@@ -603,66 +601,6 @@ export function smoothedSparkline(values: ReadonlyArray<number>, targetPoints = 
     out[i] = (binned[i - 1] ?? 0) * 0.22 + (binned[i] ?? 0) * 0.56 + (binned[i + 1] ?? 0) * 0.22;
   }
   return out;
-}
-
-export function monotoneSvgPath(points: ReadonlyArray<SvgPoint>): string {
-  const first = points[0];
-  if (!first) return "";
-  const n = points.length;
-  if (n === 1) return `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
-  const second = points[1];
-  if (n === 2 && second) {
-    return `M ${first.x.toFixed(1)} ${first.y.toFixed(1)} L ${second.x.toFixed(1)} ${second.y.toFixed(1)}`;
-  }
-
-  const dx: number[] = [];
-  const slope: number[] = [];
-  for (let i = 0; i < n - 1; i += 1) {
-    const p0 = points[i];
-    const p1 = points[i + 1];
-    if (!p0 || !p1) continue;
-    const d = Math.max(0.001, p1.x - p0.x);
-    dx.push(d);
-    slope.push((p1.y - p0.y) / d);
-  }
-  const m = Array.from({ length: n }, () => 0);
-  m[0] = slope[0] ?? 0;
-  m[n - 1] = slope[n - 2] ?? 0;
-  for (let i = 1; i < n - 1; i += 1) {
-    const sPrev = slope[i - 1] ?? 0;
-    const sCur = slope[i] ?? 0;
-    m[i] = sPrev * sCur <= 0 ? 0 : (sPrev + sCur) * 0.5;
-  }
-  for (let i = 0; i < n - 1; i += 1) {
-    const s = slope[i] ?? 0;
-    if (Math.abs(s) < 0.0001) {
-      m[i] = 0;
-      m[i + 1] = 0;
-    } else {
-      const a = (m[i] ?? 0) / s;
-      const b = (m[i + 1] ?? 0) / s;
-      const h = Math.hypot(a, b);
-      if (h > 2.2) {
-        const t = 2.2 / h;
-        m[i] = t * a * s;
-        m[i + 1] = t * b * s;
-      }
-    }
-  }
-
-  let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
-  for (let i = 0; i < n - 1; i += 1) {
-    const p0 = points[i];
-    const p1 = points[i + 1];
-    if (!p0 || !p1) continue;
-    const step = (dx[i] ?? 1) / 3;
-    const c1x = p0.x + step;
-    const c1y = p0.y + (m[i] ?? 0) * step;
-    const c2x = p1.x - step;
-    const c2y = p1.y - (m[i + 1] ?? 0) * step;
-    d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
-  }
-  return d;
 }
 
 export function buildDeepAnalytics(params: {

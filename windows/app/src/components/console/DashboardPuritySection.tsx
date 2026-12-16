@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
 import { FRAUD_SOURCE_WEIGHTS, type ShieldTone } from "@/types/core";
-import { flagAndPlace, getDnsAuditStatus, getDnsDashboardLabel, getDnsTone, isTimezoneVerified, riskLevelForScore } from "@/types/helpers";
+import { flagAndPlace, getDnsAuditStatus, getDnsDashboardLabel, getDnsTone, isTimezoneVerified, needsPurityRecoveryRefresh, riskLevelForScore } from "@/types/helpers";
 import { ShieldBarListCard } from "@/components/ui/DataCards";
 import {
   ShieldCard,
@@ -33,9 +33,32 @@ export function DashboardPuritySection({
 }) {
   const shield = useShield();
   const [filter, setFilter] = useState<FactorFilter>("all");
+  const recoveredKeyRef = useRef<string | null>(null);
   const p = shield.purity;
 
+  useEffect(() => {
+    if (!p || shield.isAuditing) return;
+    if (!needsPurityRecoveryRefresh(p, shield.snapshot)) return;
+    const key = `${p.exit_ip}|${shield.snapshot.proxy.ip}|${p.purity_score}`;
+    if (recoveredKeyRef.current === key) return;
+    recoveredKeyRef.current = key;
+    void shield.refreshPurity(true);
+  }, [p, shield]);
+
   if (!p) {
+    if (!shield.isAuditing) {
+      return (
+        <ShieldCard padding="p-6">
+          <ShieldEmptyState
+            icon={<SearchCheck className="h-5 w-5" />}
+            title="尚未生成出口体检报告"
+            detail="点击下方按钮立即检测当前出口 IP 纯净度、DNS 通道与多源风控评分。"
+            actionTitle="立即开始体检"
+            onAction={() => void shield.refreshPurity(false)}
+          />
+        </ShieldCard>
+      );
+    }
     return (
       <div className="space-y-4">
         <ShieldCard>

@@ -58,11 +58,12 @@ export function ShieldStatusBadge({
   pulsing?: boolean;
 }) {
   const accent = toneColorVar(tone);
+  const shouldPulse = pulsing && !isSafe;
   return (
     <div className="relative flex shrink-0 items-center justify-center" style={{ width: size + 8, height: size + 8 }}>
       <span
-        className={`pointer-events-none absolute inset-0 rounded-[14px] ${pulsing ? "animate-pulse-soft" : ""}`}
-        style={{ background: accent, opacity: 0.14 }}
+        className={`pointer-events-none absolute inset-0 rounded-[14px] ${shouldPulse ? "animate-pulse-soft" : ""}`}
+        style={{ background: accent, opacity: shouldPulse ? undefined : 0.14 }}
       />
       <div
         className="relative flex items-center justify-center rounded-[11px] border"

@@ -1,59 +1,26 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  EyeOff,
-  Globe,
-  Loader2,
-  Lock,
-  RefreshCw,
-  Shield,
-  ShieldCheck,
-  Sparkles,
-  Sunrise,
-  Wand2,
-  Zap,
+  AlertTriangle, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, EyeOff, Globe, Loader2,
+  Lock, RefreshCw, Shield, ShieldCheck, Sparkles, Sunrise, Wand2, Zap,
 } from "lucide-react";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
 import { type DetectResult, type PurifyExecutionReport, type PurifyScanReport, type SetupReport } from "@/types/core";
-import { isRegionBlocked } from "@/types/helpers";
+import { isRegionBlocked, isValidIpAddress } from "@/types/helpers";
 import { AegisEmblem } from "@/components/ui/AegisEmblem";
 import {
-  ShieldAnnouncementBanner,
-  ShieldCard,
-  ShieldChip,
-  ShieldGhostButton,
-  ShieldPrimaryButton,
-  ShieldSecondaryButton,
-  ShieldStatusLine,
-  ShieldSwitch,
-  ShieldTextField,
+  ShieldAnnouncementBanner, ShieldCard, ShieldChip, ShieldGhostButton,
+  ShieldPrimaryButton, ShieldSecondaryButton, ShieldStatusLine, ShieldSwitch, ShieldTextField,
 } from "@/components/ui/ShieldPrimitives";
 import { ShieldStepIndicator, ShieldTimezonePicker } from "@/components/ui/RiskScaleViews";
 import { ClawdPixelMascot } from "@/components/guardian/ClawdPixelMascot";
 import {
-  PURIFY_BLUEPRINT_STEPS,
-  PurifyCategoryGrid,
-  PurifyChoreographyCard,
-  PurifyClarityGauge,
-  PurifyEnvWarningsCard,
-  PurifyHonestChecklist,
-  PurifyPreserveOptionsBar,
+  PURIFY_BLUEPRINT_STEPS, PurifyCategoryGrid, PurifyChoreographyCard, PurifyClarityGauge,
+  PurifyEnvWarningsCard, PurifyHonestChecklist, PurifyPreserveOptionsBar,
 } from "@/components/modals/SpacePurifyVisuals";
 import { DeploymentCompletionView } from "./DeploymentCompletionView";
 
 const STEP_LABELS = ["欢迎", "空间净尘", "出口与身份", "防护策略", "准备就绪"] as const;
-
-const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
-
-function isValidIp(ip: string): boolean {
-  const trimmed = ip.trim();
-  return IPV4_RE.test(trimmed) || trimmed.includes(":");
-}
 
 export function OnboardingWizardView({
   onFinishToConsole,
@@ -90,6 +57,7 @@ export function OnboardingWizardView({
 
   // Step 1 Space Purify state
   const [purifyScan, setPurifyScan] = useState<PurifyScanReport | null>(null);
+  const [purifyScanError, setPurifyScanError] = useState<string | null>(null);
   const [purifyExec, setPurifyExec] = useState<PurifyExecutionReport | null>(null);
   const [isScanningPurify, setIsScanningPurify] = useState(false);
   const [isExecutingPurify, setIsExecutingPurify] = useState(false);
@@ -97,6 +65,7 @@ export function OnboardingWizardView({
   const [preserveCLI, setPreserveCLI] = useState(true);
   const [preserveBookmarks, setPreserveBookmarks] = useState(true);
   const [purifiedInWizard, setPurifiedInWizard] = useState(false);
+  const mountedRef = useRef(true);
 
   const [checkedNewIP, setCheckedNewIP] = useState(false);
   const [checkedPayment, setCheckedPayment] = useState(false);
@@ -104,13 +73,16 @@ export function OnboardingWizardView({
 
   const runPurifyScan = async () => {
     setIsScanningPurify(true);
+    setPurifyScanError(null);
     try {
       const rep = await bridge.purify_scan({ profile_id: null });
+      if (!mountedRef.current) return;
       setPurifyScan(rep);
     } catch (err) {
       console.warn("[onboarding] purify preview scan failed:", err);
+      if (mountedRef.current) setPurifyScanError("暂时无法扫描本机历史痕迹，你可以重试或直接跳过继续配置。");
     } finally {
-      setIsScanningPurify(false);
+      if (mountedRef.current) setIsScanningPurify(false);
     }
   };
 
@@ -122,28 +94,33 @@ export function OnboardingWizardView({
       const res = await bridge.detect_environment({
         preferred_port: Number.isInteger(preferred) && preferred > 0 && preferred <= 65535 ? preferred : null,
       });
+      if (!mountedRef.current) return;
       setDetected(res);
       setProxyPortText(String(res.proxy_port));
       if (res.exit_ip) setExpectedIP(res.exit_ip);
       if (res.detected_tz) {
         setTargetTZ(res.detected_tz);
-        if (profileName === "主力身份" || profileName.startsWith("主力身份 ·")) {
-          const city = res.city || res.detected_tz.split("/").pop()?.replace(/_/g, " ") || "";
-          if (city) setProfileName(`主力身份 · ${city}`);
+        const city = res.city || res.detected_tz.split("/").pop()?.replace(/_/g, " ") || "";
+        if (city) {
+          setProfileName((prev) => (prev === "主力身份" || prev.startsWith("主力身份 ·") ? `主力身份 · ${city}` : prev));
         }
       }
       if (!res.proxy_reachable) {
         setErrorMsg("未检测到可用的本地代理（已扫描 7897/7890/10808 等端口），请先开启代理后点击「重新检测」。");
       }
     } catch {
-      setErrorMsg("无法调用安全核心探测网络环境，请检查代理软件是否已启动。");
+      if (mountedRef.current) setErrorMsg("无法调用安全核心探测网络环境，请检查代理软件是否已启动。");
     } finally {
-      setIsDetecting(false);
+      if (mountedRef.current) setIsDetecting(false);
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     void runPurifyScan();
+    return () => {
+      mountedRef.current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -157,25 +134,27 @@ export function OnboardingWizardView({
         preserve_cli_assets: preserveCLI,
         preserve_aegis_bookmarks: preserveBookmarks,
       });
+      if (!mountedRef.current) return;
       setPurifyExec(rep);
       const total = Math.max(rep.steps.length, PURIFY_BLUEPRINT_STEPS.length);
       for (let i = 1; i <= total; i += 1) {
+        if (!mountedRef.current) return;
         setRevealedSteps(i);
         await new Promise((r) => window.setTimeout(r, 100));
       }
-      if (rep.verified_clean) setPurifiedInWizard(true);
+      if (mountedRef.current && rep.verified_clean) setPurifiedInWizard(true);
     } catch (err) {
       console.warn("[onboarding] purify execute failed:", err);
-      setErrorMsg("环境清理未能完成，请重试或跳过此步。");
+      if (mountedRef.current) setErrorMsg("环境清理未能完成，请重试或跳过此步。");
     } finally {
-      setIsExecutingPurify(false);
+      if (mountedRef.current) setIsExecutingPurify(false);
     }
   };
 
   const validateNetworkStep = (): boolean => {
     const ip = expectedIP.trim();
     const port = Number(proxyPortText.trim());
-    if (!ip || ip === "未配置" || !isValidIp(ip)) {
+    if (!ip || ip === "未配置" || !isValidIpAddress(ip)) {
       setErrorMsg("请输入有效的 IPv4 或 IPv6 出口地址（例如 45.77.12.34）。");
       return false;
     }
@@ -217,6 +196,7 @@ export function OnboardingWizardView({
         patrol: enableAutostart,
         profile_name: profileName.trim() || "主力身份",
       });
+      if (!mountedRef.current) return;
       if (!rep.ok) {
         setErrorMsg(rep.warnings[0] ?? "本地防护部署失败，请检查权限后重试。");
         setIsApplying(false);
@@ -228,10 +208,12 @@ export function OnboardingWizardView({
       if (enableWfpGuard) {
         try {
           const fw = await bridge.toggle_firewall({ enable: true, proxy_port: port });
+          if (!mountedRef.current) return;
           setWfpActivated(fw.status.active);
           setWfpMessage(fw.message);
         } catch (fwErr) {
           console.warn("[onboarding] WFP firewall activation cancelled or failed:", fwErr);
+          if (!mountedRef.current) return;
           setWfpActivated(false);
           setWfpMessage("未开启 WFP 系统级防泄露（管理员授权已取消或失败），稍后可在设置中开启");
         }
@@ -242,11 +224,11 @@ export function OnboardingWizardView({
       setApplyStage(2);
       await shield.refreshAll({ full: true, resetPool: true });
       await shield.refreshPurity(true);
-      setStep(4);
+      if (mountedRef.current) setStep(4);
     } catch {
-      setErrorMsg("本地防护部署失败，请检查权限后重试。");
+      if (mountedRef.current) setErrorMsg("本地防护部署失败，请检查权限后重试。");
     } finally {
-      setIsApplying(false);
+      if (mountedRef.current) setIsApplying(false);
     }
   };
 
@@ -457,7 +439,23 @@ export function OnboardingWizardView({
                     </div>
                   </div>
                 </>
-              ) : null}
+              ) : (
+                <>
+                  <ShieldAnnouncementBanner
+                    icon={<AlertTriangle className="h-4 w-4" />}
+                    title="未能完成历史痕迹扫描"
+                    detail={purifyScanError ?? "暂时无法读取本机扫描结果，可重试或跳过清理继续配置。"}
+                    tone="warn"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <ShieldSecondaryButton title="上一步" onClick={() => setStep(0)} />
+                    <div className="flex items-center gap-2">
+                      <ShieldSecondaryButton title="重新体检" icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={() => void runPurifyScan()} />
+                      <ShieldPrimaryButton title="跳过清理，继续配置" icon={<ArrowRight className="h-4 w-4" />} onClick={() => { setStep(2); void runAutoDetect(); }} />
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </ShieldCard>
         )}

@@ -1,4 +1,4 @@
-import { useId, useState, type MouseEvent } from "react";
+import { memo, useId, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   ChevronRight,
   Flame,
@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import type { IdentityProfile } from "@/types/core";
+import { purityTone } from "@/types/helpers";
+import { profileColorVar, toneColorVar } from "@/components/ui/toneStyles";
 import {
   formatDuration,
   formatGuardSinceDate,
@@ -30,7 +32,8 @@ import { rankCssVars } from "@/state/guardianCatalog";
 import { ShieldCard, ShieldMeterBar, ShieldSegmentedControl } from "@/components/ui/ShieldPrimitives";
 import { GuardianCardArtwork } from "../guardian/GuardianCardArtwork";
 import { MiniSparklineSvg } from "./DashboardEventsCharts";
-import { formatSharePercent, monotoneSvgPath, resolveSpaceDisplayRows } from "@/state/eventsDeepAnalytics";
+import { formatSharePercent, resolveSpaceDisplayRows } from "@/state/eventsDeepAnalytics";
+import { monotoneSvgPath, svgClientXToViewBox } from "@/components/ui/chartMath";
 
 function deltaToneVar(delta: GuardianPeriodDelta): string {
   if (delta.tone === "better") return "var(--safe-green)";
@@ -241,7 +244,7 @@ export function GuardianHeroBanner({
             }}
           >
             <span className="relative h-[18px] w-[28px] overflow-hidden rounded-[4px]">
-              <GuardianCardArtwork level={wornEdition.level} />
+              <GuardianCardArtwork level={wornEdition.level} loading="lazy" />
             </span>
             <span className="text-[12px] font-semibold" style={{ color: "var(--ink-primary)" }}>
               {wornEdition.title}
@@ -322,25 +325,16 @@ export function GuardianHeroBanner({
   );
 }
 
-function profileAccentVar(token: string | undefined): string {
-  switch ((token ?? "").toLowerCase()) {
-    case "amber": return "var(--profile-amber)";
-    case "indigo": return "var(--profile-indigo)";
-    case "violet": return "var(--profile-violet)";
-    case "coral": return "var(--profile-coral)";
-    case "teal": return "var(--profile-teal)";
-    case "slate": return "var(--profile-slate)";
-    default: return "var(--profile-jade)";
-  }
-}
+const PURITY_VB_W = 360;
+const PURITY_VB_H = 118;
+const PURITY_LEFT_P = 32;
+const PURITY_RIGHT_P = 14;
+const PURITY_TOP_P = 12;
+const PURITY_BOT_P = 22;
+const PURITY_PLOT_W = PURITY_VB_W - PURITY_LEFT_P - PURITY_RIGHT_P;
+const PURITY_PLOT_H = PURITY_VB_H - PURITY_TOP_P - PURITY_BOT_P;
 
-function purityScoreColor(score: number): string {
-  if (score >= 75) return "var(--safe-green)";
-  if (score >= 55) return "var(--warn-amber)";
-  return "var(--danger-red)";
-}
-
-export function GuardianRecoveryPurityCard({
+export const GuardianRecoveryPurityCard = memo(function GuardianRecoveryPurityCard({
   recovery,
   purityTrend,
   spaces,
@@ -356,18 +350,49 @@ export function GuardianRecoveryPurityCard({
   onSelectSpace: (id: string) => void;
 }) {
   const gradId = useId();
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const resolvedSpaces = resolveSpaceDisplayRows(spaces, profiles);
+  const resolvedSpaces = useMemo(() => resolveSpaceDisplayRows(spaces, profiles), [spaces, profiles]);
   const showSpaces = resolvedSpaces.length >= 2;
   const focusPt = (hoverIdx !== null ? purityTrend[hoverIdx] : undefined) ?? purityTrend[purityTrend.length - 1] ?? null;
 
   const bucketColors = ["var(--safe-green)", "var(--titanium-accent)", "var(--warn-amber)", "var(--claude-spark)"];
 
+  const purityGeom = useMemo(() => {
+    if (purityTrend.length < 2) return null;
+    const rawMin = Math.min(...purityTrend.map((p) => p.score));
+    const minS = Math.max(0, Math.min(70, Math.floor(rawMin / 10) * 10 - 10));
+    const span = Math.max(20, 100 - minS);
+    const yFor = (s: number) => PURITY_TOP_P + PURITY_PLOT_H * (1 - Math.max(0, Math.min(1, (s - minS) / span)));
+    const pts = purityTrend.map((pt, idx) => ({
+      x: PURITY_LEFT_P + (PURITY_PLOT_W * idx) / Math.max(1, purityTrend.length - 1),
+      y: yFor(pt.score),
+    }));
+    const line = monotoneSvgPath(pts);
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    const area = first && last ? `${line} L ${last.x} ${PURITY_TOP_P + PURITY_PLOT_H} L ${first.x} ${PURITY_TOP_P + PURITY_PLOT_H} Z` : "";
+    const y90 = yFor(90);
+    const lineCol = toneColorVar(purityTone(purityTrend[purityTrend.length - 1]?.score ?? 90));
+    const yTicks =
+      y90 - PURITY_TOP_P >= 14
+        ? [
+            { val: 100, y: PURITY_TOP_P + 3 },
+            { val: 90, y: y90 + 3 },
+            { val: minS, y: PURITY_TOP_P + PURITY_PLOT_H + 3 },
+          ]
+        : [
+            { val: 90, y: y90 + 3 },
+            { val: minS, y: PURITY_TOP_P + PURITY_PLOT_H + 3 },
+          ];
+    return { pts, line, area, y90, lineCol, yTicks };
+  }, [purityTrend]);
+
   const handlePurityMove = (e: MouseEvent<HTMLDivElement>) => {
     if (purityTrend.length < 2) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const frac = (e.clientX - rect.left) / Math.max(1, rect.width);
-    setHoverIdx(Math.max(0, Math.min(purityTrend.length - 1, Math.round(frac * (purityTrend.length - 1)))));
+    const svgX = svgClientXToViewBox(svgRef.current, e.currentTarget, e.clientX, e.clientY, PURITY_VB_W);
+    const frac = Math.max(0, Math.min(1, (svgX - PURITY_LEFT_P) / PURITY_PLOT_W));
+    setHoverIdx(Math.round(frac * (purityTrend.length - 1)));
   };
 
   return (
@@ -442,7 +467,7 @@ export function GuardianRecoveryPurityCard({
                 )}
               </div>
               {focusPt ? (
-                <span className="font-mono-num text-[12px] font-semibold" style={{ color: purityScoreColor(focusPt.score) }}>
+                <span className="font-mono-num text-[12px] font-semibold" style={{ color: toneColorVar(purityTone(focusPt.score)) }}>
                   {focusPt.score} 分 · {focusPt.grade} 级（{focusPt.label}）
                 </span>
               ) : (
@@ -450,11 +475,11 @@ export function GuardianRecoveryPurityCard({
               )}
             </div>
 
-            {purityTrend.length < 2 ? (
+            {!purityGeom ? (
               <div className="flex min-h-[112px] flex-col items-center justify-center gap-1 text-center">
                 {focusPt ? (
                   <>
-                    <div className="font-mono-num text-[20px] font-bold" style={{ color: purityScoreColor(focusPt.score) }}>
+                    <div className="font-mono-num text-[20px] font-bold" style={{ color: toneColorVar(purityTone(focusPt.score)) }}>
                       {focusPt.score} 分（{focusPt.grade} 级）
                     </div>
                     <div className="text-[12px]" style={{ color: "var(--subtle-label)" }}>
@@ -469,99 +494,63 @@ export function GuardianRecoveryPurityCard({
               </div>
             ) : (
               <div onMouseMove={handlePurityMove} onMouseLeave={() => setHoverIdx(null)}>
-                {(() => {
-                  const vbW = 360;
-                  const vbH = 118;
-                  const leftP = 32;
-                  const rightP = 14;
-                  const topP = 12;
-                  const botP = 22;
-                  const plotW = vbW - leftP - rightP;
-                  const plotH = vbH - topP - botP;
-                  const rawMin = Math.min(...purityTrend.map((p) => p.score));
-                  const minS = Math.max(0, Math.min(70, Math.floor(rawMin / 10) * 10 - 10));
-                  const span = Math.max(20, 100 - minS);
-                  const yFor = (s: number) => topP + plotH * (1 - Math.max(0, Math.min(1, (s - minS) / span)));
-                  const pts = purityTrend.map((pt, idx) => ({
-                    x: leftP + (plotW * idx) / Math.max(1, purityTrend.length - 1),
-                    y: yFor(pt.score),
-                  }));
-                  const line = monotoneSvgPath(pts);
-                  const first = pts[0];
-                  const last = pts[pts.length - 1];
-                  const area = first && last ? `${line} L ${last.x} ${topP + plotH} L ${first.x} ${topP + plotH} Z` : "";
-                  const y90 = yFor(90);
-                  const lineCol = purityScoreColor(purityTrend[purityTrend.length - 1]?.score ?? 90);
-                  return (
-                    <svg viewBox={`0 0 ${vbW} ${vbH}`} className="block h-[116px] w-full overflow-visible">
-                      <defs>
-                        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor={lineCol} stopOpacity="0.24" />
-                          <stop offset="100%" stopColor={lineCol} stopOpacity="0" />
-                        </linearGradient>
-                      </defs>
-                      <rect x={leftP} y={topP} width={plotW} height={Math.max(0, y90 - topP)} fill="var(--safe-green-soft)" />
-                      <line x1={leftP} y1={y90} x2={vbW - rightP} y2={y90} stroke="var(--safe-green)" strokeOpacity="0.36" strokeDasharray="3 4" />
-                      <line x1={leftP} y1={topP + plotH} x2={vbW - rightP} y2={topP + plotH} stroke="var(--divider-color)" strokeWidth="0.9" />
-                      {area && <path d={area} fill={`url(#${gradId})`} />}
-                      <path d={line} fill="none" stroke={lineCol} strokeWidth="2" strokeLinecap="round" />
-                      {pts.map((pt, idx) => {
-                        if (idx !== hoverIdx && idx !== pts.length - 1) return null;
-                        const col = purityScoreColor(purityTrend[idx]?.score ?? 90);
-                        return (
-                          <g key={purityTrend[idx]?.id ?? idx}>
-                            <circle cx={pt.x} cy={pt.y} r="4.5" fill={col} fillOpacity="0.24" />
-                            <circle cx={pt.x} cy={pt.y} r="2.7" fill={col} />
-                          </g>
-                        );
-                      })}
-                      {(y90 - topP >= 14
-                        ? [
-                            { val: 100, y: topP + 3 },
-                            { val: 90, y: y90 + 3 },
-                            { val: minS, y: topP + plotH + 3 },
-                          ]
-                        : [
-                            { val: 90, y: y90 + 3 },
-                            { val: minS, y: topP + plotH + 3 },
-                          ]
-                      ).map((t) => (
-                        <text
-                          key={t.val}
-                          x={leftP - 6}
-                          y={t.y}
-                          textAnchor="end"
-                          fontSize="10"
-                          fill={t.val === 90 ? "var(--safe-green)" : "var(--subtle-label)"}
-                          className="font-mono-num"
-                        >
-                          {t.val}
+                <svg ref={svgRef} viewBox={`0 0 ${PURITY_VB_W} ${PURITY_VB_H}`} className="block h-[116px] w-full overflow-visible">
+                  <defs>
+                    <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={purityGeom.lineCol} stopOpacity="0.24" />
+                      <stop offset="100%" stopColor={purityGeom.lineCol} stopOpacity="0" />
+                    </linearGradient>
+                  </defs>
+                  <rect x={PURITY_LEFT_P} y={PURITY_TOP_P} width={PURITY_PLOT_W} height={Math.max(0, purityGeom.y90 - PURITY_TOP_P)} fill="var(--safe-green-soft)" />
+                  <line x1={PURITY_LEFT_P} y1={purityGeom.y90} x2={PURITY_VB_W - PURITY_RIGHT_P} y2={purityGeom.y90} stroke="var(--safe-green)" strokeOpacity="0.36" strokeDasharray="3 4" />
+                  <line x1={PURITY_LEFT_P} y1={PURITY_TOP_P + PURITY_PLOT_H} x2={PURITY_VB_W - PURITY_RIGHT_P} y2={PURITY_TOP_P + PURITY_PLOT_H} stroke="var(--divider-color)" strokeWidth="0.9" />
+                  {purityGeom.area && <path d={purityGeom.area} fill={`url(#${gradId})`} />}
+                  <path d={purityGeom.line} fill="none" stroke={purityGeom.lineCol} strokeWidth="2" strokeLinecap="round" />
+                  {purityGeom.pts.map((pt, idx) => {
+                    if (idx !== hoverIdx && idx !== purityGeom.pts.length - 1) return null;
+                    const col = toneColorVar(purityTone(purityTrend[idx]?.score ?? 90));
+                    return (
+                      <g key={purityTrend[idx]?.id ?? idx}>
+                        <circle cx={pt.x} cy={pt.y} r="4.5" fill={col} fillOpacity="0.24" />
+                        <circle cx={pt.x} cy={pt.y} r="2.7" fill={col} />
+                      </g>
+                    );
+                  })}
+                  {purityGeom.yTicks.map((t) => (
+                    <text
+                      key={t.val}
+                      x={PURITY_LEFT_P - 6}
+                      y={t.y}
+                      textAnchor="end"
+                      fontSize="10"
+                      fill={t.val === 90 ? "var(--safe-green)" : "var(--subtle-label)"}
+                      className="font-mono-num"
+                    >
+                      {t.val}
+                    </text>
+                  ))}
+                  <text x={PURITY_LEFT_P} y={PURITY_VB_H - 3} fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
+                    {purityTrend[0]?.label}
+                  </text>
+                  {(() => {
+                    const firstLbl = purityTrend[0]?.label;
+                    const lastLbl = purityTrend[purityTrend.length - 1]?.label;
+                    const midLbl = purityTrend[Math.floor(purityTrend.length / 2)]?.label;
+                    const sameDay = firstLbl === lastLbl;
+                    return (
+                      <>
+                        {!sameDay && purityTrend.length >= 5 && midLbl !== firstLbl && midLbl !== lastLbl && (
+                          <text x={PURITY_LEFT_P + PURITY_PLOT_W / 2} y={PURITY_VB_H - 3} textAnchor="middle" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
+                            {midLbl}
+                          </text>
+                        )}
+                        <text x={PURITY_VB_W - PURITY_RIGHT_P} y={PURITY_VB_H - 3} textAnchor="end" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
+                          {sameDay ? `共 ${purityTrend.length} 次巡检` : lastLbl}
                         </text>
-                      ))}
-                      <text x={leftP} y={vbH - 3} fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
-                        {purityTrend[0]?.label}
-                      </text>
-                      {(() => {
-                        const firstLbl = purityTrend[0]?.label;
-                        const lastLbl = purityTrend[purityTrend.length - 1]?.label;
-                        const midLbl = purityTrend[Math.floor(purityTrend.length / 2)]?.label;
-                        const sameDay = firstLbl === lastLbl;
-                        return (
-                          <>
-                            {!sameDay && purityTrend.length >= 5 && midLbl !== firstLbl && midLbl !== lastLbl && (
-                              <text x={leftP + plotW / 2} y={vbH - 3} textAnchor="middle" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
-                                {midLbl}
-                              </text>
-                            )}
-                            <text x={vbW - rightP} y={vbH - 3} textAnchor="end" fontSize="10" fill="var(--subtle-label)" className="font-mono-num">
-                              {sameDay ? `共 ${purityTrend.length} 次巡检` : lastLbl}
-                            </text>
-                          </>
-                        );
-                      })()}
-                    </svg>
-                  );
-                })()}
+                      </>
+                    );
+                  })()}
+                </svg>
               </div>
             )}
           </div>
@@ -575,7 +564,7 @@ export function GuardianRecoveryPurityCard({
             </div>
             <div className="flex h-2 gap-1 overflow-hidden rounded-full">
               {resolvedSpaces.map((row) => {
-                const col = profileAccentVar(row.color);
+                const col = profileColorVar(row.color);
                 const active = selectedSpaceId === null || selectedSpaceId === row.id;
                 return (
                   <div
@@ -592,7 +581,7 @@ export function GuardianRecoveryPurityCard({
             </div>
             <div className="flex flex-wrap gap-2">
               {resolvedSpaces.map((row) => {
-                const col = profileAccentVar(row.color);
+                const col = profileColorVar(row.color);
                 const active = row.selectable && selectedSpaceId === row.id;
                 const pctText = formatSharePercent(row.share, row.count);
                 if (!row.selectable) {
@@ -633,7 +622,7 @@ export function GuardianRecoveryPurityCard({
       </div>
     </ShieldCard>
   );
-}
+});
 
 function achievementIcon(id: string) {
   switch (id) {

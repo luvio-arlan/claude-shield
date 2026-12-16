@@ -1,4 +1,4 @@
-import { useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import { Lock } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import { rankCssVars, type GuardianRankEdition } from "@/state/guardianCatalog";
@@ -11,8 +11,6 @@ interface FaceProps {
   isLocked: boolean;
   width: number;
   height: number;
-  nx: number;
-  ny: number;
   hover: boolean;
 }
 
@@ -23,15 +21,9 @@ function GuardianCardFrontFace({
   isLocked,
   width,
   height,
-  nx,
-  ny,
   hover,
 }: FaceProps) {
   const vars = rankCssVars(edition.level);
-  const px = hover ? nx : 0;
-  const py = hover ? ny : 0;
-  const sheenX = `${Math.round((0.5 + nx * 0.5) * 100)}%`;
-  const sheenY = `${Math.round((0.5 + ny * 0.5) * 100)}%`;
   const titleShade =
     edition.level === 9
       ? "linear-gradient(90deg, var(--art-shade) 27%, transparent 62%)"
@@ -49,11 +41,11 @@ function GuardianCardFrontFace({
         border: `1.2px solid color-mix(in srgb, ${vars.rim} ${hover ? 82 : 48}%, var(--card-rim-highlight))`,
       }}
     >
-      {/* Layer 0: Artwork with subtle counter-parallax */}
+      {/* Layer 0: Artwork with subtle counter-parallax driven by CSS custom properties */}
       <div
         className="pointer-events-none absolute inset-0 transition-transform duration-150 motion-reduce:transform-none!"
         style={{
-          transform: `scale(1.05) translate3d(${(-px * 4.2).toFixed(1)}px, ${(-py * 3).toFixed(1)}px, 0)`,
+          transform: "scale(1.05) translate3d(var(--card-art-x, 0px), var(--card-art-y, 0px), 0)",
         }}
       >
         <GuardianCardArtwork level={edition.level} />
@@ -64,7 +56,7 @@ function GuardianCardFrontFace({
         className="pointer-events-none absolute inset-0 transition-opacity duration-200"
         style={{
           opacity: hover ? 0.36 : 0.08,
-          background: `radial-gradient(circle at ${sheenX} ${sheenY}, ${vars.foil1} 0%, transparent 62%)`,
+          background: `radial-gradient(circle at var(--card-sheen-x, 40%) var(--card-sheen-y, 40%), ${vars.foil1} 0%, transparent 62%)`,
           mixBlendMode: "screen",
         }}
       />
@@ -72,7 +64,7 @@ function GuardianCardFrontFace({
         className="pointer-events-none absolute inset-0 transition-opacity duration-200"
         style={{
           opacity: hover ? 0.55 : 0.06,
-          background: `linear-gradient(118deg, transparent ${Math.round(28 + nx * 16)}%, var(--card-glare-white) ${Math.round(48 + nx * 16)}%, color-mix(in srgb, ${vars.foil1} 42%, transparent) ${Math.round(52 + nx * 16)}%, transparent ${Math.round(70 + nx * 16)}%)`,
+          background: `linear-gradient(118deg, transparent var(--card-glare-a, 25%), var(--card-glare-white) var(--card-glare-b, 45%), color-mix(in srgb, ${vars.foil1} 42%, transparent) var(--card-glare-c, 49%), transparent var(--card-glare-d, 67%))`,
           mixBlendMode: "screen",
         }}
       />
@@ -86,7 +78,7 @@ function GuardianCardFrontFace({
           className="pointer-events-none absolute inset-0"
           style={{
             background: "repeating-linear-gradient(0deg, transparent 0 2px, var(--art-silver) 2px 3px)",
-            maskImage: `radial-gradient(at ${sheenX} ${sheenY}, black, transparent 60%)`,
+            maskImage: "radial-gradient(at var(--card-sheen-x, 40%) var(--card-sheen-y, 40%), black, transparent 60%)",
           }}
         />
       )}
@@ -105,7 +97,7 @@ function GuardianCardFrontFace({
         className="relative flex h-full flex-col justify-between transition-transform duration-150 motion-reduce:transform-none!"
         style={{
           padding: width >= 320 ? "18px 22px" : "15px 18px",
-          transform: `translate3d(${(px * 3.2).toFixed(1)}px, ${(py * 2.2).toFixed(1)}px, 0)`,
+          transform: "translate3d(var(--card-fg-x, 0px), var(--card-fg-y, 0px), 0)",
         }}
       >
         <div className="flex items-center gap-2">
@@ -164,9 +156,8 @@ function GuardianCardBackFace({
   unlocked,
   width,
   height,
-  nx,
-  ny,
   hover,
+  isFlipped,
 }: {
   edition: GuardianRankEdition;
   serialText: string;
@@ -174,15 +165,10 @@ function GuardianCardBackFace({
   unlocked: boolean;
   width: number;
   height: number;
-  nx: number;
-  ny: number;
   hover: boolean;
+  isFlipped: boolean;
 }) {
   const vars = rankCssVars(edition.level);
-  const px = hover ? nx : 0;
-  const py = hover ? ny : 0;
-  const sheenX = `${Math.round((0.5 + nx * 0.5) * 100)}%`;
-  const sheenY = `${Math.round((0.5 + ny * 0.5) * 100)}%`;
   const radius = width >= 320 ? 18 : 16;
 
   return (
@@ -196,7 +182,7 @@ function GuardianCardBackFace({
         border: `1.2px solid color-mix(in srgb, ${vars.rim} ${hover ? 82 : 48}%, var(--card-rim-highlight))`,
       }}
     >
-      <div className="pointer-events-none absolute inset-0 scale-125 blur-[14px]">
+      <div className={`pointer-events-none absolute inset-0 ${isFlipped ? "scale-125 blur-[14px]" : "scale-110"}`}>
         <GuardianCardArtwork level={edition.level} />
       </div>
       <div className="pointer-events-none absolute inset-0" style={{ background: "var(--card-back-scrim)" }} />
@@ -205,7 +191,7 @@ function GuardianCardBackFace({
         className="pointer-events-none absolute inset-0 transition-opacity duration-200"
         style={{
           opacity: hover ? 0.34 : 0.14,
-          background: `radial-gradient(circle at ${sheenX} ${sheenY}, ${vars.foil1} 0%, transparent 66%)`,
+          background: `radial-gradient(circle at var(--card-sheen-x, 40%) var(--card-sheen-y, 40%), ${vars.foil1} 0%, transparent 66%)`,
           mixBlendMode: "screen",
         }}
       />
@@ -230,7 +216,7 @@ function GuardianCardBackFace({
         className="relative flex h-full flex-col justify-between transition-transform duration-150 motion-reduce:transform-none!"
         style={{
           padding: "18px 22px",
-          transform: `translate3d(${(px * 2.4).toFixed(1)}px, ${(py * 1.8).toFixed(1)}px, 0)`,
+          transform: "translate3d(var(--card-back-x, 0px), var(--card-back-y, 0px), 0)",
         }}
       >
         <div className="flex items-center justify-between gap-2">
@@ -297,6 +283,12 @@ function GuardianCardBackFace({
   );
 }
 
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    : false;
+}
+
 export function GuardianFlipCard3D({
   edition,
   serialText,
@@ -315,24 +307,68 @@ export function GuardianFlipCard3D({
   width?: number;
 }) {
   const [hover, setHover] = useState(false);
-  const [norm, setNorm] = useState({ x: -0.2, y: -0.2 });
   const [dragging, setDragging] = useState(false);
-  const [dragTilt, setDragTilt] = useState({ x: 0, y: 0 });
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const rectRef = useRef<DOMRect | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingRef = useRef<{ tiltX: number; tiltY: number; nx: number; ny: number; active: boolean } | null>(null);
   const pointerOrigin = useRef<{ x: number; y: number; moved: boolean } | null>(null);
 
   const height = Math.round(width * 0.625);
   const vars = rankCssVars(edition.level);
 
+  const writePose = (tiltX: number, tiltY: number, nx: number, ny: number, active: boolean) => {
+    const el = stageRef.current;
+    if (!el) return;
+    const reduced = prefersReducedMotion();
+    const rx = reduced ? 0 : tiltX;
+    const ry = reduced ? 0 : tiltY;
+    const px = active && !reduced ? nx : 0;
+    const py = active && !reduced ? ny : 0;
+    el.style.setProperty("--card-rx", `${rx.toFixed(2)}deg`);
+    el.style.setProperty("--card-ry", `${ry.toFixed(2)}deg`);
+    el.style.setProperty("--card-art-x", `${(-px * 4.2).toFixed(1)}px`);
+    el.style.setProperty("--card-art-y", `${(-py * 3).toFixed(1)}px`);
+    el.style.setProperty("--card-fg-x", `${(px * 3.2).toFixed(1)}px`);
+    el.style.setProperty("--card-fg-y", `${(py * 2.2).toFixed(1)}px`);
+    el.style.setProperty("--card-back-x", `${(px * 2.4).toFixed(1)}px`);
+    el.style.setProperty("--card-back-y", `${(py * 1.8).toFixed(1)}px`);
+    el.style.setProperty("--card-sheen-x", `${Math.round((0.5 + nx * 0.5) * 100)}%`);
+    el.style.setProperty("--card-sheen-y", `${Math.round((0.5 + ny * 0.5) * 100)}%`);
+    el.style.setProperty("--card-glare-a", `${Math.round(28 + nx * 16)}%`);
+    el.style.setProperty("--card-glare-b", `${Math.round(48 + nx * 16)}%`);
+    el.style.setProperty("--card-glare-c", `${Math.round(52 + nx * 16)}%`);
+    el.style.setProperty("--card-glare-d", `${Math.round(70 + nx * 16)}%`);
+  };
+
+  const schedulePose = (tiltX: number, tiltY: number, nx: number, ny: number, active: boolean) => {
+    pendingRef.current = { tiltX, tiltY, nx, ny, active };
+    if (rafRef.current !== null) return;
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      const p = pendingRef.current;
+      if (p) writePose(p.tiltX, p.tiltY, p.nx, p.ny, p.active);
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
   const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
-    if (dragging) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1));
-    const y = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1));
-    setNorm({ x, y });
+    if (pointerOrigin.current?.moved) return;
+    const rect = rectRef.current ?? e.currentTarget.getBoundingClientRect();
+    rectRef.current = rect;
+    const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1));
+    const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1));
+    schedulePose(-ny * 10, nx * 11, nx, ny, true);
   };
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    rectRef.current = e.currentTarget.getBoundingClientRect();
     pointerOrigin.current = { x: e.clientX, y: e.clientY, moved: false };
     if (typeof e.currentTarget.setPointerCapture === "function") {
       try {
@@ -353,10 +389,9 @@ export function GuardianFlipCard3D({
       setDragging(true);
     }
     if (start.moved) {
-      setDragTilt({
-        x: Math.max(-24, Math.min(24, dx * 0.2)),
-        y: Math.max(-18, Math.min(18, dy * 0.18)),
-      });
+      const tx = Math.max(-24, Math.min(24, dx * 0.2));
+      const ty = Math.max(-18, Math.min(18, dy * 0.18));
+      schedulePose(-ty, tx, Math.max(-1, Math.min(1, tx / 22)), Math.max(-1, Math.min(1, ty / 18)), true);
     }
   };
 
@@ -366,22 +401,25 @@ export function GuardianFlipCard3D({
     if (!start) return;
     if (start.moved) {
       setDragging(false);
-      setDragTilt({ x: 0, y: 0 });
+      schedulePose(0, 0, -0.2, -0.2, false);
     } else {
       soundEngine.play("softTap");
       onToggleFlip();
     }
   };
 
-  const effNx = dragging ? Math.max(-1, Math.min(1, dragTilt.x / 22)) : hover ? norm.x : -0.2;
-  const effNy = dragging ? Math.max(-1, Math.min(1, dragTilt.y / 18)) : hover ? norm.y : -0.2;
-  const tiltX = dragging ? -dragTilt.y : hover ? -norm.y * 10 : 0;
-  const tiltY = dragging ? dragTilt.x : hover ? norm.x * 11 : 0;
   const flipY = isFlipped ? 180 : 0;
   const scale = dragging ? 1.03 : hover ? 1.02 : 1;
+  const stageStyle = {
+    width,
+    height,
+    "--card-rx": "0deg",
+    "--card-ry": "0deg",
+  } as CSSProperties;
 
   return (
     <div
+      ref={stageRef}
       role="button"
       tabIndex={0}
       aria-label={isFlipped ? `${edition.title} 卡背，点击查看正面` : `${edition.title} 正面，点击翻面`}
@@ -392,10 +430,14 @@ export function GuardianFlipCard3D({
           onToggleFlip();
         }
       }}
-      onMouseEnter={() => setHover(true)}
+      onMouseEnter={(e) => {
+        rectRef.current = e.currentTarget.getBoundingClientRect();
+        setHover(true);
+      }}
       onMouseLeave={() => {
+        rectRef.current = null;
         setHover(false);
-        setNorm({ x: -0.2, y: -0.2 });
+        schedulePose(0, 0, -0.2, -0.2, false);
       }}
       onMouseMove={handleMouseMove}
       onPointerDown={handlePointerDown}
@@ -404,15 +446,15 @@ export function GuardianFlipCard3D({
       onPointerCancel={() => {
         pointerOrigin.current = null;
         setDragging(false);
-        setDragTilt({ x: 0, y: 0 });
+        schedulePose(0, 0, -0.2, -0.2, false);
       }}
       className="card-3d-stage relative cursor-grab active:cursor-grabbing"
-      style={{ width, height }}
+      style={stageStyle}
     >
       <div
-        className="card-3d-rotator relative h-full w-full motion-reduce:transform-none!"
+        className="card-3d-rotator relative h-full w-full"
         style={{
-          transform: `rotateX(${tiltX.toFixed(2)}deg) rotateY(${(tiltY + flipY).toFixed(2)}deg) scale(${scale})`,
+          transform: `rotateX(var(--card-rx, 0deg)) rotateY(calc(var(--card-ry, 0deg) + ${flipY}deg)) scale(${scale})`,
           transitionDuration: dragging ? "80ms" : hover ? "180ms" : "560ms",
           borderRadius: width >= 320 ? 18 : 16,
           boxShadow: hover
@@ -428,8 +470,6 @@ export function GuardianFlipCard3D({
             isLocked={!unlocked}
             width={width}
             height={height}
-            nx={effNx}
-            ny={effNy}
             hover={hover || dragging}
           />
         </div>
@@ -441,9 +481,8 @@ export function GuardianFlipCard3D({
             unlocked={unlocked}
             width={width}
             height={height}
-            nx={effNx}
-            ny={effNy}
             hover={hover || dragging}
+            isFlipped={isFlipped}
           />
         </div>
       </div>

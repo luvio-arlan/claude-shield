@@ -54,25 +54,58 @@ export function LaunchGuardView({
   const [isRechecking, setIsRechecking] = useState(false);
   const [passedAndLaunching, setPassedAndLaunching] = useState(false);
   const launchTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const recheckGenRef = useRef(0);
 
-  useEffect(() => {
-    setCtx(initialContext);
-    setPassedAndLaunching(false);
-    setIsRechecking(false);
+  const clearLaunchTimer = () => {
     if (launchTimerRef.current !== null) {
       window.clearTimeout(launchTimerRef.current);
       launchTimerRef.current = null;
     }
-  }, [initialContext]);
+  };
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (launchTimerRef.current !== null) {
-        window.clearTimeout(launchTimerRef.current);
-        launchTimerRef.current = null;
-      }
+      mountedRef.current = false;
+      recheckGenRef.current += 1;
+      clearLaunchTimer();
     };
   }, []);
+
+  useEffect(() => {
+    recheckGenRef.current += 1;
+    setCtx(initialContext);
+    setPassedAndLaunching(false);
+    setIsRechecking(false);
+    clearLaunchTimer();
+  }, [initialContext]);
+
+  const handleCancel = () => {
+    if (passedAndLaunching) return;
+    recheckGenRef.current += 1;
+    clearLaunchTimer();
+    onCancel();
+  };
+
+  const handleForceLaunch = () => {
+    if (isRechecking || passedAndLaunching) return;
+    recheckGenRef.current += 1;
+    clearLaunchTimer();
+    onForceLaunch();
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !passedAndLaunching) {
+        recheckGenRef.current += 1;
+        clearLaunchTimer();
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel, passedAndLaunching]);
 
   const meta = launchGuardMeta(ctx);
   const accentTone: ShieldTone = passedAndLaunching ? "good" : meta.isCritical ? "danger" : "warn";
@@ -114,12 +147,14 @@ export function LaunchGuardView({
 
   const handleRecheck = async () => {
     if (isRechecking || passedAndLaunching) return;
+    const gen = ++recheckGenRef.current;
     setIsRechecking(true);
     try {
       const [gate, purity] = await Promise.all([
         bridge.evaluate_gate({ reset_pool: true }),
         bridge.run_purity_audit(),
       ]);
+      if (!mountedRef.current || recheckGenRef.current !== gen) return;
       const below = purity.purity_score < ctx.threshold;
       const fresh: LaunchGuardContext = {
         currentIP: gate.proxy_ip || "无法连通",
@@ -145,14 +180,14 @@ export function LaunchGuardView({
         !freshMeta.isCritical
       ) {
         setPassedAndLaunching(true);
-        if (launchTimerRef.current !== null) {
-          window.clearTimeout(launchTimerRef.current);
-        }
+        clearLaunchTimer();
         launchTimerRef.current = window.setTimeout(() => {
           launchTimerRef.current = null;
+          if (!mountedRef.current || recheckGenRef.current !== gen) return;
           void bridge
             .launch_desktop({ skip_gate: false, verified_ip: fresh.currentIP })
             .then((out) => {
+              if (!mountedRef.current || recheckGenRef.current !== gen) return;
               if (out.ok) {
                 onCancel();
               } else {
@@ -162,6 +197,7 @@ export function LaunchGuardView({
             })
             .catch((err) => {
               console.warn("[launch-guard] delayed launch failed:", err);
+              if (!mountedRef.current || recheckGenRef.current !== gen) return;
               setPassedAndLaunching(false);
               setCtx((prev) => ({ ...prev, gateOK: false, gateError: "启动失败，请重试" }));
             });
@@ -169,9 +205,12 @@ export function LaunchGuardView({
       }
     } catch (err) {
       console.warn("[launch-guard] recheck failed:", err);
+      if (!mountedRef.current || recheckGenRef.current !== gen) return;
       setCtx((prev) => ({ ...prev, gateOK: false, gateError: "重新检测失败，请检查代理连接后重试" }));
     } finally {
-      setIsRechecking(false);
+      if (mountedRef.current && recheckGenRef.current === gen) {
+        setIsRechecking(false);
+      }
     }
   };
 
@@ -471,7 +510,7 @@ export function LaunchGuardView({
             size={28}
             disabled={passedAndLaunching}
             ariaLabel="关闭并取消启动"
-            onClick={onCancel}
+            onClick={handleCancel}
           />
         </div>
 
@@ -672,14 +711,14 @@ export function LaunchGuardView({
 
         {/* Footer Actions */}
         <div className="flex flex-wrap items-center gap-2.5">
-          <ShieldSecondaryButton title="取消" disabled={passedAndLaunching} onClick={onCancel} />
+          <ShieldSecondaryButton title="取消" disabled={passedAndLaunching} onClick={handleCancel} />
           <div className="ml-auto flex items-center gap-2">
             <ShieldGhostButton
               title="忽略风险强制启动"
               icon={<AlertTriangle className="h-3.5 w-3.5" />}
               tone={meta.isCritical ? "danger" : "warn"}
               disabled={isRechecking || passedAndLaunching}
-              onClick={onForceLaunch}
+              onClick={handleForceLaunch}
             />
             <ShieldPrimaryButton
               title={isRechecking ? "正在检测…" : "重新检测并启动"}

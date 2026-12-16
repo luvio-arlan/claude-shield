@@ -232,7 +232,7 @@ export function DashboardRadarSection({
             title: `代理出口 :${snapshot.proxy_port}`,
             ip: snapshot.proxy.ip,
             subtitle: snapshot.claude_edge.colo
-              ? `Cloudflare ${snapshot.claude_edge.colo} · ${snapshot.claude_edge.loc ?? ""}`
+              ? `Cloudflare ${snapshot.claude_edge.colo}${snapshot.claude_edge.loc ? ` · ${snapshot.claude_edge.loc}` : ""}`
               : "检测中…",
             latency: snapshot.proxy.latency_ms,
             ok: flags.proxyOK,
@@ -242,7 +242,7 @@ export function DashboardRadarSection({
             title: "系统全局出口",
             ip: snapshot.tun.ip,
             subtitle: snapshot.tun.colo
-              ? `Cloudflare ${snapshot.tun.colo} · ${snapshot.tun.loc ?? ""}`
+              ? `Cloudflare ${snapshot.tun.colo}${snapshot.tun.loc ? ` · ${snapshot.tun.loc}` : ""}`
               : "检测中…",
             latency: snapshot.tun.latency_ms,
             ok: flags.tunOK,
@@ -316,10 +316,9 @@ export function DashboardRadarSection({
                 type="button"
                 title={tile.tooltip}
                 onClick={tile.onClick}
-                className="flex cursor-pointer items-center gap-3 rounded-[12px] border px-3.5 py-3.5 text-left transition-colors"
+                className="flex cursor-pointer items-center gap-3 rounded-[12px] border border-[var(--card-border)] px-3.5 py-3.5 text-left transition-colors hover:border-[var(--border-hover)]"
                 style={{
                   background: "var(--card-surface)",
-                  borderColor: "var(--card-border)",
                   boxShadow: "var(--card-shadow)",
                 }}
               >

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   AlertTriangle,
   ArrowDownCircle,
@@ -40,6 +40,7 @@ import {
   ShieldStatusLine,
   ShieldSwitch,
 } from "@/components/ui/ShieldPrimitives";
+import { useModalDismiss } from "@/components/ui/toneStyles";
 import { ShieldPolicyGroupPicker } from "@/components/ui/ShieldSelectors";
 import { FirewallRulesInspector } from "@/components/modals/FirewallRulesInspector";
 
@@ -53,15 +54,7 @@ export function DashboardSettingsSection() {
   const shield = useShield();
   const [showRules, setShowRules] = useState(false);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
-
-  useEffect(() => {
-    if (!confirmUninstall) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setConfirmUninstall(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [confirmUninstall]);
+  const uninstallBackdrop = useModalDismiss(confirmUninstall, () => setConfirmUninstall(false));
 
   const fw = shield.firewallStatus;
   const fwOn = fw?.active ?? false;
@@ -167,11 +160,11 @@ export function DashboardSettingsSection() {
       ) : shield.updatePhase.kind === "failed" ? (
         <ShieldAnnouncementBanner
           icon={<AlertTriangle className="h-4 w-4" />}
-          title="检查更新失败"
+          title={shield.availableUpdate ? "更新下载或安装失败" : "检查更新失败"}
           detail={shield.updatePhase.message}
           tone="warn"
           actionTitle="重试"
-          onAction={() => void shield.checkForUpdates(true)}
+          onAction={() => void (shield.availableUpdate ? shield.installUpdate(shield.availableUpdate) : shield.checkForUpdates(true))}
           onDismiss={shield.dismissUpdateError}
         />
       ) : null}
@@ -472,7 +465,7 @@ export function DashboardSettingsSection() {
           aria-label="确认卸载并还原全部系统改动"
           className="fixed inset-0 flex items-center justify-center p-6"
           style={{ zIndex: "var(--z-modal)", background: "var(--backdrop-scrim)" }}
-          onClick={() => setConfirmUninstall(false)}
+          {...uninstallBackdrop}
         >
           <div
             className="animate-condense-in w-full max-w-[440px] space-y-4 rounded-[18px] border p-5.5"

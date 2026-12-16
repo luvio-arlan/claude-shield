@@ -155,6 +155,7 @@ export function useAppUpdater(
   const isSilentCheckInFlight = useRef(false);
   const reset = useRef<number | undefined>(undefined);
   const deferred = useRef<number | undefined>(undefined);
+  const installGrace = useRef<number | undefined>(undefined);
   const checkForUpdates = useCallback(async (manual = true) => {
     if (busy.current || updatePreviewMode || (!manual && isSilentCheckInFlight.current)) return;
     const prev = activeUpdateInfoRef.current;
@@ -256,11 +257,13 @@ export function useAppUpdater(
     operation.current++;
     window.clearTimeout(deferred.current);
     window.clearTimeout(reset.current);
+    window.clearTimeout(installGrace.current);
   }, []);
 
   const installUpdate = useCallback(
     async (info: AppUpdateInfo) => {
       if (busy.current) return;
+      window.clearTimeout(installGrace.current);
       busy.current = true;
       ++operation.current;
       installing.current = true;
@@ -317,6 +320,13 @@ export function useAppUpdater(
         if (res.ok) {
           setUpdatePhase({ kind: "installing", info: target, stage: res.message });
           showToast(res.message);
+          installGrace.current = window.setTimeout(() => {
+            installing.current = false;
+            busy.current = false;
+            setUpdatePhase((cur) =>
+              cur.kind === "installing" ? { kind: "available", info: target } : cur,
+            );
+          }, 15_000);
         } else {
           installing.current = false;
           busy.current = false;

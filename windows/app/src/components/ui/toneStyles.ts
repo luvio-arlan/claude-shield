@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties, type MouseEvent } from "react";
 import type { ShieldTone } from "@/types/core";
 
 export function riskToneToShieldTone(tone: string): ShieldTone {
@@ -93,5 +93,31 @@ export function toneChipStyle(tone: ShieldTone, bold = false): CSSProperties {
     background: toneSoftBgVar(tone),
     color: tone === "neutral" ? "var(--label-color)" : toneColorVar(tone),
     borderColor: toneBorderVar(tone),
+  };
+}
+
+/** Escape-key + pointerdown-origin backdrop dismissal shared across modal dialogs. */
+export function useModalDismiss(enabled: boolean, onDismiss: () => void) {
+  const backdropDownRef = useRef(false);
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
+  useEffect(() => {
+    if (!enabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onDismissRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [enabled]);
+
+  return {
+    onMouseDown: (e: MouseEvent) => {
+      backdropDownRef.current = e.target === e.currentTarget;
+    },
+    onClick: () => {
+      if (backdropDownRef.current && enabled) onDismissRef.current();
+      backdropDownRef.current = false;
+    },
   };
 }

@@ -1,4 +1,4 @@
-import { useId, useState, type MouseEvent } from "react";
+import { memo, useId, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ShieldCheck } from "lucide-react";
 import type {
   EventsPulseGranularity,
@@ -8,14 +8,14 @@ import type {
   GuardianPulseBucket,
 } from "@/state/eventsAnalytics";
 import {
-  monotoneSvgPath,
+  formatSharePercent,
   niceCeiling,
   smoothedSparkline,
-  type SvgPoint,
 } from "@/state/eventsDeepAnalytics";
 import { ShieldCard, ShieldSegmentedControl } from "@/components/ui/ShieldPrimitives";
+import { monotoneSvgPath, svgClientXToViewBox, type SvgPoint } from "@/components/ui/chartMath";
 
-export function MiniSparklineSvg({
+export const MiniSparklineSvg = memo(function MiniSparklineSvg({
   values,
   colorVar,
 }: {
@@ -23,22 +23,29 @@ export function MiniSparklineSvg({
   colorVar: string;
 }) {
   const gradId = useId();
-  const pts = smoothedSparkline(values, 7);
-  const maxV = Math.max(0, ...pts);
   const w = 62;
   const h = 22;
-  const padX = 2;
-  const padY = 3.5;
-  const usableW = w - padX * 2;
-  const usableH = h - padY * 2;
-  const coords: SvgPoint[] = pts.map((val, idx) => ({
-    x: padX + (usableW * idx) / Math.max(1, pts.length - 1),
-    y: h - padY - (maxV > 0 ? (val / maxV) * usableH : 0),
-  }));
-  const line = monotoneSvgPath(coords);
-  const last = coords[coords.length - 1];
-  const first = coords[0];
-  const area = last && first ? `${line} L ${last.x.toFixed(1)} ${h} L ${first.x.toFixed(1)} ${h} Z` : "";
+  const { maxV, line, area, last } = useMemo(() => {
+    const pts = smoothedSparkline(values, 7);
+    const mv = Math.max(0, ...pts);
+    const padX = 2;
+    const padY = 3.5;
+    const usableW = w - padX * 2;
+    const usableH = h - padY * 2;
+    const coords: SvgPoint[] = pts.map((val, idx) => ({
+      x: padX + (usableW * idx) / Math.max(1, pts.length - 1),
+      y: h - padY - (mv > 0 ? (val / mv) * usableH : 0),
+    }));
+    const ln = monotoneSvgPath(coords);
+    const lt = coords[coords.length - 1];
+    const ft = coords[0];
+    return {
+      maxV: mv,
+      line: ln,
+      area: lt && ft ? `${ln} L ${lt.x.toFixed(1)} ${h} L ${ft.x.toFixed(1)} ${h} Z` : "",
+      last: lt,
+    };
+  }, [values]);
 
   return (
     <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0 overflow-visible" aria-hidden="true">
@@ -61,7 +68,7 @@ export function MiniSparklineSvg({
       {maxV > 0 && last && <circle cx={last.x} cy={last.y} r="2.2" fill={colorVar} />}
     </svg>
   );
-}
+});
 
 type TrendSeriesFocus = "total" | "leaks" | "trips" | "telemetry" | "env";
 
@@ -98,7 +105,7 @@ function evenlySpacedIndices(n: number): number[] {
   return out;
 }
 
-export function GuardianTrendAreaChartCard({
+export const GuardianTrendAreaChartCard = memo(function GuardianTrendAreaChartCard({
   buckets,
   granularity,
   onGranularityChange,
@@ -108,17 +115,12 @@ export function GuardianTrendAreaChartCard({
   onGranularityChange: (g: EventsPulseGranularity) => void;
 }) {
   const uid = useId();
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const [focus, setFocus] = useState<TrendSeriesFocus>("total");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const activeMeta = SERIES_META.find((m) => m.key === focus) ?? SERIES_META[0];
   const activeColor = activeMeta?.colorVar ?? "var(--claude-spark)";
-
-  const vals = buckets.map((b) => bucketMetric(b, focus));
-  const rawPeak = Math.max(0, ...vals);
-  const totalSum = vals.reduce((a, b) => a + b, 0);
-  const yCeiling = rawPeak > 0 ? niceCeiling(rawPeak) : 4;
-  const hovered = hoverIdx !== null ? buckets[hoverIdx] ?? null : null;
 
   const vbW = 760;
   const vbH = 192;
@@ -130,19 +132,28 @@ export function GuardianTrendAreaChartCard({
   const plotH = vbH - topPad - bottomPad;
   const count = Math.max(1, buckets.length);
   const stepX = count > 1 ? plotW / (count - 1) : plotW;
-  const ticks = evenlySpacedIndices(buckets.length);
 
-  const pts: SvgPoint[] = vals.map((v, idx) => ({
-    x: leftPad + stepX * idx,
-    y: topPad + plotH * (1 - (rawPeak > 0 ? Math.min(1, v / yCeiling) : 0)),
-  }));
-  const line = monotoneSvgPath(pts);
-  const firstPt = pts[0];
-  const lastPt = pts[pts.length - 1];
-  const area =
-    firstPt && lastPt
-      ? `${line} L ${lastPt.x.toFixed(1)} ${(topPad + plotH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(topPad + plotH).toFixed(1)} Z`
-      : "";
+  const { rawPeak, totalSum, yCeiling, ticks, pts, line, area } = useMemo(() => {
+    const vals = buckets.map((b) => bucketMetric(b, focus));
+    const peak = Math.max(0, ...vals);
+    const sum = vals.reduce((a, b) => a + b, 0);
+    const ceil = peak > 0 ? niceCeiling(peak) : 4;
+    const tks = evenlySpacedIndices(buckets.length);
+    const coords: SvgPoint[] = vals.map((v, idx) => ({
+      x: leftPad + stepX * idx,
+      y: topPad + plotH * (1 - (peak > 0 ? Math.min(1, v / ceil) : 0)),
+    }));
+    const ln = monotoneSvgPath(coords);
+    const firstPt = coords[0];
+    const lastPt = coords[coords.length - 1];
+    const ar =
+      firstPt && lastPt
+        ? `${ln} L ${lastPt.x.toFixed(1)} ${(topPad + plotH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(topPad + plotH).toFixed(1)} Z`
+        : "";
+    return { rawPeak: peak, totalSum: sum, yCeiling: ceil, ticks: tks, pts: coords, line: ln, area: ar };
+  }, [buckets, focus, plotH, stepX]);
+
+  const hovered = hoverIdx !== null ? buckets[hoverIdx] ?? null : null;
 
   const formatTick = (v: number): string => {
     const n = Math.round(v);
@@ -154,11 +165,10 @@ export function GuardianTrendAreaChartCard({
   };
 
   const handleMove = (e: MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * vbW;
+    const relX = svgClientXToViewBox(svgRef.current, e.currentTarget, e.clientX, e.clientY, vbW);
     const frac = (relX - leftPad) / Math.max(1, plotW);
     const idx = Math.max(0, Math.min(count - 1, Math.round(frac * Math.max(1, count - 1))));
-    setHoverIdx(idx);
+    setHoverIdx((prev) => (prev === idx ? prev : idx));
   };
 
   const hoverPt = hoverIdx !== null ? pts[hoverIdx] ?? null : null;
@@ -249,7 +259,7 @@ export function GuardianTrendAreaChartCard({
           onMouseMove={handleMove}
           onMouseLeave={() => setHoverIdx(null)}
         >
-          <svg viewBox={`0 0 ${vbW} ${vbH}`} className="block h-[192px] w-full overflow-visible">
+          <svg ref={svgRef} viewBox={`0 0 ${vbW} ${vbH}`} className="block h-[192px] w-full overflow-visible">
             <defs>
               <linearGradient id={uid} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={activeColor} stopOpacity="0.28" />
@@ -346,7 +356,7 @@ export function GuardianTrendAreaChartCard({
       </div>
     </ShieldCard>
   );
-}
+});
 
 const CAUSE_PALETTE = [
   "var(--claude-spark)",
@@ -365,7 +375,7 @@ function colorForSlice(showingCauses: boolean, slice: GuardianCauseSlice, idx: n
   return CAUSE_PALETTE[idx % CAUSE_PALETTE.length] ?? "var(--claude-spark)";
 }
 
-export function GuardianCauseDonutCard({
+export const GuardianCauseDonutCard = memo(function GuardianCauseDonutCard({
   causes,
   composition,
   selectedCause,
@@ -477,7 +487,7 @@ export function GuardianCauseDonutCard({
               {focused && (
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
                   <span className="font-mono-num text-[18px] font-bold leading-tight" style={{ color: "var(--ink-primary)" }}>
-                    {Math.round(focused.share * 100) === 0 && focused.count > 0 ? "<1%" : `${Math.round(focused.share * 100)}%`}
+                    {formatSharePercent(focused.share, focused.count)}
                   </span>
                   <span className="max-w-[76px] truncate text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
                     {focused.label}
@@ -516,7 +526,7 @@ export function GuardianCauseDonutCard({
                         {slice.count.toLocaleString()}
                       </span>
                       <span className="font-mono-num w-8 text-right text-[10.5px]" style={{ color: "var(--subtle-label)" }}>
-                        {Math.round(slice.share * 100) === 0 && slice.count > 0 ? "<1%" : `${Math.round(slice.share * 100)}%`}
+                        {formatSharePercent(slice.share, slice.count)}
                       </span>
                     </div>
                     <div className="h-1 w-full overflow-hidden rounded-full" style={{ background: "var(--recessed-tray)" }}>
@@ -534,7 +544,7 @@ export function GuardianCauseDonutCard({
       </div>
     </ShieldCard>
   );
-}
+});
 
 function heatBgVar(intensity: number): string {
   if (intensity <= 0) return "var(--heat-lv0)";
@@ -550,7 +560,7 @@ function heatInkVar(intensity: number): string {
   return "var(--subtle-label)";
 }
 
-export function GuardianRhythmHeatmapCard({
+export const GuardianRhythmHeatmapCard = memo(function GuardianRhythmHeatmapCard({
   dailyHeat,
   quietDays,
   hourlySlots,
@@ -698,4 +708,4 @@ export function GuardianRhythmHeatmapCard({
       </div>
     </ShieldCard>
   );
-}
+});

@@ -28,7 +28,7 @@ import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
 import { UsageGuardAlertCard } from "@/components/console/UsageGuardCards";
 import { APP_SHORT_VERSION, type ShieldTone } from "@/types/core";
-import { apiLatencyTone, cityFromTimezone, computeTelemetryFlags, getDnsAuditStatus, resolveShieldStatusPresentation, getDnsCompactLabel, getDnsTone, isTimezoneVerified, latencyTone, purityTone } from "@/types/helpers";
+import { apiLatencyTone, cityFromTimezone, computeTelemetryFlags, getDnsAuditStatus, resolveShieldStatusPresentation, getDnsCompactLabel, getDnsTone, isTimezoneVerified, latencyTone, purityTone, resolveToastTone } from "@/types/helpers";
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
 import {
   ShieldCloseButton,
@@ -71,7 +71,7 @@ export function TrayPopoverView() {
 
   return (
     <div
-      className="relative w-[420px] overflow-hidden border p-3.5"
+      className="relative flex h-full w-[420px] flex-col overflow-hidden border"
       style={{
         background: "var(--popover-glass-wash)",
         borderColor: "var(--card-border)",
@@ -79,10 +79,17 @@ export function TrayPopoverView() {
     >
       <div
         className="pointer-events-none absolute inset-x-0 top-0 h-36"
-        style={{ background: flags.isSafe ? "var(--glow-safe)" : "var(--glow-warn)" }}
+        style={{
+          background:
+            accentTone === "danger"
+              ? "var(--glow-danger)"
+              : flags.isSafe
+                ? "var(--glow-safe)"
+                : "var(--glow-warn)",
+        }}
       />
 
-      <div className="relative space-y-2.5">
+      <div className="relative min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5 pb-2.5">
         {/* Header Card */}
         <div
           className="rounded-[14px] border"
@@ -330,7 +337,9 @@ export function TrayPopoverView() {
                 {
                   title: `代理出口 :${snapshot.proxy_port}`,
                   ip: snapshot.proxy.ip,
-                  sub: snapshot.claude_edge.colo ? `机房 ${snapshot.claude_edge.colo} · ${snapshot.claude_edge.loc ?? ""}` : null,
+                  sub: snapshot.claude_edge.colo
+                    ? `机房 ${snapshot.claude_edge.colo}${snapshot.claude_edge.loc ? ` · ${snapshot.claude_edge.loc}` : ""}`
+                    : null,
                   ms: snapshot.proxy.latency_ms,
                   ok: flags.proxyOK,
                   icon: GitBranch,
@@ -338,7 +347,9 @@ export function TrayPopoverView() {
                 {
                   title: "系统全局出口",
                   ip: snapshot.tun.ip,
-                  sub: snapshot.tun.colo ? `机房 ${snapshot.tun.colo} · ${snapshot.tun.loc ?? ""}` : null,
+                  sub: snapshot.tun.colo
+                    ? `机房 ${snapshot.tun.colo}${snapshot.tun.loc ? ` · ${snapshot.tun.loc}` : ""}`
+                    : null,
                   ms: snapshot.tun.latency_ms,
                   ok: flags.tunOK,
                   icon: Shield,
@@ -652,8 +663,17 @@ export function TrayPopoverView() {
                 className="flex flex-col items-center justify-center gap-2 rounded-[12px] border py-12 text-[12px]"
                 style={{ background: "var(--popover-card-surface)", borderColor: "var(--card-border)", color: "var(--label-color)" }}
               >
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>正在执行多源 IP 纯净度与防泄露体检…</span>
+                {shield.isAuditing ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>正在执行多源 IP 纯净度与防泄露体检…</span>
+                  </>
+                ) : (
+                  <>
+                    <SearchCheck className="h-4 w-4" style={{ color: "var(--subtle-label)" }} />
+                    <span>尚未生成出口体检报告，点击下方按钮立即体检</span>
+                  </>
+                )}
               </div>
             )}
 
@@ -668,40 +688,42 @@ export function TrayPopoverView() {
           </div>
         )}
 
-        <div className="h-px" style={{ background: "var(--divider-color)" }} />
+      </div>
 
-        {/* Footer Bar */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <button type="button" title={shield.updateCheckHelpText} onClick={() => void shield.checkForUpdates(true)} className="font-mono-num text-[11px]" style={{ color: "var(--subtle-label)" }}>
-              {APP_SHORT_VERSION}
-            </button>
-            {shield.firewallStatus?.active && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium" style={{ color: "var(--safe-green)" }}>
-                <ShieldCheck className="h-3 w-3" />
-                WFP 防火墙生效
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => openConsole(tab === "purity" ? "purity" : "radar")}
-            className="inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold"
-            style={{
-              background: "var(--safe-green-soft)",
-              borderColor: "var(--safe-green-border)",
-              color: "var(--titanium-accent)",
-            }}
-          >
-            <Monitor className="h-3 w-3" />
-            控制台
+      {/* Pinned Footer Bar */}
+      <div
+        className="relative flex shrink-0 items-center justify-between gap-2 border-t px-3.5 py-2.5"
+        style={{ borderColor: "var(--divider-color)" }}
+      >
+        <div className="flex items-center gap-2">
+          <button type="button" title={shield.updateCheckHelpText} onClick={() => void shield.checkForUpdates(true)} className="font-mono-num text-[11px]" style={{ color: "var(--subtle-label)" }}>
+            {APP_SHORT_VERSION}
           </button>
+          {shield.firewallStatus?.active && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium" style={{ color: "var(--safe-green)" }}>
+              <ShieldCheck className="h-3 w-3" />
+              WFP 防火墙生效
+            </span>
+          )}
         </div>
+        <button
+          type="button"
+          onClick={() => openConsole(tab === "purity" ? "purity" : "radar")}
+          className="inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold"
+          style={{
+            background: "var(--safe-green-soft)",
+            borderColor: "var(--safe-green-border)",
+            color: "var(--titanium-accent)",
+          }}
+        >
+          <Monitor className="h-3 w-3" />
+          控制台
+        </button>
       </div>
 
       {shield.toastMessage && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3">
-          <ShieldToastBanner message={shield.toastMessage} />
+        <div aria-live="polite" className="pointer-events-none absolute inset-x-0 bottom-12 flex justify-center px-3">
+          <ShieldToastBanner message={shield.toastMessage} tone={resolveToastTone(shield.toastMessage)} />
         </div>
       )}
     </div>

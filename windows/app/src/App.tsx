@@ -1,5 +1,4 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { getShieldBridge } from "@/bridge/tauri";
 import { ShieldProvider } from "@/state/ShieldContext";
@@ -61,7 +60,7 @@ function LaunchGuardSurfaceShell({ initialContext }: { initialContext: LaunchGua
   const effectiveContext = liveContext ?? shield.launchGuardContext;
 
   return (
-    <div className="flex min-h-full w-full items-center justify-center p-4" style={{ background: "transparent" }}>
+    <div className="flex h-full w-full items-center justify-center overflow-y-auto p-4" style={{ background: "transparent" }}>
       {effectiveContext ? (
         <LaunchGuardView
           context={effectiveContext}
@@ -83,7 +82,11 @@ function LaunchGuardSurfaceShell({ initialContext }: { initialContext: LaunchGua
             color: "var(--label-color)",
           }}
         >
-          <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--titanium-accent)" }} />
+          <span
+            aria-hidden="true"
+            className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent"
+            style={{ color: "var(--titanium-accent)" }}
+          />
           <span>正在加载启动门禁上下文…</span>
         </div>
       )}

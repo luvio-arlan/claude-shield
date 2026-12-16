@@ -25,6 +25,7 @@ import {
   ShieldSecondaryButton,
   ShieldStatusLine,
 } from "@/components/ui/ShieldPrimitives";
+import { useModalDismiss } from "@/components/ui/toneStyles";
 import { ShieldStepIndicator } from "@/components/ui/RiskScaleViews";
 import { ShieldProxyNodePicker } from "@/components/ui/ShieldSelectors";
 import { ClawdPixelMascot } from "@/components/guardian/ClawdPixelMascot";
@@ -65,6 +66,7 @@ export function SpacePurifySheet({
   const [measuredExit, setMeasuredExit] = useState<SpaceExitMeasurement | null>(null);
   const [isMeasuring, setIsMeasuring] = useState(false);
   const measurementId = useRef(0);
+  const mountedRef = useRef(true);
   const [exitApplied, setExitApplied] = useState(false);
   const [exitFeedback, setExitFeedback] = useState<string | null>(null);
 
@@ -77,18 +79,38 @@ export function SpacePurifySheet({
     setErrorMsg(null);
     try {
       const rep = await bridge.purify_scan({ profile_id: profile.id });
+      if (!mountedRef.current) return;
       setScanReport(rep);
     } catch {
-      setErrorMsg("无法扫描本机空间痕迹，请重试。");
+      if (mountedRef.current) setErrorMsg("无法扫描本机空间痕迹，请重试。");
     } finally {
-      setIsScanning(false);
+      if (mountedRef.current) setIsScanning(false);
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
+    ++measurementId.current;
+    setStage(0);
+    setScanReport(null);
+    setExecReport(null);
+    setRevealedCount(0);
+    setErrorMsg(null);
+    setSelectedGroup(profile.mihomo_group);
+    setSelectedNode(profile.mihomo_node);
+    setMeasuredExit(null);
+    setIsMeasuring(false);
+    setExitApplied(false);
+    setExitFeedback(null);
+    setCheckedNewIP(false);
+    setCheckedPayment(false);
+    setCheckedPhoneEmail(false);
     soundEngine.play("sheetOpen");
     void runScan();
     void shield.refreshSelectorGroups();
+    return () => {
+      mountedRef.current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile.id]);
 
@@ -120,19 +142,23 @@ export function SpacePurifySheet({
         preserve_cli_assets: preserveCLI,
         preserve_aegis_bookmarks: preserveBookmarks,
       });
+      if (!mountedRef.current) return;
       setExecReport(rep);
       const total = Math.max(rep.steps.length, PURIFY_BLUEPRINT_STEPS.length);
       for (let i = 1; i <= total; i += 1) {
+        if (!mountedRef.current) return;
         setRevealedCount(i);
         await new Promise((r) => window.setTimeout(r, 120));
       }
       await shield.refreshAll({ full: true });
       await shield.refreshEvents();
     } catch {
-      setErrorMsg("净尘执行未能返回结果，请检查本地核心状态后重试。");
-      setStage(0);
+      if (mountedRef.current) {
+        setErrorMsg("净尘执行未能返回结果，请检查本地核心状态后重试。");
+        setStage(0);
+      }
     } finally {
-      setIsExecuting(false);
+      if (mountedRef.current) setIsExecuting(false);
     }
   };
 
@@ -156,7 +182,7 @@ export function SpacePurifySheet({
         c: node,
         d: profile.id,
       })) as SpaceExitMeasurement | null;
-      if (id !== measurementId.current) return;
+      if (!mountedRef.current || id !== measurementId.current) return;
       if (res?.ok && res.proxy_port !== profile.proxy_port) {
         setExitFeedback("检测端口已变化，请重新核验出口。");
         return;
@@ -172,9 +198,9 @@ export function SpacePurifySheet({
         setCheckedNewIP(true);
       }
     } catch {
-      if (id === measurementId.current) setExitFeedback("暂时无法探测出口，请检查代理软件是否正在运行。");
+      if (mountedRef.current && id === measurementId.current) setExitFeedback("暂时无法探测出口，请检查代理软件是否正在运行。");
     } finally {
-      if (id === measurementId.current) setIsMeasuring(false);
+      if (mountedRef.current && id === measurementId.current) setIsMeasuring(false);
     }
   };
 
@@ -204,6 +230,7 @@ export function SpacePurifySheet({
     soundEngine.play("sheetClose");
     onClose();
   };
+  const modalBackdrop = useModalDismiss(!isExecuting, handleClose);
 
   return (
     <div
@@ -212,7 +239,7 @@ export function SpacePurifySheet({
       aria-label={`空间净尘 · ${profile.name}`}
       className="fixed inset-0 flex items-center justify-center p-6"
       style={{ zIndex: "var(--z-modal)", background: "var(--backdrop-scrim)" }}
-      onClick={() => !isExecuting && handleClose()}
+      {...modalBackdrop}
     >
       <div
         className="animate-condense-in flex max-h-[88vh] w-full max-w-[740px] flex-col gap-4 rounded-[22px] border p-6"

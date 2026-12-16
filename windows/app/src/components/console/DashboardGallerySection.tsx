@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, Lock, RefreshCw, Sparkles, Volume2 } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import { useShield } from "@/state/useShield";
-import { getDisplayEditionForWardrobe } from "@/state/eventsAnalytics";
+import { buildGuardianBoardSnapshot, getDisplayEditionForWardrobe } from "@/state/eventsAnalytics";
 import { GUARDIAN_RANK_EDITIONS, getGuardianEdition, rankCssVars } from "@/state/guardianCatalog";
 import { ShieldCard } from "@/components/ui/ShieldPrimitives";
 import { GuardianCardArtwork } from "@/components/guardian/GuardianCardArtwork";
@@ -19,7 +19,10 @@ const REALM_GROUPS = [
 
 export function DashboardGallerySection() {
   const shield = useShield();
-  const snapshot = shield.boardSnapshot;
+  const snapshot = useMemo(
+    () => buildGuardianBoardSnapshot(shield.events, shield.weeklySummary),
+    [shield.events, shield.weeklySummary],
+  );
   const tier = snapshot.tier;
   const currentWorn = getDisplayEditionForWardrobe(shield.equippedCardLevel, tier);
 
@@ -43,6 +46,11 @@ export function DashboardGallerySection() {
     const navigate = (event: KeyboardEvent) => {
       if (event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       event.preventDefault();
       const next = ((activeLevel + (event.key === "ArrowRight" ? 9 : 7)) % 9) + 1;
       setFlipped(false);
@@ -73,7 +81,7 @@ export function DashboardGallerySection() {
       >
         {/* Dynamic Dual-Color Ambient Aura + Top Gallery Spotlight */}
         <div
-          className="pointer-events-none absolute inset-0 transition-all duration-500"
+          className="pointer-events-none absolute inset-0 transition-opacity duration-500"
           style={{
             background: `radial-gradient(circle at 26% 48%, color-mix(in srgb, ${vars.foil1} 26%, transparent), transparent 52%), radial-gradient(circle at 74% 18%, color-mix(in srgb, ${vars.rim} 18%, transparent), transparent 46%), var(--obsidian-spotlight)`,
           }}
@@ -338,7 +346,7 @@ export function DashboardGallerySection() {
                           }}
                         >
                           <div className={itemUnlocked ? "h-full w-full" : "h-full w-full grayscale-[70%]"}>
-                            <GuardianCardArtwork level={item.level} />
+                            <GuardianCardArtwork level={item.level} loading="lazy" />
                           </div>
                           {!itemUnlocked && (
                             <div

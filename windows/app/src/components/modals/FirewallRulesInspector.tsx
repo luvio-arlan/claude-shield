@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, Copy } from "lucide-react";
 import {
   formatFirewallCopyText,
@@ -18,6 +18,13 @@ export function FirewallRulesInspector({
   const [mode, setMode] = useState<FirewallViewMode>("summary");
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [justCopied, setJustCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const snap = useMemo(() => parseFirewallRules(status), [status]);
   const allExpanded = snap.groups.length > 0 && snap.groups.every((g) => expanded.has(g.id));
@@ -37,10 +44,16 @@ export function FirewallRulesInspector({
       await navigator.clipboard.writeText(text);
     } catch (err) {
       console.warn("[firewall] clipboard write unavailable:", err);
+      onCopied("复制失败，请检查系统剪贴板权限");
+      return;
     }
     setJustCopied(true);
     onCopied(mode === "raw" ? "已复制原始防火墙规则" : "已复制防火墙规则摘要");
-    window.setTimeout(() => setJustCopied(false), 1600);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setJustCopied(false);
+    }, 1600);
   };
 
   return (

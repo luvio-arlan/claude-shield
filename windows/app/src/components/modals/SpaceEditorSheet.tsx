@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/ShieldPrimitives";
 import { ShieldTimezonePicker } from "@/components/ui/RiskScaleViews";
 import { ShieldProxyNodePicker } from "@/components/ui/ShieldSelectors";
-import { profileColorVar } from "@/components/ui/toneStyles";
+import { profileColorVar, useModalDismiss } from "@/components/ui/toneStyles";
 
 const COLOR_TOKENS: ReadonlyArray<{ token: string; label: string }> = [
   { token: "jade", label: "翡翠" },
@@ -52,12 +52,17 @@ export function SpaceEditorSheet({
   const [measured, setMeasured] = useState<SpaceExitMeasurement | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
   const measurementId = useRef(0);
+  const mountedRef = useRef(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [errorState, setErrorState] = useState<{ title: string; detail: string; retryTitle?: string } | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     soundEngine.play("sheetOpen");
     void shield.refreshSelectorGroups();
+    return () => {
+      mountedRef.current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -91,6 +96,7 @@ export function SpaceEditorSheet({
     soundEngine.play("sheetClose");
     onClose();
   };
+  const modalBackdrop = useModalDismiss(!isDetecting, handleClose);
 
   const invalidateMeasurement = () => {
     ++measurementId.current;
@@ -124,7 +130,7 @@ export function SpaceEditorSheet({
         c: node,
         d: editing?.id ?? null,
       })) as SpaceExitMeasurement | null;
-      if (measurementId.current !== id) return;
+      if (!mountedRef.current || measurementId.current !== id) return;
       if (!m?.ok || m.proxy_port !== parsedPort) {
         setMeasured(null);
         setErrorState({
@@ -136,14 +142,17 @@ export function SpaceEditorSheet({
         setMeasured(m);
         setExpectedIP(m.exit_ip);
         if (m.detected_tz) setTz(m.detected_tz);
-        if (!name.trim() && m.city) setName(`空间 · ${m.city}`);
+        if (m.city) {
+          const detectedCity = m.city;
+          setName((prev) => (!prev.trim() ? `空间 · ${detectedCity}` : prev));
+        }
       }
     } catch {
-      if (measurementId.current === id) {
+      if (mountedRef.current && measurementId.current === id) {
         setErrorState({ title: "出口核验未通过", detail: "出口核验失败，请确认代理软件运行正常", retryTitle: "重新检测" });
       }
     } finally {
-      if (measurementId.current === id) setIsDetecting(false);
+      if (mountedRef.current && measurementId.current === id) setIsDetecting(false);
     }
   };
 
@@ -187,7 +196,7 @@ export function SpaceEditorSheet({
       aria-label={isCreating ? "新建身份空间" : "编辑身份空间"}
       className="fixed inset-0 flex items-center justify-center p-6"
       style={{ zIndex: "var(--z-modal)", background: "var(--backdrop-scrim)" }}
-      onClick={handleClose}
+      {...modalBackdrop}
     >
       <div
         className="animate-condense-in flex max-h-[88vh] w-full max-w-[552px] flex-col overflow-hidden rounded-[22px] border"

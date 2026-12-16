@@ -4,60 +4,33 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
 import type { SetupParams, UpsertProfileParams } from "@/bridge/types";
-import {
-  SAFE_PURITY_THRESHOLD,
-  type AegisStatus,
-  type DashboardSection,
-  type LaunchGuardContext,
-  type NetworkPhase,
-  type PfGuardStatus,
-  type ProfileStoreSnapshot,
-  type ProxyGateStatus,
-  type PurityReport,
-  type ShieldEvent,
-  type ShieldEventsWeeklySummary,
-  type TelemetryJson,
-  type ThemePreference,
-  type WindowSurface,
-  type WslBridgeStatus,
+import type {
+  AegisStatus, AppUpdateInfo, DashboardSection, LaunchGuardContext, NetworkPhase,
+  PfGuardStatus, ProfileStoreSnapshot, ProxyGateStatus, PurityReport, ShieldEvent,
+  ShieldEventsWeeklySummary, TelemetryJson, ThemePreference, WindowSurface, WslBridgeStatus,
 } from "@/types/core";
-import { buildGuardianBoardSnapshot } from "./eventsAnalytics";
 import { INITIAL_TELEMETRY } from "./nodeHelpers";
 import {
-  executeTransactionalSpaceSwitch,
-  switchMihomoSelection,
-} from "./spaceNodeActions";
+  AUTO_KILL_KEY, THEME_KEY, WARDROBE_KEY, WEEKLY_DIGEST_KEY, broadcastShieldSync,
+  readStoredString, sameJson, stabilizeTelemetry, subscribeShieldSync, writeStoredString,
+} from "./shieldSync";
+import { executeTransactionalSpaceSwitch, runSafeLaunchCheck, switchMihomoSelection } from "./spaceNodeActions";
 import { useAppUpdater } from "./useAppUpdater";
 import { useMihomoNodes } from "./useMihomoNodes";
 import { useUsageGuard } from "./useUsageGuard";
 import { ShieldContext, type ShieldContextValue } from "./useShield";
 
-const THEME_KEY = "claude-shield.theme";
-const WARDROBE_KEY = "claude-shield.wardrobe-level";
-const WEEKLY_DIGEST_KEY = "claude-shield.weekly-digest";
-const AUTO_KILL_KEY = "claude-shield.auto-kill-breach";
+const VISIBILITY_REFRESH_COOLDOWN_MS = 4000;
 
-function readStoredString(key: string): string | null {
-  try {
-    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredString(key: string, value: string | null): void {
-  try {
-    if (typeof localStorage === "undefined") return;
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
-  } catch (err) {
-    console.warn("[shield] localStorage write failed:", key, err);
-  }
+function updateIfChanged<T>(setter: Dispatch<SetStateAction<T>>, next: T): void {
+  setter((prev) => (sameJson(prev, next) ? prev : next));
 }
 
 export function ShieldProvider({
@@ -73,13 +46,13 @@ export function ShieldProvider({
 }) {
   const bridge = useMemo(() => getShieldBridge(), []);
 
-  const [snapshot, setSnapshot] = useState<TelemetryJson>(INITIAL_TELEMETRY);
-  const [purity, setPurity] = useState<PurityReport | null>(null);
-  const [profileStore, setProfileStore] = useState<ProfileStoreSnapshot | null>(null);
-  const [aegisStatus, setAegisStatus] = useState<AegisStatus | null>(null);
-  const [gateStatus, setGateStatus] = useState<ProxyGateStatus | null>(null);
-  const [firewallStatus, setFirewallStatus] = useState<PfGuardStatus | null>(null);
-  const [wslStatus, setWslStatus] = useState<WslBridgeStatus | null>(null);
+  const [snapshot, setSnapshotState] = useState<TelemetryJson>(INITIAL_TELEMETRY);
+  const [purity, setPurityState] = useState<PurityReport | null>(null);
+  const [profileStore, setProfileStoreState] = useState<ProfileStoreSnapshot | null>(null);
+  const [aegisStatus, setAegisStatusState] = useState<AegisStatus | null>(null);
+  const [gateStatus, setGateStatusState] = useState<ProxyGateStatus | null>(null);
+  const [firewallStatus, setFirewallStatusState] = useState<PfGuardStatus | null>(null);
+  const [wslStatus, setWslStatusState] = useState<WslBridgeStatus | null>(null);
   const [events, setEvents] = useState<ShieldEvent[]>([]);
   const [weeklySummary, setWeeklySummary] = useState<ShieldEventsWeeklySummary | null>(null);
   const [eventsLoaded, setEventsLoaded] = useState(false);
@@ -123,6 +96,23 @@ export function ShieldProvider({
   const [dismissedFirewallReminder, setDismissedFirewallReminder] = useState(false);
   const [launchGuardContext, setLaunchGuardContext] = useState<LaunchGuardContext | null>(null);
 
+  const setSnapshot = useCallback((next: TelemetryJson) => setSnapshotState((prev) => stabilizeTelemetry(prev, next)), []);
+  const setPurity = useCallback((next: PurityReport | null) => updateIfChanged(setPurityState, next), []);
+  const setProfileStore = useCallback((next: ProfileStoreSnapshot | null) => updateIfChanged(setProfileStoreState, next), []);
+  const setAegisStatus = useCallback((next: AegisStatus | null) => updateIfChanged(setAegisStatusState, next), []);
+  const setGateStatus = useCallback((next: ProxyGateStatus | null) => updateIfChanged(setGateStatusState, next), []);
+  const setFirewallStatus = useCallback((next: PfGuardStatus | null) => updateIfChanged(setFirewallStatusState, next), []);
+  const setWslStatus = useCallback((next: WslBridgeStatus | null) => updateIfChanged(setWslStatusState, next), []);
+
+  const latestRef = useRef({ snapshot, purity, profileStore, autoKillOnBreach, weeklyDigest, soundEnabled });
+  latestRef.current = { snapshot, purity, profileStore, autoKillOnBreach, weeklyDigest, soundEnabled };
+
+  const refreshGenRef = useRef(0);
+  const purityGenRef = useRef(0);
+  const eventsGenRef = useRef(0);
+  const checkingLaunchRef = useRef(false);
+  const lastVisibleRefreshAtRef = useRef(0);
+
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     if (toastTimerRef.current !== null) {
@@ -144,9 +134,23 @@ export function ShieldProvider({
   }, []);
 
   const updater = useAppUpdater(bridge, showToast, surface === "console");
+  const installUpdate = useCallback(
+    async (info: AppUpdateInfo) => {
+      if (surface !== "console" && info.download_url && bridge.isTauriRuntime()) {
+        void bridge.window_open_console({ section: "settings", is_first_run: false }).catch(() => undefined);
+      }
+      await updater.installUpdate(info);
+    },
+    [bridge, surface, updater],
+  );
+
   const refreshUsage = useCallback(async () => {
     const { usage } = await bridge.get_defenses();
-    setSnapshot((current) => ({ ...current, defenses: { ...current.defenses, usage } }));
+    setSnapshotState((current) =>
+      sameJson(current.defenses.usage, usage)
+        ? current
+        : { ...current, defenses: { ...current.defenses, usage } },
+    );
   }, [bridge]);
   const usageGuard = useUsageGuard(bridge, snapshot.defenses.usage, refreshUsage, showToast);
 
@@ -159,46 +163,55 @@ export function ShieldProvider({
 
   const setTheme = useCallback((next: ThemePreference) => {
     setThemeState(next);
+    broadcastShieldSync({ kind: "theme", theme: next });
   }, []);
 
   const equipCardLevel = useCallback((level: number | null) => {
     setEquippedCardLevel(level);
     writeStoredString(WARDROBE_KEY, level === null ? null : String(level));
+    broadcastShieldSync({ kind: "wardrobe", level });
   }, []);
 
   const refreshEvents = useCallback(async () => {
+    const gen = ++eventsGenRef.current;
     try {
       const since = Math.floor(Date.now() / 1000) - 30 * 86400;
       const [evList, summary] = await Promise.all([
         bridge.get_events({ since_ts: since }),
         bridge.get_events_weekly_summary(),
       ]);
-      setEvents(evList);
-      setWeeklySummary(summary);
+      if (gen !== eventsGenRef.current) return;
+      setEvents((prev) => (sameJson(prev, evList) ? prev : evList));
+      setWeeklySummary((prev) => (sameJson(prev, summary) ? prev : summary));
       setEventsLoaded(true);
     } catch {
-      setEventsLoaded(true);
+      if (gen === eventsGenRef.current) setEventsLoaded(true);
     }
   }, [bridge]);
 
   const refreshPurity = useCallback(
     async (silent = false) => {
+      const gen = ++purityGenRef.current;
       setIsAuditing(true);
       try {
         const rep = await bridge.run_purity_audit();
+        if (gen !== purityGenRef.current) return;
         setPurity(rep);
         if (!silent) showToast(`体检完成：${rep.purity_score} 分（${rep.grade} 级）`);
       } catch {
-        if (!silent) showToast("纯净度体检失败，请检查代理连接");
+        if (gen === purityGenRef.current && !silent) {
+          showToast("纯净度体检失败，请检查代理连接");
+        }
       } finally {
-        setIsAuditing(false);
+        if (gen === purityGenRef.current) setIsAuditing(false);
       }
     },
-    [bridge, showToast],
+    [bridge, setPurity, showToast],
   );
 
   const refreshAll = useCallback(
     async (opts?: { full?: boolean; resetPool?: boolean; userInitiated?: boolean }) => {
+      const gen = ++refreshGenRef.current;
       setIsRefreshing(true);
       try {
         const [tel, store, aegis, gate, fw, wsl] = await Promise.all([
@@ -209,6 +222,7 @@ export function ShieldProvider({
           bridge.get_firewall_status(),
           bridge.get_wsl_bridge_status(),
         ]);
+        if (gen !== refreshGenRef.current) return;
         setSnapshot(tel);
         setProfileStore(store);
         setAegisStatus(aegis);
@@ -219,15 +233,18 @@ export function ShieldProvider({
         setHideOriginal(tel.defenses.hide_original_enabled ?? true);
         setDailyPatrol(tel.defenses.daily_patrol_enabled);
         const verified = await bridge.space_action({ action: "verified" });
-        setVerifiedAtMap(verified);
+        if (gen !== refreshGenRef.current) return;
+        setVerifiedAtMap((prev) => (sameJson(prev, verified) ? prev : verified));
         if (opts?.userInitiated) showToast("出口状态与延迟已更新");
       } catch {
-        if (opts?.userInitiated) showToast("检测失败，请确认本地核心运行正常");
+        if (gen === refreshGenRef.current && opts?.userInitiated) {
+          showToast("检测失败，请确认本地核心运行正常");
+        }
       } finally {
-        setIsRefreshing(false);
+        if (gen === refreshGenRef.current) setIsRefreshing(false);
       }
     },
-    [bridge, showToast],
+    [bridge, setAegisStatus, setFirewallStatus, setGateStatus, setProfileStore, setSnapshot, setWslStatus, showToast],
   );
 
   const onNodeAutoSwitched = useCallback(() => {
@@ -247,7 +264,7 @@ export function ShieldProvider({
   useEffect(() => {
     if (surface === "launch-guard") return;
     let cancelled = false;
-    void bridge.set_auto_kill_on_breach({ enabled: autoKillOnBreach }).catch(() => undefined);
+    void bridge.set_auto_kill_on_breach({ enabled: latestRef.current.autoKillOnBreach }).catch(() => undefined);
     void bridge
       .get_cached_snapshot()
       .then((cached) => {
@@ -259,13 +276,13 @@ export function ShieldProvider({
           setDailyPatrol(cached.telemetry.defenses.daily_patrol_enabled);
         }
         if (cached.purity) setPurity(cached.purity);
-        if (surface === "popover") {
+        if (surface === "popover" || surface === "tray-menu") {
           void Promise.all([
             bridge.get_profiles(),
             bridge.get_aegis_status(),
             bridge.get_gate_status(),
             bridge.get_firewall_status(),
-            bridge.get_events_weekly_summary(),
+            surface === "popover" ? bridge.get_events_weekly_summary() : Promise.resolve(null),
           ])
             .then(([store, aegis, gate, fw, summary]) => {
               if (cancelled) return;
@@ -273,17 +290,15 @@ export function ShieldProvider({
               setAegisStatus(aegis);
               setGateStatus(gate);
               setFirewallStatus(fw);
-              setWeeklySummary(summary);
+              if (summary) setWeeklySummary(summary);
             })
             .catch(() => undefined);
           if (!cached.telemetry) void refreshAll({ full: false });
           return;
         }
-        if (surface === "console") {
-          void bridge.take_switch_recovery().then((msg) => {
-            if (!cancelled && msg) showToast(msg);
-          }).catch(() => undefined);
-        }
+        void bridge.take_switch_recovery().then((msg) => {
+          if (!cancelled && msg) showToast(msg);
+        }).catch(() => undefined);
         void refreshAll({ full: true });
         if (!cached.purity) void refreshPurity(true);
         void refreshEvents();
@@ -310,7 +325,7 @@ export function ShieldProvider({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bridge, surface]);
 
-  // Live radar: backend pushes verdicts, gate transitions, network phase & console deep-links.
+  // Live radar + cross-window sync across Console, Tray Popover & Tray Context Menu.
   useEffect(() => {
     if (surface === "launch-guard") return;
     let active = true;
@@ -325,6 +340,8 @@ export function ShieldProvider({
         if (!active) return;
         setSnapshot(tel);
         setLoginAutoStart(tel.defenses.login_item_enabled);
+        setHideOriginal(tel.defenses.hide_original_enabled ?? true);
+        setDailyPatrol(tel.defenses.daily_patrol_enabled);
       })
       .then(keep)
       .catch(onSubError);
@@ -356,8 +373,27 @@ export function ShieldProvider({
         .then(keep)
         .catch(onSubError);
     }
+    keep(
+      subscribeShieldSync((msg) => {
+        if (!active) return;
+        if (msg.kind === "theme") setThemeState(msg.theme);
+        else if (msg.kind === "wardrobe") setEquippedCardLevel(msg.level);
+        else if (msg.kind === "auto-kill") setAutoKillOnBreach(msg.enabled);
+        else if (msg.kind === "weekly-digest") setWeeklyDigest(msg.enabled);
+        else if (msg.kind === "sound") {
+          setSoundEnabled(msg.enabled);
+          soundEngine.syncExternalEnabled(msg.enabled);
+        } else if (msg.kind === "refresh-state") {
+          void refreshAll({ full: false });
+        }
+      }),
+    );
     const onVisible = () => {
-      if (document.visibilityState === "visible") void refreshAll();
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastVisibleRefreshAtRef.current < VISIBILITY_REFRESH_COOLDOWN_MS) return;
+      lastVisibleRefreshAtRef.current = now;
+      void refreshAll();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -365,12 +401,7 @@ export function ShieldProvider({
       document.removeEventListener("visibilitychange", onVisible);
       disposers.forEach((d) => d());
     };
-  }, [bridge, refreshAll, surface]);
-
-  const boardSnapshot = useMemo(
-    () => buildGuardianBoardSnapshot(events, weeklySummary),
-    [events, weeklySummary],
-  );
+  }, [bridge, refreshAll, setGateStatus, setPurity, setSnapshot, surface]);
 
   const serialFormatted = useMemo(() => {
     if (!serialNumber || serialNumber <= 0) return "NO.····";
@@ -384,6 +415,7 @@ export function ShieldProvider({
         if (rep.ok) {
           showToast(toast);
           await refreshAll({ full: true });
+          broadcastShieldSync({ kind: "refresh-state" });
           return true;
         }
         showToast(rep.warnings[0] ?? "保存设置失败，请重试");
@@ -410,7 +442,7 @@ export function ShieldProvider({
         setIsOpeningAegis(false);
       }
     },
-    [bridge, showToast],
+    [bridge, setAegisStatus, showToast],
   );
 
   const setOAuthTakeover = useCallback(
@@ -418,18 +450,20 @@ export function ShieldProvider({
       try {
         const next = await bridge.set_oauth_takeover({ enabled });
         setAegisStatus(next);
+        broadcastShieldSync({ kind: "refresh-state" });
         showToast(enabled ? "已开启 Aegis 登录接管" : "已关闭登录接管，链接将仅复制到剪贴板");
       } catch {
         showToast("更新登录接管状态失败");
       }
     },
-    [bridge, showToast],
+    [bridge, setAegisStatus, showToast],
   );
 
   const ensureProtection = useCallback(async () => {
     try {
       await bridge.ensure_protection();
       await refreshAll({ full: true });
+      broadcastShieldSync({ kind: "refresh-state" });
       showToast("Aegis 与保护闸门已就绪");
     } catch {
       showToast("自动部署保护失败");
@@ -437,58 +471,58 @@ export function ShieldProvider({
   }, [bridge, refreshAll, showToast]);
 
   const launchClaudeSafe = useCallback(async () => {
+    if (checkingLaunchRef.current) return;
+    checkingLaunchRef.current = true;
     setIsCheckingLaunch(true);
     try {
-      const gate = await bridge.evaluate_gate({ reset_pool: false });
-      const currentPurity = purity ?? (await bridge.run_purity_audit());
-      const below = currentPurity.purity_score < SAFE_PURITY_THRESHOLD;
-      if (!gate.ok || below) {
-        const ctx: LaunchGuardContext = {
-          currentIP: gate.proxy_ip || "无法连通",
-          lastLaunchIP: snapshot.expected_ip,
-          expectedIP: gate.expected_ip,
-          tunIP: gate.tun_ip,
-          gateOK: gate.ok,
-          gateError: gate.error,
-          claudeLoc: gate.claude_loc,
-          purity: currentPurity,
-          ipChangedFromLast: Boolean(gate.proxy_ip && gate.proxy_ip !== gate.expected_ip),
-          purityBelowThreshold: below,
-          threshold: SAFE_PURITY_THRESHOLD,
-        };
-        setLaunchGuardContext(ctx);
+      const result = await runSafeLaunchCheck({
+        bridge,
+        cachedPurity: latestRef.current.purity,
+        fallbackExpectedIp: latestRef.current.snapshot.expected_ip,
+        onPurityUpdated: setPurity,
+      });
+      if (result.kind === "blocked") {
         if (bridge.isTauriRuntime()) {
-          await bridge.window_open_launch_guard({ context: ctx });
+          try {
+            await bridge.window_open_launch_guard({ context: result.ctx });
+            return;
+          } catch (err) {
+            console.warn("[shield] native LaunchGuard window unavailable, falling back inline:", err);
+          }
         }
+        setLaunchGuardContext(result.ctx);
         return;
       }
-      const outcome = await bridge.launch_desktop({ skip_gate: false, verified_ip: gate.proxy_ip });
-      showToast(outcome.ok ? "已安全启动 Claude 桌面版" : outcome.message);
+      showToast(result.message);
       await refreshAll();
     } catch {
       showToast("安全启动失败，请检查代理与出口配置");
     } finally {
+      checkingLaunchRef.current = false;
       setIsCheckingLaunch(false);
     }
-  }, [bridge, purity, refreshAll, showToast, snapshot.expected_ip]);
+  }, [bridge, refreshAll, setPurity, showToast]);
 
-  const forceLaunchClaude = useCallback(async (verifiedIP?: string): Promise<boolean> => {
-    const clean = (ip?: string | null) =>
-      ip && ip !== "..." && ip !== "无法连通" && ip !== "检测中..." && ip !== "未配置" ? ip : undefined;
-    try {
-      const outcome = await bridge.launch_desktop({
-        skip_gate: true,
-        verified_ip: clean(verifiedIP) ?? clean(snapshot.proxy.ip),
-      });
-      setLaunchGuardContext(null);
-      showToast(outcome.ok ? "已通过代理强制启动 Claude 桌面版" : outcome.message);
-      await refreshAll();
-      return outcome.ok;
-    } catch {
-      showToast("强制启动失败");
-      return false;
-    }
-  }, [bridge, refreshAll, showToast, snapshot.proxy.ip]);
+  const forceLaunchClaude = useCallback(
+    async (verifiedIP?: string): Promise<boolean> => {
+      const clean = (ip?: string | null) =>
+        ip && ip !== "..." && ip !== "无法连通" && ip !== "检测中..." && ip !== "未配置" ? ip : undefined;
+      try {
+        const outcome = await bridge.launch_desktop({
+          skip_gate: true,
+          verified_ip: clean(verifiedIP) ?? clean(latestRef.current.snapshot.proxy.ip),
+        });
+        setLaunchGuardContext(null);
+        showToast(outcome.ok ? "已通过代理强制启动 Claude 桌面版" : outcome.message);
+        await refreshAll();
+        return outcome.ok;
+      } catch {
+        showToast("强制启动失败");
+        return false;
+      }
+    },
+    [bridge, refreshAll, showToast],
+  );
 
   const emergencyKillClaude = useCallback(
     async (includeCli = true) => {
@@ -508,6 +542,7 @@ export function ShieldProvider({
       const res = await bridge.hide_original();
       showToast(res.message);
       await refreshAll();
+      broadcastShieldSync({ kind: "refresh-state" });
     } catch {
       showToast("隐藏原版应用失败");
     }
@@ -517,8 +552,12 @@ export function ShieldProvider({
     async (enable: boolean) => {
       setIsTogglingFirewall(true);
       try {
-        const res = await bridge.toggle_firewall({ enable, proxy_port: snapshot.proxy_port });
+        const res = await bridge.toggle_firewall({
+          enable,
+          proxy_port: latestRef.current.snapshot.proxy_port,
+        });
         setFirewallStatus(res.status);
+        broadcastShieldSync({ kind: "refresh-state" });
         showToast(res.message);
       } catch {
         showToast("切换 WFP 系统级防泄露失败，请确认管理员授权");
@@ -526,7 +565,7 @@ export function ShieldProvider({
         setIsTogglingFirewall(false);
       }
     },
-    [bridge, showToast, snapshot.proxy_port],
+    [bridge, setFirewallStatus, showToast],
   );
 
   const switchProfile = useCallback(
@@ -534,12 +573,17 @@ export function ShieldProvider({
       setIsSwitchingSpace(true);
       setSwitchingTargetId(id);
       try {
-        const out = await executeTransactionalSpaceSwitch(bridge, profileStore?.active_profile_id, id);
+        const out = await executeTransactionalSpaceSwitch(
+          bridge,
+          latestRef.current.profileStore?.active_profile_id,
+          id,
+        );
         showToast(out.message);
         await refreshAll({ full: true, resetPool: true });
         await refreshSelectorGroups();
         await refreshPurity(true);
         await refreshEvents();
+        broadcastShieldSync({ kind: "refresh-state" });
         if (out.ok && thenOpen === "desktop") await launchClaudeSafe();
         if (out.ok && thenOpen === "aegis") await openAegis();
       } catch {
@@ -549,11 +593,12 @@ export function ShieldProvider({
         setSwitchingTargetId(null);
       }
     },
-    [bridge, launchClaudeSafe, openAegis, profileStore, refreshAll, refreshEvents, refreshPurity, refreshSelectorGroups, showToast],
+    [bridge, launchClaudeSafe, openAegis, refreshAll, refreshEvents, refreshPurity, refreshSelectorGroups, showToast],
   );
 
   const reconnectBoundNode = useCallback(async () => {
-    const active = profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id);
+    const store = latestRef.current.profileStore;
+    const active = store?.profiles.find((p) => p.id === store.active_profile_id);
     const group = active?.mihomo_group ?? preferredGroup ?? selectorGroups[0];
     const node = active?.mihomo_node;
     if (!group || !node) {
@@ -575,7 +620,7 @@ export function ShieldProvider({
     } finally {
       setIsReconnectingNode(false);
     }
-  }, [bridge, preferredGroup, profileStore, refreshAll, refreshSelectorGroups, selectorGroups, showToast]);
+  }, [bridge, preferredGroup, refreshAll, refreshSelectorGroups, selectorGroups, showToast]);
 
   const upsertProfile = useCallback(
     async (params: UpsertProfileParams) => {
@@ -586,6 +631,7 @@ export function ShieldProvider({
         if (out.ok) {
           showToast(out.message);
           await refreshAll({ full: true });
+          broadcastShieldSync({ kind: "refresh-state" });
         }
         return { ok: out.ok, message: out.message };
       } catch {
@@ -594,7 +640,7 @@ export function ShieldProvider({
         setIsMutatingProfile(false);
       }
     },
-    [bridge, refreshAll, showToast],
+    [bridge, refreshAll, setProfileStore, showToast],
   );
 
   const deleteProfile = useCallback(
@@ -602,12 +648,13 @@ export function ShieldProvider({
       try {
         const out = await bridge.delete_profile({ id });
         setProfileStore(out.store);
+        broadcastShieldSync({ kind: "refresh-state" });
         showToast(out.message);
       } catch {
         showToast("删除空间失败");
       }
     },
-    [bridge, showToast],
+    [bridge, setProfileStore, showToast],
   );
 
   const runUninstall = useCallback(async () => {
@@ -615,79 +662,80 @@ export function ShieldProvider({
       const rep = await bridge.run_uninstall();
       showToast(rep.ok ? "已一键还原全部系统改动" : rep.warnings[0] ?? "卸载还原遇到问题");
       await refreshAll();
+      broadcastShieldSync({ kind: "refresh-state" });
     } catch {
       showToast("卸载还原失败");
     }
   }, [bridge, refreshAll, showToast]);
 
   const toggleAutoKillOnBreach = useCallback(() => {
-    setAutoKillOnBreach((prev) => {
-      const next = !prev;
-      writeStoredString(AUTO_KILL_KEY, String(next));
-      void bridge.set_auto_kill_on_breach({ enabled: next }).catch(() => undefined);
-      showToast(next ? "已开启异常与唤醒自动保护" : "已关闭自动急停，仅保持断流拦截");
-      return next;
-    });
+    const next = !latestRef.current.autoKillOnBreach;
+    setAutoKillOnBreach(next);
+    writeStoredString(AUTO_KILL_KEY, String(next));
+    broadcastShieldSync({ kind: "auto-kill", enabled: next });
+    void bridge.set_auto_kill_on_breach({ enabled: next }).catch(() => undefined);
+    showToast(next ? "已开启异常与唤醒自动保护" : "已关闭自动急停，仅保持断流拦截");
   }, [bridge, showToast]);
 
   const buildPrefParams = useCallback(
     (overrides: { hide_original?: boolean; autostart?: boolean; patrol?: boolean }) => {
-      const active = profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id);
+      const store = latestRef.current.profileStore;
+      const snap = latestRef.current.snapshot;
+      const active = store?.profiles.find((p) => p.id === store.active_profile_id);
       return {
-        expected_ip: active?.expected_ip ?? snapshot.expected_ip,
-        proxy_port: active?.proxy_port ?? snapshot.proxy_port,
-        target_tz: active?.target_tz ?? snapshot.target_tz,
+        expected_ip: active?.expected_ip ?? snap.expected_ip,
+        proxy_port: active?.proxy_port ?? snap.proxy_port,
+        target_tz: active?.target_tz ?? snap.target_tz,
         hide_original: overrides.hide_original ?? hideOriginal,
         autostart: overrides.autostart ?? loginAutoStart,
         patrol: overrides.patrol ?? dailyPatrol,
       };
     },
-    [dailyPatrol, hideOriginal, loginAutoStart, profileStore, snapshot],
+    [dailyPatrol, hideOriginal, loginAutoStart],
   );
 
-  const toggleLoginAutoStart = useCallback(async () => {
-    const next = !loginAutoStart;
-    setLoginAutoStart(next);
-    const ok = await applySetupPreferences(
-      buildPrefParams({ autostart: next }),
-      next ? "已开启开机自启与后台守护" : "已关闭开机自动启动",
-    );
-    if (!ok) setLoginAutoStart(!next);
-  }, [applySetupPreferences, buildPrefParams, loginAutoStart]);
+  const toggleSetupPref = useCallback(
+    async (
+      key: "autostart" | "hide_original" | "patrol",
+      current: boolean,
+      setter: Dispatch<SetStateAction<boolean>>,
+      onMsg: string,
+      offMsg: string,
+    ) => {
+      const next = !current;
+      setter(next);
+      const ok = await applySetupPreferences(buildPrefParams({ [key]: next }), next ? onMsg : offMsg);
+      if (!ok) setter(!next);
+    },
+    [applySetupPreferences, buildPrefParams],
+  );
 
-  const toggleHideOriginal = useCallback(async () => {
-    const next = !hideOriginal;
-    setHideOriginal(next);
-    const ok = await applySetupPreferences(
-      buildPrefParams({ hide_original: next }),
-      next ? "已开启隐藏原版 Claude 快捷方式" : "已关闭自动隐藏原版",
-    );
-    if (!ok) setHideOriginal(!next);
-  }, [applySetupPreferences, buildPrefParams, hideOriginal]);
-
-  const toggleDailyPatrol = useCallback(async () => {
-    const next = !dailyPatrol;
-    setDailyPatrol(next);
-    const ok = await applySetupPreferences(
-      buildPrefParams({ patrol: next }),
-      next ? "已开启每日 09:30 自动巡检" : "已关闭每日自动巡检",
-    );
-    if (!ok) setDailyPatrol(!next);
-  }, [applySetupPreferences, buildPrefParams, dailyPatrol]);
+  const toggleLoginAutoStart = useCallback(
+    () => toggleSetupPref("autostart", loginAutoStart, setLoginAutoStart, "已开启开机自启与后台守护", "已关闭开机自动启动"),
+    [loginAutoStart, toggleSetupPref],
+  );
+  const toggleHideOriginal = useCallback(
+    () => toggleSetupPref("hide_original", hideOriginal, setHideOriginal, "已开启隐藏原版 Claude 快捷方式", "已关闭自动隐藏原版"),
+    [hideOriginal, toggleSetupPref],
+  );
+  const toggleDailyPatrol = useCallback(
+    () => toggleSetupPref("patrol", dailyPatrol, setDailyPatrol, "已开启每日 09:30 自动巡检", "已关闭每日自动巡检"),
+    [dailyPatrol, toggleSetupPref],
+  );
 
   const toggleWeeklyDigest = useCallback(() => {
-    setWeeklyDigest((prev) => {
-      const next = !prev;
-      writeStoredString(WEEKLY_DIGEST_KEY, String(next));
-      return next;
-    });
+    const next = !latestRef.current.weeklyDigest;
+    setWeeklyDigest(next);
+    writeStoredString(WEEKLY_DIGEST_KEY, String(next));
+    broadcastShieldSync({ kind: "weekly-digest", enabled: next });
   }, []);
 
   const toggleSoundEnabled = useCallback(() => {
-    const next = !soundEnabled;
+    const next = !latestRef.current.soundEnabled;
     setSoundEnabled(next);
     soundEngine.setEnabled(next);
-  }, [soundEnabled]);
+    broadcastShieldSync({ kind: "sound", enabled: next });
+  }, []);
 
   const completeOnboarding = useCallback(() => {
     setShowOnboarding(false);
@@ -701,88 +749,30 @@ export function ShieldProvider({
 
   const value: ShieldContextValue = useMemo(
     () => ({
-      snapshot,
-      purity,
-      profileStore,
-      aegisStatus,
-      gateStatus,
-      firewallStatus,
-      wslStatus,
-      events,
-      weeklySummary,
-      boardSnapshot,
-      eventsLoaded,
-      serialFormatted,
-      equippedCardLevel,
-      equipCardLevel,
-      section,
-      setSection,
-      isFirstRun,
-      showOnboarding,
-      setShowOnboarding,
-      completeOnboarding,
-      theme,
-      setTheme,
-      networkPhase,
-      toastMessage,
-      showToast,
-      isRefreshing,
-      isAuditing,
-      isOpeningAegis,
-      isCheckingLaunch,
-      isTogglingFirewall,
-      isSwitchingSpace,
-      switchingTargetId,
-      isReconnectingNode,
-      isMutatingProfile,
-      verifiedAtMap,
-      autoKillOnBreach,
-      toggleAutoKillOnBreach,
-      loginAutoStart,
-      toggleLoginAutoStart,
-      hideOriginal,
-      toggleHideOriginal,
-      dailyPatrol,
-      toggleDailyPatrol,
-      weeklyDigest,
-      toggleWeeklyDigest,
-      soundEnabled,
-      toggleSoundEnabled,
-      ...mihomoNodes,
-      ...updater,
-      ...usageGuard,
-      dismissedFirewallReminder,
-      dismissFirewallReminder,
-      launchGuardContext,
-      setLaunchGuardContext,
-      refreshAll,
-      refreshPurity,
-      refreshEvents,
-      openAegis,
-      setOAuthTakeover,
-      ensureProtection,
-      launchClaudeSafe,
-      forceLaunchClaude,
-      emergencyKillClaude,
-      hideOriginalNow,
-      toggleFirewall,
-      switchProfile,
-      reconnectBoundNode,
-      upsertProfile,
-      deleteProfile,
-      runUninstall,
-      applySetupPreferences,
+      snapshot, purity, profileStore, aegisStatus, gateStatus, firewallStatus, wslStatus,
+      events, weeklySummary, eventsLoaded, serialFormatted, equippedCardLevel, equipCardLevel,
+      section, setSection, isFirstRun, showOnboarding, setShowOnboarding, completeOnboarding,
+      theme, setTheme, networkPhase, toastMessage, showToast, isRefreshing, isAuditing,
+      isOpeningAegis, isCheckingLaunch, isTogglingFirewall, isSwitchingSpace, switchingTargetId,
+      isReconnectingNode, isMutatingProfile, verifiedAtMap, autoKillOnBreach, toggleAutoKillOnBreach,
+      loginAutoStart, toggleLoginAutoStart, hideOriginal, toggleHideOriginal, dailyPatrol,
+      toggleDailyPatrol, weeklyDigest, toggleWeeklyDigest, soundEnabled, toggleSoundEnabled,
+      ...mihomoNodes, ...updater, installUpdate, ...usageGuard, dismissedFirewallReminder,
+      dismissFirewallReminder, launchGuardContext, setLaunchGuardContext, refreshAll, refreshPurity,
+      refreshEvents, openAegis, setOAuthTakeover, ensureProtection, launchClaudeSafe, forceLaunchClaude,
+      emergencyKillClaude, hideOriginalNow, toggleFirewall, switchProfile, reconnectBoundNode,
+      upsertProfile, deleteProfile, runUninstall, applySetupPreferences,
     }),
     [
       snapshot, purity, profileStore, aegisStatus, gateStatus, firewallStatus, wslStatus,
-      events, weeklySummary, boardSnapshot, eventsLoaded, serialFormatted, equippedCardLevel,
+      events, weeklySummary, eventsLoaded, serialFormatted, equippedCardLevel,
       equipCardLevel, section, isFirstRun, showOnboarding, completeOnboarding, theme, setTheme,
       networkPhase, toastMessage, showToast, isRefreshing, isAuditing, isOpeningAegis,
       isCheckingLaunch, isTogglingFirewall, isSwitchingSpace, switchingTargetId,
       isReconnectingNode, isMutatingProfile, verifiedAtMap, autoKillOnBreach,
       toggleAutoKillOnBreach, loginAutoStart, toggleLoginAutoStart, hideOriginal,
       toggleHideOriginal, dailyPatrol, toggleDailyPatrol, weeklyDigest, toggleWeeklyDigest,
-      soundEnabled, toggleSoundEnabled, mihomoNodes, updater, usageGuard,
+      soundEnabled, toggleSoundEnabled, mihomoNodes, updater, installUpdate, usageGuard,
       dismissedFirewallReminder, dismissFirewallReminder, launchGuardContext, refreshAll,
       refreshPurity, refreshEvents, openAegis, setOAuthTakeover, ensureProtection,
       launchClaudeSafe, forceLaunchClaude, emergencyKillClaude, hideOriginalNow,

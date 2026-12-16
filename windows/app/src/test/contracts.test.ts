@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { BLOCKED_CLAUDE_REGIONS, EXTRA_UNSUPPORTED_REGIONS, FRAUD_SOURCE_WEIGHTS, RISK_GRADE_THRESHOLDS, SAFE_PURITY_THRESHOLD, type PurityReport } from "@/types/core";
-import { computeTelemetryFlags, getDnsAuditStatus, isDnsVerified, isRegionBlocked, isTimezoneVerified, resolveShieldStatusPresentation, resolveToastTone, riskLevelForScore } from "@/types/helpers";
+import { computeTelemetryFlags, getDnsAuditStatus, isDnsVerified, isRegionBlocked, isTimezoneVerified, isValidIpAddress, resolveShieldStatusPresentation, resolveToastTone, riskLevelForScore } from "@/types/helpers";
 import { defaultTelemetry } from "@/bridge/mockFixtures";
 import { INITIAL_TELEMETRY } from "@/state/nodeHelpers";
 import { GUARDIAN_RANK_EDITIONS, realmForLevel } from "@/state/guardianCatalog";
-import { buildGuardianBoardSnapshot, resolveGuardianTier } from "@/state/eventsAnalytics";
+import { buildGuardianBoardSnapshot, filterDayGroups, formatEventTitle, resolveGuardianTier } from "@/state/eventsAnalytics";
+import { computeGallerySealGlyph, stabilizeTelemetry } from "@/state/shieldSync";
+import { parseSurfaceRoute } from "@/state/routing";
 
 function makePurity(overrides: Partial<PurityReport> = {}): PurityReport {
   return {
@@ -202,5 +204,54 @@ describe("DTO Parity & Honesty Contracts", () => {
 
     expect(resolveToastTone("未检测到 Claude 桌面版")).toBe("warn");
     expect(resolveToastTone("已启动受保护的桌面版")).toBe("good");
+  });
+
+  it("validates IPv4/IPv6 addresses, stabilizes telemetry polling, aligns thresholds, and handles usage events", () => {
+    expect(isValidIpAddress("45.77.128.42")).toBe(true);
+    expect(isValidIpAddress("2001:db8::1")).toBe(true);
+    expect(isValidIpAddress("::1")).toBe(true);
+    expect(isValidIpAddress("::ffff:192.0.2.1")).toBe(true);
+    expect(isValidIpAddress("")).toBe(false);
+    expect(isValidIpAddress("foo:bar")).toBe(false);
+    expect(isValidIpAddress(":::")).toBe(false);
+    expect(isValidIpAddress("999.1.1.1")).toBe(false);
+    expect(isValidIpAddress("1:2:3:4:5:6:7:8:9")).toBe(false);
+
+    const t1 = { ...defaultTelemetry(), api_latency: { ...defaultTelemetry().api_latency, sample_age_secs: 12 } };
+    const t2 = {
+      ...defaultTelemetry(),
+      api_latency: { ...defaultTelemetry().api_latency, sample_age_secs: 18 },
+      defenses: { ...defaultTelemetry().defenses, usage: t1.defenses.usage ? { ...t1.defenses.usage } : null },
+    };
+    expect(stabilizeTelemetry(t1, t2)).toBe(t1);
+    const t3 = { ...t2, proxy: { ...t2.proxy, latency_ms: 999 } };
+    const stabilized = stabilizeTelemetry(t1, t3);
+    expect(stabilized).not.toBe(t1);
+    expect(stabilized.defenses.usage).toBe(t1.defenses.usage);
+
+    const now = Math.floor(Date.now() / 1000);
+    const u1 = { id: "u1", ts: now - 300, kind: "usage_alert" as const, count: 1, detail: "high_pace", profile_id: "default" };
+    const u2 = { id: "u2", ts: now - 200, kind: "usage_blocked" as const, count: 1, detail: "strict_limit", profile_id: "default" };
+    const evs = [
+      u1,
+      u2,
+      { id: "p78", ts: now - 150, kind: "purity_change" as const, count: 1, detail: "70:78", profile_id: "default" },
+      { id: "p77", ts: now - 100, kind: "purity_change" as const, count: 1, detail: "78:77", profile_id: "default" },
+    ];
+    expect(formatEventTitle(u1)).toBe("检测到自动化调用 Claude");
+    expect(formatEventTitle(u2)).toBe("已按严格模式停止异常后台调用");
+
+    const snap = buildGuardianBoardSnapshot(evs, null);
+    const envKinds = filterDayGroups(snap, "env", "month", 0).flatMap((g) => g.rows.map((r) => r.event.kind));
+    expect(envKinds).toContain("usage_alert");
+    expect(envKinds).toContain("usage_blocked");
+    expect(snap.deep.purityTrend.map((p) => `${p.score}:${p.grade}`)).toEqual(["78:A", "77:B"]);
+    expect(computeGallerySealGlyph(evs)).toBe(snap.tier.edition.sealGlyph);
+
+    const route = parseSurfaceRoute(
+      `?view=launch-guard&context=${encodeURIComponent(JSON.stringify({ currentIP: "1.2.3.4", expectedIP: "1.2.3.4", gateOK: false }))}`,
+      "",
+    );
+    expect(route.launchGuardContext?.threshold).toBe(SAFE_PURITY_THRESHOLD);
   });
 });

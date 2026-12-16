@@ -304,12 +304,11 @@ export function ShieldTextField({
       aria-label={ariaLabel ?? placeholder}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
-      className={`w-full rounded-[10px] border px-3 text-[13.5px] font-medium outline-none transition-colors ${mono ? "font-mono-num" : ""} ${className}`}
+      className={`w-full rounded-[10px] border border-[var(--card-border)] px-3 text-[13.5px] font-medium transition-colors focus:border-[var(--titanium-accent)] ${mono ? "font-mono-num" : ""} ${className}`}
       style={{
         height,
         background: "var(--input-surface)",
         color: "var(--ink-primary)",
-        borderColor: "var(--card-border)",
       }}
     />
   );
@@ -338,6 +337,7 @@ export function ShieldSegmentedControl<T extends string>({
 }) {
   return (
     <div
+      role="group"
       className={`inline-flex items-center gap-0.5 rounded-[10px] border p-[3px] ${fullWidth ? "w-full" : ""}`}
       style={{
         background: "var(--recessed-tray)",
@@ -350,6 +350,7 @@ export function ShieldSegmentedControl<T extends string>({
           <button
             key={item.id}
             type="button"
+            aria-pressed={active}
             onClick={() => {
               if (!active) soundEngine.play("softTap");
               onChange(item.id);
@@ -482,7 +483,7 @@ export function ShieldMeterBar({
   );
 }
 
-export type OrbitalSpinnerStatus = "running" | "verifying" | "complete" | "failed";
+export type OrbitalSpinnerStatus = "running" | "verifying" | "complete" | "failed" | "idle";
 
 export function ShieldOrbitalSpinner({
   size = 56,
@@ -514,22 +515,24 @@ export function ShieldOrbitalSpinner({
       data-orbital-status={status}
     >
       {/* Subtle breathing aura */}
-      <span
-        aria-hidden="true"
-        className={`pointer-events-none absolute rounded-full ${isSpinning ? "shield-orbital-aura" : ""}`}
-        style={{
-          width: auraSize,
-          height: auraSize,
-          background:
-            status === "complete"
-              ? "var(--safe-green-soft)"
-              : status === "failed"
-                ? "var(--danger-red-soft)"
-                : "var(--update-aura-glow)",
-          filter: status === "complete" || status === "failed" ? "blur(14px)" : undefined,
-          opacity: status === "complete" || status === "failed" ? 0.55 : 1,
-        }}
-      />
+      {status !== "idle" && (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute rounded-full ${isSpinning ? "shield-orbital-aura" : ""}`}
+          style={{
+            width: auraSize,
+            height: auraSize,
+            background:
+              status === "complete"
+                ? "var(--safe-green-soft)"
+                : status === "failed"
+                  ? "var(--danger-red-soft)"
+                  : "var(--update-aura-glow)",
+            filter: status === "complete" || status === "failed" ? "blur(14px)" : undefined,
+            opacity: status === "complete" || status === "failed" ? 0.55 : 1,
+          }}
+        />
+      )}
 
       <svg
         width={size}
@@ -580,14 +583,14 @@ export function ShieldOrbitalSpinner({
           />
         )}
 
-        {/* Center breathing core dot when spinning */}
-        {isSpinning && (
+        {/* Center core dot when spinning or calmly awaiting action */}
+        {(isSpinning || status === "idle") && (
           <circle
             cx="28"
             cy="28"
-            r={status === "verifying" ? 7.2 : 6.6}
+            r={status === "verifying" ? 7.2 : status === "idle" ? 5.6 : 6.6}
             fill={headColor}
-            className="shield-orbital-core"
+            className={isSpinning ? "shield-orbital-core" : undefined}
           />
         )}
       </svg>

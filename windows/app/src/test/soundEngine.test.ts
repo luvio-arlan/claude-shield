@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { synthesizeCardSamples } from "@/audio/soundEngine";
+import { synthesizeCardSamples } from "@/audio/cardSounds";
 
 it("renders nine distinct finite soundscapes with headroom and quiet tails", () => {
   const signatures = new Set<string>();

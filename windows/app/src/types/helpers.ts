@@ -464,3 +464,29 @@ export function flagAndPlace(p: PurityReport): string {
   const city = p.city && p.city !== "Unknown" ? ` · ${p.city}` : "";
   return `${flag} ${cc}${city}`.trim();
 }
+
+const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+const HEX_GROUP_RE = /^[0-9a-fA-F]{1,4}$/;
+
+export function isValidIpAddress(raw: string): boolean {
+  const ip = raw.trim();
+  if (!ip) return false;
+  if (IPV4_RE.test(ip)) return true;
+  if (!ip.includes(":") || ip.includes(":::") || /[^0-9a-fA-F:.]/.test(ip)) return false;
+  const halves = ip.split("::");
+  if (halves.length > 2) return false;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves[1] ? halves[1].split(":") : [];
+  const tailWeight = (g: string[]) => {
+    const last = g[g.length - 1];
+    if (last?.includes(".")) return IPV4_RE.test(last) && g.slice(0, -1).every((x) => HEX_GROUP_RE.test(x)) ? 1 : -1;
+    return g.every((x) => HEX_GROUP_RE.test(x)) ? 0 : -1;
+  };
+  if (halves.length === 1) {
+    const w = tailWeight(left);
+    return w >= 0 && left.length + w === 8;
+  }
+  if (!left.every((x) => HEX_GROUP_RE.test(x))) return false;
+  const w = tailWeight(right);
+  return w >= 0 && left.length + right.length + w < 8;
+}

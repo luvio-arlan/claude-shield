@@ -1,64 +1,20 @@
-import { useState } from "react";
+import { memo, useId, useMemo, useRef, useState } from "react";
 import { Activity, Clock } from "lucide-react";
+import { monotoneSvgPath, svgClientXToViewBox } from "./chartMath";
 import { type ApiLatencyMetrics, type ShieldTone } from "@/types/core";
 import { apiLatencyTone, latencyTone, resolveApiGrade } from "@/types/helpers";
 import { ShieldCard, ShieldChip } from "./ShieldPrimitives";
 import { toneColorVar } from "./toneStyles";
 
-function monotoneSvgPath(pts: Array<{ x: number; y: number }>): string {
-  const first = pts[0];
-  if (!first) return "";
-  if (pts.length === 1) return `M ${first.x} ${first.y}`;
-  const second = pts[1];
-  if (pts.length === 2 && second) return `M ${first.x} ${first.y} L ${second.x} ${second.y}`;
+const LATENCY_VB_W = 640;
+const LATENCY_VB_H = 76;
+const LATENCY_PAD_X = 12;
 
-  const n = pts.length;
-  const dx: number[] = [];
-  const slope: number[] = [];
-  for (let i = 0; i < n - 1; i += 1) {
-    const p0 = pts[i];
-    const p1 = pts[i + 1];
-    if (!p0 || !p1) continue;
-    const d = Math.max(0.0001, p1.x - p0.x);
-    dx.push(d);
-    slope.push((p1.y - p0.y) / d);
-  }
-  const tangent = new Array<number>(n).fill(0);
-  tangent[0] = slope[0] ?? 0;
-  tangent[n - 1] = slope[n - 2] ?? 0;
-  for (let i = 1; i < n - 1; i += 1) {
-    const sPrev = slope[i - 1] ?? 0;
-    const sCur = slope[i] ?? 0;
-    const dxPrev = dx[i - 1] ?? 1;
-    const dxCur = dx[i] ?? 1;
-    if (sPrev * sCur <= 0) {
-      tangent[i] = 0;
-    } else {
-      const w1 = 2 * dxCur + dxPrev;
-      const w2 = dxCur + 2 * dxPrev;
-      tangent[i] = (w1 + w2) / (w1 / sPrev + w2 / sCur);
-    }
-  }
-  let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
-  for (let i = 0; i < n - 1; i += 1) {
-    const p0 = pts[i];
-    const p1 = pts[i + 1];
-    if (!p0 || !p1) continue;
-    const segDx = dx[i] ?? 0;
-    const t0 = tangent[i] ?? 0;
-    const t1 = tangent[i + 1] ?? 0;
-    const c1x = p0.x + segDx / 3;
-    const c1y = p0.y + t0 * (segDx / 3);
-    const c2x = p1.x - segDx / 3;
-    const c2y = p1.y - t1 * (segDx / 3);
-    d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
-  }
-  return d;
-}
-
-export function ShieldLatencyAreaCard({ metrics }: { metrics: ApiLatencyMetrics }) {
+export const ShieldLatencyAreaCard = memo(function ShieldLatencyAreaCard({ metrics }: { metrics: ApiLatencyMetrics }) {
+  const gradId = useId();
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const samples = metrics.recent_rtts ?? [];
+  const samples = useMemo(() => metrics.recent_rtts ?? [], [metrics.recent_rtts]);
   const grade = resolveApiGrade(metrics);
   const gradeTone: ShieldTone =
     grade === "S" || grade === "A" ? "good" : grade === "B" ? "warn" : grade === "C" ? "danger" : "neutral";
@@ -88,28 +44,28 @@ export function ShieldLatencyAreaCard({ metrics }: { metrics: ApiLatencyMetrics 
     ? Math.max(1, Math.floor(metrics.sample_age_secs / 60))
     : null;
 
-  const w = 640;
-  const h = 76;
-  const padX = 12;
-  const allVals = [...samples, ...(metrics.warm_rtt_ms !== null ? [metrics.warm_rtt_ms] : [])];
-  const minV = allVals.length > 0 ? Math.max(0, Math.min(...allVals) - 25) : 0;
-  const maxV = Math.max((allVals.length > 0 ? Math.max(...allVals) : 100) + 25, minV + 60);
-  const span = Math.max(1, maxV - minV);
-  const yOf = (v: number) => h - 12 - ((v - minV) / span) * (h - 24);
-
-  const pts = samples.map((val, idx) => ({
-    x: padX + ((w - padX * 2) * idx) / Math.max(1, samples.length - 1),
-    y: yOf(val),
-  }));
-  const curvePath = monotoneSvgPath(pts);
-  const firstPt = pts[0];
-  const lastPt = pts[pts.length - 1];
-  const areaPath =
-    pts.length >= 2 && firstPt && lastPt
-      ? `${curvePath} L ${lastPt.x.toFixed(1)} ${h - 4} L ${firstPt.x.toFixed(1)} ${h - 4} Z`
-      : "";
-  const activeIdx = hoverIdx !== null && hoverIdx < pts.length ? hoverIdx : pts.length - 1;
-  const activePt = pts[activeIdx];
+  const chartGeom = useMemo(() => {
+    const allVals = [...samples, ...(metrics.warm_rtt_ms !== null ? [metrics.warm_rtt_ms] : [])];
+    const minV = allVals.length > 0 ? Math.max(0, Math.min(...allVals) - 25) : 0;
+    const maxV = Math.max((allVals.length > 0 ? Math.max(...allVals) : 100) + 25, minV + 60);
+    const span = Math.max(1, maxV - minV);
+    const yOf = (v: number) => LATENCY_VB_H - 12 - ((v - minV) / span) * (LATENCY_VB_H - 24);
+    const pts = samples.map((val, idx) => ({
+      x: LATENCY_PAD_X + ((LATENCY_VB_W - LATENCY_PAD_X * 2) * idx) / Math.max(1, samples.length - 1),
+      y: yOf(val),
+    }));
+    const curvePath = monotoneSvgPath(pts);
+    const firstPt = pts[0];
+    const lastPt = pts[pts.length - 1];
+    const areaPath =
+      pts.length >= 2 && firstPt && lastPt
+        ? `${curvePath} L ${lastPt.x.toFixed(1)} ${LATENCY_VB_H - 4} L ${firstPt.x.toFixed(1)} ${LATENCY_VB_H - 4} Z`
+        : "";
+    const warmY = metrics.warm_rtt_ms !== null ? yOf(metrics.warm_rtt_ms) : null;
+    return { pts, curvePath, areaPath, warmY };
+  }, [metrics.warm_rtt_ms, samples]);
+  const activeIdx = hoverIdx !== null && hoverIdx < chartGeom.pts.length ? hoverIdx : chartGeom.pts.length - 1;
+  const activePt = chartGeom.pts[activeIdx];
 
   return (
     <ShieldCard padding="p-5">
@@ -152,32 +108,32 @@ export function ShieldLatencyAreaCard({ metrics }: { metrics: ApiLatencyMetrics 
           onMouseLeave={() => setHoverIdx(null)}
           onMouseMove={(e) => {
             if (samples.length < 2) return;
-            const rect = e.currentTarget.getBoundingClientRect();
-            const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+            const svgX = svgClientXToViewBox(svgRef.current, e.currentTarget, e.clientX, e.clientY, LATENCY_VB_W);
+            const frac = Math.max(0, Math.min(1, (svgX - LATENCY_PAD_X) / (LATENCY_VB_W - LATENCY_PAD_X * 2)));
             setHoverIdx(Math.round(frac * (samples.length - 1)));
           }}
         >
           {samples.length >= 2 ? (
-            <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-full w-full">
+            <svg ref={svgRef} viewBox={`0 0 ${LATENCY_VB_W} ${LATENCY_VB_H}`} preserveAspectRatio="none" className="h-full w-full">
               <defs>
-                <linearGradient id="shield-latency-fill" x1="0" y1="0" x2="0" y2="1">
+                <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor={accentColor} stopOpacity="0.26" />
                   <stop offset="100%" stopColor={accentColor} stopOpacity="0" />
                 </linearGradient>
               </defs>
-              <path d={areaPath} fill="url(#shield-latency-fill)" />
-              {metrics.warm_rtt_ms !== null && (
+              <path d={chartGeom.areaPath} fill={`url(#${gradId})`} />
+              {chartGeom.warmY !== null && (
                 <line
                   x1={8}
-                  x2={w - 8}
-                  y1={yOf(metrics.warm_rtt_ms)}
-                  y2={yOf(metrics.warm_rtt_ms)}
+                  x2={LATENCY_VB_W - 8}
+                  y1={chartGeom.warmY}
+                  y2={chartGeom.warmY}
                   stroke="var(--subtle-label)"
                   strokeOpacity="0.45"
                   strokeDasharray="3 4"
                 />
               )}
-              <path d={curvePath} fill="none" stroke={accentColor} strokeWidth="2.2" strokeLinecap="round" />
+              <path d={chartGeom.curvePath} fill="none" stroke={accentColor} strokeWidth="2.2" strokeLinecap="round" />
               {activePt && (
                 <>
                   {hoverIdx !== null && (
@@ -185,7 +141,7 @@ export function ShieldLatencyAreaCard({ metrics }: { metrics: ApiLatencyMetrics 
                       x1={activePt.x}
                       x2={activePt.x}
                       y1={6}
-                      y2={h - 6}
+                      y2={LATENCY_VB_H - 6}
                       stroke={accentColor}
                       strokeOpacity="0.38"
                       strokeDasharray="2 2"
@@ -231,7 +187,7 @@ export function ShieldLatencyAreaCard({ metrics }: { metrics: ApiLatencyMetrics 
       </div>
     </ShieldCard>
   );
-}
+});
 
 interface FraudBarEntry {
   id: string;
