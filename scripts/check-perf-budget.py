@@ -21,7 +21,12 @@ def _load_budget() -> dict:
 
 def check_assets(budget: dict, failures: list[str]) -> None:
     limits = budget["assets"]
-    guardian_bytes = sum((ROOT / f"assets/guardian/scene-{i}.jpg").stat().st_size for i in range(1, 10))
+    guardian_paths = [ROOT / f"assets/guardian/scene-{i}.jpg" for i in range(1, 10)]
+    missing = [p.name for p in guardian_paths if not p.is_file()]
+    if missing:
+        failures.append(f"[PERF_BUDGET] Missing guardian artwork files: {', '.join(missing)}")
+        return
+    guardian_bytes = sum(p.stat().st_size for p in guardian_paths)
     guardian_kb = guardian_bytes / 1024.0
     if guardian_kb > limits["guardian_assets_total_kb"]:
         failures.append(
@@ -55,12 +60,13 @@ def check_frontend(budget: dict, failures: list[str]) -> None:
         return
 
     all_js = sorted(assets_dir.glob("*.js"))
+    all_css = sorted(assets_dir.glob("*.css"))
     entry_raw = entry_js[0].read_bytes()
     entry_raw_kb = len(entry_raw) / 1024.0
     entry_gz_kb = len(gzip.compress(entry_raw, compresslevel=9)) / 1024.0
     total_js_kb = sum(p.stat().st_size for p in all_js) / 1024.0
     total_js_gz_kb = sum(len(gzip.compress(p.read_bytes(), compresslevel=9)) for p in all_js) / 1024.0
-    css_gz_kb = len(gzip.compress(entry_css[0].read_bytes(), compresslevel=9)) / 1024.0
+    css_gz_kb = sum(len(gzip.compress(p.read_bytes(), compresslevel=9)) for p in all_css) / 1024.0
 
     for label, actual, key in (
         ("Entry JS raw", entry_raw_kb, "entry_js_raw_kb"),

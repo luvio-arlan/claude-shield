@@ -29,7 +29,7 @@ GROUP_ORDER = [
 
 def _prev_tag(exclude_tag: str) -> str:
     proc = subprocess.run(
-        ["git", "tag", "--list", "v*", "--sort=-v:refname"],
+        ["git", "tag", "--merged", "HEAD", "--list", "v*", "--sort=-v:refname"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -66,8 +66,9 @@ def _classify_commit(sha: str, subject: str, buckets: dict[str, list[str]], othe
     if not m:
         other.append(f"- {subject} (`{sha}`)")
         return
-    ctype, scope, desc = m.group("type"), m.group("scope"), m.group("subject")
-    line = f"- **{scope}**: {desc} (`{sha}`)" if scope else f"- {desc} (`{sha}`)"
+    ctype, scope, bang, desc = m.group("type"), m.group("scope"), m.group("bang"), m.group("subject")
+    breaking = "**[BREAKING]** " if bang else ""
+    line = f"- {breaking}**{scope}**: {desc} (`{sha}`)" if scope else f"- {breaking}{desc} (`{sha}`)"
     target = ctype if ctype in buckets else ("chore" if ctype in {"ci", "build", "test", "style"} else None)
     (buckets[target] if target else other).append(line)
 
@@ -97,7 +98,7 @@ def update_changelog(version: str, section_md: str, force: bool = False) -> bool
     if sec_re.search(existing):
         if not force:
             return False
-        updated = sec_re.sub(section_md + "\n", existing, count=1)
+        updated = sec_re.sub(lambda _: section_md + "\n", existing, count=1)
     else:
         first_sec = re.search(r"^## \[", existing, re.M)
         if first_sec:

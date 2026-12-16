@@ -24,6 +24,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 0
 
       - name: Resolve tag & prepare draft release
@@ -36,6 +37,11 @@ jobs:
           TAG="${INPUT_TAG:-${REF_NAME}}"
           if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Invalid release tag: ${TAG}" >&2
+            exit 1
+          fi
+          REPO_VERSION="$(tr -d '[:space:]' < VERSION)"
+          if [[ "${TAG#v}" != "${REPO_VERSION}" ]]; then
+            echo "Tag ${TAG} does not match VERSION (${REPO_VERSION})." >&2
             exit 1
           fi
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
@@ -61,6 +67,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create-draft-release.outputs.tag }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
@@ -103,9 +111,17 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
-          if [[ -z "${CERT_B64}" || -z "${SIGN_ID}" ]]; then
+          if [[ -z "${CERT_B64}" && -z "${SIGN_ID}" ]]; then
+            if [[ -n "${NOTARY_KEY_B64}" || -n "${NOTARY_KEY_ID}" || -n "${NOTARY_ISSUER}" ]]; then
+              echo "Notarization secrets are set without APPLE_DEV_CERT_B64 / APPLE_SIGN_IDENTITY." >&2
+              exit 1
+            fi
             echo "Developer ID secrets not configured; using ad-hoc signing + SHA-256 verification."
             exit 0
+          fi
+          if [[ -z "${CERT_B64}" || -z "${SIGN_ID}" ]]; then
+            echo "Partial Developer ID signing config: both APPLE_DEV_CERT_B64 and APPLE_SIGN_IDENTITY are required." >&2
+            exit 1
           fi
           KEYCHAIN_PATH="${RUNNER_TEMP}/shield-signing.keychain-db"
           KEYCHAIN_PASS="$(uuidgen)"
@@ -119,7 +135,11 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
           rm -f "${CERT_FILE}"
           echo "SHIELD_SIGN_IDENTITY=${SIGN_ID}" >> "${GITHUB_ENV}"
-          if [[ -n "${NOTARY_KEY_B64}" && -n "${NOTARY_KEY_ID}" && -n "${NOTARY_ISSUER}" ]]; then
+          if [[ -n "${NOTARY_KEY_B64}" || -n "${NOTARY_KEY_ID}" || -n "${NOTARY_ISSUER}" ]]; then
+            if [[ -z "${NOTARY_KEY_B64}" || -z "${NOTARY_KEY_ID}" || -z "${NOTARY_ISSUER}" ]]; then
+              echo "Partial notarization config: APPLE_NOTARY_KEY_B64, APPLE_NOTARY_KEY_ID and APPLE_NOTARY_ISSUER_ID are all required." >&2
+              exit 1
+            fi
             KEY_FILE="${RUNNER_TEMP}/notary-key.p8"
             printf '%s' "${NOTARY_KEY_B64}" | base64 --decode > "${KEY_FILE}"
             xcrun notarytool store-credentials "shield-ci-notary" \
@@ -151,7 +171,7 @@ jobs:
           VER_OUT="$("${APP_BUNDLE}/Contents/MacOS/claude-shield-core" --version)"
           echo "Packaged core version: ${VER_OUT}"
           EXPECTED="${TAG#v}"
-          echo "${VER_OUT}" | grep -q "${EXPECTED}"
+          echo "${VER_OUT}" | grep -Fq "${EXPECTED}"
 
       - name: Upload macOS Workflow Artifacts
         uses: actions/upload-artifact@v4
@@ -186,6 +206,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create-draft-release.outputs.tag }}
 
       - name: Exclude build directories from Windows Defender (runner-only)
         shell: pwsh
@@ -244,6 +266,11 @@ jobs:
 
       - name: Build NSIS Setup.exe & Portable ZIP
         shell: pwsh
+        env:
+          WINDOWS_SIGN_THUMBPRINT: ${{ secrets.WINDOWS_SIGN_THUMBPRINT }}
+          WINDOWS_SIGN_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGN_TIMESTAMP_URL }}
+          WINDOWS_AZURE_SIGN_METADATA: ${{ secrets.WINDOWS_AZURE_SIGN_METADATA }}
+          WINDOWS_AZURE_SIGN_DLIB: ${{ secrets.WINDOWS_AZURE_SIGN_DLIB }}
         run: ./windows/installer/build-release.ps1 -SkipFrontendBuild
 
       - name: Live Windows E2E Smoke Test (Install, WFP, Gate, Aegis, Upgrade, Uninstall)
@@ -268,8 +295,8 @@ jobs:
           TAG: ${{ needs.create-draft-release.outputs.tag }}
         run: |
           $files = @(
-            Get-ChildItem -Path 'dist' -Filter 'Claude-Shield-v*-Windows-x64-Setup.exe' | Select-Object -ExpandProperty FullName
-            Get-ChildItem -Path 'dist' -Filter 'Claude-Shield-v*-Windows-x64.zip' | Select-Object -ExpandProperty FullName
+            (Resolve-Path "dist/Claude-Shield-$($env:TAG)-Windows-x64-Setup.exe").Path
+            (Resolve-Path "dist/Claude-Shield-$($env:TAG)-Windows-x64.zip").Path
             (Resolve-Path 'dist/SHA256SUMS-Windows.txt').Path
           )
           if ($files.Count -ne 3) {
@@ -293,9 +320,16 @@ jobs:
           ASSETS="$(gh release view "${TAG}" --json assets --jq '.assets[].name')"
           echo "Attached assets:"
           echo "${ASSETS}"
-          for required in "SHA256SUMS.txt" "SHA256SUMS-Windows.txt" ".dmg" "-macOS-" ".zip" "-Windows-x64-Setup.exe"; do
-            if ! echo "${ASSETS}" | grep -q -- "${required}"; then
-              echo "Missing expected asset matching '${required}' in release ${TAG}." >&2
+          TAG_ESC="${TAG//./\\.}"
+          for pattern in \
+            '^SHA256SUMS\.txt$' \
+            '^SHA256SUMS-Windows\.txt$' \
+            "^Claude-Shield-${TAG_ESC}-macOS-.*\\.dmg$" \
+            "^Claude-Shield-${TAG_ESC}-macOS-.*\\.zip$" \
+            "^Claude-Shield-${TAG_ESC}-Windows-x64-Setup\\.exe$" \
+            "^Claude-Shield-${TAG_ESC}-Windows-x64\\.zip$"; do
+            if ! echo "${ASSETS}" | grep -Eq "${pattern}"; then
+              echo "Missing expected asset matching '${pattern}' in release ${TAG}." >&2
               exit 1
             fi
           done
