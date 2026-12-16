@@ -124,7 +124,7 @@ struct GuardianHeroBanner: View {
             onOpenGallery()
         } label: {
             HStack(spacing: 8) {
-                GuardianCardArtworkLayer(level: wornEdition.level)
+                GuardianCardArtworkLayer(level: wornEdition.level, tier: .thumbnail)
                     .frame(width: 28, height: 18)
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     .overlay(

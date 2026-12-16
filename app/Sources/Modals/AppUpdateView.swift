@@ -194,7 +194,10 @@ struct AppUpdateView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { entered.value = true }
-        .onDisappear { entered.value = false }
+        .onDisappear {
+            entered.value = false
+            if isPreview { overlay.stopPreview() }
+        }
     }
 
     private var ambientGlowLayer: some View {
@@ -258,10 +261,12 @@ struct AppUpdateView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(ShieldTonalPressStyle())
+                .keyboardShortcut(.cancelAction)
                 .onHover { h in withAnimation(ShieldMotion.hoverEase) { bgBtnHover.value = h } }
                 .help("收起更新页面，下载与安装将在后台继续")
             } else {
                 ShieldCloseButton(size: 30, helpText: isPreview ? "退出预览" : "关闭", palette: palette, action: onDismiss)
+                    .keyboardShortcut(.cancelAction)
             }
         }
         .padding(.horizontal, 26)

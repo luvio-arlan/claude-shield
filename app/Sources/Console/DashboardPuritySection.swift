@@ -164,8 +164,20 @@ extension ShieldDashboardView {
                         .shieldGlassCard(radius: 14, shadowRadius: 5, shadowY: 1.5, palette: palette)
                     }
                 }
+            } else if vm.isAuditing {
+                ShieldPuritySkeleton(isActive: vm.isDashboardVisible, palette: palette)
             } else {
-                ShieldPuritySkeleton(palette: palette)
+                ShieldCard(palette: palette, padding: 24, radius: ShieldRadius.card) {
+                    ShieldEmptyState(
+                        icon: "sparkle.magnifyingglass",
+                        title: "暂未获取网络体检报告",
+                        detail: "请确认本地代理已开启，点击下方按钮立即检测多源 IP 纯净度、DNS 与 IPv6 防泄露状态。",
+                        actionTitle: "立即开始体检",
+                        palette: palette
+                    ) {
+                        vm.runFullCheckup()
+                    }
+                }
             }
         }
     }

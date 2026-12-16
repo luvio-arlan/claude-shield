@@ -414,17 +414,18 @@ struct ShieldBarListCard: View {
 
 /// BoardUI skeleton placeholder matching the Purity dashboard while deep inspection runs.
 struct ShieldPuritySkeleton: View {
+    var isActive: Bool = true
     let palette: ShieldPalette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             ShieldCard(palette: palette) {
                 HStack(spacing: 20) {
-                    ShieldSkeleton(height: 82, radius: 41, palette: palette).frame(width: 82)
+                    ShieldSkeleton(height: 82, radius: 41, isActive: isActive, palette: palette).frame(width: 82)
                     VStack(alignment: .leading, spacing: 10) {
-                        ShieldSkeleton(height: 18, radius: 6, palette: palette).frame(width: 220)
-                        ShieldSkeleton(height: 13, radius: 5, palette: palette).frame(width: 320)
-                        ShieldSkeleton(height: 12, radius: 5, palette: palette).frame(width: 260)
+                        ShieldSkeleton(height: 18, radius: 6, isActive: isActive, palette: palette).frame(width: 220)
+                        ShieldSkeleton(height: 13, radius: 5, isActive: isActive, palette: palette).frame(width: 320)
+                        ShieldSkeleton(height: 12, radius: 5, isActive: isActive, palette: palette).frame(width: 260)
                     }
                     Spacer()
                 }
@@ -433,18 +434,18 @@ struct ShieldPuritySkeleton: View {
                 ForEach(0..<3, id: \.self) { _ in
                     ShieldCard(palette: palette, padding: 16, radius: 14) {
                         VStack(alignment: .leading, spacing: 8) {
-                            ShieldSkeleton(height: 12, radius: 5, palette: palette).frame(width: 84)
-                            ShieldSkeleton(height: 18, radius: 6, palette: palette).frame(width: 110)
-                            ShieldSkeleton(height: 11, radius: 5, palette: palette)
+                            ShieldSkeleton(height: 12, radius: 5, isActive: isActive, palette: palette).frame(width: 84)
+                            ShieldSkeleton(height: 18, radius: 6, isActive: isActive, palette: palette).frame(width: 110)
+                            ShieldSkeleton(height: 11, radius: 5, isActive: isActive, palette: palette)
                         }
                     }
                 }
             }
             ShieldCard(palette: palette, padding: 20) {
                 VStack(alignment: .leading, spacing: 10) {
-                    ShieldSkeleton(height: 16, radius: 6, palette: palette).frame(width: 160)
+                    ShieldSkeleton(height: 16, radius: 6, isActive: isActive, palette: palette).frame(width: 160)
                     ForEach(0..<4, id: \.self) { _ in
-                        ShieldSkeleton(height: 34, radius: 8, palette: palette)
+                        ShieldSkeleton(height: 34, radius: 8, isActive: isActive, palette: palette)
                     }
                 }
             }

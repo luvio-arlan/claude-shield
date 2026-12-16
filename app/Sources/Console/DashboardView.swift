@@ -7,7 +7,6 @@ struct ShieldDashboardView: View {
     @ObservedObject var state: SetupWizardState
     @ObservedObject var vm: ShieldViewModel
     @ObservedObject var events = ShieldEventsStore.shared
-    @ObservedObject var serialStore = GuardianSerialStore.shared
     @ObservedObject var nodeSwitcher = MihomoNodeSwitcher.shared
     @ObservedObject var soundEngine = ShieldSoundEngine.shared
     @ObservedObject var glass = ShieldGlassAppearance.shared
@@ -154,11 +153,17 @@ struct ShieldDashboardView: View {
             if nav.selectedSection == .purity && (vm.purity == nil || vm.purity?.needsRecoveryRefresh(against: vm.snapshot) == true) {
                 vm.refreshPurity(silent: true)
             }
+            if nav.selectedSection == .spaces {
+                nodeSwitcher.refreshSelectorGroups()
+            }
             vm.checkForUpdatesIfStale(minInterval: ShieldViewModel.settingsOpenRecheckInterval)
             if nav.selectedSection == .settings {
                 vm.refreshPatrolPermissionStatus()
             }
             vm.refreshProtectionStatus()
+        }
+        .onChange(of: vm.snapshot.defenses) { _ in
+            state.syncFromSnapshot(vm.snapshot)
         }
         .onChange(of: nav.selectedSection) { newSection in
             if newSection == .purity && (vm.purity == nil || vm.purity?.needsRecoveryRefresh(against: vm.snapshot) == true) {
@@ -428,7 +433,12 @@ struct ShieldDashboardView: View {
                                     store: events,
                                     holderLabel: vm.profileStore?.activeProfile?.name ?? "主力身份",
                                     wide: contentWidth >= 664,
-                                    contentWidth: contentWidth,
+                                    spacious: contentWidth >= 820,
+                                    isModalBlocked: phoneCheckOpen.value
+                                        || spaceEditorMode.value != nil
+                                        || purifyingProfile.value != nil
+                                        || updateOverlay.isPresented
+                                        || state.showOnboarding,
                                     palette: palette
                                 )
                             case .settings:
@@ -445,6 +455,12 @@ struct ShieldDashboardView: View {
                 }
             }
 
+            toastOverlay
+        }
+    }
+
+    private var toastOverlay: some View {
+        Group {
             if let toast = vm.toastMessage {
                 let isWarn = toast.contains("失败") || toast.contains("异常") || toast.contains("取消") || toast.contains("仍为") || toast.contains("暂未")
                 ShieldToastBanner(

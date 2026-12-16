@@ -161,6 +161,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
     private var watchers: [VnodeWatcher] = []
     private var controllerTimer: DispatchSourceTimer?
     private var isPollingController = false
+    private var pollGeneration: UInt64 = 0
     private var lastControllerFingerprint: String?
     private var lastConfigDigest: (UInt64, Int)?
     private var lastSelections: [String: String]?
@@ -203,6 +204,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
                 ("\(home)/.config/mihomo", 0.20),
                 ("\(home)/.config/mihomo/config.yaml", 0.15),
                 ("\(home)/.config/mihomo/cache.db", 0.15),
+                ("\(home)/.config/clash", 0.20),
                 ("\(home)/.config/clash/config.yaml", 0.15),
             ]
 
@@ -211,10 +213,13 @@ final class MihomoEventMonitor: @unchecked Sendable {
                 let label = URL(fileURLWithPath: targetPath).lastPathComponent
                 let watcher = VnodeWatcher(path: targetPath, debounceInterval: debounce, queue: queue) { [weak self] in
                     guard let self, self.isActive, !self.isPaused else { return }
+                    let wasUnavailable = !self.controllerAvailable || self.consecutiveControllerFailures > 0
                     self.consecutiveControllerFailures = 0
                     self.refreshControllerDiscoveryLocked()
-                    self.startControllerLoopLocked()
-                    // One read decides: a route change trips first; anything else is a plain refresh.
+                    if wasUnavailable || self.controllerTimer == nil {
+                        self.startControllerLoopLocked()
+                    }
+                    // One read decides: a route change trips first; unchanged cache.db writes stay quiet.
                     self.pollLoopbackControllerAsyncLocked(emitChange: false, notifyLabel: "vnode:\(label)")
                 }
                 if watcher.start() {
@@ -232,6 +237,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
             guard let self, self.isActive else { return }
             guard self.isPaused != paused else { return }
             self.isPaused = paused
+            self.pollGeneration &+= 1
             if paused {
                 self.controllerTimer?.cancel()
                 self.controllerTimer = nil
@@ -275,6 +281,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
             self.boundGroup = normalizedGroup
             self.activeTraffic = activeTraffic
             if groupChanged {
+                self.pollGeneration &+= 1
                 self.lastRouteKey = nil
                 self.lastConfigDigest = nil
             }
@@ -287,6 +294,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
     func adoptCurrentRoute(then: @escaping @Sendable () -> Void) {
         queue.async { [weak self] in
             guard let self, self.isActive, self.controllerAvailable else { then(); return }
+            self.pollGeneration &+= 1
             let cfg = Self.parseJSON(Self.getBody("/configs"))
             let selections = CoreWorkerClient.shared.mihomoSelections()
             if let cfg { self.lastRouteKey = Self.routeKey(config: cfg, selections: selections, boundGroup: self.boundGroup) }
@@ -327,6 +335,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
     }
 
     private func stopLocked() {
+        pollGeneration &+= 1
         isActive = false
         isPaused = false
         isWaitingForRecovery = false
@@ -424,6 +433,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
             startControllerLoopLocked()
         }
         isPollingController = true
+        let capturedGen = pollGeneration
         let group = DispatchGroup()
 
         var configBody: String?
@@ -446,10 +456,12 @@ final class MihomoEventMonitor: @unchecked Sendable {
         group.notify(queue: queue) { [weak self] in
             guard let self else { return }
             self.isPollingController = false
-            guard self.isActive, !self.isPaused else { return }
+            // Drop stale in-flight poll results if adoptCurrentRoute / setRouteContext / stop ran concurrently.
+            guard self.isActive, !self.isPaused, self.pollGeneration == capturedGen else { return }
             var routeFired = false
+            var unchangedFastPath = false
             defer {
-                if !routeFired, let notifyLabel { self.onProxyStateChanged?(notifyLabel) }
+                if !routeFired && !unchangedFastPath, let notifyLabel { self.onProxyStateChanged?(notifyLabel) }
             }
 
             guard let rawCfg = configBody else {
@@ -475,6 +487,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
             if self.lastControllerFingerprint != nil,
                let prevCfg = self.lastConfigDigest, prevCfg == cfgDigest,
                self.lastSelections == effectiveSelections {
+                unchangedFastPath = true
                 return
             }
             guard let json = Self.parseJSON(rawCfg) else { return }

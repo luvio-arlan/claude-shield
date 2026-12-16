@@ -218,8 +218,11 @@ struct SpaceEditorSheet: View {
                 presented.value = true
             }
         }
-        .onChange(of: resolvedGroup) { _ in
-            if !isDetecting.value {
+        .onChange(of: resolvedGroup) { nextGroup in
+            // Only invalidate if the user bound a node to a specific group that actually changed away.
+            if !isDetecting.value, draftNode.value != nil,
+               let measuredGrp = measuredBinding.value?.group,
+               measuredGrp != nextGroup {
                 invalidateMeasurement()
             }
         }
@@ -576,7 +579,7 @@ struct SpaceEditorSheet: View {
 
             if showAdvanced.value {
                 VStack(alignment: .leading, spacing: 12) {
-                    if !availableNodes.isEmpty {
+                    if !nodeSwitcher.selectorGroups.isEmpty {
                         HStack(spacing: 12) {
                             Text("本地代理端口")
                                 .font(ShieldType.captionSemibold)

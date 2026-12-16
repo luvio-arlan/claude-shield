@@ -7,9 +7,13 @@ struct GuardianCardSheen: View {
     let hovering: Bool
     let animate: Bool
 
+    private var isTimeDriven: Bool {
+        level != 4 && level != 7
+    }
+
     var body: some View {
         Group {
-            if animate {
+            if animate && isTimeDriven {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tl in
                     let t = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600)
                     Canvas { ctx, size in draw(ctx: ctx, size: size, t: t) }
@@ -60,6 +64,10 @@ struct GuardianCardSheen: View {
         guard hovering else { return }
         var rng = GuardianSeededRNG(seed: 22)
         let sigma = h * 0.42
+        let inv2Sigma2 = 1.0 / Double(2 * sigma * sigma)
+        var dimBand = Path()
+        var midBand = Path()
+        var brightBand = Path()
         for _ in 0..<44 {
             let x0 = w * (rng.next() * 1.2 - 0.05)
             let speed = 0.55 + rng.next() * 0.5
@@ -67,13 +75,22 @@ struct GuardianCardSheen: View {
             let phase = (Double(y0) + t * Double(speed) * 0.9).truncatingRemainder(dividingBy: 1)
             let y = CGFloat(phase) * (h + 24) - 12
             let x = x0 - (y / h) * 18
-            let d2 = (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y)
-            let lit = 0.06 + 0.55 * CGFloat(exp(-Double(d2 / (2 * sigma * sigma))))
-            var p = Path()
-            p.move(to: CGPoint(x: x, y: y))
-            p.addLine(to: CGPoint(x: x - 4, y: y + 13))
-            g.stroke(p, with: .color(Color(red: 0.86, green: 0.93, blue: 1.0).opacity(lit)), lineWidth: 0.8)
+            let d2 = Double((x - c.x) * (x - c.x) + (y - c.y) * (y - c.y))
+            let lit = 0.06 + 0.55 * exp(-d2 * inv2Sigma2)
+            let start = CGPoint(x: x, y: y)
+            let end = CGPoint(x: x - 4, y: y + 13)
+            if lit < 0.22 {
+                dimBand.move(to: start); dimBand.addLine(to: end)
+            } else if lit < 0.42 {
+                midBand.move(to: start); midBand.addLine(to: end)
+            } else {
+                brightBand.move(to: start); brightBand.addLine(to: end)
+            }
         }
+        let rainColor = Color(red: 0.86, green: 0.93, blue: 1.0)
+        g.stroke(dimBand, with: .color(rainColor.opacity(0.14)), lineWidth: 0.8)
+        g.stroke(midBand, with: .color(rainColor.opacity(0.32)), lineWidth: 0.8)
+        g.stroke(brightBand, with: .color(rainColor.opacity(0.54)), lineWidth: 0.8)
     }
 
     private func driftingFragrance(_ ctx: GraphicsContext, _ size: CGSize, _ t: Double) {
@@ -144,12 +161,14 @@ struct GuardianCardSheen: View {
         let c = cursor(size)
         let silver = Color(red: 0.76, green: 0.88, blue: 1)
         var rng = GuardianSeededRNG(seed: 77)
+        var streaks = Path()
         for _ in 0..<170 {
             let y = rng.next() * size.height
             let x = c.x + (size.height / 2 - y) * 0.4 + (rng.next() - 0.5) * 56
             let width = rng.next() * 95
-            ctx.fill(Path(CGRect(x: x, y: y, width: width, height: 0.5)), with: .color(silver.opacity(k * 0.13)))
+            streaks.addRect(CGRect(x: x, y: y, width: width, height: 0.5))
         }
+        ctx.fill(streaks, with: .color(silver.opacity(k * 0.13)))
         glow(ctx, at: c, radius: size.height * 0.68, color: silver, opacity: k * 0.24)
     }
 
@@ -226,10 +245,14 @@ struct GuardianCardSheen: View {
 }
 
 enum GuardianSceneGeometry {
-    static func goldFlecks(size: CGSize) -> [CGPoint] {
+    private static let normalizedGoldFlecks: [(CGFloat, CGFloat)] = {
         var rng = GuardianSeededRNG(seed: 8)
         return (0..<34).map { _ in
-            CGPoint(x: size.width * (0.40 + rng.next() * 0.60), y: size.height * (0.16 + rng.next() * 0.66))
+            (0.40 + rng.next() * 0.60, 0.16 + rng.next() * 0.66)
         }
+    }()
+
+    static func goldFlecks(size: CGSize) -> [CGPoint] {
+        normalizedGoldFlecks.map { CGPoint(x: size.width * $0.0, y: size.height * $0.1) }
     }
 }

@@ -6,7 +6,8 @@ struct DashboardGallerySection: View {
     @ObservedObject private var wardrobe = GuardianCardWardrobe.shared
     let holderLabel: String
     let wide: Bool
-    var contentWidth: CGFloat = 860
+    var spacious: Bool = true
+    var isModalBlocked: Bool = false
     let palette: ShieldPalette
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -44,10 +45,20 @@ struct DashboardGallerySection: View {
         }
         .onAppear {
             if !store.hasLoaded { store.refreshTimeline() }
-            keyMonitor.start { delta in
-                let next = (activeLevel + (delta < 0 ? 7 : 9)) % 9 + 1
-                selectCard(next)
-            }
+            keyMonitor.isBlocked = isModalBlocked
+            keyMonitor.start(
+                onStep: { delta in
+                    let next = (activeLevel + (delta < 0 ? 7 : 9)) % 9 + 1
+                    selectCard(next)
+                },
+                onFlip: {
+                    ShieldSoundEngine.shared.play(.softTap)
+                    isFlipped.value.toggle()
+                }
+            )
+        }
+        .onChange(of: isModalBlocked) { blocked in
+            keyMonitor.isBlocked = blocked
         }
         .onDisappear {
             keyMonitor.stop()
@@ -56,7 +67,11 @@ struct DashboardGallerySection: View {
     }
 
     private func selectCard(_ level: Int) {
-        isFlipped.value = false
+        if isFlipped.value {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) { isFlipped.value = false }
+        }
         let item = GuardianRankEdition.all[max(0, min(8, level - 1))]
         ShieldSoundEngine.shared.playCardSignature(level: level, unlocked: tier.power >= item.minPower)
         withAnimation(reduceMotion ? nil : ShieldMotion.decelEase) {
@@ -69,7 +84,6 @@ struct DashboardGallerySection: View {
     private var obsidianExhibitionVault: some View {
         let unlocked = tier.power >= edition.minPower
         let wearing = unlocked && wardrobe.isWearing(edition.level, tier: tier)
-        let spacious = contentWidth >= 820
         let cardW: CGFloat = wide ? (spacious ? 388 : 332) : 336
         let hPad: CGFloat = wide ? (spacious ? 30 : 22) : 20
         let vPad: CGFloat = wide ? (spacious ? 28 : 22) : 20
@@ -520,7 +534,7 @@ private struct GalleryRealmThumb: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(LinearGradient(colors: finish.bgGradient, startPoint: .topLeading, endPoint: .bottomTrailing))
-                    GuardianCardArtworkLayer(level: edition.level)
+                    GuardianCardArtworkLayer(level: edition.level, tier: .thumbnail)
                         .saturation(unlocked ? 1.0 : 0.25)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     if !unlocked {
@@ -569,27 +583,45 @@ private struct GalleryRealmThumb: View {
 private final class GalleryArrowKeyMonitor: ObservableObject {
     private var token: Any?
     private var onStep: ((Int) -> Void)?
+    private var onFlip: (() -> Void)?
+    var isBlocked = false
 
-    func start(onStep: @escaping (Int) -> Void) {
+    func start(onStep: @escaping (Int) -> Void, onFlip: @escaping () -> Void) {
         self.onStep = onStep
+        self.onFlip = onFlip
         guard token == nil, !ShieldSnapshot.isRendering else { return }
         token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, !self.isBlocked else { return event }
+            guard let win = event.window, win is ShieldDashboardWindow, win.isKeyWindow else { return event }
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard mods.isEmpty, event.keyCode == 123 || event.keyCode == 124 else { return event }
-            if let responder = NSApp.keyWindow?.firstResponder,
+            guard mods.isEmpty else { return event }
+            if let responder = win.firstResponder,
                responder is NSTextView || responder is NSTextField {
                 return event
             }
-            let step = event.keyCode == 123 ? -1 : 1
-            Task { @MainActor [weak self] in
-                self?.onStep?(step)
+            if event.keyCode == 123 || event.keyCode == 124 {
+                let step = event.keyCode == 123 ? -1 : 1
+                Task { @MainActor [weak self] in
+                    self?.onStep?(step)
+                }
+                return nil
             }
-            return nil
+            if event.keyCode == 49 {
+                if let responder = win.firstResponder, responder is NSControl {
+                    return event
+                }
+                Task { @MainActor [weak self] in
+                    self?.onFlip?()
+                }
+                return nil
+            }
+            return event
         }
     }
 
     func stop() {
         onStep = nil
+        onFlip = nil
         if let token {
             NSEvent.removeMonitor(token)
             self.token = nil

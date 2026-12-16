@@ -62,29 +62,34 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
 
     func stopCardSound() {
         previewGeneration &+= 1
+        activeCardSound?.delegate = nil
         activeCardSound?.stop()
         activeCardSound = nil
     }
 
     func play(_ sound: UISound) {
         guard isEnabled, !ShieldSnapshot.isRendering else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        if (sound == .primaryTap || sound == .softTap), now - lastTapAt < 0.024 {
-            return
+        if sound == .primaryTap || sound == .softTap {
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - lastTapAt < 0.024 { return }
+            lastTapAt = now
         }
-        lastTapAt = now
 
         let key = "ui.\(sound.rawValue)"
         let data = cachedWAV(key: key) { ShieldSoundDSP.synthesizeUI(sound) }
         guard let ns = NSSound(data: data) else { return }
         ns.delegate = self
         ns.volume = Self.uiVolume(for: sound)
-        activeUISounds.append(ns)
-        if activeUISounds.count > 4 {
+        if activeUISounds.count >= 4 {
             let oldest = activeUISounds.removeFirst()
+            oldest.delegate = nil
             oldest.stop()
         }
-        ns.play()
+        if ns.play() {
+            activeUISounds.append(ns)
+        } else {
+            ns.delegate = nil
+        }
     }
 
     /// Play the bespoke Song-Dynasty acoustic signature for Guardian Pass LV.1..LV.9.
@@ -104,7 +109,7 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
             let data = ShieldCardSounds.synthesize(level: clamped, muted: !unlocked)
             await MainActor.run {
                 guard self.previewGeneration == generation, self.isEnabled else { return }
-                self.wavCache[key] = data
+                self.storeWAV(key: key, data: data)
                 self.playCardWAV(data, unlocked: unlocked)
             }
         }
@@ -114,8 +119,11 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
         guard let ns = NSSound(data: data) else { return }
         ns.delegate = self
         ns.volume = unlocked ? 0.66 : 0.42
-        activeCardSound = ns
-        ns.play()
+        if ns.play() {
+            activeCardSound = ns
+        } else {
+            ns.delegate = nil
+        }
     }
 
     func playHook(_ kind: ShieldUISoundKind) {
@@ -137,14 +145,18 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
         }
     }
 
-    private func cachedWAV(key: String, builder: () -> Data) -> Data {
-        if let hit = wavCache[key] { return hit }
+    private func storeWAV(key: String, data: Data) {
         // Hard cap cache at 16 clips (< 650 KB worst case)
-        if wavCache.count >= 16, let firstKey = wavCache.keys.first {
+        if wavCache[key] == nil, wavCache.count >= 16, let firstKey = wavCache.keys.first {
             wavCache.removeValue(forKey: firstKey)
         }
+        wavCache[key] = data
+    }
+
+    private func cachedWAV(key: String, builder: () -> Data) -> Data {
+        if let hit = wavCache[key] { return hit }
         let built = builder()
-        wavCache[key] = built
+        storeWAV(key: key, data: built)
         return built
     }
 

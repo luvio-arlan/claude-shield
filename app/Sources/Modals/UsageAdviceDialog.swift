@@ -425,6 +425,7 @@ struct UsageAdviceDialogView: View {
                     action: onBlockAI
                 )
                 ShieldPrimaryButton(title: "知道了", height: 36, palette: palette, action: onAcknowledge)
+                    .keyboardShortcut(.cancelAction)
             } else {
                 ShieldSecondaryButton(title: "稍后再说", tone: .neutral, height: 36, palette: palette, action: onClose)
                     .keyboardShortcut(.cancelAction)
@@ -558,6 +559,8 @@ final class UsageAdviceWindowController {
         let fitting = host.fittingSize
         let size = NSSize(width: 520, height: max(260, ceil(fitting.height)))
         if !recenter && abs(oldFrame.size.height - size.height) < 1 {
+            // Always restore host.frame after height-10 measurement so the dialog never collapses to 10px.
+            host.frame = NSRect(origin: .zero, size: oldFrame.size)
             return
         }
         panel.setContentSize(size)

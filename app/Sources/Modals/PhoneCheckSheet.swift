@@ -11,37 +11,68 @@ final class PhoneCheckModel: ObservableObject {
     @Published private(set) var isStarting = false
     @Published private(set) var now = Date()
     private var qrForURL: String?
+    private var generation: UInt64 = 0
+    private var isClosed = false
+    private var isPolling = false
+    private nonisolated static let qrContext = CIContext(options: [.useSoftwareRenderer: false])
 
     func start() {
+        isClosed = false
+        isPolling = false
+        generation &+= 1
+        let gen = generation
         isStarting = true
         Task.detached(priority: .userInitiated) {
             let s = CoreWorkerClient.shared.startPhoneCheck()
-            await MainActor.run {
-                self.apply(s)
+            let cg = s?.url.flatMap { Self.qrCGImage(for: $0) }
+            await MainActor.run { [weak self] in
+                guard let self else {
+                    CoreWorkerClient.shared.stopPhoneCheck()
+                    return
+                }
+                if self.isClosed || self.generation != gen {
+                    if self.isClosed { CoreWorkerClient.shared.stopPhoneCheck() }
+                    return
+                }
+                self.apply(s, prebuiltQR: cg)
                 self.isStarting = false
             }
         }
     }
 
     func poll() {
-        guard !isStarting, let phase = session?.phase, phase == "waiting" || phase == "checking" else { return }
+        guard !isClosed, !isStarting, !isPolling,
+              let phase = session?.phase, phase == "waiting" || phase == "checking" else { return }
         if phase == "waiting" {
             now = Date()
         }
+        isPolling = true
+        let gen = generation
+        let cachedURL = qrForURL
         Task.detached(priority: .utility) {
             let s = CoreWorkerClient.shared.phoneCheckStatus()
-            await MainActor.run { self.apply(s) }
+            let cg: CGImage? = (s?.url != nil && s?.url != cachedURL) ? s?.url.flatMap { Self.qrCGImage(for: $0) } : nil
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isPolling = false
+                guard !self.isClosed, self.generation == gen else { return }
+                self.apply(s, prebuiltQR: cg)
+            }
         }
     }
 
     func stop() {
+        isClosed = true
+        generation &+= 1
+        isStarting = false
+        isPolling = false
         CoreWorkerClient.shared.stopPhoneCheck()
     }
 
     /// Show a given state without starting a server (visual checks of each phase).
     func seed(_ s: PhoneCheckSessionModel, now: Date = Date()) {
         self.now = now
-        apply(s)
+        apply(s, prebuiltQR: nil)
     }
 
     /// Seconds left, from the absolute expiry so the countdown stays smooth between polls.
@@ -50,7 +81,7 @@ final class PhoneCheckModel: ObservableObject {
         return max(0, Int(s.expires_at) - Int(now.timeIntervalSince1970))
     }
 
-    private func apply(_ s: PhoneCheckSessionModel?) {
+    private func apply(_ s: PhoneCheckSessionModel?, prebuiltQR: CGImage? = nil) {
         guard let s else {
             session = PhoneCheckSessionModel(phase: "error", url: nil, expires_at: 0, remaining_secs: 0, error: "无法启动手机体检，请重试", result: nil)
             return
@@ -58,17 +89,22 @@ final class PhoneCheckModel: ObservableObject {
         if s != session { session = s }
         if let url = s.url, url != qrForURL {
             qrForURL = url
-            qrImage = Self.qrCode(for: url)
+            if let cg = prebuiltQR ?? Self.qrCGImage(for: url) {
+                qrImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            }
         }
     }
 
-    static func qrCode(for text: String) -> NSImage? {
+    private nonisolated static func qrCGImage(for text: String) -> CGImage? {
         guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
         filter.setValue(Data(text.utf8), forKey: "inputMessage")
         filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 12, y: 12)),
-              let cg = CIContext(options: [.useSoftwareRenderer: false]).createCGImage(output, from: output.extent) else { return nil }
-        // Rasterise once: a lazy NSCIImageRep can draw blank in some SwiftUI render paths.
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 12, y: 12)) else { return nil }
+        return qrContext.createCGImage(output, from: output.extent)
+    }
+
+    static func qrCode(for text: String) -> NSImage? {
+        guard let cg = qrCGImage(for: text) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 }
@@ -99,7 +135,8 @@ struct PhoneCheckSheet: View {
         }
         .onAppear { if autoStart { model.start() } }
         .onDisappear { if autoStart { model.stop() } }
-        .task {
+        .task(id: model.session?.phase) {
+            guard let phase = model.session?.phase, phase == "waiting" || phase == "checking" else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 model.poll()

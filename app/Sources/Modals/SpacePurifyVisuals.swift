@@ -638,6 +638,7 @@ struct PurifyConfirmDialog: View {
                     ShieldPrimaryButton(title: "账号正常，不清理", icon: "checkmark", height: 34, palette: palette) {
                         close(then: onCancel)
                     }
+                    .keyboardShortcut(.cancelAction)
                 }
             }
             .padding(22)

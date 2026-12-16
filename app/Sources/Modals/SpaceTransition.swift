@@ -29,6 +29,9 @@ final class SpaceTransition: ObservableObject {
     private var hud: NSPanel?
     private var hideTask: Task<Void, Never>?
     private var quietTransitionCount = 0
+    private var transitionGeneration: UInt64 = 0
+    private var isFetchingProfiles = false
+    private var pendingMeasure: (port: Int, group: String?, node: String?, editingID: String?, completion: (SpaceExitMeasurementModel?) -> Void)?
 
     var isBusy: Bool { [.entering, .verifying, .returning].contains(phase) }
 
@@ -66,11 +69,13 @@ final class SpaceTransition: ObservableObject {
     }
 
     func enter(id: String, then: Then = .none) {
-        guard !isBusy, !isMeasuring, let vm else { return }
+        guard !isBusy, !isMeasuring, !isFetchingProfiles, let vm else { return }
         guard let store = vm.profileStore else {
+            isFetchingProfiles = true
             Task.detached(priority: .userInitiated) {
                 let fetched = CoreWorkerClient.shared.fetchProfiles()
                 await MainActor.run {
+                    SpaceTransition.shared.isFetchingProfiles = false
                     guard let fetched else {
                         vm.showToast("没有找到这个身份空间，它可能已被删除")
                         return
@@ -90,6 +95,7 @@ final class SpaceTransition: ObservableObject {
             return
         }
         hideTask?.cancel()
+        transitionGeneration &+= 1
         target = space
         fromName = store.activeProfile?.name ?? ""
         fromExpectedIP = store.activeProfile?.expected_ip ?? ""
@@ -124,8 +130,7 @@ final class SpaceTransition: ObservableObject {
         }
         vm?.profileStore = r.store
         if r.stage == "verified" { // already active
-            finish(ok: true, message: r.message, store: r.store)
-            launch(then, verified: false)
+            finish(ok: true, message: r.message, store: r.store, thenLaunch: (then, false))
             return
         }
         phase = .verifying
@@ -144,8 +149,7 @@ final class SpaceTransition: ObservableObject {
 
     private func afterVerify(_ v: SpaceSwitchOutcomeModel?, then: Then) {
         if let v, v.ok, v.stage == "verified", v.store.active_profile_id == target?.id {
-            finish(ok: true, message: v.message, store: v.store)
-            launch(then, verified: true)
+            finish(ok: true, message: v.message, store: v.store, thenLaunch: (then, true))
             return
         }
         let expected = v?.expected_ip ?? target?.expected_ip ?? ""
@@ -166,21 +170,29 @@ final class SpaceTransition: ObservableObject {
         }
     }
 
-    private func finish(ok: Bool, message: String, store: ProfileStoreModel?) {
+    private func finish(ok: Bool, message: String, store: ProfileStoreModel?, thenLaunch: (Then, Bool)? = nil) {
         if let store { vm?.profileStore = store }
+        let gen = transitionGeneration
         phase = ok ? .succeeded : .failed
         detail = message
         let sameExit = !fromExpectedIP.isEmpty && fromExpectedIP != "未配置" && fromExpectedIP == target?.expected_ip
         if ok && !sameExit { vm?.purity = nil }
+        var finished = false
         let complete = { @MainActor in
+            guard !finished else { return }
+            finished = true
             self.endQuietTransition()
+            guard self.transitionGeneration == gen else { return }
+            if let (thenAction, verified) = thenLaunch {
+                self.launch(thenAction, verified: verified)
+            }
             self.vm?.refresh(force: true, mode: .full, resetPool: true)
             if ok { self.vm?.refreshPurity(silent: true) }
             self.reloadVerifiedTimes()
             if ok {
                 self.hideTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 1_600_000_000)
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, SpaceTransition.shared.transitionGeneration == gen else { return }
                     SpaceTransition.shared.dismiss()
                 }
             }
@@ -194,9 +206,15 @@ final class SpaceTransition: ObservableObject {
 
     /// Measure the exit a new space would get (core/src/space_exit.rs). Probing a node on the
     /// shared port pauses the gate for a few seconds, so the radar stays quiet meanwhile.
+    /// If another probe is already running, coalesce to the latest requested target cleanly.
     func measure(port: Int, group: String?, node: String?, editingID: String?, completion: @escaping (SpaceExitMeasurementModel?) -> Void) {
-        guard !isBusy, !isMeasuring else {
+        guard !isBusy else {
             completion(nil)
+            return
+        }
+        if isMeasuring {
+            pendingMeasure?.completion(nil)
+            pendingMeasure = (port, group, node, editingID, completion)
             return
         }
         isMeasuring = true
@@ -209,9 +227,21 @@ final class SpaceTransition: ObservableObject {
                 t.isMeasuring = false
                 if routes {
                     t.endQuietTransition()
-                    t.vm?.refresh(force: true, mode: .full, resetPool: true)
+                    if t.pendingMeasure == nil {
+                        t.vm?.refresh(force: true, mode: .full, resetPool: true)
+                    }
                 }
                 completion(m)
+                if let queued = t.pendingMeasure {
+                    t.pendingMeasure = nil
+                    t.measure(
+                        port: queued.port,
+                        group: queued.group,
+                        node: queued.node,
+                        editingID: queued.editingID,
+                        completion: queued.completion
+                    )
+                }
             }
         }
     }
@@ -223,7 +253,10 @@ final class SpaceTransition: ObservableObject {
 
     func dismiss() {
         hideTask?.cancel()
+        hideTask = nil
         hud?.orderOut(nil)
+        hud?.contentView = nil
+        hud?.close()
         hud = nil
         if !isBusy { phase = .idle }
     }

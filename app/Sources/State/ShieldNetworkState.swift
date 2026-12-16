@@ -89,9 +89,9 @@ extension ShieldViewModel {
     }
 
     func clearNetworkTransitionOnSafe() {
-        liveExit.upstreamFailing = false
+        if liveExit.upstreamFailing { liveExit.upstreamFailing = false }
         consecutiveUnreachableCount = 0
-        isRetryingTransientProbe = false
+        if isRetryingTransientProbe { isRetryingTransientProbe = false }
         persistentUnsafeTicks = 0
         lastBreachNotificationKey = nil
         networkSettlingUntil = .distantPast
@@ -105,7 +105,7 @@ extension ShieldViewModel {
     }
 
     func handleUnsafeTelemetry(_ result: TelemetrySnapshot) {
-        isRetryingTransientProbe = false
+        if isRetryingTransientProbe { isRetryingTransientProbe = false }
         let inGrace = isInNetworkGrace
         let prevPhase = networkPhase
         if !isPathSatisfied {

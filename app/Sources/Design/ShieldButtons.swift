@@ -29,6 +29,7 @@ enum ShieldGlass {
 /// Glass surface for a control. `tint == nil` is clear glass (secondary); a tint is prominent glass (primary).
 struct ShieldLiquidGlass: ViewModifier {
     var tint: Color?
+    var preferLayered: Bool = false
     var hovered: Bool
     var enabled: Bool = true
     var radius: CGFloat = ShieldRadius.control
@@ -46,7 +47,7 @@ struct ShieldLiquidGlass: ViewModifier {
             content.background(shape.fill(tint ?? palette.cardSurface))
                 .overlay(shape.strokeBorder(palette.cardBorder, lineWidth: 0.8))
                 .opacity(enabled ? 1 : 0.45)
-        } else if tint == nil, #available(macOS 26.0, *) {
+        } else if tint == nil, !preferLayered, #available(macOS 26.0, *) {
             // Native clear glass only: tinted system glass washes a dark ink out to grey in inactive
             // windows (white label becomes unreadable), so prominent glass always uses the layered body.
             content
@@ -96,16 +97,26 @@ struct ShieldLiquidGlass: ViewModifier {
                     return
                 }
                 switch phase {
-                case .active(let location): withAnimation(ShieldGlass.pointerSpring) { pointer.value = location }
-                case .ended: withAnimation(ShieldGlass.hoverSpring) { pointer.value = nil }
+                case .active(let location):
+                    if let prev = pointer.value, hypot(location.x - prev.x, location.y - prev.y) < 2.0 { return }
+                    withAnimation(ShieldGlass.pointerSpring) { pointer.value = location }
+                case .ended:
+                    withAnimation(ShieldGlass.hoverSpring) { pointer.value = nil }
                 }
             }
     }
 }
 
 extension View {
-    func shieldLiquidGlass(tint: Color? = nil, hovered: Bool, enabled: Bool = true, radius: CGFloat = ShieldRadius.control, palette: ShieldPalette) -> some View {
-        modifier(ShieldLiquidGlass(tint: tint, hovered: hovered, enabled: enabled, radius: radius, palette: palette))
+    func shieldLiquidGlass(
+        tint: Color? = nil,
+        preferLayered: Bool = false,
+        hovered: Bool,
+        enabled: Bool = true,
+        radius: CGFloat = ShieldRadius.control,
+        palette: ShieldPalette
+    ) -> some View {
+        modifier(ShieldLiquidGlass(tint: tint, preferLayered: preferLayered, hovered: hovered, enabled: enabled, radius: radius, palette: palette))
     }
 }
 
@@ -122,6 +133,7 @@ struct ShieldPrimaryButton: View {
     let palette: ShieldPalette
     let action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var hover = ShieldLocal(false)
 
     var body: some View {
@@ -145,11 +157,11 @@ struct ShieldPrimaryButton: View {
             .padding(.horizontal, 18)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .frame(height: height)
-            .shieldLiquidGlass(tint: palette.primaryCTATint, hovered: hover.value, enabled: isEnabled, palette: palette)
+            .shieldLiquidGlass(tint: palette.primaryCTATint, hovered: hover.value && isEnabled && !isLoading, enabled: isEnabled, palette: palette)
             .contentShape(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous))
         }
         .buttonStyle(ShieldLiquidPressStyle())
-        .onHover { h in withAnimation(ShieldGlass.hoverSpring) { hover.value = h } }
+        .onHover { h in withAnimation(reduceMotion ? nil : ShieldGlass.hoverSpring) { hover.value = h } }
         .disabled(isLoading || !isEnabled)
     }
 }
@@ -166,25 +178,28 @@ struct ShieldSecondaryButton: View {
     let palette: ShieldPalette
     let action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var hover = ShieldLocal(false)
 
     var body: some View {
+        let activeHover = hover.value && isEnabled && !isLoading
         let fg: Color = {
             switch tone {
-            case .danger: return hover.value ? palette.dangerRed : palette.labelColor
-            case .warn: return hover.value ? palette.warnAmber : palette.inkPrimary
+            case .danger: return activeHover ? palette.dangerRed : palette.labelColor
+            case .warn: return activeHover ? palette.warnAmber : palette.inkPrimary
             case .good: return palette.safeGreen
             default: return palette.inkPrimary
             }
         }()
         let tint: Color? = {
             switch tone {
-            case .danger where hover.value: return palette.dangerRed.opacity(palette.isDark ? 0.22 : 0.12)
-            case .warn where hover.value: return palette.warnAmber.opacity(palette.isDark ? 0.22 : 0.12)
-            case .good: return palette.safeGreen.opacity(hover.value ? (palette.isDark ? 0.26 : 0.16) : (palette.isDark ? 0.16 : 0.10))
+            case .danger where activeHover: return palette.dangerRed.opacity(palette.isDark ? 0.22 : 0.12)
+            case .warn where activeHover: return palette.warnAmber.opacity(palette.isDark ? 0.22 : 0.12)
+            case .good: return palette.safeGreen.opacity(activeHover ? (palette.isDark ? 0.26 : 0.16) : (palette.isDark ? 0.16 : 0.10))
             default: return nil
             }
         }()
+        let usesSemanticHoverTint = tone == .danger || tone == .warn || tone == .good
 
         Button {
             ShieldHapticSound.play?(.softTap)
@@ -200,11 +215,11 @@ struct ShieldSecondaryButton: View {
             }
             .foregroundColor(fg.opacity(isEnabled ? 1 : 0.45))
             .padding(.horizontal, 14).frame(maxWidth: fullWidth ? .infinity : nil).frame(height: height)
-            .shieldLiquidGlass(tint: tint, hovered: hover.value, enabled: isEnabled, palette: palette)
+            .shieldLiquidGlass(tint: tint, preferLayered: usesSemanticHoverTint, hovered: activeHover, enabled: isEnabled, palette: palette)
             .contentShape(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous))
         }
         .buttonStyle(ShieldLiquidPressStyle())
-        .onHover { h in withAnimation(ShieldGlass.hoverSpring) { hover.value = h } }
+        .onHover { h in withAnimation(reduceMotion ? nil : ShieldGlass.hoverSpring) { hover.value = h } }
         .disabled(isLoading || !isEnabled)
     }
 }
@@ -219,18 +234,20 @@ struct ShieldGhostButton: View {
     let palette: ShieldPalette
     let action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var hover = ShieldLocal(false)
 
     var body: some View {
+        let activeHover = hover.value && isEnabled
         let fg: Color = {
             switch tone {
-            case .danger: return hover.value ? palette.dangerRed : palette.labelColor
-            case .warn: return hover.value ? palette.warnAmber : palette.labelColor
-            default: return hover.value ? palette.inkPrimary : palette.labelColor
+            case .danger: return activeHover ? palette.dangerRed : palette.labelColor
+            case .warn: return activeHover ? palette.warnAmber : palette.labelColor
+            default: return activeHover ? palette.inkPrimary : palette.labelColor
             }
         }()
         let bg: Color = {
-            guard hover.value else { return .clear }
+            guard activeHover else { return .clear }
             switch tone {
             case .danger: return palette.dangerRed.opacity(palette.isDark ? 0.14 : 0.08)
             case .warn: return palette.warnAmber.opacity(palette.isDark ? 0.14 : 0.08)
@@ -250,7 +267,7 @@ struct ShieldGhostButton: View {
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(ShieldTonalPressStyle())
-        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
+        .onHover { h in withAnimation(reduceMotion ? nil : ShieldMotion.hoverEase) { hover.value = h } }
         .disabled(!isEnabled)
     }
 }

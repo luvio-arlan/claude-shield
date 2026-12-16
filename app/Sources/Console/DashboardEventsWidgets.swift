@@ -22,7 +22,7 @@ struct GuardianRecoveryPurityCard: View {
     }
 
     private var resolvedSpaces: [SpaceDisplayRow] {
-        let lookup = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let lookup = Dictionary(profiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var activeRows: [(id: String, name: String, color: String, count: UInt64)] = []
         var removedCount: UInt64 = 0
 

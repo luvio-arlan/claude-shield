@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var lastStatusState: MenuBarShieldState?
     private var lastStatusText: String?
     private var lastStatusBaseKey: String?
+    private var lastActivationPatrolCheckAt: Date = .distantPast
     private var lastStatusLatencyMs: Int?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -114,10 +115,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.viewModel.refreshSystemURLRouterStatus()
-                self?.viewModel.refreshPatrolPermissionStatus()
-                if self?.viewModel.isDashboardVisible == true {
-                    self?.viewModel.refreshAegisStatus()
+                guard let self else { return }
+                if self.viewModel.isDashboardVisible {
+                    self.viewModel.refreshSystemURLRouterStatus()
+                    self.viewModel.refreshAegisStatus()
+                    if Date().timeIntervalSince(self.lastActivationPatrolCheckAt) >= 20 {
+                        self.lastActivationPatrolCheckAt = Date()
+                        self.viewModel.refreshPatrolPermissionStatus()
+                    }
                 }
             }
         }

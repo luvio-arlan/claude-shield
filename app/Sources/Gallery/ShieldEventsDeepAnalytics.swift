@@ -118,9 +118,11 @@ struct GuardianPeriodDelta: Equatable {
     }
 
     var percentChange: Int? {
-        guard hasBaseline, baselineExpected > 0 else { return nil }
+        guard hasBaseline, baselineExpected.isFinite, baselineExpected > 0 else { return nil }
         let diff = Double(current) - baselineExpected
-        return Int((diff / baselineExpected * 100.0).rounded())
+        let raw = (diff / baselineExpected * 100.0).rounded()
+        guard raw.isFinite else { return nil }
+        return Int(max(-99_999.0, min(99_999.0, raw)))
     }
 
     private var status: (label: String, tone: GuardianDeltaTone)? {
@@ -168,8 +170,9 @@ struct GuardianPeriodDelta: Equatable {
     }
 
     private func referenceLabel(prevStr: String) -> String {
-        let expStr = baselineExpected >= 1.0
-            ? "约 \(Self.fmt(UInt64(baselineExpected.rounded()))) 次"
+        let safeExp = baselineExpected.isFinite ? max(0.0, min(Double(UInt64.max / 2), baselineExpected.rounded())) : 0.0
+        let expStr = safeExp >= 1.0
+            ? "约 \(Self.fmt(UInt64(safeExp))) 次"
             : "不足 1 次，上期共 \(prevStr) 次"
         if scope == .week {
             let fullWeek = currentDays >= 6.95 && previousDays >= 6.95
@@ -178,7 +181,7 @@ struct GuardianPeriodDelta: Equatable {
         if previousDays >= 14.5 {
             return "前 15 天（\(prevStr) 次）"
         }
-        let days = max(1, Int(previousDays.rounded()))
+        let days = previousDays.isFinite ? max(1, Int(min(3650.0, previousDays.rounded()))) : 1
         return "前 \(days) 天同节奏（\(expStr)）"
     }
 

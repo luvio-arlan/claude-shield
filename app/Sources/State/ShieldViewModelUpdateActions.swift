@@ -212,8 +212,13 @@ extension ShieldViewModel {
                     proxyPort: proxyPort,
                     onProgress: { progress in
                         Task { @MainActor in
-                            guard opID == self.updateScheduler.updateOpID, case .downloading = self.updatePhase else { return }
-                            self.updatePhase = .downloading(resolved, progress)
+                            guard opID == self.updateScheduler.updateOpID else { return }
+                            switch self.updatePhase {
+                            case .downloading, .installing:
+                                self.updatePhase = .downloading(resolved, progress)
+                            default:
+                                break
+                            }
                         }
                     },
                     onStage: { stage in

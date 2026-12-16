@@ -122,7 +122,8 @@ extension ShieldViewModel {
         }
         let newErrors = (status.upstream_errors ?? 0) > (prev?.upstream_errors ?? 0)
         let recovered = (prev?.isUpstreamFailing ?? false) && !status.isUpstreamFailing
-        if status.isUpstreamFailing && newErrors { liveExit.upstreamFailing = true }
+        if status.isUpstreamFailing && newErrors && !liveExit.upstreamFailing { liveExit.upstreamFailing = true }
+        if recovered && liveExit.upstreamFailing { liveExit.upstreamFailing = false }
         guard (newErrors && status.isOpen) || recovered else { return }
         // Claude bursts many sockets at once: re-verify at most once per second.
         guard Date().timeIntervalSince(liveExit.lastUpstreamKickAt) >= 1.0 else { return }

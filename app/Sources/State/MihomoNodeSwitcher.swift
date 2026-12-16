@@ -47,7 +47,7 @@ final class MihomoNodeSwitcher: ObservableObject {
     private static let groupKey = "nodeSwitchPreferredGroup"
     private static let evaluateEvery: TimeInterval = 60
     private static let claudeHosts = ["anthropic.com", "claude.ai", "claude.com"]
-    private static let pseudoKeywords = [
+    private nonisolated static let pseudoKeywords = [
         "剩余流量", "流量剩余", "剩余:", "剩余：", "到期", "过期", "官网", "网址",
         "套餐到期", "重置日", "下次重置", "订阅更新", "订阅地址", "距离下次",
         "expire", "remaining", "reset date", "traffic left"
@@ -138,7 +138,7 @@ final class MihomoNodeSwitcher: ObservableObject {
         return (now, all)
     }
 
-    private static func isPseudoNode(_ name: String, meta: MihomoNodeMeta?) -> Bool {
+    private nonisolated static func isPseudoNode(_ name: String, meta: MihomoNodeMeta?) -> Bool {
         if meta?.isBuiltInNonProxy == true { return true }
         let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lower == "direct" || lower == "reject" || lower == "reject-drop" || lower == "pass" || lower == "compatible" {
@@ -151,24 +151,35 @@ final class MihomoNodeSwitcher: ObservableObject {
         guard !isLoadingGroups else { return }
         isLoadingGroups = true
         Task {
-            defer { isLoadingGroups = false }
-            guard let proxies = await json("/proxies")?["proxies"] as? [String: [String: Any]] else { return }
-            var metaMap: [String: MihomoNodeMeta] = [:]
-            for (name, info) in proxies {
-                let type = (info["type"] as? String) ?? ""
-                let history = info["history"] as? [[String: Any]]
-                let delay = history?.reversed().compactMap { $0["delay"] as? Int }.first(where: { $0 > 0 })
-                metaMap[name] = MihomoNodeMeta(type: type, lastDelayMs: delay)
+            defer { if isLoadingGroups { isLoadingGroups = false } }
+            guard let (_, data) = await request("/proxies") else { return }
+            let parsed = await Task.detached(priority: .utility) { () -> ([String: MihomoNodeMeta], [String], [String: String], [String: [String]])? in
+                guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let proxies = root["proxies"] as? [String: [String: Any]] else { return nil }
+                var metaMap: [String: MihomoNodeMeta] = [:]
+                for (name, info) in proxies {
+                    let type = (info["type"] as? String) ?? ""
+                    let history = info["history"] as? [[String: Any]]
+                    let delay = history?.reversed().compactMap { $0["delay"] as? Int }.first(where: { $0 > 0 })
+                    metaMap[name] = MihomoNodeMeta(type: type, lastDelayMs: delay)
+                }
+                let selectors = proxies.filter { ($0.value["type"] as? String) == "Selector" && $0.key != "GLOBAL" }
+                let groups = selectors.map(\.key).sorted()
+                let current = selectors.compactMapValues { $0["now"] as? String }
+                let nodes = selectors.mapValues { info in
+                    let raw = (info["all"] as? [String]) ?? []
+                    return raw.filter { !Self.isPseudoNode($0, meta: metaMap[$0]) }
+                }
+                return (metaMap, groups, current, nodes)
+            }.value
+            guard let (metaMap, groups, current, nodes) = parsed else { return }
+            if nodeMeta != metaMap { nodeMeta = metaMap }
+            if selectorGroups != groups { selectorGroups = groups }
+            if groupCurrentNode != current { groupCurrentNode = current }
+            if groupNodes != nodes { groupNodes = nodes }
+            if detectedGroup == nil, let g = await discoverGroup(), detectedGroup != g.group {
+                detectedGroup = g.group
             }
-            let selectors = proxies.filter { ($0.value["type"] as? String) == "Selector" && $0.key != "GLOBAL" }
-            nodeMeta = metaMap
-            selectorGroups = selectors.map(\.key).sorted()
-            groupCurrentNode = selectors.compactMapValues { $0["now"] as? String }
-            groupNodes = selectors.mapValues { info in
-                let raw = (info["all"] as? [String]) ?? []
-                return raw.filter { !Self.isPseudoNode($0, meta: metaMap[$0]) }
-            }
-            if detectedGroup == nil, let g = await discoverGroup() { detectedGroup = g.group }
         }
     }
 
@@ -299,8 +310,16 @@ final class MihomoNodeSwitcher: ObservableObject {
         vm?.showToast(announce)
         let body = try? JSONSerialization.data(withJSONObject: ["name": to])
         let put = await request("/proxies/\(Self.encode(group))", method: "PUT", body: body)
+        var putOK = put.map { (200..<300).contains($0.0) } ?? false
+        if putOK, group != "GLOBAL", let mode = (await json("/configs")?["mode"] as? String)?.lowercased(), mode == "global" {
+            let gNode = await request("/proxies/GLOBAL", method: "PUT", body: body)
+            if !(gNode.map { (200..<300).contains($0.0) } ?? false) {
+                let gGroup = await request("/proxies/GLOBAL", method: "PUT", body: try? JSONSerialization.data(withJSONObject: ["name": group]))
+                putOK = gGroup.map { (200..<300).contains($0.0) } ?? false
+            }
+        }
         var result: NodeSwitchOutcomeModel?
-        if let put, (200..<300).contains(put.0) {
+        if putOK {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             result = await Task.detached { CoreWorkerClient.shared.completeNodeSwitch() }.value
         }
@@ -312,6 +331,8 @@ final class MihomoNodeSwitcher: ObservableObject {
             vm?.showToast("\(why)。\(restored?.message ?? "已保持断开，等待出口恢复")")
         } else if let msg = result?.message {
             currentNode = to
+            let freshStore = await Task.detached(priority: .utility) { CoreWorkerClient.shared.fetchProfiles() }.value
+            if let freshStore { vm?.profileStore = freshStore }
             vm?.showToast(msg)
             ShieldEventsStore.notifySystem(title: "Claude Shield 已自动换节点", body: msg)
         }

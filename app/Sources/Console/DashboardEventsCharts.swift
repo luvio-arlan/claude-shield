@@ -324,7 +324,8 @@ struct GuardianTrendAreaChartCard: View {
     }
 
     private func formatTick(_ val: Double) -> String {
-        let v = Int(val.rounded())
+        guard val.isFinite, val >= 0 else { return "0" }
+        let v = Int(min(Double(Int.max / 2), val.rounded()))
         if v >= 1000 {
             let k = Double(v) / 1000.0
             return k.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(k))k" : String(format: "%.1fk", k)

@@ -508,7 +508,7 @@ struct ShieldMeterBar: View {
     var isActive: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var clampedValue: Double { max(0, min(1, value)) }
+    private var clampedValue: Double { value.isFinite ? max(0, min(1, value)) : 0 }
     private var animates: Bool { isActive && !reduceMotion && (shimmer || indeterminate) }
 
     private var fillGradient: LinearGradient {
@@ -654,14 +654,23 @@ struct ShieldOrbitalSpinner: View {
             } else {
                 let angleRad = animates ? (t * (state == .verifying ? 4.4 : 2.95)).truncatingRemainder(dividingBy: .pi * 2) : -Double.pi * 0.48
                 let sweep: Double = state == .verifying ? 0.68 : 0.54
-                let steps = 28
-                for i in 0..<steps {
-                    let a0 = angleRad - (1.0 - Double(i) / Double(steps)) * sweep * .pi * 2
-                    let a1 = angleRad - (1.0 - Double(i + 1) / Double(steps)) * sweep * .pi * 2
-                    var seg = Path()
-                    seg.addArc(center: c, radius: radius, startAngle: .radians(a0), endAngle: .radians(a1), clockwise: false)
-                    ctx.stroke(seg, with: .color(accent.opacity(pow(Double(i + 1) / Double(steps), 1.55))), style: StrokeStyle(lineWidth: lineW, lineCap: i == steps - 1 ? .round : .butt))
-                }
+                let startRad = angleRad - sweep * .pi * 2
+                var arc = Path()
+                arc.addArc(center: c, radius: radius, startAngle: .radians(startRad), endAngle: .radians(angleRad), clockwise: false)
+                ctx.stroke(
+                    arc,
+                    with: .conicGradient(
+                        Gradient(stops: [
+                            .init(color: accent.opacity(0.0), location: 0.0),
+                            .init(color: accent.opacity(0.32), location: sweep * 0.45),
+                            .init(color: accent.opacity(1.0), location: sweep),
+                            .init(color: accent.opacity(0.0), location: min(1.0, sweep + 0.01))
+                        ]),
+                        center: c,
+                        angle: .radians(startRad)
+                    ),
+                    style: StrokeStyle(lineWidth: lineW, lineCap: .round)
+                )
                 let head = CGPoint(x: c.x + CGFloat(cos(angleRad)) * radius, y: c.y + CGFloat(sin(angleRad)) * radius)
                 let dotR = lineW * 0.52
                 ctx.fill(Path(ellipseIn: CGRect(x: head.x - dotR, y: head.y - dotR, width: dotR * 2, height: dotR * 2)), with: .color(palette.updateShimmerHighlight.opacity(palette.isDark ? 0.45 : 0.25)))
@@ -717,6 +726,7 @@ struct ShieldShimmerText: View {
 struct ShieldSkeleton: View {
     var height: CGFloat = 14
     var radius: CGFloat = 6
+    var isActive: Bool = true
     let palette: ShieldPalette
 
     @StateObject private var bright = ShieldLocal(false)
@@ -735,11 +745,14 @@ struct ShieldSkeleton: View {
             .opacity(bright.value ? 0.92 : 0.48)
             .frame(height: height)
             .animation(
-                !reduceMotion && bright.value ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true) : nil,
+                !reduceMotion && isActive && bright.value ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true) : nil,
                 value: bright.value
             )
-            .task {
-                guard !reduceMotion else { return }
+            .task(id: isActive) {
+                guard isActive, !reduceMotion else {
+                    stop()
+                    return
+                }
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 guard !Task.isCancelled else { return }
                 bright.value = true

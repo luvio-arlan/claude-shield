@@ -66,7 +66,8 @@ extension ShieldDashboardView {
                             .textSelection(.enabled)
 
                         if let colo = vm.snapshot.claude_edge.colo, !colo.isEmpty {
-                            Text("Cloudflare \(colo)\(vm.snapshot.claude_edge.loc.map { " · \($0)" } ?? "")")
+                            let locPart = vm.snapshot.claude_edge.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+                            Text("Cloudflare \(colo)\(locPart)")
                                 .font(ShieldType.monoCaption)
                                 .foregroundColor(labelColor)
                         }
@@ -179,10 +180,12 @@ extension ShieldDashboardView {
 
             // Dual-Channel Exit Cards
             LazyVGrid(columns: twoEqualCols, spacing: 14) {
+                let proxyLoc = vm.snapshot.claude_edge.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+                let tunLoc = vm.snapshot.tun.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
                 dashboardTunnelCard(
                     title: "代理出口 :\(String(vm.snapshot.proxy_port))",
                     ip: vm.snapshot.proxy.ip,
-                    subtitle: vm.snapshot.claude_edge.colo.map { "Cloudflare \($0) · \(vm.snapshot.claude_edge.loc ?? "")" } ?? "检测中…",
+                    subtitle: vm.snapshot.claude_edge.colo.flatMap { $0.isEmpty ? nil : "Cloudflare \($0)\(proxyLoc)" } ?? "检测中…",
                     latency: vm.snapshot.proxy.latency_ms,
                     ok: vm.snapshot.proxyOK,
                     icon: "arrow.triangle.branch"
@@ -190,7 +193,7 @@ extension ShieldDashboardView {
                 dashboardTunnelCard(
                     title: "系统全局出口",
                     ip: vm.snapshot.tun.ip,
-                    subtitle: vm.snapshot.tun.colo.map { "Cloudflare \($0) · \(vm.snapshot.tun.loc ?? "")" } ?? "检测中…",
+                    subtitle: vm.snapshot.tun.colo.flatMap { $0.isEmpty ? nil : "Cloudflare \($0)\(tunLoc)" } ?? "检测中…",
                     latency: vm.snapshot.tun.latency_ms,
                     ok: vm.snapshot.tunOK,
                     icon: "shield.lefthalf.filled"
@@ -377,6 +380,8 @@ extension ShieldDashboardView {
                 Text(ip)
                     .font(.system(size: 16.5, weight: .bold, design: .monospaced))
                     .foregroundColor(inkPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .textSelection(.enabled)
             }
 

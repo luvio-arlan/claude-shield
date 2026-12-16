@@ -5,11 +5,13 @@ import SwiftUI
 
 extension ShieldPopoverView {
     var networkTelemetryRow: some View {
-        HStack(spacing: 8) {
+        let proxyLoc = vm.snapshot.claude_edge.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+        let tunLoc = vm.snapshot.tun.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+        return HStack(spacing: 8) {
             tunnelCard(
                 title: "代理出口 :\(String(vm.snapshot.proxy_port))",
                 ip: vm.snapshot.proxy.ip,
-                subtitle: vm.snapshot.claude_edge.colo.map { "机房 \($0) · \(vm.snapshot.claude_edge.loc ?? "")" },
+                subtitle: vm.snapshot.claude_edge.colo.flatMap { $0.isEmpty ? nil : "机房 \($0)\(proxyLoc)" },
                 latency: vm.snapshot.proxy.latency_ms,
                 ok: vm.snapshot.proxyOK,
                 icon: "arrow.triangle.branch"
@@ -17,7 +19,7 @@ extension ShieldPopoverView {
             tunnelCard(
                 title: "系统全局出口",
                 ip: vm.snapshot.tun.ip,
-                subtitle: vm.snapshot.tun.colo.map { "机房 \($0) · \(vm.snapshot.tun.loc ?? "")" },
+                subtitle: vm.snapshot.tun.colo.flatMap { $0.isEmpty ? nil : "机房 \($0)\(tunLoc)" },
                 latency: vm.snapshot.tun.latency_ms,
                 ok: vm.snapshot.tunOK,
                 icon: "shield.lefthalf.filled"
@@ -344,10 +346,19 @@ extension ShieldPopoverView {
                 }
             } else {
                 VStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("正在执行多源 IP 纯净度与防泄露体检…")
-                        .font(ShieldType.caption2Medium)
-                        .foregroundColor(labelColor)
+                    if vm.isAuditing {
+                        ProgressView().controlSize(.small)
+                        Text("正在执行多源 IP 纯净度与防泄露体检…")
+                            .font(ShieldType.caption2Medium)
+                            .foregroundColor(labelColor)
+                    } else {
+                        Image(systemName: "sparkle.magnifyingglass")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(labelColor)
+                        Text("暂未获取体检报告，点击下方按钮立即检测")
+                            .font(ShieldType.caption2Medium)
+                            .foregroundColor(labelColor)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))

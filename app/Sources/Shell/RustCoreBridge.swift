@@ -291,7 +291,7 @@ enum RustCoreBridge {
         proc.standardError = errPipe
         do {
             try proc.run()
-            inPipe.fileHandleForWriting.write(Data(appleScript.utf8))
+            try inPipe.fileHandleForWriting.write(contentsOf: Data(appleScript.utf8))
             try? inPipe.fileHandleForWriting.close()
             var outData = Data()
             var errData = Data()

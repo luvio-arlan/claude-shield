@@ -680,7 +680,7 @@ final class ShieldViewModel: ObservableObject {
                     )
                     return
                 }
-                self.isRefreshing = false
+                if self.isRefreshing { self.isRefreshing = false }
                 self.applyTelemetryResult(result, startedAt: startedAt, skippedApi: skipApi)
             }
         }
@@ -724,7 +724,7 @@ final class ShieldViewModel: ObservableObject {
             return
         }
         if spaceTransitionActive || MihomoNodeSwitcher.shared.isSwitching {
-            self.isRetryingTransientProbe = false
+            if self.isRetryingTransientProbe { self.isRetryingTransientProbe = false }
             self.onStatusChange?(result, self.purity)
             self.rescheduleTimer()
         }
@@ -733,7 +733,7 @@ final class ShieldViewModel: ObservableObject {
 
         if self.autoKillOnBreach {
             self.handleUnsafeTelemetry(result)
-        } else {
+        } else if self.isRetryingTransientProbe {
             self.isRetryingTransientProbe = false
         }
         self.onStatusChange?(result, self.purity)
@@ -759,7 +759,7 @@ final class ShieldViewModel: ObservableObject {
 }
 
 extension TelemetrySnapshot {
-    /// Ignores `checked_at` (never rendered) so steady 3–6s probes do not force full Console redraws.
+    /// Ignores `checked_at` and sub-stale `sample_age_secs` ticks so steady 3–6s probes never force full Console redraws.
     func differsVisually(from other: TelemetrySnapshot) -> Bool {
         expected_ip != other.expected_ip
             || proxy_port != other.proxy_port
@@ -769,7 +769,14 @@ extension TelemetrySnapshot {
             || proxy != other.proxy
             || tun != other.tun
             || claude_edge != other.claude_edge
-            || api_latency != other.api_latency
+            || api_latency.warm_rtt_ms != other.api_latency.warm_rtt_ms
+            || api_latency.cold_connect_ms != other.api_latency.cold_connect_ms
+            || api_latency.jitter_ms != other.api_latency.jitter_ms
+            || api_latency.status_code != other.api_latency.status_code
+            || api_latency.p95_rtt_ms != other.api_latency.p95_rtt_ms
+            || api_latency.isStale != other.api_latency.isStale
+            || api_latency.recent_rtts != other.api_latency.recent_rtts
+            || api_latency.grade != other.api_latency.grade
             || defenses != other.defenses
     }
 }

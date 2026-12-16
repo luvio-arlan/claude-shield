@@ -105,17 +105,16 @@ private final class DownloadProgressBridge: NSObject, URLSessionDownloadDelegate
     private let stateLock = NSLock()
     private var continuation: CheckedContinuation<URL, Error>?
     private var activeTask: URLSessionDownloadTask?
+    private var lastReportedPct: Double = -1
+    private var lastReportedAt: CFAbsoluteTime = 0
 
     init(onProgress: @escaping @Sendable (Double) -> Void) {
         self.onProgress = onProgress
     }
 
     private func takeContinuationOnce() -> CheckedContinuation<URL, Error>? {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        let cont = continuation
-        continuation = nil
-        activeTask = nil
+        stateLock.lock(); defer { stateLock.unlock() }
+        let cont = continuation; continuation = nil; activeTask = nil
         return cont
     }
 
@@ -137,16 +136,22 @@ private final class DownloadProgressBridge: NSObject, URLSessionDownloadDelegate
                 task.resume()
             }
         } onCancel: {
-            self.stateLock.lock()
-            let task = self.activeTask
-            self.stateLock.unlock()
+            self.stateLock.lock(); let task = self.activeTask; self.stateLock.unlock()
             task?.cancel()
         }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard totalBytesExpectedToWrite > 0 else { return }
-        onProgress(min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))))
+        let pct = min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+        let now = CFAbsoluteTimeGetCurrent()
+        let shouldEmit: Bool = stateLock.withLock {
+            let clamped = max(lastReportedPct, pct)
+            if clamped < 1.0 && (clamped - lastReportedPct < 0.005) && (now - lastReportedAt < 0.05) { return false }
+            lastReportedPct = clamped; lastReportedAt = now
+            return true
+        }
+        if shouldEmit { onProgress(pct) }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {

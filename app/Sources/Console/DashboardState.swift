@@ -344,6 +344,8 @@ final class ShieldDashboardWindow: NSWindow {
     var onZoomStep: ((Int) -> Void)?
     var onResetDefaultSize: (() -> Void)?
     var onCloseToMenuBar: (() -> Void)?
+    var onSelectSection: ((ShieldDashboardSection) -> Void)?
+    var onRefreshActive: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -359,21 +361,21 @@ final class ShieldDashboardWindow: NSWindow {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
         if mods == .command {
+            let sectionMap: [String: ShieldDashboardSection] = [
+                "1": .radar, "2": .spaces, "3": .browser, "4": .purity,
+                "5": .events, "6": .gallery, "7": .settings, ",": .settings
+            ]
+            if let sec = sectionMap[chars] {
+                onSelectSection?(sec)
+                return true
+            }
             switch chars {
-            case "w":
-                onCloseToMenuBar?()
-                return true
-            case "=", "+":
-                onZoomStep?(1)
-                return true
-            case "-":
-                onZoomStep?(-1)
-                return true
-            case "0":
-                onResetDefaultSize?()
-                return true
-            default:
-                break
+            case "w": onCloseToMenuBar?(); return true
+            case "r": onRefreshActive?(); return true
+            case "=", "+": onZoomStep?(1); return true
+            case "-": onZoomStep?(-1); return true
+            case "0": onResetDefaultSize?(); return true
+            default: break
             }
         } else if mods == [.command, .shift], chars == "+" || chars == "=" {
             onZoomStep?(1)
@@ -423,6 +425,10 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
                 existing.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
             } else if existing.isVisible {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0
+                    existing.animator().alphaValue = 1.0
+                }
                 existing.alphaValue = 1.0
                 existing.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
@@ -501,14 +507,22 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         win.collectionBehavior = [.fullScreenPrimary, .managed]
         win.contentViewController = containerVC
         win.delegate = self
-        win.onZoomStep = { [weak self] delta in
-            self?.stepWindowScale(delta: delta)
+        win.onZoomStep = { [weak self] in self?.stepWindowScale(delta: $0) }
+        win.onResetDefaultSize = { [weak self] in self?.resetWindowToDefaultSize() }
+        win.onCloseToMenuBar = { [weak self] in self?.hideToMenuBar(animated: true) }
+        win.onSelectSection = { [weak self] sec in
+            guard let self, self.wizardState?.showOnboarding != true else { return }
+            withAnimation(ShieldMotion.snappySpring) { self.navState.selectedSection = sec }
         }
-        win.onResetDefaultSize = { [weak self] in
-            self?.resetWindowToDefaultSize()
-        }
-        win.onCloseToMenuBar = { [weak self] in
-            self?.hideToMenuBar(animated: true)
+        win.onRefreshActive = { [weak self] in
+            guard let self, let vm = self.boundViewModel, self.wizardState?.showOnboarding != true else { return }
+            switch self.navState.selectedSection {
+            case .radar: vm.refresh(force: true, mode: .full, userInitiated: true)
+            case .purity: vm.runFullCheckup()
+            case .spaces: vm.refreshProtectionStatus(); MihomoNodeSwitcher.shared.refreshSelectorGroups()
+            case .events, .gallery: ShieldEventsStore.shared.refreshTimeline()
+            case .browser, .settings: vm.refreshProtectionStatus()
+            }
         }
         win.suppressAutoFocusUntil = Date().addingTimeInterval(0.24)
         applyProportionalConstraints(to: win, visibleFrame: screenFrame)
@@ -625,6 +639,7 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         }
         self.wizardState = nil
         boundViewModel?.setDashboardVisible(false)
+        AppUpdateOverlayState.shared.stopPreview()
         ShieldSoundEngine.shared.stopCardSound()
         ShieldSoundEngine.shared.purgeCache()
         GuardianArtworkCache.purge()
@@ -638,12 +653,14 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
             completion?()
             return
         }
-        if win.isMiniaturized || !animated {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if win.isMiniaturized || !animated || reduceMotion {
             isHiding = false
             releaseHiddenWindow(win)
             completion?()
             return
         }
+        guard !isHiding else { return }
 
         isHiding = true
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -745,6 +762,13 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     private func presentSmoothly(_ win: ShieldDashboardWindow) {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            win.alphaValue = 1.0
+            win.makeKeyAndOrderFront(nil)
+            _ = win.makeFirstResponder(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
         win.alphaValue = 0.0
         win.makeKeyAndOrderFront(nil)
         _ = win.makeFirstResponder(nil)

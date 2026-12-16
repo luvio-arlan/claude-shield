@@ -236,6 +236,7 @@ struct ShieldGlassSettingsCard: View {
 
     @ObservedObject private var glass = ShieldGlassAppearance.shared
     @StateObject private var lastDetent = LocalState(-1)
+    @StateObject private var isDraggingSlider = LocalState(false)
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -310,8 +311,11 @@ struct ShieldGlassSettingsCard: View {
                         .font(ShieldType.captionMedium)
                         .foregroundColor(palette.subtleLabelColor)
 
-                    Slider(value: $glass.transparency, in: 0...1) { editing in
-                        if !editing {
+                    Slider(value: $glass.transparency, in: 0...1, step: 0.01) { editing in
+                        isDraggingSlider.value = editing
+                        if editing {
+                            lastDetent.value = glass.percent / 10
+                        } else {
                             glass.commitPersistence()
                             lastDetent.value = -1
                         }
@@ -319,6 +323,7 @@ struct ShieldGlassSettingsCard: View {
                     .tint(palette.titaniumAccent)
                     .disabled(reduceTransparency)
                     .onChange(of: glass.percent) { pct in
+                        guard isDraggingSlider.value else { return }
                         let bucket = pct / 10
                         if lastDetent.value != -1 && lastDetent.value != bucket {
                             ShieldHapticSound.play?(.softTap)

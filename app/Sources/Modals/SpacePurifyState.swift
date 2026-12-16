@@ -194,11 +194,10 @@ final class SpacePurifyState: ObservableObject {
             if report.verified_clean {
                 self.purifiedInOnboarding = true
             }
-            // Refresh profiles (new store_uuid) off MainActor, then update live radar and events timeline.
+            // Always refresh profiles/radar after Core mutated store_uuid even if the sheet closed mid-purify.
             let freshStore = await Task.detached(priority: .utility) {
                 CoreWorkerClient.shared.fetchProfiles()
             }.value
-            guard !Task.isCancelled else { return }
             if let freshStore {
                 vm.profileStore = freshStore
                 if let updated = freshStore.profiles.first(where: { $0.id == report.profile_id }) {
@@ -207,6 +206,7 @@ final class SpacePurifyState: ObservableObject {
             }
             ShieldEventsStore.shared.refreshTimeline()
             vm.refresh(force: true, mode: .full, resetPool: true)
+            guard !Task.isCancelled else { return }
 
             if autoAdvanceToNextStage && report.verified_clean {
                 try? await Task.sleep(nanoseconds: reduceMotion ? 150_000_000 : 520_000_000)

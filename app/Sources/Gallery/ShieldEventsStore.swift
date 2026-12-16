@@ -66,7 +66,7 @@ final class ShieldEventsStore: ObservableObject {
                         if rebuilt != store.boardSnapshot {
                             store.boardSnapshot = rebuilt
                         }
-                    } else {
+                    } else if !store.isRefreshing {
                         store.rebuildSnapshotAsync(force: true)
                     }
                 }
@@ -109,13 +109,15 @@ final class ShieldEventsStore: ObservableObject {
                 if history != store.patrolHistory { store.patrolHistory = history }
                 if let list, list != store.events { store.events = list }
                 if let s, s != store.summary { store.summary = s }
-                if let nextBoard, store.snapshotGeneration == gen {
+                if let nextBoard, store.snapshotGeneration == gen && effectiveSummary == store.summary {
                     store.lastSnapshotHour = curHour
                     if nextBoard != store.boardSnapshot {
                         store.boardSnapshot = nextBoard
                     }
+                } else if changed || !hadLoaded || curHour != prevHour || store.snapshotGeneration != gen {
+                    store.rebuildSnapshotAsync(force: true)
                 }
-                if !store.hasLoaded { store.hasLoaded = true }
+                if !store.hasLoaded && (list != nil || s != nil) { store.hasLoaded = true }
                 store.isRefreshing = false
             }
         }

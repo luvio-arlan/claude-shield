@@ -19,10 +19,9 @@ struct GuardianCardReverse: View {
         let compact = cardWidth < 360
 
         ZStack {
-            // Deep blurred artwork base
-            GuardianCardArtworkLayer(level: edition.level)
-                .scaleEffect(1.24)
-                .blur(radius: 15)
+            // Pre-blurred off-main artwork base (zero per-frame Gaussian blur during 3D flips)
+            GuardianCardArtworkLayer(level: edition.level, tier: .blurredReverse)
+                .scaleEffect(1.16)
                 .offset(x: -px * 3.5, y: -py * 2.5)
                 .allowsHitTesting(false)
 
@@ -38,11 +37,13 @@ struct GuardianCardReverse: View {
             Canvas { ctx, size in
                 let w = size.width
                 let h = size.height
+                var grain = Path()
                 var y: CGFloat = 0
                 while y < h {
-                    ctx.fill(Path(CGRect(x: 0, y: y, width: w, height: 0.5)), with: .color(Color.white.opacity(0.028)))
+                    grain.addRect(CGRect(x: 0, y: y, width: w, height: 0.5))
                     y += 3.0
                 }
+                ctx.fill(grain, with: .color(Color.white.opacity(0.028)))
                 let spot = CGPoint(x: w * (0.5 + nx * 0.45), y: h * (0.5 + ny * 0.45))
                 let r = h * 0.92
                 ctx.fill(

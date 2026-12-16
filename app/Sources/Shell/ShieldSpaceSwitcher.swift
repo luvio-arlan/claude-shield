@@ -212,22 +212,30 @@ private struct ShieldSpaceSwitcherPopover: View {
             }
 
             // Profile list
-            ScrollView(.vertical, showsIndicators: profiles.count > 5) {
-                VStack(spacing: 4) {
-                    ForEach(filteredProfiles) { prof in
-                        ShieldSpaceOptionRow(
-                            profile: prof,
-                            isActive: prof.id == active.id,
-                            verifiedText: verifiedLabel(for: prof.id),
-                            isSwitching: isSwitching,
-                            palette: palette
-                        ) {
-                            onSwitch(prof)
+            ScrollView(.vertical, showsIndicators: filteredProfiles.count > 5) {
+                if filteredProfiles.isEmpty {
+                    Text("未找到匹配的身份空间")
+                        .font(ShieldType.captionRegular)
+                        .foregroundColor(palette.subtleLabelColor)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 20)
+                } else {
+                    VStack(spacing: 4) {
+                        ForEach(filteredProfiles) { prof in
+                            ShieldSpaceOptionRow(
+                                profile: prof,
+                                isActive: prof.id == active.id,
+                                verifiedText: verifiedLabel(for: prof.id),
+                                isSwitching: isSwitching,
+                                palette: palette
+                            ) {
+                                onSwitch(prof)
+                            }
                         }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
                 }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
             }
             .frame(maxHeight: 280)
 
@@ -441,17 +449,20 @@ struct PopoverSpaceSwitcherTray: View {
             }
             .padding(.horizontal, 4)
 
-            VStack(spacing: 4) {
-                ForEach(profiles) { prof in
-                    PopoverSpaceRow(
-                        profile: prof,
-                        isActive: prof.id == active.id,
-                        palette: palette
-                    ) {
-                        onSwitch(prof)
+            ScrollView(.vertical, showsIndicators: profiles.count > 4) {
+                VStack(spacing: 4) {
+                    ForEach(profiles) { prof in
+                        PopoverSpaceRow(
+                            profile: prof,
+                            isActive: prof.id == active.id,
+                            palette: palette
+                        ) {
+                            onSwitch(prof)
+                        }
                     }
                 }
             }
+            .frame(maxHeight: 204)
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.popoverCardSurface))

@@ -152,11 +152,12 @@ enum PatrolPermissionMonitor {
     static func inspect() async -> PatrolPermissionStatus {
         let notifState = await fetchNotificationState()
         syncNativeNotifyMarker(authorized: notifState == .authorized)
-        let bgAndSummary = await Task.detached(priority: .utility) { () -> (PatrolBackgroundState, String?) in
-            let bg = inspectBackgroundState()
-            let summary = loadLastPatrolSummary()
-            return (bg, summary)
-        }.value
+        // Run blocking launchctl/sfltool subprocesses on GCD utility queue (never Swift's cooperative pool).
+        let bgAndSummary = await withCheckedContinuation { (cont: CheckedContinuation<(PatrolBackgroundState, String?), Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                cont.resume(returning: (inspectBackgroundState(), loadLastPatrolSummary()))
+            }
+        }
         return PatrolPermissionStatus(
             background: bgAndSummary.0,
             notifications: notifState,
@@ -396,6 +397,8 @@ enum PatrolPermissionMonitor {
         let datePart = String(parts[0])
         let timePart = String(parts[1].prefix(5))
         let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         let today = f.string(from: now)
         let dayLabel = (datePart == today) ? "今天" : String(datePart.suffix(5))

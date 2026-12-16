@@ -141,7 +141,7 @@ struct DashboardEventsSection: View {
         )
         let filteredCount = groups.reduce(0) { $0 + $1.rows.count }
         let openPauseID = snapshot.latestOpenPauseID()
-        let profileLookup = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let profileLookup = Dictionary(profiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         let timelineTitleAndChips = HStack(alignment: .center, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -234,8 +234,10 @@ struct DashboardEventsSection: View {
                     .frame(maxWidth: .infinity)
                 }
             } else {
-                ForEach(groups) { group in
-                    dayGroupCard(group: group, openPauseID: openPauseID, profileLookup: profileLookup)
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(groups) { group in
+                        dayGroupCard(group: group, openPauseID: openPauseID, profileLookup: profileLookup)
+                    }
                 }
             }
         }
@@ -309,7 +311,7 @@ struct DashboardEventsSection: View {
 
                 Rectangle().fill(palette.dividerColor).frame(height: 1)
 
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(Array(visibleRows.enumerated()), id: \.element.id) { idx, row in
                         if idx > 0 {
                             Rectangle()
@@ -358,15 +360,15 @@ struct DashboardEventsSection: View {
                 ForEach(0..<4, id: \.self) { _ in
                     ShieldCard(palette: palette, padding: 16, radius: 18) {
                         VStack(alignment: .leading, spacing: 10) {
-                            ShieldSkeleton(height: 12, radius: 4, palette: palette).frame(width: 72)
-                            ShieldSkeleton(height: 28, radius: 6, palette: palette).frame(width: 96)
-                            ShieldSkeleton(height: 14, radius: 4, palette: palette)
+                            ShieldSkeleton(height: 12, radius: 4, isActive: isVisible, palette: palette).frame(width: 72)
+                            ShieldSkeleton(height: 28, radius: 6, isActive: isVisible, palette: palette).frame(width: 96)
+                            ShieldSkeleton(height: 14, radius: 4, isActive: isVisible, palette: palette)
                         }
                     }
                 }
             }
             ShieldCard(palette: palette, padding: 20, radius: 18) {
-                ShieldSkeleton(height: 180, radius: 12, palette: palette)
+                ShieldSkeleton(height: 180, radius: 12, isActive: isVisible, palette: palette)
             }
         }
     }

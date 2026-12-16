@@ -148,11 +148,17 @@ struct SpacePurifySheet: View {
             Spacer(minLength: 8)
 
             if !purify.isExecuting {
-                ShieldCloseButton(palette: palette) {
-                    purify.refreshAfterPurify(vm: vm)
-                    dismissAnimated()
+                if confirmingPurify.value {
+                    ShieldCloseButton(palette: palette) {
+                        confirmingPurify.value = false
+                    }
+                } else {
+                    ShieldCloseButton(palette: palette) {
+                        purify.refreshAfterPurify(vm: vm)
+                        dismissAnimated()
+                    }
+                    .keyboardShortcut(.cancelAction)
                 }
-                .keyboardShortcut(.cancelAction)
             }
         }
     }
@@ -530,7 +536,8 @@ struct SpacePurifySheet: View {
                             ? "仍要绑定这个同段出口"
                             : (purify.isMeasuredExitFresh ? "绑定这个全新出口" : "先探测全新出口")),
                     icon: purify.isMeasuredExitBurnedExact ? "nosign" : "checkmark.shield.fill",
-                    isEnabled: purify.measuredExit?.ok == true && !purify.isMeasuringExit && !purify.isMeasuredExitBurnedExact,
+                    isLoading: purify.isApplyingExit,
+                    isEnabled: purify.measuredExit?.ok == true && !purify.isMeasuringExit && !purify.isMeasuredExitBurnedExact && !purify.isApplyingExit,
                     height: 34,
                     palette: palette
                 ) {
