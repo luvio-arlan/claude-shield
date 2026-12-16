@@ -71,6 +71,20 @@ fn service_pid() -> io::Result<u32> {
     }
 }
 
+fn service_installed() -> bool {
+    const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
+    let name: Vec<_> = "ClaudeShieldFirewall\0".encode_utf16().collect();
+    unsafe {
+        let Ok(manager) = Service::new(OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT)) else {
+            return true;
+        };
+        match Service::new(OpenServiceW(manager.0, name.as_ptr(), SERVICE_QUERY_STATUS)) {
+            Ok(_) => true,
+            Err(e) => e.raw_os_error() != Some(ERROR_SERVICE_DOES_NOT_EXIST),
+        }
+    }
+}
+
 pub fn discover_proxy_app_paths(home: &Path) -> Vec<String> {
     if !crate::platform::is_real_home_path(home) {
         return Vec::new();
@@ -129,6 +143,7 @@ pub fn pf_guard_status() -> PfGuardStatus {
     }
     let st = request("status", None).unwrap_or_else(|note| PfGuardStatus {
         anchor_name: ANCHOR.into(),
+        launch_daemon_installed: service_installed(),
         note,
         ..Default::default()
     });

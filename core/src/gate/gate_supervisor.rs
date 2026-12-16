@@ -445,6 +445,7 @@ fn mihomo_vnode_watch_paths(cfg: &ShieldConfig) -> Vec<PathBuf> {
         home.join(".config/mihomo"),
         home.join(".config/mihomo/config.yaml"),
         home.join(".config/mihomo/cache.db"),
+        home.join(".config/clash"),
         home.join(".config/clash/config.yaml"),
     ];
     candidates.into_iter().filter(|p| p.exists()).collect()
@@ -469,20 +470,19 @@ struct OpenBaseline {
 }
 
 async fn trip_from_supervisor(
-    rt: &Arc<GateRuntime>,
-    verifier: &GateVerifierConfig,
-    reason: &'static str,
-    upstream_port: u16,
-    backend: ProxyBackendInfo,
+    rt: &Arc<GateRuntime>, verifier: &Arc<GateVerifierConfig>, expected_seq: Option<u64>,
+    reason: &'static str, upstream_port: u16, backend: ProxyBackendInfo,
 ) {
-    let _ = rt
-        .set_mode_async(GateMode::TrippedDrift, Some(reason.to_string()))
-        .await;
-    let cfg = verifier.fresh_config();
-    let expected = cfg.is_ip_configured().then_some(cfg.expected_ip);
+    if !rt.cut_checked(GateMode::TrippedDrift, Some(reason.to_string()), None, expected_seq, true).await.unwrap_or(false) {
+        return;
+    }
+    let v_cfg = Arc::clone(verifier);
+    let expected = tokio::task::spawn_blocking(move || {
+        let cfg = v_cfg.fresh_config();
+        cfg.is_ip_configured().then_some(cfg.expected_ip)
+    }).await.ok().flatten();
     let observed = observe_exit_ip_after_trip(verifier, upstream_port).await;
-    rt.audit_ring()
-        .record_trip(Some(reason), observed, expected, Some(backend));
+    rt.audit_ring().record_trip(Some(reason), observed, expected, Some(backend));
     rt.event_notify().notify_one();
 }
 
@@ -509,21 +509,21 @@ pub fn spawn_gate_supervisor(
         let wake = rt.supervisor_wake();
         let mut shutdown_rx = rt.subscribe_shutdown();
         let mut signal_rx = rt.subscribe_signal();
-        let vnode_paths = mihomo_vnode_watch_paths(&verifier.fresh_config());
+        let v_init = Arc::clone(&verifier);
+        let vnode_paths = tokio::task::spawn_blocking(move || mihomo_vnode_watch_paths(&v_init.fresh_config()))
+            .await
+            .unwrap_or_default();
         let pump = KernelEventPump::start(Arc::clone(&wake), vnode_paths);
 
         let mut baseline: Option<OpenBaseline> = None;
 
         loop {
-            if *shutdown_rx.borrow() {
-                break;
-            }
+            if *shutdown_rx.borrow() { break; }
+            let open_seq = rt.current_mode_seq();
             let (mode, upstream_port, _) = rt.fast_control();
             if !mode.is_open() {
                 baseline = None;
-                if let Some(ref p) = pump {
-                    p.watch_pid(None);
-                }
+                if let Some(ref p) = pump { p.watch_pid(None); }
                 tokio::select! {
                     _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
                     _ = signal_rx.changed() => {}
@@ -538,7 +538,7 @@ pub fn spawn_gate_supervisor(
             if let Some(ref state) = mihomo_state {
                 let prev_m = baseline.as_ref().and_then(|b| b.mihomo.as_ref());
                 if let Some(reason) = check_mihomo_violation(state, bound_group.as_deref(), prev_m) {
-                    trip_from_supervisor(&rt, &verifier, reason, upstream_port, backend_info).await;
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, backend_info).await;
                     baseline = None;
                     continue;
                 }
@@ -546,56 +546,43 @@ pub fn spawn_gate_supervisor(
 
             if let Some(ref prev) = baseline {
                 if prev.upstream_port != upstream_port {
-                    trip_from_supervisor(&rt, &verifier, "backend_restart", upstream_port, backend_info).await;
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, backend_info).await;
                     baseline = None;
                     continue;
                 }
                 if cur_utun != prev.utun {
-                    trip_from_supervisor(&rt, &verifier, "utun_changed", upstream_port, backend_info).await;
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "utun_changed", upstream_port, backend_info).await;
                     baseline = None;
                     continue;
                 }
                 let backend_broken = match (&prev.listener, &cur_listener) {
                     (Some(a), Some(b)) => {
-                        if a != b {
-                            true
-                        } else if a.socket_id == 0 {
-                            !tcp_port_reachable(upstream_port).await
-                        } else {
-                            false
-                        }
+                        if a != b { true }
+                        else if a.socket_id == 0 { !tcp_port_reachable(upstream_port).await }
+                        else { false }
                     }
                     (Some(_), None) => true,
                     (None, _) => !tcp_port_reachable(upstream_port).await,
                 };
                 if backend_broken {
-                    trip_from_supervisor(&rt, &verifier, "backend_restart", upstream_port, backend_info).await;
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, backend_info).await;
                     baseline = None;
                     continue;
                 }
             } else {
-                let reachable = cur_listener
-                    .as_ref()
-                    .is_some_and(|l| l.socket_id != 0)
+                let reachable = cur_listener.as_ref().is_some_and(|l| l.socket_id != 0)
                     || tcp_port_reachable(upstream_port).await;
                 if !reachable {
-                    trip_from_supervisor(&rt, &verifier, "backend_restart", upstream_port, backend_info).await;
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, backend_info).await;
                     baseline = None;
                     continue;
                 }
-                if let Some(ref p) = pump {
-                    p.watch_pid(cur_listener.as_ref().map(|l| l.pid));
-                }
+                if let Some(ref p) = pump { p.watch_pid(cur_listener.as_ref().map(|l| l.pid)); }
                 let mihomo_base = mihomo_state.as_ref().map(|s| MihomoBaseline {
                     mode: s.mode.to_owned(),
                     chain: active_mihomo_chain(s, bound_group.as_deref()),
                 });
-                baseline = Some(OpenBaseline {
-                    upstream_port,
-                    listener: cur_listener,
-                    utun: cur_utun,
-                    mihomo: mihomo_base,
-                });
+                baseline = Some(OpenBaseline { upstream_port, listener: cur_listener, utun: cur_utun, mihomo: mihomo_base });
             }
 
             tokio::select! {
@@ -646,11 +633,12 @@ pub async fn trip_on_backend_connect_loss(rt: &Arc<GateRuntime>, upstream_port: 
     let Some(v) = rt.verifier() else {
         return;
     };
+    let open_seq = rt.current_mode_seq();
     if !rt.fast_control().0.is_open() {
         return;
     }
     let backend = port_only_backend(upstream_port, None);
-    trip_from_supervisor(rt, &v, "backend_restart", upstream_port, backend).await;
+    trip_from_supervisor(rt, &v, Some(open_seq), "backend_restart", upstream_port, backend).await;
 }
 
 /// Enforce mandatory proxy-port exit IP verification and execute `"open"` / `"resume"` / `"open_auto"`.
@@ -725,7 +713,7 @@ pub async fn verify_before_ipc_open(
         }
         Err(fail) => {
             if rt.fast_control().0.is_open() {
-                let _ = rt.set_mode_async(GateMode::TrippedDrift, Some(fail.reason.to_string())).await;
+                let _ = rt.cut_checked(GateMode::TrippedDrift, Some(fail.reason.to_string()), None, Some(start_seq), true).await;
             }
             rt.audit_ring().record_trip(Some(fail.reason), fail.observed_exit_ip, fail.expected_ip, Some(fail.backend));
             rt.event_notify().notify_one();

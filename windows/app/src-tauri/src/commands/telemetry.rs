@@ -106,7 +106,7 @@ impl Engine {
                                     e,
                                     start.elapsed().as_millis() as u64,
                                 );
-                                persist_gate_and_reply(cfg, g, observed_ms, lease_epoch, reply);
+                                persist_gate_and_reply(cfg, g, observed_ms, lease_epoch, reply).await;
                             }
                         }
                     }
@@ -275,7 +275,7 @@ fn persist_telemetry_async(
     });
 }
 
-fn persist_gate_and_reply(
+async fn persist_gate_and_reply(
     cfg: core::config::ShieldConfig,
     gate: GateJson,
     observed_ms: u64,
@@ -283,13 +283,14 @@ fn persist_gate_and_reply(
     reply: oneshot::Sender<GateJson>,
 ) {
     let persist_g = gate.clone();
-    let _ = reply.send(gate);
-    tokio::task::spawn_blocking(move || {
+    let _ = tokio::task::spawn_blocking(move || {
         core::exit_lease::sync_verified_exit_lease_from_gate_at(
             &cfg,
             &persist_g,
             observed_ms,
             Some(lease_epoch),
         );
-    });
+    })
+    .await;
+    let _ = reply.send(gate);
 }

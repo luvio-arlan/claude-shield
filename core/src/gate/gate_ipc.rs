@@ -367,7 +367,7 @@ pub fn send_gate_control(
         telemetry_block_enabled: Some(cfg.gate_block_telemetry),
         observed_exit_ip: None,
     };
-    if matches!(cmd, "freeze" | "freeze_sleep" | "trip" | "trip_drift" | "pause" | "pause_switch" | "trip_switch" | "shutdown") {
+    if matches!(cmd, "freeze" | "freeze_sleep" | "freeze_if_open" | "trip" | "trip_drift" | "trip_if_open" | "pause" | "pause_switch" | "trip_switch" | "shutdown") {
         crate::aegis::invalidate_verified_exit_lease(cfg);
     }
     let resp = ipc_roundtrip(&cfg.gate_socket_path(), &req)?;
@@ -533,12 +533,15 @@ pub fn install_gate_launch_agent(cfg: &ShieldConfig, keep_alive: bool) -> bool {
 
 #[cfg(unix)]
 pub fn remove_gate_launch_agent(cfg: &ShieldConfig) -> bool {
-    let _ = send_gate_control(cfg, "shutdown", Some("uninstall"));
     let plist_path = gate_plist_path(&cfg.home_dir);
     let mut removed = false;
     if plist_path.exists() {
         bootout_gate_launch_agent(cfg);
         removed = fs::remove_file(&plist_path).is_ok();
+    }
+    if query_gate_status_brief(cfg).running {
+        let _ = send_gate_control(cfg, "shutdown", Some("uninstall"));
+        let _ = wait_until_gate_stopped(cfg, Duration::from_millis(1500));
     }
     let _ = fs::remove_file(cfg.gate_socket_path());
     removed

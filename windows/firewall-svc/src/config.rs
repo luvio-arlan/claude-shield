@@ -213,6 +213,22 @@ fn app_path(path: &str) -> Result<String, String> {
 
 // App IDs identify paths, not signatures. A user-writable binary or parent
 // would let unrelated programs inherit the proxy's firewall exceptions.
+/// Case-insensitive Windows path-prefix match that returns the remaining relative components.
+pub(crate) fn strip_prefix_ci(path: &Path, root: &Path) -> Option<Vec<std::ffi::OsString>> {
+    let mut p_it = path.components();
+    for r_comp in root.components() {
+        let p_comp = p_it.next()?;
+        if !p_comp
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&r_comp.as_os_str().to_string_lossy())
+        {
+            return None;
+        }
+    }
+    Some(p_it.map(|c| c.as_os_str().to_os_string()).collect())
+}
+
 pub fn verify_program(path: &Path) -> Result<(), String> {
     if path
         .components()
@@ -224,16 +240,12 @@ pub fn verify_program(path: &Path) -> Result<(), String> {
         folder(CSIDL_PROGRAM_FILES)?,
         folder(CSIDL_PROGRAM_FILESX86)?,
     ];
-    let root = roots
+    let (root, tail) = roots
         .iter()
-        .find(|root| path.starts_with(root))
+        .find_map(|root| strip_prefix_ci(path, root).map(|t| (root, t)))
         .ok_or("程序必须安装在受保护的 Program Files 目录中")?;
     let mut current = root.to_path_buf();
-    for component in path
-        .strip_prefix(root)
-        .map_err(|e| e.to_string())?
-        .components()
-    {
+    for component in tail {
         current.push(component);
         verify_private(&current)?;
     }

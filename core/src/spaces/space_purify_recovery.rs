@@ -101,6 +101,11 @@ fn identical(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
+fn is_cross_device_link_err(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported)
+        || matches!(e.raw_os_error(), Some(18 | 17))
+}
+
 fn copy_asset(src: &Path, dst: &Path, restore: bool, stats: &mut AssetStats) -> io::Result<()> {
     let meta = fs::symlink_metadata(src)?;
     #[cfg(windows)]
@@ -120,7 +125,12 @@ fn copy_asset(src: &Path, dst: &Path, restore: bool, stats: &mut AssetStats) -> 
     } else if meta.is_file() {
         if restore {
             // Publish a complete file without replacing a user's newer edit after a crash.
-            match fs::hard_link(src, dst) {
+            // Fall back to atomic cross-device copy when staging & target reside on different volumes.
+            let link_res = match fs::hard_link(src, dst) {
+                Err(e) if is_cross_device_link_err(&e) => crate::fs_atomic::copy_file_exclusive(src, dst),
+                other => other,
+            };
+            match link_res {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     if !fs::symlink_metadata(dst)?.is_file() || !identical(src, dst)? {
@@ -249,7 +259,13 @@ fn reconcile(cfg: &ShieldConfig, marker: &mut PurifyInflightMarker) -> io::Resul
             restore_staged(cfg, &cli, marker)?;
         }
         PurifyPhase::Restored => remove_private(cfg, staging_dir(cfg, marker)?)?,
-        PurifyPhase::Preparing | PurifyPhase::Staging => {}
+        PurifyPhase::Preparing | PurifyPhase::Staging => {
+            if !marker.staging_name.is_empty() {
+                if let Ok(dir) = staging_dir(cfg, marker) {
+                    let _ = remove_private(cfg, dir);
+                }
+            }
+        }
         PurifyPhase::Rotating => {
             let store = crate::profiles::load_profiles_strict(cfg).map_err(io::Error::other)?;
             let id = &marker.old_store_uuid;
@@ -304,10 +320,10 @@ pub(crate) fn recover_interrupted(cfg: &ShieldConfig, gate_running: bool) -> Res
             return Ok(false);
         }
     }
+    let _route = crate::space_switch::acquire_route_op_lock(cfg)?;
     let Some(_lock) = try_lock(cfg).map_err(|e| format!("无法锁定净尘记录：{e}"))? else {
         return Ok(false);
     };
-    let _route = crate::space_switch::acquire_route_op_lock(cfg)?;
     let recovered = recover_locked(cfg)?;
     if gate_running {
         let st = crate::gate_ipc::query_gate_status_brief(cfg);

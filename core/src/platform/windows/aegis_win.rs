@@ -141,30 +141,31 @@ pub fn set_oauth(cfg: &ShieldConfig, on: bool) -> Result<(), String> {
         let _core = super::ipc_win::resolve_core_binary_for_daemon(cfg)
             .or_else(|| (!is_real_home(cfg)).then(|| cfg.home_dir.join(".local/bin/claude-shield-core.exe")))
             .ok_or("未找到核心程序")?;
-        write_atomic(&marker, b"1\n", 0o600).map_err(|e| e.to_string())?;
         if is_real_home(cfg) {
-            if let Some(cmd) = oauth_command(cfg) {
-                for (k, n, v) in [
-                    (OAUTH.to_owned(), "", "URL:Claude Shield".into()),
-                    (OAUTH.to_owned(), "URL Protocol", String::new()),
-                    (command_key(), "", cmd),
-                ] {
-                    let _ = super::registry::update(cfg, &k, n, super::registry::Value { kind: 1, text: v });
-                }
+            let cmd = oauth_command(cfg).ok_or("未找到 Aegis 登录承接命令")?;
+            for (k, n, v) in [
+                (OAUTH.to_owned(), "", "URL:Claude Shield".into()),
+                (OAUTH.to_owned(), "URL Protocol", String::new()),
+                (command_key(), "", cmd),
+            ] {
+                super::registry::update(cfg, &k, n, super::registry::Value { kind: 1, text: v })
+                    .map_err(|e| format!("写入浏览器登录接管注册表失败：{e}"))?;
             }
         }
+        write_atomic(&marker, b"1\n", 0o600).map_err(|e| e.to_string())?;
     } else {
-        if marker.is_file() {
-            let _ = fs::remove_file(&marker);
-        }
         if is_real_home(cfg) {
             for (k, n) in [
                 (command_key(), ""),
                 (OAUTH.to_owned(), "URL Protocol"),
                 (OAUTH.to_owned(), ""),
             ] {
-                let _ = super::registry::restore(cfg, &k, n);
+                super::registry::restore(cfg, &k, n)
+                    .map_err(|e| format!("还原浏览器登录接管注册表失败：{e}"))?;
             }
+        }
+        if marker.is_file() {
+            let _ = fs::remove_file(&marker);
         }
     }
     Ok(())

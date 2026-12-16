@@ -205,4 +205,58 @@ pub(crate) mod suite {
         rt.trigger_shutdown();
         let _ = srv.await;
     }
+
+    #[tokio::test]
+    async fn cut_checked_and_if_open_ipc_do_not_clobber_paused_or_stale_seq() {
+        let (_gate_port, rt, srv, sock_path) = spawn_gate_with_socket("if-open").await;
+        let open_seq = rt.current_mode_seq();
+        let send = |cmd: &'static str, reason: &'static str| {
+            let p = sock_path.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::gate_ipc::ipc_roundtrip(
+                    &p,
+                    &GateControlRequest {
+                        cmd: cmd.into(),
+                        reason: Some(reason.into()),
+                        upstream_port: None,
+                        telemetry_block_enabled: None,
+                        observed_exit_ip: None,
+                    },
+                )
+                .unwrap()
+            })
+        };
+
+        assert!(send("pause_switch", "space_switch").await.unwrap().ok);
+        // Stale supervisor seq or automatic *_if_open must never overwrite active Paused switch.
+        assert!(!rt.cut_checked(GateMode::TrippedDrift, Some("route_changed".into()), None, Some(open_seq), true).await.unwrap());
+        assert!(!send("trip_if_open", "ip_drift").await.unwrap().ok);
+        assert!(!send("freeze_if_open", "exit_verifying").await.unwrap().ok);
+        assert_eq!(rt.status_brief().mode, "paused");
+        assert!(rt.owned_pause_seq("space_switch").is_some());
+
+        // Switching back to Open allows *_if_open to trip atomically.
+        assert!(send("open_switch", "space_switch").await.unwrap().ok);
+        assert!(send("trip_if_open", "ip_drift").await.unwrap().ok);
+        assert_eq!(rt.status_brief().mode, "tripped_drift");
+
+        rt.trigger_shutdown();
+        let _ = srv.await;
+    }
+
+    #[tokio::test]
+    async fn claude_host_local_backend_error_increments_upstream_errors_once() {
+        let (gate_port, rt, srv, _sock_path) = spawn_gate_with_socket("ue").await;
+        let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+        rt.reload_policy(Some(dead_port), None);
+        let mut c = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
+        c.write_all(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n").await.unwrap();
+        let mut buf = [0u8; 256];
+        let _ = c.read(&mut buf).await;
+        assert_eq!(rt.status_brief().upstream_errors, 1);
+        rt.trigger_shutdown();
+        let _ = srv.await;
+    }
 }

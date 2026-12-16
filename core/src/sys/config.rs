@@ -3,22 +3,41 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
+
+static CONFIG_CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
     mtime: Option<SystemTime>,
     len: u64,
+    #[cfg(unix)]
+    ino: u64,
 }
 
 fn file_stamp(path: &Path) -> FileStamp {
     match fs::metadata(path) {
-        Ok(m) => FileStamp {
-            mtime: m.modified().ok(),
-            len: m.len(),
+        Ok(m) => {
+            #[cfg(unix)]
+            let ino = {
+                use std::os::unix::fs::MetadataExt;
+                m.ino()
+            };
+            FileStamp {
+                mtime: m.modified().ok(),
+                len: m.len(),
+                #[cfg(unix)]
+                ino,
+            }
+        }
+        Err(_) => FileStamp {
+            mtime: None,
+            len: 0,
+            #[cfg(unix)]
+            ino: 0,
         },
-        Err(_) => FileStamp { mtime: None, len: 0 },
     }
 }
 
@@ -57,6 +76,7 @@ impl ConfigStamps {
 }
 
 struct CachedConfigEntry {
+    epoch: u64,
     stamps: ConfigStamps,
     cfg: ShieldConfig,
 }
@@ -82,16 +102,26 @@ impl ShieldConfig {
         Self::from_home(home_dir)
     }
 
+    /// Invalidate the process-local config cache after atomic config/profile mutations so coarse
+    /// filesystem timestamps (e.g. 15.6ms NTFS ticks) never serve stale `expected_ip`.
+    pub fn invalidate_cache() {
+        CONFIG_CACHE_EPOCH.fetch_add(1, Ordering::Release);
+    }
+
     /// Mtime-cached configuration loader for hot 3-15s telemetry/defense ticks.
-    /// Re-reads disk immediately whenever any of the 4 config files changes.
+    /// Re-reads disk immediately whenever any config file changes or `invalidate_cache()` fires.
     pub fn load_cached() -> Self {
         static CACHE: OnceLock<Mutex<Option<CachedConfigEntry>>> = OnceLock::new();
         let home_dir = crate::platform::default_home_dir();
+        let epoch = CONFIG_CACHE_EPOCH.load(Ordering::Acquire);
         let stamps = ConfigStamps::capture(&home_dir);
         let cache = CACHE.get_or_init(|| Mutex::new(None));
         if let Ok(guard) = cache.lock() {
             if let Some(ref entry) = *guard {
-                if entry.stamps == stamps && stamps.profile_journal.mtime.is_none() {
+                if entry.epoch == epoch
+                    && entry.stamps == stamps
+                    && stamps.profile_journal.mtime.is_none()
+                {
                     return entry.cfg.clone();
                 }
             }
@@ -99,6 +129,7 @@ impl ShieldConfig {
         let cfg = Self::from_home(home_dir);
         if let Ok(mut guard) = cache.lock() {
             *guard = Some(CachedConfigEntry {
+                epoch,
                 stamps,
                 cfg: cfg.clone(),
             });

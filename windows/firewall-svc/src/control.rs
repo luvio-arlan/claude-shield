@@ -20,25 +20,32 @@ pub fn error(message: String) -> FirewallResponse {
 
 fn inspect(engine: &Engine) -> Result<FirewallResponse, String> {
     let req = config::load()?;
-    let spec = req.as_ref().map(config::spec).transpose()?;
+    let (spec, spec_err) = match req.as_ref().map(config::spec) {
+        Some(Ok(s)) => (Some(s), None),
+        Some(Err(e)) => (None, Some(e)),
+        None => (None, None),
+    };
     let proof = engine.inspect(spec.as_ref())?;
     let summary = spec.as_ref().map(render_rules_summary).unwrap_or_default();
+    let verified = spec_err.is_none() && proof.verified;
     let status = FirewallStatusPayload {
         anchor_name: ANCHOR.into(),
         anchor_file_exists: req.is_some(),
         pf_conf_hooked: proof.registered,
         launch_daemon_installed: service::installed()?,
-        kernel_verified: proof.verified,
+        kernel_verified: verified,
         active_rules_count: proof.count,
-        active: proof.verified,
-        loaded_rules: if proof.verified {
+        active: verified,
+        loaded_rules: if verified {
             summary.clone()
         } else {
             String::new()
         },
-        verified_at: proof.verified.then(|| chrono::Utc::now().to_rfc3339()),
-        note: if proof.verified {
+        verified_at: verified.then(|| chrono::Utc::now().to_rfc3339()),
+        note: if verified {
             format!("系统级防泄露已验证生效（{} 条规则）", proof.count)
+        } else if let Some(err) = spec_err {
+            format!("防火墙规则配置漂移（{}）：当前存在 {} 条内核规则，请重新加载或关闭", err, proof.count)
         } else if req.is_none() && proof.count == 0 {
             "系统级防泄露未开启".into()
         } else {
@@ -50,7 +57,7 @@ fn inspect(engine: &Engine) -> Result<FirewallResponse, String> {
         error: None,
         status,
         boot_session_uuid: boot_session_uuid(),
-        anchor_hash: if req.is_some() {
+        anchor_hash: if req.is_some() && !summary.is_empty() {
             rules_content_hash(&summary)
         } else {
             String::new()
@@ -122,9 +129,11 @@ pub fn restore() -> Result<(), String> {
 
 /// Re-apply saved WFP rules only when active protection drifted (e.g. TUN adapter LUID changed).
 pub fn reconcile_tunnels() -> Result<(), String> {
-    let Some(saved) = config::load()? else {
+    let Some(mut saved) = config::load()? else {
         return Ok(());
     };
+    // Drop proxy binaries that were uninstalled since enabling WFP so TUN LUID reconciliation continues.
+    saved.proxy_app_paths.retain(|p| std::path::Path::new(p).is_file());
     let spec = config::spec(&saved)?;
     let engine = Engine::open()?;
     let verified = engine.transaction(true, || Ok(engine.inspect(Some(&spec))?.verified))?;

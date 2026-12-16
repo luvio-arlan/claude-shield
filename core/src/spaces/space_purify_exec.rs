@@ -375,7 +375,7 @@ fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
     let aegis_was_running = is_aegis_running(cfg);
 
     if aegis_was_running {
-        let _ = Command::new("/usr/bin/killall").args(["-TERM", "Aegis"]).output();
+        crate::aegis_install::stop_running_aegis(cfg);
         signaled += 1;
     }
     for pid in &desktop_pids {
@@ -403,20 +403,40 @@ fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
             }
             thread::sleep(Duration::from_millis(120));
         }
+        let mut hard_killed = false;
         if !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty() {
             crate::guard::kill_claude_desktop();
+            hard_killed = true;
         }
         if !cli_pids.is_empty() {
             let still_cli: Vec<String> = cli_pids
-                .into_iter()
+                .iter()
                 .filter(|p| p.parse::<i32>().map(|pid| unsafe { kill(pid, 0) } == 0).unwrap_or(false))
+                .cloned()
                 .collect();
             if !still_cli.is_empty() {
                 let _ = crate::proc_audit::kill_live_claude_pids(&still_cli);
+                hard_killed = true;
             }
         }
         if is_aegis_running(cfg) {
-            let _ = Command::new("/usr/bin/killall").args(["-KILL", "Aegis"]).output();
+            crate::aegis_install::stop_running_aegis(cfg);
+            hard_killed = true;
+        }
+        if hard_killed {
+            // Wait briefly for the kernel to reap SIGKILLed processes before Stage 2 re-scans PIDs.
+            let reap_deadline = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < reap_deadline {
+                let desktop_alive = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
+                let cli_alive = cli_pids
+                    .iter()
+                    .filter_map(|p| p.parse::<i32>().ok())
+                    .any(|p| unsafe { kill(p, 0) } == 0);
+                if !desktop_alive && !cli_alive && !is_aegis_running(cfg) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
         }
     }
     signaled
@@ -551,7 +571,11 @@ fn purify_cli_and_keychain(
     // so defenses never regress to yellow after purification.
     if cfg.is_ip_configured() {
         let _ = fs::create_dir_all(&cli_dir);
-        if let Err(reason) = crate::profiles::ensure_profile_cli_settings(&cli_dir, cfg, profile) {
+        let mut prof_cfg = cfg.clone();
+        if profile.proxy_port > 0 {
+            prof_cfg.proxy_port = profile.proxy_port;
+        }
+        if let Err(reason) = crate::profiles::ensure_profile_cli_settings(&cli_dir, &prof_cfg, profile) {
             ok = false;
             residuals.push(PurifyResidual { category: "cli".into(), label: "终端配置".into(), reason, hint: cli_dir.display().to_string() });
         }

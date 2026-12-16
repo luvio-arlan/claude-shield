@@ -249,22 +249,24 @@ pub fn allowed(method: &str, path: &str) -> bool {
 trait Duplex: Read + Write {}
 impl<T: Read + Write> Duplex for T {}
 
-fn connect(c: &Controller, timeout: Duration) -> std::io::Result<Box<dyn Duplex>> {
+fn connect(c: &Controller, timeout: Duration) -> std::io::Result<(Box<dyn Duplex>, Option<u32>)> {
     match &c.transport {
         #[cfg(windows)]
-        Transport::Pipe(name) => Ok(Box::new(crate::platform::windows::mihomo_win::connect(name,timeout)?)),
+        Transport::Pipe(name) => Ok((Box::new(crate::platform::windows::mihomo_win::connect(name, timeout)?), None)),
         #[cfg(unix)]
         Transport::Unix(p) => {
+            use std::os::unix::io::AsRawFd;
             let s = UnixStream::connect(p)?;
             s.set_read_timeout(Some(timeout))?;
             s.set_write_timeout(Some(timeout))?;
-            Ok(Box::new(s))
+            let peer_pid = crate::gate_net_watch::unix_peer_pid(s.as_raw_fd());
+            Ok((Box::new(s), peer_pid))
         }
         Transport::Tcp(a) => {
             let s = TcpStream::connect_timeout(a, timeout)?;
             s.set_read_timeout(Some(timeout))?;
             s.set_write_timeout(Some(timeout))?;
-            Ok(Box::new(s))
+            Ok((Box::new(s), None))
         }
     }
 }
@@ -341,10 +343,20 @@ pub fn parse_response(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
 }
 
 fn send(c: &Controller, method: &str, path: &str, body: Option<&str>, timeout: Duration) -> Result<(u16, String), String> {
+    send_with_peer_pid(c, method, path, body, timeout).map(|(st, body, _)| (st, body))
+}
+
+fn send_with_peer_pid(
+    c: &Controller,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    timeout: Duration,
+) -> Result<(u16, String, Option<u32>), String> {
     if !allowed(method, path) {
         return Err("不允许的控制器请求".into());
     }
-    let mut s = connect(c, timeout).map_err(|e| format!("无法连接代理软件控制器: {}", e))?;
+    let (mut s, peer_pid) = connect(c, timeout).map_err(|e| format!("无法连接代理软件控制器: {}", e))?;
     let body = body.unwrap_or("");
     let auth = c
         .secret
@@ -382,11 +394,11 @@ fn send(c: &Controller, method: &str, path: &str, body: Option<&str>, timeout: D
                     let body_slice = &raw[h.header_end..];
                     if let Some(cl) = h.content_length {
                         if body_slice.len() >= cl {
-                            return Ok((h.status, String::from_utf8_lossy(&body_slice[..cl]).into_owned()));
+                            return Ok((h.status, String::from_utf8_lossy(&body_slice[..cl]).into_owned(), peer_pid));
                         }
                     } else if h.chunked && body_slice.ends_with(b"\r\n\r\n") {
                         if let Some(decoded) = decode_chunked_complete(body_slice) {
-                            return Ok((h.status, String::from_utf8_lossy(&decoded).into_owned()));
+                            return Ok((h.status, String::from_utf8_lossy(&decoded).into_owned(), peer_pid));
                         }
                     }
                 }
@@ -396,7 +408,7 @@ fn send(c: &Controller, method: &str, path: &str, body: Option<&str>, timeout: D
         }
     }
     parse_response(&raw)
-        .map(|(st, b)| (st, String::from_utf8_lossy(&b).into_owned()))
+        .map(|(st, b)| (st, String::from_utf8_lossy(&b).into_owned(), peer_pid))
         .ok_or_else(|| "控制器响应不完整".into())
 }
 
@@ -511,23 +523,6 @@ pub struct MihomoControlState {
     pub direct_claude_connection: bool,
 }
 
-#[cfg(unix)]
-fn peer_pid_for_controller(c: &Controller) -> Option<u32> {
-    use std::os::unix::io::AsRawFd;
-    match &c.transport {
-        Transport::Unix(p) => {
-            let s = UnixStream::connect(p).ok()?;
-            crate::gate_net_watch::unix_peer_pid(s.as_raw_fd())
-        }
-        Transport::Tcp(_) => None,
-    }
-}
-
-#[cfg(not(unix))]
-fn peer_pid_for_controller(_c: &Controller) -> Option<u32> {
-    None
-}
-
 /// Detect whether any active mihomo connection to a Claude service host is routed via `DIRECT`.
 pub fn has_direct_claude_connection(body: &str) -> bool {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -573,15 +568,15 @@ pub fn fetch_control_state(
             &discovered
         }
     };
-    let cfg_body = match send(ctl, "GET", "/configs", None, PROBE_TIMEOUT) {
-        Ok((st, body)) if (200..300).contains(&st) => body,
+    let (cfg_body, peer_pid) = match send_with_peer_pid(ctl, "GET", "/configs", None, PROBE_TIMEOUT) {
+        Ok((st, body, pid)) if (200..300).contains(&st) => (body, pid),
         _ => {
             if controller_override.is_none() {
                 if let Ok(mut g) = cache().lock() {
                     *g = None;
                 }
                 let fresh = discover(cfg)?;
-                let (st, body) = send(&fresh, "GET", "/configs", None, PROBE_TIMEOUT).ok()?;
+                let (st, body, fresh_pid) = send_with_peer_pid(&fresh, "GET", "/configs", None, PROBE_TIMEOUT).ok()?;
                 if !(200..300).contains(&st) {
                     return None;
                 }
@@ -598,7 +593,7 @@ pub fn fetch_control_state(
                 return Some(MihomoControlState {
                     mode: parse_mode_from_configs(&body)?,
                     selections,
-                    peer_pid: peer_pid_for_controller(&fresh),
+                    peer_pid: fresh_pid,
                     direct_claude_connection,
                 });
             }
@@ -619,7 +614,7 @@ pub fn fetch_control_state(
     Some(MihomoControlState {
         mode,
         selections,
-        peer_pid: peer_pid_for_controller(ctl),
+        peer_pid,
         direct_claude_connection,
     })
 }

@@ -24,6 +24,23 @@ fn process(pid: u32, rights: u32) -> Option<Handle> {
     let h = unsafe { OpenProcess(rights | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     (!h.is_null()).then(|| Handle(h))
 }
+/// Returns `Ok(Handle)` if opened, `Err(true)` when the process already exited (`ERROR_INVALID_PARAMETER`),
+/// or `Err(false)` when access was denied (live privileged/other-user process -> fail-closed).
+fn open_process_checked(pid: u32, rights: u32) -> Result<Handle, bool> {
+    let h = unsafe { OpenProcess(rights | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if !h.is_null() {
+        Ok(Handle(h))
+    } else {
+        Err(unsafe { GetLastError() == ERROR_INVALID_PARAMETER })
+    }
+}
+fn process_is_still_active(h: &Handle) -> bool {
+    let mut code = 0u32;
+    if unsafe { GetExitCodeProcess(h.0, &mut code) } == 0 {
+        return true;
+    }
+    code == STILL_ACTIVE
+}
 fn image(h: &Handle) -> Option<PathBuf> {
     let mut buf = vec![0; 32768];
     let mut len = buf.len() as u32;
@@ -67,8 +84,17 @@ pub fn exec_path_of(pid: u32) -> Option<String> {
 pub fn argv_of(pid: u32) -> Option<Vec<String>> {
     arguments(&process(pid, 0)?)
 }
-pub fn env_lookup(pid: u32, key: &str) -> Option<Option<String>> {
-    Some(crate::usage_guard::env_value(&environment(pid)?, key).map(str::to_owned))
+pub fn env_lookup_first(pid: u32, keys: &[&str]) -> Option<Option<(usize, String)>> {
+    let envp = environment(pid)?;
+    for (idx, key) in keys.iter().enumerate() {
+        if let Some(val) = crate::usage_guard::env_value(&envp, key)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            return Some(Some((idx, val.to_owned())));
+        }
+    }
+    Some(None)
 }
 fn named(p: &Path, name: &str) -> bool {
     p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
@@ -304,7 +330,16 @@ pub fn inspect_claude_processes_ports(ports: &[u16]) -> ClaudeProcessInspection 
             return;
         }
         let pid = e.th32ProcessID.to_string();
-        let h = process(e.th32ProcessID, 0);
+        let h = match open_process_checked(e.th32ProcessID, 0) {
+            Ok(h) => {
+                if !process_is_still_active(&h) {
+                    return;
+                }
+                Some(h)
+            }
+            Err(true) => return,
+            Err(false) => None,
+        };
         let path = h.as_ref().and_then(image);
         let args = h.as_ref().and_then(arguments).unwrap_or_default();
         if desktop(path.as_deref(), &args) {
@@ -353,6 +388,9 @@ pub fn inspect_claude_processes_ports(ports: &[u16]) -> ClaudeProcessInspection 
                     }
                 }
                 None => {
+                    if h.as_ref().is_some_and(|handle| !process_is_still_active(handle)) {
+                        return;
+                    }
                     r.active_cli_pids.push(pid.clone());
                     r.unprotected_cli_pids.push(pid.clone());
                     r.unprotected_cli_details

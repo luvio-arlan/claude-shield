@@ -199,7 +199,7 @@ impl GateRuntime {
         if mode.is_open() {
             return self.try_open_checked_async(None, false, None, None).await.map(|_| ());
         }
-        self.cut_checked(mode, reason, None).await.map(|_| ())
+        self.cut_checked(mode, reason, None, None, false).await.map(|_| ())
     }
 
     pub(crate) fn owned_pause_seq(&self, owner: &str) -> Option<u64> {
@@ -208,9 +208,12 @@ impl GateRuntime {
             .then(|| self.current_mode_seq())
     }
 
-    async fn cut_checked(&self, mode: GateMode, reason: Option<String>, owner: Option<&str>) -> std::io::Result<bool> {
+    pub(crate) async fn cut_checked(&self, mode: GateMode, reason: Option<String>, owner: Option<&str>, expected_seq: Option<u64>, refuse_paused: bool) -> std::io::Result<bool> {
         let rx = {
             let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+            if expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
+                || (refuse_paused && self.fast_control().0 == GateMode::Paused)
+            { return Ok(false); }
             if let Some(owner) = owner {
                 let paused = self.fast_control().0 == GateMode::Paused;
                 if mode == GateMode::Paused {
@@ -479,15 +482,10 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             }
             Some(Err(err)) => {
                 let local_err = crate::gate_supervisor::is_local_backend_connect_error(&err);
-                if local_err {
-                    rt.note_upstream_error();
-                }
+                if local_err && !is_claude_service_host(&host) { rt.note_upstream_error(); }
                 rt.record_audit(&host, port, "CONNECT", "upstream_error");
-                if local_err {
-                    crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
-                } else if err.contains("上游代理提前关闭连接") {
-                    rt.supervisor_wake().notify_one();
-                }
+                if local_err { crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await; }
+                else if err.contains("上游代理提前关闭连接") { rt.supervisor_wake().notify_one(); }
                 write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
             }
         }
@@ -506,7 +504,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             None => { rt.inc_fail_closed(); abort_tcp_stream(client); return; }
             Some(Ok(Ok(s))) => s,
             _ => {
-                rt.note_upstream_error();
+                if !is_claude_service_host(&host) { rt.note_upstream_error(); }
                 rt.record_audit(&host, port, "HTTP", "upstream_error");
                 crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
                 write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
@@ -605,15 +603,10 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
         }
         Some(Err(err)) => {
             let local_err = crate::gate_supervisor::is_local_backend_connect_error(&err);
-            if local_err {
-                rt.note_upstream_error();
-            }
+            if local_err && !is_claude_service_host(&host) { rt.note_upstream_error(); }
             rt.record_audit(&host, port, "SOCKS5", "upstream_error");
-            if local_err {
-                crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await;
-            } else if err.contains("上游代理提前关闭连接") {
-                rt.supervisor_wake().notify_one();
-            }
+            if local_err { crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await; }
+            else if err.contains("上游代理提前关闭连接") { rt.supervisor_wake().notify_one(); }
             send_socks5_reply(&mut client, 0x04).await;
         }
     }
@@ -656,15 +649,15 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
             let mut persisted = Ok(());
             match req.cmd.as_str() {
                 "status" | "status_brief" => {}
-                "freeze" | "freeze_sleep" => {
-                    let rsn = req.reason.unwrap_or_else(|| "system_sleep".to_string());
-                    persisted = rt.set_mode_async(GateMode::FrozenSleep, Some(rsn.clone())).await;
-                    crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(rsn), req.observed_exit_ip);
-                }
-                "trip" | "trip_drift" => {
-                    let rsn = req.reason.unwrap_or_else(|| "ip_drift".to_string());
-                    persisted = rt.set_mode_async(GateMode::TrippedDrift, Some(rsn.clone())).await;
-                    crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(rsn), req.observed_exit_ip);
+                "freeze" | "freeze_sleep" | "freeze_if_open" | "trip" | "trip_drift" | "trip_if_open" => {
+                    let is_freeze = req.cmd.starts_with("freeze");
+                    let mode = if is_freeze { GateMode::FrozenSleep } else { GateMode::TrippedDrift };
+                    let rsn = req.reason.unwrap_or_else(|| (if is_freeze { "system_sleep" } else { "ip_drift" }).to_string());
+                    match rt.cut_checked(mode, Some(rsn.clone()), None, None, req.cmd.ends_with("_if_open")).await {
+                        Ok(true) => crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(rsn), req.observed_exit_ip),
+                        Ok(false) => { ok = false; err = Some("断线保护已暂停，未更改暂停状态".into()); }
+                        Err(e) => persisted = Err(e),
+                    }
                 }
                 "pause" => persisted = rt.set_mode_async(GateMode::Paused, Some(req.reason.unwrap_or_else(|| "manual_pause".to_string()))).await,
                 "pause_switch" | "trip_switch" | "open_switch" => {
@@ -677,7 +670,7 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
                                 let (mode, reason) = if req.cmd == "pause_switch" { (GateMode::Paused, owner) }
                                     else if owner == crate::space_purify_exec::PAUSE_REASON { (GateMode::TrippedDrift, "space_purify_done") }
                                     else { (GateMode::TrippedDrift, "switch_interrupted") };
-                                match rt.cut_checked(mode, Some(reason.into()), Some(owner)).await {
+                                match rt.cut_checked(mode, Some(reason.into()), Some(owner), None, false).await {
                                     Ok(true) if mode == GateMode::TrippedDrift =>
                                         crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(reason.into()), req.observed_exit_ip),
                                     Ok(true) => (),

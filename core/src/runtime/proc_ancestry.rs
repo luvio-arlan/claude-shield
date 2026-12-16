@@ -42,12 +42,22 @@ mod macos {
         crate::proc_audit::parse_procargs2(&buf[..len]).map(|(args, _)| args)
     }
 
-    /// `None` = the process environment could not be read; `Some(None)` = readable, key absent.
-    pub(crate) fn env_lookup(pid: i32, key: &str) -> Option<Option<String>> {
+    /// Single `KERN_PROCARGS2` read returning the first non-empty key in `keys`.
+    /// `None` = process environment unreadable; `Some(None)` = readable, none of `keys` present.
+    pub(crate) fn env_lookup_first(pid: i32, keys: &[&str]) -> Option<Option<(usize, String)>> {
         let mut buf = Vec::new();
         let len = crate::proc_audit::read_raw_procargs2(pid, &mut buf)?;
         let (_, envp) = crate::proc_audit::parse_procargs2(&buf[..len])?;
-        Some(envp.iter().find_map(|e| e.strip_prefix(key).and_then(|rest| rest.strip_prefix('='))).map(str::to_string))
+        for (idx, key) in keys.iter().enumerate() {
+            if let Some(val) = envp
+                .iter()
+                .find_map(|e| e.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
+                .filter(|v| !v.trim().is_empty())
+            {
+                return Some(Some((idx, val.trim().to_string())));
+            }
+        }
+        Some(None)
     }
 
     #[cfg(test)]
@@ -63,4 +73,4 @@ mod macos {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{argv_of, env_lookup, exec_path_of, parent_pid};
+pub(crate) use macos::{argv_of, env_lookup_first, exec_path_of, parent_pid};

@@ -199,10 +199,11 @@ pub fn install() -> Result<(), String> {
     // or development directory. Use the installed copy when invoked elsewhere.
     let program_files = folder(CSIDL_PROGRAM_FILES)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let path =
-        if exe.starts_with(&program_files) || exe.starts_with(folder(CSIDL_PROGRAM_FILESX86)?) {
-            exe
-        } else {
+    let path = if config::strip_prefix_ci(&exe, &program_files).is_some()
+        || config::strip_prefix_ci(&exe, &folder(CSIDL_PROGRAM_FILESX86)?).is_some()
+    {
+        exe
+    } else {
             let destination = program_files
                 .join("Claude Shield")
                 .join("claude-shield-fw.exe");

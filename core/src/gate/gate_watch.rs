@@ -35,8 +35,12 @@ where
     }
     let _slot = WatcherSlot(rt.watcher_slots());
     let mut rx = rt.subscribe_signal();
+    let mut shutdown_rx = rt.subscribe_shutdown();
     let mut sink = [0u8; 64];
     loop {
+        if *shutdown_rx.borrow() {
+            return;
+        }
         rx.borrow_and_update();
         let resp = GateControlResponse { ok: true, error: None, status: rt.status_brief() };
         let Ok(mut json) = serde_json::to_string(&resp) else { return };
@@ -50,6 +54,11 @@ where
             return;
         }
         tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    return;
+                }
+            }
             changed = rx.changed() => {
                 if changed.is_err() {
                     return;
@@ -152,6 +161,22 @@ mod tests {
         assert_eq!(tripped.reason.as_deref(), Some("ip_drift"));
 
         rt.trigger_shutdown();
+        let _ = srv.await;
+    }
+
+    #[tokio::test]
+    async fn serve_watch_exits_promptly_on_trigger_shutdown() {
+        let (_gate_port, rt, srv, sock) = crate::proxy_gate::tests::suite::spawn_gate_with_socket("ws").await;
+        let mut w = BufReader::new(tokio::net::UnixStream::connect(&sock).await.unwrap());
+        w.get_mut().write_all(b"{\"cmd\":\"watch\"}\n").await.unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(2), w.read_line(&mut line)).await.unwrap().unwrap();
+        assert!(!line.is_empty());
+        rt.trigger_shutdown();
+        // Watch task must terminate and close its writer even while client keeps socket open.
+        line.clear();
+        let eof = tokio::time::timeout(Duration::from_secs(2), w.read_line(&mut line)).await.unwrap().unwrap();
+        assert_eq!(eof, 0);
         let _ = srv.await;
     }
 }

@@ -178,11 +178,28 @@ pub(crate) fn parse_pf_enable_token(output: &str) -> Option<String> {
     None
 }
 
+pub(crate) fn pf_token_release_should_delete(success: bool, stderr: &str) -> bool {
+    if success {
+        return true;
+    }
+    let low = stderr.to_ascii_lowercase();
+    low.contains("token not found")
+        || low.contains("no such")
+        || low.contains("not enabled")
+        || low.contains("invalid")
+}
+
 pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) {
-    // Only reuse an existing token if pf is actually enabled right now (recovers from `pfctl -d`).
+    // Only reuse an existing token if pf is actually enabled and the kernel still holds it.
     if pf_currently_enabled {
         if let Ok(existing) = fs::read_to_string(PF_TOKEN_PATH) {
-            if !existing.trim().is_empty() {
+            let tok = existing.trim();
+            if !tok.is_empty()
+                && Command::new("/sbin/pfctl")
+                    .args(["-s", "References"])
+                    .output()
+                    .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains(tok))
+            {
                 return;
             }
         }
@@ -204,9 +221,17 @@ pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) {
 pub(crate) fn release_pf_enable_token() {
     if let Ok(tok) = fs::read_to_string(PF_TOKEN_PATH) {
         let clean = tok.trim();
-        if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit())
-            && !Command::new("/sbin/pfctl").args(["-X", clean]).output().is_ok_and(|out| out.status.success()) {
-            return;
+        if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit()) {
+            let should_delete = match Command::new("/sbin/pfctl").args(["-X", clean]).output() {
+                Ok(out) => pf_token_release_should_delete(
+                    out.status.success(),
+                    &String::from_utf8_lossy(&out.stderr),
+                ),
+                Err(_) => false,
+            };
+            if !should_delete {
+                return;
+            }
         }
         let _ = fs::remove_file(PF_TOKEN_PATH);
     }
@@ -253,4 +278,17 @@ pub(crate) fn syntax_check_anchor_rules(rules: &str, is_root: bool) -> Result<()
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pf_token_release_should_delete;
+
+    #[test]
+    fn pf_token_release_deletes_on_success_or_stale_missing_token_only() {
+        assert!(pf_token_release_should_delete(true, ""));
+        assert!(pf_token_release_should_delete(false, "pfctl: Token not found\n"));
+        assert!(pf_token_release_should_delete(false, "pfctl: pf not enabled\n"));
+        assert!(!pf_token_release_should_delete(false, "pfctl: Operation not permitted\n"));
+    }
 }

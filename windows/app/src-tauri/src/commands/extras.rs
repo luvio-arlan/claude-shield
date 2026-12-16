@@ -167,7 +167,7 @@ pub async fn evaluate_node_switch(input: PlanInput) -> Reply<node_switch::NodeSw
         if !success {
             plan.action = "notify".into();
             if node_switch_exec::load_inflight(&cfg).as_ref() == Some(&marker) {
-                let restore = node_switch_exec::restore(&config());
+                let restore = node_switch_exec::restore(&claude_shield_core::config::ShieldConfig::load());
                 plan.message = format!("{}。{}", plan.message, restore.message);
             }
         }

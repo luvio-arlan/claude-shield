@@ -59,7 +59,46 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
+    } else {
+        crate::config::ShieldConfig::invalidate_cache();
     }
+    result
+}
+
+/// Atomically copy `src` to `dst` without overwriting an existing `dst` (cross-device fallback for
+/// `fs::hard_link`). Writes into a unique same-directory temp file, calls `sync_all`, publishes via
+/// `fs::hard_link(&tmp, dst)` (returning `AlreadyExists` if `dst` appeared concurrently), and removes `tmp`.
+pub(crate) fn copy_file_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let parent = dst.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "destination has no parent directory")
+    })?;
+    fs::create_dir_all(parent)?;
+    let file_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("asset");
+    let (tmp, mut out) = loop {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{}.{}.{}.restore.tmp", file_name, std::process::id(), seq));
+        #[cfg(unix)]
+        let opened = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp);
+        #[cfg(windows)]
+        let opened = crate::platform::create_private_new(&tmp, 0o600);
+        match opened {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| {
+        let mut inp = fs::File::open(src)?;
+        std::io::copy(&mut inp, &mut out)?;
+        #[cfg(unix)]
+        if let Ok(meta) = inp.metadata() {
+            let _ = out.set_permissions(meta.permissions());
+        }
+        out.sync_all()?;
+        drop(out);
+        fs::hard_link(&tmp, dst)
+    })();
+    let _ = fs::remove_file(&tmp);
     result
 }
 
@@ -211,6 +250,24 @@ mod tests {
         assert!(files_identical_streaming(&a, &b));
         assert!(!files_identical_streaming(&a, &c));
         assert!(!files_identical_streaming(&a, &dir.join("missing.bin")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_file_exclusive_publishes_and_never_overwrites_existing_dst() {
+        let dir = std::env::temp_dir().join(format!("cs-copy-excl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let src = dir.join("src.md");
+        let dst = dir.join("dst.md");
+        fs::write(&src, b"restored-content").expect("write src");
+        copy_file_exclusive(&src, &dst).expect("first restore");
+        assert_eq!(fs::read(&dst).expect("read dst"), b"restored-content");
+
+        fs::write(&dst, b"newer-user-edit").expect("edit dst");
+        let err = copy_file_exclusive(&src, &dst).expect_err("must not overwrite");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dst).expect("preserve dst"), b"newer-user-edit");
         let _ = fs::remove_dir_all(&dir);
     }
 }

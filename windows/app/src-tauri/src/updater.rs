@@ -543,9 +543,15 @@ pub async fn install_app_update(app: tauri::AppHandle, info: AppUpdateInfo) -> R
     };
     let path = file.into_temp_path();
     emit_update_progress(&app, "installing", 1.0, "正在启动安装程序…");
-    if let Err(e) = launch_installer(&path, &expected) {
-        log_update(&format!("launch_installer failed: {e}"));
-        return Err(e);
+    let launch_path = path.to_path_buf();
+    let launch_expected = expected.clone();
+    let launched = crate::commands::blocking(move || launch_installer(&launch_path, &launch_expected)).await;
+    match launched {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) | Err(e) => {
+            log_update(&format!("launch_installer failed: {e}"));
+            return Err(e);
+        }
     }
     log_update(&format!("launched verified installer for {}", release.tag_name));
     path.keep().map_err(err)?;

@@ -75,22 +75,25 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
 }
 
 pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool) -> PatrolReport {
-    let mut report = audit_once(cfg, auto_kill).await;
+    let mut cur_cfg = ShieldConfig::from_home(cfg.home_dir.clone());
+    let mut report = audit_once(&cur_cfg, auto_kill).await;
     for _ in 0..OFFLINE_RETRIES {
         if report.status != "offline" {
             break;
         }
         tokio::time::sleep(OFFLINE_RETRY_EVERY).await;
-        report = audit_once(cfg, auto_kill).await;
+        cur_cfg = ShieldConfig::from_home(cfg.home_dir.clone());
+        report = audit_once(&cur_cfg, auto_kill).await;
     }
     for _ in 0..HALF_AWAKE_RETRIES {
         if !is_half_awake_patrol(&report) {
             break;
         }
         tokio::time::sleep(HALF_AWAKE_RETRY_EVERY).await;
-        report = audit_once(cfg, auto_kill).await;
+        cur_cfg = ShieldConfig::from_home(cfg.home_dir.clone());
+        report = audit_once(&cur_cfg, auto_kill).await;
     }
-    let (c, r) = (cfg.clone(), report.clone());
+    let (c, r) = (cur_cfg, report.clone());
     let _ = tokio::task::spawn_blocking(move || persist(&c, &r, notify)).await;
     report
 }
@@ -240,20 +243,29 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
             || purity.is_blacklisted);
 
     if auto_kill && critical_network_breach {
-        if !desktop_killed && !defenses.desktop_pids.is_empty() {
-            let _ = tokio::task::spawn_blocking(kill_claude_desktop).await;
-            auto_healed.push("巡检发现出口/防泄露高危异常，已自动急停 Claude 桌面版防裸连".to_string());
-        }
-        if !defenses.active_cli_pids.is_empty() {
-            let pids = defenses.active_cli_pids.clone();
-            let killed = tokio::task::spawn_blocking(move || crate::proc_audit::kill_live_claude_pids(&pids))
-                .await
-                .unwrap_or(0);
-            if killed > 0 {
-                auto_healed.push(format!(
-                    "巡检发现出口/防泄露高危异常，已自动终止 {} 个运行中的 Claude Code 进程",
-                    killed
-                ));
+        // Re-verify expected_ip on disk so a space switch that completed during the 5-15s probe
+        // never triggers a false auto_kill against the newly active space.
+        let home_dir = cfg.home_dir.clone();
+        let fresh_expected = tokio::task::spawn_blocking(move || ShieldConfig::from_home(home_dir).expected_ip)
+            .await
+            .ok();
+        let config_shifted = fresh_expected.as_deref().is_some_and(|ip| ip != cfg.expected_ip);
+        if !config_shifted {
+            if !desktop_killed && !defenses.desktop_pids.is_empty() {
+                let _ = tokio::task::spawn_blocking(kill_claude_desktop).await;
+                auto_healed.push("巡检发现出口/防泄露高危异常，已自动急停 Claude 桌面版防裸连".to_string());
+            }
+            if !defenses.active_cli_pids.is_empty() {
+                let pids = defenses.active_cli_pids.clone();
+                let killed = tokio::task::spawn_blocking(move || crate::proc_audit::kill_live_claude_pids(&pids))
+                    .await
+                    .unwrap_or(0);
+                if killed > 0 {
+                    auto_healed.push(format!(
+                        "巡检发现出口/防泄露高危异常，已自动终止 {} 个运行中的 Claude Code 进程",
+                        killed
+                    ));
+                }
             }
         }
     }

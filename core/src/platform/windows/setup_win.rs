@@ -41,7 +41,19 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions) -> Result<Vec<String>, String
             .ok_or_else(|| io::Error::other("未找到 claude-shield-core.exe"))?;
         let dst = bin.join("claude-shield-core.exe");
         if fs::canonicalize(&exe).ok() != fs::canonicalize(&dst).ok() {
-            store(&dst, &fs::read(exe)?)?;
+            let bytes = fs::read(&exe)?;
+            if store(&dst, &bytes).is_err() {
+                // `.local\bin\claude-shield-core.exe` may be locked by a running `gate-daemon`.
+                // Stop the daemon (and/or move the running image to `.old` which Windows allows) before retry.
+                let _ = crate::gate_ipc::send_gate_control(cfg, "shutdown", Some("upgrade_core"));
+                let _ = crate::gate_ipc::wait_until_gate_stopped(cfg, std::time::Duration::from_millis(1500));
+                if store(&dst, &bytes).is_err() {
+                    let old = bin.join("claude-shield-core.exe.old");
+                    let _ = fs::remove_file(&old);
+                    let _ = fs::rename(&dst, &old);
+                    store(&dst, &bytes)?;
+                }
+            }
         }
         for name in ["claude.exe", "claude.cmd", "claude.ps1", "claude"] {
             let src = bin.join(name);
@@ -326,16 +338,16 @@ fn restore(cfg: &ShieldConfig, remove_app: bool) -> (Vec<String>, Vec<String>) {
         }
     }
     for p in profiles::load_profiles(cfg).profiles {
+        let dst = p
+            .cli_config_dir
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.home_dir.join(".claude"))
+            .join("settings.json");
         let bak = cfg
             .config_dir
             .join("backup")
             .join(format!("settings-{}.json", p.id));
         if bak.exists() {
-            let dst = p
-                .cli_config_dir
-                .map(PathBuf::from)
-                .unwrap_or_else(|| cfg.home_dir.join(".claude"))
-                .join("settings.json");
             let current = read_optional(&dst).ok().flatten();
             let old: Option<Vec<u8>> = fs::read(&bak).ok().and_then(|b| serde_json::from_slice(&b).ok()).flatten();
             let receipt = bak.with_extension("applied");
@@ -350,6 +362,10 @@ fn restore(cfg: &ShieldConfig, remove_app: bool) -> (Vec<String>, Vec<String>) {
                 warnings.push(format!("清理命令行配置失败：{e}"));
             }
             let _ = fs::remove_file(&bak);
+        } else if dst.exists() {
+            if let Err(e) = strip_shield_settings_keys(&dst) {
+                warnings.push(format!("清理命令行配置失败：{e}"));
+            }
         }
     }
     if remove_app {

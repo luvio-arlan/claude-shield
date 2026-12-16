@@ -259,7 +259,13 @@ impl ControlListener {
             *guard = Some(Self::create(&self.path, false)?);
         }
         if let Some(server) = guard.as_ref() {
-            server.connect().await?;
+            if let Err(err) = server.connect().await {
+                // Drop disconnected/poisoned pipe instance (e.g. ERROR_NO_DATA) and replace it
+                // so the next accept() does not spin on a permanently wedged handle.
+                let _ = guard.take();
+                *guard = Self::create(&self.path, false).ok();
+                return Err(err);
+            }
         }
         let connected = guard
             .take()

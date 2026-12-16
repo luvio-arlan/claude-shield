@@ -99,9 +99,9 @@ pub async fn switch_space(id: String, from_id: String) -> Reply<SpaceSwitchOutco
         let marker = space_switch::load_inflight(&cfg)
             .filter(|m| m.to_id == id && m.from_id == from_id && m.from_id != m.to_id)
             .ok_or("无法确认本次空间切换记录，请重新启动应用检查")?;
-        let mut verified = space_switch::verify(&config());
+        let mut verified = space_switch::verify(&ShieldConfig::load());
         if !verified.ok && space_switch::load_inflight(&cfg).as_ref() == Some(&marker) {
-            let rollback = space_switch::rollback(&config());
+            let rollback = space_switch::rollback(&ShieldConfig::load());
             verified.message = format!("{}。{}", verified.message, rollback.message);
             verified.store = rollback.store;
         }

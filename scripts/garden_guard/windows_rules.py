@@ -211,7 +211,7 @@ def _check_windows_installer(errors: list[str]) -> None:
         ("WIN_INSTALLER_CLEAN_UNINSTALL", "--uninstall-service" in nsi, "Remove WFP filters and ClaudeShieldFirewall service before deleting binaries."),
         ("WIN_INSTALLER_BACKSLASH_PATHS", "${STAGING_DIR}/" not in nsi, "Use backslashes (`${STAGING_DIR}\\...`) in File and !if /FileExists directives."),
         ("WIN_INSTALLER_NO_HEX_STRCMP", not re.search(r"[!=]=\s*0x[0-9a-fA-F]+", nsi), "Use numeric `=` / `<>` against decimal constants (e.g. `${If} $0 <> 16`)."),
-        ("WIN_INSTALLER_SIZE_BUDGET", has_any(ps1, "26214400", "25"), "Fail build if Setup.exe exceeds 25 MiB."),
+        ("WIN_INSTALLER_SIZE_BUDGET", has_all(ps1, "perf/budget.json", "windows_setup_max_mib"), "Fail build if Setup.exe exceeds perf/budget.json windows_setup_max_mib."),
         ("WIN_INSTALLER_SIGN_AND_CHECKSUM", "SHA256SUMS" in ps1 and "signtool" in ps1.lower(), "Keep fail-closed optional Authenticode signing and final SHA256SUMS output."),
     )
     check_invariants(errors, checks, "Windows installer invariant")

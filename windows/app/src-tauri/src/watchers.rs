@@ -6,7 +6,7 @@ use claude_shield_core::{
     purity_score::is_region_supported, TelemetryJson,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Wakes the radar loop now (route / power / gate / node events): no waiting for the next tick.
@@ -18,6 +18,8 @@ static WAKE_SIGNALED: AtomicBool = AtomicBool::new(false);
 static ROUTE_RECONNECTED: AtomicBool = AtomicBool::new(false);
 /// Claude traffic is live or a window is visible: node selections are checked every 2s.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// True while gate-daemon's `watch` pipe is live (its 1Hz supervisor already watches Mihomo routes).
+static GATE_WATCH_CONNECTED: AtomicBool = AtomicBool::new(false);
 /// Mirrors user's "异常与唤醒自动保护" switch (synced from frontend).
 static AUTO_KILL_ON_BREACH: AtomicBool = AtomicBool::new(true);
 
@@ -148,6 +150,7 @@ fn spawn_gate_watch(app: AppHandle) {
             let mut prev: Option<gate_ipc::ProxyGateStatus> = None;
             loop {
                 if let Ok(mut watch) = gate_ipc::GateWatch::open(&config()) {
+                    GATE_WATCH_CONNECTED.store(true, Ordering::Release);
                     backoff = Duration::from_millis(250);
                     while let Ok(status) = watch.next_status() {
                         let _ = app.emit("gate-updated", &status);
@@ -160,6 +163,7 @@ fn spawn_gate_watch(app: AppHandle) {
                         }
                         prev = Some(status);
                     }
+                    GATE_WATCH_CONNECTED.store(false, Ordering::Release);
                 }
                 std::thread::sleep(backoff);
                 backoff = (backoff * 2).min(Duration::from_secs(8));
@@ -175,6 +179,12 @@ fn spawn_selection_watch() {
         let mut last = None;
         loop {
             let cfg = config();
+            // When gate-daemon's push watch is live, its 1Hz supervisor already catches Mihomo route
+            // flips and pushes over the watch pipe; back off here to avoid duplicate /proxies polling.
+            if GATE_WATCH_CONNECTED.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                continue;
+            }
             let route = if cfg.is_ip_configured() {
                 match get_mihomo_selections().await {
                     Ok(selections) => blocking(move || {
@@ -323,8 +333,8 @@ fn enforce(
     let (action, incident) = decide(cfg, t, &status, settling, IS_SYSTEM_ASLEEP.load(Ordering::Acquire));
     let status = match action {
         GateAction::Keep => status,
-        GateAction::Trip(reason) => control(cfg, "trip", reason)?,
-        GateAction::Freeze => control(cfg, "freeze_sleep", "network_unverified")?,
+        GateAction::Trip(reason) => control(cfg, "trip_if_open", reason).unwrap_or(status),
+        GateAction::Freeze => control(cfg, "freeze_if_open", "network_unverified").unwrap_or(status),
         GateAction::Resume if IS_SYSTEM_ASLEEP.load(Ordering::Acquire) => status,
         GateAction::Resume => control(cfg, "open_auto", "verified")?,
     };
@@ -337,7 +347,7 @@ async fn freeze_gate_for_route_change(app: &AppHandle, cfg: &ShieldConfig) {
     let held = blocking(move || {
         claude_shield_core::exit_lease::invalidate_verified_exit_lease(&cfg);
         if gate_ipc::query_gate_status_brief(&cfg).mode == "open" {
-            control(&cfg, "freeze_sleep", "exit_verifying").ok()
+            control(&cfg, "freeze_if_open", "exit_verifying").ok()
         } else {
             None
         }
@@ -409,10 +419,10 @@ pub fn start(app: AppHandle) {
         let _ = blocking(run_autopilot_sync).await;
         let mut previous_route = route();
         let mut last_tick = SystemTime::now();
-        let mut grace = None;
+        let mut grace: Option<Instant> = None;
         let mut last_alert = None;
-        let mut last_api_probe: Option<std::time::Instant> = None;
-        let mut last_purity_check: Option<std::time::Instant> = None;
+        let mut last_api_probe: Option<Instant> = None;
+        let mut last_purity_check: Option<Instant> = None;
         let mut consecutive_unreachable: u8 = 0;
         let mut retry_reset_next = false;
         let mut last_phase: &'static str = "steady";
@@ -431,14 +441,17 @@ pub fn start(app: AppHandle) {
                 .webview_windows()
                 .values()
                 .any(|w| w.is_visible().unwrap_or(false));
+            // Detect sleep/resume wall-clock jumps while ignoring minor NTP backward slews (<= 5s).
+            let clock_jumped = match now.duration_since(last_tick) {
+                Ok(d) => d > Duration::from_secs(45),
+                Err(e) => e.duration() > Duration::from_secs(5),
+            };
             let transition = ROUTE_CHANGED.swap(false, Ordering::AcqRel)
                 || current_route != previous_route
-                || now
-                    .duration_since(last_tick)
-                    .map_or(true, |d| d > Duration::from_secs(45));
+                || clock_jumped;
             previous_route = current_route;
             if transition {
-                grace = Some(now + Duration::from_secs(12));
+                grace = Some(Instant::now() + Duration::from_secs(12));
                 consecutive_unreachable = 0;
                 emit_phase(&app, &mut last_phase, "settling");
                 freeze_gate_for_route_change(&app, &cfg).await;
@@ -482,7 +495,7 @@ pub fn start(app: AppHandle) {
                         consecutive_unreachable = 0;
                     }
                     ACTIVE.store(visible || active(&t), Ordering::Relaxed);
-                    let settling = grace.is_some_and(|deadline| SystemTime::now() < deadline);
+                    let settling = grace.is_some_and(|deadline| Instant::now() < deadline);
                     // Strike #1 transient unreachable blip: stay calm (`retrying`) and re-probe
                     // on a fresh pool in 2s before reporting red/offline.
                     if all_unreachable && consecutive_unreachable == 1 && !settling {
@@ -533,7 +546,7 @@ pub fn start(app: AppHandle) {
                 }
             }
             last_tick = SystemTime::now();
-            let settling = grace.is_some_and(|deadline| SystemTime::now() < deadline);
+            let settling = grace.is_some_and(|deadline| Instant::now() < deadline);
             // Held closed while a new network settles or retrying a blip: re-check fast.
             let wait = if retry_reset_next {
                 2

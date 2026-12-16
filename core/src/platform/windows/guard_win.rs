@@ -35,7 +35,15 @@ pub fn move_shortcuts(cfg: &ShieldConfig, restore: bool) -> io::Result<Vec<Strin
         let (src, dst) = if restore { (b, a) } else { (a, b) };
         if src.try_exists()? {
             if dst.try_exists()? {
-                return Err(io::Error::other("快捷方式目标已存在"));
+                if restore {
+                    // Target shortcut already exists (e.g. recreated by Claude Desktop auto-updater):
+                    // drop the redundant vault copy instead of failing uninstall/restore.
+                    fs::remove_file(&src)?;
+                    changed.push(dst.display().to_string());
+                    continue;
+                }
+                // Hiding: overwrite stale vault backup with the newly recreated shortcut.
+                fs::remove_file(&dst)?;
             }
             if let Some(dir) = dst.parent() {
                 fs::create_dir_all(dir)?;
@@ -151,7 +159,8 @@ pub fn restore_desktop_locale(cfg: &ShieldConfig) -> Result<bool, String> {
 pub fn audit_local_defenses(cfg: &ShieldConfig) -> LocalDefenseAudit {
     let gate = gate_ipc::query_gate_status_brief(cfg);
     let allowed_ports: Vec<u16> = if cfg.gate_enabled && gate.running {
-        vec![cfg.gate_port]
+        let live_gate_port = if gate.gate_port > 0 { gate.gate_port } else { cfg.gate_port };
+        vec![live_gate_port]
     } else if cfg.client_proxy_port() != cfg.proxy_port {
         vec![cfg.client_proxy_port(), cfg.proxy_port]
     } else {

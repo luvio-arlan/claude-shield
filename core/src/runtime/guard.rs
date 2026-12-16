@@ -461,7 +461,8 @@ fn browser_env_path(cfg: &ShieldConfig, guard_bin: &Path) -> PathBuf {
     // When the 0ms gate is enabled & running, processes bypassing it directly to upstream proxy_port
     // MUST NOT be marked protected (otherwise they survive fail-closed drift/sleep cuts).
     let allowed_ports: Vec<u16> = if cfg.gate_enabled && gate_st.running {
-        vec![cfg.gate_port]
+        let live_gate_port = if gate_st.gate_port > 0 { gate_st.gate_port } else { cfg.gate_port };
+        vec![live_gate_port]
     } else if cfg.client_proxy_port() != cfg.proxy_port {
         vec![cfg.client_proxy_port(), cfg.proxy_port]
     } else {

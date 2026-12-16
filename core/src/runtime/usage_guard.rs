@@ -180,26 +180,22 @@ fn claude_config_dir(cfg: &ShieldConfig) -> PathBuf {
 fn pid_is_api_billed_by_settings(cfg: &ShieldConfig, pid: i32) -> bool {
     // Zero-fake: if the process environment is unreadable, billing cannot be ruled out.
     #[cfg(target_os = "macos")]
-    let dir = match crate::proc_ancestry::env_lookup(pid, "CLAUDE_CONFIG_DIR") {
+    let dir = match crate::proc_ancestry::env_lookup_first(pid, &["CLAUDE_CONFIG_DIR", "HOME"]) {
         None => return true,
-        Some(Some(d)) if !d.trim().is_empty() => PathBuf::from(d.trim()),
+        Some(Some((0, d))) => PathBuf::from(d),
         // No override: Claude bills to $HOME/.claude, never the active secondary Shield space.
-        _ => crate::proc_ancestry::env_lookup(pid, "HOME").flatten().filter(|h| !h.trim().is_empty())
-            .map(|h| PathBuf::from(h.trim()).join(".claude")).unwrap_or_else(|| cfg.home_dir.join(".claude")),
+        Some(Some((_, h))) => PathBuf::from(h).join(".claude"),
+        Some(None) => cfg.home_dir.join(".claude"),
     };
     #[cfg(windows)]
-    let dir = {
-        use crate::platform::windows::proc_win::env_lookup;
-        let mut dir = cfg.home_dir.join(".claude");
-        for key in ["CLAUDE_CONFIG_DIR", "USERPROFILE", "HOME"] {
-            let Some(value) = env_lookup(pid as u32, key) else { return true };
-            if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
-                dir = PathBuf::from(value.trim());
-                if key != "CLAUDE_CONFIG_DIR" { dir.push(".claude"); }
-                break;
-            }
-        }
-        dir
+    let dir = match crate::platform::windows::proc_win::env_lookup_first(
+        pid as u32,
+        &["CLAUDE_CONFIG_DIR", "USERPROFILE", "HOME"],
+    ) {
+        None => return true,
+        Some(Some((0, d))) => PathBuf::from(d),
+        Some(Some((_, h))) => PathBuf::from(h).join(".claude"),
+        Some(None) => cfg.home_dir.join(".claude"),
     };
     #[cfg(not(any(target_os = "macos", windows)))]
     let dir = { let _ = pid; claude_config_dir(cfg) };
