@@ -2,6 +2,20 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v7.2.0] - 2026-12-16
+
+### 缺陷修复
+- **ci**: harden release workflow tag/asset verification, changelog handling, and perf budget checks (`8f46070`)
+- **aegis**: harden macOS and Windows isolation, HTTPS-First, OAuth, SPA sync, and RefCell safety (`7258e61`)
+- **core**: harden gate supervisor TOCTOU, Windows NamedPipe IPC, purify recovery, patrol, and WFP checks (`cca8cf5`)
+
+### 性能优化
+- **win-ui**: decouple cold-start bundle, 120fps rAF 3D cards, stabilize polling, and fix LaunchGuard races (`fc43881`)
+- **macos**: eliminate SwiftUI redraw storms, async-decode gallery artwork, and fix dialog and watcher bugs (`f6352dd`)
+
+### 文档与规范
+- **repo**: enforce single-authority docs, remove completed todos, and refresh README (#3) (`e492cf3`)
+
 ## [v7.1.2] - 2026-12-14
 
 > **防护记录可读性与对比口径优化版（macOS / Windows）**：将「防护记录」KPI 卡片右上角容易产生歧义的裸百分比（如 `-94%`）升级为直白的中文稳定度状态胶囊与悬停详单，并修正「本周」与「近 30 天」在非完整周期下的环比折算与日均统计口径。
