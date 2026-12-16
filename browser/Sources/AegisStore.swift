@@ -224,7 +224,12 @@ final class AegisStore: ObservableObject {
         let earlyBookmarks = Set(bookmarks.map(\.url))
         bookmarks += snap.bookmarks.filter { !earlyBookmarks.contains($0.url) }
         bookmarkURLs = Set(bookmarks.map(\.url))
-        if favorites == Self.defaultFavorites { favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites }
+        if favorites == Self.defaultFavorites {
+            favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
+        } else if !snap.favorites.isEmpty {
+            let existing = Set(favorites.map { $0.url.lowercased() })
+            favorites.append(contentsOf: snap.favorites.filter { !existing.contains($0.url.lowercased()) })
+        }
         scheduleSave()
     }
 
@@ -494,7 +499,9 @@ final class AegisStore: ObservableObject {
 
     private nonisolated static func write(_ snapshot: Snapshot, to url: URL) {
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fm = FileManager.default
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? data.write(to: url, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }

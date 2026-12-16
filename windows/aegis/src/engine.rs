@@ -41,10 +41,12 @@ impl WebView2LaunchConfig {
         }
 
         let normalized_uuid = store_uuid.trim().to_ascii_lowercase();
-        let effective_uuid = if is_canonical_uuid(&normalized_uuid) {
+        let effective_uuid = if normalized_uuid.is_empty() {
+            DEFAULT_PRIMARY_STORE_UUID.to_string()
+        } else if is_canonical_uuid(&normalized_uuid) {
             normalized_uuid
         } else {
-            DEFAULT_PRIMARY_STORE_UUID.to_string()
+            return Err(format!("invalid store_uuid (fail-closed): {}", store_uuid));
         };
 
         let root = aegis_profiles_root()
@@ -166,7 +168,8 @@ pub fn write_mark_of_the_web(file_path: &std::path::Path, source_url: Option<&st
         let lower = u.to_ascii_lowercase();
         lower.starts_with("http://") || lower.starts_with("https://")
     }) {
-        content.push_str(&format!("HostUrl={}\r\n", url));
+        let safe_url: String = url.chars().filter(|&c| c != '\r' && c != '\n').collect();
+        content.push_str(&format!("HostUrl={}\r\n", safe_url));
     }
     #[cfg(windows)]
     {
@@ -509,16 +512,24 @@ pub mod win_webview {
                     let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                     let _ = args.ResourceContext(&mut ctx);
                     let top_url = top_url_cell.borrow().clone();
+                    let req_no_frag = req_url.split('#').next().unwrap_or(&req_url);
+                    let top_no_frag = top_url.split('#').next().unwrap_or(&top_url);
                     // COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT fires for both top-level and child
                     // iframes; only treat it as top-level when it matches NavigationStarting's top URL.
                     let is_top_doc = ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
-                        && (top_url.is_empty() || req_url == top_url);
+                        && !top_no_frag.is_empty()
+                        && req_no_frag == top_no_frag;
 
                     if let RequestDecision::Block(_reason) =
                         evaluate_resource_request(&req_url, &top_url, is_top_doc)
                     {
                         let phrase = HSTRING::from("Blocked by Aegis");
-                        let headers = HSTRING::from("Content-Type: text/plain\r\nX-Aegis-Blocked: 1");
+                        // Expose X-Aegis-Blocked over CORS solely to the isolated synthetic self-test origin.
+                        let headers = if top_url.starts_with("https://aegis.invalid/") {
+                            HSTRING::from("Content-Type: text/plain\r\nAccess-Control-Allow-Origin: https://aegis.invalid\r\nAccess-Control-Expose-Headers: X-Aegis-Blocked\r\nX-Aegis-Blocked: 1")
+                        } else {
+                            HSTRING::from("Content-Type: text/plain\r\nX-Aegis-Blocked: 1")
+                        };
                         if let Ok(resp) = env_clone.CreateWebResourceResponse(
                             None,
                             403,
@@ -579,7 +590,8 @@ mod tests {
         assert!(WebView2LaunchConfig::build(DEFAULT_PRIMARY_STORE_UUID, "", 17897).is_err());
         assert!(WebView2LaunchConfig::build(DEFAULT_PRIMARY_STORE_UUID, "Asia/Tokyo;rm -rf", 17897).is_err());
 
-        let cfg = WebView2LaunchConfig::build("invalid-uuid", "America/New_York", 17897).expect("ok");
+        assert!(WebView2LaunchConfig::build("invalid-uuid", "America/New_York", 17897).is_err());
+        let cfg = WebView2LaunchConfig::build("", "America/New_York", 17897).expect("empty falls back to primary");
         assert_eq!(cfg.store_uuid, DEFAULT_PRIMARY_STORE_UUID);
         assert!(cfg.user_data_folder.ends_with(DEFAULT_PRIMARY_STORE_UUID));
         assert!(!cfg.is_private);

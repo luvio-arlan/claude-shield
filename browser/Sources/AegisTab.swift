@@ -15,8 +15,9 @@ protocol AegisTabHost: AnyObject {
     var isPrivate: Bool { get }
     var contentFrame: NSRect { get }
     func resolvePrivateDataStore() -> WKWebsiteDataStore?
+    func isSelectedTab(_ tab: AegisTab) -> Bool
     @discardableResult
-    func openTab(url: URL?, select: Bool, after opener: AegisTab?) -> AegisTab
+    func openTab(url: URL?, select: Bool, after opener: AegisTab?, userInitiated: Bool) -> AegisTab
     func adoptPopup(configuration: WKWebViewConfiguration, opener: AegisTab) -> WKWebView?
     func closeTab(_ tab: AegisTab)
     func tabDidChange(_ tab: AegisTab)
@@ -86,6 +87,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         self.host = host
         self.opener = opener
         self.isStartPage = false
+        self.sawTrustedClaudeInNavChain = opener?.sawTrustedClaudeInNavChain ?? false
         super.init()
         title = AegisStrings.current.openingTabTitle
         let frame = host?.contentFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 760)
@@ -221,6 +223,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         explicitUserLoadURL = nil
         isStartPage = false
         failure = nil
+        progressModel.value = 0
         guard canLoad else {
             pendingURL = target
             pendingIsUserInitiated = userInitiated
@@ -273,6 +276,10 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         pendingIsUserInitiated = userInitiated
         isDeferredLoad = true
         isLoading = false
+        canGoBack = false
+        canGoForward = false
+        hasOnlySecureContent = false
+        zoomPercent = 100
         progressModel.value = 0
         return true
     }
@@ -324,6 +331,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         canGoBack = false
         canGoForward = false
         hasOnlySecureContent = false
+        zoomPercent = 100
         progressModel.value = 0
         title = AegisStrings.current.newTabTitle
         isStartPage = true
@@ -339,17 +347,23 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
             webView.pageZoom = min(3.0, max(0.5, webView.pageZoom * factor))
         } else {
             webView.pageZoom = 1.0
+            webView.magnification = 1.0
         }
         zoomPercent = Int(round(webView.pageZoom * 100))
     }
 
-    func find(_ text: String, backwards: Bool = false) {
-        guard let webView, !text.isEmpty else { return }
+    func find(_ text: String, backwards: Bool = false, onResult: ((Bool) -> Void)? = nil) {
+        guard let webView, !text.isEmpty else {
+            onResult?(true)
+            return
+        }
         let cfg = WKFindConfiguration()
         cfg.backwards = backwards
         cfg.wraps = true
         cfg.caseSensitive = false
-        webView.find(text, configuration: cfg) { _ in }
+        webView.find(text, configuration: cfg) { result in
+            onResult?(result.matchFound)
+        }
     }
 
     func clearFind() {

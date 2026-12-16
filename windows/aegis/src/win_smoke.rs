@@ -177,6 +177,7 @@ fn start_self_test_controller<F>(
         let wv_tz = wv.clone();
         let cb_tz = cb.clone();
         let recv_tz = recv_cell.clone();
+        let ctrl_err = ctrl_cell.clone();
         match win_webview::pin_cdp_timezone(&wv, &tz, move |tz_res| {
             if let Err(e) = tz_res {
                 if let Some(f) = cb_tz.borrow_mut().take() {
@@ -195,6 +196,10 @@ fn start_self_test_controller<F>(
             Err(err) => {
                 if let Some(f) = cb.borrow_mut().take() {
                     f(Err(err));
+                }
+                *recv_cell.borrow_mut() = None;
+                if let Some(c) = ctrl_err.borrow_mut().take() {
+                    unsafe { let _ = c.Close(); }
                 }
             }
         }

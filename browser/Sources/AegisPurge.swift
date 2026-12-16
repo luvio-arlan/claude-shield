@@ -16,6 +16,11 @@ enum AegisPurge {
         // Touch default store first so WTF::RunLoop::main() is initialized before remove(forIdentifier:).
         _ = WKWebsiteDataStore.default()
         Task { @MainActor in
+            // Bound headless purge so a hung WebKit XPC helper never leaks a zombie process.
+            Task.detached {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                Foundation.exit(1)
+            }
             let ok = await removeStore(uuid: uuid)
             if ok {
                 _ = AegisCore.webkitPurgeQueue(ackUUID: uuid.uuidString.lowercased())

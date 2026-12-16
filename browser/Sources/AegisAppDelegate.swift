@@ -14,6 +14,8 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     private var radarEnsured = false
     private var sessionRestoreStarted = false
     private var sessionRestored = false
+    private var inboxDrainInFlight = false
+    private var inboxDrainPending = false
 
     private var termSource: DispatchSourceSignal?
 
@@ -170,7 +172,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
             // Preserve the last NORMAL window's tabs if closed before quitting; never clobber from a private window.
             let normal = self.controllers.filter { !$0.model.isPrivate }
             if !closing.model.isPrivate && normal.count == 1 && normal.first === closing {
-                self.saveSessionNow()
+                self.saveSessionNow(sync: true)
             }
         }
         controller.onClose = { [weak self] closed in
@@ -201,26 +203,37 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
 
     private func openInboxURLs() {
         guard !AegisSmokeTest.isActive, sessionRestored else { return }
+        if inboxDrainInFlight {
+            inboxDrainPending = true
+            return
+        }
+        inboxDrainInFlight = true
         Task.detached(priority: .utility) {
-            let urls = AegisCore.drainInbox()
-            guard !urls.isEmpty else { return }
+            let urls = AegisCore.drainInbox().filter { !AegisTab.isPrivateOrLoopbackHost($0.host ?? "") }
             await MainActor.run {
-                // Never route Shield / CLI OAuth inbox links into an ephemeral private window.
-                let preferredNormal = (self.currentController?.model.isPrivate == false ? self.currentController : nil)
-                    ?? self.controllers.last(where: { !$0.model.isPrivate })
-                let controller = preferredNormal ?? self.openWindow(urls: [])
-                for url in urls {
-                    if let blank = controller.model.selected, blank.isStartPage, blank.sessionURL == nil {
-                        blank.load(url)
-                    } else {
-                        controller.model.openTab(url: url)
+                if !urls.isEmpty {
+                    // Never route Shield / CLI OAuth inbox links into an ephemeral private window.
+                    let preferredNormal = (self.currentController?.model.isPrivate == false ? self.currentController : nil)
+                        ?? self.controllers.last(where: { !$0.model.isPrivate })
+                    let controller = preferredNormal ?? self.openWindow(urls: [])
+                    for url in urls {
+                        if let blank = controller.model.selected, blank.isStartPage, blank.sessionURL == nil {
+                            blank.load(url, userInitiated: false)
+                        } else {
+                            controller.model.openTab(url: url, userInitiated: false)
+                        }
                     }
+                    if controller.window?.isMiniaturized == true {
+                        controller.window?.deminiaturize(nil)
+                    }
+                    controller.window?.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
                 }
-                if controller.window?.isMiniaturized == true {
-                    controller.window?.deminiaturize(nil)
+                self.inboxDrainInFlight = false
+                if self.inboxDrainPending {
+                    self.inboxDrainPending = false
+                    self.openInboxURLs()
                 }
-                controller.window?.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
             }
         }
     }
@@ -266,6 +279,9 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         workspaceObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in AegisEngine.shared.releaseStandbyWebView() }
         })
+        workspaceObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.guardian.onWindowBecameActive() }
+        })
     }
 
     // MARK: Session
@@ -280,6 +296,8 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func saveSessionNow(sync: Bool = false) {
+        sessionSaveTask?.cancel()
+        sessionSaveTask = nil
         let normalControllers = controllers.filter { !$0.model.isPrivate }
         guard !AegisSmokeTest.isActive, sessionRestored, !normalControllers.isEmpty,
               let pid = guardian.identity?.profile_id else { return }

@@ -512,6 +512,9 @@ impl AegisStore {
 
     /// Toggle bookmark status; returns `true` if added, `false` if removed.
     pub fn toggle_bookmark(&mut self, raw_url: &str, title: &str) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         let abs = raw_url.trim().to_string();
         if let Some(pos) = self.bookmarks.iter().position(|b| b.url == abs) {
             self.bookmarks.remove(pos);
@@ -540,6 +543,9 @@ impl AegisStore {
     }
 
     pub fn add_favorite(&mut self, title: &str, raw_url: &str) -> AddFavoriteResult {
+        if self.is_read_only() {
+            return AddFavoriteResult::InvalidInput;
+        }
         let clean_title = title.trim();
         let Some(resolved) = direct_url_if_host_like(raw_url) else {
             return AddFavoriteResult::InvalidInput;
@@ -568,7 +574,7 @@ impl AegisStore {
     }
 
     pub fn remove_favorite(&mut self, id: &str) {
-        if id == "claude" {
+        if self.is_read_only() || id == "claude" {
             return;
         }
         self.favorites.retain(|f| f.id != id);

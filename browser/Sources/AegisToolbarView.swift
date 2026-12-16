@@ -103,10 +103,11 @@ private struct AegisOmniboxField: View {
     @StateObject private var blurHideTask = AegisLocal<Task<Void, Never>?>(nil)
     @StateObject private var selectedSuggestionIdx = AegisLocal(0)
     @StateObject private var engineMenuOpen = AegisLocal(false)
+    @StateObject private var cachedSuggestions = AegisLocal<[AegisSuggestion]>([])
 
     var body: some View {
         let s = settings.strings
-        let currentSuggestions = dropdownVisible.value ? store.suggestions(for: addressState.text, openTabs: model.tabs) : []
+        let currentSuggestions = dropdownVisible.value ? cachedSuggestions.value : []
         let dropdownShowing = dropdownVisible.value && !currentSuggestions.isEmpty
         let bookmarked = store.isBookmarked(tab.sessionURL)
         let showEnginePicker = tab.isStartPage || addressFocused || engineMenuOpen.value
@@ -121,9 +122,9 @@ private struct AegisOmniboxField: View {
                 }
             }) {
                 HStack(spacing: 4) {
-                    Image(systemName: lockIcon)
+                    Image(systemName: showEnginePicker ? "magnifyingglass" : lockIcon)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(lockTint)
+                        .foregroundColor(showEnginePicker ? palette.subtleLabelColor : lockTint)
                     if showEnginePicker {
                         Text(store.searchEngine.shortLabel)
                             .font(ShieldType.captionSemibold)
@@ -214,18 +215,33 @@ private struct AegisOmniboxField: View {
         )
         .frame(maxWidth: .infinity)
         .animation(ShieldMotion.hoverEase, value: addressFocused)
-        .onChange(of: addressState.focusToken) { _, _ in addressFocused = true }
-        .onChange(of: addressState.text) { _, _ in selectedSuggestionIdx.value = 0 }
+        .onChange(of: addressState.focusToken) { _, _ in
+            addressFocused = true
+            DispatchQueue.main.async {
+                NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+            }
+        }
+        .onChange(of: addressState.text) { _, next in
+            selectedSuggestionIdx.value = 0
+            if addressFocused {
+                dropdownVisible.value = true
+                cachedSuggestions.value = store.suggestions(for: next, openTabs: model.tabs)
+            }
+        }
         .onChange(of: addressFocused) { _, focused in
             model.isAddressFocused = focused
             blurHideTask.value?.cancel()
             if focused {
-                dropdownVisible.value = true
+                if tab.isStartPage || addressState.text.isEmpty {
+                    cachedSuggestions.value = store.suggestions(for: addressState.text, openTabs: model.tabs)
+                    dropdownVisible.value = true
+                }
             } else {
                 blurHideTask.value = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 140_000_000)
                     guard !Task.isCancelled, !model.isAddressFocused else { return }
                     dropdownVisible.value = false
+                    cachedSuggestions.value = []
                     model.syncAddress()
                 }
             }
@@ -453,13 +469,29 @@ struct AegisFindBar: View {
                 .font(ShieldType.body2Regular)
                 .frame(width: 196)
                 .focused($focused)
-                .onSubmit { model.selected?.find(findState.text) }
+                .onSubmit {
+                    model.selected?.find(findState.text) { found in findState.matchFound = found }
+                }
+                .onChange(of: findState.text) { _, next in
+                    if next.isEmpty {
+                        findState.matchFound = nil
+                        model.selected?.clearFind()
+                    } else {
+                        model.selected?.find(next) { found in findState.matchFound = found }
+                    }
+                }
                 .onExitCommand { model.dismissFind() }
-            AegisToolbarIconButton(icon: "chevron.up", enabled: true, palette: palette, help: s.findPreviousHelp) {
-                model.selected?.find(findState.text, backwards: true)
+            if findState.matchFound == false && !findState.text.isEmpty {
+                Text("0")
+                    .font(ShieldType.monoCaption)
+                    .foregroundColor(palette.dangerRed)
+                    .padding(.horizontal, 5)
             }
-            AegisToolbarIconButton(icon: "chevron.down", enabled: true, palette: palette, help: s.findNextHelp) {
-                model.selected?.find(findState.text)
+            AegisToolbarIconButton(icon: "chevron.up", enabled: !findState.text.isEmpty, palette: palette, help: s.findPreviousHelp) {
+                model.selected?.find(findState.text, backwards: true) { found in findState.matchFound = found }
+            }
+            AegisToolbarIconButton(icon: "chevron.down", enabled: !findState.text.isEmpty, palette: palette, help: s.findNextHelp) {
+                model.selected?.find(findState.text) { found in findState.matchFound = found }
             }
             ShieldCloseButton(size: 24, helpText: s.findCloseHelp, palette: palette) {
                 model.dismissFind()

@@ -145,7 +145,7 @@ private enum AegisContentRules {
         "^[^:]+://([^/@]+@)?\\[::1\\]",
         "^[^:]+://([^/@]+@)?\\[::\\]",
         "^[^:]+://([^/@]+@)?\\[::ffff:",
-        "^[^:]+://([^/@]+@)?\\[fe80:",
+        "^[^:]+://([^/@]+@)?\\[fe[89ab][0-9a-f]:",
         "^[^:]+://([^/@]+@)?\\[fc[0-9a-f][0-9a-f]:",
         "^[^:]+://([^/@]+@)?\\[fd[0-9a-f][0-9a-f]:",
         "^[^:]+://([^/@]+@)?10\\.[0-9]+\\.[0-9]+\\.[0-9]+",
@@ -279,6 +279,7 @@ final class AegisEngine {
     private var replenishTask: Task<Void, Never>?
     private var selfTestView: WKWebView?
     private var selfTestHandler: SelfTestScriptBridge?
+    private var selfTestWaiters: [CheckedContinuation<Void, Never>] = []
     private lazy var cachedUserAgentSuffix: String = "Version/\(Self.safariVersion()) Safari/605.1.15"
 
     var hasCompiledRules: Bool { compiledRules != nil }
@@ -373,6 +374,23 @@ final class AegisEngine {
         if compiledRules != nil { return }
         if rulesCompileTask == nil { installNativeContentBlocker() }
         await rulesCompileTask?.value
+    }
+
+    func ensureSelfTestReady() async {
+        if integrity.selfTest != nil { return }
+        await withCheckedContinuation { cont in
+            if integrity.selfTest != nil {
+                cont.resume()
+            } else {
+                selfTestWaiters.append(cont)
+            }
+        }
+    }
+
+    private func resumeSelfTestWaiters() {
+        let waiters = selfTestWaiters
+        selfTestWaiters.removeAll()
+        waiters.forEach { $0.resume() }
     }
 
     private func applyCompiledRuleList(_ list: WKContentRuleList) {
@@ -558,6 +576,7 @@ final class AegisEngine {
                 self.selfTestView?.configuration.userContentController.removeScriptMessageHandler(forName: "aegisSelfTest")
                 self.selfTestView = nil
                 self.selfTestHandler = nil
+                self.resumeSelfTestWaiters()
                 NotificationCenter.default.post(name: .aegisIntegrityChanged, object: nil)
             }
         }
@@ -573,7 +592,7 @@ final class AegisEngine {
                 wtz: wtz,
                 lang: navigator.language,
                 locale: Intl.DateTimeFormat().resolvedOptions().locale,
-                rtc: typeof RTCPeerConnection !== 'undefined'
+                rtc: typeof RTCPeerConnection !== 'undefined' || typeof webkitRTCPeerConnection !== 'undefined' || typeof RTCDataChannel !== 'undefined'
             });
         }
         try {
@@ -598,6 +617,7 @@ final class AegisEngine {
                 )
                 NotificationCenter.default.post(name: .aegisIntegrityChanged, object: nil)
             }
+            self.resumeSelfTestWaiters()
         }
     }
 }

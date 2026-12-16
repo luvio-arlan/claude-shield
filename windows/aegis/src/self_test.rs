@@ -210,7 +210,7 @@ pub const SELF_TEST_PROBE_JS: &str = r#"(function() {
     const iceIps = await new Promise(resolve => {
       const found = [];
       let done = false;
-      const finish = () => { if (!done) { done = true; resolve(found); } };
+      const finish = () => { if (!done) { done = true; try { if (pc) pc.close(); } catch (_) {} resolve(found); } };
       if (typeof RTCPeerConnection === "undefined") { finish(); return; }
       let pc = null;
       try {
@@ -235,8 +235,8 @@ pub const SELF_TEST_PROBE_JS: &str = r#"(function() {
     });
     let localBlocked = false;
     try {
-      const resp = await fetch("http://127.0.0.1:17897/__aegis_scan_probe", { mode: "no-cors" });
-      localBlocked = resp.status === 403 || resp.status === 0;
+      const resp = await fetch("http://127.0.0.1:17897/__aegis_scan_probe");
+      localBlocked = resp.status === 403 && resp.headers.get("X-Aegis-Blocked") === "1";
     } catch (_) {
       localBlocked = true;
     }
@@ -280,7 +280,7 @@ pub const SMOKE_TEST_PROBE_JS: &str = r#"(function() {
     const iceIps = await new Promise(resolve => {
       const found = [];
       let done = false;
-      const finish = () => { if (!done) { done = true; resolve(found); } };
+      const finish = () => { if (!done) { done = true; try { if (pc) pc.close(); } catch (_) {} resolve(found); } };
       if (typeof RTCPeerConnection === "undefined") { finish(); return; }
       let pc = null;
       try {
@@ -302,8 +302,8 @@ pub const SMOKE_TEST_PROBE_JS: &str = r#"(function() {
     });
     let localPortBlocked = false;
     try {
-      const resp = await fetch("http://127.0.0.1:17897/__aegis_scan_probe", { mode: "no-cors" });
-      localPortBlocked = resp.status === 403 || resp.status === 0;
+      const resp = await fetch("http://127.0.0.1:17897/__aegis_scan_probe");
+      localPortBlocked = resp.status === 403 && resp.headers.get("X-Aegis-Blocked") === "1";
     } catch (_) {
       localPortBlocked = true;
     }

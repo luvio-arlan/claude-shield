@@ -11,7 +11,7 @@ use crate::rules::{
     normalize_host, parse_url, RequestDecision,
 };
 use crate::win_tabs::{materialize_active_tab, take_pwstr, ShellState};
-use crate::win_views::{dispatch_chrome_command, push_chrome_state};
+use crate::win_views::{dispatch_chrome_command, push_chrome_state, relayout_all_controllers};
 use crate::window::should_defer_pending_url;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -24,6 +24,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
     ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
     COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
     COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
     COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
@@ -32,10 +33,6 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
     COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_ERROR_STATUS,
     COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
-    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT,
-    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED,
-    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
-    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED,
     COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
     COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET,
 };
@@ -47,8 +44,8 @@ use webview2_com::{
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_F, VK_F5, VK_L, VK_LEFT, VK_MENU, VK_N, VK_OEM_COMMA, VK_R,
-    VK_RIGHT, VK_SHIFT, VK_T, VK_TAB, VK_W,
+    GetKeyState, VK_CONTROL, VK_D, VK_ESCAPE, VK_F, VK_F5, VK_L, VK_LEFT, VK_MENU, VK_N,
+    VK_OEM_COMMA, VK_R, VK_RIGHT, VK_SHIFT, VK_T, VK_TAB, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -100,13 +97,10 @@ pub fn drain_async_results() -> Vec<AsyncCoreResult> {
 }
 
 pub fn is_https_fallback_error(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> bool {
+    // Never downgrade to plaintext HTTP on TLS certificate trust/expiry/revocation errors.
     matches!(
         status,
-        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
-            | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
-            | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED
-            | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID
-            | COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
             | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
             | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
     )
@@ -436,12 +430,25 @@ pub fn handle_shortcut_event(state: Rc<RefCell<ShellState>>, vk: u16, mods: isiz
         }
         return false;
     }
+    if !ctrl_down && !alt_down && vk == VK_ESCAPE.0 {
+        if state.borrow().deck.find_visible {
+            dispatch_chrome_command(state, ChromeCommand::CloseFind);
+            return true;
+        }
+        return false;
+    }
     if !ctrl_down && !alt_down && vk == VK_F5.0 {
         dispatch_chrome_command(state, ChromeCommand::Reload);
         return true;
     }
     if !ctrl_down {
         return false;
+    }
+    if vk == VK_D.0 {
+        if !repeated {
+            dispatch_chrome_command(state, ChromeCommand::ToggleBookmark);
+        }
+        return true;
     }
     if vk == VK_OEM_COMMA.0 {
         if !repeated {
@@ -465,7 +472,14 @@ pub fn handle_shortcut_event(state: Rc<RefCell<ShellState>>, vk: u16, mods: isiz
         return true;
     }
     if vk == VK_L.0 {
-        if let Some(ref wv) = state.borrow().chrome_wv {
+        let (ctrl, wv) = {
+            let st = state.borrow();
+            (st.chrome_ctrl.clone(), st.chrome_wv.clone())
+        };
+        if let Some(c) = ctrl {
+            unsafe { let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); }
+        }
+        if let Some(wv) = wv {
             let s = HSTRING::from("window.__aegisFocusOmnibox && window.__aegisFocusOmnibox()");
             unsafe {
                 let _ = wv.ExecuteScript(PCWSTR(s.as_ptr()), None);
@@ -478,9 +492,17 @@ pub fn handle_shortcut_event(state: Rc<RefCell<ShellState>>, vk: u16, mods: isiz
         return true;
     }
     if vk == VK_F.0 {
-        state.borrow_mut().deck.find_visible = true;
+        let (ctrl, wv) = {
+            let mut st = state.borrow_mut();
+            st.deck.find_visible = true;
+            (st.chrome_ctrl.clone(), st.chrome_wv.clone())
+        };
+        relayout_all_controllers(&state.borrow());
         push_chrome_state(&state.borrow());
-        if let Some(ref wv) = state.borrow().chrome_wv {
+        if let Some(c) = ctrl {
+            unsafe { let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); }
+        }
+        if let Some(wv) = wv {
             let s = HSTRING::from("window.__aegisFocusFind && window.__aegisFocusFind()");
             unsafe {
                 let _ = wv.ExecuteScript(PCWSTR(s.as_ptr()), None);

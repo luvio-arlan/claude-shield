@@ -633,13 +633,65 @@ pub mod win_shell {
                 });
                 LRESULT(0)
             }
-            WM_SIZE => {
+            WM_SIZE | 0x02E0 /* WM_DPICHANGED */ => {
                 SHELL.with(|slot| {
                     if let Some(state) = slot.borrow().clone() {
                         relayout_all_controllers(&state.borrow());
                     }
                 });
                 LRESULT(0)
+            }
+            0x001A /* WM_SETTINGCHANGE */ => {
+                let dark = detect_windows_dark_mode();
+                let dark_val: i32 = i32::from(dark);
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    &dark_val as *const i32 as *const std::ffi::c_void,
+                    size_of::<i32>() as u32,
+                );
+                SHELL.with(|slot| {
+                    if let Some(state) = slot.borrow().clone() {
+                        let changed = {
+                            let mut st = state.borrow_mut();
+                            let prev = st.deck.dark_mode;
+                            st.deck.dark_mode = dark;
+                            prev != dark
+                        };
+                        if changed {
+                            crate::win_views::refresh_start_pages(&state.borrow());
+                            crate::win_views::refresh_overlay_visibility(&state.borrow());
+                            crate::win_views::push_chrome_state(&state.borrow());
+                        }
+                    }
+                });
+                LRESULT(0)
+            }
+            0x0218 /* WM_POWERBROADCAST */ => {
+                const PBT_APMSUSPEND: usize = 0x0004;
+                const PBT_APMRESUMESUSPEND: usize = 0x0007;
+                const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+                SHELL.with(|slot| {
+                    if let Some(state) = slot.borrow().clone() {
+                        if wparam.0 == PBT_APMSUSPEND {
+                            let (client, webviews) = {
+                                let mut st = state.borrow_mut();
+                                st.guard.pause("系统休眠期间已自动断网");
+                                let wvs: Vec<_> = st.live_tabs.values().map(|l| l.webview.clone()).collect();
+                                (st.client.clone(), wvs)
+                            };
+                            let _ = client.control_gate("freeze", "system_sleep");
+                            for wv in webviews {
+                                let _ = wv.Stop();
+                            }
+                            crate::win_views::refresh_overlay_visibility(&state.borrow());
+                            crate::win_views::push_chrome_state(&state.borrow());
+                        } else if wparam.0 == PBT_APMRESUMEAUTOMATIC || wparam.0 == PBT_APMRESUMESUSPEND {
+                            win_tabs::run_exit_verify(state);
+                        }
+                    }
+                });
+                LRESULT(1)
             }
             WM_TIMER => {
                 SHELL.with(|slot| {

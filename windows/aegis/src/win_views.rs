@@ -7,10 +7,13 @@ use crate::win_tabs::{materialize_active_tab, navigate_active_tab, run_exit_veri
 use crate::window::win_shell::scaled_chrome_height;
 use std::cell::RefCell;
 use std::rc::Rc;
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::RECT;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetClientRect};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetClientRect, SetWindowTextW};
 
 pub(crate) fn render_start_page(st: &ShellState, wv: &ICoreWebView2) {
     let runtime = st.guard.runtime.as_ref();
@@ -75,12 +78,37 @@ pub(crate) fn refresh_overlay_visibility(st: &ShellState) {
     relayout_all_controllers(st);
 }
 
+pub(crate) fn sync_window_title(st: &ShellState) {
+    let hwnd = st.hwnd;
+    let prefix = if st.is_private {
+        text(st.store.ui_language, "[无痕] ", "[Private] ")
+    } else {
+        ""
+    };
+    let tab_title = st
+        .deck
+        .active_tab()
+        .map(|t| t.title.as_str())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| text(st.store.ui_language, "新标签页", "New Tab"));
+    let win_title = HSTRING::from(format!("{}{} — Aegis", prefix, tab_title));
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR(win_title.as_ptr()));
+    }
+}
+
 pub(crate) fn relayout_all_controllers(st: &ShellState) {
     let mut rect = RECT::default();
     unsafe {
         let _ = GetClientRect(st.hwnd, &mut rect);
     }
-    let chrome_h = scaled_chrome_height(st.hwnd).min(rect.bottom);
+    let dpi = unsafe { GetDpiForWindow(st.hwnd) }.max(96) as i32;
+    let find_extra = if st.deck.find_visible {
+        (36 * dpi + 48) / 96
+    } else {
+        0
+    };
+    let chrome_h = (scaled_chrome_height(st.hwnd) + find_extra).min(rect.bottom);
     let chrome_rect = RECT {
         left: 0,
         top: 0,
@@ -159,14 +187,15 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             }
         }
         ChromeCommand::CloseTab { id } => {
-            let empty = {
+            let (closed_ctrl, empty) = {
                 let mut st = state.borrow_mut();
-                if let Some(live) = st.live_tabs.remove(&id) {
-                    unsafe { let _ = live.controller.Close(); }
-                }
+                let ctrl = st.live_tabs.remove(&id).map(|l| l.controller);
                 st.deck.close_tab(id);
-                st.deck.tabs.is_empty()
+                (ctrl, st.deck.tabs.is_empty())
             };
+            if let Some(ctrl) = closed_ctrl {
+                unsafe { let _ = ctrl.Close(); }
+            }
             if empty {
                 let hwnd = state.borrow().hwnd;
                 unsafe { let _ = DestroyWindow(hwnd); }
@@ -175,42 +204,71 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             materialize_active_tab(state.clone());
         }
         ChromeCommand::SelectTab { id } => {
-            state.borrow_mut().deck.select_tab(id);
+            let active_ctrl = {
+                let mut st = state.borrow_mut();
+                st.deck.select_tab(id);
+                st.live_tabs.get(&id).map(|l| l.controller.clone())
+            };
             materialize_active_tab(state.clone());
+            if let Some(ctrl) = active_ctrl {
+                unsafe { let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); }
+            }
         }
         ChromeCommand::GoBack => {
-            let st = state.borrow();
-            if let Some(live) = st.deck.active_id.and_then(|id| st.live_tabs.get(&id)) {
-                unsafe { let _ = live.webview.GoBack(); }
+            let wv = {
+                let st = state.borrow();
+                st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| l.webview.clone())
+            };
+            if let Some(wv) = wv {
+                unsafe { let _ = wv.GoBack(); }
             }
         }
         ChromeCommand::GoForward => {
-            let st = state.borrow();
-            if let Some(live) = st.deck.active_id.and_then(|id| st.live_tabs.get(&id)) {
-                unsafe { let _ = live.webview.GoForward(); }
+            let wv = {
+                let st = state.borrow();
+                st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| l.webview.clone())
+            };
+            if let Some(wv) = wv {
+                unsafe { let _ = wv.GoForward(); }
             }
         }
         ChromeCommand::Reload => {
-            let st = state.borrow();
-            if let Some(live) = st.deck.active_id.and_then(|id| st.live_tabs.get(&id)) {
-                unsafe { let _ = live.webview.Reload(); }
+            let wv = {
+                let st = state.borrow();
+                st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| l.webview.clone())
+            };
+            if let Some(wv) = wv {
+                unsafe { let _ = wv.Reload(); }
             }
         }
         ChromeCommand::Stop => {
-            let mut st = state.borrow_mut();
-            if let Some(aid) = st.deck.active_id {
-                if let Some(live) = st.live_tabs.get(&aid) {
-                    unsafe { let _ = live.webview.Stop(); }
+            let wv = {
+                let mut st = state.borrow_mut();
+                let aid = st.deck.active_id;
+                if let Some(aid) = aid {
+                    if let Some(tab) = st.deck.tab_mut(aid) {
+                        tab.is_loading = false;
+                    }
+                    st.live_tabs.get(&aid).map(|l| l.webview.clone())
+                } else {
+                    None
                 }
-                if let Some(tab) = st.deck.tab_mut(aid) {
-                    tab.is_loading = false;
-                }
+            };
+            if let Some(wv) = wv {
+                unsafe { let _ = wv.Stop(); }
             }
         }
         ChromeCommand::Navigate { input } => {
             let target = resolve_omnibox_input(&input, state.borrow().store.search_engine);
             if let Some(url) = target {
                 navigate_active_tab(state.clone(), url);
+                let active_ctrl = {
+                    let st = state.borrow();
+                    st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| l.controller.clone())
+                };
+                if let Some(ctrl) = active_ctrl {
+                    unsafe { let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); }
+                }
             }
         }
         ChromeCommand::ToggleBookmark => {
@@ -238,12 +296,21 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
         }
         ChromeCommand::RecheckExit => run_exit_verify(state.clone()),
         ChromeCommand::OpenConsole => {
+            let mut candidates = Vec::new();
             if let Ok(exe) = std::env::current_exe() {
-                if let Some(shield) = exe.parent().map(|d| d.join("Claude Shield.exe")) {
-                    if shield.is_file() {
-                        let _ = std::process::Command::new(shield).spawn();
-                    }
+                if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join("Claude Shield.exe"));
                 }
+            }
+            for env_key in ["ProgramFiles", "LOCALAPPDATA"] {
+                if let Some(root) = std::env::var_os(env_key) {
+                    let base = std::path::PathBuf::from(root);
+                    candidates.push(base.join("Claude Shield").join("Claude Shield.exe"));
+                    candidates.push(base.join("Programs").join("Claude Shield").join("Claude Shield.exe"));
+                }
+            }
+            if let Some(shield) = candidates.into_iter().find(|p| p.is_file()) {
+                let _ = std::process::Command::new(shield).spawn();
             }
         }
         ChromeCommand::RelaunchForSpace => {
@@ -283,15 +350,29 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
         ChromeCommand::ClearHistory => state.borrow_mut().store.clear_history(),
         ChromeCommand::RestoreDefaultFavorites => state.borrow_mut().store.restore_default_favorites(),
         ChromeCommand::Find { query, backwards } => {
-            let st = state.borrow();
-            if let Some(live) = st.deck.active_id.and_then(|id| st.live_tabs.get(&id)) {
+            let wv = {
+                let st = state.borrow();
+                st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| l.webview.clone())
+            };
+            if let Some(wv) = wv {
                 let escaped = serde_json::to_string(&query).unwrap_or_else(|_| "\"\"".to_string());
                 let js = HSTRING::from(format!("window.find({}, false, {}, true)", escaped, backwards));
-                unsafe { let _ = live.webview.ExecuteScript(PCWSTR(js.as_ptr()), None); }
+                unsafe { let _ = wv.ExecuteScript(PCWSTR(js.as_ptr()), None); }
             }
         }
         ChromeCommand::CloseFind => {
-            state.borrow_mut().deck.find_visible = false;
+            let active = {
+                let mut st = state.borrow_mut();
+                st.deck.find_visible = false;
+                st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| (l.controller.clone(), l.webview.clone()))
+            };
+            if let Some((ctrl, wv)) = active {
+                let js = HSTRING::from("window.getSelection && window.getSelection().removeAllRanges()");
+                unsafe {
+                    let _ = wv.ExecuteScript(PCWSTR(js.as_ptr()), None);
+                    let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+            }
         }
     }
     let st = state.borrow();

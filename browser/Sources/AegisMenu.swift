@@ -112,10 +112,14 @@ enum AegisMenu {
         m.addItem(item(s.menuMinimize, #selector(NSWindow.performMiniaturize(_:)), "m"))
         m.addItem(item(s.menuZoomWindow, #selector(NSWindow.performZoom(_:))))
         m.addItem(.separator())
-        m.addItem(item(s.menuNextTab, #selector(AegisAppDelegate.nextTab(_:)), "]", [.command, .shift], target: t))
-        m.addItem(item(s.menuPreviousTab, #selector(AegisAppDelegate.previousTab(_:)), "[", [.command, .shift], target: t))
         m.addItem(item(s.menuNextTab, #selector(AegisAppDelegate.nextTab(_:)), "\t", .control, target: t))
         m.addItem(item(s.menuPreviousTab, #selector(AegisAppDelegate.previousTab(_:)), "\t", [.control, .shift], target: t))
+        let altNext = item(s.menuNextTab, #selector(AegisAppDelegate.nextTab(_:)), "]", [.command, .shift], target: t)
+        altNext.isAlternate = true
+        m.addItem(altNext)
+        let altPrev = item(s.menuPreviousTab, #selector(AegisAppDelegate.previousTab(_:)), "[", [.command, .shift], target: t)
+        altPrev.isAlternate = true
+        m.addItem(altPrev)
         for n in 1...9 {
             m.addItem(item(n == 9 ? s.menuLastTab : s.menuTabNumber(n),
                            #selector(AegisAppDelegate.selectTabByNumber(_:)), "\(n)", target: t, tag: n))

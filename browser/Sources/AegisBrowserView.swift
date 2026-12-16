@@ -386,6 +386,7 @@ private struct AegisContentArea: View {
 
             if tab.isStartPage {
                 AegisStartPage(model: model, guardian: guardian, palette: palette)
+                    .id(tab.id)
             } else if let failure = tab.failure, guardian.isReady {
                 AegisNoticePanel(
                     icon: "wifi.exclamationmark",

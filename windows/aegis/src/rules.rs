@@ -103,9 +103,10 @@ pub fn parse_url(raw: &str) -> Option<ParsedUrl> {
     }
 
     let after_scheme = &trimmed[scheme_end + 3..];
-    // Split authority from path/query/fragment.
+    // Split authority on both '/' and '\\' (WHATWG URL Standard treats '\\' as authority delimiter
+    // for special schemes in Chromium/WebView2, closing `http://127.0.0.1\@evil.com` smuggling).
     let auth_end = after_scheme
-        .find(['/', '?', '#'])
+        .find(['/', '\\', '?', '#'])
         .unwrap_or(after_scheme.len());
     let authority = &after_scheme[..auth_end];
     let rest = &after_scheme[auth_end..];
@@ -461,6 +462,13 @@ pub fn upgrade_https_first(raw_url: &str, bypassed_host: Option<&str>) -> Option
         }
     }
     let rest = raw_url.trim().get(7..)?; // strip "http://" (case-insensitive verified above)
+    // Strip explicit default HTTP port `:80` so HTTPS upgrade connects on 443 instead of failing TLS on 80.
+    if parsed.port == Some(80) {
+        let auth_end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+        if let Some(stripped_auth) = rest[..auth_end].strip_suffix(":80") {
+            return Some(format!("https://{}{}", stripped_auth, &rest[auth_end..]));
+        }
+    }
     Some(format!("https://{}", rest))
 }
 
@@ -707,6 +715,14 @@ mod tests {
             None
         );
         assert_eq!(upgrade_https_first("http://192.168.1.1/", None), None);
+        assert_eq!(
+            upgrade_https_first("http://example.com:80/login?a=1", None).as_deref(),
+            Some("https://example.com/login?a=1")
+        );
+        // Backslash authority smuggling must resolve host to 127.0.0.1, never evil.com.
+        let smuggled = parse_url(r"http://127.0.0.1:9090\@evil.com/configs").expect("parsed");
+        assert_eq!(smuggled.host, "127.0.0.1");
+        assert!(is_private_or_loopback_host(&smuggled.host));
     }
 
     #[test]

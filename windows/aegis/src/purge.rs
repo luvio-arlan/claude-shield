@@ -102,6 +102,41 @@ fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     }
 }
 
+fn is_reparse_directory(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+        (meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_dir()
+    }
+}
+
+#[cfg_attr(windows, allow(clippy::permissions_set_readonly_false))]
+fn remove_file_clearing_readonly(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            if let Ok(meta) = fs::symlink_metadata(path) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = fs::set_permissions(path, perms);
+                    return fs::remove_file(path);
+                }
+            }
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
+    #[cfg(not(windows))]
+    fs::remove_file(path)
+}
+
 /// Safely removes directory contents without ever traversing into symlinks or NTFS reparse points.
 fn remove_dir_safe_recursive(dir: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(dir)
@@ -113,7 +148,7 @@ fn remove_dir_safe_recursive(dir: &Path) -> Result<(), String> {
         ));
     }
     if meta.is_file() {
-        return fs::remove_file(dir)
+        return remove_file_clearing_readonly(dir)
             .map_err(|e| format!("remove file {} failed: {}", dir.display(), e));
     }
 
@@ -125,20 +160,20 @@ fn remove_dir_safe_recursive(dir: &Path) -> Result<(), String> {
         let child_meta = fs::symlink_metadata(&child_path)
             .map_err(|e| format!("stat child {} failed: {}", child_path.display(), e))?;
         if is_symlink_or_reparse(&child_meta) {
-            // Remove the link itself without recursing into its target!
-            if child_meta.is_dir() {
+            // Remove the link itself without recursing into its target (handles NTFS dir junctions too).
+            if is_reparse_directory(&child_meta) {
                 fs::remove_dir(&child_path).map_err(|e| {
                     format!("remove reparse dir {} failed: {}", child_path.display(), e)
                 })?;
             } else {
-                fs::remove_file(&child_path).map_err(|e| {
+                remove_file_clearing_readonly(&child_path).map_err(|e| {
                     format!("remove symlink {} failed: {}", child_path.display(), e)
                 })?;
             }
         } else if child_meta.is_dir() {
             remove_dir_safe_recursive(&child_path)?;
         } else {
-            fs::remove_file(&child_path)
+            remove_file_clearing_readonly(&child_path)
                 .map_err(|e| format!("remove file {} failed: {}", child_path.display(), e))?;
         }
     }
@@ -175,7 +210,20 @@ pub fn purge_store_under(root: &Path, store_uuid: &str) -> PurgeResult {
         };
     }
 
-    match remove_dir_safe_recursive(&target) {
+    // Retry briefly for transient msedgewebview2.exe file-handle releases right after shutdown.
+    let mut last_res = Ok(());
+    for attempt in 0..6 {
+        if fs::symlink_metadata(&target).is_err() {
+            last_res = Ok(());
+            break;
+        }
+        last_res = remove_dir_safe_recursive(&target);
+        if last_res.is_ok() || attempt == 5 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    match last_res {
         Ok(()) => {
             let still_exists = fs::symlink_metadata(&target).is_ok();
             PurgeResult {

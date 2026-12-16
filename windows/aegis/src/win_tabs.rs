@@ -26,7 +26,7 @@ use crate::win_guards::{
 use crate::win_smoke::{handle_smoke_probe_json, run_in_engine_self_test, SmokeRuntime};
 use crate::win_views::{
     dispatch_chrome_command, push_chrome_state, refresh_overlay_visibility,
-    relayout_all_controllers, render_start_page,
+    relayout_all_controllers, render_start_page, sync_window_title,
 };
 use crate::window::{should_defer_pending_url, TabDeck};
 use std::cell::RefCell;
@@ -40,13 +40,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_ERROR_STATUS,
 };
 use webview2_com::{
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    WebMessageReceivedEventHandler,
+    DocumentTitleChangedEventHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
 
 pub struct LiveTab {
     pub controller: ICoreWebView2Controller,
@@ -308,19 +307,30 @@ fn take_pending(tab: &mut crate::window::TabMeta) -> Option<String> {
 }
 
 pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
-    let (env, hwnd, aid, tz, is_private) = {
+    let (env, hwnd, aid, tz, is_private, already_live_pending) = {
         let mut st = state.borrow_mut();
         let Some(env) = st.env.clone() else { return };
         let Some(aid) = st.deck.active_id else { return };
         if st.live_tabs.contains_key(&aid) || st.creating_tabs.contains(&aid) {
+            let has_pending = st.live_tabs.get(&aid).is_some_and(|l| l.tz_pinned)
+                && st.guard.can_load_remote()
+                && st.deck.tab_mut(aid).is_some_and(|t| t.pending_url.is_some());
+            sync_window_title(&st);
             relayout_all_controllers(&st);
             push_chrome_state(&st);
-            return;
+            (env, st.hwnd, aid, String::new(), st.is_private, Some(has_pending))
+        } else {
+            st.creating_tabs.insert(aid);
+            let tz = st.guard.active_timezone.clone().unwrap_or_default();
+            (env, st.hwnd, aid, tz, st.is_private, None)
         }
-        st.creating_tabs.insert(aid);
-        let tz = st.guard.active_timezone.clone().unwrap_or_default();
-        (env, st.hwnd, aid, tz, st.is_private)
     };
+    if let Some(has_pending) = already_live_pending {
+        if has_pending {
+            load_pending_tab(state, aid);
+        }
+        return;
+    }
 
     let st_cb = state.clone();
     let env_cb = env.clone();
@@ -439,6 +449,7 @@ fn attach_tab_events(
             }
             let uri = take_pwstr(uri_raw);
             if uri.starts_with("data:") || uri.starts_with("about:") {
+                top_nav.borrow_mut().clear();
                 return Ok(());
             }
             let mut st = st_nav.borrow_mut();
@@ -481,12 +492,17 @@ fn attach_tab_events(
                 let oauth_ok = is_trusted_claude_oauth_callback(
                     &uri, &prev_host, saw_claude, active_proxy_port, known_gate_port,
                 );
-                if !explicit_ok && !oauth_ok && !is_private_or_loopback_host(&prev_host) {
+                let hits_shield_port = parsed.port.is_some_and(|p| p == active_proxy_port || p == known_gate_port);
+                let same_private_host = !hits_shield_port && !prev_host.is_empty() && prev_host == target_host;
+                if !explicit_ok && !oauth_ok && !same_private_host {
                     unsafe { let _ = args.SetCancel(true); }
                     return Ok(());
                 }
             } else if let Some(tab) = st.deck.tab_mut(tab_id) {
                 tab.explicit_user_load_host = None;
+                if tab.bypassed_http_host.as_deref() != Some(target_host.as_str()) {
+                    tab.bypassed_http_host = None;
+                }
                 if is_trusted_claude_host(&target_host) {
                     tab.saw_trusted_claude = true;
                 } else if !is_known_oauth_idp_host(&target_host) {
@@ -511,7 +527,7 @@ fn attach_tab_events(
                 unsafe { let _ = wv_nav.Navigate(PCWSTR(u.as_ptr())); }
                 return Ok(());
             }
-            *top_nav.borrow_mut() = uri.clone();
+            *top_nav.borrow_mut() = uri.split('#').next().unwrap_or(&uri).to_string();
             if let Some(tab) = st.deck.tab_mut(tab_id) {
                 if tab.upgraded_https_host.as_deref() != Some(target_host.as_str()) {
                     tab.upgraded_https_host = None;
@@ -583,9 +599,7 @@ fn attach_tab_events(
                     }
                 }
                 if retry_http.is_none() && st.deck.active_id == Some(tab_id) {
-                    let prefix = if st.is_private { crate::settings_ui::text(st.store.ui_language, "[无痕] ", "[Private] ") } else { "" };
-                    let win_title = HSTRING::from(format!("{}{} — Aegis", prefix, doc_title));
-                    unsafe { let _ = SetWindowTextW(st.hwnd, PCWSTR(win_title.as_ptr())); }
+                    sync_window_title(&st);
                 }
                 if retry_http.is_none() {
                     push_chrome_state(&st);
@@ -601,6 +615,51 @@ fn attach_tab_events(
     ));
     let mut done_tok = 0i64;
     unsafe { let _ = wv.add_NavigationCompleted(&done_handler, &mut done_tok); }
+
+    // 2b. SPA support (claude.ai history.pushState & dynamic title / back-forward sync).
+    let (st_src, wv_src, top_src) = (state.clone(), wv.clone(), top_url_cell.clone());
+    let src_h = SourceChangedEventHandler::create(Box::new(move |_, _| {
+        let mut raw = PWSTR::null();
+        if unsafe { wv_src.Source(&mut raw) }.is_ok() {
+            let uri = take_pwstr(raw);
+            if !uri.is_empty() && !uri.starts_with("data:") && uri != "about:blank" {
+                *top_src.borrow_mut() = uri.split('#').next().unwrap_or(&uri).to_string();
+                let mut st = st_src.borrow_mut();
+                if let Some(t) = st.deck.tab_mut(tab_id) { t.url = Some(uri); t.is_start_page = false; }
+                push_chrome_state(&st);
+            }
+        }
+        Ok(())
+    }));
+    let (st_title, wv_title) = (state.clone(), wv.clone());
+    let title_h = DocumentTitleChangedEventHandler::create(Box::new(move |_, _| {
+        let mut raw = PWSTR::null();
+        if unsafe { wv_title.DocumentTitle(&mut raw) }.is_ok() {
+            let doc = take_pwstr(raw);
+            if !doc.trim().is_empty() {
+                let mut st = st_title.borrow_mut();
+                if let Some(t) = st.deck.tab_mut(tab_id) { t.title = doc; }
+                if st.deck.active_id == Some(tab_id) { sync_window_title(&st); }
+                push_chrome_state(&st);
+            }
+        }
+        Ok(())
+    }));
+    let (st_hist, wv_hist) = (state.clone(), wv.clone());
+    let hist_h = HistoryChangedEventHandler::create(Box::new(move |_, _| {
+        let (mut cb, mut cf) = (windows_core::BOOL(0), windows_core::BOOL(0));
+        unsafe { let _ = wv_hist.CanGoBack(&mut cb); let _ = wv_hist.CanGoForward(&mut cf); }
+        let mut st = st_hist.borrow_mut();
+        if let Some(t) = st.deck.tab_mut(tab_id) { t.can_go_back = cb.as_bool(); t.can_go_forward = cf.as_bool(); }
+        push_chrome_state(&st);
+        Ok(())
+    }));
+    let (mut t1, mut t2, mut t3) = (0i64, 0i64, 0i64);
+    unsafe {
+        let _ = wv.add_SourceChanged(&src_h, &mut t1);
+        let _ = wv.add_DocumentTitleChanged(&title_h, &mut t2);
+        let _ = wv.add_HistoryChanged(&hist_h, &mut t3);
+    }
 
     // 3. WebMessageReceived: start-page local commands + gated smoke-test probe only
     //    (Never accept `aegis_self_test` on content tabs; self-test runs solely on win_smoke's
@@ -642,8 +701,9 @@ fn attach_tab_events(
 pub fn apply_guard_action(state: Rc<RefCell<ShellState>>, action: GuardAction) {
     match action {
         GuardAction::FreezeActiveTabs(_) | GuardAction::RequireRelaunch(_) => {
-            for live in state.borrow().live_tabs.values() {
-                unsafe { let _ = live.webview.Stop(); }
+            let webviews: Vec<_> = state.borrow().live_tabs.values().map(|l| l.webview.clone()).collect();
+            for wv in webviews {
+                unsafe { let _ = wv.Stop(); }
             }
         }
         GuardAction::AllowNavigation => {
@@ -661,42 +721,26 @@ pub fn apply_guard_action(state: Rc<RefCell<ShellState>>, action: GuardAction) {
 pub fn poll_heartbeat_timer(state: Rc<RefCell<ShellState>>) {
     let (hwnd_raw, client, ready) = {
         let mut st = state.borrow_mut();
-        if st.heartbeat_in_flight {
-            return;
-        }
+        if st.heartbeat_in_flight { return; }
         st.heartbeat_in_flight = true;
         (st.hwnd.0 as isize, st.client.clone(), st.guard.is_ready())
     };
     std::thread::spawn(move || {
         let gate = client.gate_state();
         let profiles = if ready { client.profiles() } else { None };
-        post_async_result(
-            hwnd_raw,
-            AsyncCoreResult::Heartbeat {
-                ready_snapshot: ready,
-                gate,
-                profiles,
-            },
-        );
+        post_async_result(hwnd_raw, AsyncCoreResult::Heartbeat { ready_snapshot: ready, gate, profiles });
     });
 }
 
 pub fn poll_inbox_timer(state: Rc<RefCell<ShellState>>) {
-    let (hwnd_raw, client) = {
+    let hwnd_raw = {
         let mut st = state.borrow_mut();
-        if st.inbox_in_flight {
-            return;
-        }
+        if st.inbox_in_flight { return; }
         st.inbox_in_flight = true;
-        (st.hwnd.0 as isize, st.client.clone())
+        st.hwnd.0 as isize
     };
     std::thread::spawn(move || {
-        let mut urls = client.drain_inbox();
-        if urls.is_empty() {
-            if let Some(cfg_dir) = aegis_config_dir() {
-                urls = drain_local_inbox_dir(&cfg_dir.join("inbox"));
-            }
-        }
+        let urls = aegis_config_dir().map(|d| drain_local_inbox_dir(&d.join("inbox"))).unwrap_or_default();
         post_async_result(hwnd_raw, AsyncCoreResult::Inbox { urls });
     });
 }

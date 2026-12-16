@@ -43,8 +43,8 @@ struct AegisDownloadsToolbarButton: View {
 
     var body: some View {
         let s = settings.strings
-        let activeCount = downloads.activeCount
-        let progress = downloads.aggregateProgress
+        let activeCount = downloads.activeCount(isPrivate: model.isPrivate)
+        let progress = downloads.aggregateProgress(isPrivate: model.isPrivate)
         Button(action: {
             downloads.markRead()
             model.downloadsPanelVisible.toggle()
@@ -118,20 +118,25 @@ struct AegisDownloadsPopover: View {
     @StateObject private var searchText = AegisLocal("")
     @StateObject private var folderHover = AegisLocal(false)
 
+    private var visibleItems: [AegisDownloadRecord] {
+        downloads.visibleItems(isPrivate: model.isPrivate)
+    }
+
     private var filteredItems: [AegisDownloadRecord] {
         let q = searchText.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return downloads.items }
-        return downloads.items.filter {
+        guard !q.isEmpty else { return visibleItems }
+        return visibleItems.filter {
             $0.filename.lowercased().contains(q) || $0.sourceHost.lowercased().contains(q)
         }
     }
 
     private var hasFinishedHistory: Bool {
-        downloads.items.contains { !$0.isActive }
+        visibleItems.contains { !$0.isActive }
     }
 
     var body: some View {
         let s = settings.strings
+        let activeCount = downloads.activeCount(isPrivate: model.isPrivate)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -139,10 +144,10 @@ struct AegisDownloadsPopover: View {
                         Text(s.downloadsTitle)
                             .font(ShieldType.headline)
                             .foregroundColor(palette.inkPrimary)
-                        if downloads.activeCount > 0 {
-                            ShieldChip(text: s.downloadsInProgressChip(downloads.activeCount), tone: .good, palette: palette)
-                        } else if !downloads.items.isEmpty {
-                            Text("\(downloads.items.count)")
+                        if activeCount > 0 {
+                            ShieldChip(text: s.downloadsInProgressChip(activeCount), tone: .good, palette: palette)
+                        } else if !visibleItems.isEmpty {
+                            Text("\(visibleItems.count)")
                                 .font(ShieldType.monoCaption)
                                 .foregroundColor(palette.subtleLabelColor)
                                 .padding(.horizontal, 6.5)
@@ -183,7 +188,7 @@ struct AegisDownloadsPopover: View {
                 }
             }
 
-            if downloads.items.count >= 5 {
+            if visibleItems.count >= 5 {
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11.5, weight: .medium))

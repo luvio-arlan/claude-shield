@@ -134,14 +134,10 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
     flex-direction: column;
     border-bottom: 1px solid var(--border);
   }}
-  .tabs-bar {{
-    height: 36px;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 4px 10px 0 10px;
-    overflow-x: auto;
-  }}
+  .tabs-bar {{ height: 36px; display: flex; align-items: center; gap: 4px; padding: 4px 10px 0 10px; overflow-x: auto; scrollbar-width: none; }}
+  .tabs-bar::-webkit-scrollbar {{ display: none; }}
+  .load-bar {{ height: 2px; width: 100%; background: var(--safe); opacity: 0; transform: scaleX(0); transform-origin: left center; transition: opacity 0.16s ease, transform 0.25s ease; }}
+  .load-bar.active {{ opacity: 0.9; transform: scaleX(0.78); }}
   .tab {{
     display: flex;
     align-items: center;
@@ -247,19 +243,7 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
   }}
   .dot {{ width: 7px; height: 7px; border-radius: 50%; background: var(--safe); }}
   .dot.warn {{ background: var(--warn); }}
-  .find-bar {{
-    display: none;
-    position: fixed;
-    right: 12px;
-    top: 42px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 4px 8px;
-    gap: 6px;
-    align-items: center;
-    box-shadow: 0 8px 20px rgba(0,0,0,0.16);
-  }}
+  .find-bar {{ display: none; height: 36px; background: var(--surface); border-top: 1px solid var(--border); padding: 0 12px; gap: 6px; align-items: center; justify-content: flex-end; }}
   .find-bar.visible {{ display: flex; }}
   #find-input {{
     border: none;
@@ -299,6 +283,7 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
     <button class="icon-btn" id="btn-downloads" title="下载记录">⬇</button>
     <button class="icon-btn" id="btn-settings" title="设置 (Ctrl+,)" aria-pressed="false">⚙</button>
   </div>
+  <div class="load-bar" id="load-bar"></div>
   <div class="find-bar" id="find-bar">
     <input id="find-input" type="text" placeholder="页内查找…" />
     <button class="icon-btn" id="find-prev">↑</button>
@@ -362,33 +347,45 @@ pub fn render_chrome_html(dark_mode: bool) -> String {
     document.documentElement.setAttribute('data-private', state.is_private ? 'true' : 'false');
     const bar = document.getElementById('tabs-bar');
     const newBtn = document.getElementById('new-tab-btn');
-    Array.from(bar.querySelectorAll('.tab')).forEach(el => el.remove());
+    const keepIds = new Set(state.tabs.map(t => String(t.id)));
+    const existing = new Map();
+    for (const el of Array.from(bar.querySelectorAll('.tab'))) {{
+      const tid = el.dataset.id;
+      if (!keepIds.has(tid)) el.remove(); else existing.set(tid, el);
+    }}
     for (const t of state.tabs) {{
-      const el = document.createElement('div');
+      const key = String(t.id);
+      let el = existing.get(key);
+      if (!el) {{
+        el = document.createElement('div');
+        el.dataset.id = key;
+        const title = document.createElement('span');
+        title.className = 'tab-title';
+        const close = document.createElement('button');
+        close.className = 'tab-close';
+        close.textContent = '×';
+        close.onclick = ev => {{ ev.stopPropagation(); send({{ cmd: 'close_tab', id: t.id }}); }};
+        el.onclick = () => send({{ cmd: 'select_tab', id: t.id }});
+        el.appendChild(title);
+        el.appendChild(close);
+        bar.insertBefore(el, newBtn);
+      }}
       el.className = 'tab' + (t.is_active ? ' active' : '');
-      const title = document.createElement('span');
-      title.className = 'tab-title';
-      title.textContent = t.title || text({tab_zh:?}, {tab_en:?});
-      const close = document.createElement('button');
-      close.className = 'tab-close';
-      close.textContent = '×';
-      close.title = text('关闭标签页', 'Close tab');
-      close.onclick = ev => {{ ev.stopPropagation(); send({{ cmd: 'close_tab', id: t.id }}); }};
-      el.onclick = () => send({{ cmd: 'select_tab', id: t.id }});
-      el.appendChild(title);
-      el.appendChild(close);
-      bar.insertBefore(el, newBtn);
+      el.firstChild.textContent = t.title || text({tab_zh:?}, {tab_en:?});
+      el.lastChild.title = text('关闭标签页', 'Close tab');
     }}
     if (document.activeElement !== omnibox) {{
       omnibox.value = state.active_url || '';
     }}
     isLoadingNow = !!state.is_loading;
+    document.getElementById('load-bar').classList.toggle('active', isLoadingNow);
     document.getElementById('btn-back').disabled = !state.can_go_back;
     document.getElementById('btn-fwd').disabled = !state.can_go_forward;
     document.getElementById('btn-reload').textContent = state.is_loading ? '✕' : '↻';
     document.getElementById('btn-reload').title = state.is_loading ? text('停止加载', 'Stop loading') : text('刷新 (Ctrl+R)', 'Reload (Ctrl+R)');
-    document.getElementById('lock-icon').textContent = state.is_secure ? '🔒' : '○';
-    document.getElementById('lock-icon').title = state.is_secure ? text('HTTPS 安全连接', 'Secure HTTPS connection') : text('无 HTTPS 连接', 'No HTTPS connection');
+    const isStart = !state.active_url;
+    document.getElementById('lock-icon').textContent = isStart ? '🔍' : (state.is_secure ? '🔒' : '○');
+    document.getElementById('lock-icon').title = isStart ? text('搜索或输入网址', 'Search or enter URL') : (state.is_secure ? text('HTTPS 安全连接', 'Secure HTTPS connection') : text('无 HTTPS 连接', 'No HTTPS connection'));
     document.getElementById('btn-bookmark').textContent = state.is_bookmarked ? '★' : '☆';
     document.getElementById('shield-text').textContent = text('护盾 ', 'Shield ') + state.shield_count + '/' + state.shield_total;
     const dot = document.getElementById('shield-dot');

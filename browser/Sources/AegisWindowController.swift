@@ -134,8 +134,10 @@ enum AegisSession {
         let parent = target.deletingLastPathComponent()
         let write = {
             guard let data = try? JSONEncoder().encode(snap) else { return }
-            try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            let fm = FileManager.default
+            try? fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try? data.write(to: target, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
         }
         if sync {
             writeQueue.sync { write() }

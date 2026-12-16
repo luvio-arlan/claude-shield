@@ -27,9 +27,21 @@ enum AegisAddress {
             || lowerHost == "[::1]" || lowerHost.hasPrefix("[::1]:") {
             return URL(string: "http://\(text)")
         }
-        if hostPart.contains("."), !hostPart.hasPrefix("."), !hostPart.hasSuffix("."),
-           let url = URL(string: "https://\(text)"), url.host != nil {
-            return url
+        if hostPart.contains("."), !hostPart.hasPrefix("."), !hostPart.hasSuffix(".") {
+            let bareHost = hostPart.split(separator: ":", maxSplits: 1).first.map(String.init) ?? hostPart
+            let isIPv4 = bareHost.split(separator: ".").count == 4
+                && bareHost.split(separator: ".").allSatisfy { UInt8($0) != nil }
+            if isIPv4 {
+                let scheme = AegisTab.isPrivateOrLoopbackHost(bareHost) ? "http" : "https"
+                return URL(string: "\(scheme)://\(text)")
+            }
+            if let tld = bareHost.split(separator: ".").last,
+               tld.count >= 2,
+               tld.allSatisfy({ $0.isASCII && $0.isLetter }),
+               let url = URL(string: "https://\(text)"),
+               url.host != nil {
+                return url
+            }
         }
         return nil
     }
@@ -58,6 +70,7 @@ final class AegisFindState: ObservableObject {
     @Published var visible = false
     @Published var focusToken = 0
     @Published var text = ""
+    @Published var matchFound: Bool? = nil
 }
 
 @MainActor
@@ -117,9 +130,19 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         guardian.$phase
             .removeDuplicates()
             .sink { [weak self] phase in
-                guard phase == .ready, let self else { return }
+                guard let self else { return }
                 Task { @MainActor in
-                    self.tabs.forEach { $0.activatePendingIfReady(); $0.retryAfterRecovery() }
+                    switch phase {
+                    case .ready:
+                        self.tabs.forEach { $0.activatePendingIfReady(); $0.retryAfterRecovery() }
+                    case .profileChanged:
+                        // Terminal profile change: immediately tear down live WebViews so background SSE/JS stops.
+                        self.tabs.forEach { $0.tearDown() }
+                    case .paused, .reconnecting:
+                        self.tabs.forEach { $0.stop() }
+                    case .preparing, .verifying, .notConfigured:
+                        break
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -150,11 +173,15 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     // MARK: AegisTabHost
 
+    func isSelectedTab(_ tab: AegisTab) -> Bool {
+        selected?.id == tab.id
+    }
+
     @discardableResult
-    func openTab(url: URL?, select: Bool = true, after opener: AegisTab? = nil) -> AegisTab {
+    func openTab(url: URL?, select: Bool = true, after opener: AegisTab? = nil, userInitiated: Bool = true) -> AegisTab {
         let tab = AegisTab(url: nil, host: self)
         insert(tab, after: opener ?? selected)
-        if let url { tab.load(url) }
+        if let url { tab.load(url, userInitiated: userInitiated) }
         if select { selectTab(tab.id) }
         onChange?()
         return tab
@@ -196,8 +223,9 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     }
 
     func adoptPopup(configuration: WKWebViewConfiguration, opener: AegisTab) -> WKWebView? {
-        // Fail-closed: a private window must never adopt a popup backed by a persistent store.
-        if isPrivate && configuration.websiteDataStore.isPersistent {
+        // Fail-closed: refuse popups backed by a persistent store in private mode or lacking proxy pinning.
+        if (isPrivate && configuration.websiteDataStore.isPersistent)
+            || configuration.websiteDataStore.proxyConfigurations.isEmpty {
             return nil
         }
         let tab = AegisTab(popupConfiguration: configuration, host: self, opener: opener)
@@ -287,13 +315,20 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     // MARK: Commands
 
     func selectTab(_ id: UUID) {
+        let switched = selectedID != id
         selected?.lastActiveAt = Date()
-        if selectedID != id { selectedID = id }
+        if switched {
+            selectedID = id
+            if findState.visible { dismissFind() }
+        }
         if let tab = selected {
             tab.activateIfSelected()
             let label = tab.isStartPage ? AegisStrings.current.newTabTitle : tab.title
             let nextTitle = windowTitle(for: label)
             if window?.title != nextTitle { window?.title = nextTitle }
+            if !tab.isStartPage && !isAddressFocused, let wv = tab.webView {
+                window?.makeFirstResponder(wv)
+            }
         }
         syncAddress()
         hibernateIdleTabsIfNeeded()
@@ -342,7 +377,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func reopenClosedTab() {
         guard let url = closedURLs.popLast() else { return }
-        openTab(url: url)
+        openTab(url: url, userInitiated: false)
     }
 
     func navigate(_ input: String) {
@@ -414,7 +449,11 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func dismissFind() {
         findState.visible = false
+        findState.matchFound = nil
         selected?.clearFind()
+        if let tab = selected, !tab.isStartPage, let wv = tab.webView {
+            window?.makeFirstResponder(wv)
+        }
     }
 
     func tearDownAll() {
@@ -422,6 +461,9 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         toastTask = nil
         hibernationTask?.cancel()
         hibernationTask = nil
+        if isPrivate {
+            AegisDownloads.shared.cancelDownloads(for: self)
+        }
         tabs.forEach { $0.tearDown() }
         tabs.removeAll()
         closedURLs.removeAll()

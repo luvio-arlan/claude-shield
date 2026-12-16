@@ -82,6 +82,9 @@ final class AegisGuard: ObservableObject {
                    let expectedTZ = self.runtime?.identity.timezone,
                    !expectedTZ.isEmpty,
                    !next.isCoherent(expectedTimezone: expectedTZ) {
+                    Task.detached(priority: .userInitiated) {
+                        AegisCore.controlGate("trip", reason: "self_test_failed")
+                    }
                     self.pause("环境一致性自检未通过（时区、语言或 WebRTC 未对齐），已暂停联网以保护隐私")
                 }
             }
@@ -117,6 +120,7 @@ final class AegisGuard: ObservableObject {
     func start() {
         guard !isProfileChanged, !preparing else { return }
         advancePhaseEpoch()
+        waitingForGate = false
         let startEpoch = phaseEpoch
         preparing = true
         if case .ready = phase {} else { phase = .preparing }
@@ -282,6 +286,7 @@ final class AegisGuard: ObservableObject {
             let epoch = self.phaseEpoch
             Task { @MainActor [weak self] in
                 await AegisEngine.shared.ensureContentRulesReady()
+                await AegisEngine.shared.ensureSelfTestReady()
                 guard self?.finishFastPath(epoch: epoch) == true else { return }
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 guard let self, self.phaseEpoch == epoch, self.phase == .ready else { return }
@@ -316,11 +321,15 @@ final class AegisGuard: ObservableObject {
             onComplete?(nil)
             return
         }
-        if !silent { recoveryAttempt = 0 }
+        if !silent {
+            recoveryAttempt = 0
+            waitingForGate = false
+        }
         if let onComplete {
             verifyCompletions.append(onComplete)
         }
-        guard runtime?.configured == true else {
+        guard runtime?.configured == true, !needsRuntime, runtime?.ok == true else {
+            needsRuntime = false
             if !silent { isRefreshing = true }
             start()
             return
@@ -385,6 +394,7 @@ final class AegisGuard: ObservableObject {
         let expectedPort = runtime?.proxy_port
         let expectedProfileID = runtime?.identity.profile_id
         await AegisEngine.shared.ensureContentRulesReady()
+        await AegisEngine.shared.ensureSelfTestReady()
         guard phaseEpoch == startEpoch else { return }
         let (gate, profileStore, latestProxyMode) = await Task.detached(priority: .userInitiated) {
             (AegisCore.gateState(), AegisCore.profiles(), AegisCore.proxyMode())
@@ -468,6 +478,7 @@ final class AegisGuard: ObservableObject {
         guard !isProfileChanged else { return }
         advancePhaseEpoch()
         phase = .reconnecting(reason)
+        drainVerifyCompletions(nil)
         scheduleRecovery()
     }
 
@@ -475,6 +486,7 @@ final class AegisGuard: ObservableObject {
         guard !isProfileChanged else { return }
         advancePhaseEpoch()
         phase = .paused(reason)
+        drainVerifyCompletions(nil)
         scheduleRecovery()
     }
 
@@ -565,6 +577,7 @@ final class AegisGuard: ObservableObject {
     func systemDidWake() {
         guard !isProfileChanged else { return }
         recoveryAttempt = 0
+        waitingForGate = false
         verify(resetPool: true)
     }
 
@@ -642,7 +655,7 @@ final class AegisGuard: ObservableObject {
                     self.pause("无法连接断线保护服务")
                     continue
                 }
-                Self.knownGatePort = gate.gate_port
+                if gate.gate_port > 0 { Self.knownGatePort = gate.gate_port }
                 guard gate.gate_port == expectedPort else { continue }
                 if !gate.running {
                     self.needsRuntime = true
