@@ -74,24 +74,27 @@ pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool)
     report
 }
 
+async fn reload_and_audit(home_dir: &std::path::Path, auto_kill: bool) -> (ShieldConfig, PatrolReport) {
+    let cur_cfg = ShieldConfig::from_home(home_dir.to_path_buf());
+    let report = audit_once(&cur_cfg, auto_kill).await;
+    (cur_cfg, report)
+}
+
 pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool) -> PatrolReport {
-    let mut cur_cfg = ShieldConfig::from_home(cfg.home_dir.clone());
-    let mut report = audit_once(&cur_cfg, auto_kill).await;
+    let (mut cur_cfg, mut report) = reload_and_audit(&cfg.home_dir, auto_kill).await;
     for _ in 0..OFFLINE_RETRIES {
         if report.status != "offline" {
             break;
         }
         tokio::time::sleep(OFFLINE_RETRY_EVERY).await;
-        cur_cfg = ShieldConfig::from_home(cfg.home_dir.clone());
-        report = audit_once(&cur_cfg, auto_kill).await;
+        (cur_cfg, report) = reload_and_audit(&cfg.home_dir, auto_kill).await;
     }
     for _ in 0..HALF_AWAKE_RETRIES {
         if !is_half_awake_patrol(&report) {
             break;
         }
         tokio::time::sleep(HALF_AWAKE_RETRY_EVERY).await;
-        cur_cfg = ShieldConfig::from_home(cfg.home_dir.clone());
-        report = audit_once(&cur_cfg, auto_kill).await;
+        (cur_cfg, report) = reload_and_audit(&cfg.home_dir, auto_kill).await;
     }
     let (c, r) = (cur_cfg, report.clone());
     let _ = tokio::task::spawn_blocking(move || persist(&c, &r, notify)).await;

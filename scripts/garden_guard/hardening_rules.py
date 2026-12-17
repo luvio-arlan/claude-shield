@@ -19,7 +19,7 @@ def _check_gate_and_preempt_hardening(errors: list[str]) -> None:
     if missing_tokens(gate_rs, ('"open_auto"', "fn try_open_auto_async(", "mode_seq")):
         errors.append(fail(
             "GATE_AUTO_REOPEN_GUARDED",
-            "core/src/proxy_gate.rs lacks `open_auto` / `try_open_auto_async` / `mode_seq` persistence ordering.",
+            "core/src/gate/proxy_gate.rs lacks `open_auto` / `try_open_auto_async` / `mode_seq` persistence ordering.",
             "Keep `open_auto` refusing `GateMode::Paused` and serialize `mode_seq` so delayed opens cannot override closes.",
         ))
     if missing_tokens(vm_sw, ('action: "open_auto"', "!self.isSystemAsleep && !self.spaceTransitionActive")):
@@ -64,7 +64,7 @@ def _check_gate_and_preempt_hardening(errors: list[str]) -> None:
         errors.append(fail(
             "NO_PREEMPT_CLI_FALLBACK_STORM",
             "Superseded routine probes are not distinguished across FFI and Swift bridge.",
-            "Emit `{\"superseded\":true}` in `core/src/ffi.rs` and return `nil` without calling `runCore` on `.superseded`.",
+            "Emit `{\"superseded\":true}` in `core/src/sys/ffi.rs` and return `nil` without calling `runCore` on `.superseded`.",
         ))
 
 
@@ -73,7 +73,7 @@ def _check_purify_and_updater_hardening(errors: list[str]) -> None:
     if missing_tokens(exec_rs, ("try_resolve_target_profile(", "rotate_profile_store_uuid(", "stage_cli_assets(")):
         errors.append(fail(
             "PURIFY_EXPLICIT_TARGET_STRICT",
-            "core/src/space_purify_exec.rs lost strict target resolution, staged CLI asset protection, or gated UUID rotation.",
+            "core/src/spaces/space_purify_exec.rs lost strict target resolution, staged CLI asset protection, or gated UUID rotation.",
             "Keep `try_resolve_target_profile`, `stage_cli_assets`, and gated `rotate_profile_store_uuid` before WebKit purge.",
         ))
 
@@ -89,7 +89,7 @@ def _check_purify_and_updater_hardening(errors: list[str]) -> None:
     if missing:
         errors.append(fail(
             "UPDATER_SAFE_REPLACEMENT",
-            f"app/Sources/Updater.swift is missing safe-replacement guards: {missing}.",
+            f"app/Sources/State/Updater.swift is missing safe-replacement guards: {missing}.",
             "Validate version/asset path, drain stderr with timeout in `runTool`, abort if OLD_PID survives, check `mv`, and verify relaunch before deleting backup.",
         ))
 
@@ -178,7 +178,7 @@ def _check_probe_budgets_and_split_egress(errors: list[str]) -> None:
     if not budgets_ok:
         errors.append(fail(
             "PROBE_BUDGET_AND_TRANSIENT_UI_RESILIENCE",
-            f"core/src/probe.rs trace timeouts risk starving fallback URLs (keepalive={ka_ms}ms, attempt={att_ms}ms, total={tot_ms}ms).",
+            f"core/src/purity/probe.rs trace timeouts risk starving fallback URLs (keepalive={ka_ms}ms, attempt={att_ms}ms, total={tot_ms}ms).",
             "Keep HTTP2_KEEPALIVE_TIMEOUT < LIVE_TRACE_ATTEMPT_BUDGET and 2 * LIVE_TRACE_ATTEMPT_BUDGET <= LIVE_TRACE_TOTAL_BUDGET, enforced via `fetch_trace_body` + `live_trace_attempt_timeout`.",
         ))
     _check_split_egress_and_backend_errors(probe_rs, errors)
@@ -192,7 +192,7 @@ def _check_split_egress_and_backend_errors(probe_rs: str, errors: list[str]) -> 
     if split_bad or missing_tokens(probe_code, ('"https://claude.ai/cdn-cgi/trace"', '"https://claude.com/cdn-cgi/trace"')):
         errors.append(fail(
             "SPLIT_EGRESS_SAFE_LIVE_TRACE",
-            f"core/src/probe.rs or gate_supervisor.rs falls back to non-Claude third-party IP echo hosts ({split_bad}), causing false `ip_drift` kills on split-egress nodes.",
+            f"core/src/purity/probe.rs or gate_supervisor.rs falls back to non-Claude third-party IP echo hosts ({split_bad}), causing false `ip_drift` kills on split-egress nodes.",
             "Keep trace fallbacks strictly on Claude-aligned endpoints (`claude.ai`, `claude.com`, `1.1.1.1`) and never fall back to `www.cloudflare.com` / `api.ipify.org` / `ifconfig.me`.",
         ))
 
@@ -213,7 +213,7 @@ def _check_probe_budget_and_transient_ui_resilience(errors: list[str]) -> None:
     if missing_tokens(cycle_body, ("self.rebuild_proxy_client(", "self.rebuild_direct_client(")) or cycle_body.count("LiveTraceBudget::FRESH_RETRY") < 2:
         errors.append(fail(
             "PROBE_BUDGET_AND_TRANSIENT_UI_RESILIENCE",
-            "core/src/probe_pool.rs no longer evicts failed channel clients or self-heals warm sockets via `LiveTraceBudget::FRESH_RETRY`.",
+            "core/src/purity/probe_pool.rs no longer evicts failed channel clients or self-heals warm sockets via `LiveTraceBudget::FRESH_RETRY`.",
             "Rebuild failed proxy/direct clients immediately in `run_telemetry_cycle` and run one bounded fresh-socket retry on warm channels before returning `unreachable`.",
         ))
 
@@ -243,14 +243,14 @@ def _check_v52_security_invariants(errors: list[str]) -> None:
     if "roots.push(cfg.home_dir.clone())" in purify_rs or "canon_parent" not in purify_rs:
         errors.append(fail(
             "PURIFY_PRIMARY_ROOTS_TIGHT",
-            "core/src/space_purify.rs exposes broad home_dir root or lacks parent-only symlink resolution.",
+            "core/src/spaces/space_purify.rs exposes broad home_dir root or lacks parent-only symlink resolution.",
             "Keep explicit leaf roots for primary space and resolve via `canon_parent.join(file_name)` without following leaf symlinks.",
         ))
     live_watch = read_text(app_file("LiveExitWatch.swift"))
     if not has_all(live_watch, "class GateControlQueue", "generation"):
         errors.append(fail(
             "GATE_CONTROL_QUEUE_SERIAL",
-            "app/Sources/LiveExitWatch.swift lost serialized `GateControlQueue` with monotonic generation.",
+            "app/Sources/State/LiveExitWatch.swift lost serialized `GateControlQueue` with monotonic generation.",
             "Keep FIFO `GateControlQueue` so `open`/`open_auto` cannot race ahead of newer `trip`/`freeze`/`pause` commands.",
         ))
     http_single = read_text(core_file("http_single.rs")).rsplit("#[cfg(test)]", 1)[0]
@@ -258,8 +258,8 @@ def _check_v52_security_invariants(errors: list[str]) -> None:
     if "is_ascii_digit" not in http_single or not has_all(gate_policy, "host_header.is_some()", "!h_host.eq_ignore_ascii_case(&u_host)"):
         errors.append(fail(
             "HTTP_HEADER_SMUGGLING_BLOCKED",
-            "core/src/http_single.rs or gate_policy.rs lost strict ASCII-digit Content-Length or duplicate/conflicting Host rejection.",
-            "Reject bare CR/LF, signed Content-Length, and duplicate/conflicting Host headers in core/src/http_single.rs & gate_policy.rs.",
+            "core/src/purity/http_single.rs or gate_policy.rs lost strict ASCII-digit Content-Length or duplicate/conflicting Host rejection.",
+            "Reject bare CR/LF, signed Content-Length, and duplicate/conflicting Host headers in core/src/purity/http_single.rs & gate_policy.rs.",
         ))
     _check_explicit_aegis_routing(errors)
 

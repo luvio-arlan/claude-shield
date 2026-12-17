@@ -26,21 +26,10 @@ def check_assets(budget: dict, failures: list[str]) -> None:
     if missing:
         failures.append(f"[PERF_BUDGET] Missing guardian artwork files: {', '.join(missing)}")
         return
-    guardian_bytes = sum(p.stat().st_size for p in guardian_paths)
-    guardian_kb = guardian_bytes / 1024.0
-    if guardian_kb > limits["guardian_assets_total_kb"]:
-        failures.append(
-            f"[PERF_BUDGET] Guardian artwork total is {guardian_kb:.1f} KB "
-            f"(budget <= {limits['guardian_assets_total_kb']} KB)."
-        )
-
-    icon_files = [p for p in (ROOT / "assets").glob("*.png") if p.is_file()]
-    icon_kb = sum(p.stat().st_size for p in icon_files) / 1024.0
-    if icon_kb > limits["app_icons_total_kb"]:
-        failures.append(
-            f"[PERF_BUDGET] App PNG icons total is {icon_kb:.1f} KB "
-            f"(budget <= {limits['app_icons_total_kb']} KB)."
-        )
+    guardian_kb = sum(p.stat().st_size for p in guardian_paths) / 1024.0
+    icon_kb = sum(p.stat().st_size for p in (ROOT / "assets").glob("*.png") if p.is_file()) / 1024.0
+    _enforce_max("Guardian artwork total", guardian_kb, limits["guardian_assets_total_kb"], "KB", failures)
+    _enforce_max("App PNG icons total", icon_kb, limits["app_icons_total_kb"], "KB", failures)
     print(f"  assets: guardian={guardian_kb:.1f}/{limits['guardian_assets_total_kb']} KB, "
           f"icons={icon_kb:.1f}/{limits['app_icons_total_kb']} KB")
 

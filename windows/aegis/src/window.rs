@@ -677,8 +677,7 @@ pub mod win_shell {
                             let (client, webviews) = {
                                 let mut st = state.borrow_mut();
                                 st.guard.pause("系统休眠期间已自动断网");
-                                let wvs: Vec<_> = st.live_tabs.values().map(|l| l.webview.clone()).collect();
-                                (st.client.clone(), wvs)
+                                (st.client.clone(), st.live_webviews())
                             };
                             let _ = client.control_gate("freeze", "system_sleep");
                             for wv in webviews {

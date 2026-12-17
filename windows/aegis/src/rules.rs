@@ -111,7 +111,6 @@ pub fn parse_url(raw: &str) -> Option<ParsedUrl> {
     let authority = &after_scheme[..auth_end];
     let rest = &after_scheme[auth_end..];
 
-    // Strip fragment first, then split query from path.
     let no_frag = rest.split('#').next().unwrap_or("");
     let (path_part, query_part) = match no_frag.find('?') {
         Some(q) => (&no_frag[..q], &no_frag[q + 1..]),
@@ -224,66 +223,37 @@ pub fn is_private_or_loopback_host(host: &str) -> bool {
         return true;
     }
 
-    // Standard dotted-quad IPv4 OR non-canonical integer/octal/hex IPv4 forms (e.g. 0x7f000001, 2130706433).
     if let Some(v4) = parse_ipv4_lenient(&clean) {
         return is_private_ipv4(v4);
     }
 
-    // Standard IPv6 (also strip zone index like `fe80::1%eth0`).
     let v6_str = clean.split('%').next().unwrap_or(&clean);
     if let Ok(v6) = v6_str.parse::<Ipv6Addr>() {
         return is_private_ipv6(v6);
     }
 
-    // Catch partial/unusual bracketed forms like `::ffff:` prefix if malformed.
     clean.starts_with("::ffff:") || clean.starts_with("fe80:")
 }
 
 fn is_private_ipv4(ip: Ipv4Addr) -> bool {
     let [o1, o2, _, _] = ip.octets();
-    // 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8
-    if o1 == 0 || o1 == 10 || o1 == 127 {
-        return true;
-    }
-    // 100.64.0.0/10 (CGNAT)
-    if o1 == 100 && (64..=127).contains(&o2) {
-        return true;
-    }
-    // 169.254.0.0/16 (link-local)
-    if o1 == 169 && o2 == 254 {
-        return true;
-    }
-    // 172.16.0.0/12
-    if o1 == 172 && (16..=31).contains(&o2) {
-        return true;
-    }
-    // 192.168.0.0/16
-    if o1 == 192 && o2 == 168 {
-        return true;
-    }
-    false
+    o1 == 0
+        || o1 == 10
+        || o1 == 127
+        || (o1 == 100 && (64..=127).contains(&o2))
+        || (o1 == 169 && o2 == 254)
+        || (o1 == 172 && (16..=31).contains(&o2))
+        || (o1 == 192 && o2 == 168)
 }
 
 fn is_private_ipv6(ip: Ipv6Addr) -> bool {
     let segs = ip.segments();
     let octets = ip.octets();
-    // :: (unspecified) and ::1 (loopback)
-    if ip.is_unspecified() || ip.is_loopback() {
-        return true;
-    }
-    // fc00::/7 (includes fd00::/8 ULA)
-    if (octets[0] & 0xfe) == 0xfc {
-        return true;
-    }
-    // fe80::/10 (link-local)
-    if octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80 {
-        return true;
-    }
-    // ::ffff:0:0/96 (IPv4-mapped IPv6 — always blocked per macOS localPrefixes `[::ffff:`)
-    if segs[0..5] == [0, 0, 0, 0, 0] && segs[5] == 0xffff {
-        return true;
-    }
-    false
+    ip.is_unspecified()
+        || ip.is_loopback()
+        || (octets[0] & 0xfe) == 0xfc
+        || (octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80)
+        || (segs[0..5] == [0, 0, 0, 0, 0] && segs[5] == 0xffff)
 }
 
 /// Lenient IPv4 parser matching `inet_aton` semantics so `2130706433` or `0x7f.0.0.1`
@@ -292,7 +262,6 @@ fn parse_ipv4_lenient(s: &str) -> Option<Ipv4Addr> {
     if let Ok(ip) = s.parse::<Ipv4Addr>() {
         return Some(ip);
     }
-    // Pure integer / hex / octal or 1-4 dot-separated numeric parts (inet_aton rules).
     let parts: Vec<&str> = s.split('.').collect();
     if parts.is_empty() || parts.len() > 4 {
         return None;
@@ -411,8 +380,6 @@ pub fn evaluate_resource_request(
         return RequestDecision::Allow;
     };
 
-    // 1. Local-port scan blocker: blocks remote pages from probing localhost / RFC1918 /
-    //    CGNAT / IPv6 ULA / link-local via any subresource, fetch, XHR, WebSocket, or child iframe.
     if !is_top_level_document
         && is_private_or_loopback_host(&req.host)
         && !is_whitelisted_local_top_origin(top_document_url)
@@ -420,15 +387,12 @@ pub fn evaluate_resource_request(
         return RequestDecision::Block(BlockReason::LocalPortScan);
     }
 
-    // 2. Always-blocked Anthropic telemetry domains (first-party AND third-party).
     for &domain in ALWAYS_BLOCKED_TELEMETRY {
         if host_matches_domain(&req.host, domain) {
             return RequestDecision::Block(BlockReason::AlwaysBlockedTelemetry);
         }
     }
 
-    // 3. Third-party tracker & session-replay beacons (exact 25 domains).
-    //    Blocked ONLY on third-party requests (visiting `https://sentry.io` directly still works).
     let top_host = parse_url(top_document_url)
         .map(|u| u.host)
         .unwrap_or_default();
@@ -557,7 +521,6 @@ mod tests {
                 RequestDecision::Block(BlockReason::AlwaysBlockedTelemetry)
             );
         }
-        // Main Anthropic / Claude domains must NOT be blocked
         assert_eq!(
             evaluate_resource_request("https://claude.ai/api/organizations", "https://claude.ai/", false),
             RequestDecision::Allow
@@ -583,7 +546,6 @@ mod tests {
                 "third-party tracker {} must be blocked on claude.ai",
                 tracker
             );
-            // Direct first-party visit to the tracker's own site is allowed
             let first_party_top = format!("https://{}/dashboard", tracker);
             assert_eq!(
                 evaluate_resource_request(&third_party_req, &first_party_top, false),
@@ -631,7 +593,6 @@ mod tests {
                 probe
             );
         }
-        // Public boundary IPs must NOT be blocked
         for public_url in [
             "https://100.63.255.1/",
             "https://100.128.0.1/",
@@ -651,13 +612,11 @@ mod tests {
 
     #[test]
     fn local_top_whitelist_strictly_rejects_lookalike_evil_domains() {
-        // Legitimate whitelisted local origins
         assert!(is_whitelisted_local_top_origin("http://localhost:3000/app"));
         assert!(is_whitelisted_local_top_origin("https://localhost"));
         assert!(is_whitelisted_local_top_origin("http://127.0.0.1:54321/callback"));
         assert!(is_whitelisted_local_top_origin("http://[::1]:8080/"));
 
-        // Evil lookalikes MUST NOT match the whitelist
         for evil in [
             "https://localhost.evil.com/",
             "http://localhost.evil.com:8080/",
@@ -681,7 +640,6 @@ mod tests {
             );
         }
 
-        // Local dev page on http://localhost:3000 can talk to localhost API
         assert_eq!(
             evaluate_resource_request(
                 "http://127.0.0.1:3001/api",
@@ -698,14 +656,11 @@ mod tests {
             upgrade_https_first("http://example.com/path?a=1", None),
             Some("https://example.com/path?a=1".to_string())
         );
-        // Bypassed host does not loop back to https
         assert_eq!(
             upgrade_https_first("http://legacy.example.com/", Some("legacy.example.com")),
             None
         );
-        // Already https -> None
         assert_eq!(upgrade_https_first("https://claude.ai/", None), None);
-        // Local OAuth callback MUST stay http://
         assert_eq!(
             upgrade_https_first("http://localhost:54321/callback?code=abc&state=xyz", None),
             None
@@ -734,7 +689,6 @@ mod tests {
             7890,
             17897
         ));
-        // Never allow targeting active proxy or gate port
         assert!(!is_trusted_claude_oauth_callback(
             "http://localhost:17897/callback?code=abc",
             "claude.ai",
@@ -749,7 +703,6 @@ mod tests {
             7890,
             17897
         ));
-        // Untrusted origin rejected
         assert!(!is_trusted_claude_oauth_callback(
             "http://localhost:54321/callback?code=abc",
             "evil.com",

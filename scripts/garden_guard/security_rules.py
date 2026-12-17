@@ -99,11 +99,14 @@ _RETIRED_PREFIXES = ("site/", "server/", "docs/adr/")
 _RETIRED_FILES = (
     "SKILL.md",
     "V7_PROGRESS.md",
+    ".garden-baseline.json",
     "scripts/deploy-site.sh",
     ".github/workflows/deploy-site.yml",
     "docs/OPS.md",
     "docs/AUDIT.md",
     "docs/PARITY.md",
+    "docs/ARCHITECTURE.md",
+    "docs/PERFORMANCE.md",
     "docs/MOBILE_ARCHITECTURE.md",
     "docs/baseline.md",
     "windows/installer/README.md",
@@ -121,6 +124,8 @@ _DOC_STALE_TOKENS = (
     "docs/OPS.md",
     "docs/AUDIT.md",
     "docs/PARITY.md",
+    "docs/ARCHITECTURE.md",
+    "docs/PERFORMANCE.md",
     "docs/MOBILE_ARCHITECTURE.md",
     "docs/baseline.md",
     "docs/adr/",
@@ -233,15 +238,24 @@ def _check_doc_governance(errors: list[str]) -> None:
                 ))
 
 
+_MAX_PROSE_BYTES = 8192
+
+
 def _check_doc_lengths(errors: list[str]) -> None:
     agents = ROOT / "AGENTS.md"
-    agents_lines = len(read_text(agents).splitlines())
+    agents_text = read_text(agents)
+    agents_lines = len(agents_text.splitlines())
     if agents_lines > 30:
-        errors.append(fail("AGENTS_MD_CONCISE", f"AGENTS.md is {agents_lines}L (max 30).", "Keep AGENTS.md <= 30 lines (commands, doc links, and CI-enforced rules)."))
+        errors.append(fail("AGENTS_MD_CONCISE", f"AGENTS.md is {agents_lines}L (max 30).", "Keep AGENTS.md <= 30 lines (commands, workspace map, and pointers)."))
+    total_bytes = len(agents_text.encode("utf-8"))
     for path in sorted((ROOT / "docs").glob("*.md")):
-        n = len(path.read_text(encoding="utf-8").splitlines())
-        if n > 240:
-            errors.append(fail("DOCS_CONCISE", f"{path.relative_to(ROOT).as_posix()} is {n}L (max 240).", "Keep on-demand docs concise and scannable."))
+        raw = path.read_text(encoding="utf-8")
+        n = len(raw.splitlines())
+        total_bytes += len(raw.encode("utf-8"))
+        if n > 60:
+            errors.append(fail("DOCS_CONCISE", f"{path.relative_to(ROOT).as_posix()} is {n}L (max 60).", "Encode enforceable rules in CI and keep on-demand docs <= 60 lines."))
+    if total_bytes > _MAX_PROSE_BYTES:
+        errors.append(fail("DOCS_PROSE_BUDGET", f"Agent/spec prose totals {total_bytes} B (max {_MAX_PROSE_BYTES} B).", "Trim redundant prose from AGENTS.md / docs/*.md; keep code & JSON schemas as SSOT."))
 
 
 def check_repo_hygiene_and_docs_truth(errors: list[str]) -> None:

@@ -8,12 +8,30 @@ use crate::window::win_shell::scaled_chrome_height;
 use std::cell::RefCell;
 use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+    ICoreWebView2, ICoreWebView2Controller, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
 };
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetClientRect, SetWindowTextW};
+
+impl ShellState {
+    pub fn tab_controller(&self, id: u64) -> Option<ICoreWebView2Controller> {
+        self.live_tabs.get(&id).map(|l| &l.controller).cloned()
+    }
+
+    pub fn active_webview(&self) -> Option<ICoreWebView2> {
+        self.deck.active_id.and_then(|id| self.live_tabs.get(&id)).map(|l| &l.webview).cloned()
+    }
+
+    pub fn active_controller(&self) -> Option<ICoreWebView2Controller> {
+        self.deck.active_id.and_then(|id| self.live_tabs.get(&id)).map(|l| &l.controller).cloned()
+    }
+
+    pub fn live_webviews(&self) -> Vec<ICoreWebView2> {
+        self.live_tabs.values().map(|l| &l.webview).cloned().collect()
+    }
+}
 
 pub(crate) fn render_start_page(st: &ShellState, wv: &ICoreWebView2) {
     let runtime = st.guard.runtime.as_ref();
@@ -207,7 +225,7 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             let active_ctrl = {
                 let mut st = state.borrow_mut();
                 st.deck.select_tab(id);
-                st.live_tabs.get(&id).map(|l| l.controller.clone())
+                st.tab_controller(id)
             };
             materialize_active_tab(state.clone());
             if let Some(ctrl) = active_ctrl {
@@ -215,44 +233,29 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             }
         }
         ChromeCommand::GoBack => {
-            let wv = {
-                let st = state.borrow();
-                st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| l.webview.clone())
-            };
-            if let Some(wv) = wv {
+            if let Some(wv) = state.borrow().active_webview() {
                 unsafe { let _ = wv.GoBack(); }
             }
         }
         ChromeCommand::GoForward => {
-            let wv = {
-                let st = state.borrow();
-                st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| l.webview.clone())
-            };
-            if let Some(wv) = wv {
+            if let Some(wv) = state.borrow().active_webview() {
                 unsafe { let _ = wv.GoForward(); }
             }
         }
         ChromeCommand::Reload => {
-            let wv = {
-                let st = state.borrow();
-                st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| l.webview.clone())
-            };
-            if let Some(wv) = wv {
+            if let Some(wv) = state.borrow().active_webview() {
                 unsafe { let _ = wv.Reload(); }
             }
         }
         ChromeCommand::Stop => {
             let wv = {
                 let mut st = state.borrow_mut();
-                let aid = st.deck.active_id;
-                if let Some(aid) = aid {
+                if let Some(aid) = st.deck.active_id {
                     if let Some(tab) = st.deck.tab_mut(aid) {
                         tab.is_loading = false;
                     }
-                    st.live_tabs.get(&aid).map(|l| l.webview.clone())
-                } else {
-                    None
                 }
+                st.active_webview()
             };
             if let Some(wv) = wv {
                 unsafe { let _ = wv.Stop(); }
@@ -262,11 +265,7 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             let target = resolve_omnibox_input(&input, state.borrow().store.search_engine);
             if let Some(url) = target {
                 navigate_active_tab(state.clone(), url);
-                let active_ctrl = {
-                    let st = state.borrow();
-                    st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| l.controller.clone())
-                };
-                if let Some(ctrl) = active_ctrl {
+                if let Some(ctrl) = state.borrow().active_controller() {
                     unsafe { let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); }
                 }
             }
@@ -350,11 +349,7 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
         ChromeCommand::ClearHistory => state.borrow_mut().store.clear_history(),
         ChromeCommand::RestoreDefaultFavorites => state.borrow_mut().store.restore_default_favorites(),
         ChromeCommand::Find { query, backwards } => {
-            let wv = {
-                let st = state.borrow();
-                st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| l.webview.clone())
-            };
-            if let Some(wv) = wv {
+            if let Some(wv) = state.borrow().active_webview() {
                 let escaped = serde_json::to_string(&query).unwrap_or_else(|_| "\"\"".to_string());
                 let js = HSTRING::from(format!("window.find({}, false, {}, true)", escaped, backwards));
                 unsafe { let _ = wv.ExecuteScript(PCWSTR(js.as_ptr()), None); }
@@ -364,7 +359,7 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             let active = {
                 let mut st = state.borrow_mut();
                 st.deck.find_visible = false;
-                st.deck.active_id.and_then(|id| st.live_tabs.get(&id)).map(|l| (l.controller.clone(), l.webview.clone()))
+                st.active_controller().zip(st.active_webview())
             };
             if let Some((ctrl, wv)) = active {
                 let js = HSTRING::from("window.getSelection && window.getSelection().removeAllRanges()");

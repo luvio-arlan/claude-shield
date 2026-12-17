@@ -33,7 +33,7 @@ def _check_design_doc_and_buttons(errors: list[str]) -> None:
     doc = read_text(DESIGN_DOC)
     for token in ("ShieldTitleBadge", "shieldLiquidGlass", "ShieldLiquidPressStyle", "firstTextBaseline"):
         if token not in doc:
-            errors.append(fail("DESIGN_SPEC_DOC", f"docs/DESIGN_SYSTEM.md no longer documents `{token}`.", "Keep the spec in sync with app/Sources/ShieldButtons.swift and ShieldPrimitives.swift."))
+            errors.append(fail("DESIGN_SPEC_DOC", f"docs/DESIGN_SYSTEM.md no longer documents `{token}`.", "Keep the spec in sync with app/Sources/Design/ShieldButtons.swift and ShieldPrimitives.swift."))
     prim = read_text(PRIMITIVES_SWIFT)
     row = prim[prim.find("struct ShieldSwitchRow"):prim.find("// MARK: - Text Field")]
     if not has_all(row, "ShieldTitleBadge(", "alignment: .firstTextBaseline"):

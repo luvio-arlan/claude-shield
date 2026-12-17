@@ -89,14 +89,14 @@ def _check_ts_scale_and_helpers(all_rust: str, errors: list[str]) -> None:
         r_regs = set(re.findall(r'"([A-Z]{2})"', rust_regions_m.group(1)))
         t_regs = set(re.findall(r'"([A-Z]{2})"', ts_regions_m.group(1)))
         if r_regs != t_regs:
-            errors.append(fail("WIN_BLOCKED_REGIONS_PARITY", f"Blocked regions drift: Rust={sorted(r_regs)} vs TS={sorted(t_regs)}.", "Keep BLOCKED_CLAUDE_REGIONS identical in core/src/purity_score.rs and windows/app/src/types/constants.ts."))
+            errors.append(fail("WIN_BLOCKED_REGIONS_PARITY", f"Blocked regions drift: Rust={sorted(r_regs)} vs TS={sorted(t_regs)}.", "Keep BLOCKED_CLAUDE_REGIONS identical in core/src/purity/purity_score.rs and windows/app/src/types/constants.ts."))
 
     rl_rs = read_text(core_file("risk_level.rs"))
     for grade in ("S", "A", "B", "C"):
         r_m = re.search(rf"GRADE_{grade}_MIN:\s*u8\s*=\s*(\d+)", rl_rs)
         t_m = re.search(rf"\b{grade}\s*:\s*(\d+)", consts_ts)
         if not r_m or not t_m or r_m.group(1) != t_m.group(1):
-            errors.append(fail("WIN_RISK_SCALE_PARITY", f"Risk grade {grade} threshold differs between core/src/risk_level.rs and windows/app/src/types/constants.ts.", "Match RISK_GRADE_THRESHOLDS in windows/app/src/types/constants.ts to Rust GRADE_*_MIN."))
+            errors.append(fail("WIN_RISK_SCALE_PARITY", f"Risk grade {grade} threshold differs between core/src/purity/risk_level.rs and windows/app/src/types/constants.ts.", "Match RISK_GRADE_THRESHOLDS in windows/app/src/types/constants.ts to Rust GRADE_*_MIN."))
 
     if not has_all(helpers_ts, "dns_proxy?.geo", "dns_tun?.geo"):
         errors.append(fail("WIN_DNS_VERIFIED_BOTH_CHANNELS", "windows/app/src/types/helpers.ts::isDnsVerified must require BOTH dns_proxy.geo and dns_tun.geo.", "Require both Proxy and TUN resolver geo before reporting DNS verified."))
@@ -278,7 +278,7 @@ def check_aegis_timezone_alias_parity(errors: list[str]) -> None:
     norm = read_text(core_file("purity_score.rs")).split("fn normalize_timezone", 1)[-1].split("\n}", 1)[0]
     missing = [a for a, c in sorted(rust_pairs) if c != "UTC" and not re.search(rf'"{re.escape(a)}"[^\n]*=>\s*"{re.escape(c)}"', norm)]
     if missing:
-        errors.append(fail("AEGIS_TZ_ALIAS_PARITY", f"core normalize_timezone lacks Aegis synonyms {missing}; purity check and Aegis would disagree.", "Add each Aegis synonym to core/src/purity_score.rs::normalize_timezone."))
+        errors.append(fail("AEGIS_TZ_ALIAS_PARITY", f"core normalize_timezone lacks Aegis synonyms {missing}; purity check and Aegis would disagree.", "Add each Aegis synonym to core/src/purity/purity_score.rs::normalize_timezone."))
     _check_tz_no_raw_eq(swift_src, errors)
 
 

@@ -268,10 +268,10 @@ def _check_mobile_risk_scale_parity(errors: list[str]) -> None:
         expected_val = r_m.group(1)
         k_m = re.search(rf"GRADE_{g}_MIN\s*=\s*(\d+)", kt_text)
         if kt_scale.exists() and (not k_m or k_m.group(1) != expected_val):
-            errors.append(fail("MOBILE_RISK_SCALE_PARITY", f"Android RiskScale.kt GRADE_{g}_MIN differs from Rust ({expected_val}).", "Keep Android RiskScale thresholds identical to core/src/risk_level.rs."))
+            errors.append(fail("MOBILE_RISK_SCALE_PARITY", f"Android RiskScale.kt GRADE_{g}_MIN differs from Rust ({expected_val}).", "Keep Android RiskScale thresholds identical to core/src/purity/risk_level.rs."))
         s_m = re.search(rf"grade{g}Min(?:\s*:\s*Int)?\s*=\s*(\d+)", sw_text)
         if sw_scale.exists() and (not s_m or s_m.group(1) != expected_val):
-            errors.append(fail("MOBILE_RISK_SCALE_PARITY", f"iOS MobileRiskScale.swift grade{g}Min differs from Rust ({expected_val}).", "Keep iOS MobileRiskScale thresholds identical to core/src/risk_level.rs."))
+            errors.append(fail("MOBILE_RISK_SCALE_PARITY", f"iOS MobileRiskScale.swift grade{g}Min differs from Rust ({expected_val}).", "Keep iOS MobileRiskScale thresholds identical to core/src/purity/risk_level.rs."))
     _check_mobile_honest_copy(errors)
 
 

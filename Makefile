@@ -1,4 +1,4 @@
-.PHONY: dev lint test build release hooks
+.PHONY: dev lint test build release clean hooks
 
 dev:
 	./scripts/shield.sh dev
@@ -14,6 +14,9 @@ build:
 
 release:
 	./scripts/shield.sh release $(VERSION)
+
+clean:
+	./scripts/shield.sh clean
 
 hooks:
 	./scripts/shield.sh hooks

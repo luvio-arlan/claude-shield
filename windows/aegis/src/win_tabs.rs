@@ -701,8 +701,7 @@ fn attach_tab_events(
 pub fn apply_guard_action(state: Rc<RefCell<ShellState>>, action: GuardAction) {
     match action {
         GuardAction::FreezeActiveTabs(_) | GuardAction::RequireRelaunch(_) => {
-            let webviews: Vec<_> = state.borrow().live_tabs.values().map(|l| l.webview.clone()).collect();
-            for wv in webviews {
+            for wv in state.borrow().live_webviews() {
                 unsafe { let _ = wv.Stop(); }
             }
         }

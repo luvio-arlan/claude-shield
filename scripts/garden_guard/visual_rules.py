@@ -63,7 +63,7 @@ def _check_radii_and_motion(tokens: dict, swift: str, light_vars: dict[str, str]
         m = re.search(rf"static let {name}:\s*CGFloat\s*=\s*(\d+(?:\.\d+)?)", radius_block)
         if not m or float(m.group(1)) != float(expected):
             errors.append(fail("DESIGN_TOKEN_PARITY", f"ShieldRadius.{name} drifted from design/tokens.json ({expected}).",
-                               "Align ShieldRadius in app/Sources/ShieldPalette.swift with design/tokens.json."))
+                               "Align ShieldRadius in app/Sources/Design/ShieldPalette.swift with design/tokens.json."))
         if light_vars.get(f"--radius-{name}") != f"{expected}px":
             errors.append(fail("DESIGN_TOKEN_PARITY", f"CSS --radius-{name} drifted from '{expected}px'.",
                                "Align windows/app/src/styles/tokens.css with design/tokens.json."))

@@ -93,7 +93,7 @@ def _check_honest_ui_and_ffi_link(all_swift: str, errors: list[str]) -> None:
         if ui_text and (re.search(r"dns_leak\s*\?[^:\n]+:\s*\"零泄露\"", ui_text) or "p.dnsStatus" not in ui_text):
             errors.append(fail("NO_BINARY_DNS_LEAK_UI", f"app/Sources/{ui_name} uses a binary dns_leak check instead of 3-state `p.dnsStatus`.", "Render DNS status via `p.dnsStatus` (`.clean` / `.unverified` / `.leaked`) so an incomplete EDNS probe never shows green \"零泄露\"."))
     if "p.factors.prefix(" in read_text(app_file("PopoverSections.swift")):
-        errors.append(fail("NO_TRUNCATED_PURITY_FACTORS", "app/Sources/PopoverSections.swift hard-truncates audit factors via `p.factors.prefix(...)`.", "Render all `p.factors` inside a bounded `ScrollView` so warnings at index 6+ (e.g. timezone/WARP) are never silently hidden."))
+        errors.append(fail("NO_TRUNCATED_PURITY_FACTORS", "app/Sources/Shell/PopoverSections.swift hard-truncates audit factors via `p.factors.prefix(...)`.", "Render all `p.factors` inside a bounded `ScrollView` so warnings at index 6+ (e.g. timezone/WARP) are never silently hidden."))
     _check_macos_patterns_and_ffi(all_swift, errors)
 
 
@@ -111,7 +111,7 @@ def _check_macos_patterns_and_ffi(all_swift: str, errors: list[str]) -> None:
         if needle not in all_swift:
             errors.append(fail(code, f"Missing required macOS invariant `{needle}` in app/Sources/.", fix))
     if not FFI_HEADER.exists():
-        errors.append(fail("SINGLE_PROCESS_FFI_HEADER", "Missing app/Sources/ClaudeShieldCore.h C-ABI bridging header.", "Keep ClaudeShieldCore.h so ClaudeShield static-links libclaude_shield_core.a in a single process."))
+        errors.append(fail("SINGLE_PROCESS_FFI_HEADER", "Missing app/Sources/Shell/ClaudeShieldCore.h C-ABI bridging header.", "Keep ClaudeShieldCore.h so ClaudeShield static-links libclaude_shield_core.a in a single process."))
     toolchain_text = read_text(TOOLCHAIN_SH)
     if "libclaude_shield_core.a" not in toolchain_text or toolchain_text.count('link=("${CORE_STATICLIB}")') < 2:
         errors.append(fail("SINGLE_PROCESS_FFI_LINK", "scripts/toolchain.sh does not static-link libclaude_shield_core.a into BOTH ClaudeShield and Aegis.", "Keep `shield_swiftc` and `aegis_swiftc` linking ${CORE_STATICLIB} so each app is a single process with the in-process Rust core."))
@@ -202,19 +202,19 @@ def check_user_local_clock(errors: list[str]) -> None:
     main_swift = read_text(app_file("main.swift"))
     unset = main_swift.find('unsetenv("TZ")')
     if unset == -1 or "resetSystemTimeZone" not in main_swift or unset > main_swift.find("NSApplication.shared"):
-        errors.append(fail("UI_USER_LOCAL_CLOCK", "app/Sources/main.swift no longer drops an inherited `TZ` before startup.", "Call `unsetenv(\"TZ\")` + `NSTimeZone.resetSystemTimeZone()` before `NSApplication.shared` so 防护记录 and all timestamps use the Mac's own time zone."))
+        errors.append(fail("UI_USER_LOCAL_CLOCK", "app/Sources/Shell/main.swift no longer drops an inherited `TZ` before startup.", "Call `unsetenv(\"TZ\")` + `NSTimeZone.resetSystemTimeZone()` before `NSApplication.shared` so 防护记录 and all timestamps use the Mac's own time zone."))
 
 
 def _check_shared_exit_honesty(profiles_rs: str, errors: list[str]) -> None:
     upsert = profiles_rs[profiles_rs.find("pub fn upsert_profile"):profiles_rs.find("pub fn switch_active_profile")]
     if not has_all(upsert, "p.expected_ip == clean_ip", "共用出口"):
-        errors.append(fail("PROFILE_SHARED_EXIT_HONEST", "upsert_profile no longer detects and discloses a shared exit IP.", "When two spaces share an exit IP, core/src/profiles.rs must surface an explicit 「共用出口」 notice."))
+        errors.append(fail("PROFILE_SHARED_EXIT_HONEST", "upsert_profile no longer detects and discloses a shared exit IP.", "When two spaces share an exit IP, core/src/spaces/profiles.rs must surface an explicit 「共用出口」 notice."))
     mobile_rs = read_text(ROOT / "core" / "src" / "mobile" / "mod.rs")
     mobile_upsert = mobile_rs[mobile_rs.find("fn upsert_space"):mobile_rs.find("pub fn switch_space")]
     if not has_all(mobile_upsert, "s.expected_ip == clean_ip", "共用出口"):
-        errors.append(fail("PROFILE_SHARED_EXIT_HONEST", "mobile upsert_space no longer detects and discloses a shared exit IP.", "Mirror core/src/profiles.rs in core/src/mobile/mod.rs: detect `s.expected_ip == clean_ip` and surface an explicit 「共用出口」 notice."))
+        errors.append(fail("PROFILE_SHARED_EXIT_HONEST", "mobile upsert_space no longer detects and discloses a shared exit IP.", "Mirror core/src/spaces/profiles.rs in core/src/mobile/mod.rs: detect `s.expected_ip == clean_ip` and surface an explicit 「共用出口」 notice."))
     if not re.search(r'ShieldTitleBadge\(\s*text:\s*"共用出口"', read_text(app_file("DashboardProfilesSection.swift"))):
-        errors.append(fail("PROFILE_SHARED_EXIT_HONEST", "DashboardProfilesSection no longer shows the shared-exit badge.", "Display a 「共用出口」 ShieldTitleBadge in app/Sources/DashboardProfilesSection.swift so peers sharing one IP are disclosed."))
+        errors.append(fail("PROFILE_SHARED_EXIT_HONEST", "DashboardProfilesSection no longer shows the shared-exit badge.", "Display a 「共用出口」 ShieldTitleBadge in app/Sources/Console/DashboardProfilesSection.swift so peers sharing one IP are disclosed."))
     if not has_all(read_text(app_file("SpaceEditorSheet.swift")), '_draftProfileIP = StateObject(wrappedValue: LocalState(""))', "共用出口"):
         errors.append(fail("PROFILE_SHARED_EXIT_HONEST", "SpaceEditorSheet either prefills an unmeasured IP or hides the shared-exit warning.", "Start with an empty IP in SpaceEditorSheet.swift (requiring live measurement) and display a shared-exit warning banner."))
 
@@ -229,7 +229,7 @@ def check_identity_spaces(errors: list[str]) -> None:
     up = actions[actions.find("func upsertProfile("):actions.find("func switchProfile(")]
     settings, state = read_text(app_file("DashboardSettingsSection.swift")), read_text(app_file("DashboardState.swift"))
     checks = (
-        ("PROFILE_SERIAL_ISOLATION", "close_space_apps(cfg)" in begin_fn, "Call `close_space_apps(cfg)` in core/src/space_switch.rs so shared-IP spaces never run concurrent Claude sessions."),
+        ("PROFILE_SERIAL_ISOLATION", "close_space_apps(cfg)" in begin_fn, "Call `close_space_apps(cfg)` in core/src/spaces/space_switch.rs so shared-IP spaces never run concurrent Claude sessions."),
         ("PURIFY_AVOID_HEALTHY_NODES", "allowOccupiedSelection: true" not in read_text(app_file("SpacePurifySheet.swift")), "Keep occupied nodes locked in SpacePurifySheet.swift so a purified space does not land on another healthy space's node."),
         ("PROFILE_QUIET_EDIT", "if networkChanged { self.refresh(" in up and "&& network_changed" in profiles_rs, "Only re-apply + refresh when expected_ip / proxy_port / target_tz actually change (Swift `networkChanged`, Rust `network_changed`)."),
         ("PROFILE_SINGLE_EDITOR", bool(re.search(r"^\s*case spaces\b", state, re.M)) and not has_any(settings, "expectedIP", "targetTZ", "ShieldTimezonePicker", "proxyPortText"), "Keep identities and exit editing solely in the 「身份空间」 tab (`case spaces`), never duplicated inside 系统设置."),
@@ -244,7 +244,7 @@ def check_space_transition(errors: list[str]) -> None:
     actions = read_text(app_file("ShieldViewModelActions.swift"))
     switch = actions[actions.find("func switchProfile("):actions.find("func deleteProfile(")]
     if "SpaceTransition.shared.enter(" not in switch or "RustCoreBridge.switchProfile" in switch:
-        errors.append(fail("SPACE_SINGLE_TRANSITION", "ShieldViewModel.switchProfile no longer goes through SpaceTransition.", "Every identity switch must run core/src/space_switch.rs (pause → node → verify → reopen, or auto-return)."))
+        errors.append(fail("SPACE_SINGLE_TRANSITION", "ShieldViewModel.switchProfile no longer goes through SpaceTransition.", "Every identity switch must run core/src/spaces/space_switch.rs (pause → node → verify → reopen, or auto-return)."))
     for p in browser_swift_files():
         if "claude_shield_profile_switch_json" in read_text(p):
             errors.append(fail("SPACE_SINGLE_TRANSITION", f"browser/Sources/{p.name} switches identities directly.", "Aegis asks Claude Shield (`--enter-space <id> --then aegis`) so the switch verifies and can return automatically."))

@@ -73,7 +73,7 @@ def _check_mobile_plain_copy(errors: list[str]) -> None:
         for literal in _string_literals(read_text(path)):
             hit = next((j for j in _JARGON if j in literal), None)
             if hit:
-                errors.append(fail("MOBILE_PLAIN_COPY", f"{path.relative_to(ROOT)} shows jargon `{hit}` to users: \"{literal[:60]}\".", "Rewrite in plain commercial Chinese (AGENTS.md principle 3); keep technical terms in code comments only."))
+                errors.append(fail("MOBILE_PLAIN_COPY", f"{path.relative_to(ROOT)} shows jargon `{hit}` to users: \"{literal[:60]}\".", "Rewrite in plain commercial Chinese (docs/DESIGN_SYSTEM.md); keep technical terms in code comments only."))
                 break
 
 

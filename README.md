@@ -5,8 +5,7 @@
 <p align="center">
   <a href="https://github.com/luvio-arlan/claude-shield/releases/latest">下载最新版本</a> ·
   <a href="./CHANGELOG.md">更新日志</a> ·
-  <a href="./docs/ARCHITECTURE.md">架构规范</a> ·
-  <a href="./AGENTS.md">AI 协作入口</a>
+  <a href="./docs/RELEASE.md">构建与发版</a>
 </p>
 
 > [!NOTE]
@@ -73,17 +72,6 @@ claude-shield pf-guard status     # 内核防旁路锚点 / WFP 规则状态
 claude-shield profile list        # 多工作区配置查看
 claude-shield run -- <命令>       # 在 0ms 闸门与隔离环境下运行任意工具
 ```
-
-## 文档导航（一个主题，一份权威文档）
-
-| 主题 | 权威文档 |
-|---|---|
-| AI 协作与工程入口 | [AGENTS.md](./AGENTS.md) |
-| 架构分层、双端对等与冻结边界 | [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) |
-| 设计体系、令牌与九景规范 | [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md) · [`design/tokens.json`](./design/tokens.json) |
-| 性能基线与资源预算 | [docs/PERFORMANCE.md](./docs/PERFORMANCE.md) · [`perf/budget.json`](./perf/budget.json) |
-| 发版、打包、签名与回滚 | [docs/RELEASE.md](./docs/RELEASE.md) |
-| 版本变更历史 | [CHANGELOG.md](./CHANGELOG.md) |
 
 ## 合法合规与免责声明
 

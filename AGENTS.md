@@ -1,27 +1,23 @@
 # Claude Shield — Agent Entry Map
 
-> **All engineering, security, architecture, doc-hygiene, and copy rules are enforced by CI** (`scripts/garden-guard.py`, `clippy -D warnings`, `swiftc`, `tsc`, `eslint --max-warnings 0`, `vitest`, `.githooks/`). Never bypass or weaken gates; fix root causes and add tests.
+> **All code, security, architecture, token, doc, and copy rules are enforced by CI** (`scripts/garden-guard.py`, `clippy -D warnings`, `swiftc`, `tsc`, `eslint --max-warnings 0`, `vitest`, `.githooks/`). Fix root causes; never bypass gates.
 
-## Entry Commands
+## Commands
 
 ```bash
-./scripts/shield.sh dev             # Live rebuild & reload local desktop app
-./scripts/shield.sh lint            # All guardrails, clippy, swiftc, tsc & eslint
+./scripts/shield.sh dev             # Live rebuild & reload desktop app
+./scripts/shield.sh lint            # Guardrails, clippy, swiftc, tsc & eslint
 ./scripts/shield.sh test            # Full blocking gate (scripts/check.sh / check.ps1)
-./scripts/shield.sh build [X.Y.Z]   # Gate + performance budgets + release packages
-./scripts/shield.sh release <X.Y.Z> # Single-source version sync, changelog, tag & push
-./scripts/shield.sh hooks           # Enable .githooks (Conventional Commits + pre-commit)
+./scripts/shield.sh build [X.Y.Z]   # Gate + perf budgets + release packages
+./scripts/shield.sh release <X.Y.Z> # Version sync, changelog, gate, tag & push
+./scripts/shield.sh clean           # Purge local target/, dist/, gen/ & tool caches
+./scripts/shield.sh hooks           # Enable .githooks
 ```
 
-## Authoritative Docs (One Topic = One Doc)
+## Workspace Map & Boundaries
 
-- Architecture & Dual-OS Parity: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- Design System & Tokens: [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) · `design/tokens.json`
-- Performance & Budgets: [docs/PERFORMANCE.md](docs/PERFORMANCE.md) · `perf/budget.json`
-- Release & Rollback: [docs/RELEASE.md](docs/RELEASE.md)
-
-## Policy & Scope Boundary
-
-- **Docs**: One topic, one authoritative doc (`README.md`, `AGENTS.md`, `CHANGELOG.md`, `docs/*.md`); remove completed TODOs immediately (CI-enforced).
-- **Active**: macOS (`app/`, `browser/`, `core/`) and Windows x64 (`windows/`, `core/src/platform/windows/`).
+- **Active**: `core/` (shared Rust core: `gate/`, `purity/`, `spaces/`, `runtime/`, `sys/`, `platform/windows/`), `app/` (macOS SwiftUI), `browser/` (macOS Aegis WebKit), `windows/` (`app/` Tauri/React, `aegis/` WebView2, `firewall-svc/` WFP, `installer/`).
+- **SSOT**: `VERSION` (versions) · `design/tokens.json` (UI tokens) · `perf/budget.json` (size/perf budgets) · `scripts/toolchain.sh` (macOS build/sign flags).
+- **Layering**: strictly unidirectional `UI → State → Bridge → core/ → Platform`; native OS conventions stay in shell/platform adapters.
 - **Frozen**: `mobile/` (keep CI green; do not extend). Public copy stays neutral systems-engineering framing (network/runtime layer only).
+- **On-Demand Refs**: [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) · [docs/RELEASE.md](docs/RELEASE.md)

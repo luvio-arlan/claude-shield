@@ -57,7 +57,7 @@ def _check_purity_resilience_and_desktop_focus(errors: list[str]) -> None:
     spawn_body = _strip_comments(guard_rs[guard_rs.find("pub fn spawn_hardened_claude_desktop"):])
     checks = (
         ("PURITY_HALF_AWAKE_RESILIENCE", has_all(score_rs, 's.tun_ip == "无法连通"', "系统全局通道暂未连通"), "Score `claude_edge_match && !dual_channel_match && tun_ip == \"无法连通\"` as a warn capped below S, reserving -40 critical for confirmed IP mismatches."),
-        ("PURITY_HALF_AWAKE_RESILIENCE", all((has_all(purity_rs, "needs_partial_recovery(", "is_phase2_cacheable("), "fn is_phase2_cacheable(" in intel)), "Keep `needs_partial_recovery` retry in core/src/purity.rs and `is_phase2_cacheable` (geo + multi-source fraud hits) in core/src/purity_intel.rs."),
+        ("PURITY_HALF_AWAKE_RESILIENCE", all((has_all(purity_rs, "needs_partial_recovery(", "is_phase2_cacheable("), "fn is_phase2_cacheable(" in intel)), "Keep `needs_partial_recovery` retry in core/src/purity/purity.rs and `is_phase2_cacheable` (geo + multi-source fraud hits) in core/src/purity/purity_intel.rs."),
         ("PURITY_WAKE_GRACE_AND_RECOVERY", has_all(vm_sw, "handleScheduledPurityTick()", "reconcileStalePurityIfNeeded(for:"), "Route `purityTimer` through `handleScheduledPurityTick()` and call `reconcileStalePurityIfNeeded(for:)` when live telemetry is safe."),
         ("PURITY_WAKE_GRACE_AND_RECOVERY", all((has_all(net_sw, "func handleScheduledPurityTick()", "needsRecoveryRefresh(against:"), "isInNetworkGrace" in net_sw[net_sw.find("func handleScheduledPurityTick()"):])), "Defer scheduled purity ticks while `!isPathSatisfied || isInNetworkGrace` and reconcile via `needsRecoveryRefresh(against:)` with rate limiting."),
         ("NO_LAUNCHSERVICES_VAULT_FOCUS", all(("openApplication(" not in focus_body, '"/usr/bin/open"' not in spawn_body, '"recent-apps"' in read_text(core_file("app_vault.rs")))), "Activate running Claude Desktop via NSRunningApplication PID only (never openApplication / /usr/bin/open -a) and clean both persistent-apps and recent-apps in app_vault.rs."),
@@ -94,14 +94,14 @@ def _check_purify_core_invariants(core_p: str, scan_p: str, exec_p: str, vis_sw:
         ("PURIFY_BACKUP_AND_IDE_COVERAGE", all((has_all(scan_p, "claude_json_backup_paths", "primary_cli_aux_paths", "scoped_cli_cache_entries"), has_all(exec_p, "claude_json_backup_paths", "primary_cli_aux_paths", "scoped_cli_cache_entries"))), "Wire backup, IDE and per-space cache helpers into both scan and SafePurifyTarget execution."),
         ("PURIFY_DEEP_CACHE_AND_3P_COVERAGE", has_all(scan_p, "Claude-3p", "claude-hostloop-plugins", "WebsiteDataStore", "ant-did"), "Keep `Claude-3p`, `claude-hostloop-plugins`, `WebsiteDataStore` and `ant-did` in Space Purify scan & cleanup."),
         ("PURIFY_BURNED_IP_ANTI_EVASION", all(("record_purify_event(" in exec_p, "check_burned_exit(" in read_prod(core_file("space_exit.rs")), "!purify.isMeasuredExitBurnedExact" in sheet_sw)), "Record burned IPs in space_purify_exec.rs, check them in space_exit.rs, and disable binding in SpacePurifySheet.swift when `isMeasuredExitBurnedExact`."),
-        ("PURIFY_WARMUP_GUARD", all(("warmup_elapsed_hours(" in read_prod(core_file("usage_guard.rs")), has_all(vis_sw, "72 小时", "设备信息"))), "Keep `warmup_elapsed_hours` in core/src/usage_guard.rs and the 72h warmup + device telemetry reminder in SpacePurifyVisuals.swift."),
+        ("PURIFY_WARMUP_GUARD", all(("warmup_elapsed_hours(" in read_prod(core_file("usage_guard.rs")), has_all(vis_sw, "72 小时", "设备信息"))), "Keep `warmup_elapsed_hours` in core/src/runtime/usage_guard.rs and the 72h warmup + device telemetry reminder in SpacePurifyVisuals.swift."),
     )
     check_invariants(errors, checks, "Space purify invariant")
 
 
 def _check_purify_safety_and_honesty(core_p: str, scan_p: str, exec_p: str, vis_sw: str, sheet_sw: str, errors: list[str]) -> None:
     if not has_all(core_p, "symlink_metadata(", "Component::ParentDir"):
-        errors.append(fail("PURIFY_SYMLINK_SAFE_CONTAINMENT", "SafePurifyTarget lost symlink_metadata or ParentDir containment check.", "Validate symlink_metadata() and reject Component::ParentDir in core/src/space_purify.rs."))
+        errors.append(fail("PURIFY_SYMLINK_SAFE_CONTAINMENT", "SafePurifyTarget lost symlink_metadata or ParentDir containment check.", "Validate symlink_metadata() and reject Component::ParentDir in core/src/spaces/space_purify.rs."))
     for name, body in (("space_purify_scan.rs", scan_p), ("space_purify_exec.rs", exec_p), ("space_purify_recovery.rs", read_text(core_file("space_purify_recovery.rs")))):
         if re.search(r"fs::remove_(dir_all|file|dir)\(", body):
             errors.append(fail("PURIFY_SYMLINK_SAFE_CONTAINMENT", f"{name} calls raw `fs::remove_*` bypassing SafePurifyTarget.", "Route every deletion through `SafePurifyTarget::resolve(allowed_roots, path)?.remove_safely()` to prevent symlink escape."))

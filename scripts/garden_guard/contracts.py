@@ -76,7 +76,7 @@ def _check_dto_pair_list(all_rust: str, swift_models: str, errors: list[str]) ->
         missing_in_swift = sorted(r_fields - s_fields)
         extra_in_swift = sorted(s_fields - r_fields)
         if missing_in_swift or extra_in_swift:
-            errors.append(fail("RUST_SWIFT_DTO_PARITY", f"DTO drift between Rust `{rust_name}` and Swift `{swift_name}`: missing_in_swift={missing_in_swift}, extra_in_swift={extra_in_swift}.", "Update both Rust struct fields and app/Sources/Models.swift together to maintain 1:1 JSON contract parity."))
+            errors.append(fail("RUST_SWIFT_DTO_PARITY", f"DTO drift between Rust `{rust_name}` and Swift `{swift_name}`: missing_in_swift={missing_in_swift}, extra_in_swift={extra_in_swift}.", "Update both Rust struct fields and app/Sources/State/Models.swift together to maintain 1:1 JSON contract parity."))
 
 
 def _check_aegis_subset_dtos(all_rust: str, errors: list[str]) -> None:
@@ -95,7 +95,7 @@ def _check_aegis_subset_dtos(all_rust: str, errors: list[str]) -> None:
 
 def check_rust_swift_dto_parity(errors: list[str]) -> None:
     if not MODELS_SWIFT.exists():
-        errors.append(fail("SWIFT_MODELS_MISSING", "Missing app/Sources/Models.swift.", "Define all Swift DTO models in app/Sources/Models.swift."))
+        errors.append(fail("SWIFT_MODELS_MISSING", "Missing app/Sources/State/Models.swift.", "Define all Swift DTO models in app/Sources/State/Models.swift."))
         return
     swift_models = "\n".join(read_text(p) for p in (MODELS_SWIFT, app_file("SpacePurifyModels.swift")))
     all_rust = "\n".join(p.read_text(encoding="utf-8") for p in rust_files())
@@ -108,11 +108,11 @@ def check_rust_swift_dto_parity(errors: list[str]) -> None:
         r_regs = set(re.findall(r'"([A-Z]{2})"', rust_regions_match.group(1)))
         s_regs = set(re.findall(r'"([A-Z]{2})"', swift_regions_match.group(1)))
         if r_regs != s_regs:
-            errors.append(fail("BLOCKED_REGIONS_PARITY", f"Blocked Claude regions drift: Rust={sorted(r_regs)} vs Swift={sorted(s_regs)}.", "Keep BLOCKED_CLAUDE_REGIONS in core/src/purity_score.rs and TelemetrySnapshot.blockedRegions in app/Sources/Models.swift identical."))
+            errors.append(fail("BLOCKED_REGIONS_PARITY", f"Blocked Claude regions drift: Rust={sorted(r_regs)} vs Swift={sorted(s_regs)}.", "Keep BLOCKED_CLAUDE_REGIONS in core/src/purity/purity_score.rs and TelemetrySnapshot.blockedRegions in app/Sources/State/Models.swift identical."))
 
     purity_score_rs = read_text(core_file("purity_score.rs"))
     if "proxy_ok && tun_ok" not in purity_score_rs or "dns_proxy.geo != nil && dns_tun.geo != nil" not in swift_models:
-        errors.append(fail("DNS_VERIFIED_BOTH_CHANNELS", "Rust or Swift DNS verification accepts a single channel instead of requiring BOTH Proxy and TUN geo.", "Require both `dns_proxy.geo` and `dns_tun.geo` in core/src/purity_score.rs::is_dns_verified and app/Sources/Models.swift::PurityReport.dnsVerified."))
+        errors.append(fail("DNS_VERIFIED_BOTH_CHANNELS", "Rust or Swift DNS verification accepts a single channel instead of requiring BOTH Proxy and TUN geo.", "Require both `dns_proxy.geo` and `dns_tun.geo` in core/src/purity/purity_score.rs::is_dns_verified and app/Sources/State/Models.swift::PurityReport.dnsVerified."))
 
 
 def check_version_parity(errors: list[str]) -> None:
@@ -130,8 +130,8 @@ def check_version_parity(errors: list[str]) -> None:
         errors.append(
             fail(
                 "VERSION_PARITY",
-                f"Fallback version in app/Sources/AppVersion.swift does not match core/Cargo.toml (`{ver}`).",
-                f'Update `AppReleaseConfig.currentVersion` fallback in app/Sources/AppVersion.swift to `return "{ver}"`.',
+                f"Fallback version in app/Sources/State/AppVersion.swift does not match core/Cargo.toml (`{ver}`).",
+                f'Update `AppReleaseConfig.currentVersion` fallback in app/Sources/State/AppVersion.swift to `return "{ver}"`.',
             )
         )
 
@@ -187,7 +187,7 @@ def check_ffi_header_parity(errors: list[str]) -> None:
             fail(
                 "FFI_HEADER_PARITY",
                 f"ClaudeShieldCore.h vs core/src/ffi*.rs drift: header_only={sorted(declared - exported)}, rust_only={sorted(exported - declared)}.",
-                "Declare every #[no_mangle] export in app/Sources/ClaudeShieldCore.h (and remove stale declarations) so both apps link cleanly.",
+                "Declare every #[no_mangle] export in app/Sources/Shell/ClaudeShieldCore.h (and remove stale declarations) so both apps link cleanly.",
             )
         )
 
@@ -214,7 +214,7 @@ def check_shell_and_single_rule_entry(errors: list[str]) -> None:
 
     if not (ROOT / "AGENTS.md").exists():
         errors.append(fail("SINGLE_AI_RULE_ENTRY", "Missing AGENTS.md at repo root.", "Maintain AGENTS.md as the single AI rule entry."))
-    for forbidden in (ROOT / "CLAUDE.md", ROOT / ".cursorrules", ROOT / ".cursor" / "rules"):
+    for forbidden in (ROOT / "CLAUDE.md", ROOT / "GEMINI.md", ROOT / ".cursorrules", ROOT / ".cursor" / "rules", ROOT / ".windsurfrules"):
         if forbidden.exists():
             errors.append(fail("SINGLE_AI_RULE_ENTRY", f"Found duplicate rule file/dir `{forbidden.relative_to(ROOT)}`.", "Keep AGENTS.md as the sole AI rule entry."))
 
@@ -288,7 +288,7 @@ def _check_release_build_and_notary(errors: list[str]) -> None:
 def _check_signing_and_tracked_secrets(errors: list[str]) -> None:
     updater = read_text(app_file("Updater.swift"))
     if not has_all(updater, "handedOffToHelper", "try? fm.removeItem(at: stagingDir)"):
-        errors.append(fail("UPDATER_STAGING_CLEANUP", "app/Sources/Updater.swift does not clean up `stagingDir` on failed updates.", "Use a `defer` guarded by `handedOffToHelper` so failed downloads/verification never leave extracted `.app` bundles behind."))
+        errors.append(fail("UPDATER_STAGING_CLEANUP", "app/Sources/State/Updater.swift does not clean up `stagingDir` on failed updates.", "Use a `defer` guarded by `handedOffToHelper` so failed downloads/verification never leave extracted `.app` bundles behind."))
     tool = TOOLCHAIN_SH.read_text(encoding="utf-8")
     sign_body = tool[tool.find("sign_shield_bundle() {"):tool.find("signing_team_id() {")]
     dev_branch = sign_body[sign_body.find("return 0"):]
@@ -340,7 +340,7 @@ def check_risk_scale_parity(errors: list[str]) -> None:
     """ONE exposure-risk scale for Mac + phone: same grade thresholds, same colors, honest copy."""
     rl = core_file("risk_level.rs")
     if not rl.exists():
-        errors.append(fail("RISK_SCALE_PARITY", "core/src/risk_level.rs is missing.", "Keep the shared risk scale in core/src/risk_level.rs."))
+        errors.append(fail("RISK_SCALE_PARITY", "core/src/purity/risk_level.rs is missing.", "Keep the shared risk scale in core/src/purity/risk_level.rs."))
         return
     rust = read_text(rl)
     _check_risk_scale_thresholds(rust, read_text(MODELS_SWIFT), errors)

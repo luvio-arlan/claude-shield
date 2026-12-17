@@ -1,5 +1,4 @@
 # Build & release artifacts
-core/target/
 **/target/
 target-win/
 dist/
@@ -10,8 +9,10 @@ windows/app/src-tauri/gen/
 **/node_modules/
 **/__pycache__/
 *.pyc
+.build/
+.swiftpm/
 
-# Mobile build artifacts (Android Gradle/NDK & iOS XcodeGen/Vendor)
+# Mobile build artifacts (frozen mobile tree)
 mobile/android/.gradle/
 mobile/android/build/
 mobile/android/app/build/
@@ -23,12 +24,17 @@ mobile/ios/build/
 mobile/ios/ClaudeShieldMobile/Info.plist
 mobile/ios/ClaudeShieldWidget/Info.plist
 
-# Local workspace, promo media & private licensed BGM
+# Local AI agent & IDE workspace state
 .claude/
 **/.claude/
-promo/
+.cursor/
+.windsurf/
+.gemini/
+.vscode/
+.idea/
+*.xcuserstate
 
-# Secrets, certificates, logs & temporary files
+# Secrets, certificates, logs & temp files
 .env
 .env.*
 *.pfx
@@ -37,6 +43,8 @@ promo/
 *.keychain-db
 *.log
 *.tmp
+*.bak
+*.orig
 
 # OS & editor clutter
 .DS_Store

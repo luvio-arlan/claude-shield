@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unified single entry point for Claude Shield: dev | lint | test | build | release | hooks
+# Unified single entry point for Claude Shield: dev | lint | test | build | release | clean | hooks
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,6 +14,7 @@ Usage: ./scripts/shield.sh <command> [args...]
   test                Run all Rust, Aegis, and Windows BoardUI unit tests
   build [X.Y.Z]       Run full quality gate and build release artifacts
   release <X.Y.Z>     Sync version, update CHANGELOG, run full gate, tag & push release
+  clean               Remove local target/, dist/, gen/, __pycache__ & .claude/ junk
   hooks               Configure git core.hooksPath to .githooks
 EOF
 }
@@ -58,6 +59,24 @@ case "${cmd}" in
     ;;
   release)
     exec "${SCRIPT_DIR}/release.sh" "$@"
+    ;;
+  clean)
+    rm -rf \
+      "${REPO_ROOT}/core/target" \
+      "${REPO_ROOT}/mobile/core-ffi/target" \
+      "${REPO_ROOT}/windows/aegis/target" \
+      "${REPO_ROOT}/windows/firewall-svc/target" \
+      "${REPO_ROOT}/windows/app/src-tauri/target" \
+      "${REPO_ROOT}/windows/app/src-tauri/gen" \
+      "${REPO_ROOT}/windows/app/dist" \
+      "${REPO_ROOT}/windows/app/.vite" \
+      "${REPO_ROOT}/windows/app/coverage" \
+      "${REPO_ROOT}/target-win" \
+      "${REPO_ROOT}/dist" \
+      "${REPO_ROOT}/.claude"
+    find "${REPO_ROOT}" -maxdepth 4 -not -path '*/.git/*' -not -path '*/node_modules/*' \
+      \( -name '__pycache__' -o -name '.DS_Store' \) -exec rm -rf {} + 2>/dev/null || true
+    echo "✅ Cleaned local build caches and workspace junk (kept windows/app/node_modules)."
     ;;
   hooks)
     git config core.hooksPath .githooks

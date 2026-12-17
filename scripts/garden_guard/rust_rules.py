@@ -29,16 +29,16 @@ def _check_rust_proc_guard_and_ffi(errors: list[str]) -> None:
     proc_text = read_text(core_file("proc_audit.rs"))
     if proc_text:
         if has_all(proc_text, "thread_local!", "PROCARGS_SCRATCH"):
-            errors.append(fail("NO_PER_THREAD_PROCARGS_SCRATCH", "core/src/proc_audit.rs stores large PROCARGS_SCRATCH buffers in `thread_local!`.", "Share a single `OnceLock<Mutex<Vec<u8>>>` scratch buffer so arbitrary Swift GCD threads do not pin N×512KB dirty pages."))
+            errors.append(fail("NO_PER_THREAD_PROCARGS_SCRATCH", "core/src/runtime/proc_audit.rs stores large PROCARGS_SCRATCH buffers in `thread_local!`.", "Share a single `OnceLock<Mutex<Vec<u8>>>` scratch buffer so arbitrary Swift GCD threads do not pin N×512KB dirty pages."))
         win_proc_text = read_text(ROOT / "core" / "src" / "platform" / "windows" / "proc_win.rs")
         if not (has_all(proc_text, "fn is_non_anthropic_gateway_url(", "fn is_custom_gateway_cli_env(", "is_custom_gateway_cli_env(&envp)") and "is_custom_gateway_cli_env(&envp)" in win_proc_text):
-            errors.append(fail("CUSTOM_GATEWAY_CLI_EXEMPT_FAIL_CLOSED", "macOS/Windows CLI process audit lost fail-closed custom non-Anthropic gateway exemption.", "Keep `is_non_anthropic_gateway_url` + `is_custom_gateway_cli_env(&envp)` wired in both `core/src/proc_audit.rs` and `core/src/platform/windows/proc_win.rs`."))
+            errors.append(fail("CUSTOM_GATEWAY_CLI_EXEMPT_FAIL_CLOSED", "macOS/Windows CLI process audit lost fail-closed custom non-Anthropic gateway exemption.", "Keep `is_non_anthropic_gateway_url` + `is_custom_gateway_cli_env(&envp)` wired in both `core/src/runtime/proc_audit.rs` and `core/src/platform/windows/proc_win.rs`."))
     guard_text = read_text(core_file("guard.rs"))
     if guard_text:
         if 'args_str.contains("@anthropic-ai/claude-code")' in guard_text:
-            errors.append(fail("NO_SUBSTRING_NODE_CLI_MATCH", "core/src/guard.rs matches Node/Bun Claude Code CLI via raw substring scan across joined arguments.", "Inspect the parsed JS runtime entrypoint script path so npm/pnpm/MCP processes referencing claude-code are never falsely killed."))
+            errors.append(fail("NO_SUBSTRING_NODE_CLI_MATCH", "core/src/runtime/guard.rs matches Node/Bun Claude Code CLI via raw substring scan across joined arguments.", "Inspect the parsed JS runtime entrypoint script path so npm/pnpm/MCP processes referencing claude-code are never falsely killed."))
         if "is_embedded_multicall_applet_argv0(" not in guard_text:
-            errors.append(fail("NO_MULTICALL_APPLET_CLI_FALSE_POSITIVE", "core/src/guard.rs does not filter Claude Code embedded multicall ARGV0 utility applets (ugrep/bfs/rg).", "Check `is_embedded_multicall_applet_argv0(args)` inside `is_genuine_claude_cli_args` so sandboxed grep/find/rg invocations of the claude binary are never falsely killed."))
+            errors.append(fail("NO_MULTICALL_APPLET_CLI_FALSE_POSITIVE", "core/src/runtime/guard.rs does not filter Claude Code embedded multicall ARGV0 utility applets (ugrep/bfs/rg).", "Check `is_embedded_multicall_applet_argv0(args)` inside `is_genuine_claude_cli_args` so sandboxed grep/find/rg invocations of the claude binary are never falsely killed."))
     if not ('panic = "unwind"' in read_text(CARGO_TOML) and has_all(read_text(core_file("ffi.rs")), "std::panic::catch_unwind", "c_str_opt_allow_empty")):
         errors.append(fail("FFI_PANIC_SAFE", "FFI boundary lost panic unwind protection or empty-string node unbind helper.", 'Keep `panic = "unwind"` in core/Cargo.toml, wrap every `extern "C"` entrypoint in `catch_unwind`, and use `c_str_opt_allow_empty` for `mihomo_group`/`mihomo_node`.'))
 
@@ -54,7 +54,7 @@ def _check_rust_prod_unwrap_and_tuning(errors: list[str]) -> None:
 
 def _check_voice_flags_and_gate_tuning(errors: list[str]) -> None:
     for label, p in (
-        ("core/src/gate_policy.rs", core_file("gate_policy.rs")),
+        ("core/src/gate/gate_policy.rs", core_file("gate_policy.rs")),
         ("core/src/mobile/rules.rs", ROOT / "core" / "src" / "mobile" / "rules.rs"),
         ("windows/aegis/src/rules.rs", ROOT / "windows" / "aegis" / "src" / "rules.rs"),
         ("browser/Sources/AegisEngine.swift", BROWSER_SOURCES_DIR / "AegisEngine.swift"),
@@ -83,10 +83,10 @@ def _pf_and_commercial_checks_a() -> list[tuple[str, bool, str]]:
     palette_sw, emblem_sw, launch_sw, dash_state = (read_text(app_file(f)) for f in ("ShieldPalette.swift", "AegisEmblem.swift", "LaunchGuardView.swift", "DashboardState.swift"))
     return [
         ("PF_GUARD_ZERO_FAKE_STATUS", "|| permission_denied" not in pf_rs and has_all(pf_rs, "kern.bootsessionuuid", "meta.uid() != 0") and "is_pf_kernel_verified()" in guard_rs, "Never fake pf_guard active status on permission errors; require root-owned receipt bound to live kern.bootsessionuuid + anchor hash."),
-        ("PF_GUARD_BOOT_AND_RESET", has_all(pf_rs, "boot_reload_pf_guard", "PF_DAEMON_PLIST", "remove_pf_launch_daemon()"), "Keep boot-persistent LaunchDaemon and full one-click reset/restore in core/src/pf_guard.rs."),
+        ("PF_GUARD_BOOT_AND_RESET", has_all(pf_rs, "boot_reload_pf_guard", "PF_DAEMON_PLIST", "remove_pf_launch_daemon()"), "Keep boot-persistent LaunchDaemon and full one-click reset/restore in core/src/gate/pf_guard.rs."),
         ("PROFILE_LEGACY_UUID_PRESERVED", 'DEFAULT_PRIMARY_STORE_UUID: &str = "6a3e615c-ae61-4c1d-9e3a-5a1d0000a361"' in profiles_rs, "Preserve the legacy v4.0 primary Aegis store UUID so upgrading users keep existing logins/cookies."),
-        ("BOARDUI_TOKENS_AND_MOTION", has_all(palette_sw, "enum ShieldMotion", "enum ShieldType", "struct ShieldTonalPressStyle", "accessibilityReduceMotion"), "Keep BoardUI-aligned SwiftUI motion, typography, tonal press style, and reduced-motion guards in app/Sources/ShieldPalette.swift."),
-        ("AEGIS_BRAND_SINGLE_SOURCE", has_all(emblem_sw, "enum AegisBrand", "slogan"), "Keep Aegis brand slogan & emblem geometry in app/Sources/AegisEmblem.swift as the single source of truth."),
+        ("BOARDUI_TOKENS_AND_MOTION", has_all(palette_sw, "enum ShieldMotion", "enum ShieldType", "struct ShieldTonalPressStyle", "accessibilityReduceMotion"), "Keep BoardUI-aligned SwiftUI motion, typography, tonal press style, and reduced-motion guards in app/Sources/Design/ShieldPalette.swift."),
+        ("AEGIS_BRAND_SINGLE_SOURCE", has_all(emblem_sw, "enum AegisBrand", "slogan"), "Keep Aegis brand slogan & emblem geometry in app/Sources/Design/AegisEmblem.swift as the single source of truth."),
         ("LAUNCH_GUARD_WIDE_LAYOUT", ".frame(width: 640)" in launch_sw and ".frame(width: 432)" not in launch_sw, "Keep LaunchGuardView at wide 640pt commercial layout with warm mineral amber/coral styling (never revert to cramped 432pt)."),
         ("COMMERCIAL_ONBOARDING_DEFAULT_PF", app_file("OnboardingWizardView.swift").exists() and "enableSystemPfGuard: Bool = true" in dash_state, "Keep the 5-step OnboardingWizardView with System-Level Anti-Leak defaulting to ON (with transparent disclosure & 1-click restore)."),
     ]
@@ -105,10 +105,10 @@ def _pf_and_commercial_checks_b() -> list[tuple[str, bool, str]]:
     boot_body = pf_rs[pf_rs.find("pub fn boot_reload_pf_guard"):]
     return [
         ("PF_DAEMON_ROOT_OWNED_HELPER", has_all(pf_rs, 'PF_HELPER_PATH: &str = "/Library/PrivilegedHelperTools/com.local.claude.shield.pf"', "write_atomic_root_file(PF_HELPER_PATH"), "Copy the pf boot helper binary into root-owned /Library/PrivilegedHelperTools/com.local.claude.shield.pf (0:0 0755) and point LaunchDaemon exclusively to it."),
-        ("PF_BLOCK_BEFORE_UTUN", all((0 <= idx_inet6 < idx_utun, 0 <= idx_udp_quic < idx_utun, "223.5.5.5" in pf_rules_rs, "fs::read_to_string(PF_ANCHOR_PATH)" in boot_body)), "Place IPv6 and QUIC/WebRTC blocks BEFORE `pass quick on utun`, keep physical-NIC DoH blocks in core/src/pf_rules.rs, and preserve the root-owned anchor file in `boot_reload_pf_guard`."),
+        ("PF_BLOCK_BEFORE_UTUN", all((0 <= idx_inet6 < idx_utun, 0 <= idx_udp_quic < idx_utun, "223.5.5.5" in pf_rules_rs, "fs::read_to_string(PF_ANCHOR_PATH)" in boot_body)), "Place IPv6 and QUIC/WebRTC blocks BEFORE `pass quick on utun`, keep physical-NIC DoH blocks in core/src/gate/pf_rules.rs, and preserve the root-owned anchor file in `boot_reload_pf_guard`."),
         ("MULTI_SHELL_SETUP_UNINSTALL_PARITY", all((has_all(setup_rs, '".zshenv"', "config.fish"), has_all(uninstall_rs, '".zshenv"', "config.fish"))), "Inject and remove Claude Shield PATH blocks across zsh (.zshrc/.zshenv/.zprofile), bash (.bash_profile/.bashrc), and fish (.config/fish/config.fish) symmetrically."),
         ("NO_SHELL_INJECTION_PRIVILEGED", all((has_all(bridge_sw, "on run argv", "quoted form of"), 'do shell script "\\(shellCmd)"' not in bridge_sw, "CommandLine.arguments" in uninstall_rs)), "Pass privileged pf-guard arguments via AppleScript `on run argv` + `quoted form of` (never shell string interpolation) and pass bundle IDs to Swift via `CommandLine.arguments`."),
-        ("SETUP_PRESERVES_NATIVE_SYMLINK", all((has_all(setup_rs, "symlink_metadata", "orig_claude_symlink"), "orig_claude_symlink" in uninstall_rs)), "Detect and preserve native `~/.local/bin/claude` symlinks in core/src/setup.rs and restore them in core/src/uninstall.rs."),
+        ("SETUP_PRESERVES_NATIVE_SYMLINK", all((has_all(setup_rs, "symlink_metadata", "orig_claude_symlink"), "orig_claude_symlink" in uninstall_rs)), "Detect and preserve native `~/.local/bin/claude` symlinks in core/src/sys/setup.rs and restore them in core/src/sys/uninstall.rs."),
         ("UPDATER_ABANDON_PROCESS_GROUP", all(("<key>AbandonProcessGroup</key><true/>" in setup_scripts_rs, "<key>AbandonProcessGroup</key><true/>" in bridge_sw)), "Set `<key>AbandonProcessGroup</key><true/>` on the radar LaunchAgent plist in both Rust and Swift so detached self-updaters survive app quit."),
         ("GATE_INTERACTIVE_QOS", all(("<string>Interactive</string>" in gate_ipc_rs, "<string>Background</string>" not in gate_ipc_rs)), "Run the 0ms proxy gate LaunchAgent with ProcessType=Interactive so Apple Silicon does not throttle traffic on E-cores."),
         ("GATE_NO_DIRECT_PORT_BYPASS", has_all(guard_rs, "let allowed_ports: Vec<u16> = if cfg.gate_enabled && gate_st.running {", "if gate_st.gate_port > 0 { gate_st.gate_port } else { cfg.gate_port }", "vec![live_gate_port]"), "When the 0ms proxy gate is active, require Claude processes to bind strictly to the live gate port (no direct proxy_port bypass)."),
@@ -154,7 +154,7 @@ def check_gate_control_atomicity(errors: list[str]) -> None:
     checks = (
         ("GATE_CTRL_CAS", "packed_ctrl.store(" not in g and "compare_exchange_weak" in g, "Route every mode/policy change through `update_ctrl` (compare_exchange_weak loop)."),
         ("GATE_CUT_BEFORE_PERSIST", "send_modify" in body and body.find("send_modify") <= body.find("persist_mode_atomic"), "Call `cut_tx.send_modify` before `persist_mode_atomic`."),
-        ("GATE_STATE_ATOMIC", "fs::write(path" not in g and "crate::fs_atomic::write_atomic(path, bytes, 0o600)" in pol and has_all(atomic, "fs::rename(&tmp, path)", ".create_new(true)"), "Use `persist_mode_atomic` in core/src/gate_policy.rs."),
+        ("GATE_STATE_ATOMIC", "fs::write(path" not in g and "crate::fs_atomic::write_atomic(path, bytes, 0o600)" in pol and has_all(atomic, "fs::rename(&tmp, path)", ".create_new(true)"), "Use `persist_mode_atomic` in core/src/gate/gate_policy.rs."),
         ("GATE_STATE_FAIL_CLOSED", '"state_corrupt"' in pol, "Map unrecognised `gate_mode.state` tokens to `TrippedDrift(\"state_corrupt\")`."),
         ("GATE_RESTORE_FAIL_CLOSED", "GateMode::Open" not in restore, "Only restore Open from verified, boot-bound state."),
         ("GATE_SET_MODE_SERIAL", "mode_write" in body, "Hold `mode_write` across CAS + reason + persist so disk order always equals memory order (a stale `open` on disk would reopen the gate after restart)."),
@@ -170,7 +170,7 @@ def check_shield_events_privacy(errors: list[str]) -> None:
     to the 0ms gate path: proxy_gate.rs only enqueues; batching happens in shield_events.rs."""
     events = core_file("shield_events.rs")
     if not events.exists():
-        errors.append(fail("EVENTS_NO_URL_FIELDS", "core/src/shield_events.rs is missing.", "Keep the protection timeline in core/src/shield_events.rs."))
+        errors.append(fail("EVENTS_NO_URL_FIELDS", "core/src/sys/shield_events.rs is missing.", "Keep the protection timeline in core/src/sys/shield_events.rs."))
         return
     ev = read_text(events)
     field_re = re.compile(r"^\s*(?:pub\s+)?([a-z_]*(?:url|host|path|domain)[a-z_]*)\s*:\s*(?:String|Option|Vec|&|u\d|i\d)", re.M)
@@ -225,12 +225,12 @@ def check_node_switch_contract(errors: list[str]) -> None:
         ("NODE_SWITCH_SAME_REGION", all(("same_region_candidates(" in decide, "region != country" in policy)), "`decide` must rank only `same_region_candidates` (country must match; unknown country ⇒ excluded)."),
         ("NODE_SWITCH_SAME_REGION", has_all(exec_, "不跨国", "expected_country"), "`verify_new_exit` must reject a different country before rebinding."),
         ("NODE_SWITCH_SAME_REGION", all((bool(calls), all(c == "target" for c in calls), "decision.target" in swift)), "Only call performSwitch with `decision.target` from `planNodeSwitch`."),
-        ("NODE_SWITCH_RATE_LIMIT", all((bool(re.search(r"MIN_SWITCH_INTERVAL_SECS:\s*i64\s*=\s*30\s*\*\s*60", policy)), bool(re.search(r"MAX_SWITCHES_PER_DAY:\s*usize\s*=\s*3\b", policy)))), "Keep MIN_SWITCH_INTERVAL_SECS = 30 * 60 and MAX_SWITCHES_PER_DAY = 3 in core/src/node_switch.rs."),
+        ("NODE_SWITCH_RATE_LIMIT", all((bool(re.search(r"MIN_SWITCH_INTERVAL_SECS:\s*i64\s*=\s*30\s*\*\s*60", policy)), bool(re.search(r"MAX_SWITCHES_PER_DAY:\s*usize\s*=\s*3\b", policy)))), "Keep MIN_SWITCH_INTERVAL_SECS = 30 * 60 and MAX_SWITCHES_PER_DAY = 3 in core/src/spaces/node_switch.rs."),
         ("NODE_SWITCH_FAIL_CLOSED", has_all(begin, 'send_gate_control(cfg, "pause_switch", Some(PAUSE_REASON))', "invalidate_verified_exit_lease", "rate_limit("), "Keep the begin() order in node_switch_exec.rs."),
         ("NODE_SWITCH_FAIL_CLOSED", 0 <= complete.find("verify_new_exit") <= complete.find('send_gate_control(cfg, "open_switch", Some(PAUSE_REASON))'), "Open only after verify_new_exit succeeds."),
         ("BOUNDED_RADAR_PAYLOAD", all(("mihomoSelections()" in monitor, '"/proxies"' not in monitor)), "Keep full node lists and latency histories off the polling FFI path."),
         ("MIHOMO_LOOPBACK_ONLY", all((not re.search(r"URLSession|URLRequest", monitor), has_all(monitor, "mihomoRequest(", "mihomoAvailable()"))), "Poll /configs + /proxies via CoreWorkerClient.mihomoRequest and discover via mihomoAvailable()."),
-        ("MIHOMO_LOOPBACK_ONLY", all((not re.search(r"URLSession|URLRequest", swift), "mihomoRequest(" in swift)), "Route every controller call through CoreWorkerClient.mihomoRequest (core/src/mihomo_ctl.rs)."),
+        ("MIHOMO_LOOPBACK_ONLY", all((not re.search(r"URLSession|URLRequest", swift), "mihomoRequest(" in swift)), "Route every controller call through CoreWorkerClient.mihomoRequest (core/src/spaces/mihomo_ctl.rs)."),
         ("MIHOMO_LOOPBACK_ONLY", has_all(ctl, "is_loopback()", "owned_socket", "fn allowed(", 'send(c, "GET", "/version"', "if !allowed(method, path)"), "Only dial user-owned Unix sockets or loopback TCP, and only whitelisted GET/PUT paths."),
         ("NODE_SWITCH_OPT_IN", bool(re.search(r"autoKey\)\s*as\?\s*Bool\s*\?\?\s*false", swift)), "Default `sameRegionAutoSwitch` to false."),
     )
@@ -277,7 +277,7 @@ def _scan_rust_file_pause_and_kills(rs_path: pathlib.Path, covered_reasons: set[
         arg = pm.group(1).strip()
         reason_val = _resolve_pause_reason(arg, prod)
         if not reason_val or reason_val not in covered_reasons:
-            errors.append(fail("PAUSE_REASON_RECOVERY_PARITY", f"{rel} pauses gate with `{arg}` (resolved: {reason_val!r}), which is missing from `SWITCH_PAUSE_REASONS` in core/src/autopilot.rs.", "Register every workflow pause reason in `SWITCH_PAUSE_REASONS` + inflight check so crashes never wedge the 0ms gate."))
+            errors.append(fail("PAUSE_REASON_RECOVERY_PARITY", f"{rel} pauses gate with `{arg}` (resolved: {reason_val!r}), which is missing from `SWITCH_PAUSE_REASONS` in core/src/runtime/autopilot.rs.", "Register every workflow pause reason in `SWITCH_PAUSE_REASONS` + inflight check so crashes never wedge the 0ms gate."))
     if rs_path.name not in {"guard.rs", "proc_audit.rs"} and re.search(r"(?<!_)kill_pids\(&", prod):
         errors.append(fail("KILL_ONLY_LIVE_CLAUDE_PIDS", f"{rel} SIGKILLs PIDs from an earlier snapshot.", "Use `proc_audit::kill_live_claude_pids` so a reused PID is never killed."))
     if 'Command::new("/usr/bin/pkill")' in prod:
@@ -339,7 +339,7 @@ def check_usage_guard_wired(errors: list[str]) -> None:
     kills re-verify each PID; notifications are throttled; copy never promises an account is safe."""
     ug_path = core_file("usage_guard.rs")
     if not ug_path.exists():
-        errors.append(fail("USAGE_GUARD_WIRED", "core/src/usage_guard.rs is missing.", "Keep the usage guard (用法守则) in core/src/usage_guard.rs."))
+        errors.append(fail("USAGE_GUARD_WIRED", "core/src/runtime/usage_guard.rs is missing.", "Keep the usage guard (用法守则) in core/src/runtime/usage_guard.rs."))
         return
     ug = read_text(ug_path)
     for ok, what, how in _usage_guard_checks(ug):
