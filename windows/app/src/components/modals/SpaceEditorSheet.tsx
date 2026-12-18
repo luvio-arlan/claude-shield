@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Info, Radio, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Info, Radio, ShieldCheck, Trash2 } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
@@ -13,19 +13,15 @@ import {
   ShieldPrimaryButton,
   ShieldSecondaryButton,
   ShieldTextField,
+  SpaceDeleteConfirmBanner,
 } from "@/components/ui/ShieldPrimitives";
 import { ShieldTimezonePicker } from "@/components/ui/RiskScaleViews";
 import { ShieldProxyNodePicker } from "@/components/ui/ShieldSelectors";
 import { profileColorVar, useModalDismiss } from "@/components/ui/toneStyles";
 
-const COLOR_TOKENS: ReadonlyArray<{ token: string; label: string }> = [
-  { token: "jade", label: "翡翠" },
-  { token: "violet", label: "紫罗兰" },
-  { token: "indigo", label: "靛蓝" },
-  { token: "amber", label: "琥珀" },
-  { token: "teal", label: "青绿" },
-  { token: "coral", label: "珊瑚" },
-  { token: "slate", label: "钛灰" },
+const COLOR_TOKENS: ReadonlyArray<readonly [string, string]> = [
+  ["jade", "翡翠"], ["violet", "紫罗兰"], ["indigo", "靛蓝"],
+  ["amber", "琥珀"], ["teal", "青绿"], ["coral", "珊瑚"], ["slate", "钛灰"],
 ];
 
 export function SpaceEditorSheet({
@@ -40,7 +36,7 @@ export function SpaceEditorSheet({
   const isCreating = editing === null;
 
   const usedColors = new Set((shield.profileStore?.profiles ?? []).map((p) => p.color));
-  const defaultColor = COLOR_TOKENS.find((c) => !usedColors.has(c.token))?.token ?? "violet";
+  const defaultColor = COLOR_TOKENS.find(([t]) => !usedColors.has(t))?.[0] ?? "violet";
 
   const [name, setName] = useState(editing?.name ?? "");
   const [color, setColor] = useState(editing?.color ?? defaultColor);
@@ -54,6 +50,7 @@ export function SpaceEditorSheet({
   const measurementId = useRef(0);
   const mountedRef = useRef(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [errorState, setErrorState] = useState<{ title: string; detail: string; retryTitle?: string } | null>(null);
 
   useEffect(() => {
@@ -66,26 +63,30 @@ export function SpaceEditorSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const hasMihomo = shield.selectorGroups.length > 0;
   const resolvedGroup =
     (group && shield.groupNodes[group] ? group : null) ??
     (shield.preferredGroup && shield.groupNodes[shield.preferredGroup] ? shield.preferredGroup : null) ??
     shield.selectorGroups[0] ??
     null;
   const availableNodes = resolvedGroup ? (shield.groupNodes[resolvedGroup] ?? []) : [];
+  const effectiveGroup = hasMihomo ? resolvedGroup : null;
+  const effectiveNode = hasMihomo ? node : null;
+  const profiles = shield.profileStore?.profiles ?? [];
 
   const occupiedNodes: Record<string, string> = {};
-  for (const p of shield.profileStore?.profiles ?? []) {
+  for (const p of profiles) {
     if (p.id !== editing?.id && p.mihomo_node) occupiedNodes[p.mihomo_node] = p.name;
   }
 
   const parsedPort = Number(portText.trim());
-  const sharedExitPeerNames = (shield.profileStore?.profiles ?? [])
+  const sharedExitPeerNames = profiles
     .filter((peer) => peer.id !== editing?.id && measured?.exit_ip && peer.expected_ip === measured.exit_ip)
     .map((peer) => peer.name);
   const needsMeasure = (() => {
     if (measured?.ok && measured.proxy_port === parsedPort) return false;
     if (!editing) return true;
-    const nodeChanged = node !== null && node !== editing.mihomo_node;
+    const nodeChanged = hasMihomo && node !== null && node !== editing.mihomo_node;
     const portChanged = parsedPort !== editing.proxy_port;
     const ipMissing = !editing.expected_ip || editing.expected_ip === "未配置";
     return nodeChanged || portChanged || ipMissing;
@@ -113,9 +114,12 @@ export function SpaceEditorSheet({
     setErrorState({ title: title ?? (isCreating ? "暂不能创建" : "暂不能保存"), detail, retryTitle });
   };
 
+  const setProbeError = (detail: string, retry = true) =>
+    setErrorState({ title: "出口核验未通过", detail, retryTitle: retry ? "重新检测" : undefined });
+
   const measureExit = async () => {
     if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-      setErrorState({ title: "出口核验未通过", detail: "请输入有效的本地代理端口（1–65535）" });
+      setProbeError("请输入有效的本地代理端口（1–65535）", false);
       return;
     }
     setErrorState(null);
@@ -126,18 +130,14 @@ export function SpaceEditorSheet({
       const m = (await bridge.space_action({
         action: "measure",
         a: String(parsedPort),
-        b: node ? resolvedGroup : null,
-        c: node,
+        b: effectiveNode ? effectiveGroup : null,
+        c: effectiveNode,
         d: editing?.id ?? null,
       })) as SpaceExitMeasurement | null;
       if (!mountedRef.current || measurementId.current !== id) return;
       if (!m?.ok || m.proxy_port !== parsedPort) {
         setMeasured(null);
-        setErrorState({
-          title: "出口核验未通过",
-          detail: m?.message || "出口核验失败，请确认代理软件运行正常",
-          retryTitle: "重新检测",
-        });
+        setProbeError(m?.message || "出口核验失败，请确认代理软件运行正常");
       } else {
         setMeasured(m);
         setExpectedIP(m.exit_ip);
@@ -149,7 +149,7 @@ export function SpaceEditorSheet({
       }
     } catch {
       if (mountedRef.current && measurementId.current === id) {
-        setErrorState({ title: "出口核验未通过", detail: "出口核验失败，请确认代理软件运行正常", retryTitle: "重新检测" });
+        setProbeError("出口核验失败，请确认代理软件运行正常");
       }
     } finally {
       if (mountedRef.current && measurementId.current === id) setIsDetecting(false);
@@ -158,23 +158,16 @@ export function SpaceEditorSheet({
 
   const handleSave = async () => {
     const trimmedName = name.trim();
-    if (!trimmedName) {
-      setSaveError("请填写空间名称（例如：工作账号）");
-      return;
-    }
-    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-      setSaveError("请输入有效的本地代理端口（1–65535）");
-      return;
-    }
-    if (!tz.trim()) {
-      setSaveError("请填写目标时区（例如 America/Los_Angeles）");
-      return;
-    }
-    if (needsMeasure) {
-      setSaveError("请先点击「检测出口」核验节点真实出口 IP，确认一致后再保存。", "需要先检测出口", "立即检测");
-      return;
-    }
+    if (!trimmedName) return setSaveError("请填写空间名称（例如：工作账号）");
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) return setSaveError("请输入有效的本地代理端口（1–65535）");
+    if (!tz.trim()) return setSaveError("请填写目标时区（例如 America/Los_Angeles）");
+    if (needsMeasure) return setSaveError("请先点击「检测出口」核验节点真实出口 IP，确认一致后再保存。", "需要先检测出口", "立即检测");
     const finalIP = (measured?.proxy_port === parsedPort ? measured.exit_ip : expectedIP).trim();
+    const clearStale =
+      !hasMihomo &&
+      (Boolean(measured?.ok && measured.proxy_port === parsedPort) || parsedPort !== editing?.proxy_port) &&
+      Boolean(editing?.mihomo_node || editing?.mihomo_group);
+    const clearOpt = editing?.mihomo_node ? "" : null;
     const out = await shield.upsertProfile({
       id: editing?.id ?? null,
       name: trimmedName,
@@ -182,8 +175,8 @@ export function SpaceEditorSheet({
       expected_ip: finalIP,
       proxy_port: parsedPort,
       target_tz: tz.trim(),
-      mihomo_group: node ? resolvedGroup : editing?.mihomo_node ? "" : null,
-      mihomo_node: node ?? (editing?.mihomo_node ? "" : null),
+      mihomo_group: hasMihomo ? (node ? resolvedGroup : clearOpt) : clearStale ? "" : null,
+      mihomo_node: hasMihomo ? (node ?? clearOpt) : clearStale ? "" : null,
     });
     if (out.ok) handleClose();
     else setSaveError(out.message);
@@ -242,20 +235,17 @@ export function SpaceEditorSheet({
               标识颜色
             </label>
             <div className="flex h-9 items-center gap-2">
-              {COLOR_TOKENS.map((item) => {
-                const c = profileColorVar(item.token);
-                const selected = color === item.token;
+              {COLOR_TOKENS.map(([token, label]) => {
+                const c = profileColorVar(token);
                 return (
                   <button
-                    key={item.token}
+                    key={token}
                     type="button"
-                    title={item.label}
-                    aria-label={item.label}
-                    onClick={() => setColor(item.token)}
+                    title={label}
+                    aria-label={label}
+                    onClick={() => setColor(token)}
                     className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full"
-                    style={{
-                      border: selected ? `1.5px solid ${c}` : "1.5px solid transparent",
-                    }}
+                    style={{ border: `1.5px solid ${color === token ? c : "transparent"}` }}
                   >
                     <span className="h-4.5 w-4.5 rounded-full" style={{ background: c }} />
                   </button>
@@ -269,13 +259,13 @@ export function SpaceEditorSheet({
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[12px] font-semibold" style={{ color: "var(--label-color)" }}>
-              {shield.selectorGroups.length > 0 ? "出口节点" : "代理出口"}
+              {hasMihomo ? "出口节点" : "代理出口"}
             </span>
-            {resolvedGroup && (
-              <span className="text-[11px]" style={{ color: "var(--subtle-label)" }}>
-                策略组 · {resolvedGroup} · {availableNodes.length} 个可用节点
-              </span>
-            )}
+            <span className="text-[11px]" style={{ color: "var(--subtle-label)" }}>
+              {hasMihomo && resolvedGroup
+                ? `策略组 · ${resolvedGroup} · ${availableNodes.length} 个可用节点`
+                : "通用代理模式 · 适配任意代理客户端"}
+            </span>
           </div>
 
           <div className="flex items-center gap-2.5">
@@ -317,7 +307,7 @@ export function SpaceEditorSheet({
             <ShieldSecondaryButton
               title={isDetecting ? "核验中…" : "检测出口"}
               icon={<Radio className="h-3.5 w-3.5" />}
-              tone={needsMeasure && node !== null ? "good" : "neutral"}
+              tone={needsMeasure && (!hasMihomo || node !== null) ? "good" : "neutral"}
               isLoading={isDetecting}
               height={40}
               onClick={() => void measureExit()}
@@ -326,42 +316,38 @@ export function SpaceEditorSheet({
 
           {measured?.ok && measured.proxy_port === parsedPort ? (
             <>
-            <div
-              className="flex items-center justify-between rounded-[10px] border px-3 py-2 text-[12px]"
-              style={{ background: "var(--safe-green-soft)", borderColor: "var(--safe-green-border)" }}
-            >
-              <span className="inline-flex items-center gap-2">
-                <ShieldCheck className="h-3.5 w-3.5" style={{ color: "var(--safe-green)" }} />
-                <span className="font-mono-num font-semibold" style={{ color: "var(--ink-primary)" }}>
-                  {measured.exit_ip}
+              <div
+                className="flex items-center justify-between rounded-[10px] border px-3 py-2 text-[12px]"
+                style={{ background: "var(--safe-green-soft)", borderColor: "var(--safe-green-border)" }}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <ShieldCheck className="h-3.5 w-3.5" style={{ color: "var(--safe-green)" }} />
+                  <span className="font-mono-num font-semibold" style={{ color: "var(--ink-primary)" }}>{measured.exit_ip}</span>
+                  <span style={{ color: "var(--label-color)" }}>· {[measured.country_code, measured.city].filter(Boolean).join(" · ")}</span>
                 </span>
-                <span style={{ color: "var(--label-color)" }}>
-                  · {[measured.country_code, measured.city].filter(Boolean).join(" · ")}
-                </span>
-              </span>
-              <span className="font-semibold" style={{ color: "var(--safe-green)" }}>
-                已核验
-              </span>
-            </div>
-            {measured.burned_match && measured.burned_detail && (
-              <ShieldAnnouncementBanner icon={<AlertTriangle />} tone="warn"
-                title={measured.burned_match === "exact" ? "近期已重置出口" : "同 /24 网段提醒"} detail={measured.burned_detail} />
-            )}
-            {sharedExitPeerNames.length > 0 && (
-              <ShieldAnnouncementBanner icon={<Info />} tone="info" title="共用出口"
-                detail={`与「${sharedExitPeerNames.join("、")}」共用出口 IP。浏览器、桌面版与终端登录互相隔离，切换空间时会自动关闭旧空间进程防止并发。请确保该出口干净独享，且不要与历史异常或已停用的出口共用。`} />
-            )}
+                <span className="font-semibold" style={{ color: "var(--safe-green)" }}>已核验</span>
+              </div>
+              {measured.burned_match && measured.burned_detail && (
+                <ShieldAnnouncementBanner
+                  icon={<AlertTriangle />}
+                  title={measured.burned_match === "exact" ? "近期已重置出口" : "同 /24 网段提醒"}
+                  detail={measured.burned_detail}
+                />
+              )}
+              {sharedExitPeerNames.length > 0 && (
+                <ShieldAnnouncementBanner
+                  icon={<Info />}
+                  tone="info"
+                  title="共用出口"
+                  detail={`与「${sharedExitPeerNames.join("、")}」共用出口 IP。登录与容器互相隔离，切换时自动关闭旧进程，请确保出口干净独享。`}
+                />
+              )}
             </>
           ) : editing && !needsMeasure ? (
-            <div
-              className="flex items-center justify-between rounded-[10px] px-3 py-2 text-[12px]"
-              style={{ background: "var(--recessed-tray)" }}
-            >
+            <div className="flex items-center justify-between rounded-[10px] px-3 py-2 text-[12px]" style={{ background: "var(--recessed-tray)" }}>
               <span className="inline-flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full" style={{ background: "var(--safe-green)" }} />
-                <span className="font-mono-num" style={{ color: "var(--ink-primary)" }}>
-                  {editing.expected_ip}
-                </span>
+                <span className="font-mono-num" style={{ color: "var(--ink-primary)" }}>{editing.expected_ip}</span>
                 <span style={{ color: "var(--label-color)" }}>· {cityFromTimezone(tz)}</span>
               </span>
               <span style={{ color: "var(--subtle-label)" }}>当前出口</span>
@@ -369,7 +355,7 @@ export function SpaceEditorSheet({
           ) : (
             <div className="flex items-center gap-1.5 px-1 text-[12px]" style={{ color: "var(--subtle-label)" }}>
               <Info className="h-3.5 w-3.5" />
-              <span>点击「检测出口」核验真实 IP 并自动匹配时区（支持共用当前干净节点）</span>
+              <span>点击「检测出口」核验真实 IP 并匹配时区</span>
             </div>
           )}
         </div>
@@ -396,12 +382,14 @@ export function SpaceEditorSheet({
               className="space-y-3 rounded-[14px] border p-3.5"
               style={{ background: "var(--recessed-tray)", borderColor: "var(--card-border)" }}
             >
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[12px] font-semibold" style={{ color: "var(--label-color)" }}>
-                  本地代理端口
-                </span>
-                <ShieldTextField value={portText} onChange={changePort} placeholder="7897" height={34} className="max-w-[110px]" />
-              </div>
+              {hasMihomo && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[12px] font-semibold" style={{ color: "var(--label-color)" }}>
+                    本地代理端口
+                  </span>
+                  <ShieldTextField value={portText} onChange={changePort} placeholder="7897" height={34} className="max-w-[110px]" />
+                </div>
+              )}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[12px] font-semibold" style={{ color: "var(--label-color)" }}>
@@ -421,6 +409,28 @@ export function SpaceEditorSheet({
 
         {/* Pinned Error & Footer */}
         <div className="shrink-0 space-y-3.5 border-t px-6 pt-3.5 pb-6" style={{ borderColor: "var(--divider-color)" }}>
+          {confirmingDelete && editing && !editing.is_primary && (
+            <SpaceDeleteConfirmBanner
+              target={editing}
+              profiles={profiles}
+              activeId={shield.profileStore?.active_profile_id}
+              onCancel={() => setConfirmingDelete(false)}
+              onSwitch={(id) => {
+                setConfirmingDelete(false);
+                handleClose();
+                void shield.switchProfile(id);
+              }}
+              onConfirm={async () => {
+                const out = await shield.deleteProfile(editing.id);
+                if (out.ok) handleClose();
+                else {
+                  setConfirmingDelete(false);
+                  setSaveError(out.message, "暂不能删除");
+                }
+              }}
+            />
+          )}
+
           {errorState && (
             <ShieldAnnouncementBanner
               icon={<AlertTriangle className="h-4 w-4" />}
@@ -433,16 +443,38 @@ export function SpaceEditorSheet({
             />
           )}
 
-          <div className="flex items-center justify-end gap-2.5">
-            <ShieldGhostButton title="取消" disabled={isDetecting} onClick={handleClose} />
-            <ShieldPrimaryButton
-              title={isCreating ? "创建空间" : "保存修改"}
-              icon={<Check className="h-3.5 w-3.5" />}
-              isLoading={shield.isMutatingProfile}
-              disabled={isDetecting}
-              height={36}
-              onClick={() => void handleSave()}
-            />
+          <div className="flex items-center justify-between gap-2.5">
+            <div>
+              {editing &&
+                (editing.is_primary ? (
+                  <span className="text-[12px]" style={{ color: "var(--subtle-label)" }}>
+                    主空间不可删除
+                  </span>
+                ) : (
+                  <ShieldSecondaryButton
+                    title="删除空间"
+                    icon={<Trash2 className="h-3.5 w-3.5" />}
+                    tone="danger"
+                    disabled={isDetecting || shield.isMutatingProfile}
+                    height={34}
+                    onClick={() => {
+                      setErrorState(null);
+                      setConfirmingDelete((v) => !v);
+                    }}
+                  />
+                ))}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <ShieldGhostButton title="取消" disabled={isDetecting} onClick={handleClose} />
+              <ShieldPrimaryButton
+                title={isCreating ? "创建空间" : "保存修改"}
+                icon={<Check className="h-3.5 w-3.5" />}
+                isLoading={shield.isMutatingProfile}
+                disabled={isDetecting}
+                height={36}
+                onClick={() => void handleSave()}
+              />
+            </div>
           </div>
         </div>
       </div>

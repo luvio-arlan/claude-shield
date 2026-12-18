@@ -186,6 +186,12 @@ extension ShieldDashboardView {
                     ) {
                         openSpaceEditor(.edit(prof))
                     }
+
+                    if !prof.is_primary {
+                        SpaceIconButton(icon: "trash", helpText: "删除空间", isDanger: true, palette: palette) {
+                            confirmingDeleteProfileID.value = prof.id
+                        }
+                    }
                 }
             }
         }
@@ -305,6 +311,12 @@ extension ShieldDashboardView {
                     openSpaceEditor(.edit(prof))
                 }
 
+                if !prof.is_primary {
+                    SpaceIconButton(icon: "trash", helpText: "删除空间", isDanger: true, palette: palette) {
+                        confirmingDeleteProfileID.value = prof.id
+                    }
+                }
+
                 spaceOverflowMenu(prof, active: false)
             }
         }
@@ -347,27 +359,27 @@ extension ShieldDashboardView {
     }
 
     private func deleteConfirmBar(for target: IdentityProfileModel) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "trash.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(dangerRed)
-            Text("删除「\(target.name)」？它的 Claude 登录与 Aegis 浏览器数据会一并清除，无法恢复。")
-                .font(ShieldType.captionMedium)
-                .foregroundColor(inkPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 10)
-            ShieldGhostButton(title: "取消", palette: palette) {
+        let isActive = target.id == vm.profileStore?.active_profile_id
+        let fallback = (vm.profileStore?.profiles ?? [])
+            .first(where: { $0.is_primary && $0.id != target.id })
+            ?? (vm.profileStore?.profiles ?? []).first(where: { $0.id != target.id })
+        return SpaceDeleteConfirmStrip(
+            targetName: target.name,
+            isActive: isActive,
+            hasFallback: fallback != nil,
+            isBusy: vm.isMutatingProfile,
+            compact: false,
+            palette: palette,
+            onCancel: { confirmingDeleteProfileID.value = nil },
+            onSwitchFallback: {
                 confirmingDeleteProfileID.value = nil
-            }
-            ShieldSecondaryButton(title: "确认删除", tone: .danger, height: 30, palette: palette) {
+                if let fallback { vm.switchProfile(id: fallback.id) }
+            },
+            onConfirmDelete: {
                 confirmingDeleteProfileID.value = nil
                 vm.deleteProfile(id: target.id)
             }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.dangerBannerBg))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.dangerBannerBorder, lineWidth: 0.9))
+        )
     }
 
     private func verifiedText(_ prof: IdentityProfileModel) -> String? {
@@ -398,27 +410,68 @@ extension ShieldDashboardView {
     }
 }
 
+struct SpaceDeleteConfirmStrip: View {
+    let targetName: String
+    let isActive: Bool
+    let hasFallback: Bool
+    let isBusy: Bool
+    let compact: Bool
+    let palette: ShieldPalette
+    let onCancel: () -> Void
+    let onSwitchFallback: () -> Void
+    let onConfirmDelete: () -> Void
+
+    var body: some View {
+        let radius: CGFloat = compact ? ShieldRadius.control : 14
+        let btnHeight: CGFloat = compact ? 28 : 30
+        HStack(alignment: .center, spacing: compact ? 10 : 12) {
+            Image(systemName: isActive ? "arrow.uturn.backward.circle.fill" : "trash.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(isActive ? palette.warnAmber : palette.dangerRed)
+            Text(
+                isActive
+                    ? "「\(targetName)」正在使用中，删除前需先切换到其他空间。"
+                    : "删除「\(targetName)」？它的 Claude 登录与 Aegis 浏览器数据会一并清除，无法恢复。"
+            )
+            .font(ShieldType.captionMedium)
+            .foregroundColor(palette.inkPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: compact ? 8 : 10)
+            ShieldGhostButton(title: "取消", palette: palette, action: onCancel)
+            if isActive, hasFallback {
+                ShieldSecondaryButton(title: "切回主空间", icon: compact ? nil : "arrow.uturn.backward", height: btnHeight, palette: palette, action: onSwitchFallback)
+            } else if !isActive {
+                ShieldSecondaryButton(title: "确认删除", tone: .danger, isLoading: isBusy, height: btnHeight, palette: palette, action: onConfirmDelete)
+            }
+        }
+        .padding(.horizontal, compact ? 12 : 16)
+        .padding(.vertical, compact ? 10 : 12)
+        .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(isActive ? palette.amberBannerBg : palette.dangerBannerBg))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(isActive ? palette.amberBannerBorder : palette.dangerBannerBorder, lineWidth: 0.9))
+    }
+}
+
 private struct SpaceIconButton: View {
     let icon: String
     let helpText: String
+    var isDanger: Bool = false
     let palette: ShieldPalette
     let action: () -> Void
     @StateObject private var hover = LocalState(false)
 
     var body: some View {
+        let fg = isDanger ? palette.dangerRed : (hover.value ? palette.inkPrimary : palette.labelColor)
+        let bg = hover.value
+            ? (isDanger ? palette.dangerBannerBg : (palette.isDark ? palette.recessedHover : palette.recessedTray))
+            : (palette.isDark ? palette.recessedTray : palette.cardSurface)
+        let border = hover.value ? (isDanger ? palette.dangerBannerBorder : palette.borderHover) : palette.cardBorder
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundColor(hover.value ? palette.inkPrimary : palette.labelColor)
+                .foregroundColor(fg)
                 .frame(width: 32, height: 32)
-                .background(
-                    RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous)
-                        .fill(hover.value ? (palette.isDark ? palette.recessedHover : palette.recessedTray) : (palette.isDark ? palette.recessedTray : palette.cardSurface))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous)
-                        .strokeBorder(hover.value ? palette.borderHover : palette.cardBorder, lineWidth: 0.85)
-                )
+                .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(bg))
+                .overlay(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).strokeBorder(border, lineWidth: 0.85))
                 .contentShape(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous))
         }
         .buttonStyle(ShieldTonalPressStyle())

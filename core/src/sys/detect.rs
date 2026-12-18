@@ -188,32 +188,42 @@ pub(crate) async fn lookup_ip_geo(
     (detected_tz, country_code, city, isp)
 }
 
+/// Common local HTTP/mixed proxy ports across Clash/Mihomo, Clearpath, Surge, V2Ray, sing-box, etc.
+pub const COMMON_PROXY_PORTS: &[u16] = &[7897, 7890, 7891, 6152, 10809, 10808, 1087, 1080, 2080, 20171, 7899, 9910];
+
+/// Probe local candidate ports concurrently (capped at 160ms total), preserving input order.
+pub async fn open_ports_async(candidates: &[u16]) -> Vec<u16> {
+    let mut handles = Vec::with_capacity(candidates.len());
+    for &p in candidates {
+        handles.push(tokio::spawn(async move { (p, is_port_open_async(p).await) }));
+    }
+    let mut open = Vec::new();
+    for h in handles {
+        if let Ok((p, true)) = h.await {
+            open.push(p);
+        }
+    }
+    candidates.iter().copied().filter(|p| open.contains(p)).collect()
+}
+
 pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>) -> DetectResult {
     let mut candidates: Vec<u16> = Vec::new();
     if let Some(p) = preferred_port {
         candidates.push(p);
     }
-    for p in [cfg.proxy_port, 7897, 7890, 7891, 1087, 1080, 6152, 20171] {
+    if !candidates.contains(&cfg.proxy_port) {
+        candidates.push(cfg.proxy_port);
+    }
+    for &p in COMMON_PROXY_PORTS {
         if !candidates.contains(&p) {
             candidates.push(p);
         }
     }
 
-    // Probe all candidate local proxy ports concurrently on the async reactor (max 160ms total).
-    let mut handles = Vec::with_capacity(candidates.len());
-    for &p in &candidates {
-        handles.push(tokio::spawn(async move { (p, is_port_open_async(p).await) }));
-    }
-    let mut open_ports = Vec::new();
-    for h in handles {
-        if let Ok((p, true)) = h.await {
-            open_ports.push(p);
-        }
-    }
-    let chosen_port = candidates
-        .iter()
+    let open_ports = open_ports_async(&candidates).await;
+    let chosen_port = open_ports
+        .first()
         .copied()
-        .find(|p| open_ports.contains(p))
         .unwrap_or_else(|| preferred_port.unwrap_or(cfg.proxy_port));
 
     let mut probe_cfg = cfg.clone();

@@ -118,7 +118,7 @@ export interface ShieldContextValue extends ReturnType<typeof useUsageGuard> {
   switchProfile: (id: string, thenOpen?: "desktop" | "aegis") => Promise<void>;
   reconnectBoundNode: () => Promise<void>;
   upsertProfile: (params: UpsertProfileParams) => Promise<{ ok: boolean; message: string }>;
-  deleteProfile: (id: string) => Promise<void>;
+  deleteProfile: (id: string) => Promise<{ ok: boolean; message: string }>;
   runUninstall: () => Promise<void>;
   applySetupPreferences: (params: SetupParams, toast: string) => Promise<boolean>;
 }

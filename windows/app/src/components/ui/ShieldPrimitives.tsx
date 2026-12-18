@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from "react";
-import { AlertTriangle, Check, Loader2, X } from "lucide-react";
+import { AlertTriangle, Check, Loader2, Trash2, X } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
-import type { ShieldTone } from "@/types/core";
+import type { IdentityProfile, ShieldTone } from "@/types/core";
 import { toneBorderVar, toneChipStyle, toneColorVar, toneSoftBgVar } from "./toneStyles";
 
 export function ShieldCard({
@@ -690,6 +690,13 @@ export function ShieldEmptyState({
   );
 }
 
+function bannerColors(tone: ShieldTone) {
+  return {
+    background: tone === "warn" ? "var(--amber-banner-bg)" : tone === "danger" ? "var(--danger-banner-bg)" : toneSoftBgVar(tone),
+    borderColor: tone === "warn" ? "var(--amber-banner-border)" : tone === "danger" ? "var(--danger-banner-border)" : toneBorderVar(tone),
+  };
+}
+
 export function ShieldAnnouncementBanner({
   icon,
   title,
@@ -709,24 +716,8 @@ export function ShieldAnnouncementBanner({
   onAction?: () => void;
   onDismiss?: () => void;
 }) {
-  const bg =
-    tone === "warn"
-      ? "var(--amber-banner-bg)"
-      : tone === "danger"
-        ? "var(--danger-banner-bg)"
-        : toneSoftBgVar(tone);
-  const border =
-    tone === "warn"
-      ? "var(--amber-banner-border)"
-      : tone === "danger"
-        ? "var(--danger-banner-border)"
-        : toneBorderVar(tone);
-
   return (
-    <div
-      className="flex items-center gap-3.5 rounded-[14px] border px-4 py-3"
-      style={{ background: bg, borderColor: border }}
-    >
+    <div className="flex items-center gap-3.5 rounded-[14px] border px-4 py-3" style={bannerColors(tone)}>
       <div
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
         style={{ background: toneSoftBgVar(tone), color: toneColorVar(tone) }}
@@ -734,22 +725,53 @@ export function ShieldAnnouncementBanner({
         {icon}
       </div>
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-          {title}
-        </div>
-        <div className="mt-0.5 whitespace-pre-line text-[12px] leading-relaxed" style={{ color: "var(--label-color)" }}>
-          {detail}
-        </div>
+        <div className="text-[13px] font-semibold" style={{ color: "var(--ink-primary)" }}>{title}</div>
+        <div className="mt-0.5 whitespace-pre-line text-[12px] leading-relaxed" style={{ color: "var(--label-color)" }}>{detail}</div>
       </div>
       {isBusy ? (
         <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--label-color)" }} />
       ) : (
-        actionTitle &&
-        onAction && (
-          <ShieldPrimaryButton title={actionTitle} height={32} onClick={onAction} />
-        )
+        actionTitle && onAction && <ShieldPrimaryButton title={actionTitle} height={32} onClick={onAction} />
       )}
       {onDismiss && <ShieldCloseButton size={24} onClick={onDismiss} ariaLabel="暂时关闭" />}
+    </div>
+  );
+}
+
+export function SpaceDeleteConfirmBanner({
+  target,
+  profiles,
+  activeId,
+  onCancel,
+  onSwitch,
+  onConfirm,
+}: {
+  target: IdentityProfile;
+  profiles: IdentityProfile[];
+  activeId?: string;
+  onCancel: () => void;
+  onSwitch: (fallbackId: string) => void;
+  onConfirm: () => void;
+}) {
+  const isActive = target.id === activeId;
+  const fallback =
+    profiles.find((p) => p.is_primary && p.id !== target.id) ??
+    profiles.find((p) => p.id !== target.id);
+  const tone: ShieldTone = isActive ? "warn" : "danger";
+  return (
+    <div className="flex flex-wrap items-center gap-2.5 rounded-[12px] border px-3.5 py-2.5 text-[12px]" style={bannerColors(tone)}>
+      <span className="shrink-0" style={{ color: toneColorVar(tone) }}>
+        {isActive ? <AlertTriangle className="h-3.5 w-3.5" /> : <Trash2 className="h-3.5 w-3.5" />}
+      </span>
+      <span className="min-w-0 flex-1 font-medium" style={{ color: "var(--ink-primary)" }}>
+        {isActive ? `「${target.name}」正在使用中，删除前需先切换到其他空间。` : `删除「${target.name}」？登录与 Aegis 数据会一并清除，无法恢复。`}
+      </span>
+      <div className="flex items-center gap-2">
+        <ShieldGhostButton title="取消" onClick={onCancel} />
+        {isActive
+          ? fallback && <ShieldSecondaryButton title="切回主空间" height={28} onClick={() => onSwitch(fallback.id)} />
+          : <ShieldSecondaryButton title="确认删除" tone="danger" height={28} onClick={onConfirm} />}
+      </div>
     </div>
   );
 }

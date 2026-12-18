@@ -650,8 +650,10 @@ export function ShieldProvider({
         setProfileStore(out.store);
         broadcastShieldSync({ kind: "refresh-state" });
         showToast(out.message);
+        return { ok: out.ok, message: out.message };
       } catch {
         showToast("删除空间失败");
+        return { ok: false, message: "删除空间失败" };
       }
     },
     [bridge, setProfileStore, showToast],

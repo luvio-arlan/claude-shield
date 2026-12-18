@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import {
   ArrowRightCircle,
   CheckCircle2,
@@ -20,11 +20,44 @@ import {
   ShieldCard,
   ShieldChip,
   ShieldEmptyState,
-  ShieldGhostButton,
   ShieldPrimaryButton,
   ShieldSecondaryButton,
+  SpaceDeleteConfirmBanner,
 } from "@/components/ui/ShieldPrimitives";
 import { profileColorVar } from "@/components/ui/toneStyles";
+
+function SpaceIconBtn({
+  title,
+  ariaLabel,
+  danger,
+  large,
+  onClick,
+  children,
+}: {
+  title: string;
+  ariaLabel: string;
+  danger?: boolean;
+  large?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={ariaLabel}
+      onClick={onClick}
+      className={`flex cursor-pointer items-center justify-center rounded-[10px] border ${large ? "h-[34px] w-[34px]" : "h-8 w-8"}`}
+      style={{
+        background: "var(--card-surface)",
+        borderColor: "var(--card-border)",
+        color: danger ? "var(--danger-red)" : "var(--label-color)",
+      }}
+    >
+      {children}
+    </button>
+  );
+}
 
 export function DashboardProfilesSection({
   onEditSpace,
@@ -71,20 +104,12 @@ export function DashboardProfilesSection({
                   {sharedExitChip(active)}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                <div className="flex flex-wrap items-center gap-2 text-[13px]" style={{ color: "var(--subtle-label)" }}>
                   <span className="font-mono-num selectable font-semibold" style={{ color: "var(--ink-primary)" }}>
                     {active.expected_ip}
                   </span>
-                  <span style={{ color: "var(--subtle-label)" }}>·</span>
-                  <span style={{ color: "var(--label-color)" }}>{cityFromTimezone(active.target_tz)}</span>
-                  <span style={{ color: "var(--subtle-label)" }}>·</span>
-                  <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>
-                    en-US
-                  </span>
-                  <span style={{ color: "var(--subtle-label)" }}>·</span>
-                  <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>
-                    :{active.proxy_port}
-                  </span>
+                  <span style={{ color: "var(--label-color)" }}>· {cityFromTimezone(active.target_tz)}</span>
+                  <span className="font-mono-num text-[12px]">· en-US · :{active.proxy_port}</span>
                 </div>
 
                 {active.mihomo_node && (
@@ -129,6 +154,11 @@ export function DashboardProfilesSection({
                   height={34}
                   onClick={() => onEditSpace(active)}
                 />
+                {!active.is_primary && (
+                  <SpaceIconBtn title="删除空间" ariaLabel={`删除 ${active.name}`} danger large onClick={() => setConfirmDeleteId(active.id)}>
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </SpaceIconBtn>
+                )}
               </div>
             </div>
           </div>
@@ -146,40 +176,21 @@ export function DashboardProfilesSection({
       )}
 
       {deletingTarget && (
-        <div
-          className="flex flex-wrap items-center gap-3 rounded-[14px] border px-4 py-3"
-          style={{ background: "var(--danger-banner-bg)", borderColor: "var(--danger-banner-border)" }}
-        >
-          <Trash2 className="h-4 w-4 shrink-0" style={{ color: "var(--danger-red)" }} />
-          <span className="min-w-0 flex-1 text-[12.5px] font-medium" style={{ color: "var(--ink-primary)" }}>
-            删除「{deletingTarget.name}」？它的 Claude 登录、Aegis 浏览器数据与本地快捷方式会一并清除，无法恢复。
-          </span>
-          <div className="flex items-center gap-2">
-            <ShieldGhostButton title="取消" onClick={() => setConfirmDeleteId(null)} />
-            <ShieldSecondaryButton
-              title="确认删除"
-              tone="danger"
-              height={30}
-              onClick={() => {
-                setConfirmDeleteId(null);
-                void shield.deleteProfile(deletingTarget.id);
-              }}
-            />
-          </div>
-        </div>
+        <SpaceDeleteConfirmBanner
+          target={deletingTarget}
+          profiles={profiles}
+          activeId={active?.id}
+          onCancel={() => setConfirmDeleteId(null)}
+          onSwitch={(id) => { setConfirmDeleteId(null); void shield.switchProfile(id); }}
+          onConfirm={() => { setConfirmDeleteId(null); void shield.deleteProfile(deletingTarget.id); }}
+        />
       )}
 
       {others.length > 0 && (
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between px-0.5">
-            <div className="flex items-baseline gap-2">
-              <span className="text-[13px] font-semibold" style={{ color: "var(--label-color)" }}>
-                其他空间
-              </span>
-              <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>
-                {others.length}
-              </span>
-            </div>
+          <div className="flex items-baseline gap-2 px-0.5">
+            <span className="text-[13px] font-semibold" style={{ color: "var(--label-color)" }}>其他空间</span>
+            <span className="font-mono-num text-[12px]" style={{ color: "var(--subtle-label)" }}>{others.length}</span>
           </div>
 
           <ShieldCard padding="p-0">
@@ -205,18 +216,13 @@ export function DashboardProfilesSection({
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px]">
+                      <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px]" style={{ color: "var(--subtle-label)" }}>
                         <span className="font-mono-num shrink-0 whitespace-nowrap" style={{ color: "var(--label-color)" }}>
                           {prof.expected_ip}
                         </span>
-                        <span className="shrink-0 whitespace-nowrap" style={{ color: "var(--subtle-label)" }}>
-                          · {cityFromTimezone(prof.target_tz)}
+                        <span className="min-w-0 truncate">
+                          · {cityFromTimezone(prof.target_tz)}{prof.mihomo_node ? ` · ${prof.mihomo_node}` : ""}
                         </span>
-                        {prof.mihomo_node && (
-                          <span className="min-w-0 truncate" style={{ color: "var(--subtle-label)" }}>
-                            · {prof.mihomo_node}
-                          </span>
-                        )}
                       </div>
                     </div>
 
@@ -238,37 +244,16 @@ export function DashboardProfilesSection({
                             void shield.switchProfile(prof.id);
                           }}
                         />
-                        <button
-                          type="button"
-                          title="重置环境"
-                          aria-label={`重置环境 ${prof.name}`}
-                          onClick={() => onPurifySpace(prof)}
-                          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-[10px] border"
-                          style={{ background: "var(--card-surface)", borderColor: "var(--card-border)", color: "var(--label-color)" }}
-                        >
+                        <SpaceIconBtn title="重置环境" ariaLabel={`重置环境 ${prof.name}`} onClick={() => onPurifySpace(prof)}>
                           <Sparkles className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="编辑空间"
-                          aria-label={`编辑 ${prof.name}`}
-                          onClick={() => onEditSpace(prof)}
-                          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-[10px] border"
-                          style={{ background: "var(--card-surface)", borderColor: "var(--card-border)", color: "var(--label-color)" }}
-                        >
+                        </SpaceIconBtn>
+                        <SpaceIconBtn title="编辑空间" ariaLabel={`编辑 ${prof.name}`} onClick={() => onEditSpace(prof)}>
                           <Pencil className="h-3.5 w-3.5" />
-                        </button>
+                        </SpaceIconBtn>
                         {!prof.is_primary && (
-                          <button
-                            type="button"
-                            title="删除空间"
-                            aria-label={`删除 ${prof.name}`}
-                            onClick={() => setConfirmDeleteId(prof.id)}
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-[10px] border"
-                            style={{ background: "var(--card-surface)", borderColor: "var(--card-border)", color: "var(--danger-red)" }}
-                          >
+                          <SpaceIconBtn title="删除空间" ariaLabel={`删除 ${prof.name}`} danger onClick={() => setConfirmDeleteId(prof.id)}>
                             <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          </SpaceIconBtn>
                         )}
                       </div>
                     )}

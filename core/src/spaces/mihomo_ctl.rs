@@ -157,7 +157,17 @@ fn push_parsed_controllers(
 fn candidates(cfg: &ShieldConfig) -> Vec<Controller> {
     let home = &cfg.home_dir;
     let verge = home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev");
-    let yamls = [verge.join("clash-verge.yaml"), verge.join("config.yaml"), home.join(".config/mihomo/config.yaml"), home.join(".config/clash/config.yaml")];
+    let yamls = [
+        verge.join("clash-verge.yaml"),
+        verge.join("config.yaml"),
+        home.join("Library/Application Support/mihomo-party/config.yaml"),
+        home.join("Library/Application Support/flclash/config.yaml"),
+        home.join("Library/Application Support/sparkle/config.yaml"),
+        home.join("Library/Application Support/com.metacubex.ClashX.Meta/config.yaml"),
+        home.join(".config/mihomo/config.yaml"),
+        home.join(".config/clash.meta/config.yaml"),
+        home.join(".config/clash/config.yaml"),
+    ];
     let mut out = Vec::new();
     let mut secret_any = None;
     let parsed: Vec<_> = yamls.iter().filter_map(|p| std::fs::read_to_string(p).ok()).map(|t| parse_controller_yaml(&t)).collect();

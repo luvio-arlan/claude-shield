@@ -87,6 +87,46 @@ pub struct ExitJudgeContext<'a> {
     pub mihomo_mode: Option<&'a str>,
     pub tun_enabled: Option<bool>,
     pub selected_group: Option<&'a str>,
+    pub open_alt_ports: &'a [u16],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProbeSelection<'a> {
+    DirectPort,
+    SwitchNode {
+        group: &'a str,
+        node: &'a str,
+        prev: String,
+        prev_global: Option<String>,
+        must_route: bool,
+    },
+}
+
+/// Resolve whether `measure` should switch a Mihomo selector node or probe `127.0.0.1:<port>` directly.
+/// When no Mihomo controller is reachable (Clearpath, Surge, sing-box, V2Ray, Shadowrocket, etc.),
+/// any stale selector binding is ignored so exit measurement stays 100% proxy-client agnostic.
+fn resolve_probe_selection<'a>(
+    has_controller: bool,
+    global_mode: bool,
+    group: Option<&'a str>,
+    node: Option<&'a str>,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<ProbeSelection<'a>, String> {
+    let Some((g, n)) = group.zip(node).filter(|(g, n)| !g.is_empty() && !n.is_empty()) else {
+        return Ok(ProbeSelection::DirectPort);
+    };
+    if !has_controller {
+        return Ok(ProbeSelection::DirectPort);
+    }
+    let Some(prev) = lookup(g) else {
+        return Err(format!("找不到代理策略组「{}」，请刷新节点列表或在代理软件中切换节点后重试。", g));
+    };
+    let prev_global = if global_mode { lookup("GLOBAL") } else { None };
+    if global_mode && prev_global.is_none() {
+        return Err("无法读取代理软件的全局策略组，请刷新节点列表后重试。".into());
+    }
+    let must_route = !selection_already_active(g, n, Some(&prev), global_mode, prev_global.as_deref());
+    Ok(ProbeSelection::SwitchNode { group: g, node: n, prev, prev_global, must_route })
 }
 
 /// Pure judgement of a measurement (unit-tested): reachable, the three points agree, and a
@@ -102,7 +142,23 @@ pub fn judge_with_context(
 ) -> Result<(String, String), String> {
     let (proxy, tun, edge) = probes;
     if !proxy.reachable || proxy.ip.is_empty() {
-        return Err(format!("通过本地代理端口 {} 无法连通 Claude。请确认代理软件正在运行，且所选节点可以正常联网。", port));
+        if !ctx.open_alt_ports.is_empty() {
+            let suggested = ctx
+                .open_alt_ports
+                .iter()
+                .take(3)
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            return Err(format!(
+                "通过本地代理端口 {} 无法连通 Claude。检测到本机端口 {} 正在监听，如已切换其他代理软件（Clearpath / Surge / Clash / sing-box / V2Ray 等），请改用对应端口后重试。",
+                port, suggested
+            ));
+        }
+        return Err(format!(
+            "通过本地代理端口 {} 无法连通 Claude。请确认代理软件（Clearpath / Surge / Clash / sing-box / V2Ray 等）正在运行，且本地代理端口填写正确。",
+            port
+        ));
     }
     if !tun.reachable || tun.ip.is_empty() {
         if ctx.tun_enabled == Some(false) {
@@ -135,7 +191,7 @@ pub fn judge_with_context(
             ));
         }
         return Err(format!(
-            "两路出口不一致：代理端口（:{}）出口为 {}，系统默认出口为 {}，进入空间时会触发安全拦截。请在代理软件中开启「全局模式 + TUN 模式」，让系统默认流量与所选节点走同一出口后再重新检测。",
+            "两路出口不一致：代理端口（:{}）出口为 {}，系统默认出口为 {}，进入空间时会触发安全拦截。请在代理软件中开启「全局模式 + TUN 模式」（或将系统流量切至同一出口），让系统默认流量与代理端口走同一出口后再重新检测。",
             port, proxy.ip, tun.ip
         ));
     }
@@ -185,15 +241,15 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         return fail("代理软件当前处于「直连模式」，流量不会走任何代理节点。请先在代理软件中切换为「全局模式」并开启 TUN 后，再重新检测。", port);
     }
     let global_mode = mihomo_mode == Some("global");
-    let selection = group.zip(node).filter(|(g, n)| !g.is_empty() && !n.is_empty());
-    let prev = selection.and_then(|(g, _)| selected_node(cfg, g));
-    let prev_global = if selection.is_some() && global_mode { selected_node(cfg, "GLOBAL") } else { None };
-    if selection.is_some() && (prev.is_none() || (global_mode && prev_global.is_none())) {
-        return fail("连不上代理软件的策略组，没法检测这个节点。请确认代理软件（如 Clash Verge）正在运行。", port);
-    }
-    let must_route = match (selection, prev.as_deref()) {
-        (Some((g, n)), Some(p)) => !selection_already_active(g, n, Some(p), global_mode, prev_global.as_deref()),
-        _ => false,
+    let probe_plan = match resolve_probe_selection(runtime.is_some(), global_mode, group, node, |g| selected_node(cfg, g)) {
+        Ok(plan) => plan,
+        Err(why) => return fail(why, port),
+    };
+    let (selection, prev, prev_global, must_route) = match probe_plan {
+        ProbeSelection::DirectPort => (None, None, None, false),
+        ProbeSelection::SwitchNode { group: g, node: n, prev, prev_global, must_route } => {
+            (Some((g, n)), Some(prev), prev_global, must_route)
+        }
     };
     let marker = cfg.config_dir.join(PROBE_MARKER);
     let was_manual_pause = must_route && cfg.gate_enabled && {
@@ -227,7 +283,7 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
             let task = async {
                 let mut pool = crate::probe_pool::ProbePool::new(&probe_cfg);
                 let probes = pool.probe_gate(&probe_cfg, false).await;
-                let geo = if probes.0.reachable && !probes.0.ip.is_empty() {
+                let (geo, open_alt_ports) = if probes.0.reachable && !probes.0.ip.is_empty() {
                     let pc = crate::probe::build_proxy_client(&probe_cfg, 5).ok();
                     let dc = crate::probe::build_direct_v4_client(5).ok();
                     let mut clients: Vec<&reqwest::Client> = Vec::with_capacity(2);
@@ -237,11 +293,21 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
                     if let Some(ref c) = dc {
                         clients.push(c);
                     }
-                    crate::detect::lookup_ip_geo(&clients, &probes.0.ip).await
+                    (crate::detect::lookup_ip_geo(&clients, &probes.0.ip).await, Vec::new())
                 } else {
-                    (None, None, String::new(), String::new())
+                    let alt_ports = if crate::aegis_install::is_real_home(cfg) {
+                        let scan: Vec<u16> = crate::detect::COMMON_PROXY_PORTS
+                            .iter()
+                            .copied()
+                            .filter(|&p| p != port && p != cfg.gate_port)
+                            .collect();
+                        crate::detect::open_ports_async(&scan).await
+                    } else {
+                        Vec::new()
+                    };
+                    ((None, None, String::new(), String::new()), alt_ports)
                 };
-                (probes, geo)
+                (probes, geo, open_alt_ports)
             };
             tokio::time::timeout(Duration::from_secs(15), task).await.ok()
         })
@@ -251,13 +317,14 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         let _ = std::fs::remove_file(&marker);
     }
 
-    let Some((probes, (tz_opt, _, city, isp))) = result else {
+    let Some((probes, (tz_opt, _, city, isp), open_alt_ports)) = result else {
         return fail("检测超时，这个节点可能不可用", port);
     };
     let judge_ctx = ExitJudgeContext {
         mihomo_mode,
         tun_enabled,
         selected_group: selection.map(|(g, _)| g),
+        open_alt_ports: &open_alt_ports,
     };
     match judge_with_context(port, probes, judge_ctx) {
         Ok((ip, country)) => {
@@ -375,23 +442,58 @@ mod tests {
         let rule_err = judge_with_context(
             7897,
             split.clone(),
-            ExitJudgeContext { mihomo_mode: Some("rule"), tun_enabled: Some(true), selected_group: Some("IpEqual") },
+            ExitJudgeContext { mihomo_mode: Some("rule"), tun_enabled: Some(true), selected_group: Some("IpEqual"), open_alt_ports: &[] },
         ).unwrap_err();
         assert!(rule_err.contains("规则模式") && rule_err.contains("IpEqual") && rule_err.contains("全局模式"));
 
         let tun_off_err = judge_with_context(
             7897,
             split.clone(),
-            ExitJudgeContext { mihomo_mode: Some("rule"), tun_enabled: Some(false), selected_group: Some("IpEqual") },
+            ExitJudgeContext { mihomo_mode: Some("rule"), tun_enabled: Some(false), selected_group: Some("IpEqual"), open_alt_ports: &[] },
         ).unwrap_err();
         assert!(tun_off_err.contains("未开启「TUN 模式」") && tun_off_err.contains("全局模式"));
 
         let global_err = judge_with_context(
             7897,
             split,
-            ExitJudgeContext { mihomo_mode: Some("global"), tun_enabled: Some(true), selected_group: Some("IpEqual") },
+            ExitJudgeContext { mihomo_mode: Some("global"), tun_enabled: Some(true), selected_group: Some("IpEqual"), open_alt_ports: &[] },
         ).unwrap_err();
         assert!(global_err.contains("两路出口不一致") && global_err.contains("分流"));
+    }
+
+    #[test]
+    fn resolve_probe_selection_degrades_to_direct_port_without_mihomo_controller() {
+        // Non-Clash proxies (Clearpath, Surge, sing-box, V2Ray) have no Mihomo controller:
+        // even a stale saved (group, node) must cleanly probe 127.0.0.1:<port> without error.
+        let degraded = resolve_probe_selection(false, false, Some("PROXY"), Some("US-01"), |_| None);
+        assert_eq!(degraded, Ok(ProbeSelection::DirectPort));
+
+        // When a Mihomo controller IS reachable, missing groups still surface an actionable error.
+        let missing = resolve_probe_selection(true, false, Some("PROXY"), Some("US-01"), |_| None);
+        assert!(missing.unwrap_err().contains("PROXY"));
+
+        // Active controller + matching group resolves to SwitchNode with accurate must_route flag.
+        let same = resolve_probe_selection(true, false, Some("PROXY"), Some("US-01"), |_| Some("US-01".into())).unwrap();
+        assert_eq!(
+            same,
+            ProbeSelection::SwitchNode { group: "PROXY", node: "US-01", prev: "US-01".into(), prev_global: None, must_route: false }
+        );
+        let diff = resolve_probe_selection(true, false, Some("PROXY"), Some("JP-02"), |_| Some("US-01".into())).unwrap();
+        assert_eq!(
+            diff,
+            ProbeSelection::SwitchNode { group: "PROXY", node: "JP-02", prev: "US-01".into(), prev_global: None, must_route: true }
+        );
+    }
+
+    #[test]
+    fn judge_hints_listening_alternative_proxy_ports_when_configured_port_is_closed() {
+        let err = judge_with_context(
+            7897,
+            (ChannelProbe::unreachable(), probe("198.51.100.9", "US"), ChannelProbe::unreachable()),
+            ExitJudgeContext { open_alt_ports: &[6152, 10809], ..ExitJudgeContext::default() },
+        )
+        .unwrap_err();
+        assert!(err.contains("6152") && err.contains("10809") && err.contains("7897"));
     }
 
     #[test]

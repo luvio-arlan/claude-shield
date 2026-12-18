@@ -15,21 +15,6 @@ enum SpaceEditorMode: Equatable {
     }
 }
 
-private struct SpaceEditorTopChromeKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-private struct SpaceEditorBodyHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-private struct SpaceEditorBottomChromeKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
 struct SpaceEditorSheet: View {
     private struct SheetError: Equatable {
         let title: String
@@ -61,9 +46,7 @@ struct SpaceEditorSheet: View {
     @StateObject private var isDetecting = LocalState(false)
     @StateObject private var showAdvanced = LocalState(false)
     @StateObject private var errorState = LocalState<SheetError?>(nil)
-    @StateObject private var topChromeHeight = LocalState<CGFloat>(0)
-    @StateObject private var bodyContentHeight = LocalState<CGFloat>(0)
-    @StateObject private var bottomChromeHeight = LocalState<CGFloat>(0)
+    @StateObject private var confirmingDelete = LocalState(false)
     @StateObject private var presented = LocalState(ShieldSnapshot.isRendering)
     @StateObject private var isDismissing = LocalState(false)
 
@@ -104,12 +87,27 @@ struct SpaceEditorSheet: View {
 
     private var editing: IdentityProfileModel? { mode.editingProfile }
     private var isCreating: Bool { editing == nil }
+    private var hasMihomo: Bool { !nodeSwitcher.selectorGroups.isEmpty }
 
     private var resolvedGroup: String? {
         if let g = draftGroup.value, nodeSwitcher.groupNodes[g] != nil { return g }
         if let d = nodeSwitcher.detectedGroup, nodeSwitcher.groupNodes[d] != nil { return d }
         if let p = nodeSwitcher.preferredGroup, nodeSwitcher.groupNodes[p] != nil { return p }
         return nodeSwitcher.selectorGroups.first
+    }
+
+    private var effectiveGroup: String? { hasMihomo ? resolvedGroup : nil }
+    private var effectiveNode: String? { hasMihomo ? draftNode.value : nil }
+
+    private var isEditingActive: Bool {
+        guard let prof = editing else { return false }
+        return vm.profileStore?.active_profile_id == prof.id
+    }
+
+    private var switchFallbackProfile: IdentityProfileModel? {
+        guard let prof = editing else { return nil }
+        let all = vm.profileStore?.profiles ?? []
+        return all.first(where: { $0.is_primary && $0.id != prof.id }) ?? all.first(where: { $0.id != prof.id })
     }
 
     private var availableNodes: [String] {
@@ -134,8 +132,8 @@ struct SpaceEditorSheet: View {
     private var needsMeasure: Bool {
         if currentMeasurement != nil { return false }
         guard let prof = editing else { return true }
-        let nodeChanged = draftNode.value != prof.mihomo_node
-        let groupChanged = draftNode.value != nil && (resolvedGroup ?? draftGroup.value) != prof.mihomo_group
+        let nodeChanged = hasMihomo && draftNode.value != prof.mihomo_node
+        let groupChanged = hasMihomo && draftNode.value != nil && (resolvedGroup ?? draftGroup.value) != prof.mihomo_group
         let portChanged = parsedDraftPort != prof.proxy_port
         let ipMissing = prof.expected_ip.isEmpty || prof.expected_ip == "未配置"
         return nodeChanged || groupChanged || portChanged || ipMissing
@@ -143,7 +141,7 @@ struct SpaceEditorSheet: View {
 
     private var currentMeasurement: SpaceExitMeasurementModel? {
         guard let port = parsedDraftPort, let target = measuredBinding.value,
-              target == (port, resolvedGroup, draftNode.value),
+              target == (port, effectiveGroup, effectiveNode),
               let m = measured.value, m.ok, m.proxy_port == port, !m.exit_ip.isEmpty else { return nil }
         return m
     }
@@ -197,7 +195,7 @@ struct SpaceEditorSheet: View {
                     .opacity(presented.value ? 1 : 0)
                     .animation(presented.value ? .easeOut(duration: 0.22) : .easeIn(duration: 0.17), value: presented.value)
 
-                editorCard(availableHeight: geo.size.height)
+                editorCard
                     .opacity(presented.value ? 1 : 0)
                     .scaleEffect(presented.value || reduceMotion ? 1.0 : (isDismissing.value ? 0.968 : 0.955))
                     .offset(y: presented.value || reduceMotion ? 0 : (isDismissing.value ? 6 : 10))
@@ -228,12 +226,6 @@ struct SpaceEditorSheet: View {
         }
     }
 
-    private func heightReader<K: PreferenceKey>(_ key: K.Type) -> some View where K.Value == CGFloat {
-        GeometryReader { proxy in
-            Color.clear.preference(key: key, value: proxy.size.height)
-        }
-    }
-
     private var formBody: some View {
         VStack(alignment: .leading, spacing: 18) {
             nameAndColorSection
@@ -242,61 +234,82 @@ struct SpaceEditorSheet: View {
         }
     }
 
-    private func editorCard(availableHeight: CGFloat) -> some View {
-        let maxCardHeight = max(360, availableHeight - 48)
-        let measuredChrome = topChromeHeight.value + bottomChromeHeight.value
-        let reservedChrome = measuredChrome > 0 ? measuredChrome : 164
-        let maxBodyHeight = max(140, maxCardHeight - reservedChrome)
-        let isOverflowing = bodyContentHeight.value > maxBodyHeight + 1
-
-        return VStack(alignment: .leading, spacing: 0) {
+    private var editorCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
             headerRow
                 .padding(.horizontal, 24)
-                .padding(.top, 24)
+                .padding(.top, 22)
                 .padding(.bottom, 16)
-                .background(heightReader(SpaceEditorTopChromeKey.self))
 
             if ShieldSnapshot.isRendering {
                 formBody
                     .padding(.horizontal, 24)
                     .padding(.bottom, 16)
             } else {
-                ScrollView(.vertical, showsIndicators: isOverflowing) {
+                // Hug form content tightly when it fits; fall back to scrolling only on real overflow.
+                ViewThatFits(in: .vertical) {
                     formBody
                         .padding(.horizontal, 24)
                         .padding(.top, 2)
-                        .padding(.bottom, 14)
-                        .background(heightReader(SpaceEditorBodyHeightKey.self))
+                        .padding(.bottom, 16)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    ScrollView(.vertical, showsIndicators: true) {
+                        formBody
+                            .padding(.horizontal, 24)
+                            .padding(.top, 2)
+                            .padding(.bottom, 16)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .frame(height: bodyContentHeight.value > 0 ? min(bodyContentHeight.value, maxBodyHeight) : nil)
-                .frame(maxHeight: maxBodyHeight)
             }
 
-            bottomChrome(showTopDivider: isOverflowing)
-                .background(heightReader(SpaceEditorBottomChromeKey.self))
+            bottomChrome
         }
         .frame(width: 552)
         .shieldModalSheetSurface(radius: ShieldRadius.sheet, shadowRadius: 28, shadowY: 12, palette: palette)
-        .onPreferenceChange(SpaceEditorTopChromeKey.self) { h in
-            if abs(h - topChromeHeight.value) > 0.5 { topChromeHeight.value = h }
-        }
-        .onPreferenceChange(SpaceEditorBodyHeightKey.self) { h in
-            if abs(h - bodyContentHeight.value) > 0.5 { bodyContentHeight.value = h }
-        }
-        .onPreferenceChange(SpaceEditorBottomChromeKey.self) { h in
-            if abs(h - bottomChromeHeight.value) > 0.5 { bottomChromeHeight.value = h }
-        }
+        .padding(.vertical, 24)
         .animation(ShieldMotion.modalEase, value: showAdvanced.value)
         .animation(ShieldMotion.modalEase, value: measured.value)
         .animation(ShieldMotion.modalEase, value: errorState.value)
+        .animation(ShieldMotion.modalEase, value: confirmingDelete.value)
     }
 
-    private func bottomChrome(showTopDivider: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+    private var bottomChrome: some View {
+        VStack(alignment: .leading, spacing: 12) {
             Rectangle()
                 .fill(palette.dividerColor)
                 .frame(height: 1)
-                .opacity(showTopDivider ? 1 : 0)
+
+            if confirmingDelete.value, let prof = editing, !prof.is_primary {
+                SpaceDeleteConfirmStrip(
+                    targetName: prof.name,
+                    isActive: isEditingActive,
+                    hasFallback: switchFallbackProfile != nil,
+                    isBusy: vm.isMutatingProfile,
+                    compact: true,
+                    palette: palette,
+                    onCancel: { confirmingDelete.value = false },
+                    onSwitchFallback: {
+                        confirmingDelete.value = false
+                        if let fallback = switchFallbackProfile {
+                            dismissAnimated()
+                            vm.switchProfile(id: fallback.id)
+                        }
+                    },
+                    onConfirmDelete: {
+                        vm.deleteProfile(id: prof.id) { ok, msg in
+                            if ok {
+                                dismissAnimated()
+                            } else {
+                                confirmingDelete.value = false
+                                setSaveError(msg, title: "暂不能删除")
+                            }
+                        }
+                    }
+                )
+                .padding(.horizontal, 24)
+            }
 
             if let err = errorState.value {
                 ShieldAnnouncementBanner(
@@ -314,7 +327,7 @@ struct SpaceEditorSheet: View {
 
             footerRow
                 .padding(.horizontal, 24)
-                .padding(.bottom, 22)
+                .padding(.bottom, 20)
         }
     }
 
@@ -387,8 +400,7 @@ struct SpaceEditorSheet: View {
     }
 
     private var exitSection: some View {
-        let hasMihomo = !nodeSwitcher.selectorGroups.isEmpty
-        return VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center) {
                 Text(hasMihomo ? "出口节点" : "代理出口")
                     .font(ShieldType.captionSemibold)
@@ -396,6 +408,10 @@ struct SpaceEditorSheet: View {
                 Spacer()
                 if hasMihomo, let g = resolvedGroup {
                     Text("策略组 · \(g) · \(availableNodes.count) 个可用节点")
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(palette.subtleLabelColor)
+                } else {
+                    Text("通用代理模式 · 适配任意代理客户端")
                         .font(ShieldType.caption2Medium)
                         .foregroundColor(palette.subtleLabelColor)
                 }
@@ -445,7 +461,7 @@ struct SpaceEditorSheet: View {
                 ShieldSecondaryButton(
                     title: isDetecting.value ? "核验中…" : "检测出口",
                     icon: "antenna.radiowaves.left.and.right",
-                    tone: needsMeasure && draftNode.value != nil ? .good : .neutral,
+                    tone: needsMeasure && (!hasMihomo || draftNode.value != nil) ? .good : .neutral,
                     isLoading: isDetecting.value,
                     height: 40,
                     palette: palette
@@ -528,7 +544,9 @@ struct SpaceEditorSheet: View {
         } else if isDetecting.value {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini)
-                Text("正在连通节点核验真实出口，期间会短暂暂停 Claude 访问…")
+                Text(hasMihomo && draftNode.value != nil
+                     ? "正在连通节点核验真实出口，期间会短暂暂停 Claude 访问…"
+                     : "正在通过本地代理端口核验真实出口与时区…")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
                     .lineLimit(1)
@@ -614,6 +632,29 @@ struct SpaceEditorSheet: View {
 
     private var footerRow: some View {
         HStack(spacing: 10) {
+            if let prof = editing {
+                if prof.is_primary {
+                    HStack(spacing: 5) {
+                        Image(systemName: "lock.shield")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("主空间不可删除")
+                            .font(ShieldType.captionRegular)
+                    }
+                    .foregroundColor(palette.subtleLabelColor)
+                } else {
+                    ShieldSecondaryButton(
+                        title: "删除空间",
+                        icon: "trash",
+                        tone: .danger,
+                        isEnabled: !isDetecting.value && !vm.isMutatingProfile,
+                        height: 34,
+                        palette: palette
+                    ) {
+                        errorState.value = nil
+                        confirmingDelete.value.toggle()
+                    }
+                }
+            }
             Spacer()
             ShieldGhostButton(title: "取消", isEnabled: !isDetecting.value, palette: palette, action: dismissAnimated)
             ShieldPrimaryButton(
@@ -644,8 +685,8 @@ struct SpaceEditorSheet: View {
             errorState.value = SheetError(title: "出口核验未通过", detail: "请输入有效的本地代理端口（1–65535）", retryTitle: nil)
             return
         }
-        let node = draftNode.value
-        let target = (port: port, group: resolvedGroup, node: node)
+        let node = effectiveNode
+        let target = (port: port, group: effectiveGroup, node: node)
         let group = node == nil ? nil : (target.group ?? draftGroup.value)
         guard node == nil || (node?.isEmpty == false && group?.isEmpty == false) else {
             errorState.value = SheetError(title: "出口核验未通过", detail: "无法确认所选节点的策略组，请刷新节点列表后重试", retryTitle: nil)
@@ -658,7 +699,7 @@ struct SpaceEditorSheet: View {
         SpaceTransition.shared.measure(port: port, group: group, node: node, editingID: editing?.id) { m in
             guard gen == measureGen.value else { return }
             isDetecting.value = false
-            guard parsedDraftPort == port, resolvedGroup == target.group, draftNode.value == node else { return }
+            guard parsedDraftPort == port, effectiveGroup == target.group, effectiveNode == node else { return }
             guard let m, m.proxy_port == port else {
                 errorState.value = SheetError(title: "出口核验未通过", detail: "出口核验失败，请确认代理软件运行正常", retryTitle: "重新检测")
                 return
@@ -700,15 +741,21 @@ struct SpaceEditorSheet: View {
         let finalPort = port
 
         let binding: (group: String, node: String)? = {
-            if let node = draftNode.value, !node.isEmpty {
-                if let g = resolvedGroup ?? draftGroup.value, !g.isEmpty {
-                    if editing?.mihomo_node == node && editing?.mihomo_group == g { return nil }
-                    return (g, node)
+            if hasMihomo {
+                if let node = draftNode.value, !node.isEmpty {
+                    if let g = resolvedGroup ?? draftGroup.value, !g.isEmpty {
+                        if editing?.mihomo_node == node && editing?.mihomo_group == g { return nil }
+                        return (g, node)
+                    }
+                    return nil
                 }
-                // Mihomo selector catalog not loaded yet while keeping an existing bound node: preserve binding.
+                if editing?.mihomo_node != nil {
+                    return ("", "")
+                }
                 return nil
             }
-            if editing?.mihomo_node != nil {
+            if (currentMeasurement != nil || parsedDraftPort != editing?.proxy_port),
+               (editing?.mihomo_node != nil || editing?.mihomo_group != nil) {
                 return ("", "")
             }
             return nil

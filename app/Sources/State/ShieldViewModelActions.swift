@@ -592,22 +592,26 @@ extension ShieldViewModel {
         SpaceTransition.shared.enter(id: id, then: then)
     }
 
-    func deleteProfile(id: String) {
-        guard !isMutatingProfile else { return }
+    func deleteProfile(id: String, completion: ((Bool, String) -> Void)? = nil) {
+        guard !isMutatingProfile else { completion?(false, "正在处理其他操作，请稍候"); return }
         isMutatingProfile = true
         Task.detached(priority: .userInitiated) {
             let res = RustCoreBridge.deleteProfile(id: id)
             let freshAegis = RustCoreBridge.fetchAegisStatus()
             await MainActor.run {
                 self.isMutatingProfile = false
-                if let res {
-                    self.profileStore = res.store
-                    self.showToast(res.message)
-                    if res.ok {
-                        if let freshAegis { self.applyAegisStatus(freshAegis) }
-                        self.refresh(force: true, mode: .full, resetPool: true)
-                    }
+                guard let res else {
+                    self.showToast("删除身份空间失败")
+                    completion?(false, "删除身份空间失败")
+                    return
                 }
+                self.profileStore = res.store
+                self.showToast(res.message)
+                if res.ok {
+                    if let freshAegis { self.applyAegisStatus(freshAegis) }
+                    self.refresh(force: true, mode: .full, resetPool: true)
+                }
+                completion?(res.ok, res.message)
             }
         }
     }
