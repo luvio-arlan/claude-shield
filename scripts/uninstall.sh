@@ -45,7 +45,7 @@ else
       ' "${rc}" > "${tmp_rc}" && mv -f "${tmp_rc}" "${rc}"
     fi
   done
-  rm -rf "$HOME/.local/lib/claude-guard-bin" "$HOME/.config/claude-guard" "$HOME/Applications/Claude Shield 空间" "/Applications/Claude Shield.app" "/Applications/Aegis.app"
+  rm -rf "$HOME/.local/lib/claude-guard-bin" "$HOME/.config/claude-guard" "$HOME/Applications/Claude Shield 空间" "$HOME/Applications/Aegis.app" "/Applications/Claude Shield.app" "/Applications/Aegis.app"
   rm -f "$HOME/.local/bin/claude-shield" "$HOME/.local/bin/claude-shield-core" "$HOME/.local/bin/claude-guard.sh" "$HOME/.local/bin/claude-desktop-safe"
   echo "✅ Claude Shield 已卸载并还原"
 fi

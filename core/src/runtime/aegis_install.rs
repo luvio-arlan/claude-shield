@@ -91,6 +91,12 @@ fn pid_executable_path(_pid: i32) -> Option<String> {
     None
 }
 
+fn running_aegis_process(cfg: &ShieldConfig) -> Option<(i32, String)> {
+    let pid = fs::read_to_string(pid_file(cfg)).ok()?.trim().parse::<i32>().ok()?;
+    let exe = pid_executable_path(pid)?;
+    exe.ends_with(&format!("{}/{}", AEGIS_APP_DIR_NAME, AEGIS_EXEC_REL)).then_some((pid, exe))
+}
+
 /// Running = pid file names a live process whose executable really is an Aegis bundle
 /// (a stale pid recycled by another process never counts).
 pub fn is_aegis_running(cfg: &ShieldConfig) -> bool {
@@ -98,9 +104,24 @@ pub fn is_aegis_running(cfg: &ShieldConfig) -> bool {
 }
 
 pub fn running_aegis_pid(cfg: &ShieldConfig) -> Option<i32> {
-    let pid = fs::read_to_string(pid_file(cfg)).ok()?.trim().parse::<i32>().ok()?;
-    let exe = pid_executable_path(pid)?;
-    exe.ends_with(&format!("{}/{}", AEGIS_APP_DIR_NAME, AEGIS_EXEC_REL)).then_some(pid)
+    running_aegis_process(cfg).map(|(pid, _)| pid)
+}
+
+fn path_present(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn is_bundle_running(cfg: &ShieldConfig, bundle: &Path) -> bool {
+    let Some((_, exe)) = running_aegis_process(cfg) else {
+        return false;
+    };
+    let exe_path = Path::new(&exe);
+    let expected = bundle.join(AEGIS_EXEC_REL);
+    exe_path == expected
+        || match (fs::canonicalize(exe_path), fs::canonicalize(&expected)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
 }
 
 pub fn mark_aegis_running(cfg: &ShieldConfig, running: bool) -> bool {
@@ -242,7 +263,7 @@ fn lsregister(args: &[&str], path: &Path) {
     }
 }
 
-fn install_into(src: &Path, dst: &Path) -> Result<(), String> {
+fn install_into(src: &Path, dst: &Path, register: bool) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let parent = dst.parent().ok_or_else(|| "无效的 Aegis 安装路径".to_string())?;
@@ -255,52 +276,128 @@ fn install_into(src: &Path, dst: &Path) -> Result<(), String> {
         let _ = fs::remove_dir_all(&tmp);
         return Err(format!("复制 Aegis 至 {} 失败", parent.display()));
     }
-    if dst.exists() && fs::rename(dst, &old).is_err() {
+    if path_present(dst) && fs::rename(dst, &old).is_err() {
         let _ = fs::remove_dir_all(&tmp);
         return Err(format!("无法替换旧版 {}", dst.display()));
     }
     if let Err(e) = fs::rename(&tmp, dst) {
-        if old.exists() {
+        if path_present(&old) {
             let _ = fs::rename(&old, dst);
         }
         let _ = fs::remove_dir_all(&tmp);
         return Err(format!("安装 Aegis 失败: {}", e));
     }
     let _ = fs::remove_dir_all(&old);
-    lsregister(&["-f"], dst);
+    if register {
+        lsregister(&["-f"], dst);
+    }
     Ok(())
 }
 
-/// Install or refresh `/Applications/Aegis.app` (falls back to `~/Applications`) from the
-/// embedded copy. Byte-identical bundles are a no-op; a running Aegis is never replaced
-/// underneath the user (the sync simply happens on the next launch).
+fn prune_duplicate_bundle(cfg: &ShieldConfig, dup: &Path, keep: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(dup) else {
+        return false;
+    };
+    // Never delete the real bundle if `keep` is a symlink pointing to `dup`.
+    if !meta.file_type().is_symlink()
+        && matches!((fs::canonicalize(dup), fs::canonicalize(keep)), (Ok(a), Ok(b)) if a == b)
+    {
+        return false;
+    }
+    if is_bundle_running(cfg, dup) {
+        return false;
+    }
+    if is_real_home(cfg) {
+        lsregister(&["-u"], dup);
+    }
+    remove_path(dup)
+}
+
+/// Install or refresh `/Applications/Aegis.app` (falling back to `~/Applications` only when
+/// `/Applications/Aegis.app` is absent) from the embedded copy, and deduplicate if copies exist
+/// in both locations so Launchpad / Spotlight never show two Aegis icons.
 pub fn sync_aegis_bundle(cfg: &ShieldConfig, src: &Path) -> Result<Option<PathBuf>, String> {
     if !is_valid_bundle(src) {
         return Err(format!("Aegis 安装包不完整: {}", src.display()));
     }
     let [system_dst, user_dst] = installed_app_candidates(cfg);
-    for dst in [&system_dst, &user_dst] {
-        if is_valid_bundle(dst) && bundles_identical(src, dst) {
-            return Ok(None);
+    let sys_present = path_present(&system_dst);
+    let usr_present = path_present(&user_dst);
+    let sys_fresh = is_valid_bundle(&system_dst) && bundles_identical(src, &system_dst);
+    let usr_fresh = is_valid_bundle(&user_dst) && bundles_identical(src, &user_dst);
+
+    if (sys_fresh && !usr_present) || (usr_fresh && !sys_present) {
+        return Ok(None);
+    }
+
+    // Serialize concurrent syncs (e.g. reload/setup vs app startup autopilot) so rename races
+    // never trigger a spurious fallback copy.
+    let _lock = match crate::platform::open_private_lock(&cfg.config_dir.join("aegis/sync.lock")) {
+        Ok(f) => match f.try_lock() {
+            Ok(()) => Some(f),
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(_) => None,
+        },
+        Err(_) => None,
+    };
+
+    let sys_present = path_present(&system_dst);
+    let usr_present = path_present(&user_dst);
+    let sys_fresh = is_valid_bundle(&system_dst) && bundles_identical(src, &system_dst);
+    let usr_fresh = is_valid_bundle(&user_dst) && bundles_identical(src, &user_dst);
+
+    if sys_fresh {
+        if usr_present {
+            prune_duplicate_bundle(cfg, &user_dst, &system_dst);
         }
+        return Ok(None);
+    }
+    if usr_fresh && !sys_present {
+        return Ok(None);
     }
     if is_aegis_running(cfg) {
         return Ok(None);
     }
-    // Keep the user's chosen location when Aegis already lives in ~/Applications.
-    let targets: Vec<PathBuf> = if user_dst.exists() && !system_dst.exists() {
-        vec![user_dst]
-    } else {
-        vec![system_dst, user_dst]
-    };
-    let mut last_err = String::new();
-    for dst in targets {
-        match install_into(src, &dst) {
-            Ok(()) => return Ok(Some(dst)),
-            Err(e) => last_err = e,
+
+    let register = is_real_home(cfg);
+
+    if usr_present && !sys_present {
+        install_into(src, &user_dst, register)?;
+        return Ok(Some(user_dst));
+    }
+
+    if sys_present {
+        match install_into(src, &system_dst, register) {
+            Ok(()) => {
+                if usr_present {
+                    prune_duplicate_bundle(cfg, &user_dst, &system_dst);
+                }
+                return Ok(Some(system_dst));
+            }
+            Err(e) => {
+                // Never fall back to creating a second copy in ~/Applications while
+                // /Applications/Aegis.app still exists.
+                if usr_present && prune_duplicate_bundle(cfg, &system_dst, &user_dst) {
+                    if usr_fresh {
+                        return Ok(None);
+                    }
+                    install_into(src, &user_dst, register)?;
+                    return Ok(Some(user_dst));
+                }
+                return Err(e);
+            }
         }
     }
-    Err(last_err)
+
+    match install_into(src, &system_dst, register) {
+        Ok(()) => Ok(Some(system_dst)),
+        Err(sys_err) => {
+            if path_present(&system_dst) {
+                return Err(sys_err);
+            }
+            install_into(src, &user_dst, register).map(|()| Some(user_dst))
+        }
+    }
 }
 
 /// Every on-disk trace of the Aegis identity (WebKit stores are keyed by bundle id).
@@ -337,9 +434,11 @@ pub fn remove_aegis(cfg: &ShieldConfig) -> (Vec<String>, Vec<String>) {
     stop_running_aegis(cfg);
     let mut removed_app = false;
     for app in installed_app_candidates(cfg) {
-        if app.exists() {
-            lsregister(&["-u"], &app);
-            if fs::remove_dir_all(&app).is_ok() {
+        if path_present(&app) {
+            if is_real_home(cfg) {
+                lsregister(&["-u"], &app);
+            }
+            if remove_path(&app) {
                 removed_app = true;
             } else {
                 warnings.push(format!("未能移除 {}（请检查权限）", app.display()));
@@ -438,5 +537,88 @@ mod tests {
         assert!(paths.iter().any(|p| p.ends_with("Library/WebKit/com.local.claude.shield.aegis")));
         assert!(paths.iter().any(|p| p.ends_with("com.local.claude.shield.aegis.binarycookies")));
         assert!(paths.iter().any(|p| p.ends_with(".local/share/claude-shield")));
+    }
+
+    #[test]
+    fn sync_prunes_stale_user_duplicate_when_system_bundle_is_fresh() {
+        let root = crate::TestTempPath(temp_root("dedup-fresh"));
+        let cfg = ShieldConfig::from_home(root.join("home"));
+        let src = fake_bundle(&root.join("embedded"), "7.2.1", b"aegis-v721");
+        let [sys_dst, usr_dst] = installed_app_candidates(&cfg);
+        fake_bundle(sys_dst.parent().unwrap(), "7.2.1", b"aegis-v721");
+        fake_bundle(usr_dst.parent().unwrap(), "5.2.1", b"aegis-v521");
+
+        assert_eq!(sync_aegis_bundle(&cfg, &src).unwrap(), None);
+        assert!(sys_dst.exists());
+        assert!(!usr_dst.exists(), "stale ~/Applications/Aegis.app duplicate must be pruned");
+    }
+
+    #[test]
+    fn sync_updates_system_and_prunes_user_duplicate_when_both_exist() {
+        let root = crate::TestTempPath(temp_root("dedup-update"));
+        let cfg = ShieldConfig::from_home(root.join("home"));
+        let src = fake_bundle(&root.join("embedded"), "7.2.1", b"aegis-v721");
+        let [sys_dst, usr_dst] = installed_app_candidates(&cfg);
+        fake_bundle(sys_dst.parent().unwrap(), "5.2.0", b"aegis-v520");
+        fake_bundle(usr_dst.parent().unwrap(), "7.2.1", b"aegis-v721");
+
+        assert_eq!(sync_aegis_bundle(&cfg, &src).unwrap().as_deref(), Some(sys_dst.as_path()));
+        assert!(bundles_identical(&src, &sys_dst));
+        assert!(!usr_dst.exists(), "user duplicate must be removed once /Applications is updated");
+    }
+
+    #[test]
+    fn sync_never_creates_user_duplicate_when_system_replace_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::TestTempPath(temp_root("no-split-fallback"));
+        let cfg = ShieldConfig::from_home(root.join("home"));
+        let src = fake_bundle(&root.join("embedded"), "7.2.1", b"aegis-v721");
+        let [sys_dst, usr_dst] = installed_app_candidates(&cfg);
+        let sys_parent = sys_dst.parent().unwrap();
+        fake_bundle(sys_parent, "5.2.0", b"aegis-v520");
+
+        fs::set_permissions(sys_parent, fs::Permissions::from_mode(0o555)).unwrap();
+        let res = sync_aegis_bundle(&cfg, &src);
+        let _ = fs::set_permissions(sys_parent, fs::Permissions::from_mode(0o755));
+
+        assert!(res.is_err(), "failed replace on existing /Applications bundle must return Err");
+        assert!(sys_dst.exists());
+        assert!(!usr_dst.exists(), "must never create ~/Applications duplicate while /Applications exists");
+    }
+
+    #[test]
+    fn sync_falls_back_to_user_apps_only_on_fresh_install_and_updates_in_place() {
+        let root = crate::TestTempPath(temp_root("fresh-fallback"));
+        let cfg = ShieldConfig::from_home(root.join("home"));
+        let src_v1 = fake_bundle(&root.join("embedded-v1"), "7.2.1", b"aegis-v1");
+        let [sys_dst, usr_dst] = installed_app_candidates(&cfg);
+        let sys_parent = sys_dst.parent().unwrap();
+        fs::create_dir_all(sys_parent.parent().unwrap()).unwrap();
+        // Blocking file at .system-Applications guarantees create_dir_all fails even as root.
+        fs::write(sys_parent, b"blocked").unwrap();
+
+        assert_eq!(sync_aegis_bundle(&cfg, &src_v1).unwrap().as_deref(), Some(usr_dst.as_path()));
+        assert!(bundles_identical(&src_v1, &usr_dst));
+
+        // Even once /Applications becomes writable later, keep user's single location in place.
+        fs::remove_file(sys_parent).unwrap();
+        let src_v2 = fake_bundle(&root.join("embedded-v2"), "7.2.2", b"aegis-v2");
+        assert_eq!(sync_aegis_bundle(&cfg, &src_v2).unwrap().as_deref(), Some(usr_dst.as_path()));
+        assert!(bundles_identical(&src_v2, &usr_dst));
+        assert!(!sys_dst.exists(), "must not create a second copy in /Applications");
+    }
+
+    #[test]
+    fn sync_skips_when_lock_is_held_by_concurrent_sync() {
+        let root = crate::TestTempPath(temp_root("concurrent-lock"));
+        let cfg = ShieldConfig::from_home(root.join("home"));
+        let src = fake_bundle(&root.join("embedded"), "7.2.1", b"aegis-v721");
+        let [sys_dst, usr_dst] = installed_app_candidates(&cfg);
+        let lock = crate::platform::open_private_lock(&cfg.config_dir.join("aegis/sync.lock")).unwrap();
+        lock.try_lock().unwrap();
+
+        assert_eq!(sync_aegis_bundle(&cfg, &src).unwrap(), None);
+        assert!(!sys_dst.exists());
+        assert!(!usr_dst.exists());
     }
 }
