@@ -24,6 +24,8 @@ cargo test --manifest-path core/Cargo.toml --lib rapid_switch -- --nocapture
 2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本、补齐更新日志、运行检查、提交版本并推送分支和带注释的标签。预演可加 `--dry-run`，会在工作区留下版本改动。
 3. 查看 [发布工作流](../.github/workflows/release.yml)。双端打包和冒烟测试通过，且四个安装文件和两份摘要齐备后，草稿才会发布为最新正式版。
 
+若默认 macOS 构建机反复排队超时，在确认原任务已结束且版本仍为草稿后，使用 `gh workflow run release.yml --ref main -f release_tag=vX.Y.Z -f macos_image=macos-15`。备用环境使用 Apple Silicon 和 Xcode 26.3，按原标签重新构建并检查两端产物。
+
 ## 签名与公证
 
 未配置签名时，macOS 使用临时签名，Windows 产物未签名。配置后若签名或公证失败应停止发布。SHA-256 只校验文件与摘要的一致性。
