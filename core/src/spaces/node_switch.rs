@@ -1,7 +1,7 @@
 //! 同地区自动换节点 — policy half (pure, unit-tested): triggers, same-region filtering, ranking,
 //! rate limiting and the plan the Swift `MihomoNodeSwitcher` executes.
 //!
-//! NON-NEGOTIABLE PRINCIPLES (mirrored in AGENTS.md):
+//! NON-NEGOTIABLE PRINCIPLES:
 //! 1. SAME COUNTRY ONLY. One account's exit hopping between countries is itself a risk signal —
 //!    worse than a slightly slower node. A candidate whose country cannot be established from its
 //!    name or from verified history is NEVER chosen (fail closed).

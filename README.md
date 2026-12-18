@@ -27,7 +27,7 @@ Claude Desktop / Claude Code CLI / Aegis (WebKit · WebView2)
         ▼
   0ms Fail-Closed 本地闸门 (默认 127.0.0.1:17897 · 冲突自动避让 · 漂移即 TCP RST)
         │
-        ├──▶ 用户本地上游端口 (:7897) ──▶ 实测一致出口
+        ├──▶ 用户本地上游端口 (自动发现 :7897 等) ──▶ 实测一致出口
         └──▶ macOS pf / Windows WFP 内核防旁路 ──▶ 放行前阻断全球 IPv6 / QUIC / WebRTC / 明文 DNS 旁路
 ```
 
@@ -35,7 +35,7 @@ Claude Desktop / Claude Code CLI / Aegis (WebKit · WebView2)
 
 | 模块 | 实现 | 说明 |
 |---|---|---|
-| **0ms Fail-Closed 出口闸门** | Rust Tokio 单线程反应堆 | 启动与唤醒前强制核验出口，单调代次防竞态；漂移或休眠切换时 `SO_LINGER(1,0)` 毫秒级断流，并支持本地端口冲突自动避让与无感自愈。 |
+| **0ms Fail-Closed 出口闸门** | Rust Tokio 单线程反应堆 | 启动与唤醒前强制核验出口，单调代次防竞态；漂移或休眠切换时 `SO_LINGER(1,0)` 毫秒级断流，并经 `watch` 推送通道 0ms 直推双端 UI 与自治热连接复核秒开秒接，支持本地端口冲突自动避让与无感自愈。 |
 | **内核级协议防旁路** | macOS `pf` / Windows WFP 服务 | 放行前阻断全局 IPv6、QUIC（UDP/443）、WebRTC STUN/TURN 与物理网卡 DoH/DNS 旁路；Windows 支持 TUN 网卡热变更自动对齐与崩溃自愈，一键无损还原。 |
 | **Aegis 独立沙箱浏览器** | WebKit (macOS) / WebView2 (Win) | 零 JS 注入原生隔离：时区/语言锁定、强制绑定闸门、iframe/弹窗/权限/本地端口防探测、隐私窗口无痕清理与按工作区物理隔离数据存储。 |
 | **多工作区与原子环境净尘** | Rust 原子事务 + 独立工作区 | 事务式空间切换与断电自动回滚、同地区劣化换节点与一键回切；环境重置严格收敛目录边界并保留 `CLAUDE.md` / `skills/` 等个人资产。 |
