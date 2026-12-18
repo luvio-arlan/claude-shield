@@ -351,9 +351,14 @@ fn make_status(
     }
 }
 
+fn anchor_is_v8_current(content: &str) -> bool {
+    content.contains("port { 53, 853 }") && content.contains("223.5.5.5") && content.contains("port { 3478, 5349 }")
+}
+
 fn compute_pf_guard_status() -> PfGuardStatus {
     let anchor_content = fs::read_to_string(PF_ANCHOR_PATH).ok();
     let anchor_file_exists = anchor_content.is_some();
+    let rules_outdated = anchor_content.as_deref().is_some_and(|c| !anchor_is_v8_current(c));
     let pf_conf_hooked = fs::read_to_string(PF_CONF_PATH)
         .map(|s| s.contains(PF_ANCHOR_NAME) && s.contains(BEGIN_MARKER))
         .unwrap_or(false);
@@ -371,7 +376,9 @@ fn compute_pf_guard_status() -> PfGuardStatus {
             } else {
                 None
             };
-            let note = if kernel_verified {
+            let note = if kernel_verified && rules_outdated {
+                format!("系统级防泄露运行中（{} 条旧版规则，建议重新启用以升级至 v8 DNS/DoH 阻断规则）", count)
+            } else if kernel_verified {
                 format!("系统级防泄露已验证生效（{} 条规则运行中）", count)
             } else if configured {
                 "规则文件已就绪，但系统防火墙尚未激活".to_string()
@@ -386,7 +393,11 @@ fn compute_pf_guard_status() -> PfGuardStatus {
         if let Some(ref content) = anchor_content {
             let expected_hash = anchor_content_hash(content);
             if let Some(receipt) = read_verified_receipt(&expected_hash) {
-                let note = format!("系统级防泄露已验证生效（{} 条规则 · 本次开机已校验）", receipt.active_rules_count);
+                let note = if rules_outdated {
+                    format!("系统级防泄露运行中（{} 条旧版规则 · 建议重新启用以升级至 v8 DNS/DoH 阻断规则）", receipt.active_rules_count)
+                } else {
+                    format!("系统级防泄露已验证生效（{} 条规则 · 本次开机已校验）", receipt.active_rules_count)
+                };
                 return make_status(anchor_file_exists, pf_conf_hooked, launch_daemon_installed, true, receipt.active_rules_count, receipt.loaded_rules, Some(receipt.verified_at), note);
             }
         }

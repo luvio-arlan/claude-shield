@@ -13,17 +13,20 @@ use crate::gate_net_watch::{
     BackendListenerIdentity, KernelEventPump,
 };
 use crate::gate_policy::GateMode;
+use crate::gate_sentinel::{
+    build_warm_direct_client, build_warm_proxy_client, fetch_trace, heartbeat_interval,
+    proxy_config_watch_paths, refresh_lease_async, ExitFingerprint, SentinelProbePool,
+    SentinelVerdict, DIRECT_SAFE_TRACE_URL,
+};
 use crate::mihomo_ctl::{self, Controller, MihomoControlState};
-use crate::probe::{is_valid_ip_str, parse_cf_trace, read_bounded_text, MAX_TRACE_BODY_BYTES};
 use crate::profiles::active_profile;
 use crate::proxy_gate::GateRuntime;
 use crate::purity_score::is_region_supported;
-use reqwest::{Client, Proxy};
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
 const RESTORE_VERIFY_TIMEOUT: Duration = Duration::from_millis(4500);
@@ -60,6 +63,14 @@ impl GateVerifierConfig {
             f()
         } else {
             snapshot_utun_ipv4()
+        }
+    }
+
+    fn snapshot_topology(&self) -> BTreeMap<String, Vec<Ipv4Addr>> {
+        if let Some(ref f) = self.utun_override {
+            f()
+        } else {
+            crate::pcb_watch::snapshot_network_topology_ipv4()
         }
     }
 }
@@ -203,80 +214,6 @@ fn capture_backend_snapshot(
     (info, listener)
 }
 
-fn build_proxy_verify_client(upstream_port: u16, timeout: Duration) -> Result<Client, reqwest::Error> {
-    let proxy_url = format!("http://127.0.0.1:{}", upstream_port);
-    let proxy = Proxy::all(&proxy_url)?.no_proxy(None);
-    Client::builder()
-        .proxy(proxy)
-        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-        .user_agent("curl/8.7.1")
-        .timeout(timeout)
-        .connect_timeout(timeout.min(Duration::from_secs(3)))
-        .tcp_nodelay(true)
-        .build()
-}
-
-fn build_direct_observe_client(timeout: Duration) -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .no_proxy()
-        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-        .user_agent("curl/8.7.1")
-        .timeout(timeout)
-        .connect_timeout(timeout.min(Duration::from_secs(2)))
-        .tcp_nodelay(true)
-        .build()
-}
-
-async fn fetch_trace_with_client(
-    client: &Client,
-    urls: &[&str],
-    deadline: std::time::Instant,
-) -> Option<(String, Option<String>, Option<String>)> {
-    for &url in urls {
-        let rem = deadline.saturating_duration_since(std::time::Instant::now());
-        if rem.is_zero() {
-            break;
-        }
-        let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(url).send()).await else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        let rem_body = deadline.saturating_duration_since(std::time::Instant::now());
-        let Ok(Some(body)) = tokio::time::timeout(
-            rem_body.max(Duration::from_millis(250)),
-            read_bounded_text(resp, MAX_TRACE_BODY_BYTES),
-        )
-        .await
-        else {
-            continue;
-        };
-        let trace = parse_cf_trace(&body);
-        if is_valid_ip_str(&trace.ip) {
-            return Some((trace.ip, trace.loc, trace.colo));
-        }
-        let plain = body.trim();
-        if is_valid_ip_str(plain) {
-            return Some((plain.to_string(), None, None));
-        }
-    }
-    None
-}
-
-async fn fetch_trace_for_verifier(
-    client: &Client,
-    override_url: Option<&str>,
-    default_urls: &[&str],
-    deadline: std::time::Instant,
-) -> Option<(String, Option<String>, Option<String>)> {
-    if let Some(url) = override_url {
-        fetch_trace_with_client(client, &[url], deadline).await
-    } else {
-        fetch_trace_with_client(client, default_urls, deadline).await
-    }
-}
-
 /// Mandatory live exit-IP check strictly through `127.0.0.1:<upstream_port>` before `gate_restore`.
 pub async fn verify_exit_for_restore(
     verifier: &GateVerifierConfig,
@@ -314,11 +251,11 @@ pub async fn verify_exit_for_restore(
         }
     }
 
-    let deadline = std::time::Instant::now() + RESTORE_VERIFY_TIMEOUT;
-    let Ok(client) = build_proxy_verify_client(upstream_port, RESTORE_VERIFY_TIMEOUT) else {
+    let deadline = Instant::now() + RESTORE_VERIFY_TIMEOUT;
+    let Ok(client) = build_warm_proxy_client(upstream_port, RESTORE_VERIFY_TIMEOUT) else {
         return fail("unknown_exit", None, Some(cfg.expected_ip), "无法初始化代理出口校验客户端，拒绝恢复放行".to_string());
     };
-    let probed = fetch_trace_for_verifier(
+    let probed = fetch_trace(
         &client,
         verifier.trace_url_override.as_deref(),
         &["https://claude.ai/cdn-cgi/trace", "https://claude.com/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace"],
@@ -341,19 +278,20 @@ pub async fn verify_exit_for_restore(
 }
 
 /// Best-effort post-cut observation of the real exit IP (always called AFTER 0ms TCP RST).
+/// Direct (no-proxy) fallback NEVER touches `claude.ai`, querying only `1.1.1.1`.
 pub async fn observe_exit_ip_after_trip(
     verifier: &GateVerifierConfig,
     upstream_port: u16,
 ) -> Option<String> {
-    let deadline = std::time::Instant::now() + POST_TRIP_OBSERVE_TIMEOUT;
-    let fallback_urls = ["https://claude.ai/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace"];
-    if let Ok(pc) = build_proxy_verify_client(upstream_port, Duration::from_millis(1000)) {
-        if let Some((ip, _, _)) = fetch_trace_for_verifier(&pc, verifier.trace_url_override.as_deref(), &fallback_urls, deadline).await {
+    let deadline = Instant::now() + POST_TRIP_OBSERVE_TIMEOUT;
+    let proxy_urls = ["https://claude.ai/cdn-cgi/trace", DIRECT_SAFE_TRACE_URL];
+    if let Ok(pc) = build_warm_proxy_client(upstream_port, Duration::from_millis(1000)) {
+        if let Some((ip, _, _)) = fetch_trace(&pc, verifier.trace_url_override.as_deref(), &proxy_urls, deadline).await {
             return Some(ip);
         }
     }
-    if let Ok(dc) = build_direct_observe_client(Duration::from_millis(900)) {
-        if let Some((ip, _, _)) = fetch_trace_for_verifier(&dc, verifier.trace_url_override.as_deref(), &fallback_urls, deadline).await {
+    if let Ok(dc) = build_warm_direct_client(Duration::from_millis(900)) {
+        if let Some((ip, _, _)) = fetch_trace(&dc, verifier.trace_url_override.as_deref(), &[DIRECT_SAFE_TRACE_URL], deadline).await {
             return Some(ip);
         }
     }
@@ -430,48 +368,25 @@ pub fn spawn_post_trip_audit(
     });
 }
 
-fn mihomo_vnode_watch_paths(cfg: &ShieldConfig) -> Vec<PathBuf> {
-    if !crate::aegis_install::is_real_home(cfg) {
-        return Vec::new();
-    }
-    let home = &cfg.home_dir;
-    let verge = home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev");
-    let candidates = [
-        verge.clone(),
-        verge.join("clash-verge.yaml"),
-        verge.join("verge.yaml"),
-        verge.join("cache.db"),
-        verge.join("config.yaml"),
-        home.join(".config/mihomo"),
-        home.join(".config/mihomo/config.yaml"),
-        home.join(".config/mihomo/cache.db"),
-        home.join(".config/clash"),
-        home.join(".config/clash/config.yaml"),
-    ];
-    candidates.into_iter().filter(|p| p.exists()).collect()
-}
-
 async fn tcp_port_reachable(port: u16) -> bool {
-    if port == 0 {
-        return false;
-    }
+    if port == 0 { return false; }
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    matches!(
-        tokio::time::timeout(BACKEND_TCP_PROBE_TIMEOUT, TcpStream::connect(addr)).await,
-        Ok(Ok(_))
-    )
+    matches!(tokio::time::timeout(BACKEND_TCP_PROBE_TIMEOUT, TcpStream::connect(addr)).await, Ok(Ok(_)))
 }
 
 struct OpenBaseline {
     upstream_port: u16,
     listener: Option<BackendListenerIdentity>,
     utun: BTreeMap<String, Vec<Ipv4Addr>>,
+    topology: BTreeMap<String, Vec<Ipv4Addr>>,
     mihomo: Option<MihomoBaseline>,
+    exit: Option<ExitFingerprint>,
+    last_sentinel_check: Instant,
 }
 
 async fn trip_from_supervisor(
     rt: &Arc<GateRuntime>, verifier: &Arc<GateVerifierConfig>, expected_seq: Option<u64>,
-    reason: &'static str, upstream_port: u16, backend: ProxyBackendInfo,
+    reason: &'static str, upstream_port: u16, backend: ProxyBackendInfo, known_observed: Option<String>,
 ) {
     if !rt.cut_checked(GateMode::TrippedDrift, Some(reason.to_string()), None, expected_seq, true).await.unwrap_or(false) {
         return;
@@ -481,25 +396,49 @@ async fn trip_from_supervisor(
         let cfg = v_cfg.fresh_config();
         cfg.is_ip_configured().then_some(cfg.expected_ip)
     }).await.ok().flatten();
-    let observed = observe_exit_ip_after_trip(verifier, upstream_port).await;
+    let observed = match known_observed {
+        Some(ip) => Some(ip),
+        None => observe_exit_ip_after_trip(verifier, upstream_port).await,
+    };
     rt.audit_ring().record_trip(Some(reason), observed, expected, Some(backend));
     rt.event_notify().notify_one();
 }
 
-type SupervisorSample = (Option<String>, BTreeMap<String, Vec<Ipv4Addr>>, Option<mihomo_ctl::MihomoControlState>, ProxyBackendInfo, Option<BackendListenerIdentity>);
+pub(crate) async fn trip_from_supervisor_pub(
+    rt: &Arc<GateRuntime>, verifier: &Arc<GateVerifierConfig>, expected_seq: Option<u64>,
+    reason: &'static str, upstream_port: u16, backend: ProxyBackendInfo,
+) {
+    trip_from_supervisor(rt, verifier, expected_seq, reason, upstream_port, backend, None).await;
+}
+
+struct SupervisorSample {
+    bound_group: Option<String>,
+    expected_ip: Option<String>,
+    utun: BTreeMap<String, Vec<Ipv4Addr>>,
+    topology: BTreeMap<String, Vec<Ipv4Addr>>,
+    mihomo: Option<mihomo_ctl::MihomoControlState>,
+    backend: ProxyBackendInfo,
+    listener: Option<BackendListenerIdentity>,
+}
 
 async fn sample_supervisor_state(verifier: &Arc<GateVerifierConfig>, upstream_port: u16, active_tunnels: usize) -> SupervisorSample {
     let (ctl_override, v_utun) = (verifier.mihomo_override.clone(), Arc::clone(verifier));
     tokio::task::spawn_blocking(move || {
         let cfg_snap = v_utun.fresh_config();
-        let (bg_snap, utun) = (active_profile(&cfg_snap).mihomo_group, v_utun.snapshot_utun());
+        let bg_snap = active_profile(&cfg_snap).mihomo_group;
+        let expected_ip = cfg_snap.is_ip_configured().then_some(cfg_snap.expected_ip.clone());
+        let utun = v_utun.snapshot_utun();
+        let topology = v_utun.snapshot_topology();
         let m = mihomo_ctl::fetch_control_state(&cfg_snap, ctl_override.as_ref(), active_tunnels > 0);
-        let (info, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
-        (bg_snap, utun, m, info, listener)
-    }).await.unwrap_or_else(|_| (None, BTreeMap::new(), None, port_only_backend(upstream_port, None), None))
+        let (backend, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
+        SupervisorSample { bound_group: bg_snap, expected_ip, utun, topology, mihomo: m, backend, listener }
+    }).await.unwrap_or_else(|_| SupervisorSample {
+        bound_group: None, expected_ip: None, utun: BTreeMap::new(), topology: BTreeMap::new(),
+        mihomo: None, backend: port_only_backend(upstream_port, None), listener: None,
+    })
 }
 
-/// Spawn the event-driven fail-closed supervisor inside `gate-daemon`.
+/// Spawn the event-driven, proxy-agnostic fail-closed supervisor inside `gate-daemon`.
 pub fn spawn_gate_supervisor(
     rt: Arc<GateRuntime>,
     verifier: Arc<GateVerifierConfig>,
@@ -510,12 +449,13 @@ pub fn spawn_gate_supervisor(
         let mut shutdown_rx = rt.subscribe_shutdown();
         let mut signal_rx = rt.subscribe_signal();
         let v_init = Arc::clone(&verifier);
-        let vnode_paths = tokio::task::spawn_blocking(move || mihomo_vnode_watch_paths(&v_init.fresh_config()))
+        let vnode_paths = tokio::task::spawn_blocking(move || proxy_config_watch_paths(&v_init.fresh_config()))
             .await
             .unwrap_or_default();
         let pump = KernelEventPump::start(Arc::clone(&wake), vnode_paths);
 
         let mut baseline: Option<OpenBaseline> = None;
+        let mut sentinel = SentinelProbePool::new(rt.fast_control().1);
 
         loop {
             if *shutdown_rx.borrow() { break; }
@@ -523,6 +463,7 @@ pub fn spawn_gate_supervisor(
             let (mode, upstream_port, _) = rt.fast_control();
             if !mode.is_open() {
                 baseline = None;
+                sentinel.reset();
                 if let Some(ref p) = pump { p.watch_pid(None); }
                 tokio::select! {
                     _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
@@ -532,30 +473,38 @@ pub fn spawn_gate_supervisor(
             }
 
             let active_tunnels = rt.status_brief().active_tunnels;
-            let (bound_group, cur_utun, mihomo_state, backend_info, cur_listener) =
-                sample_supervisor_state(&verifier, upstream_port, active_tunnels).await;
+            let sample = sample_supervisor_state(&verifier, upstream_port, active_tunnels).await;
 
-            if let Some(ref state) = mihomo_state {
+            if let Some(ref state) = sample.mihomo {
                 let prev_m = baseline.as_ref().and_then(|b| b.mihomo.as_ref());
-                if let Some(reason) = check_mihomo_violation(state, bound_group.as_deref(), prev_m) {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, backend_info).await;
+                if let Some(reason) = check_mihomo_violation(state, sample.bound_group.as_deref(), prev_m) {
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, sample.backend, None).await;
                     baseline = None;
+                    sentinel.reset();
                     continue;
                 }
             }
 
-            if let Some(ref prev) = baseline {
+            if let Some(ref mut prev) = baseline {
                 if prev.upstream_port != upstream_port {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, backend_info).await;
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, sample.backend, None).await;
                     baseline = None;
+                    sentinel.reset();
                     continue;
                 }
-                if cur_utun != prev.utun {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "utun_changed", upstream_port, backend_info).await;
+                if sample.utun != prev.utun {
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "utun_changed", upstream_port, sample.backend, None).await;
                     baseline = None;
+                    sentinel.reset();
                     continue;
                 }
-                let backend_broken = match (&prev.listener, &cur_listener) {
+                if sample.topology != prev.topology {
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "network_changed", upstream_port, sample.backend, None).await;
+                    baseline = None;
+                    sentinel.reset();
+                    continue;
+                }
+                let backend_broken = match (&prev.listener, &sample.listener) {
                     (Some(a), Some(b)) => {
                         if a != b { true }
                         else if a.socket_id == 0 { !tcp_port_reachable(upstream_port).await }
@@ -565,30 +514,73 @@ pub fn spawn_gate_supervisor(
                     (None, _) => !tcp_port_reachable(upstream_port).await,
                 };
                 if backend_broken {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, backend_info).await;
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, sample.backend, None).await;
                     baseline = None;
+                    sentinel.reset();
                     continue;
+                }
+
+                // Autonomous proxy-agnostic live exit-IP + transit-hop + TUN-leak heartbeat.
+                let cadence = heartbeat_interval(poll_interval, active_tunnels, rt.anomaly().has_recent_claude_activity());
+                let due = rt.anomaly().take_reverify_requested()
+                    || prev.exit.is_none()
+                    || prev.last_sentinel_check.elapsed() >= cadence;
+                if due {
+                    if let Some(ref exp_ip) = sample.expected_ip {
+                        let has_tun = !sample.utun.is_empty();
+                        let prev_exit = prev.exit.clone();
+                        let probe_verdict = tokio::select! {
+                            biased;
+                            _ = shutdown_rx.changed() => { if *shutdown_rx.borrow() { break; } None }
+                            _ = signal_rx.changed() => None,
+                            _ = wake.notified() => { rt.anomaly().request_reverify(); None }
+                            v = sentinel.verify_live(&verifier, upstream_port, exp_ip, has_tun, prev_exit.as_ref()) => Some(v),
+                        };
+                        match probe_verdict {
+                            Some(SentinelVerdict::Ok { loc, colo, fingerprint, .. }) => {
+                                prev.exit = Some(fingerprint);
+                                prev.last_sentinel_check = Instant::now();
+                                refresh_lease_async(&verifier, loc, colo).await;
+                            }
+                            Some(SentinelVerdict::Trip { reason, observed_ip }) => {
+                                trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, sample.backend, observed_ip).await;
+                                baseline = None;
+                                sentinel.reset();
+                                continue;
+                            }
+                            None => continue,
+                        }
+                    }
                 }
             } else {
-                let reachable = cur_listener.as_ref().is_some_and(|l| l.socket_id != 0)
+                let reachable = sample.listener.as_ref().is_some_and(|l| l.socket_id != 0)
                     || tcp_port_reachable(upstream_port).await;
                 if !reachable {
-                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, backend_info).await;
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, sample.backend, None).await;
                     baseline = None;
+                    sentinel.reset();
                     continue;
                 }
-                if let Some(ref p) = pump { p.watch_pid(cur_listener.as_ref().map(|l| l.pid)); }
-                let mihomo_base = mihomo_state.as_ref().map(|s| MihomoBaseline {
+                if let Some(ref p) = pump { p.watch_pid(sample.listener.as_ref().map(|l| l.pid)); }
+                let mihomo_base = sample.mihomo.as_ref().map(|s| MihomoBaseline {
                     mode: s.mode.to_owned(),
-                    chain: active_mihomo_chain(s, bound_group.as_deref()),
+                    chain: active_mihomo_chain(s, sample.bound_group.as_deref()),
                 });
-                baseline = Some(OpenBaseline { upstream_port, listener: cur_listener, utun: cur_utun, mihomo: mihomo_base });
+                baseline = Some(OpenBaseline {
+                    upstream_port,
+                    listener: sample.listener,
+                    utun: sample.utun,
+                    topology: sample.topology,
+                    mihomo: mihomo_base,
+                    exit: None,
+                    last_sentinel_check: Instant::now(),
+                });
             }
 
             tokio::select! {
                 _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
                 _ = signal_rx.changed() => {}
-                _ = wake.notified() => {}
+                _ = wake.notified() => { rt.anomaly().request_reverify(); }
                 _ = tokio::time::sleep(poll_interval) => {}
             }
         }
@@ -638,7 +630,7 @@ pub async fn trip_on_backend_connect_loss(rt: &Arc<GateRuntime>, upstream_port: 
         return;
     }
     let backend = port_only_backend(upstream_port, None);
-    trip_from_supervisor(rt, &v, Some(open_seq), "backend_restart", upstream_port, backend).await;
+    trip_from_supervisor(rt, &v, Some(open_seq), "backend_restart", upstream_port, backend, None).await;
 }
 
 /// Enforce mandatory proxy-port exit IP verification and execute `"open"` / `"resume"` / `"open_auto"`.
@@ -695,6 +687,14 @@ pub async fn verify_before_ipc_open(
     if is_auto && mode == GateMode::Paused {
         return Err("断线保护当前处于暂停或已切换状态，未自动恢复".to_string());
     }
+    if is_auto {
+        if let Some(rem) = rt.flap_guard().auto_reopen_cooldown_remaining() {
+            return Err(format!(
+                "检测到短时间内频繁切节点或网络抖动，已锁定自动放行（剩余 {}s，稳定后自动恢复或手动确认恢复）",
+                rem.as_secs().max(1)
+            ));
+        }
+    }
     let start_seq = rt.current_mode_seq();
     let v_port = Arc::clone(&verifier);
     let fresh_port = tokio::task::spawn_blocking(move || v_port.fresh_config().proxy_port)
@@ -708,6 +708,9 @@ pub async fn verify_before_ipc_open(
         Ok(verified) => {
             if rt.current_mode_seq() != start_seq {
                 return Err("出口校验期间保护状态已变化，已中止恢复放行".to_string());
+            }
+            if !is_auto {
+                rt.flap_guard().clear_cooldown();
             }
             Ok(Some((start_seq, target_port, verifier, verified)))
         }

@@ -76,6 +76,19 @@ fn clean_home_scores_zero_and_env_audit_never_leaks_secret_values() {
 }
 
 #[test]
+fn claude_json_backup_paths_catches_bak_and_backup_variants() {
+    let cfg = temp_cfg("bak");
+    must_write(&cfg.home_dir.join(".claude.json.backup.123"), b"{}");
+    must_write(&cfg.home_dir.join(".claude.json.clearpath.bak"), b"{}");
+    must_write(&cfg.home_dir.join(".claude.json.bak"), b"{}");
+    must_write(&cfg.home_dir.join(".unrelated.bak"), b"{}");
+    let found = claude_json_backup_paths(&cfg.home_dir);
+    let names: Vec<String> = found.iter().filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from)).collect();
+    assert_eq!(names, vec![".claude.json.backup.123", ".claude.json.bak", ".claude.json.clearpath.bak"]);
+    let _ = fs::remove_dir_all(&cfg.home_dir);
+}
+
+#[test]
 fn scanner_detects_desktop_cli_aegis_and_preservable_assets() {
     let cfg = temp_cfg("dirty");
     let desk = desktop_dir_for_profile(&cfg, &active_profile(&cfg)).join("Network");

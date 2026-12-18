@@ -271,15 +271,18 @@ pub fn allowed_roots_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) 
     roots
 }
 
-/// Discover Claude Code `.claude.json.backup` / `.claude.json.backup.*` files in `dir`
-/// and its `backups/` subdirectory (where Claude Code stores rotating identity backups).
+/// Discover Claude Code `.claude.json.backup*` and third-party `.claude.json*.bak` backup files
+/// in `dir` and its `backups/` subdirectory (which retain old `userID` / `oauthAccount`).
 pub fn claude_json_backup_paths(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for search_dir in [dir.to_path_buf(), dir.join("backups")] {
         let Ok(rd) = fs::read_dir(&search_dir) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name == ".claude.json.backup" || name.starts_with(".claude.json.backup.") {
+            let is_backup = name == ".claude.json.backup"
+                || name.starts_with(".claude.json.backup.")
+                || (name.starts_with(".claude.json.") && name.ends_with(".bak"));
+            if is_backup {
                 found.push(e.path());
             }
         }

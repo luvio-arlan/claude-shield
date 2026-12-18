@@ -579,3 +579,165 @@ async fn remote_connect_eof_returns_502_without_tripping_live_gate() {
     let _ = srv.await;
     proxy_task.abort();
 }
+
+#[tokio::test]
+async fn proxy_agnostic_silent_exit_drift_trips_without_any_controller() {
+    let direct_ip = Arc::new(Mutex::new(DIRECT_ISP_IP.to_string()));
+    let proxy_ip = Arc::new(Mutex::new(EXPECTED_IP.to_string()));
+    let (trace_port, trace_task) = spawn_trace_server(Arc::clone(&direct_ip)).await;
+    let (proxy_port, proxy_stop, proxy_task) = spawn_mock_proxy(0, Arc::clone(&proxy_ip)).await;
+
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = tcp_listener.local_addr().unwrap().port();
+    let (cfg, _home) = temp_cfg("v8-drift", proxy_port, gate_port);
+    let sock_path = cfg.gate_socket_path();
+    let ipc_listener = ControlListener::bind(&sock_path).unwrap();
+
+    let rt = GateRuntime::new_for_config(&cfg);
+    let verifier = Arc::new(GateVerifierConfig {
+        home_dir: cfg.home_dir.clone(),
+        trace_url_override: Some(format!("http://127.0.0.1:{}/cdn-cgi/trace", trace_port)),
+        mihomo_override: None,
+        utun_override: Some(Arc::new(BTreeMap::new)),
+    });
+    rt.set_verifier(Arc::clone(&verifier));
+
+    let sup = spawn_gate_supervisor(Arc::clone(&rt), Arc::clone(&verifier), Duration::from_millis(40));
+    let rt_srv = Arc::clone(&rt);
+    let srv_sock = sock_path.clone();
+    let srv = tokio::spawn(async move {
+        run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &srv_sock, rt_srv).await;
+    });
+
+    assert_eq!(send_ipc_async(cfg.clone(), "open_auto", None).await.unwrap().mode, "open");
+    let mut tunnel = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
+    tunnel.write_all(b"CONNECT bridge.claudeusercontent.com:443 HTTP/1.1\r\nHost: bridge.claudeusercontent.com:443\r\n\r\n").await.unwrap();
+    let mut resp = [0u8; 256];
+    let n = tunnel.read(&mut resp).await.unwrap();
+    assert!(String::from_utf8_lossy(&resp[..n]).contains("200 Connection Established"));
+
+    // Silently change exit IP on the SAME proxy PID/socket with ZERO controller integration.
+    *proxy_ip.lock().unwrap() = DIRECT_ISP_IP.to_string();
+    assert!(wait_for_mode(&rt, "tripped_drift", Duration::from_secs(2)).await, "autonomous sentinel must trip without any proxy controller");
+    assert_eq!(rt.status_brief().reason.as_deref(), Some("ip_drift"));
+    assert!(wait_for_lease_revoked(&cfg, Duration::from_millis(500)).await);
+    let cut = tokio::time::timeout(Duration::from_millis(300), tunnel.read(&mut resp)).await;
+    assert!(matches!(cut, Ok(Ok(0)) | Ok(Err(_))), "live tunnel must be severed on silent exit drift");
+
+    rt.trigger_shutdown();
+    let _ = proxy_stop.send(());
+    let _ = tokio::join!(sup, srv, proxy_task);
+    trace_task.abort();
+}
+
+#[tokio::test]
+async fn upstream_disconnect_wave_on_claude_tunnels_trips_immediately() {
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy_listener.local_addr().unwrap().port();
+    let proxy_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = proxy_listener.accept().await else { break };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let Ok(n) = sock.read(&mut buf).await else { return };
+                if n == 0 { return; }
+                let head = String::from_utf8_lossy(&buf[..n]);
+                if head.starts_with("CONNECT ") {
+                    drop(sock); // Simulates proxy calling close_connections during node switch
+                    return;
+                }
+                let body = format!("ip={}\ncolo=LAX\nloc=US\n", EXPECTED_IP);
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = tcp_listener.local_addr().unwrap().port();
+    let (cfg, _home) = temp_cfg("v8-wave", proxy_port, gate_port);
+    let sock_path = cfg.gate_socket_path();
+    let ipc_listener = ControlListener::bind(&sock_path).unwrap();
+
+    let rt = GateRuntime::new_for_config(&cfg);
+    let verifier = Arc::new(GateVerifierConfig {
+        home_dir: cfg.home_dir.clone(),
+        trace_url_override: Some("http://claude.ai/cdn-cgi/trace".to_string()),
+        mihomo_override: None,
+        utun_override: Some(Arc::new(BTreeMap::new)),
+    });
+    rt.set_verifier(Arc::clone(&verifier));
+
+    let rt_srv = Arc::clone(&rt);
+    let srv_sock = sock_path.clone();
+    let srv = tokio::spawn(async move {
+        run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &srv_sock, rt_srv).await;
+    });
+
+    assert_eq!(send_ipc_async(cfg.clone(), "open_auto", None).await.unwrap().mode, "open");
+    let mut resp = [0u8; 256];
+    for host in ["bridge.claudeusercontent.com:443", "api.anthropic.com:443"] {
+        let mut c = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
+        let req = format!("CONNECT {host} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        c.write_all(req.as_bytes()).await.unwrap();
+        let n = c.read(&mut resp).await.unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).contains("502 Bad Gateway"));
+    }
+    assert_eq!(rt.status_brief().mode, "tripped_drift", "2nd Claude drop in 1.5s must trip fail-closed");
+    assert_eq!(rt.status_brief().reason.as_deref(), Some("upstream_wave_drop"));
+    assert!(wait_for_lease_revoked(&cfg, Duration::from_millis(500)).await);
+
+    let mut blocked = TcpStream::connect(("127.0.0.1", gate_port)).await.unwrap();
+    blocked.write_all(b"CONNECT claude.ai:443 HTTP/1.1\r\nHost: claude.ai:443\r\n\r\n").await.unwrap();
+    let n = blocked.read(&mut resp).await.unwrap();
+    assert!(String::from_utf8_lossy(&resp[..n]).contains("503 Service Unavailable"));
+
+    rt.trigger_shutdown();
+    let _ = srv.await;
+    proxy_task.abort();
+}
+
+#[tokio::test]
+async fn flap_guard_blocks_auto_reopen_after_three_rapid_protective_trips() {
+    let direct_ip = Arc::new(Mutex::new(DIRECT_ISP_IP.to_string()));
+    let proxy_ip = Arc::new(Mutex::new(EXPECTED_IP.to_string()));
+    let (trace_port, trace_task) = spawn_trace_server(Arc::clone(&direct_ip)).await;
+    let (proxy_port, proxy_stop, proxy_task) = spawn_mock_proxy(0, Arc::clone(&proxy_ip)).await;
+
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = tcp_listener.local_addr().unwrap().port();
+    let (cfg, _home) = temp_cfg("v8-flap", proxy_port, gate_port);
+    let sock_path = cfg.gate_socket_path();
+    let ipc_listener = ControlListener::bind(&sock_path).unwrap();
+
+    let rt = GateRuntime::new_for_config(&cfg);
+    let verifier = Arc::new(GateVerifierConfig {
+        home_dir: cfg.home_dir.clone(),
+        trace_url_override: Some(format!("http://127.0.0.1:{}/cdn-cgi/trace", trace_port)),
+        mihomo_override: None,
+        utun_override: Some(Arc::new(BTreeMap::new)),
+    });
+    rt.set_verifier(Arc::clone(&verifier));
+
+    let rt_srv = Arc::clone(&rt);
+    let srv_sock = sock_path.clone();
+    let srv = tokio::spawn(async move {
+        run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &srv_sock, rt_srv).await;
+    });
+
+    for reason in ["backend_restart", "transit_hop", "ip_drift"] {
+        assert_eq!(send_ipc_async(cfg.clone(), "open_auto", None).await.unwrap().mode, "open");
+        assert_eq!(send_ipc_async(cfg.clone(), "trip", Some(reason)).await.unwrap().mode, "tripped_drift");
+    }
+    let auto_err = send_ipc_async(cfg.clone(), "open_auto", None).await.unwrap_err();
+    assert!(auto_err.contains("锁定自动放行"), "3 rapid trips must latch open_auto: {auto_err}");
+    assert_eq!(rt.status_brief().mode, "tripped_drift");
+
+    // Explicit manual open still succeeds after live exit verification and clears cooldown.
+    assert_eq!(send_ipc_async(cfg.clone(), "open", None).await.unwrap().mode, "open");
+
+    rt.trigger_shutdown();
+    let _ = proxy_stop.send(());
+    let _ = tokio::join!(srv, proxy_task);
+    trace_task.abort();
+}

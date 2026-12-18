@@ -206,6 +206,9 @@ final class MihomoEventMonitor: @unchecked Sendable {
                 ("\(home)/.config/mihomo/cache.db", 0.15),
                 ("\(home)/.config/clash", 0.20),
                 ("\(home)/.config/clash/config.yaml", 0.15),
+                ("\(home)/.config/clearpath", 0.20),
+                ("\(home)/.config/clearpath/settings.json", 0.15),
+                ("\(home)/.config/clearpath/profiles", 0.15),
             ]
 
             for (targetPath, debounce) in watchCandidates {

@@ -167,6 +167,10 @@ mod macos {
         path.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("unknown").to_string()
     }
 
+    pub(crate) fn process_basename_for_pid(pid: i32) -> String {
+        process_basename(pid)
+    }
+
     pub fn pid_identity(pid: u32) -> Option<(u64, u64, String)> {
         let mut buf = [0u8; PROC_BSDINFO_SIZE];
         let rc = unsafe {
@@ -280,6 +284,10 @@ mod macos {
         static LAST_LISTENER: AtomicU64 = AtomicU64::new(0);
         if port == 0 {
             return None;
+        }
+        if let Some(hit) = crate::pcb_watch::find_tcp_listener_via_pcblist_n(port) {
+            LAST_LISTENER.store(((port as u64) << 32) | (hit.pid as u64), Ordering::Relaxed);
+            return Some(hit);
         }
         let mut matcher = |pid: i32, lport: u16, _fport: u16, state: i32, socket_id: u64| {
             if lport == port && state == TSI_S_LISTEN {
@@ -570,7 +578,7 @@ mod macos {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::active_ipv4_interfaces;
+pub(crate) use macos::{active_ipv4_interfaces, process_basename_for_pid};
 #[cfg(target_os = "macos")]
 pub use macos::{
     find_tcp_listener_process, lookup_tcp_client_process, pid_identity, snapshot_utun_ipv4,

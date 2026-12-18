@@ -205,6 +205,20 @@ def _check_split_egress_and_backend_errors(probe_rs: str, errors: list[str]) -> 
             "Match only local loopback connect failures (`无法连接上游代理` / `上游代理连接超时`) in `is_local_backend_connect_error` and wake `supervisor_wake().notify_one()` on CONNECT EOF.",
         ))
 
+    pcb_rs = read_prod(core_file("pcb_watch.rs"))
+    sen_rs = read_prod(core_file("gate_sentinel.rs"))
+    v8_ok = (
+        has_all(pcb_rs, "net.inet.tcp.pcblist_n", "fn snapshot_network_topology_ipv4(")
+        and has_all(sen_rs, "struct UpstreamAnomalyTracker", "struct FlapGuard", "struct SentinelProbePool", "DIRECT_SAFE_TRACE_URL")
+        and has_all(sup_code, "snapshot_topology()", "SentinelVerdict::Trip", "auto_reopen_cooldown_remaining()", "DIRECT_SAFE_TRACE_URL")
+    )
+    if not v8_ok:
+        errors.append(fail(
+            "V8_PROXY_AGNOSTIC_SENTINEL",
+            "v8.0 proxy-agnostic kernel PCB/topology watch, autonomous exit sentinel, or anti-flap guard regressed.",
+            "Keep `pcb_watch.rs` (`net.inet.tcp.pcblist_n` + `snapshot_network_topology_ipv4`), `gate_sentinel.rs` (`UpstreamAnomalyTracker`, `FlapGuard`, `SentinelProbePool`, `DIRECT_SAFE_TRACE_URL`), and their wiring in `gate_supervisor.rs`.",
+        ))
+
 
 def _check_probe_budget_and_transient_ui_resilience(errors: list[str]) -> None:
     _check_probe_budgets_and_split_egress(errors)

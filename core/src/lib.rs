@@ -45,6 +45,10 @@ pub mod gate_supervisor;
 pub(crate) mod gate_watch;
 #[path = "gate/gate_policy.rs"]
 pub mod gate_policy;
+#[path = "gate/gate_sentinel.rs"]
+pub mod gate_sentinel;
+#[path = "gate/pcb_watch.rs"]
+pub mod pcb_watch;
 #[path = "runtime/guard.rs"]
 pub mod guard;
 #[path = "purity/http_single.rs"]

@@ -1,0 +1,241 @@
+//! Proxy-agnostic kernel TCP listener & network topology fingerprinting (v8.0).
+//!
+//! Uses unprivileged macOS `sysctl("net.inet.tcp.pcblist_n")` so root-owned proxy
+//! daemons (Clearpath, Clash Verge Service, Surge, sing-box, etc.) expose their exact
+//! PID and monotonic kernel `so_gencnt` in a single ~0.2ms syscall with zero forks.
+
+use crate::gate_net_watch::BackendListenerIdentity;
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use std::ffi::{c_char, c_void};
+    use std::ptr;
+
+    const XSO_SOCKET: u32 = 0x001;
+    const XSO_INPCB: u32 = 0x010;
+    const XSO_TCPCB: u32 = 0x020;
+    const TCPS_LISTEN: i32 = 1;
+
+    const OFF_XSO_SO: usize = 8;
+    const OFF_SO_LAST_PID: usize = 68;
+    const OFF_SO_GENCNT: usize = 76;
+    const MIN_XSOCKET_N_LEN: usize = 84;
+
+    const OFF_INP_FPORT: usize = 16;
+    const OFF_INP_LPORT: usize = 18;
+    const MIN_XINPCB_N_LEN: usize = 20;
+
+    const OFF_TCP_T_STATE: usize = 36;
+    const MIN_XTCPCB_N_LEN: usize = 40;
+
+    const MAX_PCBLIST_BYTES: usize = 32 * 1024 * 1024;
+
+    extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *mut c_void,
+            newlen: usize,
+        ) -> i32;
+    }
+
+    fn read_u16_be(buf: &[u8], off: usize) -> Option<u16> {
+        let s = buf.get(off..off + 2)?;
+        Some(u16::from_be_bytes([s[0], s[1]]))
+    }
+
+    fn read_u32_ne(buf: &[u8], off: usize) -> Option<u32> {
+        let s = buf.get(off..off + 4)?;
+        Some(u32::from_ne_bytes([s[0], s[1], s[2], s[3]]))
+    }
+
+    fn read_i32_ne(buf: &[u8], off: usize) -> Option<i32> {
+        let s = buf.get(off..off + 4)?;
+        Some(i32::from_ne_bytes([s[0], s[1], s[2], s[3]]))
+    }
+
+    fn read_u64_ne(buf: &[u8], off: usize) -> Option<u64> {
+        let s = buf.get(off..off + 8)?;
+        Some(u64::from_ne_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+    }
+
+    /// Parse raw `net.inet.tcp.pcblist_n` buffer for a `TCPS_LISTEN` socket on `port`.
+    /// Returns `(pid, socket_generation)` where `socket_generation` changes on any socket rebind.
+    pub(crate) fn parse_listener_from_pcblist_n(data: &[u8], port: u16) -> Option<(u32, u64)> {
+        if port == 0 || data.len() < 24 {
+            return None;
+        }
+        let xig_len = read_u32_ne(data, 0)? as usize;
+        if xig_len < 16 || xig_len >= data.len() {
+            return None;
+        }
+        let mut off = xig_len;
+        let mut cur_so: Option<(u32, u64)> = None;
+        let mut cur_inp: Option<(u16, u16)> = None;
+
+        while off + 8 <= data.len() {
+            let rlen = read_u32_ne(data, off)? as usize;
+            let rkind = read_u32_ne(data, off + 4)?;
+            if rlen < 8 || off.checked_add(rlen).is_none_or(|end| end > data.len()) {
+                break;
+            }
+            if rlen == xig_len && off + rlen == data.len() {
+                break;
+            }
+            let rec = &data[off..off + rlen];
+            match rkind {
+                XSO_SOCKET if rec.len() >= MIN_XSOCKET_N_LEN => {
+                    let pid = read_i32_ne(rec, OFF_SO_LAST_PID).unwrap_or(0);
+                    let gencnt = read_u64_ne(rec, OFF_SO_GENCNT).unwrap_or(0);
+                    let so_ptr = read_u64_ne(rec, OFF_XSO_SO).unwrap_or(0);
+                    let sock_id = if gencnt != 0 { gencnt } else { so_ptr };
+                    cur_so = (pid > 0).then_some((pid as u32, sock_id));
+                }
+                XSO_INPCB if rec.len() >= MIN_XINPCB_N_LEN => {
+                    let fport = read_u16_be(rec, OFF_INP_FPORT).unwrap_or(u16::MAX);
+                    let lport = read_u16_be(rec, OFF_INP_LPORT).unwrap_or(0);
+                    cur_inp = Some((fport, lport));
+                }
+                XSO_TCPCB if rec.len() >= MIN_XTCPCB_N_LEN => {
+                    let t_state = read_i32_ne(rec, OFF_TCP_T_STATE).unwrap_or(-1);
+                    if t_state == TCPS_LISTEN {
+                        if let (Some((pid, sock_id)), Some((0, lport))) = (cur_so, cur_inp) {
+                            if lport == port {
+                                return Some((pid, sock_id));
+                            }
+                        }
+                    }
+                    cur_so = None;
+                    cur_inp = None;
+                }
+                _ => {}
+            }
+            let aligned = (rlen.checked_add(7)?) & !7;
+            off = off.checked_add(aligned)?;
+        }
+        None
+    }
+
+    pub fn find_tcp_listener_via_pcblist_n(port: u16) -> Option<BackendListenerIdentity> {
+        if port == 0 {
+            return None;
+        }
+        let mut needed: usize = 0;
+        let rc = unsafe {
+            sysctlbyname(
+                c"net.inet.tcp.pcblist_n".as_ptr(),
+                ptr::null_mut(),
+                &mut needed,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 || needed == 0 || needed > MAX_PCBLIST_BYTES {
+            return None;
+        }
+        let cap = needed.saturating_add(64 * 1024).min(MAX_PCBLIST_BYTES);
+        let mut buf = vec![0u8; cap];
+        let mut actual = buf.len();
+        let rc2 = unsafe {
+            sysctlbyname(
+                c"net.inet.tcp.pcblist_n".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                &mut actual,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if rc2 != 0 || actual == 0 {
+            return None;
+        }
+        let (pid, socket_id) = parse_listener_from_pcblist_n(&buf[..actual.min(buf.len())], port)?;
+        let (sec, usec, process) = crate::gate_net_watch::pid_identity(pid)
+            .unwrap_or_else(|| (0, 0, crate::gate_net_watch::process_basename_for_pid(pid as i32)));
+        Some(BackendListenerIdentity {
+            pid,
+            process,
+            start_tvsec: sec,
+            start_tvusec: usec,
+            socket_id,
+        })
+    }
+
+    pub fn snapshot_network_topology_ipv4() -> BTreeMap<String, Vec<Ipv4Addr>> {
+        let mut out: BTreeMap<String, Vec<Ipv4Addr>> = BTreeMap::new();
+        for (name, ip) in crate::gate_net_watch::active_ipv4_interfaces() {
+            if name.starts_with("lo") || ip.is_loopback() {
+                continue;
+            }
+            let entry = out.entry(name).or_default();
+            if !entry.contains(&ip) {
+                entry.push(ip);
+            }
+        }
+        for ips in out.values_mut() {
+            ips.sort();
+        }
+        out
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use macos::{find_tcp_listener_via_pcblist_n, snapshot_network_topology_ipv4};
+
+#[cfg(not(target_os = "macos"))]
+pub fn find_tcp_listener_via_pcblist_n(_port: u16) -> Option<BackendListenerIdentity> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn snapshot_network_topology_ipv4() -> BTreeMap<String, Vec<Ipv4Addr>> {
+    crate::gate_net_watch::snapshot_utun_ipv4()
+}
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod tests {
+    use super::macos::parse_listener_from_pcblist_n;
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn pcblist_n_finds_live_listener_and_detects_rebind_generation() {
+        let l1 = TcpListener::bind("127.0.0.1:0").expect("bind 1");
+        let port1 = l1.local_addr().expect("addr 1").port();
+        let id1 = find_tcp_listener_via_pcblist_n(port1).expect("pcblist_n listener 1");
+        assert_eq!(id1.pid, std::process::id());
+        assert_ne!(id1.socket_id, 0);
+        assert!(!id1.process.is_empty());
+
+        let l2 = TcpListener::bind("127.0.0.1:0").expect("bind 2");
+        let port2 = l2.local_addr().expect("addr 2").port();
+        let id2 = find_tcp_listener_via_pcblist_n(port2).expect("pcblist_n listener 2");
+        assert_eq!(id2.pid, std::process::id());
+        assert_ne!(id2.socket_id, id1.socket_id, "distinct listeners must yield distinct kernel generations");
+        drop(l1);
+        drop(l2);
+    }
+
+    #[test]
+    fn pcblist_n_parser_rejects_malformed_or_truncated_buffers() {
+        assert!(parse_listener_from_pcblist_n(&[], 7897).is_none());
+        assert!(parse_listener_from_pcblist_n(&[0u8; 32], 7897).is_none());
+        let mut bad = vec![0u8; 64];
+        bad[0..4].copy_from_slice(&24u32.to_ne_bytes());
+        bad[24..28].copy_from_slice(&4u32.to_ne_bytes()); // rlen < 8
+        assert!(parse_listener_from_pcblist_n(&bad, 7897).is_none());
+    }
+
+    #[test]
+    fn topology_snapshot_excludes_loopback() {
+        let topo = snapshot_network_topology_ipv4();
+        assert!(!topo.contains_key("lo0"));
+        for ips in topo.values() {
+            assert!(ips.iter().all(|ip| !ip.is_loopback()));
+        }
+    }
+}

@@ -1,5 +1,5 @@
 use crate::config::ShieldConfig;
-use crate::http_single::{await_first_reply, http_request_body_len, read_http_head, relay_until_cut, single_request_payload, FirstReply, HttpHead};
+use crate::http_single::{await_first_reply, http_request_body_len, read_http_head, relay_until_cut, single_request_payload, FirstReply, HttpHead, RelayOutcome};
 use crate::gate_ipc::{
     enable_tcp_keepalive, GateControlRequest, GateControlResponse, ModePersistWorker,
     ProxyGateStatus,
@@ -69,6 +69,8 @@ pub struct GateRuntime {
     audit_ring: Arc<crate::gate_audit::GateAuditRing>,
     verifier: RwLock<Option<Arc<crate::gate_supervisor::GateVerifierConfig>>>,
     peer_lookup_sem: Arc<Semaphore>,
+    anomaly: crate::gate_sentinel::UpstreamAnomalyTracker,
+    flap_guard: crate::gate_sentinel::FlapGuard,
 }
 
 impl GateRuntime {
@@ -122,6 +124,8 @@ impl GateRuntime {
             audit_ring: Arc::new(crate::gate_audit::GateAuditRing::new()),
             verifier: RwLock::new(None),
             peer_lookup_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_PEER_LOOKUPS)),
+            anomaly: crate::gate_sentinel::UpstreamAnomalyTracker::new(),
+            flap_guard: crate::gate_sentinel::FlapGuard::new(),
         })
     }
 
@@ -136,6 +140,8 @@ impl GateRuntime {
     pub(crate) fn current_mode_seq(&self) -> u64 { self.mode_seq.load(Ordering::Acquire) }
     pub(crate) fn supervisor_wake(&self) -> Arc<Notify> { Arc::clone(&self.supervisor_wake) }
     pub(crate) fn peer_lookup_sem(&self) -> &Arc<Semaphore> { &self.peer_lookup_sem }
+    pub(crate) fn anomaly(&self) -> &crate::gate_sentinel::UpstreamAnomalyTracker { &self.anomaly }
+    pub(crate) fn flap_guard(&self) -> &crate::gate_sentinel::FlapGuard { &self.flap_guard }
 
     #[inline]
     pub(crate) fn fast_control(&self) -> (GateMode, u16, bool) {
@@ -171,15 +177,11 @@ impl GateRuntime {
             g.clone_from(&stored_reason);
         }
         if let Some(ref path) = self.mode_state_path {
-            let boot = crate::pf_guard::current_boot_session_uuid();
-            let line = format_mode_state_line(&boot, mode, stored_reason.as_deref());
+            let line = format_mode_state_line(&crate::pf_guard::current_boot_session_uuid(), mode, stored_reason.as_deref());
             let _ = persist_mode_atomic(path, line.as_bytes());
-            if !mode.is_open() {
-                if let Some(dir) = path.parent() {
-                    let _ = crate::exit_lease::invalidate_verified_exit_lease_in_dir(dir);
-                }
-            }
+            if !mode.is_open() { if let Some(dir) = path.parent() { let _ = crate::exit_lease::invalidate_verified_exit_lease_in_dir(dir); } }
         }
+        if mode.is_open() { self.anomaly.reset(); } else if prev.is_open() { self.flap_guard.record_trip(stored_reason.as_deref()); }
         crate::shield_events::record_gate_transition(prev.is_open(), mode.is_open(), stored_reason.as_deref());
         self.event_notify.notify_one();
         self.bump_signal();
@@ -227,6 +229,7 @@ impl GateRuntime {
             self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
             let stored_reason = reason;
             if let Ok(mut g) = self.reason.write() { g.clone_from(&stored_reason); }
+            if prev.is_open() { self.flap_guard.record_trip(stored_reason.as_deref()); }
             crate::shield_events::record_gate_transition(prev.is_open(), false, stored_reason.as_deref());
             self.event_notify.notify_one();
             self.bump_signal();
@@ -274,6 +277,7 @@ impl GateRuntime {
         self.reload_policy(upstream_port, telemetry_block);
         let prev = self.update_ctrl(|_, up, tb| (GateMode::Open, up, tb));
         if let Ok(mut g) = self.reason.write() { *g = None; }
+        self.anomaly.reset();
         crate::shield_events::record_gate_transition(prev.is_open(), true, None);
         self.event_notify.notify_one();
         self.bump_signal();
@@ -370,14 +374,11 @@ impl GateRuntime {
 /// `health_probe`: a Claude-host tunnel whose node has not answered yet (`trailing` was empty).
 /// Its first reply is the cheapest, fastest node-health signal there is: real Claude traffic.
 async fn relay_with_zero_ms_cut(
-    rt: Arc<GateRuntime>,
-    mut client: TcpStream,
-    mut upstream: TcpStream,
-    mut cut_rx: watch::Receiver<u64>,
-    single_request_body: Option<u64>,
-    health_probe: bool,
+    rt: Arc<GateRuntime>, mut client: TcpStream, mut upstream: TcpStream, mut cut_rx: watch::Receiver<u64>,
+    single_request_body: Option<u64>, health_probe: bool, claude: bool,
 ) {
-    if !rt.fast_control().0.is_open() {
+    let (mode, upstream_port, _) = rt.fast_control();
+    if !mode.is_open() {
         abort_tcp_stream(client);
         abort_tcp_stream(upstream);
         return;
@@ -385,25 +386,42 @@ async fn relay_with_zero_ms_cut(
     if health_probe {
         let _probe_guard = crate::http_single::ActiveTunnelGuard::enter(&rt.active_tunnels);
         match await_first_reply(&mut client, &mut upstream, &mut cut_rx).await {
-            FirstReply::Answered => rt.note_upstream_ok(),
-            FirstReply::DiedSilent => return rt.note_upstream_error(),
-            FirstReply::Cut => {
-                abort_tcp_stream(client);
-                abort_tcp_stream(upstream);
+            FirstReply::Answered => { rt.note_upstream_ok(); if claude { rt.anomaly.mark_claude_activity(); } }
+            FirstReply::DiedSilent => {
+                rt.note_upstream_error();
+                if claude && rt.anomaly.record_upstream_anomaly(true) { crate::gate_sentinel::trip_on_upstream_wave(&rt, upstream_port).await; }
                 return;
             }
+            FirstReply::Cut => { abort_tcp_stream(client); abort_tcp_stream(upstream); return; }
             FirstReply::Unknown => {}
         }
     }
-    relay_until_cut(client, upstream, cut_rx, single_request_body, &rt.active_tunnels, COPY_BUF_SIZE).await;
+    let out = relay_until_cut(client, upstream, cut_rx, single_request_body, &rt.active_tunnels, COPY_BUF_SIZE).await;
+    if claude && matches!(out, RelayOutcome::UpstreamReset | RelayOutcome::UpstreamEarlyEof) && rt.fast_control().0.is_open() {
+        if rt.anomaly.record_upstream_anomaly(out == RelayOutcome::UpstreamReset) {
+            crate::gate_sentinel::trip_on_upstream_wave(&rt, upstream_port).await;
+        } else {
+            rt.supervisor_wake.notify_one();
+        }
+    }
+}
+
+async fn handle_upstream_dial_err(rt: &Arc<GateRuntime>, host: &str, port: u16, proto: &'static str, upstream_port: u16, err: &str) {
+    let local_err = crate::gate_supervisor::is_local_backend_connect_error(err);
+    if local_err && !is_claude_service_host(host) { rt.note_upstream_error(); }
+    rt.record_audit(host, port, proto, "upstream_error");
+    if local_err { crate::gate_supervisor::trip_on_backend_connect_loss(rt, upstream_port).await; }
+    else if err.contains("上游代理提前关闭连接") {
+        rt.supervisor_wake().notify_one();
+        if is_claude_service_host(host) && rt.anomaly.record_upstream_anomaly(false) {
+            crate::gate_sentinel::trip_on_upstream_wave(rt, upstream_port).await;
+        }
+    }
 }
 
 async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes: &[u8]) {
     let Some(HttpHead { bytes: head, end: header_end, method, target }) =
-        read_http_head(&mut client, first_bytes, MAX_HTTP_HEAD_BYTES, HTTP_HEAD_DEADLINE).await
-    else {
-        return;
-    };
+        read_http_head(&mut client, first_bytes, MAX_HTTP_HEAD_BYTES, HTTP_HEAD_DEADLINE).await else { return; };
     let head_str = String::from_utf8_lossy(&head[..header_end]);
 
     let (host, port) = extract_http_target_host_port(&method, &target, &head_str);
@@ -475,17 +493,11 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
                 rt.total_allowed.fetch_add(1, Ordering::Relaxed);
                 rt.record_audit(&host, port, "CONNECT", "allowed");
                 let claude = is_claude_service_host(&host);
-                if claude && !trailing.is_empty() {
-                    rt.note_upstream_ok(); // the node already answered inside the proxy's reply
-                }
-                relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty()).await;
+                if claude { rt.anomaly.mark_claude_activity(); if !trailing.is_empty() { rt.note_upstream_ok(); } }
+                relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty(), claude).await;
             }
             Some(Err(err)) => {
-                let local_err = crate::gate_supervisor::is_local_backend_connect_error(&err);
-                if local_err && !is_claude_service_host(&host) { rt.note_upstream_error(); }
-                rt.record_audit(&host, port, "CONNECT", "upstream_error");
-                if local_err { crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await; }
-                else if err.contains("上游代理提前关闭连接") { rt.supervisor_wake().notify_one(); }
+                handle_upstream_dial_err(&rt, &host, port, "CONNECT", upstream_port, &err).await;
                 write_error_reply(&mut client, b"HTTP/1.1 502 Bad Gateway\r\nX-Claude-Shield: upstream-unreachable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
             }
         }
@@ -529,17 +541,14 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         }
         rt.total_allowed.fetch_add(1, Ordering::Relaxed);
         rt.record_audit(&host, port, "HTTP", "allowed");
-        relay_with_zero_ms_cut(rt, client, upstream, cut_rx, Some(body_left), false).await;
+        relay_with_zero_ms_cut(rt, client, upstream, cut_rx, Some(body_left), false, false).await;
     }
 }
 
 async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes: &[u8]) {
     let deadline = Instant::now() + CLIENT_HANDSHAKE_TIMEOUT;
     let Some((host, port, client_trailing)) =
-        parse_socks5_connect_request(&mut client, first_bytes, deadline).await
-    else {
-        return;
-    };
+        parse_socks5_connect_request(&mut client, first_bytes, deadline).await else { return; };
 
     if !is_valid_proxy_host(&host) || is_self_loop_target(&host, port, rt.gate_port) {
         rt.record_audit(&host, port, "SOCKS5", "blocked_invalid");
@@ -588,25 +597,16 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
                 return;
             }
             if !client_trailing.is_empty() {
-                if let Err(cut) = write_all_or_cut(&mut upstream, &client_trailing, &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await {
-                    rt.finish_write_err(cut, client, upstream);
-                    return;
-                }
+                if let Err(cut) = write_all_or_cut(&mut upstream, &client_trailing, &mut cut_rx, UPSTREAM_CONNECT_TIMEOUT).await { rt.finish_write_err(cut, client, upstream); return; }
             }
             rt.total_allowed.fetch_add(1, Ordering::Relaxed);
             rt.record_audit(&host, port, "SOCKS5", "allowed");
             let claude = is_claude_service_host(&host);
-            if claude && !trailing.is_empty() {
-                rt.note_upstream_ok(); // the node already answered inside the proxy's reply
-            }
-            relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty()).await;
+            if claude { rt.anomaly.mark_claude_activity(); if !trailing.is_empty() { rt.note_upstream_ok(); } }
+            relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty(), claude).await;
         }
         Some(Err(err)) => {
-            let local_err = crate::gate_supervisor::is_local_backend_connect_error(&err);
-            if local_err && !is_claude_service_host(&host) { rt.note_upstream_error(); }
-            rt.record_audit(&host, port, "SOCKS5", "upstream_error");
-            if local_err { crate::gate_supervisor::trip_on_backend_connect_loss(&rt, upstream_port).await; }
-            else if err.contains("上游代理提前关闭连接") { rt.supervisor_wake().notify_one(); }
+            handle_upstream_dial_err(&rt, &host, port, "SOCKS5", upstream_port, &err).await;
             send_socks5_reply(&mut client, 0x04).await;
         }
     }

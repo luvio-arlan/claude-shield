@@ -111,6 +111,83 @@ impl Drop for ActiveTunnelGuard<'_> {
     }
 }
 
+/// Result of relaying a tunnel until completion, 0ms gate cut, or upstream disconnect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RelayOutcome {
+    Normal,
+    Cut,
+    UpstreamReset,
+    UpstreamEarlyEof,
+}
+
+fn is_reset_err(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(err.kind(), ConnectionReset | BrokenPipe | ConnectionAborted | UnexpectedEof)
+}
+
+async fn relay_bidirectional_classified(
+    client: &mut TcpStream,
+    upstream: &mut TcpStream,
+    buf: usize,
+) -> RelayOutcome {
+    let (mut cr, mut cw) = client.split();
+    let (mut ur, mut uw) = upstream.split();
+    let client_eof = std::sync::atomic::AtomicBool::new(false);
+    let c2u = async {
+        let mut tmp = vec![0u8; buf];
+        loop {
+            match cr.read(&mut tmp).await {
+                Ok(0) | Err(_) => {
+                    client_eof.store(true, Ordering::Release);
+                    let _ = uw.shutdown().await;
+                    return false;
+                }
+                Ok(n) => {
+                    if let Err(e) = uw.write_all(&tmp[..n]).await {
+                        return is_reset_err(&e);
+                    }
+                }
+            }
+        }
+    };
+    let u2c = async {
+        let mut tmp = vec![0u8; buf];
+        loop {
+            match ur.read(&mut tmp).await {
+                Ok(0) => {
+                    let _ = cw.shutdown().await;
+                    return if client_eof.load(Ordering::Acquire) {
+                        RelayOutcome::Normal
+                    } else {
+                        RelayOutcome::UpstreamEarlyEof
+                    };
+                }
+                Ok(n) => {
+                    if cw.write_all(&tmp[..n]).await.is_err() {
+                        client_eof.store(true, Ordering::Release);
+                        return RelayOutcome::Normal;
+                    }
+                }
+                Err(e) => {
+                    return if is_reset_err(&e) && !client_eof.load(Ordering::Acquire) {
+                        RelayOutcome::UpstreamReset
+                    } else {
+                        RelayOutcome::Normal
+                    };
+                }
+            }
+        }
+    };
+    let (u_write_reset, u_out) = tokio::join!(c2u, u2c);
+    if matches!(u_out, RelayOutcome::UpstreamReset | RelayOutcome::UpstreamEarlyEof) {
+        return u_out;
+    }
+    if u_write_reset && !client_eof.load(Ordering::Acquire) {
+        return RelayOutcome::UpstreamReset;
+    }
+    RelayOutcome::Normal
+}
+
 /// The shared tunnel body of both gates: relay until done or until the 0ms cut fires, then RST
 /// both sockets on a cut. `single_request_body` bounds plain HTTP to exactly one request.
 pub(crate) async fn relay_until_cut(
@@ -120,21 +197,26 @@ pub(crate) async fn relay_until_cut(
     single_request_body: Option<u64>,
     active: &AtomicUsize,
     buf: usize,
-) {
+) -> RelayOutcome {
     let _tunnel = ActiveTunnelGuard::enter(active);
-    let was_cut = if let Some(body) = single_request_body {
-        relay_single_http_request(&mut client, &mut upstream, body, &mut cut_rx, buf).await
+    let outcome = if let Some(body) = single_request_body {
+        if relay_single_http_request(&mut client, &mut upstream, body, &mut cut_rx, buf).await {
+            RelayOutcome::Cut
+        } else {
+            RelayOutcome::Normal
+        }
     } else {
         tokio::select! {
             biased;
-            _ = cut_rx.changed() => true,
-            _ = tokio::io::copy_bidirectional_with_sizes(&mut client, &mut upstream, buf, buf) => false,
+            _ = cut_rx.changed() => RelayOutcome::Cut,
+            out = relay_bidirectional_classified(&mut client, &mut upstream, buf) => out,
         }
     };
-    if was_cut {
+    if outcome == RelayOutcome::Cut {
         abort_tcp_stream(client);
         abort_tcp_stream(upstream);
     }
+    outcome
 }
 
 /// A dead node (the local proxy answered `200` before dialing it, then failed) closes the tunnel

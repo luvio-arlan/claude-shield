@@ -117,10 +117,11 @@ fn push_bounded(q: &mut VecDeque<ShieldEvent>, ev: ShieldEvent, cap: usize) {
 pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
     match reason.unwrap_or("") {
         "wake" | "system_sleep" => Some("wake"),
-        "drift" | "ip_drift" | "region_banned" | "route_changed" | "aegis_exit_check" => Some("drift"),
+        "drift" | "ip_drift" | "region_banned" | "route_changed" | "transit_hop"
+        | "tun_region_leak" | "aegis_exit_check" => Some("drift"),
         "direct_mode" => Some("direct_mode"),
-        "backend_restart" => Some("backend_restart"),
-        "utun_changed" => Some("utun_changed"),
+        "backend_restart" | "upstream_wave_drop" => Some("backend_restart"),
+        "utun_changed" | "network_changed" => Some("utun_changed"),
         "offline" | "upstream_down" | "tun_lost" => Some("offline"),
         // `exit_verifying`: trip-first hold while a just-changed route is re-verified (~1 RTT). Not an
         // incident by itself; if the probe confirms drift, the escalation below logs the real trip.

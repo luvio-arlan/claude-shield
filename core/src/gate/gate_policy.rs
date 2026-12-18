@@ -481,7 +481,9 @@ pub fn is_blocked_telemetry_host(raw_host: &str) -> bool {
 /// a proxy `REJECT` rule closes, or a dead site in Aegis, must never look like a dead exit).
 pub fn is_claude_service_host(raw_host: &str) -> bool {
     let host = raw_host.trim().trim_end_matches('.').to_ascii_lowercase();
-    ["claude.ai", "claude.com", "anthropic.com"].iter().any(|d| matches_domain(&host, d))
+    ["claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com", "clau.de"]
+        .iter()
+        .any(|d| matches_domain(&host, d))
 }
 
 /// Strictly validate a proxy target host (RFC 3986 reg-name / IPv4 / IPv6) to prevent
