@@ -2,6 +2,20 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v8.0.1] - 2026-12-18
+
+> **全代理兼容出口核验与身份空间交互优化版（macOS / Windows）**：彻底解除身份空间出口检测对 Clash / Mihomo 策略组的硬依赖，修复 macOS 编辑身份空间弹窗异常留白，并在双端控制台与编辑器内直接补齐空间删除入口。
+
+### 核心修复与优化
+
+- **全代理客户端通用出口核验（macOS / Windows）**：
+  - `space_exit::measure` 在本机不存在 Mihomo 控制器（如 Clearpath、Surge、sing-box、V2Ray、Shadowrocket 等通用本地代理）时，自动忽略空间里残留的历史策略组绑定，直接通过 `127.0.0.1:<端口>` + 系统 TUN + Claude Edge 完成三点出口核验。
+  - 统一扩展多代理常见本地端口自动发现列表（`7897 / 7890 / 7891 / 6152 / 10809 / 10808 / 1087 / 1080 / 2080 / 20171 / 7899 / 9910`）；端口未连通时自动扫描并提示本机正在监听的候补代理端口，同时补齐 macOS 下 Mihomo Party / FlClash / Sparkle / ClashX Meta 控制器配置路径发现。
+  - 双端「编辑身份空间」与「空间净尘」在通用代理模式下固定走端口模式，保存新测出的出口时自动清理旧的 Clash 节点绑定。
+- **编辑身份空间弹窗紧凑排版与可见删除入口（macOS / Windows）**：
+  - 修复 macOS `SpaceEditorSheet` 因 `.frame(maxHeight:)` 与 `PreferenceKey` 贪婪滚动导致的上下大片空白，改用 `ViewThatFits(in: .vertical)` + 外置垂直留白，弹窗高度严格贴合表单内容。
+  - 双端「身份空间」列表卡片、当前活动非主空间卡片以及「编辑身份空间」底栏均直接提供删除入口；编辑主空间时明确标示「主空间不可删除」，尝试删除当前使用中的非主空间时提供一键「切回主空间」引导。
+
 ## [v8.0.0] - 2026-12-18
 
 > **全代理无关·零信任网络哨兵大版本（macOS / Windows）**：彻底摆脱对特定代理客户端（Clash / Mihomo 控制器）的依赖，在内核 TCP PCB、全网卡拓扑、数据面断流波与自治出口心跳四个层面建立代理无关的 0ms 自动熔断与抗抖动保护。
