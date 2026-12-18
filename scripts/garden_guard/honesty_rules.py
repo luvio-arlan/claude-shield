@@ -49,15 +49,21 @@ def _check_core_and_aegis_honesty(errors: list[str]) -> None:
 
 
 def _check_purity_resilience_and_desktop_focus(errors: list[str]) -> None:
-    intel, score_rs, purity_rs = (read_text(core_file(f)) for f in ("purity_intel.rs", "purity_score.rs", "purity.rs"))
+    intel, score_rs, purity_rs, patrol_rs, mobile_rs = (
+        read_prod(core_file(f)) for f in ("purity_intel.rs", "purity_score.rs", "purity.rs", "patrol.rs", "mobile/probe_mobile.rs")
+    )
     vm_sw, net_sw = read_text(app_file("ShieldViewModel.swift")), read_text(app_file("ShieldNetworkState.swift"))
     vm_act = read_text(app_file("ShieldViewModelActions.swift"))
     focus_body = _strip_comments(vm_act[vm_act.find("func focusClaudeDesktop()"):vm_act.find("func evaluateLaunchGuardContext()")])
     guard_rs = read_text(core_file("guard.rs"))
     spawn_body = _strip_comments(guard_rs[guard_rs.find("pub fn spawn_hardened_claude_desktop"):])
+    no_ippure_exit_fallback = all(
+        not re.search(r'\b\w*ippure\w*[^\n;]*\.get\(\s*"ip"\s*\)', body)
+        for body in (_strip_comments(purity_rs), _strip_comments(mobile_rs))
+    )
     checks = (
-        ("PURITY_HALF_AWAKE_RESILIENCE", has_all(score_rs, 's.tun_ip == "无法连通"', "系统全局通道暂未连通"), "Score `claude_edge_match && !dual_channel_match && tun_ip == \"无法连通\"` as a warn capped below S, reserving -40 critical for confirmed IP mismatches."),
-        ("PURITY_HALF_AWAKE_RESILIENCE", all((has_all(purity_rs, "needs_partial_recovery(", "is_phase2_cacheable("), "fn is_phase2_cacheable(" in intel)), "Keep `needs_partial_recovery` retry in core/src/purity/purity.rs and `is_phase2_cacheable` (geo + multi-source fraud hits) in core/src/purity/purity_intel.rs."),
+        ("PURITY_HALF_AWAKE_RESILIENCE", has_all(score_rs, "fn classify_exit_channels(", "系统全局通道暂未连通", "Claude 边缘通道暂未连通") and "classify_exit_channels(" in patrol_rs, "Route both purity_score.rs and patrol.rs through `classify_exit_channels` so single-channel `无法连通` timeouts score -12 warn (capped below S) instead of -40 critical drift."),
+        ("PURITY_HALF_AWAKE_RESILIENCE", all((has_all(purity_rs, "needs_partial_recovery(", "is_phase2_cacheable(", "filter_ippure_for_exit("), "filter_ippure_for_exit(" in mobile_rs, no_ippure_exit_fallback, "fn is_phase2_cacheable(" in intel)), "Keep `needs_partial_recovery` retry, `is_phase2_cacheable`, and `filter_ippure_for_exit` in purity.rs & probe_mobile.rs; never fall back to `my.ippure.com` for `exit_ip` (split-egress transit IP poison)."),
         ("PURITY_WAKE_GRACE_AND_RECOVERY", has_all(vm_sw, "handleScheduledPurityTick()", "reconcileStalePurityIfNeeded(for:"), "Route `purityTimer` through `handleScheduledPurityTick()` and call `reconcileStalePurityIfNeeded(for:)` when live telemetry is safe."),
         ("PURITY_WAKE_GRACE_AND_RECOVERY", all((has_all(net_sw, "func handleScheduledPurityTick()", "needsRecoveryRefresh(against:"), "isInNetworkGrace" in net_sw[net_sw.find("func handleScheduledPurityTick()"):])), "Defer scheduled purity ticks while `!isPathSatisfied || isInNetworkGrace` and reconcile via `needsRecoveryRefresh(against:)` with rate limiting."),
         ("NO_LAUNCHSERVICES_VAULT_FOCUS", all(("openApplication(" not in focus_body, '"/usr/bin/open"' not in spawn_body, '"recent-apps"' in read_text(core_file("app_vault.rs")))), "Activate running Claude Desktop via NSRunningApplication PID only (never openApplication / /usr/bin/open -a) and clean both persistent-apps and recent-apps in app_vault.rs."),

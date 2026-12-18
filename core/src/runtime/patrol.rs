@@ -4,6 +4,7 @@ use crate::guard::{
     send_macos_notification, LocalDefenseAudit,
 };
 use crate::purity::{run_purity_audit, PurityReport};
+use crate::purity_score::{classify_exit_channels, ExitChannelState};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 
@@ -39,11 +40,21 @@ pub fn network_unmeasured(p: &PurityReport) -> bool {
     p.exit_ip == "无法连通" && p.claude_edge_ip == "无法连通"
 }
 
-/// True only when a reachable channel observed an IP different from the bound exit (or Claude's
-/// own proxy channel failed to verify). A timed-out TUN probe while Claude matches is unverified,
-/// not a confirmed IP drift.
+fn exit_state(p: &PurityReport, expected_ip: &str) -> ExitChannelState {
+    classify_exit_channels(
+        p.claude_edge_match,
+        p.dual_channel_match,
+        &p.claude_edge_ip,
+        &p.tun_ip,
+        expected_ip,
+    )
+}
+
+/// True only when a reachable channel observed an IP different from the bound exit (or proxy
+/// and TUN disagreed on reachable IPs). A single timed-out channel (`无法连通`) while the other
+/// channel matches the bound exit is unverified, never a confirmed IP drift.
 pub fn has_confirmed_exit_mismatch(p: &PurityReport) -> bool {
-    !p.claude_edge_match || (!p.dual_channel_match && p.tun_ip != "无法连通")
+    exit_state(p, &p.expected_ip) == ExitChannelState::ConfirmedMismatch
 }
 
 /// True when the 0ms gate was already closed either when the patrol began or when it ended
@@ -58,13 +69,14 @@ pub fn patrol_gate_was_closed(
             || (post.gate_running && post.gate_mode != "open"))
 }
 
-/// True when a patrol caught the Mac half-awake: Claude proxy channel matched the bound exit,
-/// while the direct/TUN channel was still settling (`无法连通`).
+/// True when a patrol caught a single-channel settle/timeout: one channel matched the bound exit,
+/// while the other channel was still settling (`无法连通`).
 pub fn is_half_awake_patrol(report: &PatrolReport) -> bool {
     !network_unmeasured(&report.purity)
-        && report.purity.claude_edge_match
-        && !report.purity.dual_channel_match
-        && report.purity.tun_ip == "无法连通"
+        && matches!(
+            exit_state(&report.purity, &report.purity.expected_ip),
+            ExitChannelState::TunUnreachable | ExitChannelState::ClaudeEdgeUnreachable
+        )
 }
 
 pub async fn run_daily_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool) -> PatrolReport {
@@ -110,13 +122,25 @@ pub fn network_alerts(purity: &PurityReport, expected_ip: &str) -> Vec<String> {
     } else if !country_known {
         alerts.push("没能确认出口所在的国家或地区".to_string());
     }
-    if has_confirmed_exit_mismatch(purity) {
-        alerts.push(format!(
-            "出口 IP 和绑定的不一致（Claude 看到 {} / 系统全局 {} / 应该是 {}）",
-            purity.claude_edge_ip, purity.tun_ip, expected_ip
-        ));
-    } else if !purity.dual_channel_match {
-        alerts.push("系统全局（TUN）通道暂时无法连通，未能核验全局出口".to_string());
+    let effective_expected = if expected_ip.is_empty() {
+        purity.expected_ip.as_str()
+    } else {
+        expected_ip
+    };
+    match exit_state(purity, effective_expected) {
+        ExitChannelState::VerifiedMatch | ExitChannelState::BothUnreachable => {}
+        ExitChannelState::ConfirmedMismatch => {
+            alerts.push(format!(
+                "出口 IP 和绑定的不一致（Claude 看到 {} / 系统全局 {} / 应该是 {}）",
+                purity.claude_edge_ip, purity.tun_ip, expected_ip
+            ));
+        }
+        ExitChannelState::TunUnreachable => {
+            alerts.push("系统全局（TUN）通道暂时无法连通，未能核验全局出口".to_string());
+        }
+        ExitChannelState::ClaudeEdgeUnreachable => {
+            alerts.push("代理访问 Claude 边缘节点暂时无法连通，未能核验 Claude 出口".to_string());
+        }
     }
     if purity.dns_ecs_leak {
         alerts.push("域名解析暴露了你的真实地区（EDNS ECS 泄露）".to_string());
@@ -458,6 +482,42 @@ mod tests {
         assert!(patrol_gate_was_closed(true, &pre, &post));
         pre.gate_mode = "open".into();
         assert!(!patrol_gate_was_closed(true, &pre, &post));
+
+        // Symmetric case: Claude edge unreachable while TUN matches bound exit is NOT confirmed drift
+        // (and triggers half-awake retry), whereas TUN drifting while Claude is unreachable IS confirmed.
+        assert!(!has_confirmed_exit_mismatch(&offline_report()));
+        let mut claude_down = offline_report();
+        claude_down.exit_ip = "192.220.61.94".into();
+        claude_down.expected_ip = "192.220.61.94".into();
+        claude_down.claude_edge_ip = "无法连通".into();
+        claude_down.claude_edge_match = false;
+        claude_down.tun_ip = "192.220.61.94".into();
+        claude_down.dual_channel_match = false;
+        claude_down.country_code = "US".into();
+        claude_down.region_supported = true;
+        assert!(!has_confirmed_exit_mismatch(&claude_down));
+        let cd_alerts = network_alerts(&claude_down, "192.220.61.94");
+        assert!(cd_alerts.iter().any(|a| a.contains("Claude 边缘节点暂时无法连通")), "{cd_alerts:?}");
+        assert!(cd_alerts.iter().all(|a| !a.contains("和绑定的不一致")), "{cd_alerts:?}");
+        let cd_report = PatrolReport {
+            timestamp: "2026-12-18 11:28:46".into(),
+            passed: false,
+            purity_score: 85,
+            grade: "A".into(),
+            alerts: cd_alerts,
+            auto_healed: vec![],
+            purity: claude_down.clone(),
+            defenses: pre.clone(),
+            status: "attention".into(),
+            unix_ts: 0,
+        };
+        assert!(is_half_awake_patrol(&cd_report));
+
+        let mut tun_drifted_claude_down = claude_down;
+        tun_drifted_claude_down.tun_ip = "156.59.149.33".into();
+        assert!(has_confirmed_exit_mismatch(&tun_drifted_claude_down));
+        let td_alerts = network_alerts(&tun_drifted_claude_down, "192.220.61.94");
+        assert!(td_alerts.iter().any(|a| a.contains("和绑定的不一致")), "{td_alerts:?}");
     }
 }
 

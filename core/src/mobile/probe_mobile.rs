@@ -13,7 +13,7 @@ use crate::probe::{
     probe_trace_channel,
 };
 use crate::purity::{fetch_json, fetch_phase2_intel, DnsProbeInfo, RiskFactor};
-use crate::purity_fields::{IntelView, IpGeo};
+use crate::purity_fields::{filter_ippure_for_exit, IntelView, IpGeo};
 use crate::purity_intel::{classify_ip_profile, fuse_fraud_scores};
 use crate::purity_score::{is_region_supported, timezones_match};
 use crate::risk_level::unknown_level;
@@ -395,18 +395,10 @@ pub async fn run_mobile_audit(
     let ipv6_fut = tokio::spawn(probe_ipv6_leak_mobile());
 
     let trace = probe_trace_channel(&client, "https://claude.ai/cdn-cgi/trace", false).await;
-    let ippure_val = ippure_fut.await.ok().flatten();
     let exit_ip = if trace.reachable && is_valid_ip_str(&trace.ip) {
         trace.ip.clone()
-    } else if let Some(ip) = ippure_val
-        .as_ref()
-        .and_then(|v| v.get("ip"))
-        .and_then(|x| x.as_str())
-        .map(str::trim)
-        .filter(|ip| is_valid_ip_str(ip))
-    {
-        ip.to_string()
     } else {
+        ippure_fut.abort();
         edns_fut.abort();
         api_lat_fut.abort();
         ipv6_fut.abort();
@@ -419,7 +411,9 @@ pub async fn run_mobile_audit(
     };
 
     let phase2 = fetch_phase2_intel(&client, &exit_ip).await;
-    let (edns_res, api_res, ipv6_res) = tokio::join!(edns_fut, api_lat_fut, ipv6_fut);
+    let (ippure_res, edns_res, api_res, ipv6_res) =
+        tokio::join!(ippure_fut, edns_fut, api_lat_fut, ipv6_fut);
+    let ippure_val = filter_ippure_for_exit(ippure_res.ok().flatten(), &exit_ip);
     let (dns_info, dns_ecs_leak) =
         edns_res.unwrap_or((DnsProbeInfo { ip: None, geo: None, leaked: false }, false));
     let api_latency_ms = api_res.ok().flatten();

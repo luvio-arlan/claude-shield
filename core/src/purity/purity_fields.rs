@@ -5,6 +5,33 @@
 use crate::purity_intel::{IpClassificationInput, ScamalyticsInfo};
 use serde_json::Value;
 
+/// True only when an IPPure payload explicitly reports the same IP as `exit_ip`.
+/// On split-egress residential nodes (`claude.ai` -> residential landing IP, `my.ippure.com` ->
+/// transit VPS IP), IPPure answers for the transit server and MUST be discarded so transit
+/// fraud/geo/hosting signals never pollute the exit report.
+pub(crate) fn ippure_matches_exit(val: &Value, exit_ip: &str) -> bool {
+    let Some(raw) = val.get("ip").and_then(Value::as_str).map(str::trim) else {
+        return false;
+    };
+    if raw.is_empty() {
+        return false;
+    }
+    if raw == exit_ip {
+        return true;
+    }
+    match (
+        raw.parse::<std::net::IpAddr>(),
+        exit_ip.parse::<std::net::IpAddr>(),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub(crate) fn filter_ippure_for_exit(val: Option<Value>, exit_ip: &str) -> Option<Value> {
+    val.filter(|v| ippure_matches_exit(v, exit_ip))
+}
+
 /// Borrowed view over one exit IP's provider responses. `ipapi` must already be filtered to
 /// `status == "success"`, `pc` is the ProxyCheck entry for the exit IP, `info` is IPinfo `data`.
 #[derive(Clone, Copy, Default)]
@@ -169,5 +196,20 @@ mod tests {
         assert!(c.ippure_res && c.ipquery_vpn && !c.pc_proxy);
         assert_eq!(view.ippure_fraud_score(), Some(12));
         assert!(!view.is_blacklisted());
+    }
+
+    #[test]
+    fn ippure_filter_discards_split_egress_transit_and_missing_ips() {
+        let same_v4 = json!({"ip": "192.220.61.94", "fraudScore": 12});
+        assert!(filter_ippure_for_exit(Some(same_v4), "192.220.61.94").is_some());
+
+        let same_v6 = json!({"ip": "2001:0db8::0001", "fraudScore": 12});
+        assert!(filter_ippure_for_exit(Some(same_v6), "2001:db8::1").is_some());
+
+        let transit_vps = json!({"ip": "38.59.240.230", "fraudScore": 52, "isResidential": false});
+        assert!(filter_ippure_for_exit(Some(transit_vps), "192.220.61.94").is_none());
+
+        let missing_ip = json!({"fraudScore": 52});
+        assert!(filter_ippure_for_exit(Some(missing_ip), "192.220.61.94").is_none());
     }
 }

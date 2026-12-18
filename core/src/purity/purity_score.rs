@@ -247,6 +247,43 @@ fn format_fraud_sources(s: &PuritySignals<'_>) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitChannelState {
+    VerifiedMatch,
+    TunUnreachable,
+    ClaudeEdgeUnreachable,
+    BothUnreachable,
+    ConfirmedMismatch,
+}
+
+/// Single source of truth for exit-channel verification shared by `purity_score` and `patrol`.
+/// Distinguishes a single-channel timeout (`无法连通` while the other channel matches the bound
+/// exit) from a confirmed IP drift/split-route so neither layer can falsely penalize or auto-kill.
+pub fn classify_exit_channels(
+    claude_edge_match: bool,
+    dual_channel_match: bool,
+    claude_edge_ip: &str,
+    tun_ip: &str,
+    expected_ip: &str,
+) -> ExitChannelState {
+    if claude_edge_match && dual_channel_match {
+        return ExitChannelState::VerifiedMatch;
+    }
+    if claude_edge_ip == "无法连通" && tun_ip == "无法连通" {
+        return ExitChannelState::BothUnreachable;
+    }
+    if claude_edge_match && !dual_channel_match && tun_ip == "无法连通" {
+        return ExitChannelState::TunUnreachable;
+    }
+    let tun_matches_expected = tun_ip != "无法连通"
+        && !tun_ip.is_empty()
+        && (expected_ip.is_empty() || expected_ip == "未配置" || tun_ip == expected_ip);
+    if !claude_edge_match && claude_edge_ip == "无法连通" && tun_matches_expected {
+        return ExitChannelState::ClaudeEdgeUnreachable;
+    }
+    ExitChannelState::ConfirmedMismatch
+}
+
 pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, String, Vec<RiskFactor>) {
     let mut score: i32 = 100;
     let mut factors: Vec<RiskFactor> = Vec::new();
@@ -268,35 +305,57 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
         });
     }
 
-    if s.claude_edge_match && !s.dual_channel_match && s.tun_ip == "无法连通" {
-        score = (score - 12).min(85);
-        factors.push(RiskFactor {
-            severity: "warn".to_string(),
-            title: "系统全局通道暂未连通".to_string(),
-            detail: format!(
-                "Claude 代理出口 {} 与设定一致，但系统直连/TUN 通道未回应，请检查代理软件 TUN 模式或稍后复检",
-                s.claude_edge_ip
-            ),
-            penalty: -12,
-        });
-    } else if !s.dual_channel_match || !s.claude_edge_match {
-        score -= 40;
-        factors.push(RiskFactor {
-            severity: "critical".to_string(),
-            title: "出口 IP 与设定不一致".to_string(),
-            detail: format!(
-                "Claude 看到的出口 {} · 系统网络出口 {} · 设定出口 {}",
-                s.claude_edge_ip, s.tun_ip, s.expected_ip
-            ),
-            penalty: -40,
-        });
-    } else {
-        factors.push(RiskFactor {
-            severity: "good".to_string(),
-            title: "出口与设定一致".to_string(),
-            detail: format!("代理、系统网络和 Claude 看到的都是同一个出口 {}", s.exit_ip),
-            penalty: 0,
-        });
+    match classify_exit_channels(
+        s.claude_edge_match,
+        s.dual_channel_match,
+        s.claude_edge_ip,
+        s.tun_ip,
+        s.expected_ip,
+    ) {
+        ExitChannelState::TunUnreachable => {
+            score = (score - 12).min(85);
+            factors.push(RiskFactor {
+                severity: "warn".to_string(),
+                title: "系统全局通道暂未连通".to_string(),
+                detail: format!(
+                    "Claude 代理出口 {} 与设定一致，但系统直连/TUN 通道未回应，请检查代理软件 TUN 模式或稍后复检",
+                    s.claude_edge_ip
+                ),
+                penalty: -12,
+            });
+        }
+        ExitChannelState::ClaudeEdgeUnreachable => {
+            score = (score - 12).min(85);
+            factors.push(RiskFactor {
+                severity: "warn".to_string(),
+                title: "Claude 边缘通道暂未连通".to_string(),
+                detail: format!(
+                    "系统全局出口 {} 与设定一致，但代理访问 Claude 边缘节点暂未回应，请检查节点连通性或稍后复检",
+                    s.tun_ip
+                ),
+                penalty: -12,
+            });
+        }
+        ExitChannelState::BothUnreachable | ExitChannelState::ConfirmedMismatch => {
+            score -= 40;
+            factors.push(RiskFactor {
+                severity: "critical".to_string(),
+                title: "出口 IP 与设定不一致".to_string(),
+                detail: format!(
+                    "Claude 看到的出口 {} · 系统网络出口 {} · 设定出口 {}",
+                    s.claude_edge_ip, s.tun_ip, s.expected_ip
+                ),
+                penalty: -40,
+            });
+        }
+        ExitChannelState::VerifiedMatch => {
+            factors.push(RiskFactor {
+                severity: "good".to_string(),
+                title: "出口与设定一致".to_string(),
+                detail: format!("代理、系统网络和 Claude 看到的都是同一个出口 {}", s.exit_ip),
+                penalty: 0,
+            });
+        }
     }
 
     let dns_verified = is_dns_verified(s.dns_proxy, s.dns_tun);
@@ -676,5 +735,53 @@ mod tests {
         assert_eq!(dr_score, 60);
         assert_eq!(dr_grade, "B");
         assert!(dr_factors.iter().any(|f| f.severity == "critical" && f.title == "出口 IP 与设定不一致" && f.penalty == -40));
+
+        // Claude edge unreachable while TUN matches bound exit: warn (-12, capped at 85/A),
+        // NEVER falsely penalize -40 as confirmed IP drift.
+        let mut claude_down = base_signals(&dns);
+        claude_down.claude_edge_ip = "无法连通";
+        claude_down.claude_edge_match = false;
+        claude_down.dual_channel_match = false;
+        let (cd_score, cd_grade, _, cd_factors) = evaluate_purity_score(&claude_down);
+        assert_eq!(cd_score, 85);
+        assert_eq!(cd_grade, "A");
+        assert!(cd_factors.iter().any(|f| f.severity == "warn" && f.title == "Claude 边缘通道暂未连通" && f.penalty == -12));
+        assert!(cd_factors.iter().all(|f| f.title != "出口 IP 与设定不一致"));
+
+        // Confirmed TUN drift while Claude edge is unreachable MUST still incur -40 critical.
+        let mut claude_down_tun_drift = claude_down;
+        claude_down_tun_drift.tun_ip = "156.59.149.33";
+        let (ctd_score, _, _, ctd_factors) = evaluate_purity_score(&claude_down_tun_drift);
+        assert_eq!(ctd_score, 60);
+        assert!(ctd_factors.iter().any(|f| f.severity == "critical" && f.title == "出口 IP 与设定不一致" && f.penalty == -40));
+
+        // Confirmed Claude drift while TUN is unreachable MUST still incur -40 critical.
+        let mut claude_drift_tun_down = base_signals(&dns);
+        claude_drift_tun_down.claude_edge_ip = "156.59.149.33";
+        claude_drift_tun_down.claude_edge_match = false;
+        claude_drift_tun_down.tun_ip = "无法连通";
+        claude_drift_tun_down.dual_channel_match = false;
+        let (cdt_score, _, _, cdt_factors) = evaluate_purity_score(&claude_drift_tun_down);
+        assert_eq!(cdt_score, 60);
+        assert!(cdt_factors.iter().any(|f| f.severity == "critical" && f.title == "出口 IP 与设定不一致" && f.penalty == -40));
+    }
+
+    #[test]
+    fn classify_exit_channels_truth_table_is_symmetric_and_strict() {
+        let e = "192.220.61.94";
+        let x = "156.59.149.33";
+        let u = "无法连通";
+        assert_eq!(classify_exit_channels(true, true, e, e, e), ExitChannelState::VerifiedMatch);
+        assert_eq!(classify_exit_channels(true, false, e, u, e), ExitChannelState::TunUnreachable);
+        assert_eq!(classify_exit_channels(false, false, u, e, e), ExitChannelState::ClaudeEdgeUnreachable);
+        assert_eq!(classify_exit_channels(false, false, u, e, ""), ExitChannelState::ClaudeEdgeUnreachable);
+        assert_eq!(classify_exit_channels(false, false, u, e, "未配置"), ExitChannelState::ClaudeEdgeUnreachable);
+        assert_eq!(classify_exit_channels(false, false, u, u, e), ExitChannelState::BothUnreachable);
+        assert_eq!(classify_exit_channels(false, false, x, e, e), ExitChannelState::ConfirmedMismatch);
+        assert_eq!(classify_exit_channels(true, false, e, x, e), ExitChannelState::ConfirmedMismatch);
+        assert_eq!(classify_exit_channels(false, false, x, x, e), ExitChannelState::ConfirmedMismatch);
+        assert_eq!(classify_exit_channels(false, false, u, x, e), ExitChannelState::ConfirmedMismatch);
+        assert_eq!(classify_exit_channels(false, false, x, u, e), ExitChannelState::ConfirmedMismatch);
+        assert_eq!(classify_exit_channels(true, false, e, x, ""), ExitChannelState::ConfirmedMismatch);
     }
 }
