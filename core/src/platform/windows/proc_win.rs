@@ -39,7 +39,7 @@ fn process_is_still_active(h: &Handle) -> bool {
     if unsafe { GetExitCodeProcess(h.0, &mut code) } == 0 {
         return true;
     }
-    code == STILL_ACTIVE
+    code == STILL_ACTIVE as u32
 }
 fn image(h: &Handle) -> Option<PathBuf> {
     let mut buf = vec![0; 32768];

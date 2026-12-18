@@ -357,7 +357,7 @@ fn desktop_pid_matches_space(cfg: &ShieldConfig, pid: u32, expected_dir: Option<
     if !dir_ok {
         return false;
     }
-    proc_win::env_lookup(pid, "TZ")
+    proc_win::env_lookup_first(pid, &["TZ"])
         .flatten()
-        .is_some_and(|tz| tz == cfg.target_tz)
+        .is_some_and(|(_, tz)| tz == cfg.target_tz)
 }
