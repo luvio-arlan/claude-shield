@@ -1,7 +1,7 @@
 {
   "name": "claude-shield-windows",
   "private": true,
-  "version": "7.2.2",
+  "version": "8.0.0",
   "type": "module",
   "packageManager": "pnpm@12.4.1",
   "engines": {
