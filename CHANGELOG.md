@@ -2,6 +2,23 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v8.0.0] - 2026-12-18
+
+> **全代理无关·零信任网络哨兵大版本（macOS / Windows）**：彻底摆脱对特定代理客户端（Clash / Mihomo 控制器）的依赖，在内核 TCP PCB、全网卡拓扑、数据面断流波与自治出口心跳四个层面建立代理无关的 0ms 自动熔断与抗抖动保护。
+
+### 核心能力升级
+
+- **内核级代理进程与套接字代际追踪（macOS 无 Root 感知）**：
+  - 新增 `core/src/gate/pcb_watch.rs`，通过非特权 `sysctl("net.inet.tcp.pcblist_n")` 单次系统调用直接识别任意用户态或 `root` 权限代理守护进程（含 Clearpath、Clash Verge Service、sing-box、Surge、自建隧道等）的真实 PID 与单调内核 `so_gencnt`，并挂载 `kqueue EVFILT_PROC NOTE_EXIT` 实现 0ms 进程重启与端口重绑熔断。
+  - 将网络拓扑基线从单一 `utun*` 扩展至全活动 IPv4 网卡拓扑快照（`en*` / `utun*` / VPN 接口），任意 Wi-Fi、子网或接口变更即触发 0ms `network_changed` 熔断与强制出口复核。
+- **代理无关数据面断流波检测 + 闸门自治出口哨兵 + 防抖熔断锁**：
+  - 新增 `core/src/gate/gate_sentinel.rs`：在数据面精确区分上游代理主动 RST / 1.5s 内多条 Claude 隧道同步断连（代理热重载或切换节点 `close_connections` 的通用特征）与客户端正常关闭，并将 `claudeusercontent.com` / `clau.de` 纳入核心服务域跟踪；命中异常波即 0ms 切流，阻止重连落到未校验节点。
+  - 闸门内置自治出口心跳哨兵（活跃会话 4s / 空闲 20s / 任意内核或上游唤醒 0ms 立即复核）：持续校验 Claude 边缘出口 IP、分流链路前端中转跳变（`transit_hop`，在不误伤稳定双跳的前提下捕获前端节点切换）与 TUN 地区一致；断流后直连观测改为仅访问 `1.1.1.1`，绝不在直连通道触碰 `claude.ai`。
+  - 新增 `FlapGuard` 抗抖动熔断锁：120 秒内连续触发 3 次及以上保护性熔断时自动锁定 30 秒后台自动放行（手动验证恢复可即时解除），防止高频切节点期间持续重连。
+- **防火墙规则陈旧检测与空间净尘覆盖补齐**：
+  - `pf_guard_status` 检测本机已加载的 `pf` 锚点规则是否缺失新版 DNS/DoH 阻断条目并主动提示升级。
+  - 空间净尘（`space_purify`）扩展清理 `.claude.json.*.bak` 第三方工具残留备份文件，并新增 `Clearpath` 配置目录的早期唤醒监听。
+
 ## [v7.2.2] - 2026-12-18
 
 > **macOS Aegis 图标去重与同步加固版**：修复 macOS 启动台与 Spotlight 中偶尔出现两个 `Aegis` 应用图标的问题，并在启动同步时自动清理历史残留副本。
