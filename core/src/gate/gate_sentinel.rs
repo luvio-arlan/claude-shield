@@ -508,8 +508,14 @@ pub(crate) async fn refresh_lease_async(
     .await;
 }
 
-const REVERIFY_BACKOFF_MS: &[u64] = &[450, 800, 1500, 3000, 6000];
-const WAKE_REVERIFY_SETTLE: Duration = Duration::from_millis(150);
+fn direct_tun_compatible(expected_ip: &str, direct_hit: Option<&(String, Option<String>, Option<String>)>) -> bool {
+    let Some((dip, dloc, _)) = direct_hit else { return true };
+    let region_ok = dloc.as_deref().map(is_region_supported).unwrap_or(true);
+    dip == expected_ip && region_ok
+}
+
+const REVERIFY_BACKOFF_MS: &[u64] = &[300, 500, 900, 1800, 3500];
+const WAKE_REVERIFY_SETTLE: Duration = Duration::from_millis(120);
 
 /// Autonomous warm-socket re-verification while the gate is closed after a transient/network/node trip.
 /// Returns `true` when the supervisor should break and exit on shutdown.
@@ -562,11 +568,21 @@ pub(crate) async fn wait_and_auto_reverify(
     }
     let target_port = if cur_port > 0 { cur_port } else { upstream_port };
     let warm = sentinel.proxy_client(target_port).cloned();
-    let verdict = tokio::select! {
+    let check_tun = verifier.trace_url_override.is_none() && !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
+    let direct_cli = check_tun.then(|| sentinel.direct_client().cloned()).flatten();
+    let probe_fut = async {
+        let proxy_fut = crate::gate_supervisor::verify_exit_for_restore_with_client(verifier, target_port, warm.as_ref());
+        let direct_fut = async {
+            let dc = direct_cli.as_ref()?;
+            fetch_trace(dc, None, &[DIRECT_SAFE_TRACE_URL], Instant::now() + TRANSIT_PROBE_TIMEOUT).await
+        };
+        tokio::join!(proxy_fut, direct_fut)
+    };
+    let (verdict, direct_hit) = tokio::select! {
         biased;
         _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
         _ = signal_rx.changed() => return false,
-        res = crate::gate_supervisor::verify_exit_for_restore_with_client(verifier, target_port, warm.as_ref()) => res,
+        pair = probe_fut => pair,
     };
     if rt.current_mode_seq() != closed_seq {
         *attempt = 0;
@@ -574,6 +590,15 @@ pub(crate) async fn wait_and_auto_reverify(
     }
     match verdict {
         Ok(verified) => {
+            if !direct_tun_compatible(&verified.expected_ip, direct_hit.as_ref()) {
+                // Wait until TUN matches proxy before reopening: avoids open->trip ping-pong & FlapGuard lockouts.
+                if let Some((dip, _, _)) = direct_hit { rt.set_observed_exit_ip_if_closed(Some(dip)); }
+                *attempt = (*attempt).saturating_add(1);
+                return false;
+            }
+            if direct_hit.is_none() && check_tun {
+                sentinel.direct_client = None;
+            }
             if rt.try_open_checked_async(Some(closed_seq), true, Some(target_port), None).await.unwrap_or(false) {
                 let (rt_c, v_c) = (std::sync::Arc::clone(rt), std::sync::Arc::clone(verifier));
                 let _ = tokio::task::spawn_blocking(move || {
@@ -625,5 +650,13 @@ mod tests {
         assert!(fg.record_trip_at(Some("upstream_wave_drop"), t0 + Duration::from_secs(25)));
         fg.clear_cooldown();
         assert!(fg.auto_reopen_cooldown_at(t0 + Duration::from_secs(26)).is_none());
+    }
+
+    #[test]
+    fn auto_reverify_blocks_premature_open_while_tun_differs() {
+        assert!(!direct_tun_compatible("192.220.61.94", Some(&("120.229.199.6".into(), Some("CN".into()), None))));
+        assert!(!direct_tun_compatible("192.220.61.94", Some(&("192.220.61.94".into(), Some("CN".into()), None))));
+        assert!(direct_tun_compatible("192.220.61.94", Some(&("192.220.61.94".into(), Some("US".into()), None))));
+        assert!(direct_tun_compatible("192.220.61.94", None));
     }
 }

@@ -135,7 +135,7 @@ extension ShieldViewModel {
 
         let gateActive = result.defenses.isGateRunning
         // Our own `exit_verifying` hold is not a verdict: confirmed drift must still trip on top of it.
-        let gateAlreadyClosed = gateActive && result.defenses.gateModeValue != "open" && !liveExit.heldGate
+        let gateAlreadyClosed = gateActive && (result.defenses.gateModeValue != "open" || gateStatus?.isClosedByGate == true) && !liveExit.heldGate
 
         if result.isConfirmedNetworkBreach {
             let reason: String
@@ -148,7 +148,7 @@ extension ShieldViewModel {
 
             if gateActive && !gateAlreadyClosed {
                 controlGateDaemon(
-                    action: "trip",
+                    action: "trip_if_open",
                     reason: result.regionBanned ? "region_banned" : "ip_drift",
                     toast: nil
                 )

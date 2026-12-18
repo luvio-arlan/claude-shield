@@ -105,9 +105,9 @@ extension ShieldViewModel {
         }
     }
 
-    /// Fast 1-click re-verification directly through `gate-daemon`'s warm socket (skips slow `.full` RTT benchmarks).
+    /// Explicit user click: verify live exit via `"open"` (bypasses & clears FlapGuard cooldown on success).
     func verifyAndReopenGateNow() {
-        controlGateDaemon(action: "open_auto", reason: nil)
+        controlGateDaemon(action: "open", reason: nil)
         refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
     }
 
@@ -164,6 +164,8 @@ extension ShieldViewModel {
             if status.isClosedByGate {
                 if prev?.isOpen == true { gateClosedAt = Date() }
                 if isRetryingTransientProbe { isRetryingTransientProbe = false }
+            } else if prev?.isOpen != true && status.isOpen {
+                gateOpenedAt = Date()
             }
             onStatusChange?(snapshot, purity)
             rescheduleTimer()

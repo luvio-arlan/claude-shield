@@ -117,6 +117,7 @@ final class ShieldViewModel: ObservableObject {
     var lastBreachNotificationAt: Date = .distantPast
     private(set) var lastRefreshAt: Date?
     var gateClosedAt = Date.distantPast // auto-reopen only trusts probes STARTED after the last close
+    var gateOpenedAt = Date.distantPast // breach trips never trust stale probes started before the last verified open
     private var configWatcherArmed = false
     private var claudeDirWatcherArmed = false
     private var currentTimerInterval: TimeInterval?
@@ -732,6 +733,11 @@ final class ShieldViewModel: ObservableObject {
         if MihomoNodeSwitcher.shared.isSwitching { return }
 
         if self.autoKillOnBreach {
+            // Drop stale network breach verdicts from probes started before `gate-daemon` verified & reopened.
+            if result.isConfirmedNetworkBreach && startedAt < self.gateOpenedAt && (self.gateStatus?.isOpen ?? false) {
+                self.refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
+                return
+            }
             self.handleUnsafeTelemetry(result)
         } else if self.isRetryingTransientProbe {
             self.isRetryingTransientProbe = false
