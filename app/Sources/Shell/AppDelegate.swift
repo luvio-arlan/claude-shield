@@ -384,6 +384,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return
             }
         }
+        if viewModel.isGateClosedByStatus && !snap.regionBanned && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
+            let copy = ShieldStatusPresentation.gateReasonCopy(viewModel.gateStatus?.reason)
+            let isPaused = (viewModel.gateStatus?.mode ?? snap.defenses.gateModeValue) == "paused"
+            let observed = viewModel.gateStatus?.displayObservedIP.map { "（实际 \($0)）" } ?? ""
+            let msg = isPaused
+                ? "已静默暂停 Claude 访问；确认节点后即可恢复"
+                : "\(copy.title)\(observed)，已 0ms 断开通道并持续自动核验，恢复后秒接"
+            let urgent = copy.isDrift || (snap.anyClaudeRunning && !isPaused)
+            updateStatusButton(
+                state: urgent ? .alert : .loading,
+                text: isPaused ? "已暂停保护" : copy.menuText,
+                baseKey: isPaused ? "paused-gate" : "cut-\(viewModel.gateStatus?.reason ?? "gate")",
+                latencyMs: nil,
+                hover: hoverModel(tone: urgent ? .danger : .warn, badge: isPaused ? "已暂停" : "已秒断", showDot: !isPaused, detail: msg, summary: msg)
+            )
+            return
+        }
         if snap.isSafe {
             // Always keep the menu bar locked to calibrated Anthropic API RTT (refreshed every ~55s
             // even while idle) — never silently substitute Cloudflare edge `proxy.latency_ms`, which

@@ -1,5 +1,31 @@
 import Foundation
 
+extension ProxyGateStatusModel {
+    var displayObservedIP: String? {
+        guard let ip = observed_exit_ip?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !ip.isEmpty, ip != "unreachable" else { return nil }
+        return ip
+    }
+}
+
+extension TelemetrySnapshot {
+    func replacingGate(running: Bool, mode: String) -> TelemetrySnapshot {
+        let d = defenses
+        return replacingDefenses(LocalDefenseModel(
+            oauth_locked: d.oauth_locked, original_hidden: d.original_hidden,
+            original_app_exposed: d.original_app_exposed, hide_original_enabled: d.hide_original_enabled,
+            sandbox_enabled: d.sandbox_enabled, telemetry_disabled: d.telemetry_disabled,
+            desktop_pid: d.desktop_pid, desktop_pids: d.desktop_pids,
+            desktop_proxy_bound: d.desktop_proxy_bound, desktop_bypass_locked: d.desktop_bypass_locked,
+            desktop_quic_disabled: d.desktop_quic_disabled, desktop_webrtc_locked: d.desktop_webrtc_locked,
+            active_cli_pids: d.active_cli_pids, unprotected_cli_pids: d.unprotected_cli_pids,
+            unprotected_cli_details: d.unprotected_cli_details, cli_ready: d.cli_ready,
+            login_item_enabled: d.login_item_enabled, daily_patrol_enabled: d.daily_patrol_enabled,
+            gate_running: running, gate_mode: mode, pf_guard_configured: d.pf_guard_configured, usage: d.usage
+        ))
+    }
+}
+
 struct LiveExitState: Equatable {
     var verifying = false
     var verifyStartedAt: Date = .distantPast
@@ -64,7 +90,12 @@ final class GateWatchPump: @unchecked Sendable {
 }
 
 extension ShieldViewModel {
-    var showsSafe: Bool { snapshot.isSafe && !liveExit.verifying }
+    var isGateClosedByStatus: Bool {
+        if let gate = gateStatus { return gate.isClosedByGate }
+        return snapshot.defenses.isGateRunning && snapshot.defenses.gateModeValue != "open"
+    }
+
+    var showsSafe: Bool { snapshot.isSafe && !liveExit.verifying && !isGateClosedByStatus }
 
     var isCalmSettling: Bool { networkPhase == .settling || liveExit.verifying || isRetryingTransientProbe }
 
@@ -72,6 +103,12 @@ extension ShieldViewModel {
         GateWatchPump.shared.start { [weak self] status in
             Task { @MainActor in self?.handleGatePush(status) }
         }
+    }
+
+    /// Fast 1-click re-verification directly through `gate-daemon`'s warm socket (skips slow `.full` RTT benchmarks).
+    func verifyAndReopenGateNow() {
+        controlGateDaemon(action: "open_auto", reason: nil)
+        refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
     }
 
     func beginExitVerification() {
@@ -115,10 +152,25 @@ extension ShieldViewModel {
 
     func handleGatePush(_ status: ProxyGateStatusModel) {
         let prev = gateStatus
+        let modeChanged = prev?.mode != status.mode || prev?.running != status.running
+        let observedChanged = prev?.observed_exit_ip != status.observed_exit_ip || prev?.reason != status.reason
         if status != prev { gateStatus = status }
+        // Sync defenses immediately on the same frame so menu bar / popover never stay green after a 0ms cut.
+        if snapshot.defenses.isGateRunning != status.running || snapshot.defenses.gateModeValue != status.mode {
+            snapshot = snapshot.replacingGate(running: status.running, mode: status.mode)
+        }
         guard !isSystemAsleep else { return }
-        if prev?.mode != status.mode || prev?.running != status.running {
-            auditDefensesImmediately() // ~1ms: the radar shows the real gate state right now
+        if modeChanged || observedChanged {
+            if status.isClosedByGate {
+                if prev?.isOpen == true { gateClosedAt = Date() }
+                if isRetryingTransientProbe { isRetryingTransientProbe = false }
+            }
+            onStatusChange?(snapshot, purity)
+            rescheduleTimer()
+            if modeChanged {
+                refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
+                return
+            }
         }
         let newErrors = (status.upstream_errors ?? 0) > (prev?.upstream_errors ?? 0)
         let recovered = (prev?.isUpstreamFailing ?? false) && !status.isUpstreamFailing

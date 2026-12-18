@@ -347,7 +347,13 @@ export function ShieldProvider({
       .catch(onSubError);
     void bridge
       .subscribe<ProxyGateStatus>("gate-updated", (gate) => {
-        if (active) setGateStatus(gate);
+        if (!active) return;
+        setGateStatus(gate);
+        setSnapshotState((current) =>
+          current.defenses.gate_running === gate.running && current.defenses.gate_mode === gate.mode
+            ? current
+            : { ...current, defenses: { ...current.defenses, gate_running: gate.running, gate_mode: gate.mode } },
+        );
       })
       .then(keep)
       .catch(onSubError);

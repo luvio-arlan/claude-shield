@@ -32,6 +32,7 @@ export function createMockBridge(): ShieldBridge {
     telemetry_block_enabled: true,
     daemon_pid: 12084,
     recent_audit: [],
+    observed_exit_ip: null,
   };
   let events: ShieldEvent[] = defaultEvents();
   let phoneSession: PhoneCheckSession = {

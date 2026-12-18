@@ -210,7 +210,15 @@ struct ShieldPopoverView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                             .layoutPriority(1)
-                        if let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
+                        if let obs = vm.gateStatus?.displayObservedIP,
+                           vm.isGateClosedByStatus, obs != vm.snapshot.expected_ip {
+                            Text(verbatim: "→ 实际 \(obs)")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundColor(accentColor)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(-1)
+                        } else if let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
                             let jitter = vm.snapshot.api_latency.jitter_ms
                             let jitterText = jitter.map { " ±\($0)" } ?? ""
                             Text(verbatim: "· API \(apiMs)ms\(jitterText)")
@@ -234,7 +242,26 @@ struct ShieldPopoverView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let p = vm.purity {
+                if vm.isGateClosedByStatus,
+                   let mode = vm.gateStatus?.mode, mode == "tripped_drift" || mode == "frozen_sleep" {
+                    Button {
+                        vm.verifyAndReopenGateNow()
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("立即核验")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundColor(accentColor)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(accentColor.opacity(isDark ? 0.16 : 0.10)))
+                        .overlay(Capsule().strokeBorder(accentColor.opacity(0.32), lineWidth: 0.7))
+                    }
+                    .buttonStyle(ShieldTonalPressStyle())
+                    .help("立即复核当前出口并秒恢复通道（无需等待完整测速）")
+                } else if let p = vm.purity {
                     let pc = purityColor(p.purity_score)
                     let pTone: ShieldTone = p.purity_score >= LaunchGuardContext.safePurityThreshold ? .good : (p.purity_score >= 60 ? .warn : .danger)
                     Button(action: {

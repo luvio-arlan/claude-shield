@@ -620,9 +620,15 @@ async fn proxy_agnostic_silent_exit_drift_trips_without_any_controller() {
     *proxy_ip.lock().unwrap() = DIRECT_ISP_IP.to_string();
     assert!(wait_for_mode(&rt, "tripped_drift", Duration::from_secs(2)).await, "autonomous sentinel must trip without any proxy controller");
     assert_eq!(rt.status_brief().reason.as_deref(), Some("ip_drift"));
+    assert_eq!(rt.status_brief().observed_exit_ip.as_deref(), Some(DIRECT_ISP_IP));
     assert!(wait_for_lease_revoked(&cfg, Duration::from_millis(500)).await);
     let cut = tokio::time::timeout(Duration::from_millis(300), tunnel.read(&mut resp)).await;
     assert!(matches!(cut, Ok(Ok(0)) | Ok(Err(_))), "live tunnel must be severed on silent exit drift");
+
+    // Restoring the valid exit IP reopens autonomously inside gate-daemon (zero external open_auto call).
+    *proxy_ip.lock().unwrap() = EXPECTED_IP.to_string();
+    assert!(wait_for_mode(&rt, "open", Duration::from_secs(3)).await, "gate must autonomously re-verify and reopen");
+    assert_eq!(rt.status_brief().observed_exit_ip, None);
 
     rt.trigger_shutdown();
     let _ = proxy_stop.send(());

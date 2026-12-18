@@ -56,6 +56,9 @@ pub struct ProxyGateStatus {
     pub upstream_failing: bool,
     #[serde(default)]
     pub core_version: Option<String>,
+    /// Latest exit IP observed during a trip or failed re-verify (cleared once the gate reopens).
+    #[serde(default)]
+    pub observed_exit_ip: Option<String>,
 }
 
 impl ProxyGateStatus {
@@ -76,6 +79,7 @@ impl ProxyGateStatus {
             upstream_errors: 0,
             upstream_failing: false,
             core_version: None,
+            observed_exit_ip: None,
         }
     }
 }

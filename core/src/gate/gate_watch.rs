@@ -37,6 +37,7 @@ where
     let mut rx = rt.subscribe_signal();
     let mut shutdown_rx = rt.subscribe_shutdown();
     let mut sink = [0u8; 64];
+    let mut coalesce_after = false;
     loop {
         if *shutdown_rx.borrow() {
             return;
@@ -53,6 +54,16 @@ where
         if !matches!(wrote, Ok(Ok(()))) {
             return;
         }
+        if coalesce_after {
+            tokio::time::sleep(WATCH_COALESCE).await;
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            if rx.has_changed().unwrap_or(false) {
+                continue;
+            }
+        }
+        coalesce_after = false;
         tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
@@ -63,7 +74,7 @@ where
                 if changed.is_err() {
                     return;
                 }
-                tokio::time::sleep(WATCH_COALESCE).await;
+                coalesce_after = true;
             }
             _ = tokio::time::sleep(WATCH_HEARTBEAT) => {}
             n = reader.read(&mut sink) => {

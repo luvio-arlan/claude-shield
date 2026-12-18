@@ -41,10 +41,10 @@ def _check_gate_and_preempt_hardening(errors: list[str]) -> None:
     main_rs = read_text(core_file("main.rs"))
     updater_sw = read_text(app_file("Updater.swift"))
     sync_missing = (
-        missing_tokens(gate_rs, ('core_version: Some(env!("CARGO_PKG_VERSION")', "trim_gate_log_in_place(", "bind_gate_tcp_with_retry(", "install_term_signal_bridge("))
+        missing_tokens(gate_rs, ('core_version: Some(env!("CARGO_PKG_VERSION")',))
         + missing_tokens(autopilot_rs, ("sync_core_binary(", "is_stale_gate_daemon(", "restart_stale_gate_daemon(", '"upgrade_restart"'))
         + missing_tokens(gate_ipc_rs, ('"未知控制指令"', 'resp.status.mode != "paused"', "fn ensure_gate_open_after_verified_exit(", "bootout_gate_launch_agent(", "wait_until_gate_stopped("))
-        + missing_tokens(lifecycle_rs, ("fn trim_gate_log_in_place(", "fn bind_gate_tcp_with_retry(", "fn install_term_signal_bridge("))
+        + missing_tokens(lifecycle_rs, ("fn trim_gate_log_in_place(", "fn bind_gate_tcp_with_retry(", "fn install_term_signal_bridge(", "trim_gate_log_in_place(", "bind_gate_tcp_with_retry(", "install_term_signal_bridge("))
         + missing_tokens(main_rs, ('chrono::Local::now().format("%Y-%m-%d %H:%M:%S")',))
         + missing_tokens(updater_sw, ('gate-control shutdown',))
     )

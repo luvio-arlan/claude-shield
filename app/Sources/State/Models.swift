@@ -501,8 +501,9 @@ struct ProxyGateStatusModel: Codable, Sendable, Equatable {
     let upstream_errors: UInt64?
     let upstream_failing: Bool?
     let core_version: String?
-
+    let observed_exit_ip: String?
     var isOpen: Bool { running && mode == "open" }
+    var isClosedByGate: Bool { running && mode != "open" }
     var isUpstreamFailing: Bool { upstream_failing ?? false }
 }
 

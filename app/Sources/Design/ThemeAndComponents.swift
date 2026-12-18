@@ -34,6 +34,19 @@ struct ShieldStatusPresentation: Equatable {
     func accentColor(in palette: ShieldPalette) -> Color {
         palette.color(for: tone)
     }
+    static func gateReasonCopy(_ reason: String?) -> (title: String, menuText: String, isDrift: Bool) {
+        switch reason {
+        case "ip_drift", "drift": return ("出口已变化", "出口已变", true)
+        case "transit_hop": return ("中转节点变化", "中转变化", true)
+        case "region_banned", "tun_region_leak": return ("出口地区受限", "地区受限", true)
+        case "upstream_wave_drop": return ("代理连接重连", "代理重连", false)
+        case "backend_restart": return ("代理已重启", "代理重启", false)
+        case "network_changed", "utun_changed", "tun_lost": return ("网络路由变化", "路由变化", false)
+        case "direct_mode": return ("代理直连已拦", "直连已拦", true)
+        case "offline", "upstream_down": return ("代理暂不可达", "代理断开", false)
+        default: return ("已秒断保护", "已暂停保护", false)
+        }
+    }
 }
 
 extension ShieldViewModel {
@@ -49,6 +62,18 @@ extension ShieldViewModel {
             return ShieldStatusPresentation(
                 tone: .good, title: "防护正常运行", heroTitle: "防护正常运行",
                 badge: "正常", dot: true
+            )
+        }
+        if isGateClosedByStatus && !snapshot.regionBanned && !snapshot.desktopUnprotected && !snapshot.hasUnprotectedCLI && !liveExit.verifying {
+            let copy = ShieldStatusPresentation.gateReasonCopy(gateStatus?.reason)
+            let isPaused = (gateStatus?.mode ?? snapshot.defenses.gateModeValue) == "paused"
+            let urgent = copy.isDrift || (snapshot.anyClaudeRunning && !isPaused)
+            return ShieldStatusPresentation(
+                tone: urgent ? .danger : .warn,
+                title: isPaused ? "已静默暂停访问" : copy.title,
+                heroTitle: isPaused ? "已静默暂停 Claude 访问" : "\(copy.title)，已保护通道",
+                badge: isPaused ? "已暂停" : "已秒断",
+                dot: !isPaused
             )
         }
         if isShowingCalmNetworkTransition {

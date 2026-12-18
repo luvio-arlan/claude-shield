@@ -135,6 +135,12 @@ pub fn is_protective_flap_reason(raw: Option<&str>) -> bool {
     )
 }
 
+/// Reasons eligible for autonomous warm-socket re-verification and instant reopen inside `gate-daemon`.
+/// Excludes explicit pauses, sleep, cold boot, purify completion, and corrupted state files.
+pub(crate) fn is_auto_reopen_eligible(raw: Option<&str>) -> bool {
+    is_protective_flap_reason(raw) || matches!(raw, Some("exit_verifying" | "network_unverified"))
+}
+
 /// Anti-flap circuit breaker: latches a 30s auto-reopen cooldown after 3+ protective trips in 120s.
 pub struct FlapGuard {
     state: Mutex<FlapState>,
@@ -246,7 +252,7 @@ impl SentinelProbePool {
         self.direct_client = None;
     }
 
-    fn proxy_client(&mut self, upstream_port: u16) -> Option<&Client> {
+    pub(crate) fn proxy_client(&mut self, upstream_port: u16) -> Option<&Client> {
         if self.proxy_port != upstream_port {
             self.proxy_port = upstream_port;
             self.proxy_client = None;
@@ -500,6 +506,91 @@ pub(crate) async fn refresh_lease_async(
         crate::exit_lease::record_verified_exit_lease(&v.fresh_config(), Some(cc.as_str()), colo.as_deref());
     })
     .await;
+}
+
+const REVERIFY_BACKOFF_MS: &[u64] = &[450, 800, 1500, 3000, 6000];
+const WAKE_REVERIFY_SETTLE: Duration = Duration::from_millis(150);
+
+/// Autonomous warm-socket re-verification while the gate is closed after a transient/network/node trip.
+/// Returns `true` when the supervisor should break and exit on shutdown.
+pub(crate) async fn wait_and_auto_reverify(
+    rt: &std::sync::Arc<crate::proxy_gate::GateRuntime>,
+    verifier: &std::sync::Arc<GateVerifierConfig>,
+    sentinel: &mut SentinelProbePool,
+    wake: &tokio::sync::Notify,
+    signal_rx: &mut tokio::sync::watch::Receiver<u64>,
+    shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
+    attempt: &mut usize,
+) -> bool {
+    let (mode, upstream_port, _) = rt.fast_control();
+    let reason = rt.current_reason();
+    let eligible = matches!(mode, crate::gate_policy::GateMode::TrippedDrift | crate::gate_policy::GateMode::FrozenSleep)
+        && is_auto_reopen_eligible(reason.as_deref());
+    if !eligible {
+        *attempt = 0;
+        tokio::select! {
+            _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
+            _ = signal_rx.changed() => return false,
+        }
+    }
+    let delay = match rt.flap_guard().auto_reopen_cooldown_remaining() {
+        Some(rem) => rem.min(FLAP_COOLDOWN),
+        None => Duration::from_millis(REVERIFY_BACKOFF_MS[(*attempt).min(REVERIFY_BACKOFF_MS.len() - 1)]),
+    };
+    let woken = tokio::select! {
+        _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
+        _ = signal_rx.changed() => return false,
+        _ = wake.notified() => true,
+        _ = tokio::time::sleep(delay) => false,
+    };
+    if woken {
+        *attempt = 0;
+        tokio::select! {
+            _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
+            _ = signal_rx.changed() => return false,
+            _ = tokio::time::sleep(WAKE_REVERIFY_SETTLE) => {}
+        }
+    }
+    if rt.flap_guard().auto_reopen_cooldown_remaining().is_some() {
+        return false;
+    }
+    let closed_seq = rt.current_mode_seq();
+    let (cur_mode, cur_port, _) = rt.fast_control();
+    if !matches!(cur_mode, crate::gate_policy::GateMode::TrippedDrift | crate::gate_policy::GateMode::FrozenSleep) {
+        *attempt = 0;
+        return false;
+    }
+    let target_port = if cur_port > 0 { cur_port } else { upstream_port };
+    let warm = sentinel.proxy_client(target_port).cloned();
+    let verdict = tokio::select! {
+        biased;
+        _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
+        _ = signal_rx.changed() => return false,
+        res = crate::gate_supervisor::verify_exit_for_restore_with_client(verifier, target_port, warm.as_ref()) => res,
+    };
+    if rt.current_mode_seq() != closed_seq {
+        *attempt = 0;
+        return false;
+    }
+    match verdict {
+        Ok(verified) => {
+            if rt.try_open_checked_async(Some(closed_seq), true, Some(target_port), None).await.unwrap_or(false) {
+                let (rt_c, v_c) = (std::sync::Arc::clone(rt), std::sync::Arc::clone(verifier));
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::gate_supervisor::commit_verified_restore(&rt_c, &v_c, verified, Some("auto_reverify"));
+                }).await;
+                *attempt = 0;
+            }
+        }
+        Err(fail) => {
+            if matches!(fail.reason, "offline" | "unknown_exit") {
+                sentinel.reset();
+            }
+            rt.set_observed_exit_ip_if_closed(fail.observed_exit_ip);
+            *attempt = (*attempt).saturating_add(1);
+        }
+    }
+    false
 }
 
 #[cfg(test)]

@@ -15,8 +15,8 @@ use crate::gate_net_watch::{
 use crate::gate_policy::GateMode;
 use crate::gate_sentinel::{
     build_warm_direct_client, build_warm_proxy_client, fetch_trace, heartbeat_interval,
-    proxy_config_watch_paths, refresh_lease_async, ExitFingerprint, SentinelProbePool,
-    SentinelVerdict, DIRECT_SAFE_TRACE_URL,
+    proxy_config_watch_paths, refresh_lease_async, wait_and_auto_reverify, ExitFingerprint,
+    SentinelProbePool, SentinelVerdict, DIRECT_SAFE_TRACE_URL,
 };
 use crate::mihomo_ctl::{self, Controller, MihomoControlState};
 use crate::profiles::active_profile;
@@ -215,9 +215,11 @@ fn capture_backend_snapshot(
 }
 
 /// Mandatory live exit-IP check strictly through `127.0.0.1:<upstream_port>` before `gate_restore`.
-pub async fn verify_exit_for_restore(
-    verifier: &GateVerifierConfig,
-    upstream_port: u16,
+pub async fn verify_exit_for_restore(verifier: &GateVerifierConfig, upstream_port: u16) -> Result<VerifiedExit, Box<ExitVerifyFailure>> {
+    verify_exit_for_restore_with_client(verifier, upstream_port, None).await
+}
+pub(crate) async fn verify_exit_for_restore_with_client(
+    verifier: &GateVerifierConfig, upstream_port: u16, warm_client: Option<&reqwest::Client>,
 ) -> Result<VerifiedExit, Box<ExitVerifyFailure>> {
     let cfg = verifier.fresh_config();
     let bound_group = active_profile(&cfg).mihomo_group;
@@ -252,11 +254,16 @@ pub async fn verify_exit_for_restore(
     }
 
     let deadline = Instant::now() + RESTORE_VERIFY_TIMEOUT;
-    let Ok(client) = build_warm_proxy_client(upstream_port, RESTORE_VERIFY_TIMEOUT) else {
-        return fail("unknown_exit", None, Some(cfg.expected_ip), "无法初始化代理出口校验客户端，拒绝恢复放行".to_string());
+    let built;
+    let client = match warm_client {
+        Some(c) => c,
+        None => match build_warm_proxy_client(upstream_port, RESTORE_VERIFY_TIMEOUT) {
+            Ok(c) => { built = c; &built }
+            Err(_) => return fail("unknown_exit", None, Some(cfg.expected_ip), "无法初始化代理出口校验客户端，拒绝恢复放行".to_string()),
+        },
     };
     let probed = fetch_trace(
-        &client,
+        client,
         verifier.trace_url_override.as_deref(),
         &["https://claude.ai/cdn-cgi/trace", "https://claude.com/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace"],
         deadline,
@@ -362,6 +369,7 @@ pub fn spawn_post_trip_audit(
         } else {
             (None, None, provided_observed_ip)
         };
+        if observed.is_some() { rt.set_observed_exit_ip_if_closed(observed.clone()); }
         rt.audit_ring()
             .record_trip(raw_reason.as_deref(), observed, expected_ip, backend);
         rt.event_notify().notify_one();
@@ -388,7 +396,7 @@ async fn trip_from_supervisor(
     rt: &Arc<GateRuntime>, verifier: &Arc<GateVerifierConfig>, expected_seq: Option<u64>,
     reason: &'static str, upstream_port: u16, backend: ProxyBackendInfo, known_observed: Option<String>,
 ) {
-    if !rt.cut_checked(GateMode::TrippedDrift, Some(reason.to_string()), None, expected_seq, true).await.unwrap_or(false) {
+    if !rt.cut_checked_with_observed(GateMode::TrippedDrift, Some(reason.to_string()), None, expected_seq, true, known_observed.clone()).await.unwrap_or(false) {
         return;
     }
     let v_cfg = Arc::clone(verifier);
@@ -398,7 +406,11 @@ async fn trip_from_supervisor(
     }).await.ok().flatten();
     let observed = match known_observed {
         Some(ip) => Some(ip),
-        None => observe_exit_ip_after_trip(verifier, upstream_port).await,
+        None => {
+            let obs = observe_exit_ip_after_trip(verifier, upstream_port).await;
+            rt.set_observed_exit_ip_if_closed(obs.clone());
+            obs
+        }
     };
     rt.audit_ring().record_trip(Some(reason), observed, expected, Some(backend));
     rt.event_notify().notify_one();
@@ -456,6 +468,7 @@ pub fn spawn_gate_supervisor(
 
         let mut baseline: Option<OpenBaseline> = None;
         let mut sentinel = SentinelProbePool::new(rt.fast_control().1);
+        let mut reverify_attempt: usize = 0;
 
         loop {
             if *shutdown_rx.borrow() { break; }
@@ -463,14 +476,11 @@ pub fn spawn_gate_supervisor(
             let (mode, upstream_port, _) = rt.fast_control();
             if !mode.is_open() {
                 baseline = None;
-                sentinel.reset();
                 if let Some(ref p) = pump { p.watch_pid(None); }
-                tokio::select! {
-                    _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
-                    _ = signal_rx.changed() => {}
-                }
+                if wait_and_auto_reverify(&rt, &verifier, &mut sentinel, &wake, &mut signal_rx, &mut shutdown_rx, &mut reverify_attempt).await { break; }
                 continue;
             }
+            reverify_attempt = 0;
 
             let active_tunnels = rt.status_brief().active_tunnels;
             let sample = sample_supervisor_state(&verifier, upstream_port, active_tunnels).await;
@@ -528,13 +538,12 @@ pub fn spawn_gate_supervisor(
                 if due {
                     if let Some(ref exp_ip) = sample.expected_ip {
                         let has_tun = !sample.utun.is_empty();
-                        let prev_exit = prev.exit.clone();
                         let probe_verdict = tokio::select! {
                             biased;
                             _ = shutdown_rx.changed() => { if *shutdown_rx.borrow() { break; } None }
                             _ = signal_rx.changed() => None,
                             _ = wake.notified() => { rt.anomaly().request_reverify(); None }
-                            v = sentinel.verify_live(&verifier, upstream_port, exp_ip, has_tun, prev_exit.as_ref()) => Some(v),
+                            v = sentinel.verify_live(&verifier, upstream_port, exp_ip, has_tun, prev.exit.as_ref()) => Some(v),
                         };
                         match probe_verdict {
                             Some(SentinelVerdict::Ok { loc, colo, fingerprint, .. }) => {
@@ -596,20 +605,10 @@ pub fn commit_verified_restore(
 ) {
     if let Some(ref loc) = verified.loc {
         if is_region_supported(loc) {
-            let cfg = verifier.fresh_config();
-            crate::exit_lease::record_verified_exit_lease(
-                &cfg,
-                Some(loc.as_str()),
-                verified.colo.as_deref(),
-            );
+            crate::exit_lease::record_verified_exit_lease(&verifier.fresh_config(), Some(loc.as_str()), verified.colo.as_deref());
         }
     }
-    rt.audit_ring().record_restore(
-        reason,
-        verified.exit_ip,
-        verified.expected_ip,
-        verified.backend,
-    );
+    rt.audit_ring().record_restore(reason, verified.exit_ip, verified.expected_ip, verified.backend);
     rt.event_notify().notify_one();
 }
 
@@ -716,7 +715,7 @@ pub async fn verify_before_ipc_open(
         }
         Err(fail) => {
             if rt.fast_control().0.is_open() {
-                let _ = rt.cut_checked(GateMode::TrippedDrift, Some(fail.reason.to_string()), None, Some(start_seq), true).await;
+                let _ = rt.cut_checked_with_observed(GateMode::TrippedDrift, Some(fail.reason.to_string()), None, Some(start_seq), true, fail.observed_exit_ip.clone()).await;
             }
             rt.audit_ring().record_trip(Some(fail.reason), fail.observed_exit_ip, fail.expected_ip, Some(fail.backend));
             rt.event_notify().notify_one();

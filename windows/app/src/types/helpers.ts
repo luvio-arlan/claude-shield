@@ -268,108 +268,43 @@ export function resolveShieldStatusPresentation(
   networkPhase: NetworkPhase = "steady",
 ): ShieldStatusPresentation {
   const flags = computed ?? computeTelemetryFlags(snap);
-  if (snap.expected_ip === "检测中...") {
-    return {
-      tone: "info",
-      heroHeading: "正在检测出口",
-      heroChip: "检测中",
-      headerChip: null,
-      popoverTitle: "正在检测出口",
-      popoverBadge: "检测中",
-      trayTitle: "检测中",
-    };
+  const s = (
+    tone: ShieldTone,
+    heroHeading: string,
+    heroChip: string,
+    headerChip: string | null = heroChip,
+    popoverTitle = heroHeading,
+    popoverBadge = heroChip,
+    trayTitle = headerChip ?? heroChip,
+  ): ShieldStatusPresentation => ({ tone, heroHeading, heroChip, headerChip, popoverTitle, popoverBadge, trayTitle });
+  if (snap.expected_ip === "检测中...") return s("info", "正在检测出口", "检测中", null);
+  if (flags.isSafe && flags.isGateRunning && flags.gateModeValue !== "open") {
+    return flags.gateModeValue === "paused"
+      ? s("warn", "已静默暂停 Claude 访问", "已暂停", "已暂停", "已静默暂停访问", "已暂停", "已暂停保护")
+      : s("danger", "已秒断保护，正在自动核验", "已秒断", "已秒断", "已秒断保护", "已秒断", "已秒断");
   }
-  if (flags.isSafe) {
-    return {
-      tone: "good",
-      heroHeading: "防护正常运行",
-      heroChip: "一切正常",
-      headerChip: null,
-      popoverTitle: "防护正常运行",
-      popoverBadge: "正常",
-      trayTitle: "守护正常",
-    };
-  }
+  if (flags.isSafe) return s("good", "防护正常运行", "一切正常", null, "防护正常运行", "正常", "守护正常");
   if (flags.regionBanned) {
-    const suffix = flags.bannedRegionCode ? `（${flags.bannedRegionCode}）` : "";
-    return {
-      tone: "danger",
-      heroHeading: `出口地区受限${suffix}`,
-      heroChip: "已自动拦截",
-      headerChip: "地区受限",
-      popoverTitle: `出口地区受限${suffix}`,
-      popoverBadge: "地区受限",
-      trayTitle: `地区受限${suffix}`,
-    };
+    const t = `出口地区受限${flags.bannedRegionCode ? `（${flags.bannedRegionCode}）` : ""}`;
+    return s("danger", t, "已自动拦截", "地区受限", t, "地区受限", `地区受限${flags.bannedRegionCode ? `（${flags.bannedRegionCode}）` : ""}`);
   }
   if (!flags.isConfirmedIPDrift && (flags.desktopUnprotected || flags.hasUnprotectedCLI)) {
-    return {
-      tone: "danger",
-      heroHeading: "发现未保护进程",
-      heroChip: "需处理",
-      headerChip: "未保护进程",
-      popoverTitle: "发现未保护进程",
-      popoverBadge: "需处理",
-      trayTitle: "进程异常",
-    };
+    return s("danger", "发现未保护进程", "需处理", "未保护进程", "发现未保护进程", "需处理", "进程异常");
   }
   if (!flags.isConfirmedIPDrift && networkPhase === "retrying") {
-    return {
-      tone: "warn",
-      heroHeading: "网络短暂抖动，正在复测",
-      heroChip: "复测中",
-      headerChip: "复测中",
-      popoverTitle: "正在复测出口",
-      popoverBadge: "复测中",
-      trayTitle: "复测中",
-    };
+    return s("warn", "网络短暂抖动，正在复测", "复测中", "复测中", "正在复测出口");
   }
   if (!flags.isConfirmedIPDrift && networkPhase === "settling") {
-    return {
-      tone: "warn",
-      heroHeading: "网络切换中，已暂缓放行",
-      heroChip: "网络切换中",
-      headerChip: "切换中",
-      popoverTitle: "网络切换中",
-      popoverBadge: "切换中",
-      trayTitle: "网络切换中",
-    };
+    return s("warn", "网络切换中，已暂缓放行", "网络切换中", "切换中", "网络切换中", "切换中", "网络切换中");
   }
   if (!flags.isConfirmedIPDrift && networkPhase === "offline") {
-    return {
-      tone: "warn",
-      heroHeading: "等待网络连接",
-      heroChip: "离线保护中",
-      headerChip: "等待网络",
-      popoverTitle: "等待网络连接",
-      popoverBadge: "等待网络",
-      trayTitle: "等待网络",
-    };
+    return s("warn", "等待网络连接", "离线保护中", "等待网络", "等待网络连接", "等待网络");
   }
   if (!flags.anyClaudeRunning && flags.isGateRunning && flags.gateModeValue !== "open") {
-    return {
-      tone: "warn",
-      heroHeading: "已静默暂停 Claude 访问",
-      heroChip: "等待绑定节点",
-      headerChip: "已暂停",
-      popoverTitle: "已静默暂停访问",
-      popoverBadge: "等待节点",
-      trayTitle: "已暂停保护",
-    };
+    return s("warn", "已静默暂停 Claude 访问", "等待绑定节点", "已暂停", "已静默暂停访问", "等待节点", "已暂停保护");
   }
-  const isCritical =
-    flags.desktopUnprotected ||
-    flags.hasUnprotectedCLI ||
-    (flags.isConfirmedIPDrift && flags.anyClaudeRunning);
-  return {
-    tone: isCritical ? "danger" : "warn",
-    heroHeading: "检测到出口异常",
-    heroChip: "已自动拦截",
-    headerChip: "出口异常",
-    popoverTitle: "检测到出口异常",
-    popoverBadge: "已拦截",
-    trayTitle: "出口异常",
-  };
+  const isCritical = flags.desktopUnprotected || flags.hasUnprotectedCLI || (flags.isConfirmedIPDrift && flags.anyClaudeRunning);
+  return s(isCritical ? "danger" : "warn", "检测到出口异常", "已自动拦截", "出口异常", "检测到出口异常", "已拦截", "出口异常");
 }
 
 export function resolveToastTone(message: string | null): ShieldTone {

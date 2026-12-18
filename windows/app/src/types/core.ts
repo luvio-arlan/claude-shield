@@ -244,6 +244,7 @@ export interface ProxyGateStatus {
   /** Latest upstream dial failed and nothing has succeeded since: the node looks down. */
   upstream_failing?: boolean;
   core_version?: string | null;
+  observed_exit_ip?: string | null;
 }
 
 export interface PfGuardStatus {

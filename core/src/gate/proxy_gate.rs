@@ -6,7 +6,7 @@ use crate::gate_ipc::{
 };
 pub use crate::gate_policy::GateMode;
 use crate::gate_policy::{
-    abort_tcp_stream, accept_error_backoff, dial_upstream_connect, extract_http_target_host_port, format_mode_state_line,
+    abort_tcp_stream, dial_upstream_connect, extract_http_target_host_port, format_mode_state_line,
     format_recent_audit, push_audit, is_blocked_telemetry_host, is_claude_service_host, is_self_loop_target, is_valid_proxy_host,
     pack_ctrl, parse_socks5_connect_request, persist_mode_atomic,
     sanitize_header_value, send_socks5_reply, unpack_ctrl,
@@ -15,22 +15,22 @@ use crate::gate_policy::{
 use std::collections::VecDeque;
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
-#[cfg(unix)] use tokio::net::{UnixListener as ControlListener, UnixStream as ControlStream};
-#[cfg(windows)] use crate::platform::windows::ipc_win::{ControlListener, ControlStream};
+use tokio::net::TcpStream;
+#[cfg(unix)] use tokio::net::UnixStream as ControlStream;
+#[cfg(windows)] use crate::platform::windows::ipc_win::ControlStream;
 use tokio::sync::{watch, Notify, Semaphore};
 
 const MAX_HTTP_HEAD_BYTES: usize = 16 * 1024;
 const MAX_IPC_LINE_BYTES: usize = 8 * 1024;
 const MAX_AUDIT_ENTRIES: usize = 120;
 const STATUS_AUDIT_RETURN_LIMIT: usize = 30;
-const MAX_CONCURRENT_TUNNELS: usize = 512;
-const MAX_CONCURRENT_IPC: usize = 32;
+pub(crate) const MAX_CONCURRENT_TUNNELS: usize = 512;
+pub(crate) const MAX_CONCURRENT_IPC: usize = 32;
 const MAX_CONCURRENT_PEER_LOOKUPS: usize = 4;
 /// Aligned with TLS 1.3 max record size (16 KiB) for low per-tunnel RAM and tight L1/L2 cache locality on real-time WS frames.
 const COPY_BUF_SIZE: usize = 16 * 1024;
@@ -50,11 +50,12 @@ pub struct GateRuntime {
     packed_ctrl: AtomicU64,
     mode_seq: AtomicU64,
     reason: RwLock<Option<String>>,
+    observed_exit_ip: RwLock<Option<String>>,
     mode_state_path: Option<PathBuf>,
     mode_write: Mutex<()>,
     persist_worker: Mutex<Option<ModePersistWorker>>,
     cut_tx: watch::Sender<u64>,
-    shutdown_tx: watch::Sender<bool>,
+    pub(crate) shutdown_tx: watch::Sender<bool>,
     event_notify: Arc<Notify>,
     supervisor_wake: Arc<Notify>,
     active_tunnels: AtomicUsize,
@@ -105,6 +106,7 @@ impl GateRuntime {
             packed_ctrl: AtomicU64::new(pack_ctrl(initial_mode, upstream_port, telemetry_block_enabled)),
             mode_seq: AtomicU64::new(0),
             reason: RwLock::new(initial_reason),
+            observed_exit_ip: RwLock::new(None),
             mode_state_path,
             mode_write: Mutex::new(()),
             persist_worker: Mutex::new(None),
@@ -152,6 +154,23 @@ impl GateRuntime {
         self.reason.read().ok().and_then(|g| g.clone())
     }
 
+    pub(crate) fn current_observed_exit_ip(&self) -> Option<String> {
+        self.observed_exit_ip.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Update the latest observed exit IP while closed, pushing over `watch` only when it changes.
+    pub(crate) fn set_observed_exit_ip_if_closed(&self, observed: Option<String>) {
+        if self.fast_control().0.is_open() {
+            return;
+        }
+        let changed = self.observed_exit_ip.write().map(|mut g| {
+            if *g == observed { false } else { *g = observed; true }
+        }).unwrap_or(false);
+        if changed {
+            self.bump_signal();
+        }
+    }
+
     #[inline]
     fn update_ctrl(&self, f: impl Fn(GateMode, u16, bool) -> (GateMode, u16, bool)) -> GateMode {
         let mut cur = self.packed_ctrl.load(Ordering::Acquire);
@@ -175,6 +194,9 @@ impl GateRuntime {
         let stored_reason = if mode.is_open() { None } else { reason };
         if let Ok(mut g) = self.reason.write() {
             g.clone_from(&stored_reason);
+        }
+        if mode.is_open() {
+            if let Ok(mut g) = self.observed_exit_ip.write() { *g = None; }
         }
         if let Some(ref path) = self.mode_state_path {
             let line = format_mode_state_line(&crate::pf_guard::current_boot_session_uuid(), mode, stored_reason.as_deref());
@@ -211,6 +233,13 @@ impl GateRuntime {
     }
 
     pub(crate) async fn cut_checked(&self, mode: GateMode, reason: Option<String>, owner: Option<&str>, expected_seq: Option<u64>, refuse_paused: bool) -> std::io::Result<bool> {
+        self.cut_checked_with_observed(mode, reason, owner, expected_seq, refuse_paused, None).await
+    }
+
+    pub(crate) async fn cut_checked_with_observed(
+        &self, mode: GateMode, reason: Option<String>, owner: Option<&str>,
+        expected_seq: Option<u64>, refuse_paused: bool, observed_ip: Option<String>,
+    ) -> std::io::Result<bool> {
         let rx = {
             let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
             if expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
@@ -229,6 +258,9 @@ impl GateRuntime {
             self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
             let stored_reason = reason;
             if let Ok(mut g) = self.reason.write() { g.clone_from(&stored_reason); }
+            if let Ok(mut g) = self.observed_exit_ip.write() {
+                if observed_ip.is_some() || prev.is_open() { *g = observed_ip; }
+            }
             if prev.is_open() { self.flap_guard.record_trip(stored_reason.as_deref()); }
             crate::shield_events::record_gate_transition(prev.is_open(), false, stored_reason.as_deref());
             self.event_notify.notify_one();
@@ -277,6 +309,7 @@ impl GateRuntime {
         self.reload_policy(upstream_port, telemetry_block);
         let prev = self.update_ctrl(|_, up, tb| (GateMode::Open, up, tb));
         if let Ok(mut g) = self.reason.write() { *g = None; }
+        if let Ok(mut g) = self.observed_exit_ip.write() { *g = None; }
         self.anomaly.reset();
         crate::shield_events::record_gate_transition(prev.is_open(), true, None);
         self.event_notify.notify_one();
@@ -310,7 +343,7 @@ impl GateRuntime {
     }
 
     #[inline]
-    fn inc_fail_closed(&self) { self.blocked_fail_closed.fetch_add(1, Ordering::Relaxed); self.event_notify.notify_one(); }
+    pub(crate) fn inc_fail_closed(&self) { self.blocked_fail_closed.fetch_add(1, Ordering::Relaxed); self.event_notify.notify_one(); }
 
     #[inline]
     fn inc_telemetry_blocked(&self) { self.blocked_telemetry.fetch_add(1, Ordering::Relaxed); self.event_notify.notify_one(); }
@@ -357,6 +390,7 @@ impl GateRuntime {
             upstream_errors: self.upstream_errors.load(Ordering::Relaxed),
             upstream_failing: self.upstream_failing.load(Ordering::Relaxed),
             core_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            observed_exit_ip: self.current_observed_exit_ip(),
         }
     }
 
@@ -612,7 +646,7 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
     }
 }
 
-async fn dispatch_client(mut client: TcpStream, rt: Arc<GateRuntime>) {
+pub(crate) async fn dispatch_client(mut client: TcpStream, rt: Arc<GateRuntime>) {
     let _ = client.set_nodelay(true);
     enable_tcp_keepalive(&client);
     let mut first = [0u8; 2048];
@@ -623,7 +657,7 @@ async fn dispatch_client(mut client: TcpStream, rt: Arc<GateRuntime>) {
     }
 }
 
-async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
+pub(crate) async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
     #[cfg(unix)]
     if !crate::gate_policy::verify_ipc_peer_uid(&stream) {
         return;
@@ -653,7 +687,8 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
                     let is_freeze = req.cmd.starts_with("freeze");
                     let mode = if is_freeze { GateMode::FrozenSleep } else { GateMode::TrippedDrift };
                     let rsn = req.reason.unwrap_or_else(|| (if is_freeze { "system_sleep" } else { "ip_drift" }).to_string());
-                    match rt.cut_checked(mode, Some(rsn.clone()), None, None, req.cmd.ends_with("_if_open")).await {
+                    let obs = req.observed_exit_ip.clone();
+                    match rt.cut_checked_with_observed(mode, Some(rsn.clone()), None, None, req.cmd.ends_with("_if_open"), obs).await {
                         Ok(true) => crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(rsn), req.observed_exit_ip),
                         Ok(false) => { ok = false; err = Some("断线保护已暂停，未更改暂停状态".into()); }
                         Err(e) => persisted = Err(e),
@@ -717,73 +752,7 @@ async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime>) {
     }
 }
 
-pub async fn run_gate_daemon_with_listeners(tcp_listener: TcpListener, ipc_listener: ControlListener, socket_path: &Path, rt: Arc<GateRuntime>) {
-    #[cfg(unix)] let sock_ino = {
-        use std::os::unix::fs::MetadataExt;
-        fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino()))
-    };
-    let tcp_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TUNNELS));
-    let ipc_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_IPC));
-    let mut shutdown_rx = rt.shutdown_tx.subscribe();
-    loop {
-        tokio::select! {
-            _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
-            accept_tcp = tcp_listener.accept() => {
-                if let Ok((stream, _)) = accept_tcp {
-                    if let Ok(permit) = Arc::clone(&tcp_sem).try_acquire_owned() {
-                        let rt_clone = Arc::clone(&rt);
-                        tokio::spawn(async move { let _permit = permit; dispatch_client(stream, rt_clone).await; });
-                    } else {
-                        rt.inc_fail_closed();
-                        abort_tcp_stream(stream);
-                    }
-                } else {
-                    accept_error_backoff().await;
-                }
-            }
-            accept_ipc = ipc_listener.accept() => {
-                if let Ok((stream, _)) = accept_ipc {
-                    if let Ok(permit) = Arc::clone(&ipc_sem).try_acquire_owned() {
-                        let rt_clone = Arc::clone(&rt);
-                        tokio::spawn(async move { let _permit = permit; handle_ipc_client(stream, rt_clone).await; });
-                    }
-                } else {
-                    accept_error_backoff().await;
-                }
-            }
-        }
-    }
-    #[cfg(windows)] let _ = socket_path;
-    #[cfg(unix)] if let Some(bound_id) = sock_ino {
-        use std::os::unix::fs::MetadataExt;
-        if fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino())) == Some(bound_id) {
-            let _ = fs::remove_file(socket_path);
-        }
-    }
-}
-
-pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
-    let _ = fs::create_dir_all(&cfg.config_dir);
-    crate::platform::set_file_private_mode(&cfg.config_dir, 0o700);
-    crate::gate_lifecycle::trim_gate_log_in_place(&cfg.config_dir.join("gate.log"), crate::gate_lifecycle::GATE_LOG_MAX_BYTES, crate::gate_lifecycle::GATE_LOG_KEEP_BYTES);
-    let (tcp_listener, cfg) = match crate::gate_lifecycle::bind_gate_tcp_with_retry(cfg.gate_port).await {
-        Ok(l) => (l, cfg.clone()),
-        Err(e) => crate::gate_lifecycle::relocate_gate_port_on_conflict(cfg, e).await?,
-    };
-    let sock_path = cfg.gate_socket_path();
-    #[cfg(unix)] if sock_path.exists() { let _ = fs::remove_file(&sock_path); }
-    let ipc_listener = ControlListener::bind(&sock_path)
-        .map_err(|e| format!("无法创建控制套接字 {}: {}", sock_path.display(), e))?;
-    #[cfg(unix)] crate::platform::set_file_private_mode(&sock_path, 0o600);
-    let rt = GateRuntime::new_for_config(&cfg);
-    #[cfg(unix)] let _sig_guard = crate::gate_lifecycle::install_term_signal_bridge(Arc::clone(&rt));
-    let verifier = Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg.clone()));
-    rt.set_verifier(Arc::clone(&verifier));
-    crate::gate_supervisor::spawn_gate_supervisor(Arc::clone(&rt), verifier, Duration::from_secs(1));
-    crate::shield_events::spawn_gate_flusher(cfg.clone(), Arc::clone(&rt));
-    run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_path, rt).await;
-    Ok(())
-}
+pub use crate::gate_lifecycle::{run_gate_daemon, run_gate_daemon_with_listeners};
 
 #[cfg(test)]
 #[path = "proxy_gate_tests.rs"]

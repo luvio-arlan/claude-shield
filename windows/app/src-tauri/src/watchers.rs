@@ -156,6 +156,7 @@ fn spawn_gate_watch(app: AppHandle) {
                         let _ = app.emit("gate-updated", &status);
                         if prev.as_ref().is_some_and(|p| {
                             p.mode != status.mode
+                                || p.observed_exit_ip != status.observed_exit_ip
                                 || (status.mode == "open" && status.upstream_errors > p.upstream_errors)
                                 || (p.upstream_failing && !status.upstream_failing)
                         }) {

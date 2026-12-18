@@ -202,6 +202,12 @@ describe("DTO Parity & Honesty Contracts", () => {
     expect(drifted.heroHeading).toBe("检测到出口异常");
     expect(drifted.headerChip).toBe("出口异常");
 
+    const gateCutSnap = { ...base, defenses: { ...base.defenses, gate_running: true, gate_mode: "tripped_drift" } };
+    const gateCut = resolveShieldStatusPresentation(gateCutSnap);
+    expect(gateCut.tone).toBe("danger");
+    expect(gateCut.heroChip).toBe("已秒断");
+    expect(gateCut.popoverBadge).toBe("已秒断");
+
     expect(resolveToastTone("未检测到 Claude 桌面版")).toBe("warn");
     expect(resolveToastTone("已启动受保护的桌面版")).toBe("good");
   });

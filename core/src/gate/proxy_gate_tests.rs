@@ -3,6 +3,9 @@
 #[cfg(test)]
 pub(crate) mod suite {
     use super::super::*;
+    use tokio::net::TcpListener;
+    #[cfg(unix)] use tokio::net::UnixListener as ControlListener;
+    #[cfg(windows)] use crate::platform::windows::ipc_win::ControlListener;
 
     fn unique_sock(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();

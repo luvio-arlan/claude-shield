@@ -8,9 +8,12 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicI32, Ordering};
-#[cfg(unix)]
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(unix)]
+use tokio::net::UnixListener as ControlListener;
+#[cfg(windows)]
+use crate::platform::windows::ipc_win::ControlListener;
 
 pub const GATE_LOG_MAX_BYTES: u64 = 256 * 1024;
 pub const GATE_LOG_KEEP_BYTES: usize = 64 * 1024;
@@ -390,6 +393,87 @@ pub fn install_term_signal_bridge(rt: Arc<crate::proxy_gate::GateRuntime>) -> Op
         }
     });
     Some(TermSignalGuard { task })
+}
+
+pub async fn run_gate_daemon_with_listeners(
+    tcp_listener: tokio::net::TcpListener,
+    ipc_listener: ControlListener,
+    socket_path: &Path,
+    rt: Arc<crate::proxy_gate::GateRuntime>,
+) {
+    #[cfg(unix)]
+    let sock_ino = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino()))
+    };
+    let tcp_sem = Arc::new(tokio::sync::Semaphore::new(crate::proxy_gate::MAX_CONCURRENT_TUNNELS));
+    let ipc_sem = Arc::new(tokio::sync::Semaphore::new(crate::proxy_gate::MAX_CONCURRENT_IPC));
+    let mut shutdown_rx = rt.shutdown_tx.subscribe();
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
+            accept_tcp = tcp_listener.accept() => {
+                if let Ok((stream, _)) = accept_tcp {
+                    if let Ok(permit) = Arc::clone(&tcp_sem).try_acquire_owned() {
+                        let rt_clone = Arc::clone(&rt);
+                        tokio::spawn(async move { let _permit = permit; crate::proxy_gate::dispatch_client(stream, rt_clone).await; });
+                    } else {
+                        rt.inc_fail_closed();
+                        crate::gate_policy::abort_tcp_stream(stream);
+                    }
+                } else {
+                    crate::gate_policy::accept_error_backoff().await;
+                }
+            }
+            accept_ipc = ipc_listener.accept() => {
+                if let Ok((stream, _)) = accept_ipc {
+                    if let Ok(permit) = Arc::clone(&ipc_sem).try_acquire_owned() {
+                        let rt_clone = Arc::clone(&rt);
+                        tokio::spawn(async move { let _permit = permit; crate::proxy_gate::handle_ipc_client(stream, rt_clone).await; });
+                    }
+                } else {
+                    crate::gate_policy::accept_error_backoff().await;
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    let _ = socket_path;
+    #[cfg(unix)]
+    if let Some(bound_id) = sock_ino {
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata(socket_path).ok().map(|m| (m.dev(), m.ino())) == Some(bound_id) {
+            let _ = fs::remove_file(socket_path);
+        }
+    }
+}
+
+pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
+    let _ = fs::create_dir_all(&cfg.config_dir);
+    crate::platform::set_file_private_mode(&cfg.config_dir, 0o700);
+    trim_gate_log_in_place(&cfg.config_dir.join("gate.log"), GATE_LOG_MAX_BYTES, GATE_LOG_KEEP_BYTES);
+    let (tcp_listener, cfg) = match bind_gate_tcp_with_retry(cfg.gate_port).await {
+        Ok(l) => (l, cfg.clone()),
+        Err(e) => relocate_gate_port_on_conflict(cfg, e).await?,
+    };
+    let sock_path = cfg.gate_socket_path();
+    #[cfg(unix)]
+    if sock_path.exists() {
+        let _ = fs::remove_file(&sock_path);
+    }
+    let ipc_listener = ControlListener::bind(&sock_path)
+        .map_err(|e| format!("无法创建控制套接字 {}: {}", sock_path.display(), e))?;
+    #[cfg(unix)]
+    crate::platform::set_file_private_mode(&sock_path, 0o600);
+    let rt = crate::proxy_gate::GateRuntime::new_for_config(&cfg);
+    #[cfg(unix)]
+    let _sig_guard = install_term_signal_bridge(Arc::clone(&rt));
+    let verifier = Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg.clone()));
+    rt.set_verifier(Arc::clone(&verifier));
+    crate::gate_supervisor::spawn_gate_supervisor(Arc::clone(&rt), verifier, Duration::from_secs(1));
+    crate::shield_events::spawn_gate_flusher(cfg.clone(), Arc::clone(&rt));
+    run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_path, rt).await;
+    Ok(())
 }
 
 #[cfg(test)]
