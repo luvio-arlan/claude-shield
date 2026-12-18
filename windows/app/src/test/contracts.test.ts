@@ -212,6 +212,27 @@ describe("DTO Parity & Honesty Contracts", () => {
     expect(resolveToastTone("已启动受保护的桌面版")).toBe("good");
   });
 
+  it("never shows a safe badge on paused, stopped or verifying gates", () => {
+    const healthy = defaultTelemetry();
+    for (const mode of ["stopped", "frozen_sleep", "tripped_drift", "paused"]) {
+      const snap = { ...healthy, defenses: { ...healthy.defenses, gate_mode: mode, gate_running: mode !== "stopped" } };
+      expect(computeTelemetryFlags(snap).isSafe).toBe(false);
+      expect(resolveShieldStatusPresentation(snap).tone).not.toBe("good");
+    }
+    const unknown = { ...healthy, tun: { ...healthy.tun, loc: null }, claude_edge: { ...healthy.claude_edge, loc: "?" } };
+    expect(computeTelemetryFlags(unknown).isSafe).toBe(false);
+    expect(resolveShieldStatusPresentation(healthy, undefined, "settling").tone).not.toBe("good");
+  });
+
+  it("preserves the live gate during a late telemetry response and ignores clock-only redraws", () => {
+    const healthy = defaultTelemetry();
+    const current = { ...healthy, defenses: { ...healthy.defenses, gate_mode: "tripped_drift" } };
+    const incoming = { ...healthy, checked_at: "15:18:32" };
+    const result = stabilizeTelemetry(current, incoming, { running: true, mode: "tripped_drift" });
+    expect(result.defenses.gate_mode).toBe("tripped_drift");
+    expect(result).toBe(current);
+  });
+
   it("validates IPv4/IPv6 addresses, stabilizes telemetry polling, aligns thresholds, and handles usage events", () => {
     expect(isValidIpAddress("45.77.128.42")).toBe(true);
     expect(isValidIpAddress("2001:db8::1")).toBe(true);

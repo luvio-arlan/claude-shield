@@ -1,0 +1,34 @@
+import Foundation
+
+@main struct GateUpdateTests {
+    static func main() throws {
+        let decoder = JSONDecoder()
+        let encoded = try JSONEncoder().encode(TelemetrySnapshot.initial)
+        var fixture = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
+        fixture["expected_ip"] = "192.0.2.1"
+        for key in ["proxy", "tun", "claude_edge"] {
+            fixture[key] = ["ip": "192.0.2.1", "reachable": true, "loc": "?"] as [String: Any]
+        }
+        let unknown = try decoder.decode(TelemetrySnapshot.self, from: JSONSerialization.data(withJSONObject: fixture))
+        precondition(!unknown.exitRegionKnown && !unknown.isSafe, "A malformed region cannot authorize reopen")
+        func gate(_ pid: Int, _ revision: Int, _ mode: String) throws -> ProxyGateStatusModel {
+            let values: [String: Any] = [
+                "running": true, "daemon_pid": pid, "status_revision": revision, "mode": mode,
+                "gate_port": 17897, "upstream_port": 7897, "active_tunnels": 0, "total_allowed": 0,
+                "blocked_telemetry": 0, "blocked_fail_closed": 0, "telemetry_block_enabled": true, "recent_audit": []
+            ]
+            return try decoder.decode(ProxyGateStatusModel.self, from: JSONSerialization.data(withJSONObject: values))
+        }
+        var current = try gate(10, 0, "open")
+        for i in 1...500 {
+            let newer = try gate(10, i, i % 2 == 0 ? "open" : "tripped_drift")
+            precondition(newer.canFollow(current) && !current.canFollow(newer))
+            let merged = unknown.withLiveGate(newer)
+            precondition(merged.defenses.gateModeValue == newer.mode && merged.defenses.isGateRunning)
+            current = newer
+        }
+        let replacement = try gate(11, 0, "paused")
+        precondition(replacement.canFollow(current))
+        print("Live gate state checks passed (500 transitions, stale replies, daemon restart).")
+    }
+}

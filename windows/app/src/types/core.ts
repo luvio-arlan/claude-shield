@@ -238,6 +238,7 @@ export interface ProxyGateStatus {
   blocked_fail_closed: number;
   telemetry_block_enabled: boolean;
   daemon_pid: number | null;
+  status_revision?: number | null;
   recent_audit: GateAuditEntry[];
   /** Claude connections the upstream proxy refused or could not reach (lifetime counter). */
   upstream_errors?: number;

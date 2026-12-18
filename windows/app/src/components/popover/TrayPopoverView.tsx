@@ -83,7 +83,7 @@ export function TrayPopoverView() {
           background:
             accentTone === "danger"
               ? "var(--glow-danger)"
-              : flags.isSafe
+              : accentTone === "good"
                 ? "var(--glow-safe)"
                 : "var(--glow-warn)",
         }}
@@ -100,7 +100,7 @@ export function TrayPopoverView() {
           }}
         >
           <div className="flex items-center gap-2.5 px-3 py-2.5">
-            <ShieldStatusBadge isSafe={flags.isSafe} tone={accentTone} size={36} />
+            <ShieldStatusBadge isSafe={accentTone === "good"} tone={accentTone} size={36} />
 
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex items-center gap-1.5">

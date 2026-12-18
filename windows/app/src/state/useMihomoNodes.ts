@@ -103,6 +103,11 @@ export function useMihomoNodes(params: {
     }
   }, [bridge]);
 
+  const boundGroup = profileStore?.profiles.find((p) => p.id === profileStore.active_profile_id)?.mihomo_group;
+  useEffect(() => {
+    if (surface === "console" && (autoNodeSwitch || boundGroup?.trim())) void refreshSelectorGroups();
+  }, [surface, autoNodeSwitch, boundGroup, refreshSelectorGroups]);
+
   useEffect(() => {
     if (surface !== "console" || !purity || purity.purity_score >= SAFE_PURITY_THRESHOLD) return;
     const now = Date.now();

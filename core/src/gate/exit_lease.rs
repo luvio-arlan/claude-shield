@@ -26,7 +26,15 @@ const VERIFIED_LEASE_FILE: &str = "verified_exit_lease.json";
 const LEASE_REVOKED_FILE: &str = "verified_exit_lease.revoked";
 const LEASE_REWRITE_MIN_INTERVAL_MS: u64 = 3_000;
 
-static LAST_WRITE: Mutex<Option<(String, u64)>> = Mutex::new(None);
+#[derive(Default)]
+struct LeaseState {
+    revoked_epoch: u64,
+    last_write: Option<(String, u64)>,
+}
+
+// Probes take a cheap process-wide ticket. Only a cut of their own config invalidates it.
+static LEASE_STATES: Mutex<std::collections::BTreeMap<PathBuf, LeaseState>> =
+    Mutex::new(std::collections::BTreeMap::new());
 static LEASE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,12 +95,6 @@ pub fn record_verified_exit_lease_checked(
     if !cfg.is_ip_configured() {
         return;
     }
-    if expected_epoch.is_some_and(|ep| LEASE_EPOCH.load(Ordering::Acquire) != ep) {
-        return;
-    }
-    if is_timestamp_revoked(cfg, observed_at_unix_ms) {
-        return;
-    }
     let lease = VerifiedExitLease {
         verified_at_unix_ms: observed_at_unix_ms,
         expected_ip: cfg.expected_ip.clone(),
@@ -111,11 +113,14 @@ pub fn record_verified_exit_lease_checked(
         lease.colo,
         lease.boot_session_uuid
     );
-    let mut last_guard = LAST_WRITE.lock().unwrap_or_else(|p| p.into_inner());
-    if expected_epoch.is_some_and(|ep| LEASE_EPOCH.load(Ordering::Acquire) != ep) {
+    let mut states = LEASE_STATES.lock().unwrap_or_else(|p| p.into_inner());
+    let state = states.entry(cfg.config_dir.clone()).or_default();
+    if expected_epoch.is_some_and(|ep| ep < state.revoked_epoch)
+        || is_timestamp_revoked(cfg, observed_at_unix_ms)
+    {
         return;
     }
-    if let Some((ref k, at)) = *last_guard {
+    if let Some((ref k, at)) = state.last_write {
         let fresh = lease.verified_at_unix_ms.saturating_sub(at) < LEASE_REWRITE_MIN_INTERVAL_MS;
         if *k == key && fresh && dest.exists() {
             return;
@@ -126,15 +131,16 @@ pub fn record_verified_exit_lease_checked(
     };
     let _ = ensure_dir_private(&cfg.config_dir);
     if write_atomic(&dest, &bytes, 0o600).is_ok() {
-        *last_guard = Some((key, lease.verified_at_unix_ms));
+        state.last_write = Some((key, lease.verified_at_unix_ms));
     }
 }
 
 /// Immediately invalidate any cached verified exit lease in `config_dir` (drift, sleep, trip, or switch).
 pub fn invalidate_verified_exit_lease_in_dir(config_dir: &Path) -> std::io::Result<()> {
-    LEASE_EPOCH.fetch_add(1, Ordering::AcqRel);
-    let mut last_guard = LAST_WRITE.lock().unwrap_or_else(|p| p.into_inner());
-    *last_guard = None;
+    let mut states = LEASE_STATES.lock().unwrap_or_else(|p| p.into_inner());
+    let state = states.entry(config_dir.to_owned()).or_default();
+    state.revoked_epoch = LEASE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+    state.last_write = None;
     let remove_res = match fs::remove_file(config_dir.join(VERIFIED_LEASE_FILE)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         res => res,
@@ -271,6 +277,18 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
         dir
+    }
+
+    #[test]
+    fn independent_config_cut_does_not_discard_a_valid_probe() {
+        let mut cfg = ShieldConfig::from_home(temp_home("isolated"));
+        cfg.expected_ip = "192.0.2.10".into();
+        let other = ShieldConfig::from_home(temp_home("other"));
+        let epoch = current_lease_epoch();
+        let start = now_unix_ms();
+        invalidate_verified_exit_lease(&other);
+        record_verified_exit_lease_checked(&cfg, Some("US"), None, start, Some(epoch));
+        assert!(check_verified_exit_lease(&cfg).is_some());
     }
 
     #[test]

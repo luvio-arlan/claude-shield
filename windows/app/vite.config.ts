@@ -2,6 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
+import { readFileSync } from "node:fs";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -11,6 +12,8 @@ export default defineConfig({
     },
   },
   clearScreen: false,
+  // Keep legal comments once per chunk instead of repeating the same notice per icon.
+  esbuild: { legalComments: "eof" },
   server: {
     fs: { allow: [__dirname, path.resolve(__dirname, "../../assets/guardian")] },
     port: 1420,
@@ -24,6 +27,9 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
+        footer: (chunk) => chunk.name === "icons"
+          ? `/*!\n${readFileSync(path.resolve(__dirname, "node_modules/lucide-react/LICENSE"), "utf8")}\n*/`
+          : "",
         manualChunks(id) {
           if (id.includes("node_modules")) {
             if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return "react";

@@ -43,6 +43,8 @@ where
             return;
         }
         rx.borrow_and_update();
+        let pushed_seq = rt.current_mode_seq();
+        let pushed_mode = rt.fast_control().0;
         let resp = GateControlResponse { ok: true, error: None, status: rt.status_brief() };
         let Ok(mut json) = serde_json::to_string(&resp) else { return };
         json.push('\n');
@@ -55,13 +57,23 @@ where
             return;
         }
         if coalesce_after {
-            tokio::time::sleep(WATCH_COALESCE).await;
-            if *shutdown_rx.borrow() {
-                return;
+            // Only debounce health counters. A route cut or verified reopen must preempt the timer.
+            let until = tokio::time::sleep(WATCH_COALESCE);
+            tokio::pin!(until);
+            let mut pending = false;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => return,
+                    _ = &mut until => break,
+                    changed = rx.changed() => {
+                        if changed.is_err() { return; }
+                        pending = true;
+                        if rt.current_mode_seq() != pushed_seq || rt.fast_control().0 != pushed_mode { break; }
+                    }
+                }
             }
-            if rx.has_changed().unwrap_or(false) {
-                continue;
-            }
+            if pending { continue; }
         }
         coalesce_after = false;
         tokio::select! {
@@ -95,6 +107,31 @@ mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
+
+    #[tokio::test]
+    async fn rapid_switch_push_latency_across_200_transitions() {
+        let (_, rt, srv, sock) = crate::proxy_gate::tests::suite::spawn_gate_with_socket("fast").await;
+        let mut w = BufReader::new(tokio::net::UnixStream::connect(sock).await.unwrap());
+        w.get_mut().write_all(b"{\"cmd\":\"watch\"}\n").await.unwrap();
+        let mut line = String::new();
+        w.read_line(&mut line).await.unwrap();
+        let mut samples = Vec::new();
+        for i in 0..200 {
+            let mode = if i % 2 == 0 { GateMode::TrippedDrift } else { GateMode::Open };
+            let started = std::time::Instant::now();
+            rt.set_mode(mode, Some("ip_drift".into()));
+            line.clear();
+            tokio::time::timeout(Duration::from_secs(1), w.read_line(&mut line)).await.unwrap().unwrap();
+            let pushed = serde_json::from_str::<GateControlResponse>(&line).unwrap().status;
+            samples.push(started.elapsed());
+            assert_eq!(pushed.mode, mode.as_str());
+        }
+        rt.trigger_shutdown();
+        srv.await.unwrap();
+        samples.sort_unstable();
+        eprintln!("watch IPC n=200 p50={:?} p95={:?} p99={:?}", samples[99], samples[189], samples[197]);
+        assert!(samples[189] < Duration::from_millis(20), "mode changes waited for health coalescing");
+    }
 
     #[tokio::test]
     async fn watch_pushes_mode_changes_and_upstream_health_flips_without_polling() {

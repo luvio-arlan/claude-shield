@@ -178,14 +178,14 @@ async fn relay_bidirectional_classified(
             }
         }
     };
-    let (u_write_reset, u_out) = tokio::join!(c2u, u2c);
-    if matches!(u_out, RelayOutcome::UpstreamReset | RelayOutcome::UpstreamEarlyEof) {
-        return u_out;
+    // An upstream reset/EOF must reach the sentinel even if the client never writes again.
+    // Preserve the opposite half-close: a client can finish uploading and wait for the reply.
+    tokio::pin!(u2c);
+    tokio::select! {
+        biased;
+        reset = c2u => if reset { RelayOutcome::UpstreamReset } else { u2c.await },
+        outcome = &mut u2c => outcome,
     }
-    if u_write_reset && !client_eof.load(Ordering::Acquire) {
-        return RelayOutcome::UpstreamReset;
-    }
-    RelayOutcome::Normal
 }
 
 /// The shared tunnel body of both gates: relay until done or until the 0ms cut fires, then RST
@@ -360,6 +360,18 @@ pub(crate) async fn relay_single_http_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rapid_switch_upstream_close_is_reported_while_client_is_idle() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _idle = TcpStream::connect(addr).await.unwrap();
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut upstream = TcpStream::connect(addr).await.unwrap();
+        drop(listener.accept().await.unwrap());
+        let outcome = tokio::time::timeout(Duration::from_secs(1), relay_bidirectional_classified(&mut client, &mut upstream, 512)).await;
+        assert_eq!(outcome.unwrap(), RelayOutcome::UpstreamEarlyEof);
+    }
 
     #[test]
     fn http_body_len_rejects_unbounded_or_conflicting_framing() {

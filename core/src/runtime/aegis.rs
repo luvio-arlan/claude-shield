@@ -134,7 +134,20 @@ pub fn plist_string_value(plist: &str, key: &str) -> Option<String> {
 }
 
 pub fn aegis_identity(cfg: &ShieldConfig) -> AegisIdentity {
+    identity_for_profile(cfg, active_profile(cfg))
+}
+
+fn identity_with_mode(cfg: &ShieldConfig) -> (AegisIdentity, Option<String>) {
     let profile = active_profile(cfg);
+    let mode = if profile.mihomo_group.as_deref().is_some_and(|g| !g.trim().is_empty()) {
+        crate::mihomo_ctl::current_proxy_mode(cfg)
+    } else {
+        None
+    };
+    (identity_for_profile(cfg, profile), mode)
+}
+
+fn identity_for_profile(cfg: &ShieldConfig, profile: crate::profiles::IdentityProfile) -> AegisIdentity {
     AegisIdentity {
         profile_id: profile.id,
         profile_name: profile.name,
@@ -269,6 +282,7 @@ pub fn ensure_aegis_network(cfg: &ShieldConfig) -> Result<u16, String> {
 
 pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
     let app = find_aegis_app(cfg);
+    let (identity, proxy_mode) = identity_with_mode(cfg);
     let (gate_ready, gate_port) = if cfg.gate_enabled {
         let gate = query_gate_status_brief(cfg);
         let port = if gate.running && gate.gate_port > 0 { gate.gate_port } else { cfg.client_proxy_port() };
@@ -286,15 +300,14 @@ pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
         oauth_takeover: cfg.oauth_takeover(),
         gate_ready,
         gate_port,
-        identity: aegis_identity(cfg),
-        proxy_mode: crate::mihomo_ctl::current_proxy_mode(cfg),
+        identity,
+        proxy_mode,
     }
 }
 
 pub fn aegis_runtime(cfg: &ShieldConfig) -> AegisRuntime {
-    let identity = aegis_identity(cfg);
+    let (identity, proxy_mode) = identity_with_mode(cfg);
     let configured = cfg.is_ip_configured();
-    let proxy_mode = crate::mihomo_ctl::current_proxy_mode(cfg);
     match ensure_aegis_network_status(cfg) {
         Ok((port, gate_st)) => {
             let (fast_verified, fast_loc, fast_colo) =

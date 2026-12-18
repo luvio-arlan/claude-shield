@@ -158,9 +158,12 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
 
     var isConfirmedNetworkBreach: Bool { isConfirmedIPDrift || regionBanned }
     /// Mirrors the Rust gate: an exit whose country Cloudflare did not report is never re-opened.
-    var exitRegionKnown: Bool { [claude_edge.loc, tun.loc].contains { !($0 ?? "").trimmingCharacters(in: .whitespaces).isEmpty } }
+    var exitRegionKnown: Bool {
+        [claude_edge.loc, tun.loc].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .contains { $0.utf8.count == 2 && $0.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) } }
+    }
 
-    var isSafe: Bool { proxyOK && tunOK && !regionBanned && !desktopUnprotected && !hasUnprotectedCLI }
+    var isSafe: Bool { proxyOK && tunOK && exitRegionKnown && !regionBanned && !desktopUnprotected && !hasUnprotectedCLI }
 
     var defenseScore: Int {
         var s = 0
@@ -496,6 +499,7 @@ struct ProxyGateStatusModel: Codable, Sendable, Equatable {
     let blocked_fail_closed: UInt64
     let telemetry_block_enabled: Bool
     let daemon_pid: Int?
+    let status_revision: UInt64?
     let recent_audit: [GateAuditEntryModel]
     /// Optional so an older gate daemon (pre push channel) still decodes.
     let upstream_errors: UInt64?

@@ -274,7 +274,7 @@ export function DashboardConsoleView() {
         style={{ background: "var(--sidebar-bg)", borderColor: "var(--divider-color)" }}
       >
         <div className="flex items-center gap-2.5 px-4 pt-6 pb-4">
-          <ShieldStatusBadge isSafe={flags.isSafe} tone={accentTone} size={36} />
+          <ShieldStatusBadge isSafe={accentTone === "good"} tone={accentTone} size={36} />
           <div className="min-w-0">
             <div className="text-[15.5px] font-bold leading-tight" style={{ color: "var(--ink-primary)" }}>
               Claude Shield
@@ -341,7 +341,7 @@ export function DashboardConsoleView() {
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-40"
-          style={{ background: flags.isSafe ? "var(--glow-safe)" : "var(--glow-warn)" }}
+          style={{ background: accentTone === "good" ? "var(--glow-safe)" : "var(--glow-warn)" }}
         />
 
         {/* Top Bar Header */}

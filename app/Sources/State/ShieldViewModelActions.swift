@@ -458,14 +458,14 @@ extension ShieldViewModel {
 
     func runAutopilot() {
         ensureConfigWatchers()
-        let rev = profileRevision
+        let rev = profileRevision, epoch = gateEpoch
         Task.detached(priority: .utility) {
             let report = RustCoreBridge.ensureProtection()
             let gate = RustCoreBridge.fetchGateDaemonStatus()
             let aegis = RustCoreBridge.fetchAegisStatus()
             let profiles = RustCoreBridge.fetchProfiles()
             await MainActor.run {
-                if let gate { self.gateStatus = gate }
+                self.applyGateReply(gate, startedAt: epoch)
                 if rev == self.profileRevision, !self.isMutatingProfile {
                     if let aegis { self.applyAegisStatus(aegis) }
                     if let profiles, profiles != self.profileStore { self.profileStore = profiles }
@@ -486,30 +486,18 @@ extension ShieldViewModel {
     func refreshProtectionStatus() {
         ensureConfigWatchers()
         refreshSystemURLRouterStatus()
-        let rev = profileRevision
+        let rev = profileRevision, epoch = gateEpoch
         Task.detached(priority: .utility) {
             let gate = RustCoreBridge.fetchGateDaemonStatus()
             let pf = RustCoreBridge.fetchPfStatus()
             let aegis = RustCoreBridge.fetchAegisStatus()
             let profiles = RustCoreBridge.fetchProfiles()
             await MainActor.run {
-                if let gate, gate != self.gateStatus { self.gateStatus = gate }
+                self.applyGateReply(gate, startedAt: epoch)
                 if let pf, pf != self.pfStatus { self.pfStatus = pf }
                 guard rev == self.profileRevision, !self.isMutatingProfile else { return }
                 if let aegis { self.applyAegisStatus(aegis) }
                 if let profiles, profiles != self.profileStore { self.profileStore = profiles }
-            }
-        }
-    }
-
-    func controlGateDaemon(action: String, reason: String? = nil, toast: String? = nil) {
-        if action != "open" && action != "open_auto" { gateClosedAt = Date() }
-        GateControlQueue.shared.enqueue(action: action, reason: reason) { [weak self] updated in
-            Task { @MainActor in
-                guard let self else { return }
-                if let updated { self.gateStatus = updated }
-                if let toast { self.showToast(toast) }
-                if updated != nil { self.auditDefensesImmediately() }
             }
         }
     }
@@ -673,6 +661,7 @@ extension ShieldViewModel {
 
     func openAegis(url: String? = nil) {
         guard !isOpeningAegis else { return }
+        let epoch = gateEpoch
         isOpeningAegis = true
         onRequestClosePopover?()
         Task.detached(priority: .userInitiated) {
@@ -684,7 +673,7 @@ extension ShieldViewModel {
                 if let fresh {
                     self.applyAegisStatus(fresh, forceRunning: (out?.ok == true) ? true : nil)
                 }
-                if let gate { self.gateStatus = gate }
+                self.applyGateReply(gate, startedAt: epoch)
                 if let out, !out.ok {
                     self.showToast(out.message)
                 } else if out == nil {

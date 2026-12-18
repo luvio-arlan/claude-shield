@@ -747,3 +747,45 @@ async fn flap_guard_blocks_auto_reopen_after_three_rapid_protective_trips() {
     let _ = tokio::join!(srv, proxy_task);
     trace_task.abort();
 }
+
+#[tokio::test]
+async fn rapid_switch_restore_rejects_binding_changed_during_trace() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (cfg, _home) = temp_cfg("changed", port, 17897);
+    let config_path = cfg.config_dir.join("expected_ip");
+    let mut verifier = GateVerifierConfig::live(cfg);
+    verifier.trace_url_override = Some("http://probe.invalid/cdn-cgi/trace".into());
+    let answer = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 2048];
+        socket.read_exact(&mut buf[..4]).await.unwrap();
+        fs::write(config_path, "192.0.2.99\n").unwrap();
+        let body = format!("ip={EXPECTED_IP}\nloc=US\ncolo=LAX\n");
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        socket.write_all(reply.as_bytes()).await.unwrap();
+    });
+    let result = claude_shield_core::gate_supervisor::verify_exit_for_restore(&verifier, port).await;
+    answer.await.unwrap();
+    assert!(result.is_err(), "old proof authorized a different expected IP");
+}
+
+#[tokio::test]
+async fn rapid_switch_missing_region_cannot_authorize_a_restore() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (cfg, _home) = temp_cfg("region", port, 17897);
+    let mut verifier = GateVerifierConfig::live(cfg);
+    verifier.trace_url_override = Some("http://probe.invalid/cdn-cgi/trace".into());
+    let answer = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 2048];
+        let _ = socket.read(&mut buf).await.unwrap();
+        let body = format!("ip={EXPECTED_IP}\n");
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        socket.write_all(reply.as_bytes()).await.unwrap();
+    });
+    let result = claude_shield_core::gate_supervisor::verify_exit_for_restore(&verifier, port).await;
+    answer.await.unwrap();
+    assert!(result.is_err(), "incomplete proof authorized a restore");
+}

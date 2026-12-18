@@ -117,26 +117,24 @@ pub(crate) fn insert_pf_conf_anchor_block(existing: &str) -> String {
 }
 
 pub(crate) fn remove_pf_conf_anchor_block(existing: &str) -> String {
-    let mut out = Vec::new();
-    let mut skipping = false;
-    for line in existing.lines() {
+    let anchor = format!("anchor \"{PF_ANCHOR_NAME}\"");
+    let load = format!("load anchor \"{PF_ANCHOR_NAME}\" from \"{PF_ANCHOR_PATH}\"");
+    let mut out = String::new();
+    let mut lines = existing.split_inclusive('\n');
+    while let Some(line) = lines.next() {
         if line.trim() == BEGIN_MARKER {
-            skipping = true;
-            continue;
+            let mut rest = lines.clone();
+            if rest.next().map(str::trim) == Some(anchor.as_str())
+                && rest.next().map(str::trim) == Some(load.as_str())
+                && rest.next().map(str::trim) == Some(END_MARKER)
+            {
+                lines = rest;
+                continue;
+            }
         }
-        if line.trim() == END_MARKER {
-            skipping = false;
-            continue;
-        }
-        if !skipping {
-            out.push(line);
-        }
+        out.push_str(line);
     }
-    let mut joined = out.join("\n");
-    if !joined.is_empty() {
-        joined.push('\n');
-    }
-    joined
+    out
 }
 
 pub(crate) fn write_atomic_root_file(path: &str, content: &[u8], mode: u32) -> Result<(), String> {
@@ -283,6 +281,14 @@ pub(crate) fn syntax_check_anchor_rules(rules: &str, is_root: bool) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::pf_token_release_should_delete;
+
+    #[test]
+    fn incomplete_anchor_marker_preserves_unrelated_system_rules() {
+        let partial = format!("set skip on lo0\n{}\nblock out all\n", super::BEGIN_MARKER);
+        assert_eq!(super::remove_pf_conf_anchor_block(&partial), partial);
+        let altered = format!("{}\nblock in all\n{}\n", super::BEGIN_MARKER, super::END_MARKER);
+        assert!(super::remove_pf_conf_anchor_block(&altered).contains("block in all"));
+    }
 
     #[test]
     fn pf_token_release_deletes_on_success_or_stale_missing_token_only() {

@@ -250,7 +250,7 @@ struct ShieldPopoverView: View {
                         HStack(spacing: 3.5) {
                             Image(systemName: "bolt.fill")
                                 .font(.system(size: 11, weight: .semibold))
-                            Text("立即核验")
+                            Text(vm.liveExit.manualCheckPending ? "核验中…" : "立即核验")
                                 .font(.system(size: 11, weight: .semibold))
                         }
                         .foregroundColor(accentColor)
@@ -260,7 +260,8 @@ struct ShieldPopoverView: View {
                         .overlay(Capsule().strokeBorder(accentColor.opacity(0.32), lineWidth: 0.7))
                     }
                     .buttonStyle(ShieldTonalPressStyle())
-                    .help("立即复核当前出口并秒恢复通道（无需等待完整测速）")
+                    .disabled(vm.liveExit.manualCheckPending)
+                    .help("重新核验当前出口，确认一致后恢复通道")
                 } else if let p = vm.purity {
                     let pc = purityColor(p.purity_score)
                     let pTone: ShieldTone = p.purity_score >= LaunchGuardContext.safePurityThreshold ? .good : (p.purity_score >= 60 ? .warn : .danger)

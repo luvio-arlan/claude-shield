@@ -358,7 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             )
             return
         }
-        if !snap.isSafe && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
+        if !viewModel.showsSafe && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
             if viewModel.networkPhase == .offline {
                 let msg = "当前无网络连接，已静默暂停 Claude 访问，联网后自动恢复"
                 updateStatusButton(
@@ -390,18 +390,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let observed = viewModel.gateStatus?.displayObservedIP.map { "（实际 \($0)）" } ?? ""
             let msg = isPaused
                 ? "已静默暂停 Claude 访问；确认节点后即可恢复"
-                : "\(copy.title)\(observed)，已 0ms 断开通道并持续自动核验，恢复后秒接"
+                : "\(copy.title)\(observed)，通道已关闭，出口核验通过后恢复"
             let urgent = copy.isDrift || (snap.anyClaudeRunning && !isPaused)
             updateStatusButton(
                 state: urgent ? .alert : .loading,
                 text: isPaused ? "已暂停保护" : copy.menuText,
                 baseKey: isPaused ? "paused-gate" : "cut-\(viewModel.gateStatus?.reason ?? "gate")",
                 latencyMs: nil,
-                hover: hoverModel(tone: urgent ? .danger : .warn, badge: isPaused ? "已暂停" : "已秒断", showDot: !isPaused, detail: msg, summary: msg)
+                hover: hoverModel(tone: urgent ? .danger : .warn, badge: isPaused ? "已暂停" : "已断开", showDot: !isPaused, detail: msg, summary: msg)
             )
             return
         }
-        if snap.isSafe {
+        if viewModel.gateUnavailable && snap.isSafe {
+            let checking = viewModel.gateStatus == nil
+            let text = checking ? "正在连接…" : "防护未连接"
+            updateStatusButton(
+                state: checking ? .loading : .alert, text: text, baseKey: "gate-unavailable", latencyMs: nil,
+                hover: hoverModel(tone: .warn, badge: text, detail: text, summary: text)
+            )
+            return
+        }
+        if viewModel.showsSafe {
             // Always keep the menu bar locked to calibrated Anthropic API RTT (refreshed every ~55s
             // even while idle) — never silently substitute Cloudflare edge `proxy.latency_ms`, which
             // is structurally ~90–100ms lower and caused a jarring 200ms → 330ms jump on click.

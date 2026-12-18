@@ -161,9 +161,9 @@ fn query_live_kernel_pf() -> Option<(bool, bool, usize, String)> {
 
 fn read_verified_receipt(expected_anchor_hash: &str) -> Option<PfKernelReceipt> {
     let path = Path::new(PF_RECEIPT_PATH);
-    let meta = fs::metadata(path).ok()?;
+    let meta = fs::symlink_metadata(path).ok()?;
     // Receipt MUST be root-owned and non-writable by non-root users (prevents spoofing).
-    if meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
+    if !meta.is_file() || meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
         return None;
     }
     let raw = fs::read_to_string(path).ok()?;
@@ -174,7 +174,7 @@ fn read_verified_receipt(expected_anchor_hash: &str) -> Option<PfKernelReceipt> 
     }
     if !receipt.pf_enabled
         || receipt.anchor_name != PF_ANCHOR_NAME
-        || receipt.active_rules_count == 0
+        || !kernel_rules_complete(&receipt.loaded_rules, receipt.active_rules_count)
         || receipt.anchor_hash != expected_anchor_hash
     {
         return None;
@@ -257,7 +257,7 @@ fn install_root_helper_binary() -> Result<String, String> {
 
     write_atomic_root_file(PF_HELPER_PATH, &bytes, 0o755)?;
     let meta = fs::metadata(PF_HELPER_PATH).map_err(|e| format!("无法校验助手程序权限: {}", e))?;
-    if meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
+    if !meta.is_file() || meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
         let _ = fs::remove_file(PF_HELPER_PATH);
         return Err("系统防火墙助手权限校验失败（必须仅 root 可写）".to_string());
     }
@@ -352,52 +352,78 @@ fn make_status(
 }
 
 fn anchor_is_v8_current(content: &str) -> bool {
-    content.contains("port { 53, 853 }") && content.contains("223.5.5.5") && content.contains("port { 3478, 5349 }")
+    let Some((before, after)) = content.split_once("pass quick on utun inet all") else { return false };
+    [
+        "block drop out quick inet6 from any to any",
+        "block drop out quick inet proto udp from any to any port { 443, 3478, 5349, 19302:19309 }",
+        "block drop out quick inet proto tcp from any to any port { 3478, 5349 }",
+    ].iter().all(|rule| before.lines().any(|l| l.trim() == *rule))
+        && after.lines().any(|l| l.trim() == "block drop out quick inet proto { udp, tcp } from any to any port { 53, 853 }")
+        && after.lines().any(|l| l.starts_with("block drop out quick inet proto tcp from any to { 223.5.5.5,") && l.ends_with(" port 443"))
+}
+
+// pfctl expands port sets and replaces address lists with generated tables.
+fn kernel_rules_complete(loaded: &str, count: usize) -> bool {
+    let lines: Vec<_> = loaded.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if lines.len() != count { return false; }
+    let Some(tun) = lines.iter().position(|l| l.starts_with("pass quick on utun ")) else { return false };
+    let (before, after) = lines.split_at(tun);
+    let covers = |rules: &[&str], proto: &str, ports: &[&str]| {
+        ports.iter().all(|port| {
+            let rule = format!("block drop out quick inet proto {proto} from any to any port {port}");
+            rules.contains(&rule.as_str())
+        })
+    };
+    before.contains(&"block drop out quick inet6 all")
+        && covers(before, "udp", &["= 443", "= 3478", "= 5349", "19302:19309"])
+        && covers(before, "tcp", &["= 3478", "= 5349"])
+        && covers(after, "tcp", &["= 53", "= 853"])
+        && covers(after, "udp", &["= 53", "= 853"])
+        && after.iter().any(|l| l.starts_with("block drop out quick inet proto tcp from any to <") && l.ends_with("> port = 443"))
 }
 
 fn compute_pf_guard_status() -> PfGuardStatus {
     let anchor_content = fs::read_to_string(PF_ANCHOR_PATH).ok();
     let anchor_file_exists = anchor_content.is_some();
-    let rules_outdated = anchor_content.as_deref().is_some_and(|c| !anchor_is_v8_current(c));
+    let rules_current = anchor_content.as_deref().is_some_and(anchor_is_v8_current);
     let pf_conf_hooked = fs::read_to_string(PF_CONF_PATH)
-        .map(|s| s.contains(PF_ANCHOR_NAME) && s.contains(BEGIN_MARKER))
+        .map(|s| remove_pf_conf_anchor_block(&s) != s)
         .unwrap_or(false);
     let launch_daemon_installed = Path::new(PF_DAEMON_PLIST).exists();
     let configured = anchor_file_exists && pf_conf_hooked;
 
     if is_root() {
         if let Some((pf_enabled, anchor_mounted, count, loaded_rules)) = query_live_kernel_pf() {
-            let kernel_verified = configured && pf_enabled && anchor_mounted && count > 0;
+            let kernel_verified = configured && rules_current && pf_enabled && anchor_mounted && kernel_rules_complete(&loaded_rules, count);
             let verified_at = if kernel_verified {
                 if let Some(ref content) = anchor_content {
                     let _ = write_kernel_receipt(content, pf_enabled, count, &loaded_rules);
                 }
                 Some(Local::now().format("%Y-%m-%d %H:%M:%S").to_string())
             } else {
+                let _ = fs::remove_file(PF_RECEIPT_PATH);
                 None
             };
-            let note = if kernel_verified && rules_outdated {
-                format!("系统级防泄露运行中（{} 条旧版规则，建议重新启用以升级至 v8 DNS/DoH 阻断规则）", count)
-            } else if kernel_verified {
+            let note = if kernel_verified {
                 format!("系统级防泄露已验证生效（{} 条规则运行中）", count)
             } else if configured {
-                "规则文件已就绪，但系统防火墙尚未激活".to_string()
+                "无法确认防火墙规则完整生效，请重新启用".to_string()
             } else {
                 "尚未开启系统级防泄露（建议开启，从系统底层阻断 IPv6、DNS 与 QUIC 旁路）".to_string()
             };
             return make_status(anchor_file_exists, pf_conf_hooked, launch_daemon_installed, kernel_verified, count, loaded_rules, verified_at, note);
         }
+        // A failed live query supersedes a previous receipt, including within the same boot.
+        let _ = fs::remove_file(PF_RECEIPT_PATH);
+        return make_status(anchor_file_exists, pf_conf_hooked, launch_daemon_installed, false, 0,
+            String::new(), None, "无法读取当前防火墙规则，尚未确认生效".into());
     }
 
     if configured {
         if let Some(ref content) = anchor_content {
             let expected_hash = anchor_content_hash(content);
-            if let Some(receipt) = read_verified_receipt(&expected_hash) {
-                let note = if rules_outdated {
-                    format!("系统级防泄露运行中（{} 条旧版规则 · 建议重新启用以升级至 v8 DNS/DoH 阻断规则）", receipt.active_rules_count)
-                } else {
-                    format!("系统级防泄露已验证生效（{} 条规则 · 本次开机已校验）", receipt.active_rules_count)
-                };
+            if let Some(receipt) = read_verified_receipt(&expected_hash).filter(|_| rules_current) {
+                let note = format!("本次开机已校验 {} 条防火墙规则，当前显示最近一次校验记录", receipt.active_rules_count);
                 return make_status(anchor_file_exists, pf_conf_hooked, launch_daemon_installed, true, receipt.active_rules_count, receipt.loaded_rules, Some(receipt.verified_at), note);
             }
         }
@@ -439,7 +465,7 @@ fn enable_and_verify_kernel_pf(anchor_content: &str, reload_main_conf: bool) -> 
     let Some((pf_enabled, anchor_mounted, count, loaded_rules)) = query_live_kernel_pf() else {
         return Err("无法读取 macOS 系统防火墙实时状态（需要管理员权限）".to_string());
     };
-    if !pf_enabled || !anchor_mounted || count == 0 {
+    if !pf_enabled || !anchor_mounted || !anchor_is_v8_current(anchor_content) || !kernel_rules_complete(&loaded_rules, count) {
         return Err(format!(
             "防火墙生效校验未通过（pf_enabled={}, mounted={}, active_rules={}），已中止并回滚",
             pf_enabled, anchor_mounted, count
@@ -455,12 +481,11 @@ pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
     syntax_check_anchor_rules(&rules, is_root())?;
 
     let prev_anchor = fs::read_to_string(PF_ANCHOR_PATH).ok();
-    write_atomic_root_file(PF_ANCHOR_PATH, rules.as_bytes(), 0o644)
-        .map_err(|e| format!("无法写入 {}（需要管理员权限）: {}", PF_ANCHOR_PATH, e))?;
-
     let original_pf_conf = fs::read_to_string(PF_CONF_PATH)
         .map_err(|e| format!("无法读取 {}: {}", PF_CONF_PATH, e))?;
-    let already_hooked = original_pf_conf.contains(BEGIN_MARKER) && original_pf_conf.contains(PF_ANCHOR_NAME);
+    let already_hooked = remove_pf_conf_anchor_block(&original_pf_conf) != original_pf_conf;
+    write_atomic_root_file(PF_ANCHOR_PATH, rules.as_bytes(), 0o644)
+        .map_err(|e| format!("无法写入 {}（需要管理员权限）: {}", PF_ANCHOR_PATH, e))?;
     let updated_conf = insert_pf_conf_anchor_block(&original_pf_conf);
     if !already_hooked || updated_conf != original_pf_conf {
         if let Err(e) = write_atomic_root_file(PF_CONF_PATH, updated_conf.as_bytes(), 0o644) {
@@ -522,7 +547,7 @@ pub fn boot_reload_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
 
     let mut need_main_reload = false;
     if let Ok(pf_conf) = fs::read_to_string(PF_CONF_PATH) {
-        if !pf_conf.contains(BEGIN_MARKER) {
+        if remove_pf_conf_anchor_block(&pf_conf) == pf_conf {
             let updated = insert_pf_conf_anchor_block(&pf_conf);
             let _ = write_atomic_root_file(PF_CONF_PATH, updated.as_bytes(), 0o644);
             need_main_reload = true;
@@ -576,6 +601,38 @@ pub fn disable_pf_guard() -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::pf_rules::parse_pf_enable_token;
+
+    #[test]
+    fn pf_proof_requires_the_complete_ordered_kernel_blocks() {
+        let rules = "block drop out quick inet6 all
+block drop out quick inet proto udp from any to any port = 443
+block drop out quick inet proto udp from any to any port = 3478
+block drop out quick inet proto udp from any to any port = 5349
+block drop out quick inet proto udp from any to any port 19302:19309
+block drop out quick inet proto tcp from any to any port = 3478
+block drop out quick inet proto tcp from any to any port = 5349
+pass quick on utun inet all flags S/SA keep state
+block drop out quick inet proto tcp from any to any port = 53
+block drop out quick inet proto tcp from any to any port = 853
+block drop out quick inet proto tcp from any to <__automatic_1> port = 443
+block drop out quick inet proto udp from any to any port = 53
+block drop out quick inet proto udp from any to any port = 853";
+        assert!(kernel_rules_complete(rules, 13));
+        assert!(!kernel_rules_complete(rules, 14));
+        for rule in rules.lines() {
+            assert!(!kernel_rules_complete(&rules.replace(rule, "pass all"), 13));
+        }
+    }
+
+    #[test]
+    fn incomplete_anchor_is_never_current_even_if_dns_strings_remain() {
+        let rules = generate_anchor_rules(&ShieldConfig::from_home(std::env::temp_dir()));
+        assert!(anchor_is_v8_current(&rules));
+        for marker in ["block drop out quick inet6", "proto udp from any to any port { 443", "block drop out quick inet proto { udp, tcp }", "block drop out quick inet proto tcp from any to {"] {
+            let damaged = rules.lines().filter(|l| !l.contains(marker)).collect::<Vec<_>>().join("\n");
+            assert!(!anchor_is_v8_current(&damaged), "missing {marker}");
+        }
+    }
 
     #[test]
     fn generate_anchor_rules_blocks_ipv6_dns_quic_webrtc_before_utun_and_preserves_root_proxy() {

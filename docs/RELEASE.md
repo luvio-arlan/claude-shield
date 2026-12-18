@@ -1,31 +1,48 @@
-# Release, Signing & Rollback
+# 构建、发布与回滚
 
-> Version SSOT: [`VERSION`](../VERSION) (`python3 scripts/sync-version.py <X.Y.Z>` / `--check`).
+版本以 [VERSION](../VERSION) 为准。用 `python3 scripts/sync-version.py --check` 核对各端清单。移动端保持冻结，仅同步版本号。
 
-## Release Command
-Run on a clean `main` branch (tags are immutable; never rewrite or force-push published tags):
+## 本地验证
+
+- macOS 使用 [固定 Rust 工具链](../rust-toolchain.toml) 和 Xcode Command Line Tools。安装 Windows 前端依赖后再运行完整检查，避免漏掉跨平台测试。
+- Windows x64 使用 Rust MSVC、Visual Studio C++ Build Tools、Node 22 或更新版、项目指定的 pnpm 和 NSIS 3。运行 `./scripts/check.ps1` 和 `./windows/installer/build-release.ps1`。安装及便携版需要 WebView2，静默安装缺失组件时返回 2，便携版不含 WFP 服务。
 
 ```bash
-./scripts/shield.sh release <X.Y.Z>
-./scripts/release.sh <X.Y.Z> --dry-run --allow-branch
+pnpm --dir windows/app install --frozen-lockfile
+./scripts/shield.sh test
+cargo test --manifest-path core/Cargo.toml --lib rapid_switch -- --nocapture
+./scripts/shield.sh build
 ```
 
-- **Local Packaging Prerequisites**: macOS requires Rust (`rust-toolchain.toml`) + Xcode CLT (`./scripts/shield.sh build`); Windows x64 requires Rust (`x86_64-pc-windows-msvc`), VS C++ Build Tools, Node 22 + pnpm, and NSIS 3 (`.\windows\installer\build-release.ps1`). Windows Setup/ZIP require WebView2 (silent `/S` exits `2` if missing; portable ZIP omits the WFP service).
-- **CI Matrix (`.github/workflows/release.yml`)**: draft release → macOS + Windows builds & live smoke tests → auto-publish only when all 6 assets (`dmg`, `macOS.zip`, `SHA256SUMS.txt`, `Setup.exe`, `Windows.zip`, `SHA256SUMS-Windows.txt`) exist.
+切换回归使用本机模拟端口。macOS 的 200 次推送采样从闸门变更计时到本机套接字读回并解码，单独评估该路径。网络探测、磁盘持久化和屏幕绘制另计。体积上限见 [perf/budget.json](../perf/budget.json)。
 
-## Optional Signing & Notarization (Fail-Closed)
-Without secrets, macOS uses ad-hoc signing and Windows ships unsigned (both enforce SHA-256 verification). Setting any secret enables fail-closed signing/notarization:
+在 macOS 上运行 `./scripts/shield.sh dev` 会替换本机应用、同步命令行并重启闸门。重载前保存工作，重载后核对主程序、Aegis 和核心版本，确认保护状态。不要在生产线路上做切换压测。
 
-| Platform | GitHub Secrets / Local Env | Purpose |
+## 正式发布
+
+1. 在干净的 `main` 上核对远程提交和标签，按 [CHANGELOG](../CHANGELOG.md) 现有格式写好本版说明并提交。
+2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本、补齐更新日志、运行检查、提交版本并推送分支和带注释的标签。预演可加 `--dry-run`，会在工作区留下版本改动。
+3. 查看 [发布工作流](../.github/workflows/release.yml)。双端打包和冒烟测试通过，且四个安装文件和两份摘要齐备后，草稿才会发布为最新正式版。
+
+## 签名与公证
+
+未配置签名时，macOS 使用临时签名，Windows 产物未签名。配置后若签名或公证失败应停止发布。SHA-256 只校验文件与摘要的一致性。
+
+| 用途 | GitHub 配置 | 本机入口 |
 |---|---|---|
-| macOS | `APPLE_DEV_CERT_B64`, `APPLE_DEV_CERT_PASS`, `APPLE_SIGN_IDENTITY` (local: `SHIELD_SIGN_IDENTITY`) | Developer ID inside-out Hardened Runtime signing |
-| macOS | `APPLE_NOTARY_KEY_B64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID` (local: `SHIELD_NOTARY_PROFILE`) | `notarytool submit --wait` → `stapler` → `spctl` |
-| Windows | `WINDOWS_SIGN_THUMBPRINT` (+ optional `WINDOWS_SIGN_TIMESTAMP_URL`) or `WINDOWS_AZURE_SIGN_METADATA` (+ `WINDOWS_AZURE_SIGN_DLIB`) | Authenticode / Azure Trusted Signing |
+| macOS Developer ID | `APPLE_DEV_CERT_B64`、`APPLE_DEV_CERT_PASS`、`APPLE_SIGN_IDENTITY` | `SHIELD_SIGN_IDENTITY` |
+| macOS 公证 | `APPLE_NOTARY_KEY_B64`、`APPLE_NOTARY_KEY_ID`、`APPLE_NOTARY_ISSUER_ID` | `SHIELD_NOTARY_PROFILE` |
+| Windows 签名 | `WINDOWS_SIGN_THUMBPRINT`、可选 `WINDOWS_SIGN_TIMESTAMP_URL`，或 `WINDOWS_AZURE_SIGN_METADATA` 与 `WINDOWS_AZURE_SIGN_DLIB` | 同左 |
 
-## Verification & Rollback
+## 核验与回滚
+
+以下命令从当前检出的版本下载完整发布包。单独下载时选用同版同平台的 SHA-256 清单。
+
 ```bash
-TMP="$(mktemp -d)" && gh release download v<X.Y.Z> -D "$TMP"
-(cd "$TMP" && shasum -a 256 -c SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS-Windows.txt) && rm -rf "$TMP"
+tag="v$(cat VERSION)"
+out="$(mktemp -d)"
+gh release download "$tag" -D "$out"
+(cd "$out" && shasum -a 256 -c SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS-Windows.txt)
 ```
-- **Draft failure**: delete draft (`gh release delete vX.Y.Z`), fix on `main`, release `vX.Y.(Z+1)`.
-- **Post-release regression**: restore previous Latest (`gh release edit v<prev> --latest`), mark broken tag prerelease, `git revert` + add regression test on `main`, then release `vX.Y.(Z+1)`.
+
+草稿构建遇到临时故障可重跑失败任务。若需修改代码，保留原标签并发布新补丁版本。正式版出现回归时，将上一稳定版恢复为 Latest，标记问题版本为预发布，补充回归测试并还原有问题的提交。已安装设备可校验后重装上一稳定版。

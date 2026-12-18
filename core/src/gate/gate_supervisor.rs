@@ -82,6 +82,8 @@ pub struct VerifiedExit {
     pub loc: Option<String>,
     pub colo: Option<String>,
     pub backend: ProxyBackendInfo,
+    observed_at: u64,
+    lease_epoch: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -188,6 +190,12 @@ fn format_selected_node(state: &MihomoControlState, bound_group: Option<&str>) -
         .map(|n| format!("GLOBAL={}", n))
 }
 
+// Unbound workspaces use socket identity, system routes and measured exits without controller discovery.
+fn bound_control_state(cfg: &ShieldConfig, group: Option<&str>, ctl: Option<&Controller>, active: bool) -> Option<MihomoControlState> {
+    if ctl.is_none() && group.is_none_or(|g| g.trim().is_empty()) { return None; }
+    mihomo_ctl::fetch_control_state(cfg, ctl, active)
+}
+
 fn port_only_backend(upstream_port: u16, mihomo_mode: Option<String>) -> ProxyBackendInfo {
     ProxyBackendInfo { upstream_port, pid: None, process: None, mihomo_mode, selected_node: None }
 }
@@ -214,75 +222,10 @@ fn capture_backend_snapshot(
     (info, listener)
 }
 
-/// Mandatory live exit-IP check strictly through `127.0.0.1:<upstream_port>` before `gate_restore`.
-pub async fn verify_exit_for_restore(verifier: &GateVerifierConfig, upstream_port: u16) -> Result<VerifiedExit, Box<ExitVerifyFailure>> {
-    verify_exit_for_restore_with_client(verifier, upstream_port, None).await
-}
-pub(crate) async fn verify_exit_for_restore_with_client(
-    verifier: &GateVerifierConfig, upstream_port: u16, warm_client: Option<&reqwest::Client>,
-) -> Result<VerifiedExit, Box<ExitVerifyFailure>> {
-    let cfg = verifier.fresh_config();
-    let bound_group = active_profile(&cfg).mihomo_group;
-    let ctl_override = verifier.mihomo_override.clone();
-    let cfg_bg = cfg.clone();
-    let mihomo_state = tokio::task::spawn_blocking(move || {
-        mihomo_ctl::fetch_control_state(&cfg_bg, ctl_override.as_ref(), false)
-    })
-    .await
-    .ok()
-    .flatten();
-
-    let bg = bound_group.clone();
-    let m_clone = mihomo_state.clone();
-    let (backend, _) = tokio::task::spawn_blocking(move || {
-        capture_backend_snapshot(upstream_port, m_clone.as_ref(), bg.as_deref())
-    })
-    .await
-    .unwrap_or_else(|_| (port_only_backend(upstream_port, mihomo_state.as_ref().map(|s| s.mode.to_owned())), None));
-
-    let fail = |reason: &'static str, observed: Option<String>, exp: Option<String>, msg: String| {
-        Err(Box::new(ExitVerifyFailure { reason, observed_exit_ip: observed, expected_ip: exp, backend: backend.clone(), message: msg }))
-    };
-    if !cfg.is_ip_configured() {
-        return fail("unknown_exit", None, None, "未配置期望出口 IP，拒绝恢复放行".to_string());
-    }
-    if let Some(ref state) = mihomo_state {
-        if check_mihomo_violation(state, bound_group.as_deref(), None) == Some("direct_mode") {
-            let observed = observe_exit_ip_after_trip(verifier, upstream_port).await;
-            return fail("direct_mode", observed, Some(cfg.expected_ip), "代理当前处于直连模式或指向 DIRECT，拒绝恢复放行".to_string());
-        }
-    }
-
-    let deadline = Instant::now() + RESTORE_VERIFY_TIMEOUT;
-    let built;
-    let client = match warm_client {
-        Some(c) => c,
-        None => match build_warm_proxy_client(upstream_port, RESTORE_VERIFY_TIMEOUT) {
-            Ok(c) => { built = c; &built }
-            Err(_) => return fail("unknown_exit", None, Some(cfg.expected_ip), "无法初始化代理出口校验客户端，拒绝恢复放行".to_string()),
-        },
-    };
-    let probed = fetch_trace(
-        client,
-        verifier.trace_url_override.as_deref(),
-        &["https://claude.ai/cdn-cgi/trace", "https://claude.com/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace"],
-        deadline,
-    )
-    .await;
-    let Some((exit_ip, loc, colo)) = probed else {
-        return fail("offline", Some("unreachable".into()), Some(cfg.expected_ip), format!("无法经由本地代理 127.0.0.1:{} 校验真实出口 IP，拒绝恢复放行", upstream_port));
-    };
-    if exit_ip != cfg.expected_ip {
-        let msg = format!("出口 IP 校验未通过（实际: {}，期望: {}），拒绝恢复放行", exit_ip, cfg.expected_ip);
-        return fail("drift", Some(exit_ip), Some(cfg.expected_ip), msg);
-    }
-    if let Some(ref country) = loc {
-        if !is_region_supported(country) {
-            return fail("drift", Some(exit_ip), Some(cfg.expected_ip), format!("代理出口地区 ({}) 不受支持，拒绝恢复放行", country));
-        }
-    }
-    Ok(VerifiedExit { exit_ip, expected_ip: cfg.expected_ip, loc, colo, backend })
-}
+#[path = "gate_restore.rs"]
+mod restore;
+pub use restore::verify_exit_for_restore;
+pub(crate) use restore::verify_exit_for_restore_with_client;
 
 /// Best-effort post-cut observation of the real exit IP (always called AFTER 0ms TCP RST).
 /// Direct (no-proxy) fallback NEVER touches `claude.ai`, querying only `1.1.1.1`.
@@ -340,6 +283,7 @@ pub async fn record_leak_blocked_for_peer(
 
 pub fn spawn_post_trip_audit(
     rt: Arc<GateRuntime>,
+    closed_seq: u64,
     raw_reason: Option<String>,
     provided_observed_ip: Option<String>,
 ) {
@@ -354,7 +298,7 @@ pub fn spawn_post_trip_audit(
             let ctl_ov = v.mihomo_override.clone();
             let cfg_snap = cfg.clone();
             let backend = tokio::task::spawn_blocking(move || {
-                let m = mihomo_ctl::fetch_control_state(&cfg_snap, ctl_ov.as_ref(), false);
+                let m = bound_control_state(&cfg_snap, bg.as_deref(), ctl_ov.as_ref(), false);
                 capture_backend_snapshot(upstream_port, m.as_ref(), bg.as_deref()).0
             })
             .await
@@ -369,7 +313,7 @@ pub fn spawn_post_trip_audit(
         } else {
             (None, None, provided_observed_ip)
         };
-        if observed.is_some() { rt.set_observed_exit_ip_if_closed(observed.clone()); }
+        if observed.is_some() { rt.set_observed_exit_ip_if_closed(closed_seq, observed.clone()); }
         rt.audit_ring()
             .record_trip(raw_reason.as_deref(), observed, expected_ip, backend);
         rt.event_notify().notify_one();
@@ -396,9 +340,9 @@ async fn trip_from_supervisor(
     rt: &Arc<GateRuntime>, verifier: &Arc<GateVerifierConfig>, expected_seq: Option<u64>,
     reason: &'static str, upstream_port: u16, backend: ProxyBackendInfo, known_observed: Option<String>,
 ) {
-    if !rt.cut_checked_with_observed(GateMode::TrippedDrift, Some(reason.to_string()), None, expected_seq, true, known_observed.clone()).await.unwrap_or(false) {
+    let Ok(Some(closed_seq)) = rt.cut_checked_with_observed(GateMode::TrippedDrift, Some(reason.to_string()), None, expected_seq, true, known_observed.clone()).await else {
         return;
-    }
+    };
     let v_cfg = Arc::clone(verifier);
     let expected = tokio::task::spawn_blocking(move || {
         let cfg = v_cfg.fresh_config();
@@ -408,7 +352,7 @@ async fn trip_from_supervisor(
         Some(ip) => Some(ip),
         None => {
             let obs = observe_exit_ip_after_trip(verifier, upstream_port).await;
-            rt.set_observed_exit_ip_if_closed(obs.clone());
+            rt.set_observed_exit_ip_if_closed(closed_seq, obs.clone());
             obs
         }
     };
@@ -438,10 +382,11 @@ async fn sample_supervisor_state(verifier: &Arc<GateVerifierConfig>, upstream_po
     tokio::task::spawn_blocking(move || {
         let cfg_snap = v_utun.fresh_config();
         let bg_snap = active_profile(&cfg_snap).mihomo_group;
-        let expected_ip = cfg_snap.is_ip_configured().then_some(cfg_snap.expected_ip.clone());
+        let expected_ip = (cfg_snap.is_ip_configured() && cfg_snap.proxy_port == upstream_port)
+            .then_some(cfg_snap.expected_ip.clone());
         let utun = v_utun.snapshot_utun();
         let topology = v_utun.snapshot_topology();
-        let m = mihomo_ctl::fetch_control_state(&cfg_snap, ctl_override.as_ref(), active_tunnels > 0);
+        let m = bound_control_state(&cfg_snap, bg_snap.as_deref(), ctl_override.as_ref(), active_tunnels > 0);
         let (backend, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
         SupervisorSample { bound_group: bg_snap, expected_ip, utun, topology, mihomo: m, backend, listener }
     }).await.unwrap_or_else(|_| SupervisorSample {
@@ -484,6 +429,14 @@ pub fn spawn_gate_supervisor(
 
             let active_tunnels = rt.status_brief().active_tunnels;
             let sample = sample_supervisor_state(&verifier, upstream_port, active_tunnels).await;
+            if rt.current_mode_seq() != open_seq {
+                baseline = None;
+                continue;
+            }
+            if sample.expected_ip.is_none() {
+                trip_from_supervisor(&rt, &verifier, Some(open_seq), "unknown_exit", upstream_port, sample.backend, None).await;
+                continue;
+            }
 
             if let Some(ref state) = sample.mihomo {
                 let prev_m = baseline.as_ref().and_then(|b| b.mihomo.as_ref());
@@ -496,6 +449,12 @@ pub fn spawn_gate_supervisor(
             }
 
             if let Some(ref mut prev) = baseline {
+                if prev.exit.as_ref().is_some_and(|e| Some(&e.claude_ip) != sample.expected_ip.as_ref()) {
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "route_changed", upstream_port, sample.backend, None).await;
+                    baseline = None;
+                    sentinel.reset();
+                    continue;
+                }
                 if prev.upstream_port != upstream_port {
                     trip_from_supervisor(&rt, &verifier, Some(open_seq), "backend_restart", upstream_port, sample.backend, None).await;
                     baseline = None;
@@ -538,6 +497,7 @@ pub fn spawn_gate_supervisor(
                 if due {
                     if let Some(ref exp_ip) = sample.expected_ip {
                         let has_tun = !sample.utun.is_empty();
+                        let lease_epoch = crate::exit_lease::current_lease_epoch();
                         let probe_verdict = tokio::select! {
                             biased;
                             _ = shutdown_rx.changed() => { if *shutdown_rx.borrow() { break; } None }
@@ -549,7 +509,7 @@ pub fn spawn_gate_supervisor(
                             Some(SentinelVerdict::Ok { loc, colo, fingerprint, .. }) => {
                                 prev.exit = Some(fingerprint);
                                 prev.last_sentinel_check = Instant::now();
-                                refresh_lease_async(&verifier, loc, colo).await;
+                                refresh_lease_async(&verifier, exp_ip, upstream_port, lease_epoch, loc, colo).await;
                             }
                             Some(SentinelVerdict::Trip { reason, observed_ip }) => {
                                 trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, sample.backend, observed_ip).await;
@@ -604,8 +564,13 @@ pub fn commit_verified_restore(
     reason: Option<&str>,
 ) {
     if let Some(ref loc) = verified.loc {
-        if is_region_supported(loc) {
-            crate::exit_lease::record_verified_exit_lease(&verifier.fresh_config(), Some(loc.as_str()), verified.colo.as_deref());
+        let cfg = verifier.fresh_config();
+        if is_region_supported(loc) && cfg.expected_ip == verified.exit_ip
+            && cfg.proxy_port == verified.backend.upstream_port && rt.fast_control().0.is_open()
+        {
+            crate::exit_lease::record_verified_exit_lease_checked(
+                &cfg, Some(loc), verified.colo.as_deref(), verified.observed_at, Some(verified.lease_epoch),
+            );
         }
     }
     rt.audit_ring().record_restore(reason, verified.exit_ip, verified.expected_ip, verified.backend);
@@ -638,6 +603,10 @@ pub async fn apply_ipc_open(
     req: &crate::gate_ipc::GateControlRequest,
     is_auto: bool,
 ) -> (bool, Option<String>, std::io::Result<()>) {
+    let refuse_paused = is_auto || req.cmd == "verify_now";
+    if refuse_paused && rt.fast_control().0 == GateMode::Paused {
+        return (false, Some("已暂停，未更改保护状态".into()), Ok(()));
+    }
     let owned_seq = if req.cmd == "open_switch" {
         let Some(seq) = req.reason.as_deref().and_then(|owner| rt.owned_pause_seq(owner)) else {
             return (false, Some("暂停状态已变化，未自动恢复".into()), Ok(()));
@@ -645,8 +614,9 @@ pub async fn apply_ipc_open(
         Some(seq)
     } else { None };
     match verify_before_ipc_open(rt, req.upstream_port, is_auto).await {
-        Ok(Some((seq, target_port, v, verified))) => match rt.try_open_checked_async(owned_seq.or(Some(seq)), is_auto, Some(target_port), req.telemetry_block_enabled).await {
+        Ok(Some((seq, target_port, v, verified))) => match rt.try_open_checked_async(owned_seq.or(Some(seq)), refuse_paused, Some(target_port), req.telemetry_block_enabled).await {
             Ok(true) => {
+                if !is_auto { rt.flap_guard().clear_cooldown(); }
                 let rt_c = Arc::clone(rt);
                 let v_c = Arc::clone(&v);
                 let reason_c = req.reason.clone();
@@ -659,7 +629,7 @@ pub async fn apply_ipc_open(
             }
             Err(e) => (true, None, Err(e)),
         },
-        Ok(None) if is_auto => match rt.try_open_auto_async(req.upstream_port, req.telemetry_block_enabled).await {
+        Ok(None) if refuse_paused => match rt.try_open_auto_async(req.upstream_port, req.telemetry_block_enabled).await {
             Ok(true) => (true, None, Ok(())),
             Ok(false) => (false, Some("断线保护当前处于暂停或已切换状态，未自动恢复".to_string()), Ok(())),
             Err(e) => (true, None, Err(e)),
@@ -703,19 +673,26 @@ pub async fn verify_before_ipc_open(
         .filter(|&p| p > 0 && p != rt.gate_port())
         .or_else(|| (fresh_port > 0 && fresh_port != rt.gate_port()).then_some(fresh_port))
         .unwrap_or(cur_up);
+    let start_seq = if mode.is_open() && target_port != cur_up {
+        rt.cut_checked_with_observed(
+            GateMode::FrozenSleep, Some("exit_verifying".into()), None, Some(start_seq), true, None,
+        ).await.map_err(|err| err.to_string())?
+            .ok_or_else(|| "上游端口切换期间保护状态已变化".to_string())?
+    } else {
+        start_seq
+    };
     match verify_exit_for_restore(&verifier, target_port).await {
         Ok(verified) => {
             if rt.current_mode_seq() != start_seq {
                 return Err("出口校验期间保护状态已变化，已中止恢复放行".to_string());
-            }
-            if !is_auto {
-                rt.flap_guard().clear_cooldown();
             }
             Ok(Some((start_seq, target_port, verifier, verified)))
         }
         Err(fail) => {
             if rt.fast_control().0.is_open() {
                 let _ = rt.cut_checked_with_observed(GateMode::TrippedDrift, Some(fail.reason.to_string()), None, Some(start_seq), true, fail.observed_exit_ip.clone()).await;
+            } else if mode != GateMode::Paused {
+                rt.set_observed_exit_ip_if_closed(start_seq, fail.observed_exit_ip.clone());
             }
             rt.audit_ring().record_trip(Some(fail.reason), fail.observed_exit_ip, fail.expected_ip, Some(fail.backend));
             rt.event_notify().notify_one();

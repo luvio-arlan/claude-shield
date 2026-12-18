@@ -3,7 +3,7 @@
 //! Runs autonomously inside `gate-daemon` with zero dependency on any specific proxy client:
 //! - Tracks data-plane upstream reset/disconnect waves across Claude tunnels (catches in-process
 //!   hot-reload / node switches where backend PID, socket generation, and `utun` stay unchanged).
-//! - Runs a warm-socket continuous exit-IP + split-egress transit-hop + TUN-leak verifier.
+//! - Runs a fresh-connection continuous exit-IP + split-egress transit-hop + TUN-leak verifier.
 //! - Latches a 30s auto-reopen cooldown (`FlapGuard`) on rapid repeated protective trips (3+/120s).
 
 use crate::gate_audit::ProxyBackendInfo;
@@ -24,7 +24,7 @@ const ACTIVE_TRAFFIC_WINDOW_MS: u64 = 30_000;
 pub(crate) const ACTIVE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(4);
 pub(crate) const IDLE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 const SENTINEL_PROBE_TIMEOUT: Duration = Duration::from_millis(3200);
-const TRANSIT_PROBE_TIMEOUT: Duration = Duration::from_millis(2200);
+pub(crate) const TRANSIT_PROBE_TIMEOUT: Duration = Duration::from_millis(2200);
 
 const FLAP_WINDOW: Duration = Duration::from_secs(120);
 const FLAP_TRIP_THRESHOLD: usize = 3;
@@ -135,7 +135,7 @@ pub fn is_protective_flap_reason(raw: Option<&str>) -> bool {
     )
 }
 
-/// Reasons eligible for autonomous warm-socket re-verification and instant reopen inside `gate-daemon`.
+/// Reasons eligible for autonomous fresh-connection re-verification and instant reopen inside `gate-daemon`.
 /// Excludes explicit pauses, sleep, cold boot, purify completion, and corrupted state files.
 pub(crate) fn is_auto_reopen_eligible(raw: Option<&str>) -> bool {
     is_protective_flap_reason(raw) || matches!(raw, Some("exit_verifying" | "network_unverified"))
@@ -214,7 +214,7 @@ impl FlapGuard {
     }
 }
 
-/// Warm-socket continuous exit-IP, split-egress transit-hop, and TUN-leak sentinel.
+/// Fresh-connection continuous exit-IP, split-egress transit-hop, and TUN-leak sentinel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExitFingerprint {
     pub claude_ip: String,
@@ -303,52 +303,45 @@ impl SentinelProbePool {
         if exit_ip != expected_ip {
             return SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(exit_ip) };
         }
-        if let Some(ref cc) = loc {
-            if !is_region_supported(cc) {
-                return SentinelVerdict::Trip { reason: "region_banned", observed_ip: Some(exit_ip) };
-            }
+        if !loc.as_deref().is_some_and(is_region_supported) {
+            let reason = if loc.is_none() { "network_unverified" } else { "region_banned" };
+            return SentinelVerdict::Trip { reason, observed_ip: Some(exit_ip) };
         }
 
-        // Skip external transit/TUN secondary probes under hermetic mock trace_url_override tests.
+        // The transit and active TUN probes are independent. A missing TUN response cannot
+        // renew the last route's proof. An optional transit endpoint may be unavailable.
         let mut transit_ip = baseline.and_then(|b| b.transit_ip.clone());
-        let mut tun_verified = baseline.is_some_and(|b| b.tun_verified);
-
+        let mut tun_verified = false;
         if override_url.is_none() {
-            let t_deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
-            if let Some(client) = self.proxy_client(upstream_port) {
-                if let Some((tip, tloc, _)) = fetch_trace(client, None, &[TRANSIT_TRACE_URL], t_deadline).await {
-                    if let Some(ref cc) = tloc {
-                        if !is_region_supported(cc) {
-                            return SentinelVerdict::Trip { reason: "transit_hop", observed_ip: Some(tip) };
-                        }
-                    }
-                    if let Some(ref prev_tip) = transit_ip {
-                        if prev_tip != &tip {
-                            return SentinelVerdict::Trip { reason: "transit_hop", observed_ip: Some(tip) };
-                        }
-                    } else {
-                        transit_ip = Some(tip);
-                    }
-                }
-            }
-
+            let deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
+            let proxy = self.proxy_client(upstream_port).cloned();
+            let direct = if has_active_tun { self.direct_client().cloned() } else { None };
+            let transit = async {
+                fetch_trace(proxy.as_ref()?, None, &[TRANSIT_TRACE_URL], deadline).await
+            };
+            let tun = async {
+                fetch_trace(direct.as_ref()?, None, &[DIRECT_SAFE_TRACE_URL], deadline).await
+            };
+            let (hop, system) = tokio::join!(transit, tun);
             if has_active_tun {
-                let d_deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
-                if let Some(dc) = self.direct_client() {
-                    if let Some((dip, dloc, _)) = fetch_trace(dc, None, &[DIRECT_SAFE_TRACE_URL], d_deadline).await {
-                        let region_ok = dloc.as_deref().map(is_region_supported).unwrap_or(true);
-                        if tun_verified {
-                            if !region_ok {
-                                return SentinelVerdict::Trip { reason: "tun_region_leak", observed_ip: Some(dip) };
-                            }
-                            if dip != expected_ip {
-                                return SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(dip) };
-                            }
-                        } else if dip == expected_ip && region_ok {
-                            tun_verified = true;
-                        }
-                    }
+                let Some((dip, dloc, _)) = system else {
+                    return SentinelVerdict::Trip { reason: "network_unverified", observed_ip: None };
+                };
+                if !dloc.as_deref().is_some_and(is_region_supported) {
+                    return SentinelVerdict::Trip { reason: "tun_region_leak", observed_ip: Some(dip) };
                 }
+                if dip != expected_ip {
+                    return SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(dip) };
+                }
+                tun_verified = true;
+            }
+            if let Some((tip, tloc, _)) = hop {
+                if tloc.as_deref().is_some_and(|cc| !is_region_supported(cc))
+                    || transit_ip.as_ref().is_some_and(|prev| *prev != tip)
+                {
+                    return SentinelVerdict::Trip { reason: "transit_hop", observed_ip: Some(tip) };
+                }
+                transit_ip = Some(tip);
             }
         }
 
@@ -370,8 +363,8 @@ pub(crate) fn build_warm_proxy_client(upstream_port: u16, timeout: Duration) -> 
         .user_agent("curl/8.7.1")
         .timeout(timeout)
         .connect_timeout(timeout.min(Duration::from_secs(2)))
-        .pool_max_idle_per_host(2)
-        .pool_idle_timeout(Duration::from_secs(45))
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_max_idle_per_host(0)
         .tcp_nodelay(true)
         .build()
 }
@@ -383,8 +376,8 @@ pub(crate) fn build_warm_direct_client(timeout: Duration) -> Result<Client, reqw
         .user_agent("curl/8.7.1")
         .timeout(timeout)
         .connect_timeout(timeout.min(Duration::from_secs(2)))
-        .pool_max_idle_per_host(2)
-        .pool_idle_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_max_idle_per_host(0)
         .tcp_nodelay(true)
         .build()
 }
@@ -497,27 +490,35 @@ pub(crate) fn proxy_config_watch_paths(cfg: &crate::config::ShieldConfig) -> Vec
 
 pub(crate) async fn refresh_lease_async(
     verifier: &std::sync::Arc<GateVerifierConfig>,
+    expected: &str,
+    upstream_port: u16,
+    epoch: u64,
     loc: Option<String>,
     colo: Option<String>,
 ) {
+    let expected = expected.to_owned();
+    let now = crate::exit_lease::current_unix_ms();
     let Some(cc) = loc.filter(|c| is_region_supported(c)) else { return };
     let v = std::sync::Arc::clone(verifier);
     let _ = tokio::task::spawn_blocking(move || {
-        crate::exit_lease::record_verified_exit_lease(&v.fresh_config(), Some(cc.as_str()), colo.as_deref());
+        let cfg = v.fresh_config();
+        if cfg.expected_ip == expected && cfg.proxy_port == upstream_port {
+            crate::exit_lease::record_verified_exit_lease_checked(&cfg, Some(&cc), colo.as_deref(), now, Some(epoch));
+        }
     })
     .await;
 }
 
-fn direct_tun_compatible(expected_ip: &str, direct_hit: Option<&(String, Option<String>, Option<String>)>) -> bool {
+pub(crate) fn direct_tun_compatible(expected_ip: &str, direct_hit: Option<&(String, Option<String>, Option<String>)>) -> bool {
     let Some((dip, dloc, _)) = direct_hit else { return true };
-    let region_ok = dloc.as_deref().map(is_region_supported).unwrap_or(true);
+    let region_ok = dloc.as_deref().is_some_and(is_region_supported);
     dip == expected_ip && region_ok
 }
 
 const REVERIFY_BACKOFF_MS: &[u64] = &[300, 500, 900, 1800, 3500];
 const WAKE_REVERIFY_SETTLE: Duration = Duration::from_millis(120);
 
-/// Autonomous warm-socket re-verification while the gate is closed after a transient/network/node trip.
+/// Autonomous fresh-connection re-verification while the gate is closed after a transient/network/node trip.
 /// Returns `true` when the supervisor should break and exit on shutdown.
 pub(crate) async fn wait_and_auto_reverify(
     rt: &std::sync::Arc<crate::proxy_gate::GateRuntime>,
@@ -568,21 +569,12 @@ pub(crate) async fn wait_and_auto_reverify(
     }
     let target_port = if cur_port > 0 { cur_port } else { upstream_port };
     let warm = sentinel.proxy_client(target_port).cloned();
-    let check_tun = verifier.trace_url_override.is_none() && !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
-    let direct_cli = check_tun.then(|| sentinel.direct_client().cloned()).flatten();
-    let probe_fut = async {
-        let proxy_fut = crate::gate_supervisor::verify_exit_for_restore_with_client(verifier, target_port, warm.as_ref());
-        let direct_fut = async {
-            let dc = direct_cli.as_ref()?;
-            fetch_trace(dc, None, &[DIRECT_SAFE_TRACE_URL], Instant::now() + TRANSIT_PROBE_TIMEOUT).await
-        };
-        tokio::join!(proxy_fut, direct_fut)
-    };
-    let (verdict, direct_hit) = tokio::select! {
+    let verdict = tokio::select! {
         biased;
         _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
         _ = signal_rx.changed() => return false,
-        pair = probe_fut => pair,
+        _ = wake.notified() => { *attempt = 0; return false; }
+        result = crate::gate_supervisor::verify_exit_for_restore_with_client(verifier, target_port, warm.as_ref()) => result,
     };
     if rt.current_mode_seq() != closed_seq {
         *attempt = 0;
@@ -590,15 +582,6 @@ pub(crate) async fn wait_and_auto_reverify(
     }
     match verdict {
         Ok(verified) => {
-            if !direct_tun_compatible(&verified.expected_ip, direct_hit.as_ref()) {
-                // Wait until TUN matches proxy before reopening: avoids open->trip ping-pong & FlapGuard lockouts.
-                if let Some((dip, _, _)) = direct_hit { rt.set_observed_exit_ip_if_closed(Some(dip)); }
-                *attempt = (*attempt).saturating_add(1);
-                return false;
-            }
-            if direct_hit.is_none() && check_tun {
-                sentinel.direct_client = None;
-            }
             if rt.try_open_checked_async(Some(closed_seq), true, Some(target_port), None).await.unwrap_or(false) {
                 let (rt_c, v_c) = (std::sync::Arc::clone(rt), std::sync::Arc::clone(verifier));
                 let _ = tokio::task::spawn_blocking(move || {
@@ -611,7 +594,7 @@ pub(crate) async fn wait_and_auto_reverify(
             if matches!(fail.reason, "offline" | "unknown_exit") {
                 sentinel.reset();
             }
-            rt.set_observed_exit_ip_if_closed(fail.observed_exit_ip);
+            rt.set_observed_exit_ip_if_closed(closed_seq, fail.observed_exit_ip);
             *attempt = (*attempt).saturating_add(1);
         }
     }
@@ -621,6 +604,41 @@ pub(crate) async fn wait_and_auto_reverify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rapid_switch_probe_must_use_a_new_transport_and_reject_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let serve = tokio::spawn(async move {
+            for n in 1..=4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut buf = [0; 1024];
+                    while matches!(socket.read(&mut buf).await, Ok(b) if b > 0) {
+                        let reply = if n == 3 && !String::from_utf8_lossy(&buf).contains("/next") {
+                            "HTTP/1.1 302 Found\r\nLocation: http://probe.invalid/next\r\nContent-Length: 0\r\n\r\n".into()
+                        } else {
+                            format!("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n192.0.2.{n}")
+                        };
+                        if socket.write_all(reply.as_bytes()).await.is_err() { break; }
+                    }
+                });
+            }
+        });
+        let client = build_warm_proxy_client(port, Duration::from_secs(1)).unwrap();
+        let probe = || fetch_trace(&client, Some("http://probe.invalid/trace"), &[], Instant::now() + Duration::from_secs(1));
+        assert_eq!(probe().await.unwrap().0, "192.0.2.1");
+        assert_eq!(probe().await.unwrap().0, "192.0.2.2", "pooled sockets can remain on an old route indefinitely");
+        assert!(probe().await.is_none());
+        let cfg = crate::config::ShieldConfig::from_home(std::env::temp_dir());
+        let mut verifier = GateVerifierConfig::live(cfg);
+        verifier.trace_url_override = Some("http://probe.invalid/trace".into());
+        let mut pool = SentinelProbePool::new(port);
+        let verdict = pool.verify_live(&verifier, port, "192.0.2.4", false, None).await;
+        assert!(matches!(verdict, SentinelVerdict::Trip { .. }), "a matching IP without region proof is insufficient");
+        serve.abort();
+    }
 
     #[test]
     fn anomaly_tracker_cuts_on_abrupt_reset_or_synchronized_wave_only() {

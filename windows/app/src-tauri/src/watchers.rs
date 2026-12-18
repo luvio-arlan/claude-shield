@@ -5,7 +5,7 @@ use claude_shield_core::{
     autopilot, config::ShieldConfig, gate_ipc, guard, mihomo_ctl, profiles, purity,
     purity_score::is_region_supported, TelemetryJson,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -20,6 +20,11 @@ static ROUTE_RECONNECTED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// True while gate-daemon's `watch` pipe is live (its 1Hz supervisor already watches Mihomo routes).
 static GATE_WATCH_CONNECTED: AtomicBool = AtomicBool::new(false);
+static GATE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn outdated(generation: u64) -> bool {
+    ROUTE_CHANGED.load(Ordering::Acquire) || generation != GATE_GENERATION.load(Ordering::Acquire)
+}
 /// Mirrors user's "异常与唤醒自动保护" switch (synced from frontend).
 static AUTO_KILL_ON_BREACH: AtomicBool = AtomicBool::new(true);
 
@@ -150,13 +155,20 @@ fn spawn_gate_watch(app: AppHandle) {
             let mut prev: Option<gate_ipc::ProxyGateStatus> = None;
             loop {
                 if let Ok(mut watch) = gate_ipc::GateWatch::open(&config()) {
-                    GATE_WATCH_CONNECTED.store(true, Ordering::Release);
-                    backoff = Duration::from_millis(250);
                     while let Ok(status) = watch.next_status() {
+                        GATE_WATCH_CONNECTED.store(true, Ordering::Release);
+                        backoff = Duration::from_millis(250);
+                        let transition = prev.as_ref().is_none_or(|p| {
+                            p.running != status.running || p.mode != status.mode || p.reason != status.reason
+                                || p.daemon_pid != status.daemon_pid || p.upstream_port != status.upstream_port
+                        });
+                        if transition {
+                            GATE_GENERATION.fetch_add(1, Ordering::AcqRel);
+                            tray::update_tooltip(&app, &gate_tip(&status, None, "steady"));
+                        }
                         let _ = app.emit("gate-updated", &status);
-                        if prev.as_ref().is_some_and(|p| {
-                            p.mode != status.mode
-                                || p.observed_exit_ip != status.observed_exit_ip
+                        if transition || prev.as_ref().is_some_and(|p| {
+                            p.observed_exit_ip != status.observed_exit_ip
                                 || (status.mode == "open" && status.upstream_errors > p.upstream_errors)
                                 || (p.upstream_failing && !status.upstream_failing)
                         }) {
@@ -164,7 +176,14 @@ fn spawn_gate_watch(app: AppHandle) {
                         }
                         prev = Some(status);
                     }
-                    GATE_WATCH_CONNECTED.store(false, Ordering::Release);
+                    if GATE_WATCH_CONNECTED.swap(false, Ordering::AcqRel) {
+                        GATE_GENERATION.fetch_add(1, Ordering::AcqRel);
+                        let fallback = gate_ipc::query_gate_status_brief(&config());
+                        tray::update_tooltip(&app, &gate_tip(&fallback, None, "steady"));
+                        let _ = app.emit("gate-updated", &fallback);
+                        prev = None;
+                        kick(false);
+                    }
                 }
                 std::thread::sleep(backoff);
                 backoff = (backoff * 2).min(Duration::from_secs(8));
@@ -186,11 +205,11 @@ fn spawn_selection_watch() {
                 tokio::time::sleep(Duration::from_secs(10)).await;
                 continue;
             }
-            let route = if cfg.is_ip_configured() {
+            let group = profiles::active_profile(&cfg).mihomo_group;
+            let route = if cfg.is_ip_configured() && group.as_deref().is_some_and(|g| !g.trim().is_empty()) {
                 match get_mihomo_selections().await {
                     Ok(selections) => blocking(move || {
                         let mode = mihomo_ctl::current_proxy_mode(&cfg);
-                        let group = profiles::active_profile(&cfg).mihomo_group;
                         let global = mode.as_deref() == Some("global");
                         (mode, mihomo_ctl::route_chain(&selections, group.as_deref(), global))
                     })
@@ -251,24 +270,10 @@ enum GateAction {
     Resume,
 }
 
-/// Pure gate decision for one verdict: `(action, incident)`.
-fn decide(
-    cfg: &ShieldConfig,
-    t: &TelemetryJson,
-    status: &gate_ipc::ProxyGateStatus,
-    settling: bool,
-    asleep: bool,
-) -> (GateAction, Option<&'static str>) {
-    if !cfg.is_ip_configured()
-        || cfg.expected_ip != t.expected_ip
-        || cfg.proxy_port != t.proxy_port
-        || status.mode == "paused"
-    {
-        return (GateAction::Keep, None);
-    }
+fn verdict(t: &TelemetryJson) -> (bool, Option<&'static str>) {
     let probes = [&t.proxy, &t.tun, &t.claude_edge];
     let drift = probes.iter().any(|p| {
-        p.reachable && p.ip.parse::<std::net::IpAddr>().is_ok() && p.ip != cfg.expected_ip
+        p.reachable && p.ip.parse::<std::net::IpAddr>().is_ok() && p.ip != t.expected_ip
     });
     let banned = probes.iter().any(|p| {
         p.reachable
@@ -293,6 +298,53 @@ fn decide(
     } else {
         None
     };
+    let verified = probes
+        .iter()
+        .all(|p| p.reachable && p.ip == t.expected_ip)
+        && [t.tun.loc.as_deref(), t.claude_edge.loc.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(is_region_supported)
+        && !banned
+        && !exposed;
+    (verified && t.expected_ip.parse::<std::net::IpAddr>().is_ok(), reason)
+}
+
+fn gate_tip(status: &gate_ipc::ProxyGateStatus, sample: Option<&TelemetryJson>, phase: &str) -> String {
+    let label = if !status.running {
+        "防护服务未连接"
+    } else if status.mode == "paused" {
+        "已暂停"
+    } else if phase == "offline" {
+        "等待网络连接"
+    } else if phase == "settling" {
+        "网络切换中"
+    } else if status.mode != "open" {
+        "已断流，等待核验"
+    } else if let Some(t) = sample.filter(|t| t.proxy_port == status.upstream_port && verdict(t).0) {
+        return format!("Claude Shield · 守护正常 · {}", t.expected_ip);
+    } else {
+        "正在核验出口"
+    };
+    format!("Claude Shield · {label}")
+}
+
+/// Pure gate decision for one verdict: `(action, incident)`.
+fn decide(
+    cfg: &ShieldConfig,
+    t: &TelemetryJson,
+    status: &gate_ipc::ProxyGateStatus,
+    settling: bool,
+    asleep: bool,
+) -> (GateAction, Option<&'static str>) {
+    if !cfg.is_ip_configured()
+        || cfg.expected_ip != t.expected_ip
+        || cfg.proxy_port != t.proxy_port
+        || status.mode == "paused"
+    {
+        return (GateAction::Keep, None);
+    }
+    let (verified, reason) = verdict(t);
     if !settling {
         if let Some(reason) = reason {
             let action = if status.mode == "tripped_drift" {
@@ -303,15 +355,6 @@ fn decide(
             return (action, Some(reason));
         }
     }
-    let verified = probes
-        .iter()
-        .all(|p| p.reachable && p.ip == cfg.expected_ip)
-        && [t.tun.loc.as_deref(), t.claude_edge.loc.as_deref()]
-            .into_iter()
-            .flatten()
-            .any(is_region_supported)
-        && !banned
-        && !exposed;
     if status.mode == "open" && !verified {
         return (GateAction::Freeze, None);
     }
@@ -329,8 +372,12 @@ fn enforce(
     cfg: &ShieldConfig,
     t: &TelemetryJson,
     settling: bool,
+    generation: u64,
 ) -> Result<(gate_ipc::ProxyGateStatus, Option<&'static str>), String> {
     let status = gate_ipc::query_gate_status_brief(cfg);
+    if outdated(generation) {
+        return Ok((status, None));
+    }
     let (action, incident) = decide(cfg, t, &status, settling, IS_SYSTEM_ASLEEP.load(Ordering::Acquire));
     let status = match action {
         GateAction::Keep => status,
@@ -356,7 +403,7 @@ async fn freeze_gate_for_route_change(app: &AppHandle, cfg: &ShieldConfig) {
     .await
     .ok()
     .flatten();
-    if let Some(status) = held {
+    if let Some(status) = held.filter(|_| !GATE_WATCH_CONNECTED.load(Ordering::Acquire)) {
         let _ = app.emit("gate-updated", &status);
     }
 }
@@ -466,6 +513,7 @@ pub fn start(app: AppHandle) {
                 let skip_api = !visible && !api_due;
                 let reset_now = transition || std::mem::take(&mut retry_reset_next);
                 let engine = app.state::<Engine>();
+                let generation = GATE_GENERATION.load(Ordering::Acquire);
                 let probe = engine.telemetry(true, reset_now, skip_api);
                 tokio::pin!(probe);
                 let answered = loop {
@@ -473,7 +521,7 @@ pub fn start(app: AppHandle) {
                         r = &mut probe => break Some(r),
                         _ = WAKE.notified() => {
                             // A route change mid-probe makes this answer stale: drop it, start over now.
-                            if ROUTE_CHANGED.load(Ordering::Acquire) {
+                            if outdated(generation) {
                                 engine.preempt();
                                 break None;
                             }
@@ -481,7 +529,7 @@ pub fn start(app: AppHandle) {
                     }
                 };
                 let Some(answered) = answered else { continue };
-                if ROUTE_CHANGED.load(Ordering::Acquire) {
+                if outdated(generation) {
                     continue; // never reopen on a verdict the route already outdated
                 }
                 if let Ok(t) = answered {
@@ -504,12 +552,13 @@ pub fn start(app: AppHandle) {
                         retry_reset_next = true;
                         let _ = app.emit("telemetry-updated", &t);
                     } else if let Ok((t, Ok((status, incident)))) = blocking(move || {
-                        let result = enforce(&config(), &t, settling);
+                        let result = enforce(&config(), &t, settling, generation);
                         (t, result)
                     })
                     .await
                     {
-                        gate_open = status.mode == "open";
+                        if outdated(generation) { continue; }
+                        gate_open = status.running && status.mode == "open";
                         let next_phase = if all_unreachable && consecutive_unreachable >= 2 {
                             "offline"
                         } else if settling && !gate_open {
@@ -518,18 +567,11 @@ pub fn start(app: AppHandle) {
                             "steady"
                         };
                         emit_phase(&app, &mut last_phase, next_phase);
-                        let tip = if gate_open && t.proxy.ip == t.expected_ip && t.tun.ip == t.expected_ip {
-                            format!("Claude Shield · 守护正常 · {}", t.expected_ip)
-                        } else if next_phase == "settling" {
-                            "Claude Shield · 网络切换中".into()
-                        } else if next_phase == "offline" {
-                            "Claude Shield · 等待网络连接".into()
-                        } else {
-                            "Claude Shield · 出口异常（已保护）".into()
-                        };
-                        tray::update_tooltip(&app, &tip);
+                        tray::update_tooltip(&app, &gate_tip(&status, Some(&t), next_phase));
                         let _ = app.emit("telemetry-updated", &t);
-                        let _ = app.emit("gate-updated", &status);
+                        if !GATE_WATCH_CONNECTED.load(Ordering::Acquire) {
+                            let _ = app.emit("gate-updated", &status);
+                        }
                         let alert = incident.filter(|_| active(&t));
                         if let Some(reason) = alert.filter(|r| Some(*r) != last_alert) {
                             handle_breach_alert(&app, &cfg, reason, t).await;
@@ -627,6 +669,20 @@ mod tests {
         st.mode = mode.into();
         st.reason = reason.map(String::from);
         st
+    }
+
+    #[test]
+    fn tray_never_reports_stale_success_during_a_transition() {
+        let cfg = cfg();
+        let mut ok = telemetry(&cfg, EXIT);
+        let open = gate("open", None);
+        assert!(gate_tip(&open, Some(&ok), "steady").contains("正常"));
+        assert!(!gate_tip(&open, None, "steady").contains("正常"));
+        assert!(!gate_tip(&open, Some(&ok), "settling").contains("正常"));
+        assert!(!gate_tip(&gate("paused", None), Some(&ok), "steady").contains("正常"));
+        assert!(!gate_tip(&gate_ipc::ProxyGateStatus::stopped(&cfg), Some(&ok), "steady").contains("正常"));
+        ok.claude_edge.reachable = false;
+        assert!(!gate_tip(&open, Some(&ok), "steady").contains("正常"));
     }
 
     #[test]

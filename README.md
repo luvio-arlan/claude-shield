@@ -8,73 +8,61 @@
   <a href="./docs/RELEASE.md">构建与发版</a>
 </p>
 
-> [!NOTE]
-> 本项目为纯本地系统工程与开源技术分享工具，**不提供、不内置、也不推荐任何代理、VPN、节点或联网通道**，仅在用户自身合法合规的本地网络环境之上运行。
+Claude Shield 守护通过本机闸门访问网络的 Claude 桌面版、命令行和 Aegis 浏览器。它会核对实际出口与工作区配置，发现异常时关闭通道，并在重新核验后恢复。菜单栏或系统托盘显示当前状态，控制台保留本地防护记录。
 
-## 控制台、防护记录与九景藏馆
+## 安装与首次使用
 
-macOS（原生 SwiftUI + AppKit 液态玻璃）与 Windows x64（Tauri v2 + React/BoardUI）共享单一 Rust 核心与设计令牌源（`design/tokens.json`），空闲零 CPU 占用。在「防护记录」可按时段查看稳定度状态胶囊、面积曲线、成因分布与事件明细；在「九景藏馆」可通过方向键切换卡面并点击翻面鉴赏诗句与本地合成声景（积分仅源于近 30 天本地记录，仅用于解锁卡面，可在设置中静音）。
+1. 在 [GitHub Releases](https://github.com/luvio-arlan/claude-shield/releases/latest) 下载对应安装包，按[发布说明](./docs/RELEASE.md)核对 SHA-256。
+2. macOS Apple Silicon 可用磁盘映像或压缩包，主程序需要 macOS 13 及以上，Aegis 需要 macOS 14 及以上。Windows x64 需要 WebView2，使用系统防火墙服务请安装 Setup 版。
+3. 在控制台填写已有的本机上游端口和期望出口 IP，核对工作区设置。等状态显示正常后，从受保护的入口启动应用。
+
+本项目不提供代理、VPN、节点或联网通道。普通端口模式通过本机套接字、系统路由和出口实测工作，无须绑定特定网络客户端。绑定策略组与自动切换是可选功能。核验会访问外部检测端点，上游不可用时请先检查本机端口和网络。
+
+## 切换期间会发生什么
+
+| 看到的状态 | 当前行为 | 建议 |
+|---|---|---|
+| 正在核验 | 路由变化后重新探测，旧核验结果作废 | 等待当前探测，避免连续点击 |
+| 已断流 | 闸门停止转发并关闭旧连接 | 先核对工作区的 IP 和端口 |
+| 已暂停 | 保留用户操作或空间切换产生的暂停 | 等操作完成，自动核验不会解除暂停 |
+| 防护服务未连接 | 界面无法确认实时状态 | 在控制台检查守护进程 |
+| 防护正常 | 闸门已开启，网络及进程检查通过 | 可在防护记录查看近期变化 |
+
+状态变化通过本机进程间通信推送，外网核验耗时随网络变化。120 秒内触发 3 次计入保护的异常断流后，自动恢复会冷却 30 秒。手动核验同样需要通过当前出口检查。
+
+## 能力边界
+
+项目只做一件事，保护本机网络与运行环境。Rust 闸门默认监听 `127.0.0.1:17897`。macOS 使用 SwiftUI 和 WebKit，Windows 使用 Tauri、React 和 WebView2。Aegis 按工作区隔离浏览数据。
+
+- 本机闸门只控制经它转发的连接。系统级防护需单独启用，macOS 使用 pf，Windows 使用 WFP。启用前请确认相关 DNS、IPv6 和 UDP 限制对其他应用的影响。
+- macOS 非管理员界面显示本次开机最近一次可信的规则校验记录。规则变化、记录失效或实时查询失败时，请重新检查防火墙。
+- 付款卡、手机号、账号资料、服务可用性及平台处理结果均超出本工具范围。使用者须遵守所在地法律、服务条款和使用政策。
+
+## 防护记录与九景藏馆
+
+控制台可查看异常成因和事件明细。九景藏馆使用近 30 天的本地记录解锁卡面，声音可在设置中关闭。
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/images/gallery-dark.jpg"><img src="./docs/images/gallery.jpg" alt="九景守护卡册，含题句、试听、翻面及佩戴操作"></picture>
 
 [查看九张卡面](./docs/images/nine-scenes.jpg) · 界面展示使用演示数据，原画由 AI 辅助创作。
 
-## 架构概览
+## 开发与诊断
 
-```text
-Claude Desktop / Claude Code CLI / Aegis (WebKit · WebView2)
-        │  (en-US · 目标时区 · 独立进程组 / 数据容器 · 无 WebRTC)
-        ▼
-  0ms Fail-Closed 本地闸门 (默认 127.0.0.1:17897 · 冲突自动避让 · 漂移即 TCP RST)
-        │
-        ├──▶ 用户本地上游端口 (自动发现 :7897 等) ──▶ 实测一致出口
-        └──▶ macOS pf / Windows WFP 内核防旁路 ──▶ 放行前阻断全球 IPv6 / QUIC / WebRTC / 明文 DNS 旁路
-```
-
-## 核心能力（macOS Apple Silicon & Windows x64 双端对等）
-
-| 模块 | 实现 | 说明 |
-|---|---|---|
-| **0ms Fail-Closed 出口闸门** | Rust Tokio 单线程反应堆 | 启动与唤醒前强制核验出口，单调代次防竞态；漂移或休眠切换时 `SO_LINGER(1,0)` 毫秒级断流，并经 `watch` 推送通道 0ms 直推双端 UI 与自治热连接复核秒开秒接，支持本地端口冲突自动避让与无感自愈。 |
-| **内核级协议防旁路** | macOS `pf` / Windows WFP 服务 | 放行前阻断全局 IPv6、QUIC（UDP/443）、WebRTC STUN/TURN 与物理网卡 DoH/DNS 旁路；Windows 支持 TUN 网卡热变更自动对齐与崩溃自愈，一键无损还原。 |
-| **Aegis 独立沙箱浏览器** | WebKit (macOS) / WebView2 (Win) | 零 JS 注入原生隔离：时区/语言锁定、强制绑定闸门、iframe/弹窗/权限/本地端口防探测、隐私窗口无痕清理与按工作区物理隔离数据存储。 |
-| **多工作区与原子环境净尘** | Rust 原子事务 + 独立工作区 | 事务式空间切换与断电自动回滚、同地区劣化换节点与一键回切；环境重置严格收敛目录边界并保留 `CLAUDE.md` / `skills/` 等个人资产。 |
-| **轻量极速与双端自动更新** | 零空转渲染 + 4 源 Hampel-MAD RTT | macOS 静置 0.0% CPU、Windows 隐藏窗口销毁 WebView 回收内存；GitHub Releases 双端 `SHA256SUMS` 强校验自动更新。 |
-
-## 能力边界：只做一件事——本地网络与运行环境配置
-
-| ✅ 本工具负责（本地网络与环境层） | ⚠️ 不在本工具范围内（由使用者自行负责） |
-|---|---|
-| 校验出口一致性；休眠、断网、路由漂移时不意外直连 | 账号注册信息、付款卡与账单地区等资料 |
-| 拦截本机 DNS / IPv6 / QUIC / WebRTC 协议旁路 | 注册与验证相关的手机号等个人凭据 |
-| 对齐工作区时区、语言、麦克风权限归属与网络配置 | 遵守所在地法律法规与目标平台使用政策 |
-| 隔离多工作区浏览器 Cookie、本地配置与缓存 | 任何上游网络通道的合法性与稳定性 |
-
-## 安装、开发与命令行
-
-- **直接安装**：前往 [GitHub Releases](https://github.com/luvio-arlan/claude-shield/releases/latest) 下载 macOS（`.dmg` / `.zip`）或 Windows x64（`Setup.exe` / 便携 `.zip`），并按 `SHA256SUMS*.txt` 校验完整性。
-- **源码构建前提**：macOS 需 Rust（见 `rust-toolchain.toml`）与 Xcode Command Line Tools；Windows x64 需 Rust、Node 22 + pnpm 与 NSIS 3（详见 [docs/RELEASE.md](./docs/RELEASE.md)；`mobile/` 已归档冻结）。
+构建环境、发布流程和回滚见[发布手册](./docs/RELEASE.md)，跨平台状态与视觉规范见[设计规范](./docs/DESIGN_SYSTEM.md)。
 
 ```bash
-# 统一工程入口（也可使用 make dev / lint / test / build）
-./scripts/shield.sh dev           # 本机编译并热重载桌面端
-./scripts/shield.sh lint          # AI 护栏、clippy -D warnings、swiftc、tsc & eslint
-./scripts/shield.sh test          # 全量阻断门禁与性能预算校验（scripts/check.sh / check.ps1）
-./scripts/shield.sh build         # 全量门禁 + 打包发布产物
+./scripts/shield.sh lint          # 静态检查
+./scripts/shield.sh test          # 全量测试与前端预算
+./scripts/shield.sh build         # 检查并打包
+./scripts/shield.sh dev           # macOS 编译、替换本机应用并重启守护进程
 
-# 常用 CLI 命令
-claude-shield detect              # 检测本地出口、端口与时区配置
-claude-shield purity              # 出口质量与双通道 DNS / IPv6 旁路体检
-claude-shield patrol              # 全链路巡检与环境自愈
-claude-shield purify [--apply]    # 工作区残留扫描 / 原子环境重置
-claude-shield usage-guard         # 本地进程与调用频次自查
-claude-shield pf-guard status     # 内核防旁路锚点 / WFP 规则状态
-claude-shield profile list        # 多工作区配置查看
-claude-shield run -- <命令>       # 在 0ms 闸门与隔离环境下运行任意工具
+claude-shield detect              # 检查本机上游端口与出口
+claude-shield purity              # 检查出口质量、DNS 和 IPv6
+claude-shield pf-guard status     # 检查系统级防护状态
+claude-shield profile list        # 查看工作区
+claude-shield usage-guard         # 查看本机进程与调用频次
 ```
 
-## 合法合规与免责声明
+## 免责声明
 
-1. **技术学习与个人环境配置**：本项目按 MIT 协议开源，仅用于网络工程学习、系统安全研究与个人合法开发环境配置，不提供任何商业服务或托管网站。
-2. **无代理与合规要求**：本项目不提供任何联网通道或规避能力。使用者必须遵守所在地法律法规及目标平台服务条款，严禁用于任何违法违规用途；因使用本项目产生的全部风险与责任由使用者自行承担。
-3. **非官方声明**：本项目为独立开源实验项目，与 Anthropic PBC 无任何隶属、授权或背书关系；"Claude" 为其注册商标，仅用于描述技术兼容场景。
+Claude Shield 是独立、非官方的 MIT 开源项目，与 Anthropic PBC 无隶属、授权或背书关系。Claude 名称仅用于说明兼容场景。请仅在有权管理的设备和网络中使用。

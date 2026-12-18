@@ -193,6 +193,7 @@ final class MihomoNodeSwitcher: ObservableObject {
 
     private func evaluateIfDue() {
         guard let vm else { return }
+        guard autoSwitchEnabled || vm.profileStore?.activeProfile?.mihomo_group?.isEmpty == false else { return }
         let snap = vm.snapshot
         let profileKey = vm.profileStore?.active_profile_id ?? "primary"
         if snap.isSafe,

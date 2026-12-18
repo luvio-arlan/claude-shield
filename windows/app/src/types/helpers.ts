@@ -217,8 +217,10 @@ export function computeTelemetryFlags(snap: TelemetryJson) {
     hasExpected &&
     ((snap.proxy.reachable && snap.proxy.ip !== snap.expected_ip) ||
       (snap.tun.reachable && snap.tun.ip !== snap.expected_ip));
-  const isSafe = proxyOK && tunOK && !regionBanned && !desktopUnprotected && !hasUnprotectedCLI;
+  const regionKnown = [snap.tun.loc, snap.claude_edge.loc].some((loc) => /^[a-z]{2}$/i.test(loc?.trim() ?? ""));
+  const healthyExit = proxyOK && tunOK && regionKnown && !regionBanned && !desktopUnprotected && !hasUnprotectedCLI;
 
+  const isSafe = healthyExit && snap.defenses.gate_running === true && snap.defenses.gate_mode === "open";
   let defenseScore = 0;
   if (proxyOK && !regionBanned) defenseScore += 1;
   if (tunOK && !regionBanned) defenseScore += 1;
@@ -245,6 +247,7 @@ export function computeTelemetryFlags(snap: TelemetryJson) {
     anyClaudeRunning,
     isConfirmedIPDrift,
     isSafe,
+    healthyExit,
     defenseScore,
     isGateRunning: snap.defenses.gate_running ?? false,
     gateModeValue: snap.defenses.gate_mode ?? "stopped",
@@ -278,12 +281,15 @@ export function resolveShieldStatusPresentation(
     trayTitle = headerChip ?? heroChip,
   ): ShieldStatusPresentation => ({ tone, heroHeading, heroChip, headerChip, popoverTitle, popoverBadge, trayTitle });
   if (snap.expected_ip === "检测中...") return s("info", "正在检测出口", "检测中", null);
-  if (flags.isSafe && flags.isGateRunning && flags.gateModeValue !== "open") {
+  if (flags.healthyExit && !flags.isGateRunning) {
+    return s("warn", "防护服务未连接", "未连接", "未连接", "等待防护服务", "未连接");
+  }
+  if (flags.healthyExit && flags.isGateRunning && flags.gateModeValue !== "open") {
     return flags.gateModeValue === "paused"
       ? s("warn", "已静默暂停 Claude 访问", "已暂停", "已暂停", "已静默暂停访问", "已暂停", "已暂停保护")
       : s("danger", "已秒断保护，正在自动核验", "已秒断", "已秒断", "已秒断保护", "已秒断", "已秒断");
   }
-  if (flags.isSafe) return s("good", "防护正常运行", "一切正常", null, "防护正常运行", "正常", "守护正常");
+  if (flags.isSafe && networkPhase === "steady") return s("good", "防护正常运行", "一切正常", null, "防护正常运行", "正常", "守护正常");
   if (flags.regionBanned) {
     const t = `出口地区受限${flags.bannedRegionCode ? `（${flags.bannedRegionCode}）` : ""}`;
     return s("danger", t, "已自动拦截", "地区受限", t, "地区受限", `地区受限${flags.bannedRegionCode ? `（${flags.bannedRegionCode}）` : ""}`);

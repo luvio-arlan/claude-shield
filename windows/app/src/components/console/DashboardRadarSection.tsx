@@ -123,7 +123,7 @@ export function DashboardRadarSection({
           boxShadow: "var(--card-shadow)",
         }}
       >
-        <ShieldStatusBadge isSafe={flags.isSafe} tone={heroTone} />
+        <ShieldStatusBadge isSafe={heroTone === "good"} tone={heroTone} />
 
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">

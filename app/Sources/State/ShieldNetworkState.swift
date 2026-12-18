@@ -33,6 +33,10 @@ extension ShieldViewModel {
     /// do not flash red "出口异常" or spam toasts. The 0ms gate stays fail-closed throughout.
     func beginNetworkSettling(probeDelayNs: UInt64, windowSeconds: TimeInterval = 7.0) {
         guard !isSystemAsleep else { return }
+        gateEpoch &+= 1
+        if gateStatus?.isOpen == true && !spaceTransitionActive {
+            controlGateDaemon(action: "freeze_if_open", reason: "exit_verifying")
+        }
         let deadline = Date().addingTimeInterval(windowSeconds)
         if deadline > networkSettlingUntil {
             networkSettlingUntil = deadline
@@ -74,6 +78,7 @@ extension ShieldViewModel {
     }
 
     func handleNetworkOffline() {
+        gateEpoch &+= 1
         isPathSatisfied = false
         consecutiveUnreachableCount = 0
         isRetryingTransientProbe = false
@@ -182,14 +187,14 @@ extension ShieldViewModel {
             if !isPathSatisfied {
                 // Ensure the 0ms gate is closed even if offline began before NWPathMonitor fired.
                 if gateActive && !gateAlreadyClosed {
-                    controlGateDaemon(action: "trip", reason: "upstream_down", toast: nil)
+                    controlGateDaemon(action: "trip_if_open", reason: "upstream_down", toast: nil)
                 }
                 rescheduleTimer()
                 return
             }
             if inGrace {
                 if gateActive && !gateAlreadyClosed {
-                    controlGateDaemon(action: "trip", reason: "upstream_down", toast: nil)
+                    controlGateDaemon(action: "trip_if_open", reason: "upstream_down", toast: nil)
                 }
                 scheduleQuietGraceRecheck()
                 return
@@ -204,7 +209,7 @@ extension ShieldViewModel {
                             ? "当前网络暂无法连接绑定出口，已静默暂停 Claude 访问，恢复后自动放行"
                             : nil
                         hasNotifiedCurrentOutageToast = true
-                        controlGateDaemon(action: "trip", reason: "upstream_down", toast: toastText)
+                        controlGateDaemon(action: "trip_if_open", reason: "upstream_down", toast: toastText)
                     }
                 } else if result.anyClaudeRunning {
                     let key = "offline:nogate"

@@ -56,6 +56,116 @@ pub(crate) mod suite {
         (gate_port, rt, srv, sock_path)
     }
 
+    #[test]
+    fn rapid_switch_pushed_and_polled_snapshots_have_a_shared_sequence() {
+        let rt = GateRuntime::new(17897, 7897, true);
+        let revision = |status| serde_json::to_value(status).unwrap()["status_revision"].as_u64().expect("monotonic gate update");
+        let initial = revision(rt.status());
+        rt.set_mode(GateMode::TrippedDrift, Some("offline".into()));
+        let closed = revision(rt.status_brief());
+        assert!(closed > initial);
+        assert_eq!(closed, revision(rt.status()));
+        rt.set_mode(GateMode::Open, None);
+        assert!(revision(rt.status_brief()) > closed);
+    }
+
+    #[tokio::test]
+    async fn rapid_switch_daemon_restart_does_not_trust_an_open_file() {
+        let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-restart-{}", std::process::id())));
+        let cfg = ShieldConfig::from_home(dir.to_path_buf());
+        std::fs::create_dir_all(&cfg.config_dir).unwrap();
+        GateRuntime::new_for_config(&cfg).set_mode(GateMode::Open, None);
+        let rt = GateRuntime::new_for_config(&cfg);
+        rt.set_verifier(Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg)));
+        assert!(!rt.fast_control().0.is_open(), "a daemon restart requires fresh exit verification");
+    }
+
+    #[tokio::test]
+    async fn rapid_switch_shutdown_before_first_accept_is_sticky() {
+        let (_, rt, srv) = spawn_gate_for_test("shutdown").await;
+        rt.trigger_shutdown();
+        tokio::time::timeout(Duration::from_secs(1), srv).await.expect("shutdown lost").unwrap();
+    }
+
+    #[tokio::test]
+    async fn rapid_switch_cancels_incomplete_handshake_even_after_reopen() {
+        let (port, rt, srv) = spawn_gate_for_test("half").await;
+        let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        c.write_all(&[5, 1, 0]).await.unwrap();
+        let mut greeting = [0; 2];
+        c.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting, [5, 0]);
+        rt.set_mode(GateMode::FrozenSleep, Some("exit_verifying".into()));
+        rt.set_mode(GateMode::Open, None);
+        let closed = tokio::time::timeout(Duration::from_millis(500), c.read(&mut greeting)).await;
+        assert!(matches!(closed, Ok(Ok(0)) | Ok(Err(_))), "a pre-cut handshake survived");
+        rt.trigger_shutdown();
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rapid_switch_cut_beats_a_ready_write() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(l.local_addr().unwrap()).await.unwrap();
+        let (_server, _) = l.accept().await.unwrap();
+        client.writable().await.unwrap();
+        for _ in 0..64 {
+            let (tx, mut rx) = watch::channel(0);
+            tx.send(1).unwrap();
+            let result = write_all_or_cut(&mut client, b"x", &mut rx, Duration::from_secs(1)).await;
+            assert_eq!(result, Err(true));
+        }
+    }
+
+    #[tokio::test]
+    async fn rapid_switch_reload_closes_before_rebinding_and_invalidates_inflight_open() {
+        let (_, rt, srv, socket) = spawn_gate_with_socket("reload").await;
+        let old = rt.current_mode_seq();
+        let new_port = spawn_mock_upstream_proxy().await;
+        let response = tokio::task::spawn_blocking(move || {
+            crate::gate_ipc::ipc_roundtrip(&socket, &GateControlRequest {
+                cmd: "reload".into(), reason: None, upstream_port: Some(new_port),
+                telemetry_block_enabled: Some(true), observed_exit_ip: None,
+            }).unwrap()
+        }).await.unwrap();
+        assert!(response.ok);
+        assert_eq!(response.status.upstream_port, new_port);
+        assert_ne!(response.status.mode, "open", "new port is not verified yet");
+        assert!(!rt.try_open_checked_async(Some(old), true, None, None).await.unwrap());
+        rt.trigger_shutdown();
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rapid_switch_rebind_stops_old_traffic_before_network_check() {
+        let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-port-{}", std::process::id())));
+        let cfg = ShieldConfig::from_home(dir.to_path_buf());
+        let pending = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = pending.local_addr().unwrap().port();
+        std::fs::create_dir_all(&cfg.config_dir).unwrap();
+        std::fs::write(cfg.config_dir.join("expected_ip"), "192.0.2.4").unwrap();
+        std::fs::write(cfg.config_dir.join("proxy_port"), port.to_string()).unwrap();
+        let rt = GateRuntime::new(17897, 7897, true);
+        let mut verifier = crate::gate_supervisor::GateVerifierConfig::live(cfg);
+        verifier.trace_url_override = Some("http://probe.invalid/trace".into());
+        rt.set_verifier(Arc::new(verifier));
+        let check = crate::gate_supervisor::verify_before_ipc_open(&rt, Some(port), false);
+        tokio::pin!(check);
+        tokio::select! {
+            _ = &mut check => panic!("probe should still be pending"),
+            _ = pending.accept() => assert!(!rt.fast_control().0.is_open()),
+        }
+    }
+
+    #[tokio::test]
+    async fn rapid_switch_late_observation_cannot_replace_a_newer_trip() {
+        let rt = GateRuntime::new(17897, 7897, true);
+        rt.set_mode(GateMode::TrippedDrift, Some("offline".into()));
+        crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), rt.current_mode_seq(), Some("offline".into()), Some("192.0.2.1".into()));
+        rt.cut_checked_with_observed(GateMode::TrippedDrift, Some("ip_drift".into()), None, None, true, Some("192.0.2.2".into())).await.unwrap();
+        assert_eq!(rt.status_brief().observed_exit_ip.as_deref(), Some("192.0.2.2"));
+    }
+
     #[tokio::test]
     async fn http_connect_tunnel_forwards_blocks_telemetry_and_cuts_in_zero_ms() {
         let (gate_port, rt, srv) = spawn_gate_for_test("connect").await;
@@ -192,6 +302,10 @@ pub(crate) mod suite {
         assert!(paused.ok);
         assert_eq!(paused.status.mode, "paused");
 
+        let manual = send_cmd("verify_now").await.unwrap().unwrap();
+        assert!(!manual.ok);
+        assert_eq!(manual.status.mode, "paused");
+
         let denied = send_cmd("open_auto").await.unwrap().unwrap();
         assert!(!denied.ok);
         assert_eq!(denied.status.mode, "paused");
@@ -203,6 +317,10 @@ pub(crate) mod suite {
         let reopened = send_cmd("open_auto").await.unwrap().unwrap();
         assert!(reopened.ok);
         assert_eq!(reopened.status.mode, "open");
+        assert!(send_cmd("freeze_if_open").await.unwrap().unwrap().ok);
+        let manual = send_cmd("verify_now").await.unwrap().unwrap();
+        assert!(manual.ok);
+        assert_eq!(manual.status.mode, "open");
         assert_eq!(reopened.status.core_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
 
         rt.trigger_shutdown();

@@ -409,14 +409,15 @@ pub async fn run_gate_daemon_with_listeners(
     let tcp_sem = Arc::new(tokio::sync::Semaphore::new(crate::proxy_gate::MAX_CONCURRENT_TUNNELS));
     let ipc_sem = Arc::new(tokio::sync::Semaphore::new(crate::proxy_gate::MAX_CONCURRENT_IPC));
     let mut shutdown_rx = rt.shutdown_tx.subscribe();
-    loop {
+    while !*shutdown_rx.borrow() {
         tokio::select! {
             _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
             accept_tcp = tcp_listener.accept() => {
                 if let Ok((stream, _)) = accept_tcp {
                     if let Ok(permit) = Arc::clone(&tcp_sem).try_acquire_owned() {
                         let rt_clone = Arc::clone(&rt);
-                        tokio::spawn(async move { let _permit = permit; crate::proxy_gate::dispatch_client(stream, rt_clone).await; });
+                        let cut = rt.subscribe_cut();
+                        tokio::spawn(async move { let _permit = permit; crate::proxy_gate::dispatch_client(stream, rt_clone, cut).await; });
                     } else {
                         rt.inc_fail_closed();
                         crate::gate_policy::abort_tcp_stream(stream);

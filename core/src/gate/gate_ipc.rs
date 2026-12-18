@@ -47,6 +47,8 @@ pub struct ProxyGateStatus {
     pub blocked_fail_closed: u64,
     pub telemetry_block_enabled: bool,
     pub daemon_pid: Option<u32>,
+    #[serde(default)]
+    pub status_revision: Option<u64>,
     pub recent_audit: Vec<GateAuditEntry>,
     /// Claude connections the upstream proxy refused or could not reach (lifetime counter).
     #[serde(default)]
@@ -75,6 +77,7 @@ impl ProxyGateStatus {
             blocked_fail_closed: 0,
             telemetry_block_enabled: cfg.gate_block_telemetry,
             daemon_pid: None,
+            status_revision: None,
             recent_audit: Vec::new(),
             upstream_errors: 0,
             upstream_failing: false,
@@ -106,7 +109,7 @@ pub struct GateControlResponse {
 
 #[cfg(unix)]
 fn exchange(mut stream: UnixStream, req: &GateControlRequest) -> Result<GateControlResponse, String> {
-    let read_timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "open_auto" | "open_switch") {
+    let read_timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "open_auto" | "open_switch" | "verify_now") {
         Duration::from_millis(6500)
     } else {
         Duration::from_millis(800)

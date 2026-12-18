@@ -16,10 +16,10 @@ import type {
   PfGuardStatus, ProfileStoreSnapshot, ProxyGateStatus, PurityReport, ShieldEvent,
   ShieldEventsWeeklySummary, TelemetryJson, ThemePreference, WindowSurface, WslBridgeStatus,
 } from "@/types/core";
-import { INITIAL_TELEMETRY } from "./nodeHelpers";
+import { useLiveTelemetry } from "./useLiveTelemetry";
 import {
   AUTO_KILL_KEY, THEME_KEY, WARDROBE_KEY, WEEKLY_DIGEST_KEY, broadcastShieldSync,
-  readStoredString, sameJson, stabilizeTelemetry, subscribeShieldSync, writeStoredString,
+  readStoredString, sameJson, subscribeShieldSync, writeStoredString,
 } from "./shieldSync";
 import { executeTransactionalSpaceSwitch, runSafeLaunchCheck, switchMihomoSelection } from "./spaceNodeActions";
 import { useAppUpdater } from "./useAppUpdater";
@@ -46,11 +46,10 @@ export function ShieldProvider({
 }) {
   const bridge = useMemo(() => getShieldBridge(), []);
 
-  const [snapshot, setSnapshotState] = useState<TelemetryJson>(INITIAL_TELEMETRY);
+  const { snapshot, setSnapshot, setSnapshotState, gateStatus, setGateStatus, gateEpoch } = useLiveTelemetry();
   const [purity, setPurityState] = useState<PurityReport | null>(null);
   const [profileStore, setProfileStoreState] = useState<ProfileStoreSnapshot | null>(null);
   const [aegisStatus, setAegisStatusState] = useState<AegisStatus | null>(null);
-  const [gateStatus, setGateStatusState] = useState<ProxyGateStatus | null>(null);
   const [firewallStatus, setFirewallStatusState] = useState<PfGuardStatus | null>(null);
   const [wslStatus, setWslStatusState] = useState<WslBridgeStatus | null>(null);
   const [events, setEvents] = useState<ShieldEvent[]>([]);
@@ -96,11 +95,9 @@ export function ShieldProvider({
   const [dismissedFirewallReminder, setDismissedFirewallReminder] = useState(false);
   const [launchGuardContext, setLaunchGuardContext] = useState<LaunchGuardContext | null>(null);
 
-  const setSnapshot = useCallback((next: TelemetryJson) => setSnapshotState((prev) => stabilizeTelemetry(prev, next)), []);
   const setPurity = useCallback((next: PurityReport | null) => updateIfChanged(setPurityState, next), []);
   const setProfileStore = useCallback((next: ProfileStoreSnapshot | null) => updateIfChanged(setProfileStoreState, next), []);
   const setAegisStatus = useCallback((next: AegisStatus | null) => updateIfChanged(setAegisStatusState, next), []);
-  const setGateStatus = useCallback((next: ProxyGateStatus | null) => updateIfChanged(setGateStatusState, next), []);
   const setFirewallStatus = useCallback((next: PfGuardStatus | null) => updateIfChanged(setFirewallStatusState, next), []);
   const setWslStatus = useCallback((next: WslBridgeStatus | null) => updateIfChanged(setWslStatusState, next), []);
 
@@ -151,7 +148,7 @@ export function ShieldProvider({
         ? current
         : { ...current, defenses: { ...current.defenses, usage } },
     );
-  }, [bridge]);
+  }, [bridge, setSnapshotState]);
   const usageGuard = useUsageGuard(bridge, snapshot.defenses.usage, refreshUsage, showToast);
 
   useEffect(() => {
@@ -212,6 +209,7 @@ export function ShieldProvider({
   const refreshAll = useCallback(
     async (opts?: { full?: boolean; resetPool?: boolean; userInitiated?: boolean }) => {
       const gen = ++refreshGenRef.current;
+      const epoch = gateEpoch.current;
       setIsRefreshing(true);
       try {
         const [tel, store, aegis, gate, fw, wsl] = await Promise.all([
@@ -223,10 +221,10 @@ export function ShieldProvider({
           bridge.get_wsl_bridge_status(),
         ]);
         if (gen !== refreshGenRef.current) return;
+        setGateStatus(gate, epoch);
         setSnapshot(tel);
         setProfileStore(store);
         setAegisStatus(aegis);
-        setGateStatus(gate);
         setFirewallStatus(fw);
         setWslStatus(wsl);
         setLoginAutoStart(tel.defenses.login_item_enabled);
@@ -244,7 +242,7 @@ export function ShieldProvider({
         if (gen === refreshGenRef.current) setIsRefreshing(false);
       }
     },
-    [bridge, setAegisStatus, setFirewallStatus, setGateStatus, setProfileStore, setSnapshot, setWslStatus, showToast],
+    [bridge, gateEpoch, setAegisStatus, setFirewallStatus, setGateStatus, setProfileStore, setSnapshot, setWslStatus, showToast],
   );
 
   const onNodeAutoSwitched = useCallback(() => {
@@ -277,6 +275,7 @@ export function ShieldProvider({
         }
         if (cached.purity) setPurity(cached.purity);
         if (surface === "popover" || surface === "tray-menu") {
+          const epoch = gateEpoch.current;
           void Promise.all([
             bridge.get_profiles(),
             bridge.get_aegis_status(),
@@ -288,7 +287,7 @@ export function ShieldProvider({
               if (cancelled) return;
               setProfileStore(store);
               setAegisStatus(aegis);
-              setGateStatus(gate);
+              setGateStatus(gate, epoch);
               setFirewallStatus(fw);
               if (summary) setWeeklySummary(summary);
             })
@@ -302,7 +301,6 @@ export function ShieldProvider({
         void refreshAll({ full: true });
         if (!cached.purity) void refreshPurity(true);
         void refreshEvents();
-        void refreshSelectorGroups();
         void bridge
           .claim_guardian_serial()
           .then((res) => {
@@ -316,7 +314,6 @@ export function ShieldProvider({
         if (surface === "console") {
           void refreshPurity(true);
           void refreshEvents();
-          void refreshSelectorGroups();
         }
       });
     return () => {
@@ -349,11 +346,6 @@ export function ShieldProvider({
       .subscribe<ProxyGateStatus>("gate-updated", (gate) => {
         if (!active) return;
         setGateStatus(gate);
-        setSnapshotState((current) =>
-          current.defenses.gate_running === gate.running && current.defenses.gate_mode === gate.mode
-            ? current
-            : { ...current, defenses: { ...current.defenses, gate_running: gate.running, gate_mode: gate.mode } },
-        );
       })
       .then(keep)
       .catch(onSubError);

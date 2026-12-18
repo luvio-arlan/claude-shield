@@ -1,4 +1,6 @@
 use crate::config::ShieldConfig;
+#[path = "gate_transition.rs"]
+mod transition;
 use crate::http_single::{await_first_reply, http_request_body_len, read_http_head, relay_until_cut, single_request_payload, FirstReply, HttpHead, RelayOutcome};
 use crate::gate_ipc::{
     enable_tcp_keepalive, GateControlRequest, GateControlResponse, ModePersistWorker,
@@ -134,6 +136,10 @@ impl GateRuntime {
     pub fn gate_port(&self) -> u16 { self.gate_port }
     pub fn audit_ring(&self) -> &Arc<crate::gate_audit::GateAuditRing> { &self.audit_ring }
     pub fn set_verifier(&self, v: Arc<crate::gate_supervisor::GateVerifierConfig>) {
+        // A persisted Open describes the previous process, not the current network.
+        if self.mode_state_path.is_some() && self.fast_control().0.is_open() {
+            self.set_mode(GateMode::FrozenSleep, Some("exit_verifying".into()));
+        }
         if let Ok(mut g) = self.verifier.write() { *g = Some(v); }
     }
     pub(crate) fn verifier(&self) -> Option<Arc<crate::gate_supervisor::GateVerifierConfig>> {
@@ -159,8 +165,9 @@ impl GateRuntime {
     }
 
     /// Update the latest observed exit IP while closed, pushing over `watch` only when it changes.
-    pub(crate) fn set_observed_exit_ip_if_closed(&self, observed: Option<String>) {
-        if self.fast_control().0.is_open() {
+    pub(crate) fn set_observed_exit_ip_if_closed(&self, seq: u64, observed: Option<String>) {
+        let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+        if self.current_mode_seq() != seq || self.fast_control().0.is_open() {
             return;
         }
         let changed = self.observed_exit_ip.write().map(|mut g| {
@@ -233,49 +240,29 @@ impl GateRuntime {
     }
 
     pub(crate) async fn cut_checked(&self, mode: GateMode, reason: Option<String>, owner: Option<&str>, expected_seq: Option<u64>, refuse_paused: bool) -> std::io::Result<bool> {
-        self.cut_checked_with_observed(mode, reason, owner, expected_seq, refuse_paused, None).await
+        self.cut_checked_with_observed(mode, reason, owner, expected_seq, refuse_paused, None).await.map(|seq| seq.is_some())
     }
 
     pub(crate) async fn cut_checked_with_observed(
         &self, mode: GateMode, reason: Option<String>, owner: Option<&str>,
         expected_seq: Option<u64>, refuse_paused: bool, observed_ip: Option<String>,
-    ) -> std::io::Result<bool> {
-        let rx = {
+    ) -> std::io::Result<Option<u64>> {
+        let pending = {
             let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
-            if expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
+            if *self.shutdown_tx.borrow() || expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
                 || (refuse_paused && self.fast_control().0 == GateMode::Paused)
-            { return Ok(false); }
+            { return Ok(None); }
             if let Some(owner) = owner {
                 let paused = self.fast_control().0 == GateMode::Paused;
                 if mode == GateMode::Paused {
-                    if paused { return Ok(false); }
+                    if paused { return Ok(None); }
                 } else if !paused || self.current_reason().as_deref() != Some(owner) {
-                    return Ok(false);
+                    return Ok(None);
                 }
             }
-            self.mode_seq.fetch_add(1, Ordering::AcqRel);
-            let prev = self.update_ctrl(|_, up, tb| (mode, up, tb));
-            self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
-            let stored_reason = reason;
-            if let Ok(mut g) = self.reason.write() { g.clone_from(&stored_reason); }
-            if let Ok(mut g) = self.observed_exit_ip.write() {
-                if observed_ip.is_some() || prev.is_open() { *g = observed_ip; }
-            }
-            if prev.is_open() { self.flap_guard.record_trip(stored_reason.as_deref()); }
-            crate::shield_events::record_gate_transition(prev.is_open(), false, stored_reason.as_deref());
-            self.event_notify.notify_one();
-            self.bump_signal();
-            self.mode_state_path.as_ref().map(|path| {
-                let boot = crate::pf_guard::current_boot_session_uuid();
-                let bytes = format_mode_state_line(&boot, mode, stored_reason.as_deref()).into_bytes();
-                ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, true)
-            })
+            self.begin_cut_locked(mode, reason, observed_ip, None, None)
         };
-        tokio::task::yield_now().await;
-        if let Some(rx) = rx {
-            rx.await.map_err(std::io::Error::other)??;
-        }
-        Ok(true)
+        pending.finish().await.map(Some)
     }
 
     pub async fn try_open_auto_async(&self, upstream_port: Option<u16>, telemetry_block: Option<bool>) -> std::io::Result<bool> {
@@ -291,7 +278,7 @@ impl GateRuntime {
     ) -> std::io::Result<bool> {
         let (seq, rx) = {
             let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
-            if expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
+            if *self.shutdown_tx.borrow() || expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
                 || (refuse_paused && self.fast_control().0 == GateMode::Paused)
             { return Ok(false); }
             let seq = self.mode_seq.fetch_add(1, Ordering::AcqRel) + 1;
@@ -350,11 +337,12 @@ impl GateRuntime {
 
     // Tear down live tunnels without overwriting `gate_mode.state` with `paused:shutdown`.
     pub fn trigger_shutdown(&self) {
+        let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
         self.mode_seq.fetch_add(1, Ordering::AcqRel);
         let _ = self.update_ctrl(|_, up, tb| (GateMode::Paused, up, tb));
         self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         self.bump_signal();
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.send_replace(true);
     }
 
     pub fn record_audit(&self, host: &str, port: u16, protocol: &'static str, action: &'static str) {
@@ -368,6 +356,7 @@ impl GateRuntime {
     pub fn status_brief(&self) -> ProxyGateStatus { self.build_status(false) }
 
     fn build_status(&self, include_audit: bool) -> ProxyGateStatus {
+        let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
         let (mode, upstream_port, telemetry_block_enabled) = self.fast_control();
         let recent_audit = if include_audit {
             self.audit_log.lock().map(|q| format_recent_audit(&q, STATUS_AUDIT_RETURN_LIMIT)).unwrap_or_default()
@@ -386,6 +375,7 @@ impl GateRuntime {
             blocked_fail_closed: self.blocked_fail_closed.load(Ordering::Relaxed),
             telemetry_block_enabled,
             daemon_pid: Some(std::process::id()),
+            status_revision: Some(*self.signal_tx.borrow()),
             recent_audit,
             upstream_errors: self.upstream_errors.load(Ordering::Relaxed),
             upstream_failing: self.upstream_failing.load(Ordering::Relaxed),
@@ -394,7 +384,7 @@ impl GateRuntime {
         }
     }
 
-    fn subscribe_cut(&self) -> watch::Receiver<u64> { self.cut_tx.subscribe() }
+    pub(crate) fn subscribe_cut(&self) -> watch::Receiver<u64> { self.cut_tx.subscribe() }
 
     fn finish_write_err(&self, cut: bool, client: TcpStream, upstream: TcpStream) {
         if cut {
@@ -453,9 +443,13 @@ async fn handle_upstream_dial_err(rt: &Arc<GateRuntime>, host: &str, port: u16, 
     }
 }
 
-async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes: &[u8]) {
-    let Some(HttpHead { bytes: head, end: header_end, method, target }) =
-        read_http_head(&mut client, first_bytes, MAX_HTTP_HEAD_BYTES, HTTP_HEAD_DEADLINE).await else { return; };
+async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes: &[u8], mut cut_rx: watch::Receiver<u64>) {
+    let request = tokio::select! {
+        biased;
+        _ = cut_rx.changed() => return abort_tcp_stream(client),
+        head = read_http_head(&mut client, first_bytes, MAX_HTTP_HEAD_BYTES, HTTP_HEAD_DEADLINE) => head,
+    };
+    let Some(HttpHead { bytes: head, end: header_end, method, target }) = request else { return };
     let head_str = String::from_utf8_lossy(&head[..header_end]);
 
     let (host, port) = extract_http_target_host_port(&method, &target, &head_str);
@@ -467,7 +461,6 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         return;
     }
 
-    let mut cut_rx = rt.subscribe_cut();
     let (mode, upstream_port, telemetry_block) = rt.fast_control();
     if !mode.is_open() {
         rt.inc_fail_closed();
@@ -489,8 +482,9 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let dial_res = tokio::select! {
-            r = dial_upstream_connect(upstream_port, &host, port) => Some(r),
+            biased;
             _ = cut_rx.changed() => None,
+            r = dial_upstream_connect(upstream_port, &host, port) => Some(r),
         };
         match dial_res {
             None => {
@@ -543,8 +537,9 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         };
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
         let connect_res = tokio::select! {
-            r = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr)) => Some(r),
+            biased;
             _ = cut_rx.changed() => None,
+            r = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr)) => Some(r),
         };
         let mut upstream = match connect_res {
             None => { rt.inc_fail_closed(); abort_tcp_stream(client); return; }
@@ -579,10 +574,14 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
     }
 }
 
-async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes: &[u8]) {
+async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes: &[u8], mut cut_rx: watch::Receiver<u64>) {
     let deadline = Instant::now() + CLIENT_HANDSHAKE_TIMEOUT;
-    let Some((host, port, client_trailing)) =
-        parse_socks5_connect_request(&mut client, first_bytes, deadline).await else { return; };
+    let request = tokio::select! {
+        biased;
+        _ = cut_rx.changed() => return abort_tcp_stream(client),
+        head = parse_socks5_connect_request(&mut client, first_bytes, deadline) => head,
+    };
+    let Some((host, port, client_trailing)) = request else { return };
 
     if !is_valid_proxy_host(&host) || is_self_loop_target(&host, port, rt.gate_port) {
         rt.record_audit(&host, port, "SOCKS5", "blocked_invalid");
@@ -590,7 +589,6 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
         return;
     }
 
-    let mut cut_rx = rt.subscribe_cut();
     let (mode, upstream_port, telemetry_block) = rt.fast_control();
     if !mode.is_open() {
         rt.inc_fail_closed();
@@ -607,8 +605,9 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
     }
 
     let dial_res = tokio::select! {
-        r = dial_upstream_connect(upstream_port, &host, port) => Some(r),
+        biased;
         _ = cut_rx.changed() => None,
+        r = dial_upstream_connect(upstream_port, &host, port) => Some(r),
     };
     match dial_res {
         None => {
@@ -646,13 +645,18 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
     }
 }
 
-pub(crate) async fn dispatch_client(mut client: TcpStream, rt: Arc<GateRuntime>) {
+pub(crate) async fn dispatch_client(mut client: TcpStream, rt: Arc<GateRuntime>, mut cut_rx: watch::Receiver<u64>) {
     let _ = client.set_nodelay(true);
     enable_tcp_keepalive(&client);
     let mut first = [0u8; 2048];
-    match tokio::time::timeout(CLIENT_HANDSHAKE_TIMEOUT, client.read(&mut first)).await {
-        Ok(Ok(n)) if n > 0 && first[0] == 0x05 => handle_socks5(client, rt, &first[..n]).await,
-        Ok(Ok(n)) if n > 0 => handle_http_proxy(client, rt, &first[..n]).await,
+    let first_read = tokio::select! {
+        biased;
+        _ = cut_rx.changed() => return abort_tcp_stream(client),
+        read = tokio::time::timeout(CLIENT_HANDSHAKE_TIMEOUT, client.read(&mut first)) => read,
+    };
+    match first_read {
+        Ok(Ok(n)) if n > 0 && first[0] == 0x05 => handle_socks5(client, rt, &first[..n], cut_rx).await,
+        Ok(Ok(n)) if n > 0 => handle_http_proxy(client, rt, &first[..n], cut_rx).await,
         _ => {}
     }
 }
@@ -689,8 +693,8 @@ pub(crate) async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime
                     let rsn = req.reason.unwrap_or_else(|| (if is_freeze { "system_sleep" } else { "ip_drift" }).to_string());
                     let obs = req.observed_exit_ip.clone();
                     match rt.cut_checked_with_observed(mode, Some(rsn.clone()), None, None, req.cmd.ends_with("_if_open"), obs).await {
-                        Ok(true) => crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(rsn), req.observed_exit_ip),
-                        Ok(false) => { ok = false; err = Some("断线保护已暂停，未更改暂停状态".into()); }
+                        Ok(Some(seq)) => crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), seq, Some(rsn), req.observed_exit_ip),
+                        Ok(None) => { ok = false; err = Some("断线保护已暂停，未更改暂停状态".into()); }
                         Err(e) => persisted = Err(e),
                     }
                 }
@@ -705,11 +709,11 @@ pub(crate) async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime
                                 let (mode, reason) = if req.cmd == "pause_switch" { (GateMode::Paused, owner) }
                                     else if owner == crate::space_purify_exec::PAUSE_REASON { (GateMode::TrippedDrift, "space_purify_done") }
                                     else { (GateMode::TrippedDrift, "switch_interrupted") };
-                                match rt.cut_checked(mode, Some(reason.into()), Some(owner), None, false).await {
-                                    Ok(true) if mode == GateMode::TrippedDrift =>
-                                        crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), Some(reason.into()), req.observed_exit_ip),
-                                    Ok(true) => (),
-                                    Ok(false) => { ok = false; err = Some("断线保护已暂停，未更改暂停状态".into()); }
+                                match rt.cut_checked_with_observed(mode, Some(reason.into()), Some(owner), None, false, None).await {
+                                    Ok(Some(seq)) if mode == GateMode::TrippedDrift =>
+                                        crate::gate_supervisor::spawn_post_trip_audit(Arc::clone(&rt), seq, Some(reason.into()), req.observed_exit_ip),
+                                    Ok(Some(_)) => (),
+                                    Ok(None) => { ok = false; err = Some("断线保护已暂停，未更改暂停状态".into()); }
                                     Err(e) => persisted = Err(e),
                                 }
                             }
@@ -717,15 +721,9 @@ pub(crate) async fn handle_ipc_client(stream: ControlStream, rt: Arc<GateRuntime
                         _ => { ok = false; err = Some("无法确认暂停来源".into()); }
                     }
                 }
-                "open" | "resume" => (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, false).await,
+                "open" | "resume" | "verify_now" => (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, false).await,
                 "open_auto" => (ok, err, persisted) = crate::gate_supervisor::apply_ipc_open(&rt, &req, true).await,
-                "reload" => {
-                    let fresh = tokio::task::spawn_blocking(ShieldConfig::load).await.unwrap_or_else(|_| ShieldConfig::load());
-                    rt.reload_policy(
-                        Some(req.upstream_port.unwrap_or(fresh.proxy_port)),
-                        Some(req.telemetry_block_enabled.unwrap_or(fresh.gate_block_telemetry)),
-                    );
-                }
+                "reload" => persisted = rt.reload_checked(&req).await,
                 "telemetry_on" => rt.reload_policy(None, Some(true)),
                 "telemetry_off" => rt.reload_policy(None, Some(false)),
                 "shutdown" => rt.trigger_shutdown(),

@@ -80,11 +80,12 @@ pub(crate) async fn write_all_or_cut(
     timeout: Duration,
 ) -> Result<(), bool> {
     tokio::select! {
+        biased;
+        _ = cut_rx.changed() => Err(true),
         res = tokio::time::timeout(timeout, stream.write_all(data)) => match res {
             Ok(Ok(())) => Ok(()),
             _ => Err(false),
         },
-        _ = cut_rx.changed() => Err(true),
     }
 }
 

@@ -39,6 +39,7 @@ struct ShieldStatusPresentation: Equatable {
         case "ip_drift", "drift": return ("出口已变化", "出口已变", true)
         case "transit_hop": return ("中转节点变化", "中转变化", true)
         case "region_banned", "tun_region_leak": return ("出口地区受限", "地区受限", true)
+        case "exit_verifying", "network_unverified", "boot_unverified": return ("正在核验出口", "核验出口…", false)
         case "upstream_wave_drop": return ("代理连接重连", "代理重连", false)
         case "backend_restart": return ("代理已重启", "代理重启", false)
         case "network_changed", "utun_changed", "tun_lost": return ("网络路由变化", "路由变化", false)
@@ -57,6 +58,10 @@ extension ShieldViewModel {
                 tone: .info, title: "正在检测出口", heroTitle: "正在检测出口",
                 badge: "检测中", dot: true
             )
+        }
+        if gateUnavailable && snapshot.isSafe && networkPhase == .steady && !liveExit.verifying {
+            let text = gateStatus == nil ? "正在连接防护服务" : "防护服务未连接"
+            return ShieldStatusPresentation(tone: .warn, title: text, heroTitle: text, badge: gateStatus == nil ? "连接中" : "未连接", dot: true)
         }
         if showsSafe {
             return ShieldStatusPresentation(

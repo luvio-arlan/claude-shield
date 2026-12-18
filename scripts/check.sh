@@ -24,6 +24,7 @@ fi
 
 echo "🦅 [4/5] Typechecking Claude Shield (app/Sources, macOS ${SHIELD_MIN_MACOS}+)..."
 shield_swiftc -typecheck
+shield_gate_tests
 
 echo "🛡️  [5/5] Typechecking Aegis browser (browser/Sources, macOS ${AEGIS_MIN_MACOS}+)..."
 aegis_swiftc -typecheck

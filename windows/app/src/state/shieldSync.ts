@@ -1,4 +1,4 @@
-import type { ShieldEvent, TelemetryJson, ThemePreference } from "@/types/core";
+import type { ProxyGateStatus, ShieldEvent, TelemetryJson, ThemePreference } from "@/types/core";
 
 export const THEME_KEY = "claude-shield.theme";
 export const WARDROBE_KEY = "claude-shield.wardrobe-level";
@@ -116,7 +116,12 @@ function normalizeAgeBucket(age: number | null): number {
  * Stabilizes incoming TelemetryJson references so unchanged 3-second polling ticks
  * do not trigger full-tree React re-renders or redundant `useUsageGuard` lock checks.
  */
-export function stabilizeTelemetry(prev: TelemetryJson, next: TelemetryJson): TelemetryJson {
+export function stabilizeTelemetry(
+  prev: TelemetryJson, next: TelemetryJson, gate?: Pick<ProxyGateStatus, "running" | "mode"> | null,
+): TelemetryJson {
+  if (gate && (next.defenses.gate_running !== gate.running || next.defenses.gate_mode !== gate.mode)) {
+    next = { ...next, defenses: { ...next.defenses, gate_running: gate.running, gate_mode: gate.mode } };
+  }
   const usageSame = sameJson(prev.defenses.usage, next.defenses.usage);
   const stabilized: TelemetryJson = usageSame
     ? { ...next, defenses: { ...next.defenses, usage: prev.defenses.usage } }
@@ -128,6 +133,7 @@ export function stabilizeTelemetry(prev: TelemetryJson, next: TelemetryJson): Te
   };
   const nextComparable = {
     ...stabilized,
+    checked_at: prev.checked_at,
     api_latency: { ...stabilized.api_latency, sample_age_secs: normalizeAgeBucket(stabilized.api_latency.sample_age_secs) },
   };
   return sameJson(prevComparable, nextComparable) ? prev : stabilized;

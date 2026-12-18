@@ -117,7 +117,9 @@ final class ShieldViewModel: ObservableObject {
     var lastBreachNotificationAt: Date = .distantPast
     private(set) var lastRefreshAt: Date?
     var gateClosedAt = Date.distantPast // auto-reopen only trusts probes STARTED after the last close
-    var gateOpenedAt = Date.distantPast // breach trips never trust stale probes started before the last verified open
+    var gateEpoch: UInt64 = 0
+    var verificationTimeout: Task<Void, Never>?
+    var gateProbeTask: Task<Void, Never>?
     private var configWatcherArmed = false
     private var claudeDirWatcherArmed = false
     private var currentTimerInterval: TimeInterval?
@@ -159,6 +161,8 @@ final class ShieldViewModel: ObservableObject {
         purityTimer?.invalidate()
         updateTimer?.invalidate()
         updateScheduler.cancelAll()
+        verificationTimeout?.cancel()
+        gateProbeTask?.cancel()
         pathDebounceTask?.cancel()
         networkSettleEndTask?.cancel()
         graceRecheckTask?.cancel()
@@ -349,11 +353,12 @@ final class ShieldViewModel: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            _ = RustCoreBridge.controlGateDaemon(action: "freeze", reason: "system_sleep")
+            _ = RustCoreBridge.controlGateDaemon(action: "freeze_if_open", reason: "system_sleep")
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.gateClosedAt = Date()
                 self.isSystemAsleep = true
+                self.gateEpoch &+= 1
                 self.isRetryingTransientProbe = false
                 self.graceRecheckTask?.cancel()
                 self.graceRecheckTask = nil
@@ -444,7 +449,7 @@ final class ShieldViewModel: ObservableObject {
                 self.isPathSatisfied = satisfied
                 if firstEvent && !satisfied {
                     self.gateClosedAt = Date()
-                    GateControlQueue.shared.enqueue(action: "trip", reason: "tun_lost")
+                    GateControlQueue.shared.enqueue(action: "trip_if_open", reason: "tun_lost")
                     self.handleNetworkOffline()
                     return
                 }
@@ -452,7 +457,7 @@ final class ShieldViewModel: ObservableObject {
                     // 0ms fail-closed cut when TUN drops or interface disconnects (eliminates 800ms leak window).
                     if !satisfied || (hadUtun && !hasUtun) {
                         self.gateClosedAt = Date()
-                        GateControlQueue.shared.enqueue(action: "trip", reason: "tun_lost")
+                        GateControlQueue.shared.enqueue(action: "trip_if_open", reason: "tun_lost")
                     }
                     if !satisfied {
                         self.handleNetworkOffline()
@@ -591,9 +596,9 @@ final class ShieldViewModel: ObservableObject {
             await MainActor.run {
                 self.isAuditingDefenses = false
                 guard let defenses = defenses else { return }
-                let updated = self.snapshot.replacingDefenses(defenses)
-                self.snapshot = updated
-                if defenses.isGateRunning && defenses.gateModeValue != "open" {
+                let updated = self.snapshot.replacingDefenses(defenses).withLiveGate(self.gateStatus)
+                if self.snapshot != updated { self.snapshot = updated }
+                if updated.defenses.isGateRunning && updated.defenses.gateModeValue != "open" {
                     self.isRetryingTransientProbe = false
                 }
                 self.loginAutoStart = defenses.login_item_enabled
@@ -634,12 +639,13 @@ final class ShieldViewModel: ObservableObject {
             if force || userInitiated {
                 let mergedMode: TelemetryProbeMode =
                     (pendingRefresh?.mode == .full || resolvedMode == .full) ? .full : .light
-                let mergedReset = (pendingRefresh?.resetPool ?? false) || resetPool
+                let alreadyReset = pendingRefresh?.resetPool ?? false
+                let mergedReset = alreadyReset || resetPool
                 let mergedUser = (pendingRefresh?.userInitiated ?? false) || userInitiated
                 let mergedSkip: Bool? = (mergedMode == .full || mergedUser) ? nil : (skipApiOverride ?? pendingRefresh?.skipApiOverride)
                 pendingRefresh = (mergedMode, mergedReset, mergedUser, mergedSkip)
                 // Urgent post-change check: the routine tick in flight yields (returns nil) at once.
-                if resetPool { RustCoreBridge.preemptProbes() }
+                if resetPool && !alreadyReset { RustCoreBridge.preemptProbes() }
                 if mergedUser {
                     isRefreshing = true
                 }
@@ -650,6 +656,8 @@ final class ShieldViewModel: ObservableObject {
             return
         }
         let startedAt = Date()
+        let epoch = gateEpoch
+        let profile = profileRevision
         lastRefreshAt = startedAt
         isProbeInFlight = true
         if userInitiated {
@@ -666,12 +674,13 @@ final class ShieldViewModel: ObservableObject {
             let result = RustCoreBridge.fetchTelemetry(mode: resolvedMode, resetPool: resetPool, skipApi: skipApi)
             await MainActor.run {
                 self.isProbeInFlight = false
+                let valid = epoch == self.gateEpoch && profile == self.profileRevision && !self.isSystemAsleep
                 if let next = self.pendingRefresh {
                     self.pendingRefresh = nil
                     if !next.userInitiated {
                         self.isRefreshing = false
                     }
-                    self.applyTelemetryResult(result, startedAt: startedAt, skippedApi: skipApi)
+                    if valid && !next.resetPool { self.applyTelemetryResult(result, startedAt: startedAt, skippedApi: skipApi) }
                     self.refresh(
                         force: true,
                         mode: next.mode,
@@ -682,13 +691,13 @@ final class ShieldViewModel: ObservableObject {
                     return
                 }
                 if self.isRefreshing { self.isRefreshing = false }
-                self.applyTelemetryResult(result, startedAt: startedAt, skippedApi: skipApi)
+                if valid { self.applyTelemetryResult(result, startedAt: startedAt, skippedApi: skipApi) }
             }
         }
     }
 
     private func applyTelemetryResult(_ result: TelemetrySnapshot?, startedAt: Date, skippedApi: Bool = false) {
-        guard let result = result else { return }
+        guard let result = result?.withLiveGate(gateStatus) else { return }
         let ownsHold = ownsVerifyingHold(result: result, startedAt: startedAt)
         defer { finishExitVerification(startedAt: startedAt) }
         if self.snapshot.differsVisually(from: result) {
@@ -733,11 +742,6 @@ final class ShieldViewModel: ObservableObject {
         if MihomoNodeSwitcher.shared.isSwitching { return }
 
         if self.autoKillOnBreach {
-            // Drop stale network breach verdicts from probes started before `gate-daemon` verified & reopened.
-            if result.isConfirmedNetworkBreach && startedAt < self.gateOpenedAt && (self.gateStatus?.isOpen ?? false) {
-                self.refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
-                return
-            }
             self.handleUnsafeTelemetry(result)
         } else if self.isRetryingTransientProbe {
             self.isRetryingTransientProbe = false

@@ -38,6 +38,18 @@ shield_swiftc() {
     "${sources[@]}" ${link[@]+"${link[@]}"}
 }
 
+# Standalone model tests share the app deployment target without linking its entry point.
+shield_gate_tests() (
+  local tmp_gate
+  tmp_gate="$(mktemp -d)"
+  trap 'rm -rf "${tmp_gate}"' EXIT
+  swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/Models.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/GateUpdates.swift" \
+    "${TOOLCHAIN_ROOT}/app/Tests/GateUpdateTests.swift" -o "${tmp_gate}/gate-tests"
+  "${tmp_gate}/gate-tests"
+)
+
 # aegis_swiftc -typecheck | aegis_swiftc -O -o <out>
 aegis_swiftc() {
   local link=() shared=() extra=() f
