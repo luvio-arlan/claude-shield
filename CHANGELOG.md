@@ -2,6 +2,16 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v7.2.2] - 2026-12-18
+
+> **macOS Aegis 图标去重与同步加固版**：修复 macOS 启动台与 Spotlight 中偶尔出现两个 `Aegis` 应用图标的问题，并在启动同步时自动清理历史残留副本。
+
+### 缺陷修复
+
+- **macOS Aegis 应用同步去重与并发防竞态**：
+  - **禁止重复副本回退**：当 `/Applications/Aegis.app` 已存在但替换失败时，不再回退复制到 `~/Applications/Aegis.app`；仅在 `/Applications/Aegis.app` 不存在的首次安装场景才回退至用户目录。
+  - **自动自愈清理历史副本**：每次同步检查双路径并在确认冗余副本未运行且非共享目标后，自动调用 `lsregister -u` 注销并删除多余的 `Aegis.app`，同时用 `aegis/sync.lock` 串行化并发同步、完善兜底卸载脚本对 `~/Applications/Aegis.app` 的清理。
+
 ## [v7.2.1] - 2026-12-18
 
 > **双端稳定性、抗误报与性能升级版（macOS / Windows）**：彻底修复分流落地节点在 Claude 边缘短暂抖动时被误判为“出口 IP 不一致 / 机房 IP”的问题，并包含自 `v7.1.2` 以来的全部内核安全加固、Aegis 隔离增强与双端 UI 性能优化。
