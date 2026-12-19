@@ -2,6 +2,13 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v8.5.1] - 2026-12-19
+
+### 本机防护与网络核验
+
+- macOS `pf` 防泄露规则支持可选 `pf_ipv6_upstreams` 白名单：仅接受合法公网 IPv6 字面量，在全局 IPv6 阻断规则前仅为 `root` 身份运行的系统代理核心放行 TCP `443/8443` 端口，其余非特权应用与全局 IPv6 出站仍由内核级完全拦截。
+- 哨兵实时 TUN 出口探针在单次超时时补充一次独立新连接重试（与主出口探针保持一致），降低短时网络波动导致的 `network_unverified` 误熔断，同时完整保留出口一致性和地区校验。
+
 ## [v8.5.0] - 2026-12-19
 
 ### 出口切换与状态响应

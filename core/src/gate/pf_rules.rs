@@ -6,7 +6,7 @@ use crate::pf_guard::{PF_ANCHOR_NAME, PF_ANCHOR_PATH, PF_TOKEN_PATH};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,6 +48,25 @@ fn discover_utun_interfaces() -> Vec<String> {
     indices.into_iter().map(|n| format!("utun{}", n)).collect()
 }
 
+/// Load explicitly allowlisted upstream proxy IPv6 addresses (`pf_ipv6_upstreams`).
+/// Strictly accepts valid unicast non-loopback/non-link-local IPv6 literals only.
+fn load_ipv6_upstreams(config_dir: &Path) -> Vec<Ipv6Addr> {
+    let Ok(raw) = fs::read_to_string(config_dir.join("pf_ipv6_upstreams")) else {
+        return Vec::new();
+    };
+    let mut set = BTreeSet::new();
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if let Ok(ip) = trimmed.parse::<Ipv6Addr>() {
+            let is_link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
+            if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast() && !is_link_local {
+                set.insert(ip);
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
 /// Order matters: block public IPv6 and user-space UDP leaks before allowing utun.
 pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
     let utuns = discover_utun_interfaces();
@@ -66,9 +85,18 @@ pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
         ));
     }
     rules.push_str(
-        "# Preserve link-local IPv6 (fe80::/10) and Bonjour/mDNS multicast (ff02::/16), block all global IPv6 leaks (incl. utun)\n\
+        "# Preserve link-local IPv6 (fe80::/10) and Bonjour/mDNS multicast (ff02::/16)\n\
          pass out quick inet6 from any to fe80::/10\n\
-         pass out quick inet6 from any to ff02::/16\n\
+         pass out quick inet6 from any to ff02::/16\n",
+    );
+    for ip in load_ipv6_upstreams(&cfg.config_dir) {
+        rules.push_str(&format!(
+            "pass out quick inet6 proto tcp from any to {} port {{ 443, 8443 }} user root\n",
+            ip
+        ));
+    }
+    rules.push_str(
+        "# Block all remaining global IPv6 leaks (incl. utun)\n\
          block drop out quick inet6 from any to any\n\
          # Preserve root-owned Clash/Mihomo TUN Service upstream Hysteria2/TUIC (UDP/443) & proxy-bootstrap DNS/DoH\n\
          pass out quick inet proto udp from any to any port 443 user root\n\
@@ -296,5 +324,29 @@ mod tests {
         assert!(pf_token_release_should_delete(false, "pfctl: Token not found\n"));
         assert!(pf_token_release_should_delete(false, "pfctl: pf not enabled\n"));
         assert!(!pf_token_release_should_delete(false, "pfctl: Operation not permitted\n"));
+    }
+
+    #[test]
+    fn ipv6_upstream_allowlist_permits_only_valid_global_ipv6_for_root_proxy_ports() {
+        let dir = std::env::temp_dir().join(format!("claude-shield-v6-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("pf_ipv6_upstreams"),
+            "# proxy node\n2001:db8::10 # docs v6\n::1\nfe80::1\nff02::1\nnot-an-ip\n2001:db8::10\n",
+        )
+        .unwrap();
+        let mut cfg = super::ShieldConfig::from_home(dir.clone());
+        cfg.config_dir = dir.clone();
+        let rules = super::generate_anchor_rules(&cfg);
+        let _ = std::fs::remove_dir_all(&dir);
+        let expected = "pass out quick inet6 proto tcp from any to 2001:db8::10 port { 443, 8443 } user root";
+        assert_eq!(rules.matches(expected).count(), 1);
+        let allow_idx = rules.find(expected).unwrap();
+        let block_idx = rules.find("block drop out quick inet6 from any to any").unwrap();
+        assert!(allow_idx < block_idx);
+        assert!(!rules.contains("to ::1 "));
+        assert!(!rules.contains("to fe80::1 "));
+        assert!(!rules.contains("not-an-ip"));
     }
 }

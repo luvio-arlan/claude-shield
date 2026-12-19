@@ -322,7 +322,14 @@ impl SentinelProbePool {
             let tun = async {
                 fetch_trace(direct.as_ref()?, None, &[DIRECT_SAFE_TRACE_URL], deadline).await
             };
-            let (hop, system) = tokio::join!(transit, tun);
+            let (hop, mut system) = tokio::join!(transit, tun);
+            if has_active_tun && system.is_none() {
+                self.direct_client = None;
+                let retry_deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
+                if let Some(fresh) = self.direct_client() {
+                    system = fetch_trace(fresh, None, &[DIRECT_SAFE_TRACE_URL], retry_deadline).await;
+                }
+            }
             if has_active_tun {
                 let Some((dip, dloc, _)) = system else {
                     return SentinelVerdict::Trip { reason: "network_unverified", observed_ip: None };
