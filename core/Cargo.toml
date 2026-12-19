@@ -1,6 +1,6 @@
 [package]
 name = "claude-shield-core"
-version = "8.5.1"
+version = "9.0.0"
 edition = "2021"
 description = "Native Rust local network diagnostics, fail-closed exit gate, protocol leak guard & workspace isolation engine for Claude Shield"
 
