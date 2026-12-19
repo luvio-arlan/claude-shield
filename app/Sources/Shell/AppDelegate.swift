@@ -387,7 +387,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if viewModel.isGateClosedByStatus && !snap.regionBanned && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
             let copy = ShieldStatusPresentation.gateReasonCopy(viewModel.gateStatus?.reason)
             let isPaused = (viewModel.gateStatus?.mode ?? snap.defenses.gateModeValue) == "paused"
-            let observed = viewModel.gateStatus?.displayObservedIP.map { "（实际 \($0)）" } ?? ""
+            let observed = viewModel.effectiveObservedDriftIP.map { "（实际 \($0)）" } ?? ""
             let msg = isPaused
                 ? "已静默暂停 Claude 访问；确认节点后即可恢复"
                 : "\(copy.title)\(observed)，通道已关闭，出口核验通过后恢复"
@@ -416,7 +416,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             // is structurally ~90–100ms lower and caused a jarring 200ms → 330ms jump on click.
             let bestMs = snap.api_latency.warm_rtt_ms
             let msText = bestMs.map { " \($0)ms" } ?? ""
-            let gradeText = purity.map { " · \($0.grade)" } ?? ""
+            let freshP = viewModel.freshPurity
+            let gradeText = freshP.map { " · \($0.grade)" } ?? ""
             let baseKey = "\(snap.region_short)\(gradeText)"
             var tipParts = ["Claude Shield · 守护正常", "出口 \(snap.expected_ip)（\(snap.region_full)）"]
             if let api = snap.api_latency.warm_rtt_ms {

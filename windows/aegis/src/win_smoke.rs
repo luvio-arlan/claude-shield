@@ -229,16 +229,37 @@ pub fn run_in_engine_self_test(state: Rc<RefCell<ShellState>>) {
     let st_done = state.clone();
     start_self_test_controller(&env, hwnd, tz, is_private, move |res| match res {
         Ok(report) => {
-            let act = st_done.borrow_mut().guard.apply_self_test(report);
-            apply_guard_action(st_done.clone(), act);
+            let (act, can_nav, client_fail) = {
+                let mut st = st_done.borrow_mut();
+                let act = st.guard.apply_self_test(report);
+                let failed = matches!(act, crate::guard::GuardAction::FreezeActiveTabs(_));
+                let client_fail = failed.then(|| st.client.clone());
+                (act, st.guard.can_load_remote(), client_fail)
+            };
+            if let Some(client) = client_fail {
+                std::thread::spawn(move || {
+                    let _ = client.control_gate("trip", "aegis_self_test_failed");
+                });
+            }
+            let effective = if matches!(act, crate::guard::GuardAction::None) && can_nav {
+                crate::guard::GuardAction::AllowNavigation
+            } else {
+                act
+            };
+            apply_guard_action(st_done.clone(), effective);
             refresh_start_pages(&st_done.borrow());
         }
         Err(err) => {
-            let mut st = st_done.borrow_mut();
-            st.self_test_started = false;
-            st.guard
-                .pause(&format!("浏览器内核防关联自检失败（{}），已暂停联网", err));
-            drop(st);
+            let client = {
+                let mut st = st_done.borrow_mut();
+                st.self_test_started = false;
+                st.guard
+                    .pause(&format!("浏览器内核防关联自检失败（{}），已暂停联网", err));
+                st.client.clone()
+            };
+            std::thread::spawn(move || {
+                let _ = client.control_gate("trip", "aegis_self_test_failed");
+            });
             apply_guard_action(
                 st_done,
                 crate::guard::GuardAction::FreezeActiveTabs(

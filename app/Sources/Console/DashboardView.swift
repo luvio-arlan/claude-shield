@@ -347,8 +347,8 @@ struct ShieldDashboardView: View {
         DashboardSidebarNavButton(
             section: section,
             active: nav.selectedSection == section,
-            purityScore: section == .purity ? vm.purity?.purity_score : nil,
-            purityColor: vm.purity.map { purityColor($0.purity_score) },
+            purityScore: section == .purity ? vm.freshPurity?.purity_score : nil,
+            purityColor: vm.freshPurity.map { purityColor($0.purity_score) },
             aegisRunning: section == .browser && (vm.aegisStatus?.running == true),
             profileCount: section == .spaces ? (vm.profileStore?.profiles.count ?? 0) : 0,
             gallerySeal: section == .gallery && events.hasLoaded ? events.boardSnapshot.tier.edition.sealGlyph : nil,

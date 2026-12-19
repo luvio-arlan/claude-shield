@@ -1,6 +1,56 @@
 //! One restore policy for IPC, manual checks and autonomous recovery.
 use super::*;
-use crate::gate_sentinel::{direct_tun_compatible, TRANSIT_PROBE_TIMEOUT};
+use crate::gate_sentinel::{
+    direct_tun_compatible, fetch_direct_system_trace, CLAUDE_TRACE_URLS, TRANSIT_PROBE_TIMEOUT,
+};
+
+const POST_TRIP_OBSERVE_TIMEOUT: Duration = Duration::from_millis(1800);
+
+/// Best-effort post-cut observation of the real drifted exit IP (always called AFTER 0ms TCP RST).
+/// Checks both proxy and system route, preferring whichever channel differs from `expected_ip`.
+pub async fn observe_exit_ip_after_trip(
+    verifier: &GateVerifierConfig,
+    upstream_port: u16,
+) -> Option<String> {
+    if upstream_port == 0 {
+        return None;
+    }
+    let v_cfg = verifier.clone();
+    let expected = tokio::task::spawn_blocking(move || {
+        let cfg = v_cfg.fresh_config();
+        cfg.is_ip_configured().then_some(cfg.expected_ip)
+    })
+    .await
+    .ok()
+    .flatten();
+    let deadline = Instant::now() + POST_TRIP_OBSERVE_TIMEOUT;
+    let override_url = verifier.trace_url_override.as_deref();
+    let exp_ref = expected.as_deref().unwrap_or("");
+    let proxy_fut = async {
+        let pc = build_warm_proxy_client(upstream_port, Duration::from_millis(1000)).ok()?;
+        fetch_trace(&pc, override_url, CLAUDE_TRACE_URLS, deadline).await.map(|t| t.0)
+    };
+    let direct_fut = async {
+        let dc = build_warm_direct_client(Duration::from_millis(900)).ok()?;
+        if override_url.is_some() {
+            fetch_trace(&dc, override_url, &[DIRECT_SAFE_TRACE_URL], deadline).await.map(|t| t.0)
+        } else {
+            fetch_direct_system_trace(&dc, exp_ref, deadline).await.map(|t| t.0)
+        }
+    };
+    let (proxy_ip, direct_ip) = tokio::join!(proxy_fut, direct_fut);
+    if let Some(ref p) = proxy_ip {
+        if expected.as_deref() != Some(p.as_str()) {
+            return proxy_ip;
+        }
+    }
+    if let Some(ref d) = direct_ip {
+        if expected.as_deref() != Some(d.as_str()) {
+            return direct_ip;
+        }
+    }
+    proxy_ip.or(direct_ip).or_else(|| Some("unreachable".to_string()))
+}
 
 struct RestoreSnapshot {
     cfg: ShieldConfig,
@@ -113,16 +163,26 @@ pub(crate) async fn verify_exit_for_restore_with_client(
             }
         },
     };
-    let check_tun = verifier.trace_url_override.is_none() && !start.utun.is_empty();
+    let check_tun = verifier.trace_url_override.is_none();
+    let expected_for_tun = cfg.expected_ip.clone();
     let direct = async {
         if !check_tun {
             return None;
         }
         let client = build_warm_direct_client(TRANSIT_PROBE_TIMEOUT).ok()?;
-        fetch_trace(
+        let first = fetch_direct_system_trace(
             &client,
-            None,
-            &[DIRECT_SAFE_TRACE_URL],
+            &expected_for_tun,
+            Instant::now() + TRANSIT_PROBE_TIMEOUT,
+        )
+        .await;
+        if first.is_some() {
+            return first;
+        }
+        let retry_client = build_warm_direct_client(TRANSIT_PROBE_TIMEOUT).ok()?;
+        fetch_direct_system_trace(
+            &retry_client,
+            &expected_for_tun,
             Instant::now() + TRANSIT_PROBE_TIMEOUT,
         )
         .await
@@ -130,11 +190,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
     let probe = fetch_trace(
         client,
         verifier.trace_url_override.as_deref(),
-        &[
-            "https://claude.ai/cdn-cgi/trace",
-            "https://claude.com/cdn-cgi/trace",
-            "https://1.1.1.1/cdn-cgi/trace",
-        ],
+        CLAUDE_TRACE_URLS,
         deadline,
     );
     let (probed, tun) = tokio::join!(probe, direct);
@@ -179,6 +235,16 @@ pub(crate) async fn verify_exit_for_restore_with_client(
             Some(cfg.expected_ip),
             "系统通道未能完成核验，保持关闭".into(),
         );
+    }
+    if let Some((ref dip, ref dloc, _)) = tun {
+        if !dloc.as_deref().is_some_and(is_region_supported) {
+            return fail(
+                "tun_region_leak",
+                Some(dip.clone()),
+                Some(cfg.expected_ip),
+                "系统全局通道出口地区不受支持，保持关闭".into(),
+            );
+        }
     }
     if !direct_tun_compatible(&exit_ip, tun.as_ref()) {
         return fail(

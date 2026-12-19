@@ -210,15 +210,14 @@ struct ShieldPopoverView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                             .layoutPriority(1)
-                        if let obs = vm.gateStatus?.displayObservedIP,
-                           vm.isGateClosedByStatus, obs != vm.snapshot.expected_ip {
+                        if let obs = vm.effectiveObservedDriftIP, !vm.showsSafe {
                             Text(verbatim: "→ 实际 \(obs)")
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .foregroundColor(accentColor)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                                 .layoutPriority(-1)
-                        } else if let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
+                        } else if vm.showsSafe, let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
                             let jitter = vm.snapshot.api_latency.jitter_ms
                             let jitterText = jitter.map { " ±\($0)" } ?? ""
                             Text(verbatim: "· API \(apiMs)ms\(jitterText)")
@@ -242,27 +241,49 @@ struct ShieldPopoverView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if vm.isGateClosedByStatus,
-                   let mode = vm.gateStatus?.mode, mode == "tripped_drift" || mode == "frozen_sleep" {
-                    Button {
-                        vm.verifyAndReopenGateNow()
-                    } label: {
-                        HStack(spacing: 3.5) {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(vm.liveExit.manualCheckPending ? "核验中…" : "立即核验")
-                                .font(.system(size: 11, weight: .semibold))
+                if vm.adoptableNewExitIP != nil || vm.canManualVerifyGate {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        if vm.adoptableNewExitIP != nil {
+                            Button {
+                                vm.adoptCurrentExitNow()
+                            } label: {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: "checkmark.shield.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(vm.liveExit.adoptPending ? "采用中…" : "采用新出口")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundColor(palette.primaryCTAForeground)
+                                .padding(.horizontal, 8.5)
+                                .padding(.vertical, 4.5)
+                                .background(Capsule().fill(palette.primaryCTAGradient))
+                            }
+                            .buttonStyle(ShieldTonalPressStyle())
+                            .disabled(vm.liveExit.adoptPending || vm.liveExit.manualCheckPending)
+                            .help("双通道新出口一致且可用，一键更新为当前空间出口并立即放行")
                         }
-                        .foregroundColor(accentColor)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(accentColor.opacity(isDark ? 0.16 : 0.10)))
-                        .overlay(Capsule().strokeBorder(accentColor.opacity(0.32), lineWidth: 0.7))
+                        if vm.canManualVerifyGate {
+                            Button {
+                                vm.verifyAndReopenGateNow()
+                            } label: {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: "bolt.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(vm.liveExit.manualCheckPending ? "核验中…" : "立即核验")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundColor(accentColor)
+                                .padding(.horizontal, 8.5)
+                                .padding(.vertical, 4.5)
+                                .background(Capsule().fill(accentColor.opacity(isDark ? 0.16 : 0.10)))
+                                .overlay(Capsule().strokeBorder(accentColor.opacity(0.32), lineWidth: 0.7))
+                            }
+                            .buttonStyle(ShieldTonalPressStyle())
+                            .disabled(vm.liveExit.manualCheckPending || vm.liveExit.adoptPending)
+                            .help("重新核验当前出口，确认与绑定 IP 一致后恢复通道")
+                        }
                     }
-                    .buttonStyle(ShieldTonalPressStyle())
-                    .disabled(vm.liveExit.manualCheckPending)
-                    .help("重新核验当前出口，确认一致后恢复通道")
-                } else if let p = vm.purity {
+                } else if let p = vm.freshPurity {
                     let pc = purityColor(p.purity_score)
                     let pTone: ShieldTone = p.purity_score >= LaunchGuardContext.safePurityThreshold ? .good : (p.purity_score >= 60 ? .warn : .danger)
                     Button(action: {
@@ -529,8 +550,8 @@ struct ShieldPopoverView: View {
                     id: tab,
                     title: tab.rawValue,
                     icon: tab == .radar ? "shield.checkered" : "sparkle.magnifyingglass",
-                    badge: tab == .purity ? vm.purity.map { "\($0.purity_score)分" } : nil,
-                    badgeColor: vm.purity.map { purityColor($0.purity_score) }
+                    badge: tab == .purity ? vm.freshPurity.map { "\($0.purity_score)分" } : nil,
+                    badgeColor: vm.freshPurity.map { purityColor($0.purity_score) }
                 )
             },
             selection: vm.selectedTab,

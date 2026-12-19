@@ -152,18 +152,28 @@ extension ShieldViewModel {
             }
 
             if gateActive && !gateAlreadyClosed {
+                let baseReason = result.regionBanned ? "region_banned" : "ip_drift"
+                let driftedIP: String? = {
+                    if result.proxy.reachable, !result.proxy.ip.isEmpty, result.proxy.ip != "无法连通", result.proxy.ip != result.expected_ip {
+                        return result.proxy.ip
+                    }
+                    if result.tun.reachable, !result.tun.ip.isEmpty, result.tun.ip != "无法连通", result.tun.ip != result.expected_ip {
+                        return result.tun.ip
+                    }
+                    return nil
+                }()
+                let reasonWithObserved = driftedIP.map { "\(baseReason)|\($0)" } ?? baseReason
                 controlGateDaemon(
                     action: "trip_if_open",
-                    reason: result.regionBanned ? "region_banned" : "ip_drift",
+                    reason: reasonWithObserved,
                     toast: nil
                 )
             }
 
-            // During the brief Wi-Fi/route settling window, the 0ms gate already blocks 100% of
-            // Claude traffic — give the new network a few seconds to finish reconnecting before
-            // killing running Claude sessions or popping alarms.
-            if inGrace && gateActive {
-                scheduleQuietGraceRecheck()
+            // During the brief Wi-Fi/route settling window or Shield-owned space/node transition,
+            // the 0ms gate already blocks 100% of Claude traffic — avoid killing running sessions mid-handoff.
+            if (inGrace || spaceTransitionActive || MihomoNodeSwitcher.shared.isSwitching) && gateActive {
+                if inGrace { scheduleQuietGraceRecheck() }
                 return
             }
 

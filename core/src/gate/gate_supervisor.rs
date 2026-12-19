@@ -30,7 +30,6 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
 const RESTORE_VERIFY_TIMEOUT: Duration = Duration::from_millis(4500);
-const POST_TRIP_OBSERVE_TIMEOUT: Duration = Duration::from_millis(1800);
 const BACKEND_TCP_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
 const PEER_LOOKUP_TIMEOUT: Duration = Duration::from_millis(60);
 
@@ -190,9 +189,11 @@ fn format_selected_node(state: &MihomoControlState, bound_group: Option<&str>) -
         .map(|n| format!("GLOBAL={}", n))
 }
 
-// Unbound workspaces use socket identity, system routes and measured exits without controller discovery.
+// Real-home workspaces inspect discovered local controllers (catching `direct` mode & `global` switches
+// even without a bound group); temp-dir tests without `ctl` stay strictly hermetic.
 fn bound_control_state(cfg: &ShieldConfig, group: Option<&str>, ctl: Option<&Controller>, active: bool) -> Option<MihomoControlState> {
-    if ctl.is_none() && group.is_none_or(|g| g.trim().is_empty()) { return None; }
+    let _ = group;
+    if ctl.is_none() && !crate::aegis_install::is_real_home(cfg) { return None; }
     mihomo_ctl::fetch_control_state(cfg, ctl, active)
 }
 
@@ -224,29 +225,8 @@ fn capture_backend_snapshot(
 
 #[path = "gate_restore.rs"]
 mod restore;
-pub use restore::verify_exit_for_restore;
+pub use restore::{observe_exit_ip_after_trip, verify_exit_for_restore};
 pub(crate) use restore::verify_exit_for_restore_with_client;
-
-/// Best-effort post-cut observation of the real exit IP (always called AFTER 0ms TCP RST).
-/// Direct (no-proxy) fallback NEVER touches `claude.ai`, querying only `1.1.1.1`.
-pub async fn observe_exit_ip_after_trip(
-    verifier: &GateVerifierConfig,
-    upstream_port: u16,
-) -> Option<String> {
-    let deadline = Instant::now() + POST_TRIP_OBSERVE_TIMEOUT;
-    let proxy_urls = ["https://claude.ai/cdn-cgi/trace", DIRECT_SAFE_TRACE_URL];
-    if let Ok(pc) = build_warm_proxy_client(upstream_port, Duration::from_millis(1000)) {
-        if let Some((ip, _, _)) = fetch_trace(&pc, verifier.trace_url_override.as_deref(), &proxy_urls, deadline).await {
-            return Some(ip);
-        }
-    }
-    if let Ok(dc) = build_warm_direct_client(Duration::from_millis(900)) {
-        if let Some((ip, _, _)) = fetch_trace(&dc, verifier.trace_url_override.as_deref(), &[DIRECT_SAFE_TRACE_URL], deadline).await {
-            return Some(ip);
-        }
-    }
-    Some("unreachable".to_string())
-}
 
 pub async fn record_leak_blocked_for_peer(
     rt: &Arc<GateRuntime>,
@@ -365,6 +345,13 @@ pub(crate) async fn trip_from_supervisor_pub(
     reason: &'static str, upstream_port: u16, backend: ProxyBackendInfo,
 ) {
     trip_from_supervisor(rt, verifier, expected_seq, reason, upstream_port, backend, None).await;
+}
+
+pub(crate) async fn trip_from_supervisor_observed(
+    rt: &Arc<GateRuntime>, verifier: &Arc<GateVerifierConfig>, expected_seq: Option<u64>,
+    reason: &'static str, upstream_port: u16, backend: ProxyBackendInfo, observed: Option<String>,
+) {
+    trip_from_supervisor(rt, verifier, expected_seq, reason, upstream_port, backend, observed).await;
 }
 
 struct SupervisorSample {
@@ -509,6 +496,7 @@ pub fn spawn_gate_supervisor(
                             Some(SentinelVerdict::Ok { loc, colo, fingerprint, .. }) => {
                                 prev.exit = Some(fingerprint);
                                 prev.last_sentinel_check = Instant::now();
+                                rt.anomaly().mark_exit_verified();
                                 refresh_lease_async(&verifier, exp_ip, upstream_port, lease_epoch, loc, colo).await;
                             }
                             Some(SentinelVerdict::Trip { reason, observed_ip }) => {
@@ -573,6 +561,7 @@ pub fn commit_verified_restore(
             );
         }
     }
+    rt.anomaly().mark_exit_verified();
     rt.audit_ring().record_restore(reason, verified.exit_ip, verified.expected_ip, verified.backend);
     rt.event_notify().notify_one();
 }

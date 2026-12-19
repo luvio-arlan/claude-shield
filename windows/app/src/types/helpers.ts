@@ -8,6 +8,7 @@ import type {
   ApiLatencyMetrics,
   LaunchGuardContext,
   NetworkPhase,
+  ProxyGateStatus,
   PurityReport,
   RiskLevel,
   ShieldTone,
@@ -264,11 +265,53 @@ export interface ShieldStatusPresentation {
   trayTitle: string;
 }
 
+const isRealIp = (ip?: string | null): ip is string =>
+  Boolean(ip && ip !== "无法连通" && ip !== "未配置" && ip !== "检测中...");
+
+export const isPurityFreshForSnapshot = (
+  snap: TelemetryJson,
+  flags: ReturnType<typeof computeTelemetryFlags>,
+  purity: PurityReport | null,
+): purity is PurityReport =>
+  Boolean(flags.isSafe && purity && purity.exit_ip === snap.expected_ip && purity.dual_channel_match);
+
+export function resolveObservedDriftIp(snap: TelemetryJson, gateStatus?: ProxyGateStatus | null): string | null {
+  const obs = gateStatus?.observed_exit_ip?.trim();
+  if (obs && obs !== "unreachable" && obs !== snap.expected_ip) return obs;
+  for (const ch of [snap.proxy, snap.tun]) {
+    if (ch.reachable && isRealIp(ch.ip) && ch.ip !== snap.expected_ip) return ch.ip;
+  }
+  return null;
+}
+
+export function resolveAdoptableNewExitIp(
+  snap: TelemetryJson,
+  flags: ReturnType<typeof computeTelemetryFlags>,
+): string | null {
+  return !flags.isSafe &&
+    !flags.regionBanned &&
+    isRealIp(snap.expected_ip) &&
+    snap.proxy.reachable &&
+    snap.tun.reachable &&
+    isRealIp(snap.proxy.ip) &&
+    snap.proxy.ip === snap.tun.ip &&
+    snap.proxy.ip !== snap.expected_ip &&
+    (!snap.claude_edge.reachable || snap.claude_edge.ip === snap.proxy.ip)
+    ? snap.proxy.ip
+    : null;
+}
+
+export function canManualVerifyGate(snap: TelemetryJson, gateStatus?: ProxyGateStatus | null): boolean {
+  const mode = gateStatus?.mode ?? snap.defenses.gate_mode ?? "stopped";
+  return (gateStatus?.running ?? snap.defenses.gate_running ?? false) && (mode === "tripped_drift" || mode === "frozen_sleep");
+}
+
 /** Single source of truth mirroring macOS `ShieldStatusPresentation` (`ThemeAndComponents.swift`). */
 export function resolveShieldStatusPresentation(
   snap: TelemetryJson,
   computed?: ReturnType<typeof computeTelemetryFlags>,
   networkPhase: NetworkPhase = "steady",
+  gateStatus?: ProxyGateStatus | null,
 ): ShieldStatusPresentation {
   const flags = computed ?? computeTelemetryFlags(snap);
   const s = (
@@ -306,8 +349,24 @@ export function resolveShieldStatusPresentation(
   if (!flags.isConfirmedIPDrift && networkPhase === "offline") {
     return s("warn", "等待网络连接", "离线保护中", "等待网络", "等待网络连接", "等待网络");
   }
+  if (flags.isGateRunning && flags.gateModeValue === "paused") {
+    return s("warn", "已静默暂停 Claude 访问", "已暂停", "已暂停", "已静默暂停访问", "已暂停", "已暂停保护");
+  }
+  const gateReason = gateStatus?.reason ?? null;
+  if (
+    flags.isGateRunning &&
+    flags.gateModeValue !== "open" &&
+    (flags.isConfirmedIPDrift ||
+      gateReason === "ip_drift" ||
+      gateReason === "drift" ||
+      gateReason === "route_changed" ||
+      gateReason === "tun_drift" ||
+      gateReason === "tun_region_leak")
+  ) {
+    return s("danger", "出口已变化", "已秒断", "已秒断", "出口已变化", "已秒断", "出口已变");
+  }
   if (!flags.anyClaudeRunning && flags.isGateRunning && flags.gateModeValue !== "open") {
-    return s("warn", "已静默暂停 Claude 访问", "等待绑定节点", "已暂停", "已静默暂停访问", "等待节点", "已暂停保护");
+    return s("warn", "已静默暂停 Claude 访问", "等待恢复", "已暂停", "已静默暂停访问", "等待恢复", "已暂停保护");
   }
   const isCritical = flags.desktopUnprotected || flags.hasUnprotectedCLI || (flags.isConfirmedIPDrift && flags.anyClaudeRunning);
   return s(isCritical ? "danger" : "warn", "检测到出口异常", "已自动拦截", "出口异常", "检测到出口异常", "已拦截", "出口异常");

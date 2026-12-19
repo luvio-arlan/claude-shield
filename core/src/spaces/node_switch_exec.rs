@@ -128,12 +128,30 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
 
 async fn probe_three(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
     let mut pool = crate::probe_pool::ProbePool::new(cfg);
-    pool.probe_gate(cfg, false).await
+    pool.probe_gate(cfg, true).await
 }
 
-fn probe_blocking(cfg: &ShieldConfig) -> Option<(ChannelProbe, ChannelProbe, ChannelProbe)> {
+fn probe_blocking(cfg: &ShieldConfig, expected_country: Option<&str>) -> Option<(ChannelProbe, ChannelProbe, ChannelProbe)> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    rt.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(20), probe_three(cfg)).await.ok() })
+    rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            let mut last = probe_three(cfg).await;
+            for _ in 1..3 {
+                let ok = match expected_country {
+                    Some(c) => verify_new_exit(cfg, c, last.clone()).is_ok(),
+                    None => crate::evaluate_gate_with_probes(cfg, last.0.clone(), last.1.clone(), last.2.clone(), 0).ok,
+                };
+                if ok {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                last = probe_three(cfg).await;
+            }
+            last
+        })
+        .await
+        .ok()
+    })
 }
 
 /// Pure verification of the new exit (unit-tested): three channels agree, region supported,
@@ -165,7 +183,7 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         return outcome(false, "没有进行中的切换", None, None);
     };
     let marker = &journal.marker;
-    let Some(probes) = probe_blocking(cfg) else {
+    let Some(probes) = probe_blocking(cfg, Some(&marker.country)) else {
         return outcome(false, "新节点核验超时", None, None);
     };
     let (new_ip, country) = match verify_new_exit(cfg, &marker.country, probes) {
@@ -230,7 +248,7 @@ pub fn restore(cfg: &ShieldConfig) -> NodeSwitchOutcome {
     }
     if changed { std::thread::sleep(std::time::Duration::from_millis(1500)); }
     let bound = cfg.expected_ip.clone();
-    let verified = probe_blocking(cfg).map(|(p, t, e)| crate::evaluate_gate_with_probes(cfg, p, t, e, 0)).map(|g| g.ok).unwrap_or(false);
+    let verified = probe_blocking(cfg, None).map(|(p, t, e)| crate::evaluate_gate_with_probes(cfg, p, t, e, 0)).map(|g| g.ok).unwrap_or(false);
     reset_triggers();
     if verified {
         if let Err(e) = send_gate_control(cfg, "open_switch", Some(PAUSE_REASON)) {

@@ -206,7 +206,7 @@ fn spawn_selection_watch() {
                 continue;
             }
             let group = profiles::active_profile(&cfg).mihomo_group;
-            let route = if cfg.is_ip_configured() && group.as_deref().is_some_and(|g| !g.trim().is_empty()) {
+            let route = if cfg.is_ip_configured() {
                 match get_mihomo_selections().await {
                     Ok(selections) => blocking(move || {
                         let mode = mihomo_ctl::current_proxy_mode(&cfg);
@@ -294,7 +294,7 @@ fn verdict(t: &TelemetryJson) -> (bool, Option<&'static str>) {
     } else if drift {
         Some("ip_drift")
     } else if banned {
-        Some("blocked_region")
+        Some("region_banned")
     } else {
         None
     };
@@ -381,7 +381,13 @@ fn enforce(
     let (action, incident) = decide(cfg, t, &status, settling, IS_SYSTEM_ASLEEP.load(Ordering::Acquire));
     let status = match action {
         GateAction::Keep => status,
-        GateAction::Trip(reason) => control(cfg, "trip_if_open", reason).unwrap_or(status),
+        GateAction::Trip(reason) => {
+            let drifted = [&t.proxy, &t.tun]
+                .into_iter()
+                .find(|p| p.reachable && p.ip.parse::<std::net::IpAddr>().is_ok() && p.ip != t.expected_ip)
+                .map(|p| format!("{reason}|{}", p.ip));
+            control(cfg, "trip_if_open", drifted.as_deref().unwrap_or(reason)).unwrap_or(status)
+        }
         GateAction::Freeze => control(cfg, "freeze_if_open", "network_unverified").unwrap_or(status),
         GateAction::Resume if IS_SYSTEM_ASLEEP.load(Ordering::Acquire) => status,
         GateAction::Resume => control(cfg, "open_auto", "verified")?,
@@ -420,7 +426,7 @@ async fn handle_breach_alert(
     }
     let message = match reason {
         "unprotected_process" => "检测到未受保护的 Claude 进程",
-        "blocked_region" => "出口地区不受支持",
+        "region_banned" | "blocked_region" => "出口地区不受支持",
         _ => "出口 IP 与白名单不一致",
     };
     let _ = app.emit("protection-alert", message);
@@ -572,7 +578,10 @@ pub fn start(app: AppHandle) {
                         if !GATE_WATCH_CONNECTED.load(Ordering::Acquire) {
                             let _ = app.emit("gate-updated", &status);
                         }
-                        let alert = incident.filter(|_| active(&t));
+                        let switch_busy = claude_shield_core::space_exit::probe_in_progress(&cfg)
+                            || claude_shield_core::space_switch::load_inflight(&cfg).is_some()
+                            || claude_shield_core::node_switch_exec::load_inflight(&cfg).is_some();
+                        let alert = incident.filter(|_| active(&t) && !switch_busy);
                         if let Some(reason) = alert.filter(|r| Some(*r) != last_alert) {
                             handle_breach_alert(&app, &cfg, reason, t).await;
                         }

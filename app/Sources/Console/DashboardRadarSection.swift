@@ -65,8 +65,13 @@ extension ShieldDashboardView {
                             .foregroundColor(inkPrimary.opacity(0.88))
                             .textSelection(.enabled)
 
-                        if let colo = vm.snapshot.claude_edge.colo, !colo.isEmpty {
-                            let locPart = vm.snapshot.claude_edge.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+                        if let obs = vm.effectiveObservedDriftIP, !vm.showsSafe {
+                            Text(verbatim: "→ 实际 \(obs)")
+                                .font(ShieldType.monoCaption)
+                                .foregroundColor(accentColor)
+                                .textSelection(.enabled)
+                        } else if let colo = (vm.snapshot.claude_edge.colo ?? vm.snapshot.proxy.colo), !colo.isEmpty {
+                            let locPart = (vm.snapshot.claude_edge.loc ?? vm.snapshot.proxy.loc).flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
                             Text("Cloudflare \(colo)\(locPart)")
                                 .font(ShieldType.monoCaption)
                                 .foregroundColor(labelColor)
@@ -108,7 +113,34 @@ extension ShieldDashboardView {
 
                 Spacer(minLength: 10)
 
-                if let p = vm.purity {
+                if vm.adoptableNewExitIP != nil || vm.canManualVerifyGate {
+                    VStack(alignment: .trailing, spacing: 7) {
+                        if vm.adoptableNewExitIP != nil {
+                            ShieldPrimaryButton(
+                                title: vm.liveExit.adoptPending ? "正在采用…" : "采用新出口",
+                                icon: "checkmark.shield.fill",
+                                isLoading: vm.liveExit.adoptPending,
+                                isEnabled: !vm.liveExit.manualCheckPending,
+                                height: 32,
+                                palette: palette
+                            ) {
+                                vm.adoptCurrentExitNow()
+                            }
+                        }
+                        if vm.canManualVerifyGate {
+                            ShieldSecondaryButton(
+                                title: vm.liveExit.manualCheckPending ? "核验中…" : "立即核验",
+                                icon: "bolt.fill",
+                                isLoading: vm.liveExit.manualCheckPending,
+                                isEnabled: !vm.liveExit.adoptPending,
+                                height: 30,
+                                palette: palette
+                            ) {
+                                vm.verifyAndReopenGateNow()
+                            }
+                        }
+                    }
+                } else if let p = vm.freshPurity {
                     let pc = purityColor(p.purity_score)
                     let pTone: ShieldTone = p.purity_score >= LaunchGuardContext.safePurityThreshold ? .good : (p.purity_score >= 60 ? .warn : .danger)
                     Button(action: {
@@ -180,12 +212,13 @@ extension ShieldDashboardView {
 
             // Dual-Channel Exit Cards
             LazyVGrid(columns: twoEqualCols, spacing: 14) {
-                let proxyLoc = vm.snapshot.claude_edge.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+                let proxyLoc = (vm.snapshot.claude_edge.loc ?? vm.snapshot.proxy.loc).flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+                let proxyColo = (vm.snapshot.claude_edge.colo ?? vm.snapshot.proxy.colo).flatMap { $0.isEmpty ? nil : $0 }
                 let tunLoc = vm.snapshot.tun.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
                 dashboardTunnelCard(
                     title: "代理出口 :\(String(vm.snapshot.proxy_port))",
                     ip: vm.snapshot.proxy.ip,
-                    subtitle: vm.snapshot.claude_edge.colo.flatMap { $0.isEmpty ? nil : "Cloudflare \($0)\(proxyLoc)" } ?? "检测中…",
+                    subtitle: proxyColo.map { "Cloudflare \($0)\(proxyLoc)" } ?? "检测中…",
                     latency: vm.snapshot.proxy.latency_ms,
                     ok: vm.snapshot.proxyOK,
                     icon: "arrow.triangle.branch"
@@ -362,7 +395,7 @@ extension ShieldDashboardView {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let ms = latency {
-                    let lc = latencyColor(ms)
+                    let lc = ok ? latencyColor(ms) : labelColor
                     Text(verbatim: "\(ms) ms")
                         .font(ShieldType.monoCaption)
                         .foregroundColor(lc)

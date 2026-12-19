@@ -89,7 +89,8 @@ pub async fn control_gate(
     } else {
         None
     };
-    blocking(move || {
+    let is_verify_now = action == "verify_now";
+    let res = blocking(move || {
         let cfg = config();
         if verified.is_some_and(|(ip, port)| ip != cfg.expected_ip || port != cfg.proxy_port) {
             return Err("出口配置已变更，请重新核验".into());
@@ -100,7 +101,11 @@ pub async fn control_gate(
             _ => gate_ipc::send_gate_control(&cfg, &action, reason.as_deref()),
         }
     })
-    .await?
+    .await??;
+    if is_verify_now {
+        crate::watchers::kick(false);
+    }
+    Ok(res)
 }
 #[tauri::command]
 pub async fn get_firewall_status() -> Reply<pf_guard::PfGuardStatus> {

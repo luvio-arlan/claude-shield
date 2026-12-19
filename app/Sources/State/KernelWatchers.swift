@@ -206,8 +206,15 @@ final class MihomoEventMonitor: @unchecked Sendable {
                 ("\(home)/.config/mihomo/cache.db", 0.15),
                 ("\(home)/.config/clash", 0.20),
                 ("\(home)/.config/clash/config.yaml", 0.15),
+                ("\(home)/Library/Application Support/mihomo-party", 0.20),
+                ("\(home)/Library/Application Support/mihomo-party/mihomo.yaml", 0.15),
+                ("\(home)/Library/Application Support/com.follow.clash", 0.20),
+                ("\(home)/Library/Application Support/com.follow.clash/config.yaml", 0.15),
                 ("\(home)/.config/clearpath", 0.20),
                 ("\(home)/.config/clearpath/settings.json", 0.15),
+                ("\(home)/.config/clearpath/nodes.json", 0.15),
+                ("\(home)/.config/clearpath/ai_bridge.json", 0.15),
+                ("\(home)/.config/clearpath/custom_config.json", 0.15),
                 ("\(home)/.config/clearpath/profiles", 0.15),
             ]
 
@@ -216,13 +223,13 @@ final class MihomoEventMonitor: @unchecked Sendable {
                 let label = URL(fileURLWithPath: targetPath).lastPathComponent
                 let watcher = VnodeWatcher(path: targetPath, debounceInterval: debounce, queue: queue) { [weak self] in
                     guard let self, self.isActive, !self.isPaused else { return }
-                    guard self.boundGroup != nil else {
-                        self.onProxyStateChanged?("vnode:\(label)")
-                        return
-                    }
                     let wasUnavailable = !self.controllerAvailable || self.consecutiveControllerFailures > 0
                     self.consecutiveControllerFailures = 0
                     self.refreshControllerDiscoveryLocked()
+                    guard self.controllerAvailable else {
+                        self.onProxyStateChanged?("vnode:\(label)")
+                        return
+                    }
                     if wasUnavailable || self.controllerTimer == nil {
                         self.startControllerLoopLocked()
                     }
@@ -366,13 +373,13 @@ final class MihomoEventMonitor: @unchecked Sendable {
 
     /// Discovery lives in Rust (Unix socket in service mode, else loopback TCP from the YAML).
     private func refreshControllerDiscoveryLocked() {
-        controllerAvailable = boundGroup != nil && CoreWorkerClient.shared.mihomoAvailable()
+        controllerAvailable = CoreWorkerClient.shared.mihomoAvailable()
     }
 
     private func startControllerLoopLocked(intervalSeconds: Int? = nil) {
         controllerTimer?.cancel()
         controllerTimer = nil
-        guard isActive, !isPaused, boundGroup != nil else { return }
+        guard isActive, !isPaused else { return }
 
         // Keep a 20s discovery recovery tick alive even when the controller is temporarily offline,
         // so starting Clash Verge / mihomo after Claude Shield auto-recovers without restart.
@@ -429,7 +436,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
     }
 
     private func pollLoopbackControllerAsyncLocked(emitChange: Bool, notifyLabel: String? = nil) {
-        guard isActive, !isPaused, boundGroup != nil else { return }
+        guard isActive, !isPaused else { return }
         guard !isPollingController else {
             if let notifyLabel { onProxyStateChanged?(notifyLabel) }
             return

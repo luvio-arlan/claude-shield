@@ -156,20 +156,30 @@ fn is_safe_profile_id(id: &str) -> bool {
 #[path = "profile_commit.rs"]
 pub(crate) mod commit;
 
-fn notify_profile_change(cfg: &ShieldConfig, profile: &IdentityProfile, trip_gate_and_stop_aegis: bool) {
-    // Invalidate stale fast-path telemetry from previous profile so Aegis never reuses it.
+fn notify_profile_change(
+    cfg: &ShieldConfig,
+    profile: &IdentityProfile,
+    trip_gate_and_stop_aegis: bool,
+    ip_changed: bool,
+) {
+    // Invalidate stale fast-path telemetry and in-memory config cache immediately.
     let _ = fs::remove_file(cfg.config_dir.join("last_telemetry.json"));
+    ShieldConfig::invalidate_cache();
 
-    // Reload upstream port cleanly (never shut down the gate), and trip on profile switch
-    // to sever old-identity tunnels before switching proxy nodes.
     let mut updated_cfg = cfg.clone();
+    updated_cfg.expected_ip = profile.expected_ip.clone();
     updated_cfg.proxy_port = profile.proxy_port;
+    updated_cfg.target_tz = profile.target_tz.clone();
+    crate::exit_lease::invalidate_verified_exit_lease(&updated_cfg);
+
     if profile.proxy_port != cfg.proxy_port {
         let _ = send_gate_control(&updated_cfg, "reload", Some("profile_switch"));
     }
     if trip_gate_and_stop_aegis {
         let _ = send_gate_control(&updated_cfg, "trip", Some("profile_switch"));
         crate::space_switch::close_space_apps(cfg);
+    } else if ip_changed && cfg.gate_enabled {
+        let _ = send_gate_control(&updated_cfg, "trip_if_open", Some("route_changed"));
     }
 }
 
@@ -315,7 +325,10 @@ pub fn sync_primary_on_setup(
             active.name = name;
         }
     }
-    save_profiles(cfg, &store).is_ok()
+    let ok = save_profiles(cfg, &store).is_ok();
+    ShieldConfig::invalidate_cache();
+    crate::exit_lease::invalidate_verified_exit_lease(cfg);
+    ok
 }
 
 fn profile_net_tuple(p: &IdentityProfile) -> (String, u16, String) {
@@ -383,10 +396,11 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
     let clean_binding = |v: &Option<String>| v.as_ref().map(|s| s.trim().chars().take(128).collect::<String>());
     let (new_group, new_node) = (clean_binding(&input.mihomo_group), clean_binding(&input.mihomo_node));
 
-    let before_net = target_id
+    let before_existing = target_id
         .as_ref()
-        .and_then(|id| store.profiles.iter().find(|p| &p.id == id))
-        .map(profile_net_tuple);
+        .and_then(|id| store.profiles.iter().find(|p| &p.id == id));
+    let before_net = before_existing.map(profile_net_tuple);
+    let before_binding = before_existing.map(|p| (p.mihomo_group.clone(), p.mihomo_node.clone()));
     let (is_update, saved_profile) = if let Some(ref existing_id) = target_id {
         if let Some(existing) = store.profiles.iter_mut().find(|p| &p.id == existing_id) {
             existing.name = name;
@@ -435,10 +449,12 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
         (false, created)
     };
 
+    let ip_changed = before_net.as_ref().map(|t| t.0.as_str()) != Some(saved_profile.expected_ip.as_str());
     let network_changed = before_net != Some((saved_profile.expected_ip.clone(), saved_profile.proxy_port, saved_profile.target_tz.clone()));
+    let binding_changed = before_binding != Some((saved_profile.mihomo_group.clone(), saved_profile.mihomo_node.clone()));
     let active = saved_profile.id == store.active_profile_id;
     let saved = if active && !network_changed {
-        save_profiles(cfg, &store)
+        save_profiles(cfg, &store).inspect(|()| ShieldConfig::invalidate_cache())
     } else {
         commit::apply(cfg, &store, &saved_profile, active)
     };
@@ -447,7 +463,13 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
     }
     drop(_lock);
     if active && network_changed {
-        notify_profile_change(cfg, &saved_profile, false);
+        notify_profile_change(cfg, &saved_profile, false, ip_changed);
+    }
+    if active && binding_changed && crate::aegis_install::is_real_home(cfg) {
+        if let (Some(ref g), Some(ref n)) = (&saved_profile.mihomo_group, &saved_profile.mihomo_node) {
+            let global_mode = crate::mihomo_ctl::current_proxy_mode(cfg).as_deref() == Some("global");
+            let _ = crate::space_switch::apply_node_selection(cfg, g, n, global_mode);
+        }
     }
 
     ProfileActionOutcome {
@@ -503,7 +525,7 @@ fn switch_active_inner(cfg: &ShieldConfig, profile_id: &str, trip: bool) -> Prof
         return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) };
     }
     drop(_lock);
-    notify_profile_change(cfg, &target, trip);
+    notify_profile_change(cfg, &target, trip, true);
     crate::aegis::invalidate_verified_exit_lease(cfg);
     crate::shield_events::record_now(cfg, crate::shield_events::kind::PROFILE_SWITCH, "");
 

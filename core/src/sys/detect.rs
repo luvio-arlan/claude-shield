@@ -231,7 +231,7 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
     let proxy_client = build_proxy_client(&probe_cfg, 5).ok();
     let direct_client = build_direct_v4_client(5).ok();
 
-    let (proxy_probe, tun_probe) = tokio::join!(
+    let (proxy_probe, mut tun_probe) = tokio::join!(
         async {
             match proxy_client.as_ref() {
                 Some(c) => probe_trace_channel(c, "https://claude.ai/cdn-cgi/trace", false).await,
@@ -245,6 +245,17 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
             }
         }
     );
+    if crate::probe::should_confirm_split_egress_claude(
+        &tun_probe,
+        proxy_probe.reachable.then_some(proxy_probe.ip.as_str()),
+    ) {
+        if let Some(dc) = direct_client.as_ref() {
+            let confirmed = probe_trace_channel(dc, "https://claude.ai/cdn-cgi/trace", false).await;
+            if confirmed.reachable {
+                tun_probe = confirmed;
+            }
+        }
+    }
 
     let exit_ip = if proxy_probe.reachable {
         proxy_probe.ip.clone()

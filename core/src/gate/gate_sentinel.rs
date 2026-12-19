@@ -21,8 +21,9 @@ const WAVE_WINDOW: Duration = Duration::from_millis(1500);
 const WAVE_THRESHOLD: usize = 2;
 const ACTIVE_TRAFFIC_WINDOW_MS: u64 = 30_000;
 
-pub(crate) const ACTIVE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(4);
-pub(crate) const IDLE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
+pub(crate) const ACTIVE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(3);
+pub(crate) const IDLE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+const PRE_CONNECT_FRESH_WINDOW_MS: u64 = 8_000;
 const SENTINEL_PROBE_TIMEOUT: Duration = Duration::from_millis(3200);
 pub(crate) const TRANSIT_PROBE_TIMEOUT: Duration = Duration::from_millis(2200);
 
@@ -30,7 +31,7 @@ const FLAP_WINDOW: Duration = Duration::from_secs(120);
 const FLAP_TRIP_THRESHOLD: usize = 3;
 const FLAP_COOLDOWN: Duration = Duration::from_secs(30);
 
-const CLAUDE_TRACE_URLS: &[&str] = &[
+pub(crate) const CLAUDE_TRACE_URLS: &[&str] = &[
     "https://claude.ai/cdn-cgi/trace",
     "https://claude.com/cdn-cgi/trace",
 ];
@@ -49,6 +50,7 @@ pub struct UpstreamAnomalyTracker {
     wave: Mutex<VecDeque<Instant>>,
     force_reverify: AtomicBool,
     last_claude_activity_ms: AtomicU64,
+    last_verified_ms: AtomicU64,
 }
 
 impl Default for UpstreamAnomalyTracker {
@@ -63,7 +65,28 @@ impl UpstreamAnomalyTracker {
             wave: Mutex::new(VecDeque::with_capacity(16)),
             force_reverify: AtomicBool::new(false),
             last_claude_activity_ms: AtomicU64::new(0),
+            last_verified_ms: AtomicU64::new(0),
         }
+    }
+
+    #[inline]
+    pub fn mark_exit_verified(&self) {
+        self.last_verified_ms.store(now_ms().max(1), Ordering::Release);
+        self.force_reverify.store(false, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn clear_verified(&self) {
+        self.last_verified_ms.store(0, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn needs_pre_connect_fence(&self) -> bool {
+        if self.force_reverify.load(Ordering::Acquire) {
+            return true;
+        }
+        let last = self.last_verified_ms.load(Ordering::Acquire);
+        last == 0 || now_ms().saturating_sub(last) > PRE_CONNECT_FRESH_WINDOW_MS
     }
 
     #[inline]
@@ -80,6 +103,7 @@ impl UpstreamAnomalyTracker {
     /// Returns `true` when an abrupt upstream RST or synchronized multi-tunnel wave (2+ in 1.5s)
     /// indicates a proxy reload or node switch requiring immediate 0ms fail-closed cut.
     pub fn record_upstream_anomaly(&self, abrupt_reset: bool) -> bool {
+        self.last_verified_ms.store(0, Ordering::Release);
         self.force_reverify.store(true, Ordering::Release);
         let now = Instant::now();
         if let Ok(mut q) = self.wave.lock() {
@@ -97,6 +121,7 @@ impl UpstreamAnomalyTracker {
 
     #[inline]
     pub fn request_reverify(&self) {
+        self.last_verified_ms.store(0, Ordering::Release);
         self.force_reverify.store(true, Ordering::Release);
     }
 
@@ -106,7 +131,7 @@ impl UpstreamAnomalyTracker {
     }
 
     pub fn reset(&self) {
-        self.force_reverify.store(false, Ordering::Release);
+        self.mark_exit_verified();
         if let Ok(mut q) = self.wave.lock() {
             q.clear();
         }
@@ -308,46 +333,40 @@ impl SentinelProbePool {
             return SentinelVerdict::Trip { reason, observed_ip: Some(exit_ip) };
         }
 
-        // The transit and active TUN probes are independent. A missing TUN response cannot
-        // renew the last route's proof. An optional transit endpoint may be unavailable.
+        // Two-stage safe-SNI system-route check runs on both macOS and Windows whenever live
+        // probing is active (`override_url.is_none()`), eliminating TUN-off / split-egress ping-pong.
+        let _ = has_active_tun;
         let mut transit_ip = baseline.and_then(|b| b.transit_ip.clone());
         let mut tun_verified = false;
         if override_url.is_none() {
             let deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
             let proxy = self.proxy_client(upstream_port).cloned();
-            let direct = if has_active_tun { self.direct_client().cloned() } else { None };
+            let direct = self.direct_client().cloned();
             let transit = async {
                 fetch_trace(proxy.as_ref()?, None, &[TRANSIT_TRACE_URL], deadline).await
             };
             let tun = async {
-                fetch_trace(direct.as_ref()?, None, &[DIRECT_SAFE_TRACE_URL], deadline).await
+                fetch_direct_system_trace(direct.as_ref()?, expected_ip, deadline).await
             };
             let (hop, mut system) = tokio::join!(transit, tun);
-            if has_active_tun && system.is_none() {
+            if system.is_none() {
                 self.direct_client = None;
                 let retry_deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
                 if let Some(fresh) = self.direct_client() {
-                    system = fetch_trace(fresh, None, &[DIRECT_SAFE_TRACE_URL], retry_deadline).await;
+                    system = fetch_direct_system_trace(fresh, expected_ip, retry_deadline).await;
                 }
             }
-            if has_active_tun {
-                let Some((dip, dloc, _)) = system else {
-                    return SentinelVerdict::Trip { reason: "network_unverified", observed_ip: None };
-                };
-                if !dloc.as_deref().is_some_and(is_region_supported) {
-                    return SentinelVerdict::Trip { reason: "tun_region_leak", observed_ip: Some(dip) };
-                }
-                if dip != expected_ip {
-                    return SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(dip) };
-                }
-                tun_verified = true;
+            let Some((dip, dloc, _)) = system else {
+                return SentinelVerdict::Trip { reason: "network_unverified", observed_ip: None };
+            };
+            if !dloc.as_deref().is_some_and(is_region_supported) {
+                return SentinelVerdict::Trip { reason: "tun_region_leak", observed_ip: Some(dip) };
             }
-            if let Some((tip, tloc, _)) = hop {
-                if tloc.as_deref().is_some_and(|cc| !is_region_supported(cc))
-                    || transit_ip.as_ref().is_some_and(|prev| *prev != tip)
-                {
-                    return SentinelVerdict::Trip { reason: "transit_hop", observed_ip: Some(tip) };
-                }
+            if dip != expected_ip {
+                return SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(dip) };
+            }
+            tun_verified = true;
+            if let Some((tip, _, _)) = hop {
                 transit_ip = Some(tip);
             }
         }
@@ -429,6 +448,78 @@ pub(crate) async fn fetch_trace(
     None
 }
 
+pub(crate) async fn fetch_direct_system_trace(
+    direct_client: &Client,
+    expected_ip: &str,
+    deadline: Instant,
+) -> Option<(String, Option<String>, Option<String>)> {
+    let stage1 = fetch_trace(
+        direct_client,
+        None,
+        &[DIRECT_SAFE_TRACE_URL, "https://1.0.0.1/cdn-cgi/trace"],
+        deadline,
+    )
+    .await?;
+    if stage1.0 != expected_ip && stage1.1.as_deref().is_some_and(is_region_supported) {
+        let confirm_deadline = Instant::now() + SENTINEL_PROBE_TIMEOUT;
+        if let Some(confirmed) = fetch_trace(direct_client, None, CLAUDE_TRACE_URLS, confirm_deadline).await {
+            return Some(confirmed);
+        }
+    }
+    Some(stage1)
+}
+
+/// Zero-byte pre-connect singleflight fence for Claude targets after an idle window or single-socket EOF.
+pub async fn fence_claude_pre_connect(
+    rt: &std::sync::Arc<crate::proxy_gate::GateRuntime>,
+    upstream_port: u16,
+) -> bool {
+    let Some(v) = rt.verifier() else { return true };
+    if !rt.anomaly().needs_pre_connect_fence() {
+        return true;
+    }
+    let _guard = rt.pre_connect_lock().lock().await;
+    if !rt.fast_control().0.is_open() {
+        return false;
+    }
+    if !rt.anomaly().needs_pre_connect_fence() {
+        return true;
+    }
+    let open_seq = rt.current_mode_seq();
+    let v_cfg = std::sync::Arc::clone(&v);
+    let Ok(cfg) = tokio::task::spawn_blocking(move || v_cfg.fresh_config()).await else {
+        return false;
+    };
+    let backend = ProxyBackendInfo {
+        upstream_port,
+        pid: None,
+        process: None,
+        mihomo_mode: None,
+        selected_node: None,
+    };
+    if !cfg.is_ip_configured() || cfg.proxy_port != upstream_port {
+        crate::gate_supervisor::trip_from_supervisor_observed(
+            rt, &v, Some(open_seq), "route_changed", upstream_port, backend, None,
+        ).await;
+        return false;
+    }
+    let epoch = crate::exit_lease::current_lease_epoch();
+    let mut pool = SentinelProbePool::new(upstream_port);
+    match pool.verify_live(&v, upstream_port, &cfg.expected_ip, true, None).await {
+        SentinelVerdict::Ok { loc, colo, .. } => {
+            rt.anomaly().mark_exit_verified();
+            refresh_lease_async(&v, &cfg.expected_ip, upstream_port, epoch, loc, colo).await;
+            true
+        }
+        SentinelVerdict::Trip { reason, observed_ip } => {
+            crate::gate_supervisor::trip_from_supervisor_observed(
+                rt, &v, Some(open_seq), reason, upstream_port, backend, observed_ip,
+            ).await;
+            false
+        }
+    }
+}
+
 /// Immediate 0ms fail-closed trip triggered from the data plane on an upstream disconnect wave.
 pub async fn trip_on_upstream_wave(
     rt: &std::sync::Arc<crate::proxy_gate::GateRuntime>,
@@ -475,12 +566,18 @@ pub(crate) fn proxy_config_watch_paths(cfg: &crate::config::ShieldConfig) -> Vec
     }
     let home = &cfg.home_dir;
     let verge = home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev");
+    let app_sup = home.join("Library/Application Support");
     [
         verge.clone(),
         verge.join("clash-verge.yaml"),
         verge.join("verge.yaml"),
         verge.join("cache.db"),
         verge.join("config.yaml"),
+        app_sup.join("mihomo-party"),
+        app_sup.join("mihomo-party/config.yaml"),
+        app_sup.join("flclash"),
+        app_sup.join("flclash/config.yaml"),
+        app_sup.join("com.metacubex.ClashX.Meta"),
         home.join(".config/mihomo"),
         home.join(".config/mihomo/config.yaml"),
         home.join(".config/mihomo/cache.db"),
@@ -488,6 +585,9 @@ pub(crate) fn proxy_config_watch_paths(cfg: &crate::config::ShieldConfig) -> Vec
         home.join(".config/clash/config.yaml"),
         home.join(".config/clearpath"),
         home.join(".config/clearpath/settings.json"),
+        home.join(".config/clearpath/nodes.json"),
+        home.join(".config/clearpath/ai_bridge.json"),
+        home.join(".config/clearpath/custom_config.json"),
         home.join(".config/clearpath/profiles"),
     ]
     .into_iter()

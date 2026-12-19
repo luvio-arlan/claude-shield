@@ -3,6 +3,7 @@ import Foundation
 struct LiveExitState: Equatable {
     var verifying = false
     var manualCheckPending = false
+    var adoptPending = false
     var verifyStartedAt: Date = .distantPast
     var heldGate = false
     var upstreamFailing = false
@@ -87,6 +88,48 @@ extension ShieldViewModel {
 
     var isCalmSettling: Bool { networkPhase == .settling || liveExit.verifying || isRetryingTransientProbe }
 
+    var effectiveObservedDriftIP: String? {
+        let exp = snapshot.expected_ip
+        if let obs = gateStatus?.displayObservedIP, obs != exp {
+            return obs
+        }
+        if snapshot.proxy.reachable, !snapshot.proxy.ip.isEmpty, snapshot.proxy.ip != "无法连通", snapshot.proxy.ip != exp {
+            return snapshot.proxy.ip
+        }
+        if snapshot.tun.reachable, !snapshot.tun.ip.isEmpty, snapshot.tun.ip != "无法连通", snapshot.tun.ip != exp {
+            return snapshot.tun.ip
+        }
+        return nil
+    }
+
+    var canManualVerifyGate: Bool {
+        guard isGateClosedByStatus, !spaceTransitionActive else { return false }
+        let mode = gateStatus?.mode ?? snapshot.defenses.gateModeValue
+        return mode == "tripped_drift" || mode == "frozen_sleep"
+    }
+
+    var adoptableNewExitIP: String? {
+        guard !showsSafe, !spaceTransitionActive, !isSystemAsleep else { return nil }
+        let exp = snapshot.expected_ip
+        guard !exp.isEmpty, exp != "未配置", exp != "检测中..." else { return nil }
+        guard snapshot.proxy.reachable, snapshot.tun.reachable,
+              !snapshot.proxy.ip.isEmpty, snapshot.proxy.ip != "无法连通",
+              snapshot.proxy.ip == snapshot.tun.ip,
+              snapshot.proxy.ip != exp,
+              !snapshot.regionBanned,
+              (!snapshot.claude_edge.reachable || snapshot.claude_edge.ip == snapshot.proxy.ip) else {
+            return nil
+        }
+        return snapshot.proxy.ip
+    }
+
+    var freshPurity: PurityReport? {
+        guard showsSafe, let p = purity,
+              p.exit_ip == snapshot.expected_ip,
+              p.dual_channel_match else { return nil }
+        return p
+    }
+
     func controlGateDaemon(action: String, reason: String? = nil, toast: String? = nil) {
         if action != "open" && action != "open_auto" { gateClosedAt = Date() }
         let epoch = gateEpoch
@@ -108,7 +151,7 @@ extension ShieldViewModel {
     }
 
     func verifyAndReopenGateNow() {
-        guard !liveExit.manualCheckPending, !isSystemAsleep, !spaceTransitionActive,
+        guard !liveExit.manualCheckPending, !liveExit.adoptPending, !isSystemAsleep, !spaceTransitionActive,
               gateStatus?.isClosedByGate == true, gateStatus?.mode != "paused" else { return }
         liveExit.manualCheckPending = true
         let epoch = gateEpoch
@@ -117,8 +160,41 @@ extension ShieldViewModel {
                 guard let self else { return }
                 self.liveExit.manualCheckPending = false
                 self.applyGateReply(status, startedAt: epoch)
-                if self.gateStatus?.isOpen != true && !self.spaceTransitionActive {
-                    self.showToast("当前出口尚未通过核验，通道保持关闭")
+                if self.gateStatus?.isOpen == true {
+                    self.refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
+                } else if !self.spaceTransitionActive {
+                    self.showToast("当前出口尚未与白名单一致，通道保持关闭")
+                }
+            }
+        }
+    }
+
+    func adoptCurrentExitNow(onAdopted: (@MainActor () -> Void)? = nil) {
+        guard !liveExit.adoptPending, !liveExit.manualCheckPending, !isSystemAsleep, !spaceTransitionActive else { return }
+        liveExit.adoptPending = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome = RustCoreBridge.adoptCurrentExit()
+            let freshGate = RustCoreBridge.fetchGateDaemonStatus()
+            Task { @MainActor in
+                guard let self else { return }
+                self.liveExit.adoptPending = false
+                if let outcome, outcome.ok {
+                    self.profileStore = outcome.store
+                    self.purity = nil
+                    if let freshGate {
+                        self.handleGatePush(freshGate)
+                    }
+                    self.showToast(outcome.message)
+                    self.mihomoMonitor.adoptCurrentRoute { [weak self] in
+                        Task { @MainActor in
+                            guard let self else { return }
+                            self.refresh(force: true, mode: .full, resetPool: true)
+                            self.refreshPurity(silent: true)
+                        }
+                    }
+                    onAdopted?()
+                } else {
+                    self.showToast(outcome?.message ?? "采用当前出口失败，请稍后重试")
                 }
             }
         }

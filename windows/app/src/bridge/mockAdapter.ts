@@ -400,6 +400,11 @@ export function createMockBridge(): ShieldBridge {
         },
         verified: () => Object.fromEntries(store.profiles.map((p) => [p.id, nowSec() - 180])),
         inflight: () => null,
+        adopt_current: () => ({
+          ok: true,
+          message: "已采用当前新出口，0ms 保护闸门已放行",
+          store,
+        }),
       };
       return actions[params.action]();
     },

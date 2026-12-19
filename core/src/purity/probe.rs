@@ -220,15 +220,33 @@ pub(crate) fn is_valid_ip_str(s: &str) -> bool {
         && s.parse::<IpAddr>().is_ok()
 }
 
-/// Strictly Claude-aligned trace fallback pairs: never fall back to third-party domains
-/// (`www.cloudflare.com`, `api.ipify.org`, `ifconfig.me`) whose traffic exits a transit IP
-/// on split-egress residential nodes and causes false `ip_drift` kills.
+/// Strictly Claude-aligned proxy fallbacks and zero-SNI direct IP fallbacks:
+/// - Proxy probes stay strictly on Claude domains (`claude.ai` -> `claude.com`).
+/// - Direct (`no_proxy`) canary probes stay strictly on Cloudflare IP literals (`1.1.1.1` -> `1.0.0.1`)
+///   so a `1.1.1.1` blip while TUN is off never sends `SNI=claude.ai` over a raw domestic ISP.
 pub(crate) fn trace_url_candidates(primary_url: &str) -> [&str; 2] {
     if primary_url.contains("1.1.1.1") {
-        [primary_url, "https://claude.ai/cdn-cgi/trace"]
+        [primary_url, "https://1.0.0.1/cdn-cgi/trace"]
     } else {
         [primary_url, "https://claude.com/cdn-cgi/trace"]
     }
+}
+
+/// True ONLY when a direct (`no_proxy`) `1.1.1.1` canary has already proven the system default route
+/// is inside a supported overseas tunnel (`is_region_supported(loc)`), yet its exit IP differs from
+/// the target Claude landing IP (two-hop / split-egress residential landing setup).
+pub fn should_confirm_split_egress_claude(
+    stage1: &ChannelProbe,
+    target_claude_ip: Option<&str>,
+) -> bool {
+    stage1.reachable
+        && stage1
+            .loc
+            .as_deref()
+            .is_some_and(crate::purity_score::is_region_supported)
+        && target_claude_ip
+            .filter(|ip| is_valid_ip_str(ip))
+            .is_none_or(|target| stage1.ip != target)
 }
 
 async fn sample_warm_get_ms(client: &Client, url: &str) -> Option<u64> {
@@ -629,10 +647,20 @@ pub async fn quick_gate_probe(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe
 
     match (proxy_client, direct_client) {
         (Ok(pc), Ok(dc)) => {
-            let ((proxy, matched_edge), tun) = tokio::join!(
+            let ((proxy, matched_edge), mut tun) = tokio::join!(
                 probe_trace_channel_with_provenance(&pc, "https://claude.ai/cdn-cgi/trace", false),
                 probe_trace_channel(&dc, "https://1.1.1.1/cdn-cgi/trace", false)
             );
+            let target_ip = proxy
+                .reachable
+                .then_some(proxy.ip.as_str())
+                .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
+            if should_confirm_split_egress_claude(&tun, target_ip) {
+                let confirmed = probe_trace_channel(&dc, "https://claude.ai/cdn-cgi/trace", false).await;
+                if confirmed.reachable {
+                    tun = confirmed;
+                }
+            }
             let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
             (proxy, tun, claude_edge)
         }
@@ -712,12 +740,17 @@ mod tests {
         }
         assert_eq!(
             super::trace_url_candidates("https://1.1.1.1/cdn-cgi/trace"),
-            ["https://1.1.1.1/cdn-cgi/trace", "https://claude.ai/cdn-cgi/trace"]
+            ["https://1.1.1.1/cdn-cgi/trace", "https://1.0.0.1/cdn-cgi/trace"]
         );
         assert_eq!(
             super::trace_url_candidates("https://claude.ai/cdn-cgi/trace"),
             ["https://claude.ai/cdn-cgi/trace", "https://claude.com/cdn-cgi/trace"]
         );
+        let cn_leak = ChannelProbe { ip: "114.114.114.114".into(), latency_ms: Some(12), colo: Some("SHA".into()), loc: Some("CN".into()), tls: None, http: None, warp: None, reachable: true };
+        assert!(!super::should_confirm_split_egress_claude(&cn_leak, Some("198.51.100.1")), "banned direct region must never touch claude.ai");
+        let split_us = ChannelProbe { ip: "198.51.100.2".into(), loc: Some("US".into()), ..cn_leak };
+        assert!(super::should_confirm_split_egress_claude(&split_us, Some("198.51.100.1")));
+        assert!(!super::should_confirm_split_egress_claude(&split_us, Some("198.51.100.2")));
     }
 
     #[test]

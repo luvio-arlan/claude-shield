@@ -57,6 +57,8 @@ export interface ShieldContextValue extends ReturnType<typeof useUsageGuard> {
   switchingTargetId: string | null;
   isReconnectingNode: boolean;
   isMutatingProfile: boolean;
+  isVerifyingGate: boolean;
+  isAdoptingExit: boolean;
   verifiedAtMap: Record<string, number>;
 
   autoKillOnBreach: boolean;
@@ -117,6 +119,8 @@ export interface ShieldContextValue extends ReturnType<typeof useUsageGuard> {
   toggleFirewall: (enable: boolean) => Promise<void>;
   switchProfile: (id: string, thenOpen?: "desktop" | "aegis") => Promise<void>;
   reconnectBoundNode: () => Promise<void>;
+  verifyGateNow: () => Promise<void>;
+  adoptCurrentExit: () => Promise<boolean>;
   upsertProfile: (params: UpsertProfileParams) => Promise<{ ok: boolean; message: string }>;
   deleteProfile: (id: string) => Promise<{ ok: boolean; message: string }>;
   runUninstall: () => Promise<void>;

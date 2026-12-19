@@ -307,8 +307,13 @@ final class SpacePurifyState: ObservableObject {
                         if let raw = cfgResp?.body,
                            let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
                            ((obj["mode"] as? String) ?? "").lowercased() == "global" {
-                            let globalResp = CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/GLOBAL", body: bodyStr)
-                            nodeSwitchOK = nodeSwitchOK && globalResp?.ok == true
+                            var globalOK = CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/GLOBAL", body: bodyStr)?.ok == true
+                            if !globalOK,
+                               let grpData = try? JSONSerialization.data(withJSONObject: ["name": group]),
+                               let grpBody = String(data: grpData, encoding: .utf8) {
+                                globalOK = CoreWorkerClient.shared.mihomoRequest(method: "PUT", path: "/proxies/GLOBAL", body: grpBody)?.ok == true
+                            }
+                            nodeSwitchOK = nodeSwitchOK && globalOK
                         }
                         if nodeSwitchOK {
                             try? await Task.sleep(nanoseconds: 600_000_000)

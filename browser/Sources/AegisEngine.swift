@@ -545,13 +545,6 @@ final class AegisEngine {
         if let compiledRules {
             cfg.userContentController.add(compiledRules)
         }
-        if !integrity.webrtcDisabled {
-            // Fallback only when the engine switch is unavailable on this macOS build.
-            let js = "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel']) { try { delete window[k]; } catch (e) {} }"
-            cfg.userContentController.addUserScript(
-                WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
-            )
-        }
         return cfg
     }
 

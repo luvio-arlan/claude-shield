@@ -46,6 +46,7 @@ impl GateRuntime {
         if prev.is_open() {
             self.flap_guard.record_trip(stored_reason.as_deref());
         }
+        self.anomaly.clear_verified();
         crate::shield_events::record_gate_transition(
             prev.is_open(),
             false,

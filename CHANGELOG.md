@@ -2,6 +2,33 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v9.0.0] - 2026-12-20
+
+> **全栈零字节预连接屏障 · 双跳分流无感确认 · 零跳变秒切里程碑版（macOS / Windows）**：彻底解决双跳分流落地节点与非 TUN / Windows 场景下的 30 秒往复熔断跳变，在数据面新增 0-byte 预连接单飞核验屏障（杜绝单连接 HTTP/2 静默切节点时的瞬时重连泄露），并在双端菜单栏、托盘与控制台提供一键「采用新出口」与一致性状态展示。
+
+### 零字节预连接防泄漏与双跳分流核验引擎
+
+- **0-Byte 预连接单飞屏障（Zero-Byte Pre-Connect Fence）**：
+  - 在 `proxy_gate` 的 HTTP `CONNECT` 与 `SOCKS5` 数据面接入 `fence_claude_pre_connect`：每当上游单条 Claude 隧道出现提前 EOF/RST、内核路由或代理配置唤醒、或空闲超过新鲜窗口时，自动将下一次向 Claude 核心域发起的新连接置于单飞预核验屏障之后。
+  - 在向本地代理发出任何 `CONNECT` 请求或 TLS `ClientHello`（`SNI`）之前完成独立新连接出口核验；若上游节点已静默切换，直接返回 `503` 并进入 `ip_drift` 熔断，实现上游代理 **0 次连接转发、0 字节泄露**。
+- **两阶段 Safe-SNI 双跳分流落地确认（零跳变、零直连域名暴露）**：
+  - 统一升级 `probe`、`probe_pool`、`purity`、`detect`、`gate_sentinel` 与 `gate_restore` 的系统直连核验为两阶段 Safe-SNI 探测：第一阶段仅探测无业务域名特征的 `1.1.1.1 / 1.0.0.1`（移除直连回退列表中的 `claude.ai`，确保未开 TUN 或国内网络闪断时绝不在裸 ISP 通道发送 `claude.ai` SNI）。
+  - 当且仅当第一阶段确认系统默认路由已处于受支持的海外地区、但返回了双跳链路的前端中转 IP 时，自动在独立直连套接字发起第二阶段 `claude.ai/cdn-cgi/trace` 落地核验，彻底消除双跳住宅落地节点上的 30 秒 `gate_restore <-> ip_drift` 往复跳变与纯净度 `-40` 误扣分。
+- **跨平台恢复策略对齐与内核事件自愈**：
+  - `gate_restore` 与 `gate_sentinel` 在 Windows 及未挂载 `utun` 的 macOS 环境下同样执行两阶段系统通道校验，消除守护进程自动放行后又被前端雷达或 Aegis 立即熔断的死循环。
+  - 修复 macOS `kqueue EVFILT_VNODE` 在代理客户端原子替换保存配置文件（`NOTE_DELETE | NOTE_RENAME`）后监听失效的问题，自动重新打开描述符并补齐 Clearpath（`nodes.json` / `ai_bridge.json` / `custom_config.json`）、Mihomo Party、FlClash 等配置监听；放开无绑定策略组时的全局模式与直连模式毫秒级监控。
+  - 加固配置缓存失效（`ShieldConfig::invalidate_cache`）、端口冲突自动迁移等待预算、冷节点切换握手重试以及崩溃残留的 `space-probe-inflight` 进程锁级 0ms 自动自愈。
+
+### 秒切跟手交互、UI 诚实度与 Aegis / WFP 加固
+
+- **一键「采用新出口」与全端即时核验（macOS / Windows）**：
+  - 新增内核级 `adopt_current_exit` 动作并在双端菜单栏弹窗、主控制台横幅与启动拦截窗（`LaunchGuard`）同步上线：当用户在外部代理软件切换至新的可用节点且代理与系统全局双通道一致时，支持一键更新当前身份空间白名单出口、同步活动策略组节点并在单次 RTT 内直接放行 0ms 闸门（自动拦截曾被净尘淘汰的历史出口）。
+  - 双端在 `tripped_drift` / `frozen_sleep` 状态下统一提供「立即核验」按钮，并实时展示 `绑定出口 → 实际 <漂移 IP>`（断流后并发观测代理与系统双通道，优先记录偏离白名单的真实漂移出口，支持 `reason|ip` 原子上报）。
+- **消除矛盾状态徽标（UI Honesty）**：
+  - 当出口异常或闸门处于断流状态时，双端顶部横幅、分段标签栏、侧边栏与菜单栏悬停卡自动收起陈旧的 `100分 / S` 纯净度绿标；异常通道卡片（`!ok`）的延迟胶囊改为中性色，不再出现红点告警配绿色延迟标签的矛盾视觉。
+- **Aegis 浏览器与 Windows WFP 防火墙加固**：
+  - macOS Aegis 移除主世界可被脚本特征检测的 `delete window['RTCPeerConnection']` 注入兜底，严格依赖 WebKit 原生内核开关与自检闭环；Windows Aegis 在启动自检通过前暂缓首个业务标签页联网，自检失败时同步联动本地闸门断流；Windows WFP 服务白名单新增 `clearpath.exe`、`clearpath-helper.exe`、`mihomo-party.exe`、`clash-nyanpasu.exe`、`xray.exe`、`hiddify.exe`，前端包体积进一步压缩至 `212 KB` gzip。
+
 ## [v8.5.1] - 2026-12-19
 
 ### 本机防护与网络核验

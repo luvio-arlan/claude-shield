@@ -1,13 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type Dispatch,
-  type ReactNode,
-  type SetStateAction,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
 import type { SetupParams, UpsertProfileParams } from "@/bridge/types";
@@ -83,6 +74,8 @@ export function ShieldProvider({
   const [switchingTargetId, setSwitchingTargetId] = useState<string | null>(null);
   const [isReconnectingNode, setIsReconnectingNode] = useState(false);
   const [isMutatingProfile, setIsMutatingProfile] = useState(false);
+  const [isVerifyingGate, setIsVerifyingGate] = useState(false);
+  const [isAdoptingExit, setIsAdoptingExit] = useState(false);
   const [verifiedAtMap, setVerifiedAtMap] = useState<Record<string, number>>({});
 
   const [autoKillOnBreach, setAutoKillOnBreach] = useState(() => readStoredString(AUTO_KILL_KEY) !== "false");
@@ -620,6 +613,38 @@ export function ShieldProvider({
     }
   }, [bridge, preferredGroup, refreshAll, refreshSelectorGroups, selectorGroups, showToast]);
 
+  const verifyGateNow = useCallback(async () => {
+    setIsVerifyingGate(true);
+    try {
+      const st = await bridge.control_gate({ action: "verify_now", reason: null });
+      setGateStatus(st);
+      showToast(st.mode === "open" ? "出口核验通过，已恢复放行" : "出口尚未一致，保持关闭");
+      await refreshAll({ resetPool: true, userInitiated: true });
+      broadcastShieldSync({ kind: "refresh-state" });
+    } catch (e) {
+      showToast(typeof e === "string" ? e : "出口尚未通过核验，保持关闭");
+    } finally { setIsVerifyingGate(false); }
+  }, [bridge, refreshAll, setGateStatus, showToast]);
+
+  const adoptCurrentExit = useCallback(async () => {
+    setIsAdoptingExit(true);
+    try {
+      const out = await bridge.space_action({ action: "adopt_current" });
+      setProfileStore(out.store);
+      showToast(out.message);
+      if (out.ok) {
+        setPurityState(null);
+        await refreshAll({ full: true, resetPool: true, userInitiated: true });
+        void refreshPurity(true);
+        broadcastShieldSync({ kind: "refresh-state" });
+      }
+      return out.ok;
+    } catch (e) {
+      showToast(typeof e === "string" ? e : "采用新出口失败");
+      return false;
+    } finally { setIsAdoptingExit(false); }
+  }, [bridge, refreshAll, refreshPurity, setProfileStore, showToast]);
+
   const upsertProfile = useCallback(
     async (params: UpsertProfileParams) => {
       setIsMutatingProfile(true);
@@ -628,15 +653,13 @@ export function ShieldProvider({
         setProfileStore(out.store);
         if (out.ok) {
           showToast(out.message);
-          await refreshAll({ full: true });
+          await refreshAll({ full: true, resetPool: true });
           broadcastShieldSync({ kind: "refresh-state" });
         }
         return { ok: out.ok, message: out.message };
       } catch {
         return { ok: false, message: "保存空间失败，请重试" };
-      } finally {
-        setIsMutatingProfile(false);
-      }
+      } finally { setIsMutatingProfile(false); }
     },
     [bridge, refreshAll, setProfileStore, showToast],
   );
@@ -683,25 +706,16 @@ export function ShieldProvider({
       const snap = latestRef.current.snapshot;
       const active = store?.profiles.find((p) => p.id === store.active_profile_id);
       return {
-        expected_ip: active?.expected_ip ?? snap.expected_ip,
-        proxy_port: active?.proxy_port ?? snap.proxy_port,
-        target_tz: active?.target_tz ?? snap.target_tz,
-        hide_original: overrides.hide_original ?? hideOriginal,
-        autostart: overrides.autostart ?? loginAutoStart,
-        patrol: overrides.patrol ?? dailyPatrol,
+        expected_ip: active?.expected_ip ?? snap.expected_ip, proxy_port: active?.proxy_port ?? snap.proxy_port,
+        target_tz: active?.target_tz ?? snap.target_tz, hide_original: overrides.hide_original ?? hideOriginal,
+        autostart: overrides.autostart ?? loginAutoStart, patrol: overrides.patrol ?? dailyPatrol,
       };
     },
     [dailyPatrol, hideOriginal, loginAutoStart],
   );
 
   const toggleSetupPref = useCallback(
-    async (
-      key: "autostart" | "hide_original" | "patrol",
-      current: boolean,
-      setter: Dispatch<SetStateAction<boolean>>,
-      onMsg: string,
-      offMsg: string,
-    ) => {
+    async (key: "autostart" | "hide_original" | "patrol", current: boolean, setter: Dispatch<SetStateAction<boolean>>, onMsg: string, offMsg: string) => {
       const next = !current;
       setter(next);
       const ok = await applySetupPreferences(buildPrefParams({ [key]: next }), next ? onMsg : offMsg);
@@ -754,14 +768,15 @@ export function ShieldProvider({
       section, setSection, isFirstRun, showOnboarding, setShowOnboarding, completeOnboarding,
       theme, setTheme, networkPhase, toastMessage, showToast, isRefreshing, isAuditing,
       isOpeningAegis, isCheckingLaunch, isTogglingFirewall, isSwitchingSpace, switchingTargetId,
-      isReconnectingNode, isMutatingProfile, verifiedAtMap, autoKillOnBreach, toggleAutoKillOnBreach,
+      isReconnectingNode, isMutatingProfile, isVerifyingGate, isAdoptingExit, verifiedAtMap,
+      autoKillOnBreach, toggleAutoKillOnBreach,
       loginAutoStart, toggleLoginAutoStart, hideOriginal, toggleHideOriginal, dailyPatrol,
       toggleDailyPatrol, weeklyDigest, toggleWeeklyDigest, soundEnabled, toggleSoundEnabled,
       ...mihomoNodes, ...updater, installUpdate, ...usageGuard, dismissedFirewallReminder,
       dismissFirewallReminder, launchGuardContext, setLaunchGuardContext, refreshAll, refreshPurity,
       refreshEvents, openAegis, setOAuthTakeover, ensureProtection, launchClaudeSafe, forceLaunchClaude,
       emergencyKillClaude, hideOriginalNow, toggleFirewall, switchProfile, reconnectBoundNode,
-      upsertProfile, deleteProfile, runUninstall, applySetupPreferences,
+      verifyGateNow, adoptCurrentExit, upsertProfile, deleteProfile, runUninstall, applySetupPreferences,
     }),
     [
       snapshot, purity, profileStore, aegisStatus, gateStatus, firewallStatus, wslStatus,
@@ -769,15 +784,15 @@ export function ShieldProvider({
       equipCardLevel, section, isFirstRun, showOnboarding, completeOnboarding, theme, setTheme,
       networkPhase, toastMessage, showToast, isRefreshing, isAuditing, isOpeningAegis,
       isCheckingLaunch, isTogglingFirewall, isSwitchingSpace, switchingTargetId,
-      isReconnectingNode, isMutatingProfile, verifiedAtMap, autoKillOnBreach,
+      isReconnectingNode, isMutatingProfile, isVerifyingGate, isAdoptingExit, verifiedAtMap, autoKillOnBreach,
       toggleAutoKillOnBreach, loginAutoStart, toggleLoginAutoStart, hideOriginal,
       toggleHideOriginal, dailyPatrol, toggleDailyPatrol, weeklyDigest, toggleWeeklyDigest,
       soundEnabled, toggleSoundEnabled, mihomoNodes, updater, installUpdate, usageGuard,
       dismissedFirewallReminder, dismissFirewallReminder, launchGuardContext, refreshAll,
       refreshPurity, refreshEvents, openAegis, setOAuthTakeover, ensureProtection,
       launchClaudeSafe, forceLaunchClaude, emergencyKillClaude, hideOriginalNow,
-      toggleFirewall, switchProfile, reconnectBoundNode, upsertProfile, deleteProfile,
-      runUninstall, applySetupPreferences,
+      toggleFirewall, switchProfile, reconnectBoundNode, verifyGateNow, adoptCurrentExit,
+      upsertProfile, deleteProfile, runUninstall, applySetupPreferences,
     ],
   );
 

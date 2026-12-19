@@ -72,6 +72,7 @@ pub struct GateRuntime {
     audit_ring: Arc<crate::gate_audit::GateAuditRing>,
     verifier: RwLock<Option<Arc<crate::gate_supervisor::GateVerifierConfig>>>,
     peer_lookup_sem: Arc<Semaphore>,
+    pre_connect_lock: tokio::sync::Mutex<()>,
     anomaly: crate::gate_sentinel::UpstreamAnomalyTracker,
     flap_guard: crate::gate_sentinel::FlapGuard,
 }
@@ -128,6 +129,7 @@ impl GateRuntime {
             audit_ring: Arc::new(crate::gate_audit::GateAuditRing::new()),
             verifier: RwLock::new(None),
             peer_lookup_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_PEER_LOOKUPS)),
+            pre_connect_lock: tokio::sync::Mutex::new(()),
             anomaly: crate::gate_sentinel::UpstreamAnomalyTracker::new(),
             flap_guard: crate::gate_sentinel::FlapGuard::new(),
         })
@@ -148,7 +150,8 @@ impl GateRuntime {
     pub(crate) fn current_mode_seq(&self) -> u64 { self.mode_seq.load(Ordering::Acquire) }
     pub(crate) fn supervisor_wake(&self) -> Arc<Notify> { Arc::clone(&self.supervisor_wake) }
     pub(crate) fn peer_lookup_sem(&self) -> &Arc<Semaphore> { &self.peer_lookup_sem }
-    pub(crate) fn anomaly(&self) -> &crate::gate_sentinel::UpstreamAnomalyTracker { &self.anomaly }
+    pub(crate) fn pre_connect_lock(&self) -> &tokio::sync::Mutex<()> { &self.pre_connect_lock }
+    pub fn anomaly(&self) -> &crate::gate_sentinel::UpstreamAnomalyTracker { &self.anomaly }
     pub(crate) fn flap_guard(&self) -> &crate::gate_sentinel::FlapGuard { &self.flap_guard }
 
     #[inline]
@@ -210,7 +213,7 @@ impl GateRuntime {
             let _ = persist_mode_atomic(path, line.as_bytes());
             if !mode.is_open() { if let Some(dir) = path.parent() { let _ = crate::exit_lease::invalidate_verified_exit_lease_in_dir(dir); } }
         }
-        if mode.is_open() { self.anomaly.reset(); } else if prev.is_open() { self.flap_guard.record_trip(stored_reason.as_deref()); }
+        if mode.is_open() { self.anomaly.reset(); } else { self.anomaly.clear_verified(); if prev.is_open() { self.flap_guard.record_trip(stored_reason.as_deref()); } }
         crate::shield_events::record_gate_transition(prev.is_open(), mode.is_open(), stored_reason.as_deref());
         self.event_notify.notify_one();
         self.bump_signal();
@@ -481,6 +484,18 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
     }
 
     if method.eq_ignore_ascii_case("CONNECT") {
+        let claude = is_claude_service_host(&host);
+        if claude && !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
+            rt.inc_fail_closed();
+            let cur_mode = rt.fast_control().0;
+            rt.record_audit(&host, port, "CONNECT", cur_mode.as_str());
+            let why_raw = rt.current_reason();
+            crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "CONNECT", client.peer_addr().ok(), why_raw.clone()).await;
+            let why = sanitize_header_value(&why_raw.unwrap_or_else(|| cur_mode.as_str().to_string()));
+            let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
+            write_error_reply(&mut client, resp.as_bytes()).await;
+            return;
+        }
         let dial_res = tokio::select! {
             biased;
             _ = cut_rx.changed() => None,
@@ -520,7 +535,6 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
                 }
                 rt.total_allowed.fetch_add(1, Ordering::Relaxed);
                 rt.record_audit(&host, port, "CONNECT", "allowed");
-                let claude = is_claude_service_host(&host);
                 if claude { rt.anomaly.mark_claude_activity(); if !trailing.is_empty() { rt.note_upstream_ok(); } }
                 relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty(), claude).await;
             }
@@ -603,6 +617,14 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
         send_socks5_reply(&mut client, 0x02).await;
         return;
     }
+    let claude = is_claude_service_host(&host);
+    if claude && !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
+        rt.inc_fail_closed();
+        rt.record_audit(&host, port, "SOCKS5", rt.fast_control().0.as_str());
+        crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "SOCKS5", client.peer_addr().ok(), rt.current_reason()).await;
+        send_socks5_reply(&mut client, 0x02).await;
+        return;
+    }
 
     let dial_res = tokio::select! {
         biased;
@@ -634,7 +656,6 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
             }
             rt.total_allowed.fetch_add(1, Ordering::Relaxed);
             rt.record_audit(&host, port, "SOCKS5", "allowed");
-            let claude = is_claude_service_host(&host);
             if claude { rt.anomaly.mark_claude_activity(); if !trailing.is_empty() { rt.note_upstream_ok(); } }
             relay_with_zero_ms_cut(rt, client, upstream, cut_rx, None, claude && trailing.is_empty(), claude).await;
         }

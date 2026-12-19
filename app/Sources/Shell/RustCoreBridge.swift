@@ -348,6 +348,10 @@ enum RustCoreBridge {
         CoreWorkerClient.shared.fetchProfiles()
     }
 
+    static func adoptCurrentExit() -> ProfileActionOutcomeModel? {
+        CoreWorkerClient.shared.adoptCurrentExit()
+    }
+
     static func upsertProfile(
         id: String?,
         name: String,

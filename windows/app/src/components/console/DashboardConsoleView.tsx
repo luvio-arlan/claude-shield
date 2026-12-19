@@ -22,7 +22,7 @@ import { soundEngine } from "@/audio/soundEngine";
 import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
 import { APP_SHORT_VERSION, type DashboardSection, type IdentityProfile } from "@/types/core";
-import { computeTelemetryFlags, purityTone, resolveShieldStatusPresentation, resolveToastTone } from "@/types/helpers";
+import { computeTelemetryFlags, isPurityFreshForSnapshot, purityTone, resolveShieldStatusPresentation, resolveToastTone } from "@/types/helpers";
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
 import {
   ShieldAnnouncementBanner,
@@ -165,7 +165,8 @@ export function DashboardConsoleView() {
   }
 
   const flags = computeTelemetryFlags(shield.snapshot);
-  const status = resolveShieldStatusPresentation(shield.snapshot, flags, shield.networkPhase);
+  const status = resolveShieldStatusPresentation(shield.snapshot, flags, shield.networkPhase, shield.gateStatus);
+  const freshPurity = isPurityFreshForSnapshot(shield.snapshot, flags, shield.purity) ? shield.purity : null;
   const activeProfile =
     shield.profileStore?.profiles.find((p) => p.id === shield.profileStore?.active_profile_id) ??
     shield.profileStore?.profiles[0] ??
@@ -182,7 +183,7 @@ export function DashboardConsoleView() {
   const renderNavButton = (item: { id: DashboardSection; title: string; icon: typeof Shield }) => {
     const active = shield.section === item.id;
     const Icon = item.icon;
-    const score = item.id === "purity" ? shield.purity?.purity_score ?? null : null;
+    const score = item.id === "purity" ? freshPurity?.purity_score ?? null : null;
     const scoreTone = score !== null ? purityTone(score) : null;
     const aegisRunning = item.id === "browser" && shield.aegisStatus?.running === true;
     const profileCount = item.id === "spaces" ? (shield.profileStore?.profiles.length ?? 0) : 0;

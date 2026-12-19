@@ -135,17 +135,10 @@ pub fn bootstrap_guard_and_webview(state: Rc<RefCell<ShellState>>) {
 pub fn run_exit_verify(state: Rc<RefCell<ShellState>>) {
     let (hwnd_raw, client, epoch, guard_snapshot) = {
         let mut st = state.borrow_mut();
-        if st.verify_in_flight {
-            return;
-        }
+        if st.verify_in_flight { return; }
         st.verify_in_flight = true;
         st.guard.recovery_ticks = 0;
-        (
-            st.hwnd.0 as isize,
-            st.client.clone(),
-            st.guard.phase_epoch,
-            st.guard.clone(),
-        )
+        (st.hwnd.0 as isize, st.client.clone(), st.guard.phase_epoch, st.guard.clone())
     };
     std::thread::spawn(move || {
         let cut_before_probe = client.gate_state().is_some_and(|g| g.is_auto_cut());
@@ -155,25 +148,12 @@ pub fn run_exit_verify(state: Rc<RefCell<ShellState>>) {
         }
         let profiles = client.profiles();
         let mut gate = client.gate_state();
-        if guard_snapshot.can_auto_reopen_gate(
-            exit.as_ref(),
-            gate.as_ref(),
-            profiles.as_ref(),
-            cut_before_probe,
-        ) {
+        if guard_snapshot.can_auto_reopen_gate(exit.as_ref(), gate.as_ref(), profiles.as_ref(), cut_before_probe) {
             if let Some(reopened) = client.control_gate("open_auto", "aegis_verified") {
                 gate = Some(reopened);
             }
         }
-        post_async_result(
-            hwnd_raw,
-            AsyncCoreResult::ExitVerify {
-                epoch,
-                exit,
-                gate,
-                profiles,
-            },
-        );
+        post_async_result(hwnd_raw, AsyncCoreResult::ExitVerify { epoch, exit, gate, profiles });
     });
 }
 
@@ -279,7 +259,10 @@ fn live_tab_webview(live: &LiveTab) -> (ICoreWebView2, bool) {
 }
 
 fn load_pending_tab(state: Rc<RefCell<ShellState>>, aid: u64) {
-    if !state.borrow().guard.can_load_remote() {
+    if !state.borrow().guard.can_load_remote() || {
+        let st = state.borrow();
+        st.smoke.is_none() && st.guard.integrity.self_test.is_none()
+    } {
         refresh_overlay_visibility(&state.borrow());
         push_chrome_state(&state.borrow());
         return;
@@ -393,7 +376,8 @@ pub fn materialize_active_tab(state: Rc<RefCell<ShellState>>) {
                 let mut st = st_tz.borrow_mut();
                 let Some(live) = st.live_tabs.get_mut(&aid) else { return };
                 live.tz_pinned = true;
-                let ready = st.guard.can_load_remote();
+                let ready = st.guard.can_load_remote()
+                    && (st.smoke.is_some() || st.guard.integrity.self_test.is_some());
                 let Some(tab) = st.deck.tab_mut(aid) else { return };
                 if tab.is_start_page {
                     render_start_page(&st, &wv_tz);

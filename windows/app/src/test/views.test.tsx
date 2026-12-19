@@ -12,9 +12,16 @@ import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { GuardianFlipCard3D } from "@/components/guardian/GuardianIdCard";
 import { getGuardianEdition } from "@/state/guardianCatalog";
 import { isTrustedGitHubUrl } from "@/state/trustedUrl";
-import { defaultPurity } from "@/bridge/mockFixtures";
+import { defaultPurity, defaultTelemetry } from "@/bridge/mockFixtures";
 import { getShieldBridge } from "@/bridge/tauri";
-import { SAFE_PURITY_THRESHOLD, type AppUpdateInfo, type LaunchGuardContext } from "@/types/core";
+import { SAFE_PURITY_THRESHOLD, type AppUpdateInfo, type LaunchGuardContext, type ProxyGateStatus } from "@/types/core";
+import {
+  computeTelemetryFlags,
+  isPurityFreshForSnapshot,
+  resolveAdoptableNewExitIp,
+  resolveObservedDriftIp,
+  resolveShieldStatusPresentation,
+} from "@/types/helpers";
 
 describe("Multi-Window Surface Routing & Core Views", () => {
   it("parses console, popover, tray-menu and launch-guard routes cleanly", () => {
@@ -553,5 +560,42 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     expect(launchSpy).not.toHaveBeenCalled();
     gateSpy.mockRestore();
     launchSpy.mockRestore();
+  });
+
+  it("hides stale 100/S purity during exit drift, surfaces drifted system IP, and unlocks 1-click adopt only on dual-channel match", () => {
+    const bound = "198.51.100.10";
+    const driftedTun = "203.0.113.214";
+    const newClean = "203.0.113.77";
+
+    const splitSnap = defaultTelemetry(bound);
+    splitSnap.tun.ip = driftedTun;
+    splitSnap.defenses.gate_mode = "tripped_drift";
+    splitSnap.defenses.desktop_pid = null;
+    splitSnap.defenses.desktop_pids = [];
+    splitSnap.defenses.active_cli_pids = [];
+
+    const splitFlags = computeTelemetryFlags(splitSnap);
+    const stalePurity = defaultPurity(bound);
+    const gateTripped = {
+      running: true,
+      mode: "tripped_drift",
+      reason: "ip_drift",
+      observed_exit_ip: bound,
+    } as ProxyGateStatus;
+
+    expect(isPurityFreshForSnapshot(splitSnap, splitFlags, stalePurity)).toBe(false);
+    expect(resolveObservedDriftIp(splitSnap, gateTripped)).toBe(driftedTun);
+    expect(resolveAdoptableNewExitIp(splitSnap, splitFlags)).toBeNull();
+    const pres = resolveShieldStatusPresentation(splitSnap, splitFlags, "steady", gateTripped);
+    expect(pres.popoverTitle).toBe("出口已变化");
+    expect(pres.popoverBadge).toBe("已秒断");
+
+    const switchedSnap = defaultTelemetry(bound);
+    switchedSnap.proxy.ip = newClean;
+    switchedSnap.tun.ip = newClean;
+    switchedSnap.claude_edge.ip = newClean;
+    switchedSnap.defenses.gate_mode = "tripped_drift";
+    const switchedFlags = computeTelemetryFlags(switchedSnap);
+    expect(resolveAdoptableNewExitIp(switchedSnap, switchedFlags)).toBe(newClean);
   });
 });

@@ -28,7 +28,23 @@ import { getShieldBridge } from "@/bridge/tauri";
 import { useShield } from "@/state/useShield";
 import { UsageGuardAlertCard } from "@/components/console/UsageGuardCards";
 import { APP_SHORT_VERSION, type ShieldTone } from "@/types/core";
-import { apiLatencyTone, cityFromTimezone, computeTelemetryFlags, getDnsAuditStatus, resolveShieldStatusPresentation, getDnsCompactLabel, getDnsTone, isTimezoneVerified, latencyTone, purityTone, resolveToastTone } from "@/types/helpers";
+import {
+  apiLatencyTone,
+  canManualVerifyGate,
+  cityFromTimezone,
+  computeTelemetryFlags,
+  getDnsAuditStatus,
+  getDnsCompactLabel,
+  getDnsTone,
+  isPurityFreshForSnapshot,
+  isTimezoneVerified,
+  latencyTone,
+  purityTone,
+  resolveAdoptableNewExitIp,
+  resolveObservedDriftIp,
+  resolveShieldStatusPresentation,
+  resolveToastTone,
+} from "@/types/helpers";
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
 import {
   ShieldCloseButton,
@@ -48,9 +64,13 @@ export function TrayPopoverView() {
   const [tab, setTab] = useState<PopoverTab>("radar");
   const [showSpaceTray, setShowSpaceTray] = useState(false);
 
-  const { snapshot, purity, profileStore, weeklySummary } = shield;
+  const { snapshot, purity, profileStore, weeklySummary, gateStatus } = shield;
   const flags = computeTelemetryFlags(snapshot);
-  const status = resolveShieldStatusPresentation(snapshot, flags, shield.networkPhase);
+  const status = resolveShieldStatusPresentation(snapshot, flags, shield.networkPhase, gateStatus);
+  const freshPurity = isPurityFreshForSnapshot(snapshot, flags, purity) ? purity : null;
+  const observedIp = !flags.isSafe ? resolveObservedDriftIp(snapshot, gateStatus) : null;
+  const adoptableIp = resolveAdoptableNewExitIp(snapshot, flags);
+  const canVerify = canManualVerifyGate(snapshot, gateStatus);
   const accentTone = status.tone;
   const headerTitle = status.popoverTitle;
   const headerBadge = status.popoverBadge;
@@ -123,7 +143,11 @@ export function TrayPopoverView() {
                 <span className="font-mono-num shrink-0 font-semibold" style={{ color: "var(--ink-primary)" }}>
                   {snapshot.expected_ip}
                 </span>
-                {snapshot.api_latency.warm_rtt_ms !== null ? (
+                {observedIp ? (
+                  <span className="font-mono-num truncate font-semibold" style={{ color: toneColorVar(accentTone) }}>
+                    → 实际 {observedIp}
+                  </span>
+                ) : flags.isSafe && snapshot.api_latency.warm_rtt_ms !== null ? (
                   <span
                     className="font-mono-num truncate font-semibold"
                     style={{
@@ -135,36 +159,59 @@ export function TrayPopoverView() {
                     · API {snapshot.api_latency.warm_rtt_ms}ms
                     {snapshot.api_latency.jitter_ms !== null ? ` ±${snapshot.api_latency.jitter_ms}` : ""}
                   </span>
-                ) : snapshot.claude_edge.colo ? (
+                ) : snapshot.claude_edge.colo ?? snapshot.proxy.colo ? (
                   <span className="truncate" style={{ color: "var(--label-color)" }}>
-                    · 机房 {snapshot.claude_edge.colo}
+                    · 机房 {snapshot.claude_edge.colo ?? snapshot.proxy.colo}
                   </span>
                 ) : null}
               </div>
             </div>
 
-            {purity ? (
+            {adoptableIp || canVerify ? (
+              <div className="flex shrink-0 flex-col items-end gap-1">
+                {adoptableIp && (
+                  <ShieldPrimaryButton
+                    title={shield.isAdoptingExit ? "采用中…" : "采用新出口"}
+                    icon={<ShieldCheck className="h-3 w-3" />}
+                    isLoading={shield.isAdoptingExit}
+                    disabled={shield.isVerifyingGate}
+                    height={26}
+                    onClick={() => void shield.adoptCurrentExit()}
+                  />
+                )}
+                {canVerify && (
+                  <ShieldSecondaryButton
+                    title={shield.isVerifyingGate ? "核验中…" : "立即核验"}
+                    icon={<Zap className="h-3 w-3" />}
+                    isLoading={shield.isVerifyingGate}
+                    disabled={shield.isAdoptingExit}
+                    height={25}
+                    onClick={() => void shield.verifyGateNow()}
+                  />
+                )}
+              </div>
+            ) : freshPurity ? (
               <button
                 type="button"
                 onClick={() => setTab((cur) => (cur === "radar" ? "purity" : "radar"))}
                 className="flex shrink-0 cursor-pointer flex-col items-end rounded-[9px] px-2 py-1"
-                style={{ background: toneSoftBgVar(purityTone(purity.purity_score)) }}
+                style={{ background: toneSoftBgVar(purityTone(freshPurity.purity_score)) }}
               >
                 <div className="flex items-center gap-1">
                   <span
                     className="font-mono-num text-[15px] font-bold leading-none"
-                    style={{ color: toneColorVar(purityTone(purity.purity_score)) }}
+                    style={{ color: toneColorVar(purityTone(freshPurity.purity_score)) }}
                   >
-                    {purity.purity_score}
+                    {freshPurity.purity_score}
                   </span>
                   <span
                     className="rounded-[4px] px-1 py-0.5 text-[10.5px] font-extrabold leading-none"
                     style={{
-                      background: toneColorVar(purityTone(purity.purity_score)),
+                      background: toneColorVar(purityTone(freshPurity.purity_score)),
                       color: "var(--solid-fill-fg)",
                     }}
                   >
-                    {purity.grade}
+                    {freshPurity.grade}
                   </span>
                 </div>
                 <span className="mt-0.5 text-[10.5px] font-medium" style={{ color: "var(--label-color)" }}>
@@ -315,8 +362,8 @@ export function TrayPopoverView() {
               id: "purity",
               title: "网络体检",
               icon: <SearchCheck className="h-3 w-3" />,
-              badge: purity ? `${purity.purity_score}分` : undefined,
-              badgeColor: purity ? toneColorVar(purityTone(purity.purity_score)) : undefined,
+              badge: freshPurity ? `${freshPurity.purity_score}分` : undefined,
+              badgeColor: freshPurity ? toneColorVar(purityTone(freshPurity.purity_score)) : undefined,
             },
           ]}
           value={tab}
@@ -337,8 +384,8 @@ export function TrayPopoverView() {
                 {
                   title: `代理出口 :${snapshot.proxy_port}`,
                   ip: snapshot.proxy.ip,
-                  sub: snapshot.claude_edge.colo
-                    ? `机房 ${snapshot.claude_edge.colo}${snapshot.claude_edge.loc ? ` · ${snapshot.claude_edge.loc}` : ""}`
+                  sub: snapshot.claude_edge.colo ?? snapshot.proxy.colo
+                    ? `机房 ${snapshot.claude_edge.colo ?? snapshot.proxy.colo}${(snapshot.claude_edge.loc ?? snapshot.proxy.loc) ? ` · ${snapshot.claude_edge.loc ?? snapshot.proxy.loc}` : ""}`
                     : null,
                   ms: snapshot.proxy.latency_ms,
                   ok: flags.proxyOK,
@@ -371,8 +418,8 @@ export function TrayPopoverView() {
                         <span
                           className="font-mono-num rounded-full px-1.5 py-0.5 text-[10.5px] font-bold"
                           style={{
-                            color: toneColorVar(latencyTone(t.ms)),
-                            background: toneSoftBgVar(latencyTone(t.ms)),
+                            color: toneColorVar(t.ok ? latencyTone(t.ms) : "neutral"),
+                            background: toneSoftBgVar(t.ok ? latencyTone(t.ms) : "neutral"),
                           }}
                         >
                           {t.ms}ms

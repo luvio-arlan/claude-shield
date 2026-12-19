@@ -150,7 +150,7 @@ export function SpacePurifySheet({
         setRevealedCount(i);
         await new Promise((r) => window.setTimeout(r, 120));
       }
-      await shield.refreshAll({ full: true });
+      await shield.refreshAll({ full: true, resetPool: true });
       await shield.refreshEvents();
     } catch {
       if (mountedRef.current) {

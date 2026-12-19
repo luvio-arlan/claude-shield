@@ -367,12 +367,18 @@ pub fn send_gate_control(
     cmd: &str,
     reason: Option<&str>,
 ) -> Result<ProxyGateStatus, String> {
+    let (clean_reason, observed_exit_ip) = match reason.and_then(|r| r.split_once('|')) {
+        Some((base, ip)) if ip.trim().parse::<std::net::IpAddr>().is_ok() => {
+            (Some(base.to_string()), Some(ip.trim().to_string()))
+        }
+        _ => (reason.map(String::from), None),
+    };
     let req = GateControlRequest {
         cmd: cmd.to_string(),
-        reason: reason.map(String::from),
+        reason: clean_reason,
         upstream_port: Some(cfg.proxy_port),
         telemetry_block_enabled: Some(cfg.gate_block_telemetry),
-        observed_exit_ip: None,
+        observed_exit_ip,
     };
     if matches!(cmd, "freeze" | "freeze_sleep" | "freeze_if_open" | "trip" | "trip_drift" | "trip_if_open" | "pause" | "pause_switch" | "trip_switch" | "shutdown") {
         crate::aegis::invalidate_verified_exit_lease(cfg);
@@ -625,7 +631,7 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
             });
     }
 
-    for _ in 0..28 {
+    for _ in 0..80 {
         std::thread::sleep(Duration::from_millis(25));
         let st = query_gate_status(&effective_cfg);
         if st.running {

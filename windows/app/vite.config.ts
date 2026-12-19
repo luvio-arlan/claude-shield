@@ -37,8 +37,11 @@ export default defineConfig({
             if (/node_modules[\\/]qrcode[\\/]/.test(id)) return "qr";
             if (/node_modules[\\/]@tauri-apps[\\/]/.test(id)) return "tauri";
           }
-          if (id.includes("eventsAnalytics") || id.includes("eventsDeepAnalytics")) {
+          if (id.includes("eventsAnalytics") || id.includes("eventsDeepAnalytics") || id.includes("DashboardEvents")) {
             return "analytics";
+          }
+          if (/[\\/]src[\\/]components[\\/]ui[\\/]/.test(id)) {
+            return "ui-kit";
           }
           if (/[\\/]src[\\/]types[\\/]/.test(id)) {
             return "types";

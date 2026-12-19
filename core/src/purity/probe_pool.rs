@@ -3,8 +3,8 @@ use crate::latency::ChannelRttTracker;
 use crate::probe::{
     build_direct_v4_client, build_proxy_client, is_connection_fresh, probe_trace_channel,
     probe_trace_channel_live, probe_trace_channel_with_provenance, sample_anthropic_api_live,
-    split_primary_edge_probe, warmup_anthropic_api, ApiLatencyMetrics, ApiWarmupState,
-    ChannelProbe, LiveTraceBudget, NetworkProbeResult,
+    should_confirm_split_egress_claude, split_primary_edge_probe, warmup_anthropic_api,
+    ApiLatencyMetrics, ApiWarmupState, ChannelProbe, LiveTraceBudget, NetworkProbeResult,
 };
 use crate::purity_score::is_region_supported;
 use reqwest::Client;
@@ -80,6 +80,7 @@ pub(crate) fn is_safe_to_probe_anthropic_api(
 /// spikes / silent idle reconnects through per-channel rolling `ChannelRttTracker`s.
 pub struct ProbePool {
     proxy_port: u16,
+    expected_ip: String,
     proxy_client: Option<Client>,
     direct_v4: Option<Client>,
     last_cf_used: Option<Instant>,
@@ -104,6 +105,7 @@ impl ProbePool {
     pub fn new(cfg: &ShieldConfig) -> Self {
         let mut pool = Self {
             proxy_port: cfg.proxy_port,
+            expected_ip: cfg.expected_ip.clone(),
             proxy_client: None,
             direct_v4: None,
             last_cf_used: None,
@@ -139,17 +141,19 @@ impl ProbePool {
 
     fn ensure_clients(&mut self, cfg: &ShieldConfig, force_reset: bool, clear_trackers: bool) {
         let port_changed = self.proxy_port != cfg.proxy_port;
-        if force_reset || port_changed || self.proxy_client.is_none() {
+        let ip_changed = !self.expected_ip.is_empty() && self.expected_ip != cfg.expected_ip;
+        self.expected_ip.clone_from(&cfg.expected_ip);
+        if force_reset || port_changed || ip_changed || self.proxy_client.is_none() {
             self.rebuild_proxy_client(cfg);
-            if clear_trackers || port_changed {
+            if clear_trackers || port_changed || ip_changed {
                 self.cf_tracker.clear();
                 self.api_tracker.clear();
                 self.last_cf_rtt = None;
             }
         }
-        if force_reset || self.direct_v4.is_none() {
+        if force_reset || ip_changed || self.direct_v4.is_none() {
             self.rebuild_direct_client();
-            if clear_trackers {
+            if clear_trackers || ip_changed {
                 self.tun_tracker.clear();
                 self.last_tun_rtt = None;
             }
@@ -259,6 +263,30 @@ impl ProbePool {
             if let Some((rt, _)) = t_retry {
                 if rt.reachable {
                     tun = rt;
+                }
+            }
+        }
+
+        // Two-hop / split-egress residential confirmation: only after `1.1.1.1` proves a supported
+        // overseas tunnel (`is_region_supported`), confirm the system route's actual Claude exit IP.
+        let target_claude_ip = proxy
+            .reachable
+            .then_some(proxy.ip.as_str())
+            .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
+        if should_confirm_split_egress_claude(&tun, target_claude_ip) {
+            if let Some(dc) = self.direct_v4.as_ref() {
+                let (confirmed, _) = probe_trace_channel_live(
+                    dc,
+                    "https://claude.ai/cdn-cgi/trace",
+                    tun_fresh,
+                    &mut self.tun_tracker,
+                    "tun",
+                    trace_burst,
+                    LiveTraceBudget::FRESH_RETRY,
+                )
+                .await;
+                if confirmed.reachable {
+                    tun = confirmed;
                 }
             }
         }
@@ -409,10 +437,20 @@ impl ProbePool {
         self.ensure_clients(cfg, reset_pool, false);
         match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
             (Some(pc), Some(dc)) => {
-                let ((proxy, matched_edge), tun) = tokio::join!(
+                let ((proxy, matched_edge), mut tun) = tokio::join!(
                     probe_trace_channel_with_provenance(pc, "https://claude.ai/cdn-cgi/trace", false),
                     probe_trace_channel(dc, "https://1.1.1.1/cdn-cgi/trace", false)
                 );
+                let target_ip = proxy
+                    .reachable
+                    .then_some(proxy.ip.as_str())
+                    .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
+                if should_confirm_split_egress_claude(&tun, target_ip) {
+                    let confirmed = probe_trace_channel(dc, "https://claude.ai/cdn-cgi/trace", false).await;
+                    if confirmed.reachable {
+                        tun = confirmed;
+                    }
+                }
                 let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
                 (proxy, tun, claude_edge)
             }

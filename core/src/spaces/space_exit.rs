@@ -20,13 +20,52 @@ const PROBE_MARKER: &str = "space-probe-inflight";
 /// A live exit probe never holds the gate longer than this (1.5s settle + 15s probe + 8s verify).
 const PROBE_MARKER_MAX_AGE: Duration = Duration::from_secs(120);
 
-/// True while an exit probe is (plausibly) still holding the gate paused in some process.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ProbeInflight {
+    pid: u32,
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    prev_node: Option<String>,
+    #[serde(default)]
+    prev_global: Option<String>,
+}
+
+/// True while an exit probe is still holding the gate paused in a live process.
+/// Automatically cleans up orphaned markers (and restores selector state) if the probing process died.
 pub fn probe_in_progress(cfg: &ShieldConfig) -> bool {
-    std::fs::metadata(cfg.config_dir.join(PROBE_MARKER))
+    let marker_path = cfg.config_dir.join(PROBE_MARKER);
+    let fresh = std::fs::metadata(&marker_path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age < PROBE_MARKER_MAX_AGE)
+        .is_some_and(|age| age < PROBE_MARKER_MAX_AGE);
+    if !fresh {
+        let _ = std::fs::remove_file(&marker_path);
+        return false;
+    }
+    let parsed = std::fs::read(&marker_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<ProbeInflight>(&b).ok());
+    if let Some(info) = parsed {
+        if info.pid == std::process::id() {
+            return true;
+        }
+        // `measure` holds `route-op.lock` throughout; if we can acquire it, the writer is dead.
+        if let Ok(lock) = crate::platform::open_private_lock(&cfg.config_dir.join("route-op.lock")) {
+            if lock.try_lock().is_ok() {
+                restore_node_selection(
+                    cfg,
+                    info.group.as_deref(),
+                    info.prev_node.as_deref(),
+                    info.prev_global.as_deref(),
+                );
+                let _ = std::fs::remove_file(&marker_path);
+                return false;
+            }
+        }
+    }
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -257,8 +296,15 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         st.running && st.mode == "paused" && st.reason.as_deref() == Some("manual_pause")
     };
     if must_route {
-        // Marks the pause as ours so launch/wake recovery can tell a live probe from a crashed one.
-        if let Err(e) = crate::fs_atomic::write_atomic(&marker, b"1\n", 0o600) {
+        // Marks the pause as ours (with PID + rollback target) so crash recovery heals immediately.
+        let marker_payload = serde_json::to_vec(&ProbeInflight {
+            pid: std::process::id(),
+            group: selection.map(|(g, _)| g.to_string()),
+            prev_node: prev.clone(),
+            prev_global: prev_global.clone(),
+        })
+        .unwrap_or_else(|_| b"{\"pid\":0}\n".to_vec());
+        if let Err(e) = crate::fs_atomic::write_atomic(&marker, &marker_payload, 0o600) {
             return fail(format!("无法记录检测状态：{e}"), port);
         }
         if cfg.gate_enabled && !was_manual_pause && send_gate_control(cfg, "pause_switch", Some(PROBE_REASON)).is_err() {
@@ -282,7 +328,11 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         rt.block_on(async {
             let task = async {
                 let mut pool = crate::probe_pool::ProbePool::new(&probe_cfg);
-                let probes = pool.probe_gate(&probe_cfg, false).await;
+                let mut probes = pool.probe_gate(&probe_cfg, true).await;
+                if (!probes.0.reachable || !probes.1.reachable || probes.0.ip != probes.1.ip) && must_route {
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    probes = pool.probe_gate(&probe_cfg, true).await;
+                }
                 let (geo, open_alt_ports) = if probes.0.reachable && !probes.0.ip.is_empty() {
                     let pc = crate::probe::build_proxy_client(&probe_cfg, 5).ok();
                     let dc = crate::probe::build_direct_v4_client(5).ok();
@@ -365,6 +415,112 @@ fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&st
     }
 }
 
+/// One-click handoff when the user switches proxy nodes externally: verifies the live exit across
+/// proxy, system route, and Claude edge on fresh sockets, rejects burned/unsupported exits, updates
+/// the active space's `expected_ip` + timezone (and live Mihomo selector node if bound), and opens
+/// the 0ms gate immediately in one RTT.
+pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionOutcome {
+    let fail_out = |msg: String| crate::profiles::ProfileActionOutcome {
+        ok: false,
+        message: msg,
+        store: load_profiles(cfg),
+    };
+    let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(e) => return fail_out(e),
+    };
+    if probe_in_progress(cfg)
+        || crate::space_switch::load_inflight(cfg).is_some()
+        || crate::node_switch_exec::load_inflight(cfg).is_some()
+    {
+        return fail_out("正在切换空间或节点，请稍候完成后再试".into());
+    }
+    let runtime = crate::mihomo_ctl::runtime_config(cfg);
+    let mihomo_mode = runtime.as_ref().and_then(|r| r.mode.as_deref());
+    let tun_enabled = runtime.as_ref().and_then(|r| r.tun_enabled);
+    if mihomo_mode == Some("direct") {
+        return fail_out("代理软件当前处于「直连模式」，请先切换为全局或规则代理模式".into());
+    }
+    let current = crate::profiles::active_profile(cfg);
+    let port = if current.proxy_port > 0 { current.proxy_port } else { cfg.proxy_port };
+    let mut probe_cfg = cfg.clone();
+    probe_cfg.proxy_port = port;
+    let probed = tokio::runtime::Builder::new_current_thread().enable_all().build().ok().and_then(|rt| {
+        rt.block_on(async {
+            let task = async {
+                let mut pool = crate::probe_pool::ProbePool::new(&probe_cfg);
+                let probes = pool.probe_gate(&probe_cfg, true).await;
+                let tz = if probes.0.reachable && !probes.0.ip.is_empty() {
+                    let pc = crate::probe::build_proxy_client(&probe_cfg, 4).ok();
+                    let dc = crate::probe::build_direct_v4_client(4).ok();
+                    let mut clients: Vec<&reqwest::Client> = Vec::with_capacity(2);
+                    if let Some(ref c) = pc { clients.push(c); }
+                    if let Some(ref c) = dc { clients.push(c); }
+                    crate::detect::lookup_ip_geo(&clients, &probes.0.ip).await.0
+                } else {
+                    None
+                };
+                (probes, tz)
+            };
+            tokio::time::timeout(Duration::from_secs(12), task).await.ok()
+        })
+    });
+    let Some((probes, tz_opt)) = probed else {
+        return fail_out("当前网络响应超时，未能确认新出口，请稍后重试".into());
+    };
+    let judge_ctx = ExitJudgeContext {
+        mihomo_mode,
+        tun_enabled,
+        selected_group: current.mihomo_group.as_deref(),
+        open_alt_ports: &[],
+    };
+    let (new_ip, country) = match judge_with_context(port, probes, judge_ctx) {
+        Ok(v) => v,
+        Err(why) => return fail_out(why),
+    };
+    if let Some(burned) = crate::purify_history::check_burned_exit(cfg, &new_ip) {
+        if burned.kind == "exact" {
+            return fail_out(format!("当前出口 {} 曾被净尘淘汰（{}），为防关联已阻止采用，请更换新节点", new_ip, burned.detail));
+        }
+    }
+    let (mihomo_group, mihomo_node) = match current.mihomo_group.as_deref() {
+        Some(g) if !g.is_empty() => match selected_node(cfg, g) {
+            Some(live_node) => (Some(g.to_string()), Some(live_node)),
+            None if new_ip != current.expected_ip => (Some(g.to_string()), Some(String::new())),
+            None => (current.mihomo_group.clone(), current.mihomo_node.clone()),
+        },
+        _ => (None, None),
+    };
+    let target_tz = tz_opt.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| current.target_tz.clone());
+    remember_measured(&new_ip);
+    let mut out = crate::profiles::upsert_profile(
+        cfg,
+        crate::profiles::ProfileUpsertInput {
+            id: Some(current.id),
+            name: current.name,
+            color: current.color,
+            expected_ip: new_ip.clone(),
+            proxy_port: port,
+            target_tz,
+            mihomo_group,
+            mihomo_node,
+        },
+    );
+    if out.ok {
+        let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
+        let reopened = !fresh.gate_enabled
+            || send_gate_control(&fresh, "verify_now", Some("adopted_exit"))
+                .map(|st| st.mode == "open")
+                .unwrap_or(false);
+        out.message = if reopened {
+            format!("已采用新出口 {}（{}），0ms 保护闸门已放行", new_ip, country)
+        } else {
+            format!("已切换白名单出口至 {}（{}），正在完成最终通道复核", new_ip, country)
+        };
+    }
+    out
+}
+
 /// Single FFI entry for every 身份空间 action (keeps `ffi.rs` small): returns JSON.
 pub fn dispatch(cfg: &ShieldConfig, action: &str, args: [Option<&str>; 4]) -> Option<String> {
     match action {
@@ -377,6 +533,7 @@ pub fn dispatch(cfg: &ShieldConfig, action: &str, args: [Option<&str>; 4]) -> Op
             let port = args[0].and_then(|p| p.trim().parse::<u16>().ok()).unwrap_or(0);
             serde_json::to_string(&measure(cfg, args[3], port, args[1], args[2])).ok()
         }
+        "adopt_current" => serde_json::to_string(&adopt_current_exit(cfg)).ok(),
         _ => None,
     }
 }

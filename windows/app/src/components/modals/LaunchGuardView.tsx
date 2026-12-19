@@ -12,6 +12,7 @@ import {
   XOctagon,
 } from "lucide-react";
 import { getShieldBridge } from "@/bridge/tauri";
+import { broadcastShieldSync } from "@/state/shieldSync";
 import { SAFE_PURITY_THRESHOLD, type LaunchGuardContext, type PurityReport, type ShieldTone } from "@/types/core";
 import { getDnsAuditStatus, isDnsVerified, isTimezoneVerified, launchGuardMeta, purityTone, riskLevelForScore } from "@/types/helpers";
 import {
@@ -144,6 +145,38 @@ export function LaunchGuardView({
       highlightAnomaly: !tunOK,
     },
   ];
+
+  const canAdoptExit = Boolean(
+    ctx.currentIP &&
+      ctx.currentIP !== "无法连通" &&
+      ctx.tunIP === ctx.currentIP &&
+      ctx.currentIP !== ctx.expectedIP &&
+      ctx.purity?.region_supported !== false,
+  );
+
+  const handleAdoptAndLaunch = async () => {
+    if (isRechecking || passedAndLaunching) return;
+    const gen = ++recheckGenRef.current;
+    setIsRechecking(true);
+    try {
+      const adopted = await bridge.space_action({ action: "adopt_current" });
+      if (!mountedRef.current || recheckGenRef.current !== gen) return;
+      if (!adopted.ok) return setCtx((p) => ({ ...p, gateOK: false, gateError: adopted.message }));
+      broadcastShieldSync({ kind: "refresh-state" });
+      setPassedAndLaunching(true);
+      const out = await bridge.launch_desktop({ skip_gate: false, verified_ip: ctx.currentIP });
+      if (!mountedRef.current || recheckGenRef.current !== gen) return;
+      if (out.ok) onCancel();
+      else {
+        setPassedAndLaunching(false);
+        setCtx((p) => ({ ...p, gateOK: false, gateError: out.message }));
+      }
+    } catch {
+      if (mountedRef.current && recheckGenRef.current === gen) setPassedAndLaunching(false);
+    } finally {
+      if (mountedRef.current && recheckGenRef.current === gen) setIsRechecking(false);
+    }
+  };
 
   const handleRecheck = async () => {
     if (isRechecking || passedAndLaunching) return;
@@ -720,6 +753,14 @@ export function LaunchGuardView({
               disabled={isRechecking || passedAndLaunching}
               onClick={handleForceLaunch}
             />
+            {canAdoptExit && (
+              <ShieldSecondaryButton
+                title="采用新出口并启动"
+                icon={<ShieldCheck className="h-3.5 w-3.5" />}
+                disabled={isRechecking || passedAndLaunching}
+                onClick={() => void handleAdoptAndLaunch()}
+              />
+            )}
             <ShieldPrimaryButton
               title={isRechecking ? "正在检测…" : "重新检测并启动"}
               icon={<RefreshCw className="h-3.5 w-3.5" />}

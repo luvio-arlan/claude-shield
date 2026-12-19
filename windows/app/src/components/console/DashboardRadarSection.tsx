@@ -7,6 +7,7 @@ import {
   KeyRound,
   Monitor,
   Shield,
+  ShieldCheck,
   StopCircle,
   Sunrise,
   Terminal,
@@ -14,10 +15,20 @@ import {
 } from "lucide-react";
 import { useShield } from "@/state/useShield";
 import { type ShieldTone } from "@/types/core";
-import { computeTelemetryFlags, isTimezoneVerified, latencyTone, purityTone, resolveShieldStatusPresentation } from "@/types/helpers";
+import {
+  canManualVerifyGate,
+  computeTelemetryFlags,
+  isPurityFreshForSnapshot,
+  isTimezoneVerified,
+  latencyTone,
+  purityTone,
+  resolveAdoptableNewExitIp,
+  resolveObservedDriftIp,
+  resolveShieldStatusPresentation,
+} from "@/types/helpers";
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
 import { ShieldLatencyAreaCard } from "@/components/ui/DataCards";
-import { ShieldChip, ShieldSecondaryButton, ShieldSwitch } from "@/components/ui/ShieldPrimitives";
+import { ShieldChip, ShieldPrimaryButton, ShieldSecondaryButton, ShieldSwitch } from "@/components/ui/ShieldPrimitives";
 import { ShieldSpaceSwitcher } from "@/components/ui/ShieldSelectors";
 import { toneBorderVar, toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
 import { UsageGuardAlertCard } from "./UsageGuardCards";
@@ -38,9 +49,13 @@ export function DashboardRadarSection({
   onCreateSpace: () => void;
 }) {
   const shield = useShield();
-  const { snapshot, purity, profileStore, weeklySummary } = shield;
+  const { snapshot, purity, profileStore, weeklySummary, gateStatus } = shield;
   const flags = computeTelemetryFlags(snapshot);
-  const status = resolveShieldStatusPresentation(snapshot, flags, shield.networkPhase);
+  const status = resolveShieldStatusPresentation(snapshot, flags, shield.networkPhase, gateStatus);
+  const freshPurity = isPurityFreshForSnapshot(snapshot, flags, purity) ? purity : null;
+  const observedIp = !flags.isSafe ? resolveObservedDriftIp(snapshot, gateStatus) : null;
+  const adoptableIp = resolveAdoptableNewExitIp(snapshot, flags);
+  const canVerify = canManualVerifyGate(snapshot, gateStatus);
   const heroTone = status.tone;
   const heroHeading = status.heroHeading;
   const heroChipText = status.heroChip;
@@ -151,12 +166,16 @@ export function DashboardRadarSection({
             <span className="font-mono-num selectable text-[13.5px] font-semibold" style={{ color: "var(--ink-primary)" }}>
               {snapshot.expected_ip}
             </span>
-            {snapshot.claude_edge.colo && (
-              <span className="font-mono-num text-[12px]" style={{ color: "var(--label-color)" }}>
-                Cloudflare {snapshot.claude_edge.colo}
-                {snapshot.claude_edge.loc ? ` · ${snapshot.claude_edge.loc}` : ""}
+            {observedIp ? (
+              <span className="font-mono-num selectable text-[12.5px] font-semibold" style={{ color: toneColorVar(heroTone) }}>
+                → 实际 {observedIp}
               </span>
-            )}
+            ) : (snapshot.claude_edge.colo ?? snapshot.proxy.colo) ? (
+              <span className="font-mono-num text-[12px]" style={{ color: "var(--label-color)" }}>
+                Cloudflare {snapshot.claude_edge.colo ?? snapshot.proxy.colo}
+                {(snapshot.claude_edge.loc ?? snapshot.proxy.loc) ? ` · ${snapshot.claude_edge.loc ?? snapshot.proxy.loc}` : ""}
+              </span>
+            ) : null}
           </div>
 
           {!flags.isSafe && activeProfile?.mihomo_node && (
@@ -182,29 +201,52 @@ export function DashboardRadarSection({
           )}
         </div>
 
-        {purity ? (
+        {adoptableIp || canVerify ? (
+          <div className="flex flex-col items-end gap-1.5">
+            {adoptableIp && (
+              <ShieldPrimaryButton
+                title={shield.isAdoptingExit ? "正在采用…" : "采用新出口"}
+                icon={<ShieldCheck className="h-3.5 w-3.5" />}
+                isLoading={shield.isAdoptingExit}
+                disabled={shield.isVerifyingGate}
+                height={32}
+                onClick={() => void shield.adoptCurrentExit()}
+              />
+            )}
+            {canVerify && (
+              <ShieldSecondaryButton
+                title={shield.isVerifyingGate ? "核验中…" : "立即核验"}
+                icon={<Zap className="h-3.5 w-3.5" />}
+                isLoading={shield.isVerifyingGate}
+                disabled={shield.isAdoptingExit}
+                height={30}
+                onClick={() => void shield.verifyGateNow()}
+              />
+            )}
+          </div>
+        ) : freshPurity ? (
           <button
             type="button"
             onClick={() => shield.setSection("purity")}
             title="查看完整 IP 纯净度与防泄露体检报告"
             className="flex cursor-pointer flex-col items-end rounded-[12px] px-4 py-2.5 transition-opacity hover:opacity-90"
-            style={{ background: toneSoftBgVar(purityTone(purity.purity_score)) }}
+            style={{ background: toneSoftBgVar(purityTone(freshPurity.purity_score)) }}
           >
             <div className="flex items-center gap-1.5">
               <span
                 className="font-mono-num text-[24px] font-bold leading-none"
-                style={{ color: toneColorVar(purityTone(purity.purity_score)) }}
+                style={{ color: toneColorVar(purityTone(freshPurity.purity_score)) }}
               >
-                {purity.purity_score}
+                {freshPurity.purity_score}
               </span>
               <span
                 className="rounded-[5.5px] px-1.5 py-0.5 text-[12px] font-extrabold"
                 style={{
-                  background: toneColorVar(purityTone(purity.purity_score)),
+                  background: toneColorVar(purityTone(freshPurity.purity_score)),
                   color: "var(--solid-fill-fg)",
                 }}
               >
-                {purity.grade}
+                {freshPurity.grade}
               </span>
             </div>
             <span className="mt-1 text-[12px] font-medium" style={{ color: "var(--label-color)" }}>
@@ -231,8 +273,8 @@ export function DashboardRadarSection({
           {
             title: `代理出口 :${snapshot.proxy_port}`,
             ip: snapshot.proxy.ip,
-            subtitle: snapshot.claude_edge.colo
-              ? `Cloudflare ${snapshot.claude_edge.colo}${snapshot.claude_edge.loc ? ` · ${snapshot.claude_edge.loc}` : ""}`
+            subtitle: snapshot.claude_edge.colo ?? snapshot.proxy.colo
+              ? `Cloudflare ${snapshot.claude_edge.colo ?? snapshot.proxy.colo}${(snapshot.claude_edge.loc ?? snapshot.proxy.loc) ? ` · ${snapshot.claude_edge.loc ?? snapshot.proxy.loc}` : ""}`
               : "检测中…",
             latency: snapshot.proxy.latency_ms,
             ok: flags.proxyOK,
@@ -250,7 +292,7 @@ export function DashboardRadarSection({
           },
         ].map((card) => {
           const dotColor = card.ok ? "var(--safe-green)" : "var(--danger-red)";
-          const latTone = card.latency !== null ? latencyTone(card.latency) : "neutral";
+          const latTone = card.latency !== null && card.ok ? latencyTone(card.latency) : "neutral";
           return (
             <div
               key={card.title}

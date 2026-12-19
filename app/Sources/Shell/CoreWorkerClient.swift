@@ -244,6 +244,10 @@ final class CoreWorkerClient: @unchecked Sendable {
         decodeFFI(space("measure", [String(port), group, node, editingID]), as: SpaceExitMeasurementModel.self)
     }
 
+    func adoptCurrentExit() -> ProfileActionOutcomeModel? {
+        decodeFFI(space("adopt_current", []), as: ProfileActionOutcomeModel.self)
+    }
+
     func fetchEvents(since ts: Int64) -> [ShieldEventModel]? {
         decodeFFI(claude_shield_events_json(ts), as: [ShieldEventModel].self)
     }

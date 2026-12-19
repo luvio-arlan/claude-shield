@@ -5,13 +5,14 @@ import SwiftUI
 
 extension ShieldPopoverView {
     var networkTelemetryRow: some View {
-        let proxyLoc = vm.snapshot.claude_edge.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+        let proxyLoc = (vm.snapshot.claude_edge.loc ?? vm.snapshot.proxy.loc).flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+        let proxyColo = (vm.snapshot.claude_edge.colo ?? vm.snapshot.proxy.colo).flatMap { $0.isEmpty ? nil : $0 }
         let tunLoc = vm.snapshot.tun.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
         return HStack(spacing: 8) {
             tunnelCard(
                 title: "代理出口 :\(String(vm.snapshot.proxy_port))",
                 ip: vm.snapshot.proxy.ip,
-                subtitle: vm.snapshot.claude_edge.colo.flatMap { $0.isEmpty ? nil : "机房 \($0)\(proxyLoc)" },
+                subtitle: proxyColo.map { "机房 \($0)\(proxyLoc)" },
                 latency: vm.snapshot.proxy.latency_ms,
                 ok: vm.snapshot.proxyOK,
                 icon: "arrow.triangle.branch"
@@ -38,7 +39,7 @@ extension ShieldPopoverView {
                     .lineLimit(1)
                 Spacer(minLength: 3)
                 if let ms = latency {
-                    let lc = latencyColor(ms)
+                    let lc = ok ? latencyColor(ms) : labelColor
                     Text(verbatim: "\(ms)ms")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundColor(lc)

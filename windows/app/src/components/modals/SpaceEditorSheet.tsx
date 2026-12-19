@@ -86,7 +86,7 @@ export function SpaceEditorSheet({
   const needsMeasure = (() => {
     if (measured?.ok && measured.proxy_port === parsedPort) return false;
     if (!editing) return true;
-    const nodeChanged = hasMihomo && node !== null && node !== editing.mihomo_node;
+    const nodeChanged = hasMihomo && ((node ?? null) !== (editing.mihomo_node ?? null) || (group ?? null) !== (editing.mihomo_group ?? null));
     const portChanged = parsedPort !== editing.proxy_port;
     const ipMissing = !editing.expected_ip || editing.expected_ip === "未配置";
     return nodeChanged || portChanged || ipMissing;

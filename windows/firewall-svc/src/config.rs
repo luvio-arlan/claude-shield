@@ -192,14 +192,20 @@ fn app_path(path: &str) -> Result<String, String> {
         .to_ascii_lowercase();
     if !matches!(
         name.as_str(),
-        "clash.exe"
+        "clearpath.exe"
+            | "clearpath-helper.exe"
+            | "clash.exe"
             | "clash-verge.exe"
             | "verge-mihomo.exe"
             | "verge-mihomo-alpha.exe"
             | "mihomo.exe"
+            | "mihomo-party.exe"
+            | "clash-nyanpasu.exe"
             | "flclash.exe"
             | "flclashcore.exe"
             | "v2rayn.exe"
+            | "xray.exe"
+            | "hiddify.exe"
             | "sing-box.exe"
     ) {
         return Err("不支持的代理核心程序".into());

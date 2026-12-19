@@ -21,6 +21,7 @@ struct LaunchGuardView: View {
     let onCancel: () -> Void
     let onRecheck: () -> Void
     let onForceLaunch: () -> Void
+    var onAdoptExit: (() -> Void)? = nil
 
     @ObservedObject private var glass = ShieldGlassAppearance.shared
     @Environment(\.colorScheme) private var colorScheme
@@ -618,6 +619,20 @@ struct LaunchGuardView: View {
             )
             .help("忽略本次拦截，仍通过代理保护启动 Claude 桌面版")
 
+            if let onAdoptExit,
+               !ctx.currentIP.isEmpty, ctx.currentIP != "无法连通",
+               ctx.tunIP == ctx.currentIP, ctx.currentIP != ctx.expectedIP,
+               ctx.purity?.region_supported != false {
+                ShieldSecondaryButton(
+                    title: "采用新出口并启动",
+                    icon: "checkmark.shield.fill",
+                    isEnabled: !state.isRechecking && !state.passedAndLaunching,
+                    palette: palette,
+                    action: onAdoptExit
+                )
+                .help("双通道新出口一致，更新为当前空间出口并安全启动")
+            }
+
             ShieldPrimaryButton(
                 title: state.isRechecking ? "正在检测…" : "重新检测并启动",
                 icon: "arrow.clockwise",
@@ -698,6 +713,18 @@ final class LaunchGuardWindowController {
                 let ip = guardState?.context.currentIP
                 self?.dismiss()
                 viewModel?.executeDesktopLaunch(force: true, recordIP: ip)
+            },
+            onAdoptExit: { [weak self, weak viewModel, weak guardState] in
+                guard let self, let vm = viewModel, let st = guardState, !st.isRechecking, !st.passedAndLaunching else { return }
+                st.isRechecking = true
+                vm.adoptCurrentExitNow { [weak self, weak vm, weak st] in
+                    guard let self, let vm, let st, self.showGeneration == gen else { return }
+                    st.isRechecking = false
+                    st.passedAndLaunching = true
+                    let targetIP = vm.profileStore?.activeProfile?.expected_ip ?? st.context.currentIP
+                    self.dismiss()
+                    vm.executeDesktopLaunch(force: false, recordIP: targetIP, gateAlreadyPassed: true)
+                }
             }
         )
 

@@ -79,19 +79,30 @@ pub async fn space_action(
     c: Option<String>,
     d: Option<String>,
 ) -> Reply<serde_json::Value> {
-    if !matches!(action.as_str(), "verified" | "inflight" | "measure") {
+    if !matches!(action.as_str(), "verified" | "inflight" | "measure" | "adopt_current") {
         return Err("无效的空间操作".into());
     }
+    let is_adopt = action == "adopt_current";
     let json = blocking(move || {
-        space_exit::dispatch(
-            &config(),
+        let cfg = config();
+        let _owner = if is_adopt {
+            Some(super::switches::claim(&cfg)?)
+        } else {
+            None
+        };
+        Ok::<_, String>(space_exit::dispatch(
+            &cfg,
             &action,
             [a.as_deref(), b.as_deref(), c.as_deref(), d.as_deref()],
-        )
+        ))
     })
-    .await?
+    .await??
     .ok_or("无效的空间操作")?;
-    serde_json::from_str(&json).map_err(err)
+    let val: serde_json::Value = serde_json::from_str(&json).map_err(err)?;
+    if is_adopt && val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        crate::watchers::kick(false);
+    }
+    Ok(val)
 }
 #[tauri::command(rename_all = "snake_case")]
 pub async fn purify_scan(profile_id: Option<String>) -> Reply<PurifyScanReport> {

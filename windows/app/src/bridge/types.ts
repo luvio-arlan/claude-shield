@@ -60,6 +60,7 @@ export interface SpaceActionResults {
   inflight: SpaceSwitchInflight | null;
   verified: Record<string, number>;
   measure: SpaceExitMeasurement;
+  adopt_current: ProfileActionOutcome;
 }
 
 export interface NodeSwitchPlanInput {

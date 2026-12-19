@@ -111,8 +111,10 @@ async fn handle_launch_desktop_job(
     let cfg = ShieldConfig::load();
     let mut approved_ip = verified_ip;
     if !skip_gate {
+        let gate_closed = cfg.gate_enabled
+            && crate::gate_ipc::query_gate_status_brief(&cfg).mode != "open";
         let (observed_ms, lease_epoch, t0) = (current_unix_ms(), current_lease_epoch(), Instant::now());
-        let (proxy, tun, edge) = pool.probe_gate(&cfg, false).await;
+        let (proxy, tun, edge) = pool.probe_gate(&cfg, gate_closed).await;
         let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, t0.elapsed().as_millis() as u64);
         let (cfg_lease, gate_ok, gate_proxy_ip, gate_err) = (cfg.clone(), gate.ok, gate.proxy_ip.clone(), gate.error.clone());
         tokio::task::spawn_blocking(move || {
@@ -128,6 +130,14 @@ async fn handle_launch_desktop_job(
             let cfg_open = cfg.clone();
             let _ = tokio::task::spawn_blocking(move || crate::gate_ipc::ensure_gate_open_after_verified_exit(&cfg_open, "launch_verified")).await;
         }
+    } else if cfg.gate_enabled && approved_ip.as_deref() == Some(cfg.expected_ip.as_str()) {
+        let cfg_open = cfg.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let st = crate::gate_ipc::query_gate_status_brief(&cfg_open);
+            if st.running && matches!(st.mode.as_str(), "tripped_drift" | "frozen_sleep") {
+                let _ = crate::gate_ipc::ensure_gate_open_after_verified_exit(&cfg_open, "launch_verified");
+            }
+        }).await;
     }
     tokio::task::spawn_blocking(move || {
         let out = spawn_hardened_claude_desktop(&cfg, approved_ip.as_deref());

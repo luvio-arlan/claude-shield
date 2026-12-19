@@ -335,6 +335,12 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
             ippure_val = filter_ippure_for_exit(r_ippure, &exit_ip);
         }
     }
+    if crate::probe::should_confirm_split_egress_claude(&tun_trace, Some(exit_ip.as_str())) {
+        let confirmed = probe_trace_channel(&dc, "https://claude.ai/cdn-cgi/trace", false).await;
+        if confirmed.reachable {
+            tun_trace = confirmed;
+        }
+    }
     let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipquery_val) =
         (phase2.scamalytics, phase2.proxycheck, phase2.ipapi, phase2.ipinfo, phase2.ipquery);
     let ipapi_val = raw_ipapi_val.filter(|v| v.get("status").and_then(|s| s.as_str()) == Some("success"));

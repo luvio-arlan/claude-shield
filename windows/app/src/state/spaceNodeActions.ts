@@ -21,11 +21,18 @@ export async function switchMihomoSelection(
     if (cfgResp.ok && cfgResp.body) {
       const parsed = JSON.parse(cfgResp.body) as { mode?: string };
       if (parsed.mode?.toLowerCase() === "global" && group.toUpperCase() !== "GLOBAL") {
-        await bridge.mihomo_request({
+        const gRes = await bridge.mihomo_request({
           method: "PUT",
           path: "/proxies/GLOBAL",
           body: JSON.stringify({ name: node }),
         });
+        if (!gRes.ok) {
+          await bridge.mihomo_request({
+            method: "PUT",
+            path: "/proxies/GLOBAL",
+            body: JSON.stringify({ name: group }),
+          });
+        }
       }
     }
   } catch (err) {

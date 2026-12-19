@@ -430,7 +430,7 @@ mod macos {
             let handle = std::thread::Builder::new()
                 .name("shield-gate-kqueue".to_string())
                 .spawn(move || {
-                    let mut vnode_fds = Vec::new();
+                    let mut vnode_fds: Vec<(PathBuf, i32)> = Vec::new();
                     let mut initial = vec![KEvent {
                         ident: ctrl_read as usize,
                         filter: EVFILT_READ,
@@ -445,16 +445,17 @@ mod macos {
                             ..Default::default()
                         });
                     }
+                    let vnode_mask = NOTE_WRITE | NOTE_DELETE | NOTE_RENAME | NOTE_EXTEND | NOTE_ATTRIB;
                     for path in vnode_paths {
                         if let Ok(cstr) = CString::new(path.as_os_str().as_bytes()) {
                             let fd = unsafe { open(cstr.as_ptr(), O_EVTONLY) };
                             if fd >= 0 {
-                                vnode_fds.push(fd);
+                                vnode_fds.push((path, fd));
                                 initial.push(KEvent {
                                     ident: fd as usize,
                                     filter: EVFILT_VNODE,
                                     flags: EV_ADD | EV_CLEAR,
-                                    fflags: NOTE_WRITE | NOTE_DELETE | NOTE_RENAME | NOTE_EXTEND | NOTE_ATTRIB,
+                                    fflags: vnode_mask,
                                     ..Default::default()
                                 });
                             }
@@ -519,6 +520,33 @@ mod macos {
                                 should_wake = true;
                             } else if ev.filter == EVFILT_VNODE {
                                 should_wake = true;
+                                if (ev.fflags & (NOTE_DELETE | NOTE_RENAME)) != 0 {
+                                    if let Some(pos) = vnode_fds.iter().position(|(_, fd)| *fd as usize == ev.ident) {
+                                        let (path, old_fd) = vnode_fds.swap_remove(pos);
+                                        unsafe { close(old_fd) };
+                                        if let Ok(cstr) = CString::new(path.as_os_str().as_bytes()) {
+                                            let mut new_fd = unsafe { open(cstr.as_ptr(), O_EVTONLY) };
+                                            if new_fd < 0 {
+                                                std::thread::sleep(std::time::Duration::from_millis(40));
+                                                new_fd = unsafe { open(cstr.as_ptr(), O_EVTONLY) };
+                                            }
+                                            if new_fd >= 0 {
+                                                let add = KEvent {
+                                                    ident: new_fd as usize,
+                                                    filter: EVFILT_VNODE,
+                                                    flags: EV_ADD | EV_CLEAR,
+                                                    fflags: vnode_mask,
+                                                    ..Default::default()
+                                                };
+                                                if unsafe { kevent(kq, &add, 1, ptr::null_mut(), 0, ptr::null()) } == 0 {
+                                                    vnode_fds.push((path, new_fd));
+                                                } else {
+                                                    unsafe { close(new_fd) };
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         if should_wake {
@@ -526,7 +554,7 @@ mod macos {
                         }
                     }
 
-                    for fd in vnode_fds {
+                    for (_, fd) in vnode_fds {
                         unsafe { close(fd) };
                     }
                     if route_fd >= 0 {

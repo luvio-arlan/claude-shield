@@ -227,7 +227,13 @@ pub async fn launch_desktop(
     let ip = if !freshly_verified {
         verified_ip
     } else {
-        let gate = engine.gate(false).await?;
+        let reset = blocking(|| {
+            let cfg = config();
+            cfg.gate_enabled && core::gate_ipc::query_gate_status_brief(&cfg).mode != "open"
+        })
+        .await
+        .unwrap_or(false);
+        let gate = engine.gate(reset).await?;
         if !gate.ok {
             return Ok(guard::LaunchDesktopOutcome {
                 ok: false,
@@ -240,8 +246,14 @@ pub async fn launch_desktop(
     };
     blocking(move || {
         let cfg = config();
-        if freshly_verified && cfg.gate_enabled && ip.as_deref() == Some(cfg.expected_ip.as_str()) {
-            let _ = core::gate_ipc::ensure_gate_open_after_verified_exit(&cfg, "launch_verified");
+        if cfg.gate_enabled && ip.as_deref() == Some(cfg.expected_ip.as_str()) {
+            let should_open = freshly_verified || {
+                let st = core::gate_ipc::query_gate_status_brief(&cfg);
+                st.running && matches!(st.mode.as_str(), "tripped_drift" | "frozen_sleep")
+            };
+            if should_open {
+                let _ = core::gate_ipc::ensure_gate_open_after_verified_exit(&cfg, "launch_verified");
+            }
         }
         guard::spawn_hardened_claude_desktop(&cfg, ip.as_deref())
     })
