@@ -622,15 +622,13 @@ struct LaunchGuardView: View {
             if let onAdoptExit,
                !ctx.currentIP.isEmpty, ctx.currentIP != "无法连通",
                ctx.tunIP == ctx.currentIP, ctx.currentIP != ctx.expectedIP,
-               ctx.purity?.region_supported != false {
-                ShieldSecondaryButton(
-                    title: "采用新出口并启动",
-                    icon: "checkmark.shield.fill",
-                    isEnabled: !state.isRechecking && !state.passedAndLaunching,
-                    palette: palette,
-                    action: onAdoptExit
-                )
-                .help("双通道新出口一致，更新为当前空间出口并安全启动")
+               ctx.purity?.region_supported != false,
+               !(ctx.claudeLoc.map {
+                   let code = $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                   return !code.isEmpty && (TelemetrySnapshot.blockedRegions.contains(code) || TelemetrySnapshot.extraUnsupportedRegions.contains(code))
+               } ?? false) {
+                ShieldSecondaryButton(title: "采用新出口并启动", icon: "checkmark.shield.fill", isEnabled: !state.isRechecking && !state.passedAndLaunching, palette: palette, action: onAdoptExit)
+                    .help("双通道新出口一致，更新为当前空间出口并安全启动")
             }
 
             ShieldPrimaryButton(
@@ -717,9 +715,10 @@ final class LaunchGuardWindowController {
             onAdoptExit: { [weak self, weak viewModel, weak guardState] in
                 guard let self, let vm = viewModel, let st = guardState, !st.isRechecking, !st.passedAndLaunching else { return }
                 st.isRechecking = true
-                vm.adoptCurrentExitNow { [weak self, weak vm, weak st] in
+                vm.adoptCurrentExitNow { [weak self, weak vm, weak st] ok, _ in
                     guard let self, let vm, let st, self.showGeneration == gen else { return }
                     st.isRechecking = false
+                    guard ok else { return }
                     st.passedAndLaunching = true
                     let targetIP = vm.profileStore?.activeProfile?.expected_ip ?? st.context.currentIP
                     self.dismiss()
@@ -780,13 +779,8 @@ final class LaunchGuardWindowController {
     }
 
     func dismiss() {
-        recheckTask?.cancel()
-        recheckTask = nil
-        panel?.orderOut(nil)
-        panel?.contentView = nil
-        panel?.close()
-        panel = nil
-        hostingView = nil
-        state = nil
+        recheckTask?.cancel(); recheckTask = nil
+        panel?.orderOut(nil); panel?.contentView = nil; panel?.close()
+        panel = nil; hostingView = nil; state = nil
     }
 }

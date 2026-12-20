@@ -204,6 +204,7 @@ pub async fn run_worker_loop() {
         let wrote = match req.cmd.as_str() {
             "telemetry" => {
                 let is_light = req.mode.as_deref() == Some("light");
+                let observed_ms = crate::exit_lease::current_unix_ms();
                 let defenses_task = spawn_defenses_audit(&cfg);
                 let net_fut = async {
                     if is_light {
@@ -217,13 +218,14 @@ pub async fn run_worker_loop() {
                 let payload = build_telemetry_payload(&cfg, net, defenses);
                 let sig = telemetry_cache_signature(&payload);
                 let now = Instant::now();
-                let cache_due = !is_light
+                let cache_due = (!is_light
                     || should_flush_telemetry_cache(
                         last_cache_sig.as_deref(),
                         &sig,
                         last_cache_written,
                         now,
-                     );
+                     ))
+                    && !crate::exit_lease::is_timestamp_revoked(&cfg, observed_ms);
                 if cache_due && cfg.write_config_json("last_telemetry.json", &payload).is_ok() {
                     last_cache_sig = Some(sig);
                     last_cache_written = Some(now);
@@ -236,7 +238,9 @@ pub async fn run_worker_loop() {
                 })
             }
             "defenses" => {
-                let defenses = audit_local_defenses(&cfg);
+                let defenses = spawn_defenses_audit(&cfg)
+                    .await
+                    .unwrap_or_else(|_| audit_local_defenses(&cfg));
                 write_response_line(&WorkerResponse {
                     id: req.id,
                     ok: true,

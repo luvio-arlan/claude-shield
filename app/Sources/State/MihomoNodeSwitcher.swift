@@ -219,7 +219,7 @@ final class MihomoNodeSwitcher: ObservableObject {
         guard !isEvaluating, !isSwitching, !vm.isSystemAsleep, vm.isPathSatisfied,
               Date().timeIntervalSince(lastEvaluation) >= Self.evaluateEvery,
               !vm.spaceTransitionActive else { return }
-        let purity = vm.purity
+        let purity = vm.purity.flatMap { ($0.exit_ip == snap.expected_ip || $0.exit_ip == snap.proxy.ip) ? $0 : nil }
         let latencyBad = snap.api_latency.grade == "C" || (snap.api_latency.warm_rtt_ms ?? 0) >= 1000
         let purityBad = purity?.combined_fraud_score != nil && (purity?.purity_score ?? 100) < 75
         let exitBad = !(snap.proxy.reachable && snap.claude_edge.reachable)

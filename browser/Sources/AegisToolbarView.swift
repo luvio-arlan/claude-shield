@@ -21,9 +21,9 @@ struct AegisToolbarView: View {
             }
             navButton(
                 tab.isLoading ? "xmark" : "arrow.clockwise",
-                enabled: true,
-                spinning: tab.isStartPage && guardian.isRefreshing,
-                help: tab.isStartPage ? s.toolbarRecheckHelp : (tab.isLoading ? s.toolbarStopHelp : s.toolbarReloadHelp)
+                enabled: !guardian.isProfileChanged,
+                spinning: (tab.isStartPage || !guardian.isReady) && guardian.isRefreshing,
+                help: (tab.isStartPage || !guardian.isReady) ? s.toolbarRecheckHelp : (tab.isLoading ? s.toolbarStopHelp : s.toolbarReloadHelp)
             ) {
                 model.reloadOrRefreshSelected()
             }
@@ -190,7 +190,7 @@ private struct AegisOmniboxField: View {
                 }
                 .buttonStyle(ShieldTonalPressStyle())
                 .help(s.toolbarClearInputHelp)
-            } else if !tab.isStartPage && tab.sessionURL != nil {
+            } else if !model.isPrivate && !tab.isStartPage && tab.sessionURL != nil {
                 Button(action: { model.toggleBookmarkForSelected() }) {
                     Image(systemName: bookmarked ? "star.fill" : "star")
                         .font(.system(size: 12.5, weight: .medium))
@@ -266,6 +266,12 @@ private struct AegisOmniboxField: View {
             }
         }
         .animation(.easeOut(duration: ShieldMotion.hover), value: dropdownShowing)
+        .onChange(of: dropdownShowing) { _, open in
+            if addressState.isDropdownOpen != open { addressState.isDropdownOpen = open }
+        }
+        .onDisappear {
+            if addressState.isDropdownOpen { addressState.isDropdownOpen = false }
+        }
     }
 
     private var lockIcon: String {

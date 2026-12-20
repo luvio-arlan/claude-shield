@@ -494,7 +494,7 @@ pub fn start(app: AppHandle) {
             let visible = app
                 .webview_windows()
                 .values()
-                .any(|w| w.is_visible().unwrap_or(false));
+                .any(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
             // Detect sleep/resume wall-clock jumps while ignoring minor NTP backward slews (<= 5s).
             let clock_jumped = match now.duration_since(last_tick) {
                 Ok(d) => d > Duration::from_secs(45),

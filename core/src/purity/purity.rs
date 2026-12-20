@@ -246,14 +246,18 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
 
     // Strictly Claude-aligned exit IP: never fall back to `my.ippure.com`, whose traffic exits
     // the transit VPS on split-egress residential nodes and causes false datacenter/drift alerts.
-    let exit_ip = if claude_trace.reachable {
-        claude_trace.ip.clone()
-    } else if let Some(ref t) = tun_trace_opt {
-        t.ip.clone()
+    let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
+    let exit_ip_ref = if claude_trace.reachable {
+        claude_trace.ip.as_str()
+    } else if has_tun {
+        tun_trace_opt
+            .as_ref()
+            .map(|t| t.ip.as_str())
+            .unwrap_or("无法连通")
     } else {
-        "无法连通".to_string()
+        "无法连通"
     };
-    if exit_ip == "无法连通" {
+    if exit_ip_ref == "无法连通" {
         if let Some(h) = tun_fut.take() {
             h.abort();
         }
@@ -265,6 +269,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         ipv6_fut.abort();
         return fallback_error_report(cfg, checked_at);
     }
+    let exit_ip = exit_ip_ref.to_owned();
 
     let phase2_client = if claude_trace.reachable { &pc } else { &dc };
     let phase2 = fetch_phase2_intel(phase2_client, &exit_ip).await;
@@ -335,7 +340,11 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
             ippure_val = filter_ippure_for_exit(r_ippure, &exit_ip);
         }
     }
-    if crate::probe::should_confirm_split_egress_claude(&tun_trace, Some(exit_ip.as_str())) {
+    if crate::probe::should_confirm_split_egress_claude_on_route(
+        &tun_trace,
+        Some(exit_ip.as_str()),
+        has_tun,
+    ) {
         let confirmed = probe_trace_channel(&dc, "https://claude.ai/cdn-cgi/trace", false).await;
         if confirmed.reachable {
             tun_trace = confirmed;

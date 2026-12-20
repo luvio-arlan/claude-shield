@@ -96,9 +96,18 @@ export function useAppUpdater(
     let dispose: (() => void) | null = null;
     void bridge
       .subscribe<AppUpdateProgressEvent>("app-update-progress", (payload) => {
-        if (!active || !installing.current) return;
-        const info = activeUpdateInfoRef.current;
-        if (!info) return;
+        if (!active) return;
+        if (!installing.current) {
+          installing.current = true;
+        }
+        const info: AppUpdateInfo = activeUpdateInfoRef.current ?? {
+          version: APP_SHORT_VERSION,
+          tag_name: "新版本",
+          notes_summary: payload.stage || "更新期间防护网关持续运行",
+          html_url: "https://github.com/luvio-arlan/claude-shield/releases/latest",
+          download_url: null,
+        };
+        activeUpdateInfoRef.current = info;
         const clamped = Math.max(
           0,
           Math.min(1, Number.isFinite(payload.progress) ? payload.progress : 0),
@@ -231,7 +240,22 @@ export function useAppUpdater(
 
   useEffect(() => {
     if (!autoCheckEnabled || !bridge.isTauriRuntime() || updatePreviewMode) return;
-    checkForUpdatesIfStale(LAUNCH_UPDATE_CHECK_INTERVAL_MS, 3000);
+    let triggeredByQuery = false;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get("checkUpdate") === "1") {
+        triggeredByQuery = true;
+        url.searchParams.delete("checkUpdate");
+        window.history.replaceState(null, "", url.toString());
+      }
+    } catch (err) {
+      console.debug("[updater] checkUpdate query parse skipped:", err);
+    }
+    if (triggeredByQuery) {
+      void checkForUpdates(true);
+    } else {
+      checkForUpdatesIfStale(LAUNCH_UPDATE_CHECK_INTERVAL_MS, 3000);
+    }
     const timer = window.setInterval(
       () => checkForUpdatesIfStale(AUTO_UPDATE_CHECK_INTERVAL_MS - 30_000),
       AUTO_UPDATE_CHECK_INTERVAL_MS,

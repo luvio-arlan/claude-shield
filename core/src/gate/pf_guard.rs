@@ -1,9 +1,9 @@
 use crate::config::ShieldConfig;
 pub use crate::pf_rules::generate_anchor_rules;
 use crate::pf_rules::{
-    acquire_pf_enable_token, anchor_content_hash, insert_pf_conf_anchor_block,
-    release_pf_enable_token, remove_pf_conf_anchor_block, syntax_check_anchor_rules,
-    write_atomic_root_file, BEGIN_MARKER,
+    acquire_pf_enable_token, anchor_content_hash, has_pf_conf_anchor_block,
+    insert_pf_conf_anchor_block, release_pf_enable_token, remove_pf_conf_anchor_block,
+    syntax_check_anchor_rules, write_atomic_root_file, BEGIN_MARKER,
 };
 use crate::setup::xml_escape;
 use chrono::Local;
@@ -353,11 +353,24 @@ fn make_status(
 
 fn anchor_is_v8_current(content: &str) -> bool {
     let Some((before, after)) = content.split_once("pass quick on utun inet all") else { return false };
-    [
-        "block drop out quick inet6 from any to any",
-        "block drop out quick inet proto udp from any to any port { 443, 3478, 5349, 19302:19309 }",
-        "block drop out quick inet proto tcp from any to any port { 3478, 5349 }",
-    ].iter().all(|rule| before.lines().any(|l| l.trim() == *rule))
+    let has_v6 = before.lines().any(|l| l.trim() == "block drop out quick inet6 from any to any");
+    let has_udp = before.lines().any(|l| {
+        matches!(
+            l.trim(),
+            "block drop out quick inet proto udp from any to any port { 443, 8443, 3478, 3479, 5349, 5350, 19302:19309 }"
+                | "block drop out quick inet proto udp from any to any port { 443, 3478, 5349, 19302:19309 }"
+        )
+    });
+    let has_tcp = before.lines().any(|l| {
+        matches!(
+            l.trim(),
+            "block drop out quick inet proto tcp from any to any port { 3478, 3479, 5349, 5350 }"
+                | "block drop out quick inet proto tcp from any to any port { 3478, 5349 }"
+        )
+    });
+    has_v6
+        && has_udp
+        && has_tcp
         && after.lines().any(|l| l.trim() == "block drop out quick inet proto { udp, tcp } from any to any port { 53, 853 }")
         && after.lines().any(|l| l.starts_with("block drop out quick inet proto tcp from any to { 223.5.5.5,") && l.ends_with(" port 443"))
 }
@@ -387,7 +400,7 @@ fn compute_pf_guard_status() -> PfGuardStatus {
     let anchor_file_exists = anchor_content.is_some();
     let rules_current = anchor_content.as_deref().is_some_and(anchor_is_v8_current);
     let pf_conf_hooked = fs::read_to_string(PF_CONF_PATH)
-        .map(|s| remove_pf_conf_anchor_block(&s) != s)
+        .map(|s| has_pf_conf_anchor_block(&s))
         .unwrap_or(false);
     let launch_daemon_installed = Path::new(PF_DAEMON_PLIST).exists();
     let configured = anchor_file_exists && pf_conf_hooked;
@@ -433,7 +446,7 @@ fn compute_pf_guard_status() -> PfGuardStatus {
     make_status(anchor_file_exists, pf_conf_hooked, launch_daemon_installed, false, 0, String::new(), None, "尚未开启系统级防泄露（建议开启，从系统底层阻断 IPv6、DNS 与 QUIC 旁路）".to_string())
 }
 
-fn enable_and_verify_kernel_pf(anchor_content: &str, reload_main_conf: bool) -> Result<(usize, String), String> {
+fn enable_and_verify_kernel_pf(anchor_content: &str, reload_main_conf: bool, pre_enabled: Option<bool>) -> Result<(usize, String), String> {
     if reload_main_conf {
         let load = Command::new("/sbin/pfctl")
             .args(["-f", PF_CONF_PATH])
@@ -459,7 +472,7 @@ fn enable_and_verify_kernel_pf(anchor_content: &str, reload_main_conf: bool) -> 
     }
 
     // Use Apple's reference-counted `-E` enable model; re-acquire if pf was disabled externally.
-    let currently_enabled = query_live_kernel_pf().map(|(e, _, _, _)| e).unwrap_or(false);
+    let currently_enabled = pre_enabled.unwrap_or_else(|| query_live_kernel_pf().map(|(e, _, _, _)| e).unwrap_or(false));
     acquire_pf_enable_token(currently_enabled);
 
     let Some((pf_enabled, anchor_mounted, count, loaded_rules)) = query_live_kernel_pf() else {
@@ -483,7 +496,7 @@ pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
     let prev_anchor = fs::read_to_string(PF_ANCHOR_PATH).ok();
     let original_pf_conf = fs::read_to_string(PF_CONF_PATH)
         .map_err(|e| format!("无法读取 {}: {}", PF_CONF_PATH, e))?;
-    let already_hooked = remove_pf_conf_anchor_block(&original_pf_conf) != original_pf_conf;
+    let already_hooked = has_pf_conf_anchor_block(&original_pf_conf);
     write_atomic_root_file(PF_ANCHOR_PATH, rules.as_bytes(), 0o644)
         .map_err(|e| format!("无法写入 {}（需要管理员权限）: {}", PF_ANCHOR_PATH, e))?;
     let updated_conf = insert_pf_conf_anchor_block(&original_pf_conf);
@@ -498,8 +511,10 @@ pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
         }
     }
 
-    let anchor_mounted = query_live_kernel_pf().map(|(_, m, _, _)| m).unwrap_or(false);
-    let (count, _) = match enable_and_verify_kernel_pf(&rules, !already_hooked || !anchor_mounted) {
+    let live_pre = query_live_kernel_pf();
+    let anchor_mounted = live_pre.as_ref().map(|(_, m, _, _)| *m).unwrap_or(false);
+    let pre_enabled = live_pre.as_ref().map(|(e, _, _, _)| *e);
+    let (count, _) = match enable_and_verify_kernel_pf(&rules, !already_hooked || !anchor_mounted, pre_enabled) {
         Ok(ok) => ok,
         Err(err) => {
             let _ = write_atomic_root_file(PF_CONF_PATH, original_pf_conf.as_bytes(), 0o644);
@@ -547,14 +562,16 @@ pub fn boot_reload_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
 
     let mut need_main_reload = false;
     if let Ok(pf_conf) = fs::read_to_string(PF_CONF_PATH) {
-        if remove_pf_conf_anchor_block(&pf_conf) == pf_conf {
+        if !has_pf_conf_anchor_block(&pf_conf) {
             let updated = insert_pf_conf_anchor_block(&pf_conf);
             let _ = write_atomic_root_file(PF_CONF_PATH, updated.as_bytes(), 0o644);
             need_main_reload = true;
         }
     }
-    let anchor_mounted = query_live_kernel_pf().map(|(_, m, c, _)| m && c > 0).unwrap_or(false);
-    let (count, _) = enable_and_verify_kernel_pf(&rules, need_main_reload || !anchor_mounted)?;
+    let live_pre = query_live_kernel_pf();
+    let anchor_mounted = live_pre.as_ref().map(|(_, m, c, _)| *m && *c > 0).unwrap_or(false);
+    let pre_enabled = live_pre.as_ref().map(|(e, _, _, _)| *e);
+    let (count, _) = enable_and_verify_kernel_pf(&rules, need_main_reload || !anchor_mounted, pre_enabled)?;
     Ok(format!("开机已恢复系统级防泄露（{} 条规则生效）", count))
 }
 
@@ -650,8 +667,8 @@ block drop out quick inet proto udp from any to any port = 853";
         assert!(rules.contains("port { 53, 853 } user root"));
         assert!(rules.contains("port 443 user root"));
         assert!(rules.contains("203.0.113.10 port 443"));
-        assert!(rules.contains("443, 3478, 5349, 19302:19309"));
-        assert!(rules.contains("proto tcp from any to any port { 3478, 5349 }"));
+        assert!(rules.contains("443, 8443, 3478, 3479, 5349, 5350, 19302:19309"));
+        assert!(rules.contains("proto tcp from any to any port { 3478, 3479, 5349, 5350 }"));
         // Critical ordering: IPv6 and QUIC/WebRTC blocks must precede `pass quick on utun`;
         // root DoH permit precedes `utun`, while physical-NIC DoH block follows `utun` (and never blocks 1.1.1.1).
         let v6_idx = rules.find("block drop out quick inet6").expect("v6");

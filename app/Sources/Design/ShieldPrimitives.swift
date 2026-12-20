@@ -475,6 +475,10 @@ struct ShieldToastBanner: View {
     var tone: ShieldTone = .good
     let palette: ShieldPalette
     var onDismiss: (() -> Void)? = nil
+    static func toastTone(for message: String) -> ShieldTone {
+        let warnKeys = ["失败", "异常", "拦截", "中断", "受限", "取消", "仍为", "暂未", "尚未", "冷却", "未通过", "未能"]
+        return warnKeys.contains(where: { message.contains($0) }) ? .warn : .good
+    }
 
     var body: some View {
         let dot = palette.color(for: tone)
@@ -640,7 +644,14 @@ struct ShieldOrbitalSpinner: View {
             let radius = (min(sz.width, sz.height) - lineW) * 0.5 - 2
             let ringRect = CGRect(x: c.x - radius, y: c.y - radius, width: radius * 2, height: radius * 2)
             let breath = animates ? (0.5 + 0.5 * sin(t * (state == .verifying ? 4.2 : 2.5))) : 0.65
-            let accent: Color = state == .running ? palette.inkPrimary : (state == .failed ? palette.warnAmber : palette.safeGreen)
+            let accent: Color = {
+                switch state {
+                case .running: return palette.inkPrimary
+                case .verifying: return palette.titaniumAccent
+                case .failed: return palette.warnAmber
+                case .complete: return palette.safeGreen
+                }
+            }()
 
             let haloR = radius * (1.28 + 0.08 * CGFloat(breath))
             ctx.fill(
@@ -766,6 +777,7 @@ struct ShieldEmptyState: View {
     let title: String
     let detail: String
     var actionTitle: String? = nil
+    var actionIcon: String? = "plus"
     let palette: ShieldPalette
     var onAction: (() -> Void)? = nil
 
@@ -778,7 +790,7 @@ struct ShieldEmptyState: View {
             Text(title).font(ShieldType.headline).foregroundColor(palette.inkPrimary)
             Text(detail).font(ShieldType.body2Regular).foregroundColor(palette.labelColor).multilineTextAlignment(.center).frame(maxWidth: 360)
             if let actionTitle, let onAction {
-                ShieldSecondaryButton(title: actionTitle, icon: "plus", palette: palette, action: onAction).padding(.top, 4)
+                ShieldSecondaryButton(title: actionTitle, icon: actionIcon, palette: palette, action: onAction).padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity).padding(.vertical, 32).padding(.horizontal, 20)

@@ -138,8 +138,8 @@ fn probe_blocking(cfg: &ShieldConfig, expected_country: Option<&str>) -> Option<
             let mut last = probe_three(cfg).await;
             for _ in 1..3 {
                 let ok = match expected_country {
-                    Some(c) => verify_new_exit(cfg, c, last.clone()).is_ok(),
-                    None => crate::evaluate_gate_with_probes(cfg, last.0.clone(), last.1.clone(), last.2.clone(), 0).ok,
+                    Some(c) => verify_new_exit_ref(cfg, c, &last).is_ok(),
+                    None => crate::evaluate_gate_borrowed(cfg, &cfg.expected_ip, &last.0, &last.1, &last.2, 0).ok,
                 };
                 if ok {
                     break;
@@ -154,24 +154,26 @@ fn probe_blocking(cfg: &ShieldConfig, expected_country: Option<&str>) -> Option<
     })
 }
 
-/// Pure verification of the new exit (unit-tested): three channels agree, region supported,
-/// and the SAME country as the exit we switched away from.
-pub fn verify_new_exit(cfg: &ShieldConfig, expected_country: &str, probes: (ChannelProbe, ChannelProbe, ChannelProbe)) -> Result<(String, String), String> {
+fn verify_new_exit_ref(cfg: &ShieldConfig, expected_country: &str, probes: &(ChannelProbe, ChannelProbe, ChannelProbe)) -> Result<(String, String), String> {
     let (proxy, tun, edge) = probes;
     if !proxy.reachable || proxy.ip.is_empty() {
         return Err("新节点无法连通 Claude".into());
     }
-    let mut probe_cfg = cfg.clone();
-    probe_cfg.expected_ip = proxy.ip.clone();
-    let gate = crate::evaluate_gate_with_probes(&probe_cfg, proxy, tun, edge, 0);
+    let gate = crate::evaluate_gate_borrowed(cfg, &proxy.ip, proxy, tun, edge, 0);
     if !gate.ok {
         return Err(gate.error.unwrap_or_else(|| "新出口未通过三点核验".into()));
     }
-    let country = gate.claude_loc.clone().map(|c| c.to_ascii_uppercase()).unwrap_or_default();
+    let country = gate.claude_loc.map(|c| c.to_ascii_uppercase()).unwrap_or_default();
     if country != expected_country.to_ascii_uppercase() || !is_region_supported(&country) {
         return Err(format!("新出口在 {}，不是原来的 {}，已拒绝（不跨国切换）", if country.is_empty() { "未知地区" } else { &country }, expected_country));
     }
     Ok((gate.proxy_ip, country))
+}
+
+/// Pure verification of the new exit (unit-tested): three channels agree, region supported,
+/// and the SAME country as the exit we switched away from.
+pub fn verify_new_exit(cfg: &ShieldConfig, expected_country: &str, probes: (ChannelProbe, ChannelProbe, ChannelProbe)) -> Result<(String, String), String> {
+    verify_new_exit_ref(cfg, expected_country, &probes)
 }
 
 pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
@@ -190,6 +192,16 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         Ok(v) => v,
         Err(why) => return outcome(false, why, None, None),
     };
+    if let Some(burned) = crate::purify_history::check_burned_exit(cfg, &new_ip) {
+        if burned.kind == "exact" {
+            return outcome(
+                false,
+                format!("新节点出口 {} 曾被净尘淘汰（{}），已拒绝切换", new_ip, burned.detail),
+                None,
+                None,
+            );
+        }
+    }
     let p = active_profile(cfg);
     if journal.previous.as_ref().is_some_and(|old| old.id != p.id || old.store_uuid != p.store_uuid || old.expected_ip != p.expected_ip)
         || crate::space_switch::selected_node(cfg, &marker.group).as_ref() != Some(&marker.to) {

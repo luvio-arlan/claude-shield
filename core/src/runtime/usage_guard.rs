@@ -333,13 +333,16 @@ fn launcher_chain(pid: i32) -> Vec<Ancestor> {
     #[cfg(target_os = "macos")]
     use crate::proc_ancestry::{argv_of, exec_path_of, parent_pid};
     #[cfg(windows)]
-    use crate::platform::windows::proc_win::{argv_of, exec_path_of, parent_pid_of as parent_pid};
+    use crate::platform::windows::proc_win::{argv_of, exec_path_of, process_parent_map};
     #[cfg(windows)]
-    let pid = pid as u32;
+    let (pid, win_parents) = (pid as u32, process_parent_map());
     let mut chain = Vec::new();
     let mut cur = pid;
     for _ in 0..MAX_ANCESTRY_DEPTH {
+        #[cfg(target_os = "macos")]
         let Some(ppid) = parent_pid(cur) else { break };
+        #[cfg(windows)]
+        let Some(&ppid) = win_parents.get(&cur) else { break };
         #[cfg(windows)]
         let system = matches!(ppid, 0 | 4);
         #[cfg(target_os = "macos")]

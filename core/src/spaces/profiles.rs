@@ -175,6 +175,22 @@ fn notify_profile_change(
     if profile.proxy_port != cfg.proxy_port {
         let _ = send_gate_control(&updated_cfg, "reload", Some("profile_switch"));
     }
+    #[cfg(windows)]
+    if crate::aegis_install::is_real_home(cfg) {
+        if crate::platform::windows::wfp_client::is_pf_kernel_verified() {
+            let _ = crate::platform::windows::wfp_client::boot_reload_pf_guard(&updated_cfg);
+        }
+        let wsl_helper = cfg.config_dir.join("wsl2-proxy.sh");
+        if wsl_helper.is_file() {
+            let helper = format!(
+                "# Source this file inside WSL2. Shield's gate only listens on loopback.\nif [ \"$(wslinfo --networking-mode 2>/dev/null)\" != mirrored ]; then\n  echo '需要 WSL2 镜像网络模式' >&2\n  return 1\nfi\nexport HTTP_PROXY={} HTTPS_PROXY={} ALL_PROXY={} NO_PROXY=localhost,127.0.0.1,::1\n",
+                updated_cfg.client_proxy_http_url(),
+                updated_cfg.client_proxy_http_url(),
+                updated_cfg.client_proxy_socks_url()
+            );
+            let _ = crate::fs_atomic::write_atomic(&wsl_helper, helper.as_bytes(), 0o600);
+        }
+    }
     if trip_gate_and_stop_aegis {
         let _ = send_gate_control(&updated_cfg, "trip", Some("profile_switch"));
         crate::space_switch::close_space_apps(cfg);
@@ -247,7 +263,27 @@ pub(crate) fn profile_settings_bytes(mut val: serde_json::Value, cfg: &ShieldCon
 }
 
 pub fn load_profiles(cfg: &ShieldConfig) -> ProfileStoreSnapshot {
-    load_profiles_strict(cfg).unwrap_or_else(|_| initial_store(cfg))
+    use std::sync::{Mutex, OnceLock};
+    type Entry = (PathBuf, Option<std::time::SystemTime>, u64, String, u16, String, ProfileStoreSnapshot);
+    static CACHE: OnceLock<Mutex<Option<Entry>>> = OnceLock::new();
+    let path = profiles_path(cfg);
+    let (mtime, len) = match fs::metadata(&path) {
+        Ok(m) => (m.modified().ok(), m.len()),
+        Err(_) => (None, 0),
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = cache.lock() {
+        if let Some((ref p, mt, l, ref ip, port, ref tz, ref snap)) = *g {
+            if p == &path && mt == mtime && l == len && ip == &cfg.expected_ip && port == cfg.proxy_port && tz == &cfg.target_tz {
+                return snap.clone();
+            }
+        }
+    }
+    let snap = load_profiles_strict(cfg).unwrap_or_else(|_| initial_store(cfg));
+    if let Ok(mut g) = cache.lock() {
+        *g = Some((path, mtime, len, cfg.expected_ip.clone(), cfg.proxy_port, cfg.target_tz.clone(), snap.clone()));
+    }
+    snap
 }
 
 pub fn load_profiles_strict(cfg: &ShieldConfig) -> Result<ProfileStoreSnapshot, String> {
@@ -331,10 +367,6 @@ pub fn sync_primary_on_setup(
     ok
 }
 
-fn profile_net_tuple(p: &IdentityProfile) -> (String, u16, String) {
-    (p.expected_ip.clone(), p.proxy_port, p.target_tz.clone())
-}
-
 pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileActionOutcome {
     let (_lock, mut store) = match locked_profiles(cfg) {
         Ok(locked) => locked,
@@ -396,25 +428,29 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
     let clean_binding = |v: &Option<String>| v.as_ref().map(|s| s.trim().chars().take(128).collect::<String>());
     let (new_group, new_node) = (clean_binding(&input.mihomo_group), clean_binding(&input.mihomo_node));
 
-    let before_existing = target_id
-        .as_ref()
-        .and_then(|id| store.profiles.iter().find(|p| &p.id == id));
-    let before_net = before_existing.map(profile_net_tuple);
-    let before_binding = before_existing.map(|p| (p.mihomo_group.clone(), p.mihomo_node.clone()));
-    let (is_update, saved_profile) = if let Some(ref existing_id) = target_id {
+    let (is_update, saved_profile, ip_changed, network_changed, binding_changed) = if let Some(ref existing_id) = target_id {
         if let Some(existing) = store.profiles.iter_mut().find(|p| &p.id == existing_id) {
+            let ip_diff = existing.expected_ip != clean_ip;
+            let net_diff = ip_diff || existing.proxy_port != input.proxy_port || existing.target_tz != clean_tz;
+            let prev_group = existing.mihomo_group.take();
+            let prev_node = existing.mihomo_node.take();
+            let next_group = match new_group {
+                Some(g) => Some(g).filter(|s| !s.is_empty()),
+                None => prev_group.clone(),
+            };
+            let next_node = match new_node {
+                Some(n) => Some(n).filter(|s| !s.is_empty()),
+                None => prev_node.clone(),
+            };
+            let bind_diff = prev_group != next_group || prev_node != next_node;
             existing.name = name;
             existing.color = color;
             existing.expected_ip = clean_ip;
             existing.proxy_port = input.proxy_port;
             existing.target_tz = clean_tz;
-            if let Some(g) = new_group {
-                existing.mihomo_group = Some(g).filter(|s| !s.is_empty());
-            }
-            if let Some(n) = new_node {
-                existing.mihomo_node = Some(n).filter(|s| !s.is_empty());
-            }
-            (true, existing.clone())
+            existing.mihomo_group = next_group;
+            existing.mihomo_node = next_node;
+            (true, existing.clone(), ip_diff, net_diff, bind_diff)
         } else {
             return ProfileActionOutcome {
                 ok: false,
@@ -446,12 +482,8 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
             mihomo_node: new_node.filter(|s| !s.is_empty()),
         };
         store.profiles.push(created.clone());
-        (false, created)
+        (false, created, true, true, true)
     };
-
-    let ip_changed = before_net.as_ref().map(|t| t.0.as_str()) != Some(saved_profile.expected_ip.as_str());
-    let network_changed = before_net != Some((saved_profile.expected_ip.clone(), saved_profile.proxy_port, saved_profile.target_tz.clone()));
-    let binding_changed = before_binding != Some((saved_profile.mihomo_group.clone(), saved_profile.mihomo_node.clone()));
     let active = saved_profile.id == store.active_profile_id;
     let saved = if active && !network_changed {
         save_profiles(cfg, &store).inspect(|()| ShieldConfig::invalidate_cache())

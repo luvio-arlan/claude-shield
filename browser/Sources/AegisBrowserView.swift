@@ -13,12 +13,12 @@ struct AegisBrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            AegisTabStrip(model: model, palette: palette)
+            AegisTabStrip(model: model, guardian: guardian, palette: palette)
                 .frame(height: 42)
             if let tab = model.selected {
                 AegisToolbarView(model: model, tab: tab, guardian: guardian, palette: palette)
                     .zIndex(20)
-                AegisContentArea(model: model, tab: tab, guardian: guardian, palette: palette)
+                AegisContentArea(model: model, tab: tab, guardian: guardian, addressState: model.addressState, palette: palette)
                     .zIndex(10)
             }
         }
@@ -39,6 +39,7 @@ struct AegisBrowserView: View {
 
 private struct AegisTabStrip: View {
     @ObservedObject var model: AegisWindowModel
+    @ObservedObject var guardian: AegisGuard
     @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
 
@@ -163,6 +164,7 @@ private struct AegisTabStrip: View {
                     width: tabWidth,
                     isActive: active,
                     isPrivate: model.isPrivate,
+                    isGuardReady: guardian.isReady,
                     showTrailingDivider: showTrailingDivider,
                     canCloseOthers: tabs.count > 1,
                     palette: palette,
@@ -220,6 +222,7 @@ private struct AegisTabItem: View {
     let width: CGFloat
     let isActive: Bool
     let isPrivate: Bool
+    let isGuardReady: Bool
     let showTrailingDivider: Bool
     let canCloseOthers: Bool
     let palette: ShieldPalette
@@ -238,7 +241,7 @@ private struct AegisTabItem: View {
         HStack(spacing: 4) {
             Button(action: onSelect) {
                 HStack(spacing: 7) {
-                    AegisFavicon(tab: tab, isPrivate: isPrivate, palette: palette)
+                    AegisFavicon(tab: tab, isPrivate: isPrivate, isGuardReady: isGuardReady, palette: palette)
                         .fixedSize()
                     Text(displayTitle)
                         .font(isActive ? ShieldType.captionSemibold : ShieldType.captionMedium)
@@ -309,6 +312,7 @@ private struct AegisTabItem: View {
 struct AegisFavicon: View {
     @ObservedObject var tab: AegisTab
     var isPrivate: Bool = false
+    var isGuardReady: Bool = true
     let palette: ShieldPalette
 
     private func hostTint(_ host: String) -> Color {
@@ -329,7 +333,7 @@ struct AegisFavicon: View {
             } else if tab.isStartPage {
                 Image(systemName: isPrivate ? "eye.slash.fill" : "checkmark.shield.fill")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(isPrivate ? palette.profileColor("violet") : palette.safeGreen)
+                    .foregroundColor(isPrivate ? palette.profileColor("violet") : (isGuardReady ? palette.safeGreen : palette.warnAmber))
             } else {
                 let cleanHost = tab.displayHost.replacingOccurrences(of: "www.", with: "")
                 let letter = cleanHost.prefix(1).uppercased()
@@ -370,6 +374,7 @@ private struct AegisContentArea: View {
     @ObservedObject var model: AegisWindowModel
     @ObservedObject var tab: AegisTab
     @ObservedObject var guardian: AegisGuard
+    @ObservedObject var addressState: AegisAddressState
     @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
 
@@ -382,7 +387,7 @@ private struct AegisContentArea: View {
                 liveWebViews: model.tabs.compactMap(\.webView),
                 activeWebView: (tab.isStartPage || overlayBlocking) ? nil : tab.webView
             )
-            .allowsHitTesting(!tab.isStartPage && !overlayBlocking)
+            .allowsHitTesting(!tab.isStartPage && !overlayBlocking && !addressState.isDropdownOpen)
 
             if tab.isStartPage {
                 AegisStartPage(model: model, guardian: guardian, palette: palette)
@@ -517,16 +522,17 @@ struct AegisNoticePanel: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(title)
                                 .font(ShieldType.title2)
                                 .foregroundColor(palette.inkPrimary)
                             Text(badge)
                                 .font(ShieldType.captionSemibold)
                                 .foregroundColor(tint)
-                                .padding(.horizontal, 9)
-                                .frame(height: 23)
-                                .background(Capsule().fill(tint.opacity(palette.isDark ? 0.18 : 0.10)))
+                                .padding(.horizontal, 8)
+                                .frame(height: 20)
+                                .background(Capsule().fill(tint.opacity(palette.isDark ? 0.16 : 0.09)))
+                                .overlay(Capsule().strokeBorder(tint.opacity(palette.isDark ? 0.26 : 0.18), lineWidth: 0.6))
                         }
                         Text(detail)
                             .font(ShieldType.bodyRegular)
@@ -611,7 +617,7 @@ private struct AegisGuardPanel: View {
             AegisNoticePanel(
                 icon: "checkmark.shield",
                 badge: s.exitVerifyBadge,
-                tint: palette.safeGreen,
+                tint: guardian.isReady ? palette.safeGreen : palette.titaniumAccent,
                 isCritical: false,
                 title: guardian.statusTitle,
                 detail: guardian.statusDetail,

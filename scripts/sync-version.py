@@ -76,6 +76,7 @@ def sync_all(version: str, check_only: bool) -> int:
     _sync_version_file(version, check_only, mismatches, changed)
 
     rules: list[tuple[Path, str, str]] = [
+        (ROOT / "design/tokens.json", r'"version": "[0-9]+\.[0-9]+\.[0-9]+"', f'"version": "{version}"'),
         (ROOT / "core/Cargo.toml", r'^version = "[0-9]+\.[0-9]+\.[0-9]+"', f'version = "{version}"'),
         (ROOT / "app/Sources/State/AppVersion.swift", r'return "[0-9]+\.[0-9]+\.[0-9]+"', f'return "{version}"'),
         (ROOT / "windows/app/package.json", r'"version": "[0-9]+\.[0-9]+\.[0-9]+"', f'"version": "{version}"'),

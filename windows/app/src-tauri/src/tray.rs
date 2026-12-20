@@ -2,7 +2,7 @@ use crate::{commands, watchers, windows_mgr};
 use tauri::{
     menu::MenuBuilder,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager,
+    AppHandle, Manager,
 };
 
 pub fn update_tooltip(app: &AppHandle, text: &str) {
@@ -84,12 +84,12 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = windows_mgr::window_open_console(
-                    app.clone(),
+                    app,
                     Some("settings".into()),
                     Some(false),
+                    Some(true),
                 )
                 .await;
-                let _ = app.emit("check-updates-now", ());
             });
         }
         "quit" => app.exit(0),

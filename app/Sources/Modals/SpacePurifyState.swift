@@ -164,6 +164,20 @@ final class SpacePurifyState: ObservableObject {
             }.value
 
             SpaceTransition.shared.endExternalQuietTransition()
+            if let report {
+                // Always refresh profiles/radar immediately after Core rotated store_uuid, even if the sheet closes mid-animation.
+                let freshStore = await Task.detached(priority: .utility) {
+                    CoreWorkerClient.shared.fetchProfiles()
+                }.value
+                if let freshStore {
+                    vm.profileStore = freshStore
+                    if let updated = freshStore.profiles.first(where: { $0.id == report.profile_id }) {
+                        self.targetProfile = updated
+                    }
+                }
+                ShieldEventsStore.shared.refreshTimeline()
+                vm.refresh(force: true, mode: .full, resetPool: true)
+            }
             guard !Task.isCancelled else {
                 self.isExecuting = false
                 return
@@ -177,6 +191,9 @@ final class SpacePurifyState: ObservableObject {
             }
 
             self.executionReport = report
+            if report.verified_clean {
+                self.purifiedInOnboarding = true
+            }
             defer { self.isExecuting = false }
             let total = max(report.steps.count, Self.blueprintSteps.count)
             if reduceMotion {
@@ -190,22 +207,6 @@ final class SpacePurifyState: ObservableObject {
                     try? await Task.sleep(nanoseconds: 230_000_000)
                 }
             }
-
-            if report.verified_clean {
-                self.purifiedInOnboarding = true
-            }
-            // Always refresh profiles/radar after Core mutated store_uuid even if the sheet closed mid-purify.
-            let freshStore = await Task.detached(priority: .utility) {
-                CoreWorkerClient.shared.fetchProfiles()
-            }.value
-            if let freshStore {
-                vm.profileStore = freshStore
-                if let updated = freshStore.profiles.first(where: { $0.id == report.profile_id }) {
-                    self.targetProfile = updated
-                }
-            }
-            ShieldEventsStore.shared.refreshTimeline()
-            vm.refresh(force: true, mode: .full, resetPool: true)
             guard !Task.isCancelled else { return }
 
             if autoAdvanceToNextStage && report.verified_clean {

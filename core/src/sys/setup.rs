@@ -72,6 +72,25 @@ pub fn validate_ip_input(raw: &str) -> Result<String, String> {
     let parsed: IpAddr = trimmed
         .parse()
         .map_err(|_| format!("白名单出口 IP 格式无效: {}", trimmed))?;
+    let bogus = match parsed {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || (a == 198 && (18..=19).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || v6.is_loopback()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    };
+    if bogus {
+        return Err(format!("白名单出口 IP 不能为本机回环、未指定或 Fake-IP 地址: {}", trimmed));
+    }
     Ok(parsed.to_string())
 }
 
@@ -692,14 +711,9 @@ mod tests {
         let created = crate::profiles::upsert_profile(
             &cfg,
             crate::profiles::ProfileUpsertInput {
-                id: None,
-                name: "东京工作".into(),
-                color: "violet".into(),
-                expected_ip: "203.0.113.88".into(),
-                proxy_port: 7897,
-                target_tz: "Asia/Tokyo".into(),
-                mihomo_group: None,
-                mihomo_node: None,
+                id: None, name: "东京工作".into(), color: "violet".into(),
+                expected_ip: "203.0.113.88".into(), proxy_port: 7897, target_tz: "Asia/Tokyo".into(),
+                mihomo_group: None, mihomo_node: None,
             },
         );
         assert!(created.ok);
@@ -708,19 +722,11 @@ mod tests {
 
         let reloaded = ShieldConfig::from_home(home.clone());
         let opts = SetupOptions {
-            expected_ip: "203.0.113.88".into(),
-            proxy_port: 7897,
-            target_tz: "Asia/Tokyo".into(),
-            hide_original: false,
-            enable_autostart: false,
-            enable_daily_patrol: false,
-            enable_proxy_gate: false,
-            gate_keep_alive: false,
-            gate_block_telemetry: true,
-            oauth_browser_mode: "aegis".into(),
-            app_bundle_path: "/Applications/Claude Shield.app".into(),
-            install_aegis: false,
-            profile_name: None,
+            expected_ip: "203.0.113.88".into(), proxy_port: 7897, target_tz: "Asia/Tokyo".into(),
+            hide_original: false, enable_autostart: false, enable_daily_patrol: false,
+            enable_proxy_gate: false, gate_keep_alive: false, gate_block_telemetry: true,
+            oauth_browser_mode: "aegis".into(), app_bundle_path: "/Applications/Claude Shield.app".into(),
+            install_aegis: false, profile_name: None,
         };
         assert!(run_setup(&reloaded, &opts).ok);
 
@@ -760,19 +766,11 @@ mod tests {
 
         let cfg = ShieldConfig::from_home(home.clone());
         let opts = SetupOptions {
-            expected_ip: "45.77.12.34".into(),
-            proxy_port: 7897,
-            target_tz: "America/Los_Angeles".into(),
-            hide_original: false,
-            enable_autostart: false,
-            enable_daily_patrol: false,
-            enable_proxy_gate: false,
-            gate_keep_alive: false,
-            gate_block_telemetry: true,
-            oauth_browser_mode: "aegis".into(),
-            app_bundle_path: "/Applications/Claude Shield.app".into(),
-            install_aegis: false,
-            profile_name: None,
+            expected_ip: "45.77.12.34".into(), proxy_port: 7897, target_tz: "America/Los_Angeles".into(),
+            hide_original: false, enable_autostart: false, enable_daily_patrol: false,
+            enable_proxy_gate: false, gate_keep_alive: false, gate_block_telemetry: true,
+            oauth_browser_mode: "aegis".into(), app_bundle_path: "/Applications/Claude Shield.app".into(),
+            install_aegis: false, profile_name: None,
         };
         assert!(run_setup(&cfg, &opts).ok);
         // Native binary target MUST NOT be overwritten by the bash wrapper!

@@ -97,6 +97,7 @@ export function ShieldProvider({
   const latestRef = useRef({ snapshot, purity, profileStore, autoKillOnBreach, weeklyDigest, soundEnabled });
   latestRef.current = { snapshot, purity, profileStore, autoKillOnBreach, weeklyDigest, soundEnabled };
 
+  const lastGateModeRef = useRef<string | null>(null);
   const refreshGenRef = useRef(0);
   const purityGenRef = useRef(0);
   const eventsGenRef = useRef(0);
@@ -105,22 +106,12 @@ export function ShieldProvider({
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToastMessage(null);
-      toastTimerRef.current = null;
-    }, 3200);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => { setToastMessage(null); toastTimerRef.current = null; }, 3200);
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-        toastTimerRef.current = null;
-      }
-    };
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) { window.clearTimeout(toastTimerRef.current); toastTimerRef.current = null; }
   }, []);
 
   const updater = useAppUpdater(bridge, showToast, surface === "console");
@@ -338,28 +329,29 @@ export function ShieldProvider({
     void bridge
       .subscribe<ProxyGateStatus>("gate-updated", (gate) => {
         if (!active) return;
+        const prevMode = lastGateModeRef.current;
+        lastGateModeRef.current = gate.mode;
         setGateStatus(gate);
+        if (surface === "console" && prevMode !== null && prevMode !== gate.mode) {
+          void refreshEvents();
+        }
       })
       .then(keep)
       .catch(onSubError);
-    void bridge
-      .subscribe<NetworkPhase>("network-phase", (phase) => {
-        if (active) setNetworkPhase(phase);
-      })
-      .then(keep)
-      .catch(onSubError);
-    void bridge
-      .subscribe<PurityReport>("purity-updated", (rep) => {
-        if (active) setPurity(rep);
-      })
-      .then(keep)
-      .catch(onSubError);
+    void bridge.subscribe<NetworkPhase>("network-phase", (phase) => { if (active) setNetworkPhase(phase); }).then(keep).catch(onSubError);
+    void bridge.subscribe<PurityReport>("purity-updated", (rep) => { if (active) setPurity(rep); }).then(keep).catch(onSubError);
     if (surface === "console") {
       void bridge
         .subscribe<{ section?: DashboardSection; firstRun?: boolean }>("navigate-section", (nav) => {
           if (!active) return;
           if (nav.section) setSection(nav.section);
           if (nav.firstRun) setShowOnboarding(true);
+        })
+        .then(keep)
+        .catch(onSubError);
+      void bridge
+        .subscribe<string>("protection-alert", (msg) => {
+          if (active && typeof msg === "string" && msg.length > 0) showToast(msg);
         })
         .then(keep)
         .catch(onSubError);
@@ -392,7 +384,7 @@ export function ShieldProvider({
       document.removeEventListener("visibilitychange", onVisible);
       disposers.forEach((d) => d());
     };
-  }, [bridge, refreshAll, setGateStatus, setPurity, setSnapshot, surface]);
+  }, [bridge, refreshAll, refreshEvents, setGateStatus, setPurity, setSnapshot, showToast, surface]);
 
   const serialFormatted = useMemo(() => {
     if (!serialNumber || serialNumber <= 0) return "NO.····";
@@ -419,36 +411,23 @@ export function ShieldProvider({
     [bridge, refreshAll, showToast],
   );
 
-  const openAegis = useCallback(
-    async (url?: string) => {
-      setIsOpeningAegis(true);
-      try {
-        const res = await bridge.open_aegis({ url: url ?? "https://claude.ai/" });
-        showToast(res.ok ? "已在 Aegis 浏览器中打开" : res.message || "打开 Aegis 失败");
-        const fresh = await bridge.get_aegis_status();
-        setAegisStatus(fresh);
-      } catch {
-        showToast("打开 Aegis 失败");
-      } finally {
-        setIsOpeningAegis(false);
-      }
-    },
-    [bridge, setAegisStatus, showToast],
-  );
+  const openAegis = useCallback(async (url?: string) => {
+    setIsOpeningAegis(true);
+    try {
+      const res = await bridge.open_aegis({ url: url ?? "https://claude.ai/" });
+      showToast(res.ok ? "已在 Aegis 浏览器中打开" : res.message || "打开 Aegis 失败");
+      setAegisStatus(await bridge.get_aegis_status());
+    } catch { showToast("打开 Aegis 失败"); }
+    finally { setIsOpeningAegis(false); }
+  }, [bridge, setAegisStatus, showToast]);
 
-  const setOAuthTakeover = useCallback(
-    async (enabled: boolean) => {
-      try {
-        const next = await bridge.set_oauth_takeover({ enabled });
-        setAegisStatus(next);
-        broadcastShieldSync({ kind: "refresh-state" });
-        showToast(enabled ? "已开启 Aegis 登录接管" : "已关闭登录接管，链接将仅复制到剪贴板");
-      } catch {
-        showToast("更新登录接管状态失败");
-      }
-    },
-    [bridge, setAegisStatus, showToast],
-  );
+  const setOAuthTakeover = useCallback(async (enabled: boolean) => {
+    try {
+      setAegisStatus(await bridge.set_oauth_takeover({ enabled }));
+      broadcastShieldSync({ kind: "refresh-state" });
+      showToast(enabled ? "已开启 Aegis 登录接管" : "已关闭登录接管，链接将仅复制到剪贴板");
+    } catch { showToast("更新登录接管状态失败"); }
+  }, [bridge, setAegisStatus, showToast]);
 
   const ensureProtection = useCallback(async () => {
     try {
@@ -618,7 +597,8 @@ export function ShieldProvider({
     try {
       const st = await bridge.control_gate({ action: "verify_now", reason: null });
       setGateStatus(st);
-      showToast(st.mode === "open" ? "出口核验通过，已恢复放行" : "出口尚未一致，保持关闭");
+      const cd = st.cooldown_remaining_secs ?? 0;
+      showToast(st.mode === "open" ? "出口核验通过，已恢复放行" : cd > 0 ? `线路连续波动，防抖冷却中（剩余 ${cd} 秒）` : "出口尚未一致，保持关闭");
       await refreshAll({ resetPool: true, userInitiated: true });
       broadcastShieldSync({ kind: "refresh-state" });
     } catch (e) {

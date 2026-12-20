@@ -101,7 +101,8 @@ pub fn was_measured(ip: &str) -> bool {
     measured().lock().map(|m| m.get(ip).map(|t| t.elapsed() < MEASURED_TTL).unwrap_or(false)).unwrap_or(false)
 }
 
-/// FFI-side guard for creating a space or changing its exit: the IP must come from `measure`.
+/// FFI-side guard for creating a space or changing its exit: the IP must come from `measure`
+/// and must never match an exact burned exit recorded during Space Purify.
 /// Name / color / node-binding edits that keep the exit pass untouched.
 pub fn guard_upsert(cfg: &ShieldConfig, id: Option<&str>, expected_ip: &str) -> Result<(), String> {
     let ip = expected_ip.trim();
@@ -110,6 +111,16 @@ pub fn guard_upsert(cfg: &ShieldConfig, id: Option<&str>, expected_ip: &str) -> 
         .and_then(|id| load_profiles(cfg).profiles.into_iter().find(|p| p.id == id.trim()))
         .map(|p| p.expected_ip == ip)
         .unwrap_or(false);
+    if !unchanged {
+        if let Some(burned) = crate::purify_history::check_burned_exit(cfg, ip) {
+            if burned.kind == "exact" {
+                return Err(format!(
+                    "这个出口 {} 曾被净尘淘汰（{}），为防关联已阻止绑定，请更换新节点。",
+                    ip, burned.detail
+                ));
+            }
+        }
+    }
     if unchanged || was_measured(ip) {
         Ok(())
     } else {
@@ -379,7 +390,8 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
                 }
                 let (geo, open_alt_ports) = if probes.0.reachable && !probes.0.ip.is_empty() {
                     let pc = crate::probe::build_proxy_client(&probe_cfg, 5).ok();
-                    let dc = crate::probe::build_direct_v4_client(5).ok();
+                    let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
+                    let dc = has_tun.then(|| crate::probe::build_direct_v4_client(5).ok()).flatten();
                     let mut clients: Vec<&reqwest::Client> = Vec::with_capacity(2);
                     if let Some(ref c) = pc {
                         clients.push(c);
@@ -418,10 +430,13 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     };
     match judge_with_context(effective_port, probes, judge_ctx) {
         Ok((ip, country)) => {
-            remember_measured(&ip);
+            let burned = crate::purify_history::check_burned_exit(cfg, &ip);
+            let exact_burned = burned.as_ref().is_some_and(|b| b.kind == "exact");
+            if !exact_burned {
+                remember_measured(&ip);
+            }
             let tz = tz_opt.unwrap_or_default();
             let place = if city.is_empty() { country.clone() } else { format!("{} · {}", country, city) };
-            let burned = crate::purify_history::check_burned_exit(cfg, &ip);
             let port_note = if effective_port != port {
                 format!(" · 已自动对齐端口 :{}", effective_port)
             } else {
@@ -485,6 +500,9 @@ pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionO
     let tun_enabled = runtime.as_ref().and_then(|r| r.tun_enabled);
     let mihomo_port = runtime.as_ref().and_then(|r| r.listen_port);
     if mihomo_mode == Some("direct") {
+        if cfg.gate_enabled {
+            let _ = send_gate_control(cfg, "trip_if_open", Some("direct_mode"));
+        }
         return fail_out("代理软件当前处于「直连模式」，请先切换为全局或规则代理模式".into());
     }
     let current = crate::profiles::active_profile(cfg);
@@ -513,7 +531,8 @@ pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionO
                 }
                 let (tz, open_alt_ports) = if probes.0.reachable && !probes.0.ip.is_empty() {
                     let pc = crate::probe::build_proxy_client(&probe_cfg, 4).ok();
-                    let dc = crate::probe::build_direct_v4_client(4).ok();
+                    let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
+                    let dc = has_tun.then(|| crate::probe::build_direct_v4_client(4).ok()).flatten();
                     let mut clients: Vec<&reqwest::Client> = Vec::with_capacity(2);
                     if let Some(ref c) = pc { clients.push(c); }
                     if let Some(ref c) = dc { clients.push(c); }
@@ -541,15 +560,32 @@ pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionO
         selected_group: current.mihomo_group.as_deref(),
         open_alt_ports: &open_alt_ports,
     };
+    let observed_cand = probes.0.reachable.then(|| probes.0.ip.clone());
     let (new_ip, country) = match judge_with_context(effective_port, probes, judge_ctx) {
         Ok(v) => v,
-        Err(why) => return fail_out(why),
+        Err(why) => {
+            if cfg.gate_enabled {
+                let rsn = match observed_cand.as_deref() {
+                    Some(ip) if !ip.is_empty() && ip != cfg.expected_ip => format!("ip_drift|{ip}"),
+                    _ => "ip_drift".to_string(),
+                };
+                let _ = send_gate_control(cfg, "trip_if_open", Some(&rsn));
+            }
+            return fail_out(why);
+        }
     };
-    if let Some(burned) = crate::purify_history::check_burned_exit(cfg, &new_ip) {
+    let burned_subnet_note = if let Some(burned) = crate::purify_history::check_burned_exit(cfg, &new_ip) {
         if burned.kind == "exact" {
+            if cfg.gate_enabled {
+                let rsn = format!("ip_drift|{new_ip}");
+                let _ = send_gate_control(cfg, "trip_if_open", Some(&rsn));
+            }
             return fail_out(format!("当前出口 {} 曾被净尘淘汰（{}），为防关联已阻止采用，请更换新节点", new_ip, burned.detail));
         }
-    }
+        Some(" · 提示：与历史淘汰出口处于同一 /24 网段")
+    } else {
+        None
+    };
     let (mihomo_group, mihomo_node) = match current.mihomo_group.as_deref() {
         Some(g) if !g.is_empty() => match selected_node(cfg, g) {
             Some(live_node) => (Some(g.to_string()), Some(live_node)),
@@ -579,10 +615,11 @@ pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionO
             || send_gate_control(&fresh, "verify_now", Some("adopted_exit"))
                 .map(|st| st.mode == "open")
                 .unwrap_or(false);
+        let note = burned_subnet_note.unwrap_or("");
         out.message = if reopened {
-            format!("已采用新出口 {}（{}），0ms 保护闸门已放行", new_ip, country)
+            format!("已采用新出口 {}（{}），0ms 保护闸门已放行{}", new_ip, country, note)
         } else {
-            format!("已切换白名单出口至 {}（{}），正在完成最终通道复核", new_ip, country)
+            format!("已切换白名单出口至 {}（{}），正在完成最终通道复核{}", new_ip, country, note)
         };
     }
     out

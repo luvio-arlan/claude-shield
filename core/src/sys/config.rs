@@ -108,11 +108,14 @@ impl ShieldConfig {
         CONFIG_CACHE_EPOCH.fetch_add(1, Ordering::Release);
     }
 
-    /// Mtime-cached configuration loader for hot 3-15s telemetry/defense ticks.
+    /// Mtime-cached configuration loader for hot 1-15s supervisor/telemetry/defense ticks.
     /// Re-reads disk immediately whenever any config file changes or `invalidate_cache()` fires.
     pub fn load_cached() -> Self {
+        Self::from_home_cached(crate::platform::default_home_dir())
+    }
+
+    pub fn from_home_cached(home_dir: PathBuf) -> Self {
         static CACHE: OnceLock<Mutex<Option<CachedConfigEntry>>> = OnceLock::new();
-        let home_dir = crate::platform::default_home_dir();
         let epoch = CONFIG_CACHE_EPOCH.load(Ordering::Acquire);
         let stamps = ConfigStamps::capture(&home_dir);
         let cache = CACHE.get_or_init(|| Mutex::new(None));

@@ -196,27 +196,40 @@ pub fn evaluate_gate_with_probes(
     edge: ChannelProbe,
     elapsed_ms: u64,
 ) -> GateJson {
+    evaluate_gate_borrowed(cfg, &cfg.expected_ip, &proxy, &tun, &edge, elapsed_ms)
+}
+
+pub fn evaluate_gate_borrowed(
+    cfg: &ShieldConfig,
+    expected_ip_override: &str,
+    proxy: &ChannelProbe,
+    tun: &ChannelProbe,
+    edge: &ChannelProbe,
+    elapsed_ms: u64,
+) -> GateJson {
+    let exp = expected_ip_override.trim();
+    let has_ip = !exp.is_empty() && exp != "未配置";
     let mut error = None;
-    if !cfg.is_ip_configured() {
+    if !has_ip {
         error = Some("未配置白名单出口 IP (~/.config/claude-guard/expected_ip)。".to_string());
     } else if !proxy.reachable {
         error = Some(format!("本地代理 127.0.0.1:{} 无法连通 claude.ai。", cfg.proxy_port));
-    } else if proxy.ip != cfg.expected_ip {
+    } else if proxy.ip != exp {
         error = Some(format!(
             "代理/Claude 边缘出口 IP 异常（当前: {}，期望: {}）。",
-            proxy.ip, cfg.expected_ip
+            proxy.ip, exp
         ));
     } else if !tun.reachable {
         error = Some("默认路由（TUN）无法连通外网。".to_string());
-    } else if tun.ip != cfg.expected_ip {
+    } else if tun.ip != exp {
         error = Some(format!(
             "默认路由（TUN）出口 IP 异常（当前: {}，期望: {}）。",
-            tun.ip, cfg.expected_ip
+            tun.ip, exp
         ));
-    } else if !edge.reachable || edge.ip != cfg.expected_ip {
+    } else if !edge.reachable || edge.ip != exp {
         error = Some(format!(
             "Claude 边缘出口 IP 异常（当前: {}，期望: {}）。",
-            edge.ip, cfg.expected_ip
+            edge.ip, exp
         ));
     } else if let Some(ref loc) = edge.loc {
         if !is_region_supported(loc) {
@@ -237,12 +250,12 @@ pub fn evaluate_gate_with_probes(
     GateJson {
         ok: error.is_none(),
         error,
-        expected_ip: cfg.expected_ip.clone(),
-        proxy_ip: proxy.ip,
-        tun_ip: tun.ip,
-        claude_edge_ip: edge.ip,
-        claude_loc: edge.loc,
-        claude_colo: edge.colo,
+        expected_ip: exp.to_string(),
+        proxy_ip: proxy.ip.clone(),
+        tun_ip: tun.ip.clone(),
+        claude_edge_ip: edge.ip.clone(),
+        claude_loc: edge.loc.clone(),
+        claude_colo: edge.colo.clone(),
         elapsed_ms,
     }
 }

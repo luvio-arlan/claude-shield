@@ -62,6 +62,7 @@ enum AegisAddress {
 final class AegisAddressState: ObservableObject {
     @Published var text = ""
     @Published var focusToken = 0
+    @Published var isDropdownOpen = false
 }
 
 /// Isolated find-in-page state so typing in ⌘F never invalidates the toolbar, tab strip, or web view.
@@ -147,7 +148,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
             }
             .store(in: &cancellables)
         tabs.forEach { $0.activatePendingIfReady() }
-        startHibernationLoop()
+        ensureHibernationLoopIfNeeded()
     }
 
     var selected: AegisTab? { tabs.first { $0.id == selectedID } ?? tabs.first }
@@ -183,6 +184,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         insert(tab, after: opener ?? selected)
         if let url { tab.load(url, userInitiated: userInitiated) }
         if select { selectTab(tab.id) }
+        ensureHibernationLoopIfNeeded()
         onChange?()
         return tab
     }
@@ -195,8 +197,14 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         return tab
     }
 
-    private func startHibernationLoop() {
-        hibernationTask?.cancel()
+    private func ensureHibernationLoopIfNeeded() {
+        let liveCount = tabs.reduce(0) { $0 + ($1.webView != nil ? 1 : 0) }
+        guard liveCount > Self.maxLiveTabsBeforeHibernation else {
+            hibernationTask?.cancel()
+            hibernationTask = nil
+            return
+        }
+        guard hibernationTask == nil else { return }
         hibernationTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
@@ -208,7 +216,11 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func hibernateIdleTabsIfNeeded() {
         let liveTabs = tabs.filter { $0.webView != nil }
-        guard liveTabs.count > Self.maxLiveTabsBeforeHibernation else { return }
+        guard liveTabs.count > Self.maxLiveTabsBeforeHibernation else {
+            hibernationTask?.cancel()
+            hibernationTask = nil
+            return
+        }
         let now = Date()
         let activeID = selectedID
         let candidates = liveTabs
@@ -220,6 +232,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
                 remaining -= 1
             }
         }
+        ensureHibernationLoopIfNeeded()
     }
 
     func adoptPopup(configuration: WKWebViewConfiguration, opener: AegisTab) -> WKWebView? {
@@ -231,6 +244,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         let tab = AegisTab(popupConfiguration: configuration, host: self, opener: opener)
         insert(tab, after: opener)
         selectTab(tab.id)
+        ensureHibernationLoopIfNeeded()
         onChange?()
         return tab.webView
     }
@@ -407,7 +421,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     }
 
     func toggleBookmarkForSelected() {
-        guard let tab = selected, !tab.isStartPage, let url = tab.sessionURL else { return }
+        guard !isPrivate, let tab = selected, !tab.isStartPage, let url = tab.sessionURL else { return }
         let added = AegisStore.shared.toggleBookmark(url: url, title: tab.title)
         let s = AegisStrings.current
         presentToast(added ? s.toastBookmarkAdded : s.toastBookmarkRemoved)
@@ -415,7 +429,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func reloadOrRefreshSelected() {
         guard let tab = selected else { return }
-        if tab.isStartPage {
+        if tab.isStartPage || (!guardian.isReady && !guardian.isProfileChanged) {
             recheckExit()
         } else if tab.isLoading {
             tab.stop()

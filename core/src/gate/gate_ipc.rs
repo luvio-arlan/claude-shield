@@ -61,6 +61,9 @@ pub struct ProxyGateStatus {
     /// Latest exit IP observed during a trip or failed re-verify (cleared once the gate reopens).
     #[serde(default)]
     pub observed_exit_ip: Option<String>,
+    /// Remaining anti-flap auto-reopen cooldown seconds (`FlapGuard`, 3+ protective trips in 120s).
+    #[serde(default)]
+    pub cooldown_remaining_secs: Option<u32>,
 }
 
 impl ProxyGateStatus {
@@ -83,6 +86,7 @@ impl ProxyGateStatus {
             upstream_failing: false,
             core_version: None,
             observed_exit_ip: None,
+            cooldown_remaining_secs: None,
         }
     }
 }

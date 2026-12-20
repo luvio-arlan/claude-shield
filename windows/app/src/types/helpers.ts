@@ -288,15 +288,19 @@ export function resolveAdoptableNewExitIp(
   snap: TelemetryJson,
   flags: ReturnType<typeof computeTelemetryFlags>,
 ): string | null {
+  const regionKnown = [snap.tun.loc, snap.claude_edge.loc].some((loc) => /^[a-z]{2}$/i.test(loc?.trim() ?? ""));
   return !flags.isSafe &&
     !flags.regionBanned &&
+    flags.gateModeValue !== "paused" &&
+    regionKnown &&
     isRealIp(snap.expected_ip) &&
     snap.proxy.reachable &&
     snap.tun.reachable &&
     isRealIp(snap.proxy.ip) &&
     snap.proxy.ip === snap.tun.ip &&
     snap.proxy.ip !== snap.expected_ip &&
-    (!snap.claude_edge.reachable || snap.claude_edge.ip === snap.proxy.ip)
+    snap.claude_edge.reachable &&
+    snap.claude_edge.ip === snap.proxy.ip
     ? snap.proxy.ip
     : null;
 }
@@ -328,9 +332,14 @@ export function resolveShieldStatusPresentation(
     return s("warn", "防护服务未连接", "未连接", "未连接", "等待防护服务", "未连接");
   }
   if (flags.healthyExit && flags.isGateRunning && flags.gateModeValue !== "open") {
-    return flags.gateModeValue === "paused"
-      ? s("warn", "已静默暂停 Claude 访问", "已暂停", "已暂停", "已静默暂停访问", "已暂停", "已暂停保护")
-      : s("danger", "已秒断保护，正在自动核验", "已秒断", "已秒断", "已秒断保护", "已秒断", "已秒断");
+    if (flags.gateModeValue === "paused") {
+      return s("warn", "已静默暂停 Claude 访问", "已暂停", "已暂停", "已静默暂停访问", "已暂停", "已暂停保护");
+    }
+    const cd = gateStatus?.cooldown_remaining_secs ?? 0;
+    if (cd > 0) {
+      return s("warn", `线路波动防抖冷却中（剩余 ${cd}s）`, "冷却中", "冷却中", `防抖冷却中（${cd}s）`, "冷却中", `冷却 ${cd}s`);
+    }
+    return s("danger", "已秒断保护，正在自动核验", "已秒断", "已秒断", "已秒断保护", "已秒断", "已秒断");
   }
   if (flags.isSafe && networkPhase === "steady") return s("good", "防护正常运行", "一切正常", null, "防护正常运行", "正常", "守护正常");
   if (flags.regionBanned) {
@@ -352,18 +361,45 @@ export function resolveShieldStatusPresentation(
   if (flags.isGateRunning && flags.gateModeValue === "paused") {
     return s("warn", "已静默暂停 Claude 访问", "已暂停", "已暂停", "已静默暂停访问", "已暂停", "已暂停保护");
   }
+  const cooldown = gateStatus?.cooldown_remaining_secs ?? 0;
+  if (flags.isGateRunning && flags.gateModeValue !== "open" && cooldown > 0) {
+    return s("warn", `线路波动防抖冷却中（剩余 ${cooldown}s）`, "冷却中", "冷却中", `防抖冷却中（${cooldown}s）`, "冷却中", `冷却 ${cooldown}s`);
+  }
   const gateReason = gateStatus?.reason ?? null;
-  if (
-    flags.isGateRunning &&
-    flags.gateModeValue !== "open" &&
-    (flags.isConfirmedIPDrift ||
+  if (flags.isGateRunning && flags.gateModeValue !== "open") {
+    if (
+      flags.isConfirmedIPDrift ||
       gateReason === "ip_drift" ||
       gateReason === "drift" ||
-      gateReason === "route_changed" ||
       gateReason === "tun_drift" ||
-      gateReason === "tun_region_leak")
-  ) {
-    return s("danger", "出口已变化", "已秒断", "已秒断", "出口已变化", "已秒断", "出口已变");
+      gateReason === "tun_region_leak"
+    ) {
+      return s("danger", "出口已变化", "已秒断", "已秒断", "出口已变化", "已秒断", "出口已变");
+    }
+    if (gateReason === "transit_hop") {
+      return s("danger", "中转节点变化，已保护通道", "已秒断", "已秒断", "中转节点变化", "已秒断", "中转变化");
+    }
+    if (gateReason === "direct_mode") {
+      return s("danger", "代理直连已拦，已保护通道", "已秒断", "已秒断", "代理直连已拦", "已秒断", "直连已拦");
+    }
+    if (gateReason === "aegis_exit_check" || gateReason === "unknown_exit") {
+      return s("danger", "出口校验未通过，已保护通道", "已秒断", "已秒断", "出口校验未通过", "已秒断", "校验未过");
+    }
+    if (gateReason === "self_test_failed") {
+      return s("danger", "浏览器自检拦截，已保护通道", "已秒断", "已秒断", "浏览器自检拦截", "已秒断", "自检拦截");
+    }
+    if (gateReason === "network_changed" || gateReason === "utun_changed" || gateReason === "tun_lost" || gateReason === "route_changed") {
+      return s(flags.anyClaudeRunning ? "danger" : "warn", "网络路由变化，已保护通道", "已秒断", "路由变化", "网络路由变化", "已秒断", "路由变化");
+    }
+    if (gateReason === "system_sleep") {
+      return s("warn", "休眠断网保护，等待核验恢复", "休眠保护", "休眠保护", "休眠断网保护", "已秒断", "休眠保护");
+    }
+    if (gateReason === "space_purify_done") {
+      return s("warn", "环境重置待换出口，已保护通道", "待换出口", "待换出口", "环境重置待换出口", "待换出口", "待换出口");
+    }
+    if (gateReason === "switch_interrupted") {
+      return s("warn", "空间切换已回退，等待核验", "切换回退", "切换回退", "空间切换已回退", "已秒断", "切换回退");
+    }
   }
   if (!flags.anyClaudeRunning && flags.isGateRunning && flags.gateModeValue !== "open") {
     return s("warn", "已静默暂停 Claude 访问", "等待恢复", "已暂停", "已静默暂停访问", "等待恢复", "已暂停保护");
@@ -374,7 +410,7 @@ export function resolveShieldStatusPresentation(
 
 export function resolveToastTone(message: string | null): ShieldTone {
   return message &&
-    ["失败", "异常", "取消", "仍为", "暂未", "未检测到", "未能", "无法", "尚未", "请先"].some((k) =>
+    ["失败", "异常", "拦截", "中断", "受限", "取消", "仍为", "暂未", "未检测到", "未能", "无法", "尚未", "请先", "冷却", "未通过"].some((k) =>
       message.includes(k),
     )
     ? "warn"

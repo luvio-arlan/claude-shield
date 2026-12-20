@@ -38,25 +38,6 @@ extension ShieldDashboardView {
                             dot: status.dot,
                             palette: palette
                         )
-
-                        if let store = vm.profileStore, let prof = store.activeProfile {
-                            ShieldSpaceSwitcherButton(
-                                active: prof,
-                                profiles: store.profiles,
-                                verifiedAt: spaceTransition.verifiedAt,
-                                isSwitching: spaceTransition.isBusy,
-                                style: .heroPill,
-                                palette: palette,
-                                onSwitch: { target in
-                                    if target.id != prof.id { vm.switchProfile(id: target.id) }
-                                },
-                                onCreateSpace: { beginNewIdentity() },
-                                onManageSpaces: {
-                                    withAnimation(ShieldMotion.snappySpring) { nav.selectedSection = .spaces }
-                                }
-                            )
-                            .help("快速切换或新建身份空间")
-                        }
                     }
 
                     HStack(spacing: 8.5) {
@@ -385,7 +366,7 @@ extension ShieldDashboardView {
     }
 
     private func dashboardTunnelCard(title: String, ip: String, subtitle: String, latency: Int?, ok: Bool, icon: String) -> some View {
-        let dotColor = ok ? safeGreen : dangerRed
+        let dotColor: Color = !ok ? dangerRed : (vm.showsSafe ? safeGreen : warnAmber)
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6.5) {
                 Circle().fill(dotColor).frame(width: 7.5, height: 7.5)
@@ -395,7 +376,7 @@ extension ShieldDashboardView {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let ms = latency {
-                    let lc = ok ? latencyColor(ms) : labelColor
+                    let lc = (ok && vm.showsSafe) ? latencyColor(ms) : labelColor
                     Text(verbatim: "\(ms) ms")
                         .font(ShieldType.monoCaption)
                         .foregroundColor(lc)

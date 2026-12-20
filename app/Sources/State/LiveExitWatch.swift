@@ -109,15 +109,19 @@ extension ShieldViewModel {
     }
 
     var adoptableNewExitIP: String? {
-        guard !showsSafe, !spaceTransitionActive, !isSystemAsleep else { return nil }
+        let mode = gateStatus?.mode ?? snapshot.defenses.gateModeValue
+        guard !showsSafe, !spaceTransitionActive, !isSystemAsleep,
+              !MihomoNodeSwitcher.shared.isSwitching, mode != "paused" else { return nil }
         let exp = snapshot.expected_ip
         guard !exp.isEmpty, exp != "未配置", exp != "检测中..." else { return nil }
         guard snapshot.proxy.reachable, snapshot.tun.reachable,
               !snapshot.proxy.ip.isEmpty, snapshot.proxy.ip != "无法连通",
               snapshot.proxy.ip == snapshot.tun.ip,
               snapshot.proxy.ip != exp,
+              snapshot.exitRegionKnown,
               !snapshot.regionBanned,
-              (!snapshot.claude_edge.reachable || snapshot.claude_edge.ip == snapshot.proxy.ip) else {
+              snapshot.claude_edge.reachable,
+              snapshot.claude_edge.ip == snapshot.proxy.ip else {
             return nil
         }
         return snapshot.proxy.ip
@@ -163,14 +167,21 @@ extension ShieldViewModel {
                 if self.gateStatus?.isOpen == true {
                     self.refresh(force: true, mode: .light, resetPool: true, skipApiOverride: true)
                 } else if !self.spaceTransitionActive {
-                    self.showToast("当前出口尚未与白名单一致，通道保持关闭")
+                    if let secs = self.gateStatus?.cooldown_remaining_secs, secs > 0 {
+                        self.showToast("线路连续波动，防抖冷却中（剩余 \(secs) 秒）")
+                    } else {
+                        self.showToast("当前出口尚未与白名单一致，通道保持关闭")
+                    }
                 }
             }
         }
     }
 
-    func adoptCurrentExitNow(onAdopted: (@MainActor () -> Void)? = nil) {
-        guard !liveExit.adoptPending, !liveExit.manualCheckPending, !isSystemAsleep, !spaceTransitionActive else { return }
+    func adoptCurrentExitNow(onAdopted: (@MainActor (_ ok: Bool, _ message: String?) -> Void)? = nil) {
+        guard !liveExit.adoptPending, !liveExit.manualCheckPending, !isSystemAsleep, !spaceTransitionActive else {
+            onAdopted?(false, nil)
+            return
+        }
         liveExit.adoptPending = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let outcome = RustCoreBridge.adoptCurrentExit()
@@ -181,6 +192,13 @@ extension ShieldViewModel {
                 if let outcome, outcome.ok {
                     self.profileStore = outcome.store
                     self.purity = nil
+                    if let active = outcome.store.activeProfile {
+                        self.snapshot = self.snapshot.replacingIdentity(
+                            expectedIP: active.expected_ip,
+                            proxyPort: active.proxy_port,
+                            targetTZ: active.target_tz
+                        )
+                    }
                     if let freshGate {
                         self.handleGatePush(freshGate)
                     }
@@ -192,9 +210,11 @@ extension ShieldViewModel {
                             self.refreshPurity(silent: true)
                         }
                     }
-                    onAdopted?()
+                    onAdopted?(true, outcome.message)
                 } else {
-                    self.showToast(outcome?.message ?? "采用当前出口失败，请稍后重试")
+                    let msg = outcome?.message ?? "采用当前出口失败，请稍后重试"
+                    self.showToast(msg)
+                    onAdopted?(false, msg)
                 }
             }
         }
@@ -256,15 +276,28 @@ extension ShieldViewModel {
             && result.defenses.isGateRunning && result.defenses.gateModeValue != "paused"
     }
 
+    func flushHiddenGateStatus() {
+        guard let pending = latestHiddenGateStatus else { return }
+        latestHiddenGateStatus = nil
+        if gateStatus != pending { gateStatus = pending }
+    }
+
     func handleGatePush(_ status: ProxyGateStatusModel) {
-        let prev = gateStatus
+        let prev = latestHiddenGateStatus ?? gateStatus
         guard status.canFollow(prev) else { return }
         let modeChanged = prev?.mode != status.mode || prev?.running != status.running
             || prev?.daemon_pid != status.daemon_pid || prev?.upstream_port != status.upstream_port
             || prev?.reason != status.reason
         if modeChanged { gateEpoch &+= 1 }
         let observedChanged = prev?.observed_exit_ip != status.observed_exit_ip
-        if status != prev { gateStatus = status }
+        let cooldownChanged = prev?.cooldown_remaining_secs != status.cooldown_remaining_secs
+        let upstreamFlagChanged = prev?.isUpstreamFailing != status.isUpstreamFailing
+        if isUIVisible || modeChanged || observedChanged || cooldownChanged || upstreamFlagChanged || gateStatus == nil {
+            latestHiddenGateStatus = nil
+            if gateStatus != status { gateStatus = status }
+        } else if status != prev {
+            latestHiddenGateStatus = status
+        }
         if (modeChanged && status.isOpen) || status.mode == "paused" || !status.running {
             if liveExit.verifying {
                 verificationTimeout?.cancel()

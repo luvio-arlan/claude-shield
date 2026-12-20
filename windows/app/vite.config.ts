@@ -40,7 +40,7 @@ export default defineConfig({
           if (id.includes("eventsAnalytics") || id.includes("eventsDeepAnalytics") || id.includes("DashboardEvents")) {
             return "analytics";
           }
-          if (/[\\/]src[\\/]components[\\/]ui[\\/]/.test(id)) {
+          if (/[\\/]src[\\/]components[\\/]ui[\\/]/.test(id) && !id.includes("ErrorBoundary")) {
             return "ui-kit";
           }
           if (/[\\/]src[\\/]types[\\/]/.test(id)) {

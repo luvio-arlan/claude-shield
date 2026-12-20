@@ -244,7 +244,7 @@ export function formatEventTitle(ev: ShieldEvent): string {
       return n ? `自动巡检发现 ${n} 项需要注意` : "自动巡检发现需要注意的问题";
     }
     case "usage_alert":
-      return ev.detail === "burst" ? "检测到高频自动化调用提醒" : "检测到自动化调用 Claude";
+      return ev.detail === "burst" ? "最近一小时用量偏高提醒" : "检测到自动化调用 Claude";
     case "usage_blocked":
       return "已按严格模式停止异常后台调用";
     default:

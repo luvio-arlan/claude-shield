@@ -84,7 +84,7 @@ fn show(app: &AppHandle, label: &str, query: &str) -> tauri::Result<WebviewWindo
             .min_inner_size(1000., 700.)
             .center(),
         "launch-guard" => builder
-            .inner_size(640., 540.)
+            .inner_size(664., 620.)
             .decorations(false)
             .always_on_top(true)
             .center(),
@@ -104,13 +104,20 @@ pub async fn window_open_console(
     app: AppHandle,
     section: Option<String>,
     is_first_run: Option<bool>,
+    check_update: Option<bool>,
 ) -> Reply<()> {
     let sec = section.unwrap_or_else(|| "radar".into());
     let first_run = is_first_run == Some(true);
-    let query = url::form_urlencoded::Serializer::new(String::from("view=console"))
-        .append_pair("section", &sec)
-        .append_pair("firstRun", if first_run { "1" } else { "0" })
-        .finish();
+    let check_now = check_update == Some(true);
+    let query = {
+        let mut ser = url::form_urlencoded::Serializer::new(String::from("view=console"));
+        ser.append_pair("section", &sec)
+            .append_pair("firstRun", if first_run { "1" } else { "0" });
+        if check_now {
+            ser.append_pair("checkUpdate", "1");
+        }
+        ser.finish()
+    };
     blocking(move || {
         let existed = app.get_webview_window("console").is_some();
         let window = show(&app, "console", &query).map_err(err)?;
@@ -122,6 +129,9 @@ pub async fn window_open_console(
                     first_run,
                 },
             );
+            if check_now {
+                let _ = app.emit("check-updates-now", ());
+            }
         }
         Ok(())
     })
@@ -195,7 +205,7 @@ pub fn activate(app: &AppHandle, args: &[String], first: bool) {
         let first_run =
             args.iter().any(|s| s == "--first-run") || (first && !config().is_ip_configured());
         tauri::async_runtime::spawn(async move {
-            if let Err(e) = window_open_console(app, None, Some(first_run)).await {
+            if let Err(e) = window_open_console(app, None, Some(first_run), None).await {
                 eprintln!("{e}")
             }
         });

@@ -27,6 +27,7 @@ final class SpaceTransition: ObservableObject {
     private var fromExpectedIP = ""
     private weak var vm: ShieldViewModel?
     private var hud: NSPanel?
+    private var hudHost: NSHostingView<SpaceTransitionHUD>?
     private var hideTask: Task<Void, Never>?
     private var quietTransitionCount = 0
     private var transitionGeneration: UInt64 = 0
@@ -116,6 +117,7 @@ final class SpaceTransition: ObservableObject {
             // marker: roll back now instead of leaving Claude paused until the next launch.
             phase = .returning
             detail = "没能确认切换状态，正在回到「\(fromName)」"
+            updateHUDLayout()
             Task.detached(priority: .userInitiated) {
                 let back = CoreWorkerClient.shared.spaceSwitchInflight() != nil ? CoreWorkerClient.shared.rollbackSpaceSwitch() : nil
                 await MainActor.run {
@@ -141,6 +143,7 @@ final class SpaceTransition: ObservableObject {
             detail = target?.mihomo_node.map { "已切到节点「\($0)」，正在核验出口 \(target?.expected_ip ?? "")" }
                 ?? "正在核验出口 \(target?.expected_ip ?? "")"
         }
+        updateHUDLayout()
         Task.detached(priority: .userInitiated) {
             let v = CoreWorkerClient.shared.verifySpaceSwitch()
             await MainActor.run { SpaceTransition.shared.afterVerify(v, then: then) }
@@ -161,6 +164,7 @@ final class SpaceTransition: ObservableObject {
         }
         phase = .returning
         detail = "\(why)。正在自动回到「\(fromName)」"
+        updateHUDLayout()
         Task.detached(priority: .userInitiated) {
             let back = CoreWorkerClient.shared.rollbackSpaceSwitch()
             await MainActor.run {
@@ -175,6 +179,7 @@ final class SpaceTransition: ObservableObject {
         let gen = transitionGeneration
         phase = ok ? .succeeded : .failed
         detail = message
+        updateHUDLayout()
         let sameExit = !fromExpectedIP.isEmpty && fromExpectedIP != "未配置" && fromExpectedIP == target?.expected_ip
         if ok && !sameExit { vm?.purity = nil }
         var finished = false
@@ -258,6 +263,7 @@ final class SpaceTransition: ObservableObject {
         hud?.contentView = nil
         hud?.close()
         hud = nil
+        hudHost = nil
         if !isBusy { phase = .idle }
     }
 
@@ -291,7 +297,11 @@ final class SpaceTransition: ObservableObject {
     // MARK: HUD
 
     private func showHUD() {
-        if let hud { hud.orderFrontRegardless(); return }
+        if let hud {
+            updateHUDLayout()
+            hud.orderFrontRegardless()
+            return
+        }
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 250), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
         panel.isFloatingPanel = true
         panel.level = .floating
@@ -307,8 +317,26 @@ final class SpaceTransition: ObservableObject {
         if let screen = NSScreen.main?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: screen.midX - 200, y: screen.midY - 60))
         }
-        panel.orderFrontRegardless()
         hud = panel
+        hudHost = host
+        updateHUDLayout()
+        panel.orderFrontRegardless()
+    }
+
+    private func updateHUDLayout() {
+        guard let hud, let hudHost else { return }
+        hudHost.frame = NSRect(x: 0, y: 0, width: 400, height: 10)
+        hudHost.layoutSubtreeIfNeeded()
+        let h = max(250, ceil(hudHost.fittingSize.height))
+        let oldFrame = hud.frame
+        let newSize = NSSize(width: 400, height: h)
+        if abs(oldFrame.height - h) >= 1 {
+            let midY = oldFrame.midY
+            hud.setContentSize(newSize)
+            hud.contentView?.frame = NSRect(origin: .zero, size: newSize)
+            hud.setFrameOrigin(NSPoint(x: oldFrame.origin.x, y: midY - h * 0.5))
+        }
+        hudHost.frame = NSRect(origin: .zero, size: newSize)
     }
 }
 

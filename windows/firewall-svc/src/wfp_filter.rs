@@ -48,7 +48,14 @@ impl Filter {
         let mut conditions = Vec::new();
         if let Some((ip, prefix)) = rule.network {
             conditions.push(match ip {
-                IpAddr::V4(ip) => Condition::V4(ip.into(), u32::MAX << (32 - prefix)),
+                IpAddr::V4(ip) => {
+                    let mask = if prefix == 0 {
+                        0
+                    } else {
+                        u32::MAX.checked_shl(32u32.saturating_sub(u32::from(prefix))).unwrap_or(0)
+                    };
+                    Condition::V4(ip.into(), mask)
+                }
                 IpAddr::V6(ip) => Condition::V6(ip.octets(), prefix),
             });
         }

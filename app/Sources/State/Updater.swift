@@ -145,13 +145,13 @@ private final class DownloadProgressBridge: NSObject, URLSessionDownloadDelegate
         guard totalBytesExpectedToWrite > 0 else { return }
         let pct = min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
         let now = CFAbsoluteTimeGetCurrent()
-        let shouldEmit: Bool = stateLock.withLock {
+        let emitted: Double? = stateLock.withLock {
             let clamped = max(lastReportedPct, pct)
-            if clamped < 1.0 && (clamped - lastReportedPct < 0.005) && (now - lastReportedAt < 0.05) { return false }
+            if clamped < 1.0 && (clamped - lastReportedPct < 0.005) && (now - lastReportedAt < 0.05) { return nil }
             lastReportedPct = clamped; lastReportedAt = now
-            return true
+            return clamped
         }
-        if shouldEmit { onProgress(pct) }
+        if let emitted { onProgress(emitted) }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -730,7 +730,10 @@ enum GitHubUpdater {
           if [[ -e "$TARGET_APP" || -L "$TARGET_APP" ]]; then
             mv "$TARGET_APP" "$BACKUP_APP" || return 1
           fi
-          if [ ! -e "$TARGET_APP" ] && [ ! -L "$TARGET_APP" ] && mv "$PREPARED/app" "$TARGET_APP"; then return 0; fi
+          if [ ! -e "$TARGET_APP" ] && [ ! -L "$TARGET_APP" ] && mv "$PREPARED/app" "$TARGET_APP"; then
+            rm -rf "$BACKUP_APP" 2>/dev/null || true
+            return 0
+          fi
           if [[ -e "$BACKUP_APP" || -L "$BACKUP_APP" ]]; then
             [[ ! -e "$TARGET_APP" && ! -L "$TARGET_APP" ]] || return 2
             mv "$BACKUP_APP" "$TARGET_APP" || return 2
@@ -749,12 +752,10 @@ enum GitHubUpdater {
         end run
         APPLESCRIPT
         }
-        USED_ELEVATE=0
         if replace_direct "$NEW_APP" "$TARGET_APP" "$BACKUP_APP" 2>/dev/null; then
           :
         else
           status=$?
-          USED_ELEVATE=1
           REPLACE_COMMAND="$(declare -f replace_direct)"$'\\n''export PATH=/usr/bin:/bin; replace_direct "$@"'
           if [[ "$status" != 1 ]] || ! elevate "$REPLACE_COMMAND" "$NEW_APP" "$TARGET_APP" "$BACKUP_APP"; then
             [[ ! -d "$TARGET_APP" ]] || open -n "$TARGET_APP" --args --radar-only || true
@@ -779,9 +780,6 @@ enum GitHubUpdater {
 
         open -n "$TARGET_APP" --args --radar-only || exit 1
         rm -rf "$BACKUP_APP" 2>/dev/null || true
-        if [[ "$USED_ELEVATE" == "1" && ( -e "$BACKUP_APP" || -L "$BACKUP_APP" ) ]]; then
-          elevate 'rm -rf "$1"' "$BACKUP_APP" 2>/dev/null || true
-        fi
         """
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)

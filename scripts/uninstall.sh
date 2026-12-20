@@ -26,6 +26,7 @@ else
       rm -f "${plist}"
     fi
   done
+  killall claude-shield-core 2>/dev/null || true
   if [[ -d "$HOME/.local/apps/Claude.app" && ! -d "/Applications/Claude.app" ]]; then
     chflags nohidden "$HOME/.local/apps" "$HOME/.local/apps/Claude.app" 2>/dev/null || true
     mv "$HOME/.local/apps/Claude.app" "/Applications/Claude.app"

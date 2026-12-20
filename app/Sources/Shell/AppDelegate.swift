@@ -350,6 +350,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             )
             return
         }
+        if viewModel.gateUnavailable && snap.isSafe && viewModel.networkPhase == .steady && !viewModel.liveExit.verifying {
+            let checking = viewModel.gateStatus == nil
+            let text = checking ? "正在连接…" : "防护未连接"
+            updateStatusButton(
+                state: checking ? .loading : .alert, text: text, baseKey: "gate-unavailable", latencyMs: nil,
+                hover: hoverModel(tone: .warn, badge: text, detail: text, summary: text)
+            )
+            return
+        }
         if viewModel.liveExit.verifying && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
             let msg = "检测到代理线路变化，已先暂停 Claude 访问，正在核验新出口…"
             updateStatusButton(
@@ -385,8 +394,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
         if viewModel.isGateClosedByStatus && !snap.regionBanned && !snap.desktopUnprotected && !snap.hasUnprotectedCLI {
-            let copy = ShieldStatusPresentation.gateReasonCopy(viewModel.gateStatus?.reason)
             let isPaused = (viewModel.gateStatus?.mode ?? snap.defenses.gateModeValue) == "paused"
+            if !isPaused, let secs = viewModel.gateStatus?.cooldown_remaining_secs, secs > 0 {
+                let msg = "线路短时连续波动，防抖冷却剩余 \(secs) 秒后自动放行"
+                updateStatusButton(
+                    state: .loading,
+                    text: "冷却 \(secs)s",
+                    baseKey: "cooldown-gate",
+                    latencyMs: nil,
+                    hover: hoverModel(tone: .warn, badge: "冷却中", detail: msg, summary: msg)
+                )
+                return
+            }
+            let copy = ShieldStatusPresentation.gateReasonCopy(viewModel.gateStatus?.reason)
             let observed = viewModel.effectiveObservedDriftIP.map { "（实际 \($0)）" } ?? ""
             let msg = isPaused
                 ? "已静默暂停 Claude 访问；确认节点后即可恢复"
@@ -398,15 +418,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 baseKey: isPaused ? "paused-gate" : "cut-\(viewModel.gateStatus?.reason ?? "gate")",
                 latencyMs: nil,
                 hover: hoverModel(tone: urgent ? .danger : .warn, badge: isPaused ? "已暂停" : "已断开", showDot: !isPaused, detail: msg, summary: msg)
-            )
-            return
-        }
-        if viewModel.gateUnavailable && snap.isSafe {
-            let checking = viewModel.gateStatus == nil
-            let text = checking ? "正在连接…" : "防护未连接"
-            updateStatusButton(
-                state: checking ? .loading : .alert, text: text, baseKey: "gate-unavailable", latencyMs: nil,
-                hover: hoverModel(tone: .warn, badge: text, detail: text, summary: text)
             )
             return
         }
@@ -425,7 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 let jit = snap.api_latency.jitter_ms.map { " · 抖动 ±\($0)ms" } ?? ""
                 tipParts.append("Claude API 延迟 \(api)ms\(p95)\(jit)")
             }
-            if let p = purity {
+            if let p = freshP {
                 tipParts.append("IP 纯净度 \(p.purity_score) 分（\(p.grade) 级）")
             }
             updateStatusButton(

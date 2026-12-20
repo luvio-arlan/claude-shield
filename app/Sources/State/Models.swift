@@ -195,47 +195,19 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
     }
 
     static let initial = TelemetrySnapshot(
-        expected_ip: "检测中...",
-        proxy_port: 7897,
-        target_tz: "America/Los_Angeles",
-        region_short: "LA",
-        region_full: "Los Angeles",
+        expected_ip: "检测中...", proxy_port: 7897, target_tz: "America/Los_Angeles",
+        region_short: "LA", region_full: "Los Angeles",
         proxy: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
         tun: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
         claude_edge: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
-        api_latency: ApiLatencyModel(
-            warm_rtt_ms: nil,
-            cold_connect_ms: nil,
-            jitter_ms: nil,
-            status_code: nil,
-            p95_rtt_ms: nil,
-            sample_age_secs: nil,
-            recent_rtts: nil,
-            grade: nil
-        ),
+        api_latency: ApiLatencyModel(warm_rtt_ms: nil, cold_connect_ms: nil, jitter_ms: nil, status_code: nil, p95_rtt_ms: nil, sample_age_secs: nil, recent_rtts: nil, grade: nil),
         defenses: LocalDefenseModel(
-            oauth_locked: false,
-            original_hidden: false,
-            original_app_exposed: false,
-            hide_original_enabled: true,
-            sandbox_enabled: false,
-            telemetry_disabled: false,
-            desktop_pid: nil,
-            desktop_pids: [],
-            desktop_proxy_bound: true,
-            desktop_bypass_locked: true,
-            desktop_quic_disabled: true,
-            desktop_webrtc_locked: true,
-            active_cli_pids: [],
-            unprotected_cli_pids: [],
-            unprotected_cli_details: [],
-            cli_ready: false,
-            login_item_enabled: false,
-            daily_patrol_enabled: false,
-            gate_running: false,
-            gate_mode: "stopped",
-            pf_guard_configured: false,
-            usage: nil
+            oauth_locked: false, original_hidden: false, original_app_exposed: false, hide_original_enabled: true,
+            sandbox_enabled: false, telemetry_disabled: false, desktop_pid: nil, desktop_pids: [],
+            desktop_proxy_bound: true, desktop_bypass_locked: true, desktop_quic_disabled: true, desktop_webrtc_locked: true,
+            active_cli_pids: [], unprotected_cli_pids: [], unprotected_cli_details: [], cli_ready: false,
+            login_item_enabled: false, daily_patrol_enabled: false, gate_running: false, gate_mode: "stopped",
+            pf_guard_configured: false, usage: nil
         ),
         checked_at: "--:--:--"
     )
@@ -506,6 +478,7 @@ struct ProxyGateStatusModel: Codable, Sendable, Equatable {
     let upstream_failing: Bool?
     let core_version: String?
     let observed_exit_ip: String?
+    let cooldown_remaining_secs: UInt32?
     var isOpen: Bool { running && mode == "open" }
     var isClosedByGate: Bool { running && mode != "open" }
     var isUpstreamFailing: Bool { upstream_failing ?? false }

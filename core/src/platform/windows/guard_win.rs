@@ -251,7 +251,11 @@ fn restore_desktop_window(pid: u32) -> bool {
         if search.window.is_null() {
             return false;
         }
-        ShowWindow(search.window, SW_RESTORE);
+        if IsIconic(search.window) != 0 {
+            ShowWindow(search.window, SW_RESTORE);
+        } else {
+            ShowWindow(search.window, SW_SHOW);
+        }
         SetForegroundWindow(search.window) != 0
     }
 }

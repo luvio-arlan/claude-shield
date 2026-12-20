@@ -3,6 +3,7 @@ pub mod detect_win;
 pub mod fs_win;
 pub mod ipc_win;
 pub mod mihomo_win;
+pub mod net_watch_win;
 pub mod proc_win;
 pub mod purify_win;
 pub mod setup_win;

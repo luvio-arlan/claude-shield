@@ -54,10 +54,10 @@ impl GateVerifierConfig {
     }
 
     pub fn fresh_config(&self) -> ShieldConfig {
-        ShieldConfig::from_home(self.home_dir.clone())
+        ShieldConfig::from_home_cached(self.home_dir.clone())
     }
 
-    fn snapshot_utun(&self) -> BTreeMap<String, Vec<Ipv4Addr>> {
+    pub(crate) fn snapshot_utun(&self) -> BTreeMap<String, Vec<Ipv4Addr>> {
         if let Some(ref f) = self.utun_override {
             f()
         } else {
@@ -65,11 +65,12 @@ impl GateVerifierConfig {
         }
     }
 
-    fn snapshot_topology(&self) -> BTreeMap<String, Vec<Ipv4Addr>> {
+    pub(crate) fn snapshot_interfaces(&self) -> (BTreeMap<String, Vec<Ipv4Addr>>, BTreeMap<String, Vec<Ipv4Addr>>) {
         if let Some(ref f) = self.utun_override {
-            f()
+            let u = f();
+            (u.clone(), u)
         } else {
-            crate::pcb_watch::snapshot_network_topology_ipv4()
+            crate::pcb_watch::snapshot_interfaces_ipv4()
         }
     }
 }
@@ -271,18 +272,17 @@ pub fn spawn_post_trip_audit(
         let (_, upstream_port, _) = rt.fast_control();
         let verifier = rt.verifier();
         let (expected_ip, backend, observed) = if let Some(v) = verifier {
-            let cfg = v.fresh_config();
-            let expected = cfg.is_ip_configured().then_some(cfg.expected_ip.clone());
-            let prof = active_profile(&cfg);
-            let bg = prof.mihomo_group;
-            let ctl_ov = v.mihomo_override.clone();
-            let cfg_snap = cfg.clone();
-            let backend = tokio::task::spawn_blocking(move || {
-                let m = bound_control_state(&cfg_snap, bg.as_deref(), ctl_ov.as_ref(), false);
-                capture_backend_snapshot(upstream_port, m.as_ref(), bg.as_deref()).0
+            let v_snap = Arc::clone(&v);
+            let (expected, backend) = tokio::task::spawn_blocking(move || {
+                let cfg = v_snap.fresh_config();
+                let expected = cfg.is_ip_configured().then_some(cfg.expected_ip.clone());
+                let bg = active_profile(&cfg).mihomo_group;
+                let m = bound_control_state(&cfg, bg.as_deref(), v_snap.mihomo_override.as_ref(), false);
+                let b = capture_backend_snapshot(upstream_port, m.as_ref(), bg.as_deref()).0;
+                (expected, Some(b))
             })
             .await
-            .ok();
+            .unwrap_or((None, None));
             let is_sleep = raw_reason.as_deref() == Some("system_sleep");
             let observed = if provided_observed_ip.is_some() || is_sleep {
                 provided_observed_ip
@@ -371,8 +371,7 @@ async fn sample_supervisor_state(verifier: &Arc<GateVerifierConfig>, upstream_po
         let bg_snap = active_profile(&cfg_snap).mihomo_group;
         let expected_ip = (cfg_snap.is_ip_configured() && cfg_snap.proxy_port == upstream_port)
             .then_some(cfg_snap.expected_ip.clone());
-        let utun = v_utun.snapshot_utun();
-        let topology = v_utun.snapshot_topology();
+        let (utun, topology) = v_utun.snapshot_interfaces();
         let m = bound_control_state(&cfg_snap, bg_snap.as_deref(), ctl_override.as_ref(), active_tunnels > 0);
         let (backend, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
         SupervisorSample { bound_group: bg_snap, expected_ip, utun, topology, mihomo: m, backend, listener }

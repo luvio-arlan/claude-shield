@@ -210,7 +210,7 @@ def _check_split_egress_and_backend_errors(probe_rs: str, errors: list[str]) -> 
     v8_ok = (
         has_all(pcb_rs, "net.inet.tcp.pcblist_n", "fn snapshot_network_topology_ipv4(")
         and has_all(sen_rs, "struct UpstreamAnomalyTracker", "struct FlapGuard", "struct SentinelProbePool", "DIRECT_SAFE_TRACE_URL")
-        and has_all(sup_code, "snapshot_topology()", "SentinelVerdict::Trip", "auto_reopen_cooldown_remaining()", "DIRECT_SAFE_TRACE_URL")
+        and has_all(sup_code, "snapshot_interfaces()", "SentinelVerdict::Trip", "auto_reopen_cooldown_remaining()", "DIRECT_SAFE_TRACE_URL")
     )
     if not v8_ok:
         errors.append(fail(

@@ -415,7 +415,7 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         }
     }
 
-    func visibleItems(isPrivate: Bool) -> [AegisDownloadRecord] { isPrivate ? items : items.filter { !privateDownloadIDs.contains($0.id) } }
+    func visibleItems(isPrivate: Bool) -> [AegisDownloadRecord] { items.filter { privateDownloadIDs.contains($0.id) == isPrivate } }
     func activeCount(isPrivate: Bool = false) -> Int { visibleItems(isPrivate: isPrivate).filter(\.isActive).count }
     func cancelDownloads(for host: AegisTabHost) {
         let targetID = ObjectIdentifier(host)
@@ -501,9 +501,14 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
         scheduleSave()
     }
 
-    func clearHistory() {
+    func clearHistory(isPrivate: Bool = false) {
+        if isPrivate {
+            items.removeAll { !$0.isActive && privateDownloadIDs.contains($0.id) }
+            privateDownloadIDs.subtract(Set(items.map(\.id)).symmetricDifference(privateDownloadIDs).filter { id in !items.contains(where: { $0.id == id }) })
+            return
+        }
         if !isLoaded { clearedBeforeLoad = true }
-        items.removeAll { !$0.isActive }
+        items.removeAll { !$0.isActive && !privateDownloadIDs.contains($0.id) }
         hasUnreadCompletion = false
         scheduleSave()
     }
@@ -718,22 +723,13 @@ final class AegisDownloads: NSObject, ObservableObject, WKDownloadDelegate {
             return reqURL?.absoluteString
         }()
         let record = AegisDownloadRecord(
-            id: id,
-            filename: dst.lastPathComponent,
-            destinationPath: dst.path,
-            sourceURL: srcString,
+            id: id, filename: dst.lastPathComponent, destinationPath: dst.path, sourceURL: srcString,
             sourceHost: Self.resolveSourceHost(url: reqURL, fallback: sourceHostFallbacks[key]),
-            totalBytes: expected,
-            receivedBytes: 0,
-            status: .inProgress,
-            errorMessage: nil,
-            startedAt: Date(),
-            finishedAt: nil
+            totalBytes: expected, receivedBytes: 0, status: .inProgress,
+            errorMessage: nil, startedAt: Date(), finishedAt: nil
         )
         items.insert(record, at: 0)
-        if items.count > 100 {
-            items.removeLast(items.count - 100)
-        }
+        if items.count > 100 { items.removeLast(items.count - 100) }
         observeProgress(for: download, id: id)
         scheduleSave()
         completionHandler(dst)

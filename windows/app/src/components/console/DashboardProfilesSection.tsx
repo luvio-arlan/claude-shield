@@ -1,7 +1,6 @@
 import { type ReactNode, useState } from "react";
 import {
   ArrowRightCircle,
-  CheckCircle2,
   GitBranch,
   Globe,
   Layers,
@@ -18,10 +17,10 @@ import { cityFromTimezone, computeTelemetryFlags } from "@/types/helpers";
 import { SpaceGlyph } from "@/components/ui/AegisEmblem";
 import {
   ShieldCard,
-  ShieldChip,
   ShieldEmptyState,
   ShieldPrimaryButton,
   ShieldSecondaryButton,
+  ShieldTitleBadge,
   SpaceDeleteConfirmBanner,
 } from "@/components/ui/ShieldPrimitives";
 import { profileColorVar } from "@/components/ui/toneStyles";
@@ -47,7 +46,7 @@ function SpaceIconBtn({
       title={title}
       aria-label={ariaLabel}
       onClick={onClick}
-      className={`flex cursor-pointer items-center justify-center rounded-[10px] border ${large ? "h-[34px] w-[34px]" : "h-8 w-8"}`}
+      className={`shield-interactive-card flex cursor-pointer items-center justify-center rounded-[10px] border ${large ? "h-[34px] w-[34px]" : "h-8 w-8"}`}
       style={{
         background: "var(--card-surface)",
         borderColor: "var(--card-border)",
@@ -78,7 +77,7 @@ export function DashboardProfilesSection({
     const peers = profiles.filter((peer) => peer.id !== profile.id && peer.expected_ip === profile.expected_ip);
     return peers.length > 0 && (
       <span title={`与「${peers.map((peer) => peer.name).join("、")}」共用出口 IP。登录与容器互相隔离，切换时自动关闭旧空间进程，避免并发。`}>
-        <ShieldChip text="共用出口" tone="info" />
+        <ShieldTitleBadge text="共用出口" tone="warn" dot={false} />
       </span>
     );
   };
@@ -100,7 +99,7 @@ export function DashboardProfilesSection({
                   <h2 className="truncate text-[17px] font-semibold" style={{ color: "var(--ink-primary)" }}>
                     {active.name}
                   </h2>
-                  <ShieldChip text="当前使用" icon={<CheckCircle2 className="h-3 w-3" />} tone="good" />
+                  <ShieldTitleBadge text={flags.isSafe ? "当前使用" : "当前空间"} tone={flags.isSafe ? "good" : "warn"} />
                   {sharedExitChip(active)}
                 </div>
 
@@ -199,7 +198,7 @@ export function DashboardProfilesSection({
                 const busy = shield.isSwitchingSpace && shield.switchingTargetId === prof.id;
                 const vText = formatVerifiedAgo(shield.verifiedAtMap[prof.id], true);
                 return (
-                  <div key={prof.id} className="flex flex-wrap items-center gap-3.5 px-4.5 py-3.5">
+                  <div key={prof.id} className="shield-interactive-row flex flex-wrap items-center gap-3.5 px-4.5 py-3.5">
                     <SpaceGlyph colorToken={prof.color} name={prof.name} isPrimary={prof.is_primary} size={42} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">

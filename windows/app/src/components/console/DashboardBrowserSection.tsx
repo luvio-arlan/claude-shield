@@ -1,15 +1,15 @@
-import { AlertTriangle, ExternalLink, Globe, Layers, RefreshCw, Shield, ShieldOff, UserSquare2, Zap } from "lucide-react";
+import { AlertTriangle, ExternalLink, Globe, Layers, RefreshCw, ShieldOff, UserSquare2, Zap } from "lucide-react";
 import { useShield } from "@/state/useShield";
 import { type ShieldTone } from "@/types/core";
 import { cityFromTimezone, formatProxyModeName } from "@/types/helpers";
 import { AEGIS_SLOGAN, AegisEmblem } from "@/components/ui/AegisEmblem";
 import {
   ShieldCard,
-  ShieldChip,
   ShieldPrimaryButton,
   ShieldSecondaryButton,
   ShieldStatusLine,
   ShieldSwitch,
+  ShieldTitleBadge,
 } from "@/components/ui/ShieldPrimitives";
 
 export function DashboardBrowserSection() {
@@ -82,7 +82,7 @@ export function DashboardBrowserSection() {
               <h2 className="text-[20px] font-bold" style={{ color: "var(--ink-primary)" }}>
                 Aegis 浏览器
               </h2>
-              <ShieldChip text={profileName} tone="neutral" />
+              <ShieldTitleBadge text={profileName} tone="neutral" dot={false} />
             </div>
             <p className="text-[14px]" style={{ color: "var(--label-color)" }}>
               {AEGIS_SLOGAN}
@@ -122,7 +122,7 @@ export function DashboardBrowserSection() {
               <span className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
                 {isDirect ? "请切为全局模式" : "建议切为全局模式"}
               </span>
-              <ShieldChip text={`当前：${formatProxyModeName(aegis.proxy_mode)}`} tone={isDirect ? "warn" : "neutral"} />
+              <ShieldTitleBadge text={`当前：${formatProxyModeName(aegis.proxy_mode)}`} tone={isDirect ? "warn" : "neutral"} dot={false} />
             </div>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--label-color)" }}>
               {isDirect ? "直连会绕过纯净节点，切换后恢复全流量保护" : "防止 Google、Microsoft 登录及网页分流串区"}
@@ -201,7 +201,7 @@ export function DashboardBrowserSection() {
               <span className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
                 Claude 登录自动在 Aegis 中打开
               </span>
-              {oauthOn && <ShieldChip text="已生效" icon={<Shield className="h-3 w-3" />} tone="good" />}
+              {oauthOn && <ShieldTitleBadge text="已生效" tone="good" />}
             </div>
             <p className="text-[12px]" style={{ color: "var(--label-color)" }}>
               {oauthOn

@@ -42,7 +42,12 @@ struct ShieldStatusPresentation: Equatable {
         case "exit_verifying", "network_unverified", "boot_unverified": return ("正在核验出口", "核验出口…", false)
         case "upstream_wave_drop": return ("代理连接重连", "代理重连", false)
         case "backend_restart": return ("代理已重启", "代理重启", false)
-        case "network_changed", "utun_changed", "tun_lost": return ("网络路由变化", "路由变化", false)
+        case "network_changed", "utun_changed", "tun_lost", "route_changed": return ("网络路由变化", "路由变化", false)
+        case "system_sleep": return ("休眠断网保护", "休眠保护", false)
+        case "space_purify_done": return ("环境重置待换出口", "待换出口", false)
+        case "switch_interrupted": return ("空间切换已回退", "切换回退", false)
+        case "aegis_exit_check", "unknown_exit": return ("出口校验未通过", "校验未过", true)
+        case "self_test_failed": return ("浏览器自检拦截", "自检拦截", true)
         case "direct_mode": return ("代理直连已拦", "直连已拦", true)
         case "offline", "upstream_down": return ("代理暂不可达", "代理断开", false)
         default: return ("已秒断保护", "已暂停保护", false)
@@ -69,25 +74,23 @@ extension ShieldViewModel {
                 badge: "正常", dot: true
             )
         }
-        if isGateClosedByStatus && !snapshot.regionBanned && !snapshot.desktopUnprotected && !snapshot.hasUnprotectedCLI && !liveExit.verifying {
-            let copy = ShieldStatusPresentation.gateReasonCopy(gateStatus?.reason)
-            let isPaused = (gateStatus?.mode ?? snapshot.defenses.gateModeValue) == "paused"
-            let urgent = copy.isDrift || (snapshot.anyClaudeRunning && !isPaused)
-            return ShieldStatusPresentation(
-                tone: urgent ? .danger : .warn,
-                title: isPaused ? "已静默暂停访问" : copy.title,
-                heroTitle: isPaused ? "已静默暂停 Claude 访问" : "\(copy.title)，已保护通道",
-                badge: isPaused ? "已暂停" : "已秒断",
-                dot: !isPaused
-            )
-        }
-        if isShowingCalmNetworkTransition {
+        let currentGateMode = gateStatus?.mode ?? snapshot.defenses.gateModeValue
+        if isShowingCalmNetworkTransition && !snapshot.regionBanned && currentGateMode != "paused" {
             if isRetryingTransientProbe && networkPhase == .steady && !liveExit.verifying {
                 return ShieldStatusPresentation(
                     tone: .info,
                     title: "正在复测出口",
                     heroTitle: "正在复测出口",
                     badge: "复测中",
+                    dot: true
+                )
+            }
+            if liveExit.verifying {
+                return ShieldStatusPresentation(
+                    tone: .info,
+                    title: "正在核验出口",
+                    heroTitle: "正在核验新出口",
+                    badge: "核验中",
                     dot: true
                 )
             }
@@ -98,6 +101,27 @@ extension ShieldViewModel {
                 heroTitle: offline ? "等待网络连接" : "正在适应新网络",
                 badge: offline ? "未联网" : "重连中",
                 dot: true
+            )
+        }
+        if isGateClosedByStatus && !snapshot.regionBanned && !snapshot.desktopUnprotected && !snapshot.hasUnprotectedCLI && !liveExit.verifying {
+            let isPaused = currentGateMode == "paused"
+            if !isPaused, let secs = gateStatus?.cooldown_remaining_secs, secs > 0 {
+                return ShieldStatusPresentation(
+                    tone: .warn,
+                    title: "防抖冷却中（\(secs)s）",
+                    heroTitle: "线路波动防抖冷却中（剩余 \(secs)s）",
+                    badge: "冷却中",
+                    dot: true
+                )
+            }
+            let copy = ShieldStatusPresentation.gateReasonCopy(gateStatus?.reason)
+            let urgent = copy.isDrift || (snapshot.anyClaudeRunning && !isPaused)
+            return ShieldStatusPresentation(
+                tone: urgent ? .danger : .warn,
+                title: isPaused ? "已静默暂停访问" : copy.title,
+                heroTitle: isPaused ? "已静默暂停 Claude 访问" : "\(copy.title)，已保护通道",
+                badge: isPaused ? "已暂停" : "已秒断",
+                dot: !isPaused
             )
         }
         if snapshot.regionBanned {
@@ -412,11 +436,11 @@ enum ShieldBrandGraphics {
                 showSpark = false
             case .info:
                 ulColor = isDark
-                    ? CGColor(srgbRed: 0.320, green: 0.805, blue: 0.640, alpha: 1.0)
-                    : CGColor(srgbRed: 0.110, green: 0.515, blue: 0.410, alpha: 1.0)
+                    ? CGColor(srgbRed: 0.560, green: 0.750, blue: 0.920, alpha: 1.0)
+                    : CGColor(srgbRed: 0.220, green: 0.390, blue: 0.570, alpha: 1.0)
                 lrColor = isDark
-                    ? CGColor(srgbRed: 0.220, green: 0.645, blue: 0.500, alpha: 1.0)
-                    : CGColor(srgbRed: 0.080, green: 0.395, blue: 0.315, alpha: 1.0)
+                    ? CGColor(srgbRed: 0.400, green: 0.580, blue: 0.760, alpha: 1.0)
+                    : CGColor(srgbRed: 0.160, green: 0.300, blue: 0.460, alpha: 1.0)
                 sparkTint = ulColor
                 showSpark = true
             case .danger, .good, .neutral:

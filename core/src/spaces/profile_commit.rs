@@ -99,20 +99,16 @@ pub(super) fn apply(
     target: &IdentityProfile,
     network: bool,
 ) -> Result<(), String> {
-    publish(cfg, store, target, network, |path, bytes| {
+    if let Err(e) = publish(cfg, store, target, network, |path, bytes| {
         write_atomic(path, bytes, 0o600)
-    })
-    .map(|()| {
-        ShieldConfig::invalidate_cache();
-        if network {
-            let mut fresh = cfg.clone();
-            fresh.expected_ip = target.expected_ip.clone();
-            fresh.proxy_port = target.proxy_port;
-            fresh.target_tz = target.target_tz.clone();
-            crate::exit_lease::invalidate_verified_exit_lease(&fresh);
-        }
-    })
-    .map_err(|e| format!("无法保存身份空间：{e}"))
+    }) {
+        return Err(format!("无法保存身份空间：{e}"));
+    }
+    ShieldConfig::invalidate_cache();
+    if network {
+        crate::exit_lease::invalidate_verified_exit_lease(cfg);
+    }
+    Ok(())
 }
 
 fn publish(

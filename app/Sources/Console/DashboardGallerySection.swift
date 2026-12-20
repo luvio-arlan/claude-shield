@@ -46,16 +46,10 @@ struct DashboardGallerySection: View {
         .onAppear {
             if !store.hasLoaded { store.refreshTimeline() }
             keyMonitor.isBlocked = isModalBlocked
-            keyMonitor.start(
-                onStep: { delta in
-                    let next = (activeLevel + (delta < 0 ? 7 : 9)) % 9 + 1
-                    selectCard(next)
-                },
-                onFlip: {
-                    ShieldSoundEngine.shared.play(.softTap)
-                    isFlipped.value.toggle()
-                }
-            )
+            keyMonitor.start { delta in
+                let next = (activeLevel + (delta < 0 ? 7 : 9)) % 9 + 1
+                selectCard(next)
+            }
         }
         .onChange(of: isModalBlocked) { blocked in
             keyMonitor.isBlocked = blocked
@@ -583,12 +577,10 @@ private struct GalleryRealmThumb: View {
 private final class GalleryArrowKeyMonitor: ObservableObject {
     private var token: Any?
     private var onStep: ((Int) -> Void)?
-    private var onFlip: (() -> Void)?
     var isBlocked = false
 
-    func start(onStep: @escaping (Int) -> Void, onFlip: @escaping () -> Void) {
+    func start(onStep: @escaping (Int) -> Void) {
         self.onStep = onStep
-        self.onFlip = onFlip
         guard token == nil, !ShieldSnapshot.isRendering else { return }
         token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, !self.isBlocked else { return event }
@@ -606,22 +598,12 @@ private final class GalleryArrowKeyMonitor: ObservableObject {
                 }
                 return nil
             }
-            if event.keyCode == 49 {
-                if let responder = win.firstResponder, responder is NSControl {
-                    return event
-                }
-                Task { @MainActor [weak self] in
-                    self?.onFlip?()
-                }
-                return nil
-            }
             return event
         }
     }
 
     func stop() {
         onStep = nil
-        onFlip = nil
         if let token {
             NSEvent.removeMonitor(token)
             self.token = nil

@@ -36,4 +36,13 @@ extension TelemetrySnapshot {
             gate_running: running, gate_mode: mode, pf_guard_configured: d.pf_guard_configured, usage: d.usage
         ))
     }
+
+    func replacingIdentity(expectedIP: String, proxyPort: Int, targetTZ: String) -> TelemetrySnapshot {
+        TelemetrySnapshot(
+            expected_ip: expectedIP, proxy_port: proxyPort, target_tz: targetTZ,
+            region_short: region_short, region_full: region_full,
+            proxy: proxy, tun: tun, claude_edge: claude_edge, api_latency: api_latency,
+            defenses: defenses, checked_at: checked_at
+        )
+    }
 }

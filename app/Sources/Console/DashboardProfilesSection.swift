@@ -70,8 +70,8 @@ extension ShieldDashboardView {
                                 .lineLimit(1)
 
                             ShieldTitleBadge(
-                                text: "当前使用",
-                                tone: .good,
+                                text: vm.showsSafe ? "当前使用" : "当前空间",
+                                tone: vm.showsSafe ? .good : (vm.statusPresentation.tone == .danger ? .danger : .warn),
                                 palette: palette
                             )
 
@@ -232,8 +232,9 @@ extension ShieldDashboardView {
     private func otherSpaceRow(_ prof: IdentityProfileModel) -> some View {
         let busy = spaceTransition.isBusy && spaceTransition.target?.id == prof.id
         let sharedPeers = sharedExitPeers(for: prof)
-        return HStack(spacing: 14) {
-            SpaceGlyph(colorToken: prof.color, name: prof.name, isPrimary: prof.is_primary, size: 42)
+        return OtherSpaceInteractiveRow(palette: palette) {
+            HStack(spacing: 14) {
+                SpaceGlyph(colorToken: prof.color, name: prof.name, isPrimary: prof.is_primary, size: 42)
 
             VStack(alignment: .leading, spacing: 3.5) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -319,9 +320,10 @@ extension ShieldDashboardView {
 
                 spaceOverflowMenu(prof, active: false)
             }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
     }
 
     private func spaceOverflowMenu(_ prof: IdentityProfileModel, active: Bool) -> some View {
@@ -477,5 +479,17 @@ private struct SpaceIconButton: View {
         .buttonStyle(ShieldTonalPressStyle())
         .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
         .help(helpText)
+    }
+}
+
+private struct OtherSpaceInteractiveRow<Content: View>: View {
+    let palette: ShieldPalette
+    @ViewBuilder let content: () -> Content
+    @StateObject private var hover = LocalState(false)
+
+    var body: some View {
+        content()
+            .background(hover.value ? (palette.isDark ? Color.white.opacity(0.032) : Color.black.opacity(0.022)) : Color.clear)
+            .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
     }
 }

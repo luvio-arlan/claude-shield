@@ -60,7 +60,31 @@
   background: var(--card-surface);
   border: 1px solid var(--card-border);
   border-radius: var(--radius-card);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-top-highlight), var(--card-shadow);
+  transition: border-color var(--motion-hover) ease-out, box-shadow var(--motion-hover) ease-out;
+}
+
+.shield-interactive-card {
+  box-shadow: var(--card-top-highlight), var(--card-shadow);
+  transition: background var(--motion-hover) ease-out, border-color var(--motion-hover) ease-out, box-shadow var(--motion-hover) ease-out, transform var(--motion-fast) ease-out;
+}
+
+.shield-interactive-card:hover:not(:disabled) {
+  background: var(--card-surface-hover);
+  border-color: var(--border-hover);
+  box-shadow: var(--card-top-highlight), var(--card-shadow-elevated);
+}
+
+.shield-interactive-card:active:not(:disabled) {
+  transform: scale(0.988);
+}
+
+.shield-interactive-row {
+  transition: background var(--motion-hover) ease-out;
+}
+
+.shield-interactive-row:hover:not(:disabled) {
+  background: var(--recessed-tray);
 }
 
 .shield-subcard {

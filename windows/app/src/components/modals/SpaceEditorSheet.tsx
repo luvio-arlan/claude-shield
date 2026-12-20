@@ -186,7 +186,7 @@ export function SpaceEditorSheet({
       !hasMihomo &&
       (Boolean(measured?.ok && measured.proxy_port === parsedPort) || parsedPort !== editing?.proxy_port) &&
       Boolean(editing?.mihomo_node || editing?.mihomo_group);
-    const clearOpt = editing?.mihomo_node ? "" : null;
+    const clearOpt = editing?.mihomo_node || editing?.mihomo_group ? "" : null;
     const out = await shield.upsertProfile({
       id: editing?.id ?? null,
       name: trimmedName,

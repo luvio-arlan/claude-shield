@@ -12,8 +12,10 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     private var sessionSaveTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
     private var radarEnsured = false
+    private var purgeDrained = false
     private var sessionRestoreStarted = false
     private var sessionRestored = false
+    private var inboxReady = false
     private var inboxDrainInFlight = false
     private var inboxDrainPending = false
 
@@ -66,20 +68,17 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
                     self.radarEnsured = true
                     AegisShell.ensureShieldRadarRunning()
                 }
-                if !self.sessionRestoreStarted {
-                    self.sessionRestoreStarted = true
-                    if launchPrivate {
-                        self.sessionRestored = true
-                    } else {
-                        let pid = rt.identity.profile_id
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            await self.restoreProfileSession(profileID: pid)
-                            self.sessionRestored = true
-                            self.openInboxURLs()
-                        }
-                    }
+                if !self.purgeDrained {
+                    self.purgeDrained = true
                     AegisPurge.drainPendingQueue(excluding: rt.identity.store_uuid)
+                }
+                if launchPrivate {
+                    if !self.inboxReady {
+                        self.inboxReady = true
+                        self.openInboxURLs()
+                    }
+                } else if !self.sessionRestoreStarted {
+                    self.beginNormalSessionRestore(profileID: rt.identity.profile_id)
                 }
             }
             .store(in: &cancellables)
@@ -88,14 +87,26 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func beginNormalSessionRestore(profileID: String) {
+        guard !sessionRestoreStarted else { return }
+        sessionRestoreStarted = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.restoreProfileSession(profileID: profileID)
+            self.sessionRestored = true
+            self.inboxReady = true
+            self.openInboxURLs()
+        }
+    }
+
     private func restoreProfileSession(profileID: String) async {
         let restored = await Task.detached(priority: .userInitiated) {
             AegisSession.load(profileID: profileID)
         }.value
         guard !restored.isEmpty else { return }
-        if controllers.count == 1,
-           let first = controllers.first,
-           !first.model.isPrivate,
+        let normalControllers = controllers.filter { !$0.model.isPrivate }
+        if normalControllers.count == 1,
+           let first = normalControllers.first,
            first.model.tabs.count == 1,
            first.model.tabs[0].isStartPage,
            first.model.tabs[0].sessionURL == nil,
@@ -190,6 +201,9 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
         controllers.append(controller)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
+        if !isPrivate, !sessionRestoreStarted, let rt = guardian.runtime, rt.configured {
+            beginNormalSessionRestore(profileID: rt.identity.profile_id)
+        }
         return controller
     }
 
@@ -202,7 +216,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     // MARK: URL inbox (Claude Shield / OAuth handoff → new tabs)
 
     private func openInboxURLs() {
-        guard !AegisSmokeTest.isActive, sessionRestored else { return }
+        guard !AegisSmokeTest.isActive, inboxReady, (!sessionRestoreStarted || sessionRestored) else { return }
         if inboxDrainInFlight {
             inboxDrainPending = true
             return

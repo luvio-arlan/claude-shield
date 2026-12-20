@@ -51,6 +51,7 @@ struct AegisGateStateModel: Codable, Sendable {
     let mode: String
     let reason: String?
     let gate_port: Int
+    let cooldown_remaining_secs: UInt32?
 
     var isOpen: Bool { running && mode == "open" }
     /// Automatic cuts that a passed exit verification may lift (never a manual `paused`).

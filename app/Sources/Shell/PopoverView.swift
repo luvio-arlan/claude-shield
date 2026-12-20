@@ -108,10 +108,9 @@ struct ShieldPopoverView: View {
             .padding(.bottom, 11)
 
             if let toast = vm.toastMessage {
-                let isWarn = toast.contains("失败") || toast.contains("异常") || toast.contains("拦截") || toast.contains("中断") || toast.contains("受限")
                 ShieldToastBanner(
                     message: toast,
-                    tone: isWarn ? .warn : .good,
+                    tone: ShieldToastBanner.toastTone(for: toast),
                     palette: palette
                 )
                 .padding(.horizontal, 14)

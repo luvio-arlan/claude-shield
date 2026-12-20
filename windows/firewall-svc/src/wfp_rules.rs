@@ -67,15 +67,23 @@ pub fn public_ipv4(ip: Ipv4Addr) -> bool {
 
 /// Major domestic & public DoH IPv4 endpoints blocked on physical NICs (outside TUN & proxy apps).
 /// `1.1.1.1` is intentionally excluded so TUN-off exit probes can still verify direct connectivity.
-pub const DOH_RESOLVER_IPV4: [[u8; 4]; 8] = [
+pub const DOH_RESOLVER_IPV4: [[u8; 4]; 16] = [
     [223, 5, 5, 5],
     [223, 6, 6, 6],
+    [119, 29, 29, 29],
+    [119, 28, 28, 28],
     [1, 12, 12, 12],
     [120, 53, 53, 53],
+    [180, 184, 1, 1],
+    [180, 184, 2, 2],
     [8, 8, 8, 8],
     [8, 8, 4, 4],
     [9, 9, 9, 9],
     [149, 112, 112, 112],
+    [208, 67, 222, 222],
+    [208, 67, 220, 220],
+    [94, 140, 14, 14],
+    [94, 140, 15, 15],
 ];
 
 pub fn build_rule_plan(s: &WfpRuleSpec) -> Vec<WfpRuleDescriptor> {
@@ -96,10 +104,8 @@ pub fn build_rule_plan(s: &WfpRuleSpec) -> Vec<WfpRuleDescriptor> {
     let loop6 = Some((Ipv6Addr::LOCALHOST.into(), 128));
     for (v6, net) in [(false, loop4), (true, loop6)] {
         add(15, true, v6, net, None, None, None);
-        for port in BTreeSet::from([s.proxy_port, s.gate_port]) {
-            add(15, true, v6, net, Some((6, port)), None, None);
-        }
     }
+    let _ = (s.proxy_port, s.gate_port);
     for (first, prefix) in [(0xfe80, 10), (0xff02, 16)] {
         add(
             14,
@@ -114,7 +120,7 @@ pub fn build_rule_plan(s: &WfpRuleSpec) -> Vec<WfpRuleDescriptor> {
     add(13, false, true, None, None, None, None);
     let dns = [(17, 53), (17, 853), (6, 53), (6, 853)];
     for path in &s.proxy_app_paths {
-        for port in [(17, 443), (6, 443)].into_iter().chain(dns) {
+        for port in [(17, 443), (17, 8443), (6, 443), (6, 8443)].into_iter().chain(dns) {
             add(12, true, false, None, Some(port), Some(path), None);
         }
     }
@@ -129,10 +135,10 @@ pub fn build_rule_plan(s: &WfpRuleSpec) -> Vec<WfpRuleDescriptor> {
             None,
         );
     }
-    for port in [443, 3478, 5349].into_iter().chain(19302..=19309) {
+    for port in [443, 8443, 3478, 3479, 5349, 5350].into_iter().chain(19302..=19309) {
         add(10, false, false, None, Some((17, port)), None, None);
     }
-    for port in [3478, 5349] {
+    for port in [3478, 3479, 5349, 5350] {
         add(10, false, false, None, Some((6, port)), None, None);
     }
     for (addr, prefix) in [
@@ -200,7 +206,7 @@ mod tests {
             (7..=15)
                 .map(|w| rules.iter().filter(|r| r.weight == w).count())
                 .collect::<Vec<_>>(),
-            [12, 1, 20, 13, 1, 6, 1, 2, 6]
+            [20, 1, 20, 18, 1, 8, 1, 2, 2]
         );
         let tun = rules.iter().find(|r| r.interface == Some(22)).unwrap();
         for rule in rules

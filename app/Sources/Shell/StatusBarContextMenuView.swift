@@ -38,6 +38,14 @@ struct StatusBarContextMenuView: View {
         return store.activeProfile
     }
 
+    private var displayPurity: PurityReport? {
+        guard let p = vm.purity,
+              !vm.snapshot.expected_ip.isEmpty,
+              vm.snapshot.expected_ip != "检测中...",
+              p.exit_ip == vm.snapshot.expected_ip else { return nil }
+        return p
+    }
+
     private func purityTint(_ score: Int) -> Color {
         ShieldMetricsStyle.purityColor(score, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
     }
@@ -99,7 +107,7 @@ struct StatusBarContextMenuView: View {
                         icon: "sparkle.magnifyingglass",
                         title: "网络体检",
                         tint: palette.labelColor,
-                        badge: vm.purity.map { StatusBarMenuBadge(text: "\($0.purity_score)分 · \($0.grade)", color: purityTint($0.purity_score), showDot: false) },
+                        badge: displayPurity.map { StatusBarMenuBadge(text: "\($0.purity_score)分 · \($0.grade)", color: purityTint($0.purity_score), showDot: false) },
                         palette: palette
                     ) {
                         runAfterClose {
@@ -141,8 +149,7 @@ struct StatusBarContextMenuView: View {
             }
 
             if let toast = vm.toastMessage {
-                let isWarn = toast.contains("失败") || toast.contains("异常") || toast.contains("拦截") || toast.contains("中断") || toast.contains("受限")
-                ShieldToastBanner(message: toast, tone: isWarn ? .warn : .good, palette: palette)
+                ShieldToastBanner(message: toast, tone: ShieldToastBanner.toastTone(for: toast), palette: palette)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
@@ -227,7 +234,7 @@ struct StatusBarContextMenuView: View {
                     .foregroundColor(palette.inkPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if let purity = vm.purity {
+                if let purity = displayPurity {
                     metricPill("\(purity.grade) · \(purity.purity_score)", color: purityTint(purity.purity_score))
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: purity.purity_score)
                 } else if let ms = bestLatencyMs {
@@ -245,7 +252,7 @@ struct StatusBarContextMenuView: View {
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: exitLocationText)
                 Spacer(minLength: 4)
-                if vm.purity != nil, let ms = bestLatencyMs {
+                if displayPurity != nil, let ms = bestLatencyMs {
                     Text(verbatim: "\(ms)ms")
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .foregroundColor(latencyTint(ms))

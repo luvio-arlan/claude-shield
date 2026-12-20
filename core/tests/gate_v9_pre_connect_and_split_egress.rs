@@ -8,8 +8,13 @@ mod common;
 use claude_shield_core::config::ShieldConfig;
 use claude_shield_core::gate_ipc::send_gate_control;
 use claude_shield_core::gate_supervisor::GateVerifierConfig;
-use claude_shield_core::probe::{should_confirm_split_egress_claude, ChannelProbe};
+use claude_shield_core::node_reputation::{self, NodeReputation};
+use claude_shield_core::node_switch::{self, NodeCandidate, PlanInput, SwitchSignals};
+use claude_shield_core::probe::{
+    should_confirm_split_egress_claude, should_confirm_split_egress_claude_on_route, ChannelProbe,
+};
 use claude_shield_core::proxy_gate::{run_gate_daemon_with_listeners, GateRuntime};
+use claude_shield_core::{purify_history, setup, space_exit};
 use common::TempPath;
 use std::collections::BTreeMap;
 use std::fs;
@@ -245,4 +250,148 @@ async fn ipc_observed_ip_and_safe_sni_split_egress_guards_never_leak_domestic_sn
 
     rt.trigger_shutdown();
     let _ = srv.await;
+}
+
+#[test]
+fn route_guarded_split_egress_never_emits_claude_sni_when_tun_is_inactive() {
+    let mut stage1_us = ChannelProbe::unreachable();
+    stage1_us.reachable = true;
+    stage1_us.ip = "198.51.100.2".into();
+    stage1_us.loc = Some("US".into());
+    assert!(
+        !should_confirm_split_egress_claude_on_route(&stage1_us, Some(BOUND_IP), false),
+        "physical NIC without active TUN must NEVER trigger Stage-2 SNI=claude.ai probe"
+    );
+    assert!(should_confirm_split_egress_claude_on_route(&stage1_us, Some(BOUND_IP), true));
+
+    let mut stage1_hk = ChannelProbe::unreachable();
+    stage1_hk.reachable = true;
+    stage1_hk.ip = "203.0.113.19".into();
+    stage1_hk.loc = Some("HK".into());
+    assert!(
+        !should_confirm_split_egress_claude_on_route(&stage1_hk, Some(BOUND_IP), false),
+        "HK Stage-1 without TUN must never emit Stage-2 SNI=claude.ai"
+    );
+    assert!(
+        should_confirm_split_egress_claude_on_route(&stage1_hk, Some(BOUND_IP), true),
+        "active TUN with HK front-hop transit must confirm split-egress residential Claude landing IP"
+    );
+
+    let mut stage1_cn = ChannelProbe::unreachable();
+    stage1_cn.reachable = true;
+    stage1_cn.ip = "203.0.113.5".into();
+    stage1_cn.loc = Some("CN".into());
+    assert!(!should_confirm_split_egress_claude_on_route(&stage1_cn, Some(BOUND_IP), true));
+}
+
+#[tokio::test]
+async fn flap_guard_surfaces_cooldown_remaining_secs_over_ipc_and_clears_on_manual_open() {
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_port = tcp_listener.local_addr().unwrap().port();
+    let (cfg, _home) = temp_cfg("cooldown-ipc", 7897, gate_port);
+    let sock_path = cfg.gate_socket_path();
+    let ipc_listener = ControlListener::bind(&sock_path).unwrap();
+    let rt = GateRuntime::new_for_config(&cfg);
+    let rt_srv = Arc::clone(&rt);
+    let srv_sock = sock_path.clone();
+    let srv = tokio::spawn(async move {
+        run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &srv_sock, rt_srv).await;
+    });
+
+    for reason in ["ip_drift", "transit_hop", "backend_restart"] {
+        let _ = send_ipc_async(cfg.clone(), "open_auto", None).await.unwrap();
+        let st = send_ipc_async(cfg.clone(), "trip_if_open", Some(reason.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(st.mode, "tripped_drift");
+        if reason == "backend_restart" {
+            let cd = st.cooldown_remaining_secs.expect("3rd protective trip must arm FlapGuard cooldown");
+            assert!((1..=30).contains(&cd), "expected 1..=30s cooldown, got {cd}");
+        }
+    }
+
+    let reopened = send_ipc_async(cfg.clone(), "open", None).await.unwrap();
+    assert_eq!(reopened.mode, "open");
+    assert_eq!(reopened.cooldown_remaining_secs, None);
+
+    rt.trigger_shutdown();
+    let _ = srv.await;
+}
+
+#[test]
+fn burned_exits_and_invalid_ip_literals_are_rejected_across_spaces_and_failover() {
+    for bad in [
+        "0.0.0.0",
+        "127.0.0.1",
+        "169.254.1.1",
+        "224.0.0.1",
+        "198.18.0.1",
+        "198.19.255.254",
+        "::",
+        "::1",
+        "fe80::1",
+        "ff02::1",
+    ] {
+        assert!(setup::validate_ip_input(bad).is_err(), "{bad} must be rejected as expected_ip");
+    }
+    assert_eq!(setup::validate_ip_input("198.51.100.42").unwrap(), "198.51.100.42");
+    assert_eq!(setup::validate_ip_input("2001:db8::42").unwrap(), "2001:db8::42");
+
+    let (cfg, _home) = temp_cfg("burned-guard", 7897, 17897);
+    let burned_ip = "198.51.100.77";
+    let clean_ip = "198.51.100.88";
+    space_exit::remember_measured(burned_ip);
+    space_exit::remember_measured(clean_ip);
+    purify_history::record_purify_event(&cfg, "p-old", "Old Space", burned_ip);
+
+    let err = space_exit::guard_upsert(&cfg, None, burned_ip).unwrap_err();
+    assert!(err.contains("净尘淘汰"), "burned exit must be blocked on space creation: {err}");
+    assert!(space_exit::guard_upsert(&cfg, None, clean_ip).is_ok());
+
+    node_reputation::record(
+        &cfg,
+        NodeReputation {
+            node_name: "US-Burned-01".into(),
+            exit_ip: burned_ip.into(),
+            country: "US".into(),
+            score: 96,
+            ts: 1_700_000_000,
+        },
+    );
+    node_reputation::record(
+        &cfg,
+        NodeReputation {
+            node_name: "US-Clean-02".into(),
+            exit_ip: clean_ip.into(),
+            country: "US".into(),
+            score: 91,
+            ts: 1_700_000_001,
+        },
+    );
+    let plan = node_switch::plan(
+        &cfg,
+        &PlanInput {
+            group: "Proxy".into(),
+            current: "US-Current-00".into(),
+            candidates: vec![
+                NodeCandidate { name: "US-Burned-01".into(), delay_ms: Some(80) },
+                NodeCandidate { name: "US-Clean-02".into(), delay_ms: Some(140) },
+            ],
+            exit_country: Some("US".into()),
+            auto_enabled: true,
+            signals: SwitchSignals {
+                purity_score: Some(35),
+                purity_complete: true,
+                exit_verified: true,
+                ..Default::default()
+            },
+            stage: "decide".into(),
+        },
+    );
+    assert_eq!(plan.action, "switch");
+    assert_eq!(
+        plan.target.as_deref(),
+        Some("US-Clean-02"),
+        "node failover must skip burned exit IP even when its latency/reputation was higher"
+    );
 }

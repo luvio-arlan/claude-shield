@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, Monitor, PlayCircle } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, Monitor, PlayCircle } from "lucide-react";
 import { cityFromTimezone } from "@/types/helpers";
 import { AegisEmblem } from "@/components/ui/AegisEmblem";
 import {
   ShieldAnnouncementBanner,
-  ShieldSecondaryButton,
+  ShieldPrimaryButton,
   ShieldStatusLine,
 } from "@/components/ui/ShieldPrimitives";
 
@@ -118,7 +118,7 @@ export function DeploymentCompletionView({
           {!firewallActive && firewallMessage && (
             <div className="w-full text-left">
               <ShieldAnnouncementBanner
-                icon={<CheckCircle2 className="h-4 w-4" />}
+                icon={<AlertTriangle className="h-4 w-4" />}
                 title="WFP 系统级防泄露未激活"
                 detail={firewallMessage}
                 tone="warn"
@@ -130,7 +130,7 @@ export function DeploymentCompletionView({
             <button
               type="button"
               onClick={onOpenAegis}
-              className="flex cursor-pointer items-center gap-3.5 rounded-[15px] border p-4 text-left transition-colors"
+              className="shield-interactive-card flex cursor-pointer items-center gap-3.5 rounded-[15px] border p-4 text-left"
               style={{ background: "var(--recessed-tray)", borderColor: "var(--card-border)" }}
             >
               <AegisEmblem size={38} />
@@ -149,7 +149,7 @@ export function DeploymentCompletionView({
               <button
                 type="button"
                 onClick={onLaunchClaude}
-                className="flex cursor-pointer items-center gap-3.5 rounded-[15px] border p-4 text-left transition-colors"
+                className="shield-interactive-card flex cursor-pointer items-center gap-3.5 rounded-[15px] border p-4 text-left"
                 style={{ background: "var(--recessed-tray)", borderColor: "var(--card-border)" }}
               >
                 <span
@@ -201,7 +201,7 @@ export function DeploymentCompletionView({
       </div>
 
       <div className="flex justify-end">
-        <ShieldSecondaryButton
+        <ShieldPrimaryButton
           title={primaryFinishTitle}
           icon={<Monitor className="h-3.5 w-3.5" />}
           onClick={onPrimaryFinish}

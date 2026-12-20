@@ -746,6 +746,7 @@ export function OnboardingWizardView({
               firewallActive={shield.firewallStatus?.active ?? wfpActivated}
               firewallRuleCount={shield.firewallStatus?.active_rules_count ?? 0}
               firewallMessage={wfpMessage}
+              desktopInstalled={detected?.claude_app_installed ?? true}
               onOpenAegis={() => {
                 void shield.openAegis("https://claude.ai/");
                 onFinishToConsole();

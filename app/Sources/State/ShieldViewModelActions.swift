@@ -176,9 +176,10 @@ extension ShieldViewModel {
         // Only short-circuit to focusing an existing Desktop window when telemetry is fresh (<10s) and safe.
         let telemetryFresh = lastRefreshAt.map { Date().timeIntervalSince($0) < 10.0 } ?? false
         if telemetryFresh,
+           !isProbeInFlight,
            findRunningClaudeApp() != nil,
            snapshot.expected_ip != "检测中...",
-           snapshot.isSafe,
+           showsSafe,
            !snapshot.desktopUnprotected {
             if focusClaudeDesktop() {
                 showToast("已将 Claude 桌面版拉至前台")
@@ -233,7 +234,9 @@ extension ShieldViewModel {
             if canAutoOpen,
                let st = RustCoreBridge.fetchGateDaemonStatus(),
                st.running, st.mode == "frozen_sleep" || st.mode == "tripped_drift" {
-                _ = RustCoreBridge.controlGateDaemon(action: "open_auto", reason: "launch_verified")
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    GateControlQueue.shared.enqueue(action: "open_auto", reason: "launch_verified") { _ in cont.resume() }
+                }
             }
             let outcome = RustCoreBridge.launchDesktop(skipGate: skipGate, verifiedIP: recordIP)
             let alreadyRunning = outcome?.already_running == true

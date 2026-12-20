@@ -384,6 +384,13 @@ impl GateRuntime {
             upstream_failing: self.upstream_failing.load(Ordering::Relaxed),
             core_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             observed_exit_ip: self.current_observed_exit_ip(),
+            cooldown_remaining_secs: if mode.is_open() {
+                None
+            } else {
+                self.flap_guard
+                    .auto_reopen_cooldown_remaining()
+                    .map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0)).max(1) as u32)
+            },
         }
     }
 
@@ -549,6 +556,18 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             write_error_reply(&mut client, b"HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
             return;
         };
+        let claude = is_claude_service_host(&host);
+        if claude && !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
+            rt.inc_fail_closed();
+            let cur_mode = rt.fast_control().0;
+            rt.record_audit(&host, port, "HTTP", cur_mode.as_str());
+            let why_raw = rt.current_reason();
+            crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "HTTP", client.peer_addr().ok(), why_raw.clone()).await;
+            let why = sanitize_header_value(&why_raw.unwrap_or_else(|| cur_mode.as_str().to_string()));
+            let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
+            write_error_reply(&mut client, resp.as_bytes()).await;
+            return;
+        }
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
         let connect_res = tokio::select! {
             biased;
@@ -584,7 +603,8 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         }
         rt.total_allowed.fetch_add(1, Ordering::Relaxed);
         rt.record_audit(&host, port, "HTTP", "allowed");
-        relay_with_zero_ms_cut(rt, client, upstream, cut_rx, Some(body_left), false, false).await;
+        if claude { rt.anomaly.mark_claude_activity(); }
+        relay_with_zero_ms_cut(rt, client, upstream, cut_rx, Some(body_left), false, claude).await;
     }
 }
 

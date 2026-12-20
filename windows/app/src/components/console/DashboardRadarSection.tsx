@@ -28,8 +28,7 @@ import {
 } from "@/types/helpers";
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
 import { ShieldLatencyAreaCard } from "@/components/ui/DataCards";
-import { ShieldChip, ShieldPrimaryButton, ShieldSecondaryButton, ShieldSwitch } from "@/components/ui/ShieldPrimitives";
-import { ShieldSpaceSwitcher } from "@/components/ui/ShieldSelectors";
+import { ShieldPrimaryButton, ShieldSecondaryButton, ShieldSwitch, ShieldTitleBadge } from "@/components/ui/ShieldPrimitives";
 import { toneBorderVar, toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
 import { UsageGuardAlertCard } from "./UsageGuardCards";
 
@@ -43,11 +42,7 @@ function formatLastSwitchTime(ts: number): string {
   return `${date.getMonth() + 1}月${date.getDate()}日 ${hhmm}`;
 }
 
-export function DashboardRadarSection({
-  onCreateSpace,
-}: {
-  onCreateSpace: () => void;
-}) {
+export function DashboardRadarSection() {
   const shield = useShield();
   const { snapshot, purity, profileStore, weeklySummary, gateStatus } = shield;
   const flags = computeTelemetryFlags(snapshot);
@@ -145,21 +140,7 @@ export function DashboardRadarSection({
             <h2 className="text-[20px] font-bold" style={{ color: "var(--ink-primary)" }}>
               {heroHeading}
             </h2>
-            <ShieldChip text={heroChipText} tone={heroTone} />
-            {profileStore && activeProfile && (
-              <ShieldSpaceSwitcher
-                active={activeProfile}
-                profiles={profileStore.profiles}
-                verifiedAt={shield.verifiedAtMap}
-                isSwitching={shield.isSwitchingSpace}
-                styleVariant="heroPill"
-                onSwitch={(target) => {
-                  if (target.id !== activeProfile.id) void shield.switchProfile(target.id);
-                }}
-                onCreateSpace={onCreateSpace}
-                onManageSpaces={() => shield.setSection("spaces")}
-              />
-            )}
+            <ShieldTitleBadge text={heroChipText} tone={heroTone} />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -291,17 +272,12 @@ export function DashboardRadarSection({
             icon: Shield,
           },
         ].map((card) => {
-          const dotColor = card.ok ? "var(--safe-green)" : "var(--danger-red)";
-          const latTone = card.latency !== null && card.ok ? latencyTone(card.latency) : "neutral";
+          const dotColor = !card.ok ? "var(--danger-red)" : flags.isSafe ? "var(--safe-green)" : "var(--warn-amber)";
+          const latTone = card.latency !== null && card.ok && flags.isSafe ? latencyTone(card.latency) : "neutral";
           return (
             <div
               key={card.title}
-              className="rounded-[14px] border px-4.5 py-4"
-              style={{
-                background: "var(--card-surface)",
-                borderColor: "var(--card-border)",
-                boxShadow: "var(--card-shadow)",
-              }}
+              className="shield-card rounded-[14px] px-4.5 py-4"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-2 text-[13px] font-medium" style={{ color: "var(--label-color)" }}>
@@ -358,11 +334,8 @@ export function DashboardRadarSection({
                 type="button"
                 title={tile.tooltip}
                 onClick={tile.onClick}
-                className="flex cursor-pointer items-center gap-3 rounded-[12px] border border-[var(--card-border)] px-3.5 py-3.5 text-left transition-colors hover:border-[var(--border-hover)]"
-                style={{
-                  background: "var(--card-surface)",
-                  boxShadow: "var(--card-shadow)",
-                }}
+                className="shield-interactive-card flex cursor-pointer items-center gap-3 rounded-[12px] border border-[var(--card-border)] px-3.5 py-3.5 text-left"
+                style={{ background: "var(--card-surface)" }}
               >
                 <span
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px]"

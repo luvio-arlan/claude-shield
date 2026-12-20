@@ -29,6 +29,14 @@ import Foundation
         }
         let replacement = try gate(11, 0, "paused")
         precondition(replacement.canFollow(current))
-        print("Live gate state checks passed (500 transitions, stale replies, daemon restart).")
+        let cooldownRaw: [String: Any] = [
+            "running": true, "daemon_pid": 11, "status_revision": 2, "mode": "tripped_drift",
+            "gate_port": 17897, "upstream_port": 7897, "active_tunnels": 0, "total_allowed": 0,
+            "blocked_telemetry": 0, "blocked_fail_closed": 3, "telemetry_block_enabled": true,
+            "cooldown_remaining_secs": 18, "recent_audit": []
+        ]
+        let cooled = try decoder.decode(ProxyGateStatusModel.self, from: JSONSerialization.data(withJSONObject: cooldownRaw))
+        precondition(cooled.cooldown_remaining_secs == 18 && cooled.isClosedByGate)
+        print("Live gate state checks passed (500 transitions, stale replies, daemon restart, cooldown DTO).")
     }
 }

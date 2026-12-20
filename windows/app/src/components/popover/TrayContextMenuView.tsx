@@ -43,7 +43,7 @@ function MenuRow({
         soundEngine.play("softTap");
         onClick();
       }}
-      className="flex w-full cursor-pointer items-center gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors hover:opacity-90 disabled:opacity-60"
+      className="shield-interactive-row flex w-full cursor-pointer items-center gap-2 rounded-[8px] px-2 py-1.5 text-left disabled:opacity-60"
       style={{
         color: danger ? "var(--danger-red)" : "var(--ink-primary)",
         background: danger ? "var(--danger-red-soft)" : "transparent",
@@ -81,9 +81,13 @@ export function TrayContextMenuView({
   const { snapshot, purity, profileStore } = shield;
   const flags = computeTelemetryFlags(snapshot);
   const isInitialLoading = snapshot.expected_ip === "检测中...";
-  const status = resolveShieldStatusPresentation(snapshot, flags, shield.networkPhase);
+  const status = resolveShieldStatusPresentation(snapshot, flags, shield.networkPhase, shield.gateStatus);
   const statusTone = status.tone;
   const statusTitle = status.trayTitle;
+  const displayPurity =
+    purity && !isInitialLoading && snapshot.expected_ip !== "未配置" && purity.exit_ip === snapshot.expected_ip
+      ? purity
+      : null;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -124,15 +128,15 @@ export function TrayContextMenuView({
               <span className="h-2 w-2 rounded-full" style={{ background: toneColorVar(statusTone) }} />
               {statusTitle}
             </span>
-            {purity ? (
+            {displayPurity ? (
               <span
                 className="font-mono-num rounded-full px-1.5 py-0.5 text-[10.5px] font-bold"
                 style={{
-                  color: toneColorVar(purityTone(purity.purity_score)),
-                  background: toneSoftBgVar(purityTone(purity.purity_score)),
+                  color: toneColorVar(purityTone(displayPurity.purity_score)),
+                  background: toneSoftBgVar(purityTone(displayPurity.purity_score)),
                 }}
               >
-                {purity.grade} · {purity.purity_score}
+                {displayPurity.grade} · {displayPurity.purity_score}
               </span>
             ) : bestLatency !== null ? (
               <span
@@ -151,7 +155,7 @@ export function TrayContextMenuView({
             <span className="font-mono-num truncate" style={{ color: "var(--label-color)" }}>
               {isInitialLoading ? "正在检测网络出口…" : `${snapshot.region_short} · ${snapshot.expected_ip}`}
             </span>
-            {purity && bestLatency !== null && (
+            {displayPurity && bestLatency !== null && (
               <span
                 className="font-mono-num shrink-0 font-semibold"
                 style={{ color: toneColorVar(latencyTone(bestLatency)) }}
@@ -223,8 +227,8 @@ export function TrayContextMenuView({
           title="网络体检"
           tint="var(--label-color)"
           badge={
-            purity
-              ? { text: `${purity.purity_score}分 · ${purity.grade}`, color: toneColorVar(purityTone(purity.purity_score)) }
+            displayPurity
+              ? { text: `${displayPurity.purity_score}分 · ${displayPurity.grade}`, color: toneColorVar(purityTone(displayPurity.purity_score)) }
               : undefined
           }
           onClick={() => void bridge.window_open_console({ section: "purity" })}

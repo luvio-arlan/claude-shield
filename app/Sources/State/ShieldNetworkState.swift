@@ -480,11 +480,13 @@ extension ShieldViewModel {
                     return
                 }
                 if let report = report {
-                    let updatedSnap = self.snapshot.replacingDefenses(report.defenses)
+                    let updatedSnap = self.snapshot.replacingDefenses(report.defenses).withLiveGate(self.gateStatus)
                     self.snapshot = updatedSnap
                     self.loginAutoStart = report.defenses.login_item_enabled
-                    self.purity = report.purity
-                    self.onStatusChange?(updatedSnap, report.purity)
+                    if report.status != "offline" {
+                        self.purity = report.purity
+                    }
+                    self.onStatusChange?(updatedSnap, self.purity)
                     self.rescheduleTimer()
                     self.refresh(force: true)
                     if !silent, report.status == "offline" {

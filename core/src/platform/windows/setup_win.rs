@@ -160,7 +160,7 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions) -> Result<Vec<String>, String
             } else {
                 registry::restore(cfg, ipc_win::RUN, ipc_win::RUN_APP)?;
             }
-            if opts.enable_autostart || opts.gate_keep_alive {
+            if opts.enable_proxy_gate && (opts.enable_autostart || opts.gate_keep_alive) {
                 if !ipc_win::install_gate_launch_agent(cfg, true) {
                     return Err(io::Error::other("未能设置网关登录启动"));
                 }
@@ -169,6 +169,9 @@ fn deploy(cfg: &ShieldConfig, opts: &SetupOptions) -> Result<Vec<String>, String
             }
             if opts.enable_proxy_gate {
                 crate::gate_ipc::ensure_gate_daemon_started(&fresh).map_err(io::Error::other)?;
+            }
+            if super::wfp_client::is_pf_kernel_verified() {
+                let _ = super::wfp_client::boot_reload_pf_guard(&fresh);
             }
             guard_win::move_shortcuts(cfg, !opts.hide_original)?;
             guard_win::ensure_desktop_locale_pin(cfg).map_err(io::Error::other)?;

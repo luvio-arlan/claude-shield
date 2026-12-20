@@ -462,10 +462,9 @@ struct ShieldDashboardView: View {
     private var toastOverlay: some View {
         Group {
             if let toast = vm.toastMessage {
-                let isWarn = toast.contains("失败") || toast.contains("异常") || toast.contains("取消") || toast.contains("仍为") || toast.contains("暂未")
                 ShieldToastBanner(
                     message: toast,
-                    tone: isWarn ? .warn : .good,
+                    tone: ShieldToastBanner.toastTone(for: toast),
                     palette: palette
                 )
                 .padding(.bottom, 18)

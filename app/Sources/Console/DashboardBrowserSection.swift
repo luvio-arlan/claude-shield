@@ -42,15 +42,16 @@ extension ShieldDashboardView {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(isDirect ? "请切为全局模式" : "建议切为全局模式")
                         .font(ShieldType.bodyMedium)
                         .foregroundColor(inkPrimary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                    ShieldChip(
+                    ShieldTitleBadge(
                         text: "当前：\(aegis.proxyModeDisplayName)",
                         tone: chipTone,
+                        dot: false,
                         palette: palette
                     )
                 }
@@ -127,13 +128,13 @@ extension ShieldDashboardView {
                     .frame(width: 62, height: 62)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 10) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text("Aegis 浏览器")
                             .font(ShieldType.title2)
                             .foregroundColor(inkPrimary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                        ShieldChip(text: profileName, tone: .neutral, palette: palette)
+                        ShieldTitleBadge(text: profileName, tone: .neutral, dot: false, palette: palette)
                     }
                     Text(AegisBrand.slogan)
                         .font(ShieldType.bodyRegular)

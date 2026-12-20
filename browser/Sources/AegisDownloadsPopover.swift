@@ -145,7 +145,7 @@ struct AegisDownloadsPopover: View {
                             .font(ShieldType.headline)
                             .foregroundColor(palette.inkPrimary)
                         if activeCount > 0 {
-                            ShieldChip(text: s.downloadsInProgressChip(activeCount), tone: .good, palette: palette)
+                            ShieldTitleBadge(text: s.downloadsInProgressChip(activeCount), tone: .good, palette: palette)
                         } else if !visibleItems.isEmpty {
                             Text("\(visibleItems.count)")
                                 .font(ShieldType.monoCaption)
@@ -181,7 +181,7 @@ struct AegisDownloadsPopover: View {
 
                 if hasFinishedHistory {
                     ShieldGhostButton(title: s.clear, palette: palette) {
-                        downloads.clearHistory()
+                        downloads.clearHistory(isPrivate: model.isPrivate)
                     }
                     .fixedSize()
                     .help(s.downloadsClearHelp)
@@ -218,14 +218,14 @@ struct AegisDownloadsPopover: View {
                         Circle()
                             .fill(palette.recessedTray)
                             .frame(width: 44, height: 44)
-                        Image(systemName: downloads.items.isEmpty ? "arrow.down.doc" : "magnifyingglass")
+                        Image(systemName: visibleItems.isEmpty ? "arrow.down.doc" : "magnifyingglass")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(palette.subtleLabelColor)
                     }
-                    Text(downloads.items.isEmpty ? s.downloadsEmptyTitle : s.downloadsNoMatchTitle)
+                    Text(visibleItems.isEmpty ? s.downloadsEmptyTitle : s.downloadsNoMatchTitle)
                         .font(ShieldType.body2Semibold)
                         .foregroundColor(palette.inkPrimary)
-                    Text(downloads.items.isEmpty ? s.downloadsEmptyDetail : s.downloadsNoMatchDetail)
+                    Text(visibleItems.isEmpty ? s.downloadsEmptyDetail : s.downloadsNoMatchDetail)
                         .font(ShieldType.captionRegular)
                         .foregroundColor(palette.subtleLabelColor)
                         .multilineTextAlignment(.center)

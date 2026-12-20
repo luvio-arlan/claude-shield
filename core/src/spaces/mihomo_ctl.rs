@@ -638,14 +638,25 @@ pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>)
         return MihomoResponse { ok: false, status: 0, body: String::new(), error: Some("没有找到代理软件的本机控制接口".into()) };
     };
     match send(&ctl, method, path, body, IO_TIMEOUT) {
-        Ok((status, body)) => MihomoResponse { ok: (200..300).contains(&status), status, body, error: None },
+        Ok((status @ (401 | 403), old_body)) => {
+            if let Ok(mut g) = cache().lock() {
+                *g = None;
+            }
+            if let Some(fresh) = discover(cfg) {
+                if let Ok((s2, b2)) = send(&fresh, method, path, body, IO_TIMEOUT) {
+                    return MihomoResponse { ok: (200..300).contains(&s2), status: s2, body: b2, error: None };
+                }
+            }
+            MihomoResponse { ok: false, status, body: old_body, error: None }
+        }
+        Ok((status, resp_body)) => MihomoResponse { ok: (200..300).contains(&status), status, body: resp_body, error: None },
         Err(e) => {
             if let Ok(mut g) = cache().lock() {
                 *g = None; // controller restarted / moved: rediscover once immediately
             }
             if let Some(fresh) = discover(cfg) {
-                if let Ok((status, body)) = send(&fresh, method, path, body, IO_TIMEOUT) {
-                    return MihomoResponse { ok: (200..300).contains(&status), status, body, error: None };
+                if let Ok((status, resp_body)) = send(&fresh, method, path, body, IO_TIMEOUT) {
+                    return MihomoResponse { ok: (200..300).contains(&status), status, body: resp_body, error: None };
                 }
             }
             MihomoResponse { ok: false, status: 0, body: String::new(), error: Some(e) }

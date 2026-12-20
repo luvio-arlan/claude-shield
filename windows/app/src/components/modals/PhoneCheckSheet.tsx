@@ -279,7 +279,7 @@ export function PhoneCheckSheet({ onClose }: { onClose: () => void }) {
       {...modalBackdrop}
     >
       <div
-        className="animate-condense-in w-full max-w-[740px] space-y-5 rounded-[22px] border p-6"
+        className="animate-condense-in max-h-[88vh] w-full max-w-[740px] space-y-5 overflow-y-auto rounded-[22px] border p-6"
         style={{
           background: "var(--card-surface)",
           borderColor: "var(--card-border)",

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { BookOpen } from "lucide-react";
 import {
   ShieldCard,
@@ -9,6 +9,7 @@ import {
   ShieldSecondaryButton,
   ShieldSwitch,
 } from "@/components/ui/ShieldPrimitives";
+import { useModalDismiss } from "@/components/ui/toneStyles";
 import { useShield } from "@/state/useShield";
 import { usageFindingId } from "@/state/useUsageGuard";
 
@@ -39,13 +40,7 @@ const USAGE_ADVICE_ITEMS = [
 ];
 
 function UsageAdviceDialog({ onClose }: { onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const modalBackdrop = useModalDismiss(true, onClose);
 
   return (
     <div
@@ -54,7 +49,7 @@ function UsageAdviceDialog({ onClose }: { onClose: () => void }) {
       aria-label="安全使用避坑建议"
       className="fixed inset-0 flex items-center justify-center p-6"
       style={{ zIndex: "var(--z-modal)", background: "var(--backdrop-scrim)" }}
-      onClick={onClose}
+      {...modalBackdrop}
     >
       <div
         className="animate-condense-in w-full max-w-[540px] space-y-4 rounded-[20px] border p-5.5"

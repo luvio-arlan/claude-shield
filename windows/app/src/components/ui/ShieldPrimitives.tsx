@@ -72,6 +72,31 @@ export function ShieldChip({
   );
 }
 
+export function ShieldTitleBadge({
+  text,
+  tone = "neutral",
+  dot = true,
+  className = "",
+}: {
+  text: string;
+  tone?: ShieldTone;
+  dot?: boolean;
+  className?: string;
+}) {
+  const color = tone === "neutral" ? "var(--label-color)" : toneColorVar(tone);
+  const bg = tone === "neutral" ? "var(--recessed-tray)" : toneSoftBgVar(tone);
+  const border = tone === "neutral" ? "var(--card-border)" : toneBorderVar(tone);
+  return (
+    <span
+      className={`inline-flex h-[20px] items-center gap-1.5 rounded-full border px-2 text-[11.5px] font-semibold leading-none whitespace-nowrap ${className}`}
+      style={{ color, background: bg, borderColor: border }}
+    >
+      {dot && <span className="h-[5px] w-[5px] shrink-0 rounded-full" style={{ background: color }} />}
+      <span>{text}</span>
+    </span>
+  );
+}
+
 export function ShieldSwitch({
   checked,
   onChange,
@@ -267,7 +292,7 @@ export function ShieldCloseButton({
         soundEngine.play("softTap");
         onClick();
       }}
-      className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors disabled:opacity-35"
+      className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--recessed-hover)] hover:text-[var(--ink-primary)] disabled:opacity-35"
       style={{
         width: size,
         height: size,
@@ -739,24 +764,13 @@ export function ShieldAnnouncementBanner({
 }
 
 export function SpaceDeleteConfirmBanner({
-  target,
-  profiles,
-  activeId,
-  onCancel,
-  onSwitch,
-  onConfirm,
+  target, profiles, activeId, onCancel, onSwitch, onConfirm,
 }: {
-  target: IdentityProfile;
-  profiles: IdentityProfile[];
-  activeId?: string;
-  onCancel: () => void;
-  onSwitch: (fallbackId: string) => void;
-  onConfirm: () => void;
+  target: IdentityProfile; profiles: IdentityProfile[]; activeId?: string;
+  onCancel: () => void; onSwitch: (fallbackId: string) => void; onConfirm: () => void;
 }) {
   const isActive = target.id === activeId;
-  const fallback =
-    profiles.find((p) => p.is_primary && p.id !== target.id) ??
-    profiles.find((p) => p.id !== target.id);
+  const fallback = profiles.find((p) => p.is_primary && p.id !== target.id) ?? profiles.find((p) => p.id !== target.id);
   const tone: ShieldTone = isActive ? "warn" : "danger";
   return (
     <div className="flex flex-wrap items-center gap-2.5 rounded-[12px] border px-3.5 py-2.5 text-[12px]" style={bannerColors(tone)}>

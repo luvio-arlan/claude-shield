@@ -478,13 +478,40 @@ pub fn is_blocked_telemetry_host(raw_host: &str) -> bool {
     DOMAIN_TREE_BLOCK.iter().any(|d| matches_domain(&host, d))
 }
 
-/// Claude's own service hosts: only their tunnels count as node-health evidence (an ad host that
-/// a proxy `REJECT` rule closes, or a dead site in Aegis, must never look like a dead exit).
+/// Claude's own service hosts and dedicated Anthropic ASN (AS399358) IP blocks: only their tunnels
+/// count as node-health evidence and trigger the 0-byte pre-connect verification fence.
 pub fn is_claude_service_host(raw_host: &str) -> bool {
-    let host = raw_host.trim().trim_end_matches('.').to_ascii_lowercase();
-    ["claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com", "clau.de"]
-        .iter()
-        .any(|d| matches_domain(&host, d))
+    let host = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => {
+                let [a, b, c, _] = v4.octets();
+                a == 160 && b == 79 && (c == 104 || c == 105)
+            }
+            IpAddr::V6(v6) => {
+                let seg = v6.segments();
+                seg[0] == 0x2607 && seg[1] == 0x6bc0 && seg[2] == 0
+            }
+        };
+    }
+    [
+        "claude.ai",
+        "claude.com",
+        "anthropic.com",
+        "anthropic.io",
+        "claudeusercontent.com",
+        "clau.de",
+    ]
+    .iter()
+    .any(|d| matches_domain(&host, d))
 }
 
 /// Strictly validate a proxy target host (RFC 3986 reg-name / IPv4 / IPv6) to prevent
@@ -663,58 +690,35 @@ mod tests {
 
     #[test]
     fn telemetry_firewall_blocks_trackers_and_apexes_while_allowing_core_domains() {
-        assert!(is_blocked_telemetry_host("statsig.anthropic.com"));
-        assert!(is_blocked_telemetry_host("o12345.ingest.sentry.io"));
-        assert!(is_blocked_telemetry_host("api.segment.io"));
-        assert!(is_blocked_telemetry_host("segment.io"));
-        assert!(is_blocked_telemetry_host("posthog.com"));
-        assert!(is_blocked_telemetry_host("datadoghq.com"));
-        assert!(is_blocked_telemetry_host("statsig.com"));
-        assert!(is_blocked_telemetry_host("update.electronjs.org"));
-        assert!(is_blocked_telemetry_host("rs.fullstory.com"));
-        assert!(is_blocked_telemetry_host("us.i.posthog.com"));
-        assert!(is_blocked_telemetry_host("bam.nr-data.net"));
-        assert!(!is_blocked_telemetry_host("growthbook.io"));
-        assert!(!is_blocked_telemetry_host("cdn.growthbook.io"));
-        assert!(!is_blocked_telemetry_host("featureassets.org"));
-
-        assert!(!is_blocked_telemetry_host("api.anthropic.com"));
-        assert!(!is_blocked_telemetry_host("claude.ai"));
-        assert!(!is_blocked_telemetry_host("console.anthropic.com"));
-        assert!(!is_blocked_telemetry_host("accounts.google.com"));
-        assert!(!is_blocked_telemetry_host("challenges.cloudflare.com"));
-        assert!(!is_blocked_telemetry_host("127.0.0.1"));
-        assert!(!is_blocked_telemetry_host("notposthog.com"));
-
-        assert!(is_claude_service_host("Claude.AI."));
-        assert!(is_claude_service_host("api.anthropic.com"));
-        assert!(is_claude_service_host("claude.com"));
-        assert!(!is_claude_service_host("notclaude.ai"));
-        assert!(!is_claude_service_host("ads.example.com"));
+        for blocked in [
+            "statsig.anthropic.com", "o12345.ingest.sentry.io", "api.segment.io", "segment.io",
+            "posthog.com", "datadoghq.com", "statsig.com", "update.electronjs.org",
+            "rs.fullstory.com", "us.i.posthog.com", "bam.nr-data.net",
+        ] {
+            assert!(is_blocked_telemetry_host(blocked), "{blocked}");
+        }
+        for allowed in [
+            "growthbook.io", "cdn.growthbook.io", "featureassets.org", "api.anthropic.com",
+            "claude.ai", "console.anthropic.com", "accounts.google.com",
+            "challenges.cloudflare.com", "127.0.0.1", "notposthog.com",
+        ] {
+            assert!(!is_blocked_telemetry_host(allowed), "{allowed}");
+        }
+        for claude in ["Claude.AI.", "api.anthropic.com", "claude.com", "anthropic.io", "[2607:6bc0::10]", "160.79.104.12"] {
+            assert!(is_claude_service_host(claude), "{claude}");
+        }
+        for other in ["notclaude.ai", "ads.example.com", "160.79.106.1", "[2607:6bc1::1]"] {
+            assert!(!is_claude_service_host(other), "{other}");
+        }
     }
 
     #[test]
     fn http_target_parser_handles_connect_ipv6_userinfo_and_query_boundaries() {
-        assert_eq!(
-            extract_http_target_host_port("CONNECT", "api.anthropic.com:443", ""),
-            ("api.anthropic.com".to_string(), 443)
-        );
-        assert_eq!(
-            extract_http_target_host_port("CONNECT", "[2606:4700::1]:443", ""),
-            ("2606:4700::1".to_string(), 443)
-        );
-        assert_eq!(
-            extract_http_target_host_port("GET", "http://claude.ai/cdn-cgi/trace", ""),
-            ("claude.ai".to_string(), 80)
-        );
-        assert_eq!(
-            extract_http_target_host_port("GET", "http://user@statsig.anthropic.com?a=1", ""),
-            ("statsig.anthropic.com".to_string(), 80)
-        );
-        assert_eq!(
-            extract_http_target_host_port("GET", "http://posthog.com#frag", ""),
-            ("posthog.com".to_string(), 80)
-        );
+        assert_eq!(extract_http_target_host_port("CONNECT", "api.anthropic.com:443", ""), ("api.anthropic.com".into(), 443));
+        assert_eq!(extract_http_target_host_port("CONNECT", "[2606:4700::1]:443", ""), ("2606:4700::1".into(), 443));
+        assert_eq!(extract_http_target_host_port("GET", "http://claude.ai/cdn-cgi/trace", ""), ("claude.ai".into(), 80));
+        assert_eq!(extract_http_target_host_port("GET", "http://user@statsig.anthropic.com?a=1", ""), ("statsig.anthropic.com".into(), 80));
+        assert_eq!(extract_http_target_host_port("GET", "http://posthog.com#frag", ""), ("posthog.com".into(), 80));
     }
 
     #[test]
@@ -784,13 +788,8 @@ mod tests {
         assert_eq!(GateMode::from_persisted_for_boot("boot=A|open", "").0, GateMode::FrozenSleep);
         assert_eq!(GateMode::from_persisted_for_boot("boot=A|open", "A").0, GateMode::Open);
         assert_eq!(GateMode::from_persisted_for_boot("boot=A|open:unexpected", "A").0, GateMode::TrippedDrift);
-        assert_eq!(
-            GateMode::from_persisted_for_boot("boot=OLD-BOOT|open\n", "NEW-BOOT"),
-            (GateMode::FrozenSleep, Some("boot_unverified".to_string()))
-        );
-        let (m, r) = GateMode::from_persisted("\u{0}garbage");
-        assert_eq!(m, GateMode::TrippedDrift);
-        assert_eq!(r.as_deref(), Some("state_corrupt"));
+        assert_eq!(GateMode::from_persisted_for_boot("boot=OLD-BOOT|open\n", "NEW-BOOT"), (GateMode::FrozenSleep, Some("boot_unverified".into())));
+        assert_eq!(GateMode::from_persisted("\u{0}garbage"), (GateMode::TrippedDrift, Some("state_corrupt".into())));
         assert_eq!(extract_http_target_host_port("GET", "http://a.com/", "GET http://a.com/ HTTP/1.1\r\nHost: a.com\r\nHost: b.com\r\n\r\n").0, "");
         assert_eq!(extract_http_target_host_port("GET", "http://a.com/", "GET http://a.com/ HTTP/1.1\r\nHost: evil.com\r\n\r\n").0, "");
         assert_eq!(extract_http_target_host_port("GET", "http://a.com/", "GET http://a.com/ HTTP/1.1\r\nHost: a.com\r\n\r\n"), ("a.com".into(), 80));

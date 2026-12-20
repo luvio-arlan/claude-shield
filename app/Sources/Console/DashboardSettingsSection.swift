@@ -542,7 +542,7 @@ extension ShieldDashboardView {
                                 .foregroundColor(inkPrimary)
 
                             ShieldStatusLine(
-                                tone: pfOn ? .good : .warn,
+                                tone: pfOn ? .good : (hasArtifact ? .warn : .neutral),
                                 text: pfOn
                                     ? "实时生效 · \(ruleCount) 条规则"
                                     : (hasArtifact ? "本次开机未激活" : "未开启"),

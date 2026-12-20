@@ -51,6 +51,9 @@ const LEAKED_DNS_KEYWORDS: &[&str] = &[
     "cuba",
     "venezuela",
     "afghanistan",
+    "myanmar",
+    "burma",
+    "yemen",
 ];
 
 /// Additional non-country Cloudflare trace codes (Tor `T1`, unknown `XX`, anonymous proxy `A1`,

@@ -33,6 +33,7 @@ export function createMockBridge(): ShieldBridge {
     daemon_pid: 12084,
     recent_audit: [],
     observed_exit_ip: null,
+    cooldown_remaining_secs: null,
   };
   let events: ShieldEvent[] = defaultEvents();
   let phoneSession: PhoneCheckSession = {

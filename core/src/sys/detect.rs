@@ -253,9 +253,11 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
             }
         }
     );
-    if crate::probe::should_confirm_split_egress_claude(
+    let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
+    if crate::probe::should_confirm_split_egress_claude_on_route(
         &tun_probe,
         proxy_probe.reachable.then_some(proxy_probe.ip.as_str()),
+        has_tun,
     ) {
         if let Some(dc) = direct_client.as_ref() {
             let confirmed = probe_trace_channel(dc, "https://claude.ai/cdn-cgi/trace", false).await;
@@ -295,8 +297,10 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
                 geo_clients.push(pc);
             }
         }
-        if let Some(dc) = direct_client.as_ref() {
-            geo_clients.push(dc);
+        if has_tun {
+            if let Some(dc) = direct_client.as_ref() {
+                geo_clients.push(dc);
+            }
         }
         let (tz_opt, cc_opt, g_city, g_isp) = lookup_ip_geo(&geo_clients, &exit_ip).await;
         if let Some(tz) = tz_opt {

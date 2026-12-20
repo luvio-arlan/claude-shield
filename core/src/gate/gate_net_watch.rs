@@ -329,6 +329,13 @@ mod macos {
         if client_port == 0 || server_port == 0 {
             return None;
         }
+        if let Some(pid) = crate::pcb_watch::lookup_tcp_client_via_pcblist_n(client_port, server_port) {
+            return Some(SourceProcessInfo {
+                pid,
+                process: process_basename(pid as i32),
+                peer_addr: peer_addr.map(|a| a.to_string()),
+            });
+        }
         scan_tcp_sockets(|pid, lport, fport, _state, _socket_id| {
             if lport == client_port && fport == server_port {
                 Some(SourceProcessInfo {
@@ -613,27 +620,33 @@ pub use macos::{
     unix_peer_pid, KernelEventPump,
 };
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub use crate::platform::windows::net_watch_win::{
+    find_tcp_listener_process, lookup_tcp_client_process, pid_identity, snapshot_utun_ipv4,
+    KernelEventPump,
+};
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn find_tcp_listener_process(_port: u16) -> Option<BackendListenerIdentity> { None }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn lookup_tcp_client_process(_client_port: u16, _server_port: u16, peer_addr: Option<SocketAddr>) -> Option<SourceProcessInfo> {
     peer_addr.map(|a| SourceProcessInfo { pid: 0, process: "unknown".into(), peer_addr: Some(a.to_string()) })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn pid_identity(_pid: u32) -> Option<(u64, u64, String)> { None }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 pub fn unix_peer_pid(_fd: i32) -> Option<u32> { None }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn snapshot_utun_ipv4() -> BTreeMap<String, Vec<Ipv4Addr>> { BTreeMap::new() }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub struct KernelEventPump;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 impl KernelEventPump {
     pub fn start(_wake: Arc<Notify>, _vnode_paths: Vec<PathBuf>) -> Option<Self> { Some(Self) }
     pub fn watch_pid(&self, _pid: Option<u32>) {}

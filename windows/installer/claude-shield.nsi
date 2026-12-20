@@ -274,6 +274,11 @@ SectionEnd
 Section "Uninstall"
   !insertmacro StopApps
   SetOutPath "$INSTDIR"
+  ${If} ${FileExists} "$INSTDIR\claude-shield-core.exe"
+    nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\claude-shield-core.exe" uninstall'
+    Pop $0
+    DetailPrint "claude-shield-core uninstall exit: $0"
+  ${EndIf}
   nsExec::ExecToLog /TIMEOUT=90000 '"$INSTDIR\claude-shield-fw.exe" --uninstall-service'
   Pop $0
   ${If} $0 != 0

@@ -3,8 +3,10 @@ import { type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import { getShieldBridge } from "@/bridge/tauri";
 import { ShieldProvider } from "@/state/ShieldContext";
+import { INITIAL_TELEMETRY } from "@/state/nodeHelpers";
+import { useLiveTelemetry } from "@/state/useLiveTelemetry";
 import { useShield } from "@/state/useShield";
-import { computeTelemetryFlags } from "@/types/helpers";
+import { computeTelemetryFlags, resolveShieldStatusPresentation } from "@/types/helpers";
 
 it("keeps the last live cut across reordered gate events, stale telemetry and an inflight refresh", async () => {
   const bridge = getShieldBridge();
@@ -40,4 +42,49 @@ it("keeps the last live cut across reordered gate events, stale telemetry and an
     unmount();
     spy.mockRestore();
   }
+});
+
+it("preserves cached running gate mode on cold telemetry mount before live IPC arrives", () => {
+  const { result } = renderHook(() => useLiveTelemetry());
+  const cachedOpen = {
+    ...INITIAL_TELEMETRY,
+    expected_ip: "198.51.100.10",
+    proxy: { ...INITIAL_TELEMETRY.proxy, reachable: true, ip: "198.51.100.10", loc: "US" },
+    tun: { ...INITIAL_TELEMETRY.tun, reachable: true, ip: "198.51.100.10", loc: "US" },
+    claude_edge: { ...INITIAL_TELEMETRY.claude_edge, reachable: true, ip: "198.51.100.10", loc: "US" },
+    defenses: { ...INITIAL_TELEMETRY.defenses, gate_running: true, gate_mode: "open" },
+  };
+  act(() => result.current.setSnapshot(cachedOpen));
+  expect(result.current.gateStatus).toBeNull();
+  expect(result.current.snapshot.defenses.gate_running).toBe(true);
+  expect(result.current.snapshot.defenses.gate_mode).toBe("open");
+});
+
+it("renders calm warn presentation when FlapGuard cooldown_remaining_secs is active", () => {
+  const snap = {
+    ...INITIAL_TELEMETRY,
+    expected_ip: "198.51.100.10",
+    proxy: { ...INITIAL_TELEMETRY.proxy, reachable: true, ip: "198.51.100.10", loc: "US" },
+    tun: { ...INITIAL_TELEMETRY.tun, reachable: true, ip: "198.51.100.10", loc: "US" },
+    claude_edge: { ...INITIAL_TELEMETRY.claude_edge, reachable: true, ip: "198.51.100.10", loc: "US" },
+    defenses: { ...INITIAL_TELEMETRY.defenses, gate_running: true, gate_mode: "tripped_drift" },
+  };
+  const status = resolveShieldStatusPresentation(snap, undefined, "steady", {
+    running: true,
+    mode: "tripped_drift",
+    reason: "backend_restart",
+    gate_port: 17897,
+    upstream_port: 7897,
+    active_tunnels: 0,
+    total_allowed: 12,
+    blocked_telemetry: 0,
+    blocked_fail_closed: 3,
+    telemetry_block_enabled: true,
+    daemon_pid: 99,
+    recent_audit: [],
+    cooldown_remaining_secs: 18,
+  });
+  expect(status.tone).toBe("warn");
+  expect(status.heroChip).toBe("冷却中");
+  expect(status.heroHeading).toContain("18s");
 });

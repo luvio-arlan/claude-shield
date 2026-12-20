@@ -71,21 +71,16 @@ fn is_dangerous_no_proxy_value(val: &str) -> bool {
         let clean = token.strip_prefix('*').unwrap_or(token);
         matches!(
             clean,
-            "*" | "all"
-                | "com"
-                | ".com"
-                | "ai"
-                | ".ai"
-                | "anthropic.com"
-                | ".anthropic.com"
-                | "api.anthropic.com"
-                | "claude.ai"
-                | ".claude.ai"
-                | "claude.com"
-                | ".claude.com"
-        ) || clean.ends_with(".anthropic.com")
-            || clean.ends_with(".claude.ai")
-            || clean.ends_with(".claude.com")
+            "*" | "all" | "com" | ".com" | "ai" | ".ai" | "de" | ".de" | "io" | ".io"
+                | "anthropic.com" | ".anthropic.com" | "api.anthropic.com"
+                | "anthropic.io" | ".anthropic.io"
+                | "claude.ai" | ".claude.ai" | "claude.com" | ".claude.com"
+                | "claudeusercontent.com" | ".claudeusercontent.com" | "clau.de" | ".clau.de"
+        ) || [".anthropic.com", ".anthropic.io", ".claude.ai", ".claude.com", ".claudeusercontent.com", ".clau.de"]
+            .iter()
+            .any(|sfx| clean.ends_with(sfx))
+            || clean.starts_with("160.79.")
+            || clean.starts_with("2607:6bc0:")
     })
 }
 
@@ -210,10 +205,17 @@ pub(crate) fn is_non_anthropic_gateway_url(raw: &str) -> bool {
     if clean.is_empty() {
         return false;
     }
-    !matches!(clean.as_str(), "anthropic.com" | "claude.ai" | "claude.com")
-        && !clean.ends_with(".anthropic.com")
+    !matches!(
+        clean.as_str(),
+        "anthropic.com" | "anthropic.io" | "claude.ai" | "claude.com" | "claudeusercontent.com" | "clau.de"
+    ) && !clean.ends_with(".anthropic.com")
+        && !clean.ends_with(".anthropic.io")
         && !clean.ends_with(".claude.ai")
         && !clean.ends_with(".claude.com")
+        && !clean.ends_with(".claudeusercontent.com")
+        && !clean.ends_with(".clau.de")
+        && !clean.starts_with("160.79.")
+        && !clean.starts_with("2607:6bc0:")
 }
 
 fn read_bounded_settings_json(path: &std::path::Path) -> Option<serde_json::Value> {
@@ -739,10 +741,19 @@ mod macos {
         }
         out
     }
+    pub fn is_named_process_running(exact_name: &str) -> bool {
+        let mut path_buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
+        list_all_pids().into_iter().any(|pid| {
+            pid > 0
+                && read_pid_path(pid, &mut path_buf)
+                    .and_then(|p| p.rsplit('/').next())
+                    .is_some_and(|base| base == exact_name)
+        })
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::read_raw_procargs2;
+pub(crate) use macos::{is_named_process_running, read_raw_procargs2};
 #[cfg(target_os = "macos")]
 pub use macos::{
     desktop_pid_matches_space, find_all_claude_desktop_bundle_pids, inspect_claude_processes,

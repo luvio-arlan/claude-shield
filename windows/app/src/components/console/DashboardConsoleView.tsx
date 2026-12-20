@@ -26,9 +26,9 @@ import { computeTelemetryFlags, isPurityFreshForSnapshot, purityTone, resolveShi
 import { ShieldStatusBadge } from "@/components/ui/AegisEmblem";
 import {
   ShieldAnnouncementBanner,
-  ShieldChip,
   ShieldPrimaryButton,
   ShieldSecondaryButton,
+  ShieldTitleBadge,
   ShieldToastBanner,
 } from "@/components/ui/ShieldPrimitives";
 import { ShieldSpaceSwitcher } from "@/components/ui/ShieldSelectors";
@@ -176,7 +176,15 @@ export function DashboardConsoleView() {
 
   const currentSectionTitle = ALL_SECTIONS.find((s) => s.id === shield.section)?.title ?? "防护概览";
   const fw = shield.firewallStatus;
-  const fwHasArtifact = Boolean(fw && (fw.anchor_file_exists || fw.pf_conf_hooked || fw.launch_daemon_installed || fw.active));
+  const fwHasArtifact = Boolean(fw && (fw.anchor_file_exists || fw.pf_conf_hooked || fw.active_rules_count > 0 || fw.active));
+  const crossTabUpdate =
+    shield.availableUpdate &&
+    shield.section !== "settings" &&
+    shield.dismissedUpdateVersion !== shield.availableUpdate.version &&
+    shield.updatePhase.kind !== "downloading" &&
+    shield.updatePhase.kind !== "installing"
+      ? shield.availableUpdate
+      : null;
 
   const toastTone = resolveToastTone(shield.toastMessage);
 
@@ -192,7 +200,7 @@ export function DashboardConsoleView() {
       item.id === "settings"
         ? shield.availableUpdate
           ? "var(--titanium-accent)"
-          : fw && !fw.active
+          : fw && !fw.active && fwHasArtifact
             ? "var(--warn-amber)"
             : null
         : null;
@@ -299,7 +307,6 @@ export function DashboardConsoleView() {
               profiles={shield.profileStore.profiles}
               verifiedAt={shield.verifiedAtMap}
               isSwitching={shield.isSwitchingSpace}
-              styleVariant="sidebar"
               onSwitch={(target) => {
                 if (target.id !== activeProfile.id) void shield.switchProfile(target.id);
               }}
@@ -312,7 +319,7 @@ export function DashboardConsoleView() {
             type="button"
             disabled={shield.isCheckingLaunch}
             onClick={() => void shield.launchClaudeSafe()}
-            className="flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border text-[13px] font-semibold transition-colors disabled:opacity-50"
+            className="shield-interactive-card flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border text-[13px] font-semibold disabled:opacity-50"
             style={{
               background: "var(--card-surface)",
               borderColor: "var(--card-border)",
@@ -342,7 +349,14 @@ export function DashboardConsoleView() {
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-40"
-          style={{ background: accentTone === "good" ? "var(--glow-safe)" : "var(--glow-warn)" }}
+          style={{
+            background:
+              accentTone === "good"
+                ? "var(--glow-safe)"
+                : accentTone === "danger"
+                  ? "var(--glow-danger)"
+                  : "var(--glow-warn)",
+          }}
         />
 
         {/* Top Bar Header */}
@@ -353,7 +367,7 @@ export function DashboardConsoleView() {
               {currentSectionTitle}
             </h1>
             {status.headerChip && (
-              <ShieldChip
+              <ShieldTitleBadge
                 text={status.headerChip}
                 tone={accentTone}
               />
@@ -459,6 +473,17 @@ export function DashboardConsoleView() {
         {/* Scrollable Content */}
         <div ref={scrollRef} className="relative flex-1 overflow-y-auto px-6 pb-6">
           <div className="mx-auto max-w-[1020px] space-y-4">
+            {crossTabUpdate && (
+              <ShieldAnnouncementBanner
+                icon={<ArrowDownCircle className="h-4 w-4" />}
+                title={`发现新版本 ${crossTabUpdate.tag_name}`}
+                detail={crossTabUpdate.notes_summary || "包含最新防泄露加固与界面体验升级"}
+                tone="info"
+                actionTitle={crossTabUpdate.download_url ? "立即更新" : "查看更新"}
+                onAction={() => void shield.installUpdate(crossTabUpdate)}
+                onDismiss={() => shield.dismissUpdateBanner(crossTabUpdate.version)}
+              />
+            )}
             {fw && !fw.active && !shield.dismissedFirewallReminder && shield.section !== "settings" && (
               <ShieldAnnouncementBanner
                 icon={<Shield className="h-4 w-4" />}
@@ -476,11 +501,7 @@ export function DashboardConsoleView() {
               />
             )}
 
-            {shield.section === "radar" && (
-              <DashboardRadarSection
-                onCreateSpace={() => setSpaceEditorMode({ open: true, editing: null })}
-              />
-            )}
+            {shield.section === "radar" && <DashboardRadarSection />}
             <Suspense fallback={null}>
               {shield.section === "spaces" && (
                 <DashboardProfilesSection
@@ -528,14 +549,16 @@ export function DashboardConsoleView() {
         )}
         {shield.launchGuardContext && (
           <div
-            className="fixed inset-0 flex items-center justify-center p-4"
+            className="fixed inset-0 flex items-start justify-center overflow-y-auto p-4"
             style={{ zIndex: "var(--z-overlay)", background: "var(--backdrop-scrim)" }}
           >
-            <LaunchGuardView
-              context={shield.launchGuardContext}
-              onCancel={() => shield.setLaunchGuardContext(null)}
-              onForceLaunch={() => void shield.forceLaunchClaude(shield.launchGuardContext?.currentIP)}
-            />
+            <div className="my-auto flex w-full justify-center">
+              <LaunchGuardView
+                context={shield.launchGuardContext}
+                onCancel={() => shield.setLaunchGuardContext(null)}
+                onForceLaunch={() => void shield.forceLaunchClaude(shield.launchGuardContext?.currentIP)}
+              />
+            </div>
           </div>
         )}
         {shield.updateOverlayOpen && (

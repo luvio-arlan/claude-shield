@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, useCallback, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronRight, ChevronsUpDown, GitBranch, Layers, Plus, RefreshCw, Search, Wand2 } from "lucide-react";
+import { Check, ChevronRight, ChevronsUpDown, GitBranch, Layers, Plus, RefreshCw, Search, Wand2 } from "lucide-react";
 import { soundEngine } from "@/audio/soundEngine";
 import { detectNodeRegion, stripLeadingFlag, type MihomoNodeMeta } from "@/state/nodeHelpers";
 import { formatVerifiedAgo } from "@/state/shieldSync";
@@ -42,7 +42,6 @@ export function ShieldSpaceSwitcher({
   profiles,
   verifiedAt,
   isSwitching,
-  styleVariant = "sidebar",
   onSwitch,
   onCreateSpace,
   onManageSpaces,
@@ -51,7 +50,6 @@ export function ShieldSpaceSwitcher({
   profiles: IdentityProfile[];
   verifiedAt: Record<string, number>;
   isSwitching: boolean;
-  styleVariant?: "sidebar" | "heroPill";
   onSwitch: (prof: IdentityProfile) => void;
   onCreateSpace: () => void;
   onManageSpaces: () => void;
@@ -76,58 +74,35 @@ export function ShieldSpaceSwitcher({
 
   return (
     <div ref={containerRef} className="relative">
-      {styleVariant === "sidebar" ? (
-        <button
-          type="button"
-          onClick={() => {
-            soundEngine.play("softTap");
-            setOpen((v) => !v);
-          }}
-          className="flex w-full cursor-pointer items-center gap-2.5 rounded-[11px] border px-2.5 py-2 text-left transition-colors"
-          style={{
-            background: open ? "var(--card-surface-hover)" : "var(--card-surface)",
-            borderColor: open ? accent : "var(--card-border)",
-            boxShadow: "var(--card-shadow)",
-          }}
-        >
-          <SpaceGlyph colorToken={active.color} name={active.name} isPrimary={active.is_primary} size={30} />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-[12px] font-semibold" style={{ color: "var(--ink-primary)" }}>
-                {active.name}
-              </span>
-            </div>
-            <div className="font-mono-num truncate text-[12px]" style={{ color: "var(--subtle-label)" }}>
-              {active.expected_ip}
-            </div>
+      <button
+        type="button"
+        onClick={() => {
+          soundEngine.play("softTap");
+          setOpen((v) => !v);
+        }}
+        className="shield-interactive-card flex w-full cursor-pointer items-center gap-2.5 rounded-[11px] border px-2.5 py-2 text-left"
+        style={{
+          background: open ? "var(--card-surface-hover)" : "var(--card-surface)",
+          borderColor: open ? accent : "var(--card-border)",
+        }}
+      >
+        <SpaceGlyph colorToken={active.color} name={active.name} isPrimary={active.is_primary} size={30} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-[12px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+              {active.name}
+            </span>
           </div>
-          <ChevronsUpDown className="h-3.5 w-3.5 shrink-0" style={{ color: open ? accent : "var(--subtle-label)" }} />
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={() => {
-            soundEngine.play("softTap");
-            setOpen((v) => !v);
-          }}
-          className="inline-flex h-[25px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold transition-colors"
-          style={{
-            background: open ? "var(--recessed-hover)" : "var(--recessed-tray)",
-            borderColor: open ? accent : "var(--card-border)",
-            color: "var(--ink-primary)",
-          }}
-        >
-          <span className="h-2 w-2 rounded-full" style={{ background: accent }} />
-          <span className="max-w-[140px] truncate">{active.name}</span>
-          <ChevronDown className="h-3 w-3" style={{ color: "var(--subtle-label)" }} />
-        </button>
-      )}
+          <div className="font-mono-num truncate text-[12px]" style={{ color: "var(--subtle-label)" }}>
+            {active.expected_ip}
+          </div>
+        </div>
+        <ChevronsUpDown className="h-3.5 w-3.5 shrink-0" style={{ color: open ? accent : "var(--subtle-label)" }} />
+      </button>
 
       {open && (
         <div
-          className={`animate-condense-in absolute w-[304px] rounded-[14px] border p-2 ${
-            styleVariant === "sidebar" ? "bottom-0 left-full ml-2" : "top-full left-0 mt-1.5"
-          }`}
+          className="animate-condense-in absolute bottom-0 left-full ml-2 w-[304px] rounded-[14px] border p-2"
           style={{
             zIndex: "var(--z-dropdown)",
             background: "var(--card-surface)",

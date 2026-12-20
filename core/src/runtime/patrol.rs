@@ -349,13 +349,7 @@ fn handoff_native_patrol_notification(
     if !ready {
         return false;
     }
-    let app_running = std::process::Command::new("/usr/bin/pgrep")
-        .args(["-x", "ClaudeShield"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let app_running = crate::proc_audit::is_named_process_running("ClaudeShield");
     if !app_running {
         return false;
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce Claude Shield v7 performance and artifact-size budgets from perf/budget.json."""
+"""Enforce Claude Shield performance and artifact-size budgets from perf/budget.json."""
 
 from __future__ import annotations
 

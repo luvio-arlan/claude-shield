@@ -246,6 +246,7 @@ export interface ProxyGateStatus {
   upstream_failing?: boolean;
   core_version?: string | null;
   observed_exit_ip?: string | null;
+  cooldown_remaining_secs?: number | null;
 }
 
 export interface PfGuardStatus {

@@ -647,10 +647,7 @@ struct GuardianDeepAnalytics: Equatable {
     }
 
     private static func gradeForScore(_ score: Int) -> String {
-        if score >= 90 { return "S" }
-        if score >= 75 { return "A" }
-        if score >= 55 { return "B" }
-        return "C"
+        RiskLevelModel.forScore(score, headline: nil).grade
     }
 
     private static func buildSpaceShares(events: [ShieldEventModel]) -> [GuardianSpaceShare] {

@@ -58,7 +58,8 @@ export function DashboardSettingsSection() {
 
   const fw = shield.firewallStatus;
   const fwOn = fw?.active ?? false;
-  const hasArtifact = Boolean(fw && (fw.anchor_file_exists || fw.pf_conf_hooked || fw.launch_daemon_installed || fw.active));
+  const hasArtifact = Boolean(fw && (fw.anchor_file_exists || fw.pf_conf_hooked || fw.active_rules_count > 0 || fw.active));
+  const fwServiceInstalled = fw?.launch_daemon_installed ?? true;
   const ruleCount = fw?.active_rules_count ?? 0;
   const available = shield.updatePhase.kind === "available" ? shield.updatePhase.info : null;
 
@@ -349,12 +350,14 @@ export function DashboardSettingsSection() {
                   WFP 内核防泄露
                 </span>
                 <ShieldStatusLine
-                  tone={fwOn ? "good" : "warn"}
+                  tone={fwOn ? "good" : hasArtifact ? "warn" : "neutral"}
                   text={fwOn ? `实时生效 · ${ruleCount} 条规则` : hasArtifact ? "本次开机未激活" : "未开启"}
                 />
               </div>
               <p className="mt-1 text-[13px]" style={{ color: "var(--label-color)" }}>
-                在 Windows WFP 防火墙层阻断 IPv6、QUIC、WebRTC 与直连 DNS 泄露
+                {!fwOn && !fwServiceInstalled
+                  ? "当前为便携运行，安装官方 Setup 安装包即可注册并启用 WFP 内核级防泄露服务"
+                  : "在 Windows WFP 防火墙层阻断 IPv6、QUIC、WebRTC 与直连 DNS 泄露"}
               </p>
             </div>
             {shield.isTogglingFirewall ? (
@@ -424,7 +427,9 @@ export function DashboardSettingsSection() {
                 />
               </div>
               <p className="mt-0.5 text-[12px]" style={{ color: "var(--label-color)" }}>
-                已识别发行版：{shield.wslStatus.distros.join("、")}（端口 :{shield.wslStatus.proxy_port}）
+                {shield.wslStatus.distros.length > 0
+                  ? `已识别发行版：${shield.wslStatus.distros.join("、")}（端口 :${shield.wslStatus.proxy_port}）`
+                  : `已检测 WSL2 环境，首次启动发行版后自动同步（端口 :${shield.wslStatus.proxy_port}）`}
               </p>
             </div>
           </div>
@@ -440,6 +445,7 @@ export function DashboardSettingsSection() {
             </div>
             <div className="mt-0.5 text-[12px]" style={{ color: "var(--label-color)" }}>
               重新运行初始化向导，或一键还原全部系统改动
+              {shield.formattedLastUpdateCheck ? ` · 上次检查更新：${shield.formattedLastUpdateCheck}` : ""}
             </div>
           </div>
           <div className="flex items-center gap-2">

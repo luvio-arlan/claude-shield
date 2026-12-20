@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag to build and publish (e.g. v7.0.0)"
+        description: "Release tag to build and publish (e.g. v9.5.0)"
         required: true
         type: string
       macos_image:

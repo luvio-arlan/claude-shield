@@ -16,13 +16,13 @@ pub async fn observe_exit_ip_after_trip(
         return None;
     }
     let v_cfg = verifier.clone();
-    let expected = tokio::task::spawn_blocking(move || {
+    let (expected, has_tun) = tokio::task::spawn_blocking(move || {
         let cfg = v_cfg.fresh_config();
-        cfg.is_ip_configured().then_some(cfg.expected_ip)
+        (cfg.is_ip_configured().then_some(cfg.expected_ip), !v_cfg.snapshot_utun().is_empty())
     })
     .await
     .ok()
-    .flatten();
+    .unwrap_or((None, false));
     let deadline = Instant::now() + POST_TRIP_OBSERVE_TIMEOUT;
     let override_url = verifier.trace_url_override.as_deref();
     let exp_ref = expected.as_deref().unwrap_or("");
@@ -35,7 +35,7 @@ pub async fn observe_exit_ip_after_trip(
         if override_url.is_some() {
             fetch_trace(&dc, override_url, &[DIRECT_SAFE_TRACE_URL], deadline).await.map(|t| t.0)
         } else {
-            fetch_direct_system_trace(&dc, exp_ref, deadline).await.map(|t| t.0)
+            fetch_direct_system_trace(&dc, exp_ref, has_tun, deadline).await.map(|t| t.0)
         }
     };
     let (proxy_ip, direct_ip) = tokio::join!(proxy_fut, direct_fut);
@@ -74,14 +74,15 @@ async fn restore_snapshot(
         let group = profile.mihomo_group.as_deref();
         let control = bound_control_state(&cfg, group, v.mihomo_override.as_ref(), false);
         let (backend, listener) = capture_backend_snapshot(port, control.as_ref(), group);
+        let (utun, topology) = v.snapshot_interfaces();
         RestoreSnapshot {
             cfg,
             profile,
             control,
             backend,
             listener,
-            utun: v.snapshot_utun(),
-            topology: v.snapshot_topology(),
+            utun,
+            topology,
         }
     })
     .await
@@ -164,6 +165,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         },
     };
     let check_tun = verifier.trace_url_override.is_none();
+    let has_active_tun = !start.utun.is_empty();
     let expected_for_tun = cfg.expected_ip.clone();
     let direct = async {
         if !check_tun {
@@ -173,6 +175,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         let first = fetch_direct_system_trace(
             &client,
             &expected_for_tun,
+            has_active_tun,
             Instant::now() + TRANSIT_PROBE_TIMEOUT,
         )
         .await;
@@ -183,6 +186,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         fetch_direct_system_trace(
             &retry_client,
             &expected_for_tun,
+            has_active_tun,
             Instant::now() + TRANSIT_PROBE_TIMEOUT,
         )
         .await

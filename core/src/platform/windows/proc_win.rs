@@ -78,6 +78,13 @@ pub fn parent_pid_of(pid: u32) -> Option<u32> {
     });
     parent
 }
+pub fn process_parent_map() -> std::collections::HashMap<u32, u32> {
+    let mut map = std::collections::HashMap::with_capacity(256);
+    processes(|e| {
+        map.insert(e.th32ProcessID, e.th32ParentProcessID);
+    });
+    map
+}
 pub fn exec_path_of(pid: u32) -> Option<String> {
     Some(image(&process(pid, 0)?)?.to_string_lossy().into_owned())
 }

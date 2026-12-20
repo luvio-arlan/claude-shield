@@ -7,6 +7,26 @@ extension ShieldDashboardView {
         let fourCols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 4 : 2)
         return VStack(alignment: .leading, spacing: 16) {
             if let p = vm.purity {
+                let isStaleExit = !vm.snapshot.expected_ip.isEmpty
+                    && vm.snapshot.expected_ip != "检测中..."
+                    && vm.snapshot.expected_ip != "未配置"
+                    && p.exit_ip != vm.snapshot.expected_ip
+                if isStaleExit {
+                    HStack(spacing: 10) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(warnAmber)
+                        Text("当前展示的是旧出口 \(p.exit_ip) 的历史体检记录，点击「重新体检」即可更新当前出口数据。")
+                            .font(ShieldType.captionMedium)
+                            .foregroundColor(inkPrimary)
+                            .lineLimit(2)
+                        Spacer(minLength: 8)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.amberBannerBg))
+                    .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.8))
+                }
                 HStack(alignment: .center, spacing: 22) {
                     ShieldScoreRing(score: p.purity_score, level: p.riskLevel, size: 96, palette: palette)
 
@@ -173,6 +193,7 @@ extension ShieldDashboardView {
                         title: "暂未获取网络体检报告",
                         detail: "请确认本地代理已开启，点击下方按钮立即检测多源 IP 纯净度、DNS 与 IPv6 防泄露状态。",
                         actionTitle: "立即开始体检",
+                        actionIcon: "sparkle.magnifyingglass",
                         palette: palette
                     ) {
                         vm.runFullCheckup()

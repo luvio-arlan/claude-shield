@@ -28,19 +28,29 @@ pub(crate) fn anchor_content_hash(content: &str) -> String {
     format!("{:016x}", hash)
 }
 
+const DOH_IPV4_LIST: &str = "223.5.5.5, 223.6.6.6, 119.29.29.29, 119.28.28.28, 1.12.12.12, 120.53.53.53, 180.184.1.1, 180.184.2.2, 8.8.8.8, 8.8.4.4, 9.9.9.9, 149.112.112.112, 208.67.222.222, 208.67.220.220, 94.140.14.14, 94.140.15.15";
+
+fn is_allowed_pf_exit_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || a >= 224
+        || (a == 100 && (64..128).contains(&b))
+        || (a == 198 && (18..=19).contains(&b)))
+}
+
 fn discover_utun_interfaces() -> Vec<String> {
     let mut indices: BTreeSet<u32> = (0..=15).collect();
     indices.insert(1024);
 
-    if let Ok(output) = Command::new("/sbin/ifconfig").arg("-l").output() {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for iface in text.split_whitespace() {
-                if let Some(num_str) = iface.strip_prefix("utun") {
-                    if let Ok(n) = num_str.parse::<u32>() {
-                        indices.insert(n);
-                    }
-                }
+    #[cfg(target_os = "macos")]
+    for (iface, _) in crate::gate_net_watch::active_ipv4_interfaces() {
+        if let Some(num_str) = iface.strip_prefix("utun") {
+            if let Ok(n) = num_str.parse::<u32>() {
+                indices.insert(n);
             }
         }
     }
@@ -95,36 +105,40 @@ pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
             ip
         ));
     }
-    rules.push_str(
+    rules.push_str(&format!(
         "# Block all remaining global IPv6 leaks (incl. utun)\n\
          block drop out quick inet6 from any to any\n\
-         # Preserve root-owned Clash/Mihomo TUN Service upstream Hysteria2/TUIC (UDP/443) & proxy-bootstrap DNS/DoH\n\
-         pass out quick inet proto udp from any to any port 443 user root\n\
-         pass out quick inet proto { udp, tcp } from any to any port { 53, 853 } user root\n\
-         pass out quick inet proto tcp from any to { 223.5.5.5, 223.6.6.6, 1.12.12.12, 120.53.53.53, 8.8.8.8, 8.8.4.4, 9.9.9.9, 149.112.112.112 } port 443 user root\n",
-    );
+         # Preserve root-owned Clash/Mihomo TUN Service upstream Hysteria2/TUIC (UDP/443,8443) & proxy-bootstrap DNS/DoH\n\
+         pass out quick inet proto udp from any to any port {{ 443, 8443 }} user root\n\
+         pass out quick inet proto {{ udp, tcp }} from any to any port {{ 53, 853 }} user root\n\
+         pass out quick inet proto tcp from any to {{ {doh} }} port 443 user root\n",
+        doh = DOH_IPV4_LIST
+    ));
     if let Ok(ip) = cfg.expected_ip.trim().parse::<Ipv4Addr>() {
-        rules.push_str(&format!(
-            "pass out quick inet proto udp from any to {} port 443\n",
-            ip
-        ));
+        if is_allowed_pf_exit_ipv4(ip) {
+            rules.push_str(&format!(
+                "pass out quick inet proto udp from any to {} port 443\n",
+                ip
+            ));
+        }
     }
     rules.push_str(
-        "# Block user-space QUIC (UDP/443) & WebRTC STUN/TURN leaks (UDP/TCP 3478/5349 + Google STUN 19302-19309) even on utun\n\
-         block drop out quick inet proto udp from any to any port { 443, 3478, 5349, 19302:19309 }\n\
-         block drop out quick inet proto tcp from any to any port { 3478, 5349 }\n\
+        "# Block user-space QUIC (UDP/443,8443) & WebRTC STUN/TURN leaks (UDP/TCP 3478-3479/5349-5350 + Google STUN 19302-19309) even on utun\n\
+         block drop out quick inet proto udp from any to any port { 443, 8443, 3478, 3479, 5349, 5350, 19302:19309 }\n\
+         block drop out quick inet proto tcp from any to any port { 3478, 3479, 5349, 5350 }\n\
          # Permit remaining IPv4 traffic inside TUN interfaces (Clash/Mihomo)\n\
          pass quick on utun inet all\n",
     );
     for iface in utuns {
         rules.push_str(&format!("pass quick on {} inet all\n", iface));
     }
-    rules.push_str(
+    rules.push_str(&format!(
         "# Allow local/LAN/Fake-IP DNS resolvers; block direct public IPv4 DNS (53), DoT (853) & physical-NIC DoH (443) leaks\n\
-         pass out quick inet proto { udp, tcp } from any to { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 } port { 53, 853 }\n\
-         block drop out quick inet proto { udp, tcp } from any to any port { 53, 853 }\n\
-         block drop out quick inet proto tcp from any to { 223.5.5.5, 223.6.6.6, 1.12.12.12, 120.53.53.53, 8.8.8.8, 8.8.4.4, 9.9.9.9, 149.112.112.112 } port 443\n",
-    );
+         pass out quick inet proto {{ udp, tcp }} from any to {{ 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 }} port {{ 53, 853 }}\n\
+         block drop out quick inet proto {{ udp, tcp }} from any to any port {{ 53, 853 }}\n\
+         block drop out quick inet proto tcp from any to {{ {doh} }} port 443\n",
+        doh = DOH_IPV4_LIST
+    ));
     rules
 }
 
@@ -144,23 +158,37 @@ pub(crate) fn insert_pf_conf_anchor_block(existing: &str) -> String {
     out
 }
 
-pub(crate) fn remove_pf_conf_anchor_block(existing: &str) -> String {
+pub(crate) fn has_pf_conf_anchor_block(existing: &str) -> bool {
+    if !existing.contains(BEGIN_MARKER) {
+        return false;
+    }
     let anchor = format!("anchor \"{PF_ANCHOR_NAME}\"");
     let load = format!("load anchor \"{PF_ANCHOR_NAME}\" from \"{PF_ANCHOR_PATH}\"");
-    let mut out = String::new();
-    let mut lines = existing.split_inclusive('\n');
-    while let Some(line) = lines.next() {
-        if line.trim() == BEGIN_MARKER {
-            let mut rest = lines.clone();
-            if rest.next().map(str::trim) == Some(anchor.as_str())
-                && rest.next().map(str::trim) == Some(load.as_str())
-                && rest.next().map(str::trim) == Some(END_MARKER)
-            {
-                lines = rest;
-                continue;
-            }
+    let lines: Vec<&str> = existing.lines().map(str::trim).collect();
+    lines.windows(4).any(|w| w == [BEGIN_MARKER, anchor.as_str(), load.as_str(), END_MARKER])
+}
+
+pub(crate) fn remove_pf_conf_anchor_block(existing: &str) -> String {
+    if !existing.contains(BEGIN_MARKER) {
+        return existing.to_string();
+    }
+    let anchor = format!("anchor \"{PF_ANCHOR_NAME}\"");
+    let load = format!("load anchor \"{PF_ANCHOR_NAME}\" from \"{PF_ANCHOR_PATH}\"");
+    let lines: Vec<&str> = existing.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(existing.len());
+    let mut idx = 0;
+    while idx < lines.len() {
+        if idx + 3 < lines.len()
+            && lines[idx].trim() == BEGIN_MARKER
+            && lines[idx + 1].trim() == anchor
+            && lines[idx + 2].trim() == load
+            && lines[idx + 3].trim() == END_MARKER
+        {
+            idx += 4;
+            continue;
         }
-        out.push_str(line);
+        out.push_str(lines[idx]);
+        idx += 1;
     }
     out
 }

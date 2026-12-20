@@ -57,6 +57,7 @@ final class AegisGuard: ObservableObject {
     private var preparing = false
     private var needsRuntime = false
     private var waitingForGate = false
+    private var gateCooldownSecs: UInt32 = 0
     private var recoveryAttempt = 0
     private var lastPathSatisfied = true
     private var recoveryTask: Task<Void, Never>?
@@ -121,6 +122,7 @@ final class AegisGuard: ObservableObject {
         guard !isProfileChanged, !preparing else { return }
         advancePhaseEpoch()
         waitingForGate = false
+        gateCooldownSecs = 0
         let startEpoch = phaseEpoch
         preparing = true
         if case .ready = phase {} else { phase = .preparing }
@@ -324,6 +326,7 @@ final class AegisGuard: ObservableObject {
         if !silent {
             recoveryAttempt = 0
             waitingForGate = false
+            gateCooldownSecs = 0
         }
         if let onComplete {
             verifyCompletions.append(onComplete)
@@ -469,8 +472,12 @@ final class AegisGuard: ObservableObject {
             guard phaseEpoch == startEpoch else { return "保护状态已变更，正在重新核验" }
             if let reopened { gate = reopened }
         }
-        if gate.running, gate.isOpen { return nil }
+        if gate.running, gate.isOpen {
+            gateCooldownSecs = 0
+            return nil
+        }
         waitingForGate = true
+        gateCooldownSecs = gate.cooldown_remaining_secs ?? 0
         return Self.describeCut(gate)
     }
 
@@ -499,7 +506,7 @@ final class AegisGuard: ObservableObject {
             return
         }
         let backoffSecs: UInt64 = waitingForGate
-            ? 2
+            ? min(max(2, UInt64(gateCooldownSecs)), 6)
             : [3, 6, 12, 30][min(recoveryAttempt, 3)]
         if !waitingForGate { recoveryAttempt = min(recoveryAttempt + 1, 3) }
         recoveryTask = Task { @MainActor [weak self] in
@@ -514,11 +521,14 @@ final class AegisGuard: ObservableObject {
             if self.waitingForGate {
                 let gate = await Task.detached(priority: .utility) { AegisCore.gateState() }.value
                 guard !Task.isCancelled, self.phaseEpoch == startEpoch else { return }
-                if let gate, gate.running, !gate.isOpen, !gate.isAutoCut {
+                if let gate, gate.running, !gate.isOpen, (!gate.isAutoCut || (gate.cooldown_remaining_secs ?? 0) > 0) {
+                    self.gateCooldownSecs = gate.cooldown_remaining_secs ?? 0
+                    self.phase = .paused(Self.describeCut(gate))
                     self.scheduleRecovery()
                     return
                 }
                 self.waitingForGate = false
+                self.gateCooldownSecs = 0
             }
             if self.needsRuntime || self.runtime?.ok != true {
                 self.needsRuntime = false
@@ -546,7 +556,8 @@ final class AegisGuard: ObservableObject {
                     self.needsRuntime = true
                     self.pause("保护通道正在重启")
                 } else if !gate.isOpen {
-                    self.waitingForGate = !gate.isAutoCut
+                    self.waitingForGate = !gate.isAutoCut || (gate.cooldown_remaining_secs ?? 0) > 0
+                    self.gateCooldownSecs = gate.cooldown_remaining_secs ?? 0
                     self.pause(Self.describeCut(gate))
                 }
             }
@@ -554,6 +565,9 @@ final class AegisGuard: ObservableObject {
     }
 
     nonisolated static func describeCut(_ gate: AegisGateStateModel) -> String {
+        if gate.mode != "paused", let secs = gate.cooldown_remaining_secs, secs > 0 {
+            return "线路连续波动，防抖冷却中（剩余 \(secs) 秒）"
+        }
         switch gate.mode {
         case "frozen_sleep": return "系统休眠期间已自动断网"
         case "tripped_drift": return "检测到出口 IP 或网络变化，已自动断网保护"
@@ -661,7 +675,8 @@ final class AegisGuard: ObservableObject {
                     self.needsRuntime = true
                     self.pause("断线保护服务正在重启")
                 } else if !gate.isOpen {
-                    self.waitingForGate = !gate.isAutoCut
+                    self.waitingForGate = !gate.isAutoCut || (gate.cooldown_remaining_secs ?? 0) > 0
+                    self.gateCooldownSecs = gate.cooldown_remaining_secs ?? 0
                     self.pause(Self.describeCut(gate))
                 }
             }

@@ -68,12 +68,12 @@ struct ShieldLatencyAreaCard: View {
                 // Header: KPI + Grade Pill + Sample Context
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("Claude API 真实响应")
                                 .font(ShieldType.body2Semibold)
                                 .foregroundColor(palette.labelColor)
                             if let stale = staleLabel {
-                                ShieldChip(text: stale, icon: "clock", tone: metrics.isStale ? .warn : .neutral, palette: palette)
+                                ShieldTitleBadge(text: stale, tone: metrics.isStale ? .warn : .neutral, dot: false, palette: palette)
                             }
                         }
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -218,7 +218,8 @@ private struct LatencySparklineChart: View {
                                 .foregroundColor(palette.subtleLabelColor)
                                 .padding(.horizontal, 5)
                                 .background(Capsule().fill(palette.recessedTray))
-                                .position(x: w - 46, y: max(9, y - 9))
+                                .frame(width: max(40, w - 16), alignment: .trailing)
+                                .position(x: w * 0.5, y: max(9, y - 9))
                         }
                     }
 

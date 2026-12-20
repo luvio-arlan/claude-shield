@@ -324,7 +324,16 @@ pub fn plan(cfg: &ShieldConfig, input: &PlanInput) -> NodeSwitchPlan {
     });
     let mut all = load_history(cfg);
     let history = all.get(&profile).cloned().unwrap_or_default();
-    let out = decide(input, trigger, &history, &node_reputation::load(cfg), now);
+    let mut reputation = node_reputation::load(cfg);
+    for r in &mut reputation {
+        if !r.exit_ip.is_empty()
+            && crate::purify_history::check_burned_exit(cfg, &r.exit_ip)
+                .is_some_and(|b| b.kind == "exact")
+        {
+            r.score = 0;
+        }
+    }
+    let out = decide(input, trigger, &history, &reputation, now);
     // `check` must never consume the notify window; only real notifications do.
     if out.action == "notify" {
         all.entry(profile).or_default().last_notify = now;

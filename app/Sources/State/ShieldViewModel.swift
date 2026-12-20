@@ -130,7 +130,8 @@ final class ShieldViewModel: ObservableObject {
     var isHidingOriginalApp: Bool = false
     var hideOriginalRetryCount: Int = 0
     var hideOriginalRetryTask: Task<Void, Never>?
-    private var isProbeInFlight: Bool = false
+    private(set) var isProbeInFlight: Bool = false
+    var latestHiddenGateStatus: ProxyGateStatusModel?
     var inFlightKillCLIPIDs: Set<String> = []
     var pathDebounceTask: Task<Void, Never>?
     var networkSettleEndTask: Task<Void, Never>?
@@ -187,6 +188,7 @@ final class ShieldViewModel: ObservableObject {
         isPopoverVisible = visible
         rescheduleTimer()
         if visible {
+            flushHiddenGateStatus()
             let needsLive = lastRefreshAt.map { Date().timeIntervalSince($0) >= 2.2 } ?? true
             if needsLive || snapshot.api_latency.warm_rtt_ms == nil {
                 refresh(force: true, mode: .light, userInitiated: false)
@@ -201,6 +203,7 @@ final class ShieldViewModel: ObservableObject {
         isDashboardVisible = visible
         rescheduleTimer()
         if visible {
+            flushHiddenGateStatus()
             let needsLive = lastRefreshAt.map { Date().timeIntervalSince($0) >= 2.2 } ?? true
             if needsLive || snapshot.api_latency.warm_rtt_ms == nil {
                 refresh(force: true, mode: .light, userInitiated: false)

@@ -14,13 +14,13 @@ import {
 import { getShieldBridge } from "@/bridge/tauri";
 import { broadcastShieldSync } from "@/state/shieldSync";
 import { SAFE_PURITY_THRESHOLD, type LaunchGuardContext, type PurityReport, type ShieldTone } from "@/types/core";
-import { getDnsAuditStatus, isDnsVerified, isTimezoneVerified, launchGuardMeta, purityTone, riskLevelForScore } from "@/types/helpers";
+import { getDnsAuditStatus, isDnsVerified, isRegionBlocked, isTimezoneVerified, launchGuardMeta, purityTone, riskLevelForScore } from "@/types/helpers";
 import {
-  ShieldChip,
   ShieldCloseButton,
   ShieldGhostButton,
   ShieldPrimaryButton,
   ShieldSecondaryButton,
+  ShieldTitleBadge,
 } from "@/components/ui/ShieldPrimitives";
 import { ShieldScoreRing } from "@/components/ui/RiskScaleViews";
 import { toneBorderVar, toneColorVar, toneSoftBgVar } from "@/components/ui/toneStyles";
@@ -151,7 +151,9 @@ export function LaunchGuardView({
       ctx.currentIP !== "无法连通" &&
       ctx.tunIP === ctx.currentIP &&
       ctx.currentIP !== ctx.expectedIP &&
-      ctx.purity?.region_supported !== false,
+      ctx.purity?.region_supported !== false &&
+      !isRegionBlocked(ctx.claudeLoc) &&
+      !ctx.purityBelowThreshold,
   );
 
   const handleAdoptAndLaunch = async () => {
@@ -527,7 +529,7 @@ export function LaunchGuardView({
               <h2 className="text-[20px] font-bold" style={{ color: "var(--ink-primary)" }}>
                 {passedAndLaunching ? "安全校验已通过" : meta.headline}
               </h2>
-              <ShieldChip
+              <ShieldTitleBadge
                 text={passedAndLaunching ? "正在启动" : meta.badgeText}
                 tone={accentTone}
               />
@@ -731,7 +733,9 @@ export function LaunchGuardView({
                 <span style={{ color: "var(--subtle-label)" }}>
                   {anomalyCount > 0
                     ? "切回已绑定节点并确认全局路由一致后，点击重新检测"
-                    : "三项出口通道校验一致，本次拦截源于 IP 纯净度评估"}
+                    : ctx.purity
+                      ? "三项出口通道校验一致，本次拦截源于 IP 纯净度评估"
+                      : "出口已发生变更，点击重新检测以完成纯净度与安全评估"}
                 </span>
               </div>
             )}

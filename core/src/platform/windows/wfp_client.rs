@@ -90,20 +90,33 @@ pub fn discover_proxy_app_paths(home: &Path) -> Vec<String> {
         return Vec::new();
     }
     let mut paths = Vec::new();
-    for root in ["ProgramFiles", "ProgramFiles(x86)"]
+    let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"]
         .iter()
         .filter_map(std::env::var_os)
         .map(PathBuf::from)
-    {
+        .collect();
+    for root in &roots {
         for rel in [
+            r"Clearpath\clearpath.exe",
+            r"Clearpath\clearpath-helper.exe",
+            r"Clearpath\resources\mihomo.exe",
             r"Clash Verge\verge-mihomo.exe",
+            r"Clash Verge\verge-mihomo-alpha.exe",
             r"Clash Verge\resources\verge-mihomo.exe",
+            r"Clash Verge\resources\verge-mihomo-alpha.exe",
             r"Clash Verge\clash-verge.exe",
+            r"Clash Nyanpasu\clash-nyanpasu.exe",
+            r"Clash Nyanpasu\mihomo.exe",
+            r"Mihomo Party\mihomo-party.exe",
             r"Mihomo Party\resources\mihomo.exe",
+            r"Mihomo Party\resources\sidecar\mihomo.exe",
             r"FlClash\FlClashCore.exe",
             r"FlClash\FlClash.exe",
+            r"Hiddify\Hiddify.exe",
+            r"Hiddify\hiddify.exe",
             r"v2rayN\v2rayN.exe",
             r"v2rayN\bin\sing_box\sing-box.exe",
+            r"v2rayN\bin\xray\xray.exe",
         ] {
             let p = root.join(rel);
             if p.is_file() {
@@ -201,6 +214,7 @@ pub(super) fn disable_installed_service() -> Result<(), String> {
             Ok(())
         }
         Err(e) => Err(format!("无法确认防火墙服务状态：{e}")),
+        Ok(0) => Ok(()),
         Ok(_) => disable_pf_guard().map(|_| ()),
     }
 }

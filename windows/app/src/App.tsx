@@ -60,22 +60,24 @@ function LaunchGuardSurfaceShell({ initialContext }: { initialContext: LaunchGua
   const effectiveContext = liveContext ?? shield.launchGuardContext;
 
   return (
-    <div className="flex h-full w-full items-center justify-center overflow-y-auto p-4" style={{ background: "transparent" }}>
+    <div className="flex h-full w-full items-start justify-center overflow-y-auto p-4" style={{ background: "transparent" }}>
       {effectiveContext ? (
-        <LaunchGuardView
-          context={effectiveContext}
-          onCancel={() => void bridge.window_hide().catch((err) => console.warn("[launch-guard] hide failed:", err))}
-          onForceLaunch={() => {
-            void shield.forceLaunchClaude(effectiveContext.currentIP).then((ok) => {
-              if (ok) {
-                void bridge.window_hide().catch((err) => console.warn("[launch-guard] hide failed:", err));
-              }
-            });
-          }}
-        />
+        <div className="my-auto flex w-full justify-center">
+          <LaunchGuardView
+            context={effectiveContext}
+            onCancel={() => void bridge.window_hide().catch((err) => console.warn("[launch-guard] hide failed:", err))}
+            onForceLaunch={() => {
+              void shield.forceLaunchClaude(effectiveContext.currentIP).then((ok) => {
+                if (ok) {
+                  void bridge.window_hide().catch((err) => console.warn("[launch-guard] hide failed:", err));
+                }
+              });
+            }}
+          />
+        </div>
       ) : (
         <div
-          className="flex items-center gap-2.5 rounded-[14px] border px-5 py-4 text-[13px]"
+          className="my-auto flex items-center gap-2.5 rounded-[14px] border px-5 py-4 text-[13px]"
           style={{
             background: "var(--card-surface)",
             borderColor: "var(--card-border)",

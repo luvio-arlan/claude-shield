@@ -275,10 +275,10 @@ pub mod win_shell {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-        GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW,
-        SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-        CW_USEDEFAULT, IDC_ARROW, MSG, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
-        WM_KEYDOWN, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        GetMessageW, IsIconic, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
+        SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, CS_HREDRAW,
+        CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_COPYDATA,
+        WM_DESTROY, WM_KEYDOWN, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
     };
 
     thread_local! {
@@ -306,7 +306,8 @@ pub mod win_shell {
             return false;
         }
         unsafe {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let cmd = if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW };
+            let _ = ShowWindow(hwnd, cmd);
             let _ = SetForegroundWindow(hwnd);
         }
         for url in urls {
@@ -367,13 +368,19 @@ pub mod win_shell {
 
     /// Run normal interactive Aegis browser window (or isolated `--private` window).
     pub fn run_browser(profile: Option<String>, initial_urls: Vec<String>, is_private: bool) -> i32 {
+        let resolved_profile = profile.or_else(|| {
+            CoreClient::discover()
+                .profiles()
+                .map(|p| p.active_profile_id)
+                .filter(|id| !id.trim().is_empty())
+        });
         if !is_private
             && !initial_urls.is_empty()
-            && try_forward_to_existing_instance(profile.as_deref(), &initial_urls)
+            && try_forward_to_existing_instance(resolved_profile.as_deref(), &initial_urls)
         {
             return 0;
         }
-        run_shell_loop(profile, initial_urls, None, is_private)
+        run_shell_loop(resolved_profile, initial_urls, None, is_private)
     }
 
     /// Run automated `--smoke-test <url> [--smoke-settle <secs>]` verification loop.
@@ -559,19 +566,12 @@ pub mod win_shell {
             "Aegis — Claude Shield 独立浏览器"
         });
         let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
-
         let wc = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(wnd_proc),
-            hInstance: hinstance.into(),
-            hCursor: cursor,
-            hbrBackground: HBRUSH::default(),
-            lpszClassName: PCWSTR(cls_name.as_ptr()),
+            style: CS_HREDRAW | CS_VREDRAW, lpfnWndProc: Some(wnd_proc), hInstance: hinstance.into(),
+            hCursor: cursor, hbrBackground: HBRUSH::default(), lpszClassName: PCWSTR(cls_name.as_ptr()),
             ..Default::default()
         };
-        unsafe {
-            RegisterClassW(&wc);
-        }
+        unsafe { RegisterClassW(&wc); }
 
         let hwnd = unsafe {
             CreateWindowExW(

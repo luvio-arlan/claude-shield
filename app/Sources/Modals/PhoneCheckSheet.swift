@@ -245,7 +245,7 @@ struct PhoneCheckSheet: View {
     }
 
     private func retryView(icon: String, title: String, detail: String) -> some View {
-        ShieldEmptyState(icon: icon, title: title, detail: detail, actionTitle: "重新生成二维码", palette: palette) {
+        ShieldEmptyState(icon: icon, title: title, detail: detail, actionTitle: "重新生成二维码", actionIcon: "qrcode", palette: palette) {
             model.start()
         }
         .frame(maxWidth: .infinity)

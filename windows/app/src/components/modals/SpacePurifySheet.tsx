@@ -207,7 +207,7 @@ export function SpacePurifySheet({
   const applyRotatedExit = async () => {
     if (!measuredExit?.ok || !measuredExit.exit_ip || isMeasuredSame || isMeasuring) return;
     const hasMihomo = shield.selectorGroups.length > 0;
-    const clearStale = !hasMihomo && Boolean(profile.mihomo_node || profile.mihomo_group);
+    const clearOpt = profile.mihomo_node || profile.mihomo_group ? "" : null;
     const out = await shield.upsertProfile({
       id: profile.id,
       name: profile.name,
@@ -215,8 +215,8 @@ export function SpacePurifySheet({
       expected_ip: measuredExit.exit_ip,
       proxy_port: measuredExit.proxy_port || profile.proxy_port,
       target_tz: measuredExit.detected_tz || profile.target_tz,
-      mihomo_group: hasMihomo ? resolvedGroup : clearStale ? "" : null,
-      mihomo_node: hasMihomo ? selectedNode : clearStale ? "" : null,
+      mihomo_group: hasMihomo && selectedNode ? resolvedGroup : clearOpt,
+      mihomo_node: hasMihomo && selectedNode ? selectedNode : clearOpt,
     });
     if (out.ok) {
       setExitApplied(true);

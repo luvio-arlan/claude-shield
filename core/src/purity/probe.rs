@@ -232,9 +232,7 @@ pub(crate) fn trace_url_candidates(primary_url: &str) -> [&str; 2] {
     }
 }
 
-/// True ONLY when a direct (`no_proxy`) `1.1.1.1` canary has already proven the system default route
-/// is inside a supported overseas tunnel (`is_region_supported(loc)`), yet its exit IP differs from
-/// the target Claude landing IP (two-hop / split-egress residential landing setup).
+/// Pure region-vs-target check for two-hop split-egress Stage 2 confirmation.
 pub fn should_confirm_split_egress_claude(
     stage1: &ChannelProbe,
     target_claude_ip: Option<&str>,
@@ -247,6 +245,24 @@ pub fn should_confirm_split_egress_claude(
         && target_claude_ip
             .filter(|ip| is_valid_ip_str(ip))
             .is_none_or(|target| stage1.ip != target)
+}
+
+/// Live route-guarded Stage 2 check: requires an active virtual TUN adapter (`has_active_tun`)
+/// so `direct_client` never sends `SNI=claude.ai` out of an unproxied physical NIC, while allowing
+/// `HK`/`MO` front-hop transit tunnels inside active TUN to confirm residential Claude landing IPs.
+pub fn should_confirm_split_egress_claude_on_route(
+    stage1: &ChannelProbe,
+    target_claude_ip: Option<&str>,
+    has_active_tun: bool,
+) -> bool {
+    if !has_active_tun || !stage1.reachable {
+        return false;
+    }
+    let Some(target) = target_claude_ip.filter(|ip| is_valid_ip_str(ip)) else {
+        return false;
+    };
+    stage1.ip != target
+        && crate::gate_sentinel::is_split_egress_transit_eligible(stage1.loc.as_deref(), true)
 }
 
 async fn sample_warm_get_ms(client: &Client, url: &str) -> Option<u64> {
@@ -655,7 +671,8 @@ pub async fn quick_gate_probe(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe
                 .reachable
                 .then_some(proxy.ip.as_str())
                 .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
-            if should_confirm_split_egress_claude(&tun, target_ip) {
+            let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
+            if should_confirm_split_egress_claude_on_route(&tun, target_ip, has_tun) {
                 let confirmed = probe_trace_channel(&dc, "https://claude.ai/cdn-cgi/trace", false).await;
                 if confirmed.reachable {
                     tun = confirmed;

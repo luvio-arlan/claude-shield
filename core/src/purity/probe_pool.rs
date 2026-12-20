@@ -3,8 +3,8 @@ use crate::latency::ChannelRttTracker;
 use crate::probe::{
     build_direct_v4_client, build_proxy_client, is_connection_fresh, probe_trace_channel,
     probe_trace_channel_live, probe_trace_channel_with_provenance, sample_anthropic_api_live,
-    should_confirm_split_egress_claude, split_primary_edge_probe, warmup_anthropic_api,
-    ApiLatencyMetrics, ApiWarmupState, ChannelProbe, LiveTraceBudget, NetworkProbeResult,
+    split_primary_edge_probe, warmup_anthropic_api, ApiLatencyMetrics, ApiWarmupState,
+    ChannelProbe, LiveTraceBudget, NetworkProbeResult,
 };
 use crate::purity_score::is_region_supported;
 use reqwest::Client;
@@ -273,7 +273,8 @@ impl ProbePool {
             .reachable
             .then_some(proxy.ip.as_str())
             .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
-        if should_confirm_split_egress_claude(&tun, target_claude_ip) {
+        let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
+        if crate::probe::should_confirm_split_egress_claude_on_route(&tun, target_claude_ip, has_tun) {
             if let Some(dc) = self.direct_v4.as_ref() {
                 let (confirmed, _) = probe_trace_channel_live(
                     dc,
@@ -445,7 +446,8 @@ impl ProbePool {
                     .reachable
                     .then_some(proxy.ip.as_str())
                     .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
-                if should_confirm_split_egress_claude(&tun, target_ip) {
+                let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
+                if crate::probe::should_confirm_split_egress_claude_on_route(&tun, target_ip, has_tun) {
                     let confirmed = probe_trace_channel(dc, "https://claude.ai/cdn-cgi/trace", false).await;
                     if confirmed.reachable {
                         tun = confirmed;

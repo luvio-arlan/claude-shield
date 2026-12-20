@@ -13,6 +13,7 @@ import { FRAUD_SOURCE_WEIGHTS, type ShieldTone } from "@/types/core";
 import { flagAndPlace, getDnsAuditStatus, getDnsDashboardLabel, getDnsTone, isTimezoneVerified, needsPurityRecoveryRefresh, riskLevelForScore } from "@/types/helpers";
 import { ShieldBarListCard } from "@/components/ui/DataCards";
 import {
+  ShieldAnnouncementBanner,
   ShieldCard,
   ShieldChip,
   ShieldEmptyState,
@@ -138,8 +139,26 @@ export function DashboardPuritySection({
     },
   ];
 
+  const isStaleExit = Boolean(
+    shield.snapshot.expected_ip &&
+      shield.snapshot.expected_ip !== "检测中..." &&
+      shield.snapshot.expected_ip !== "未配置" &&
+      p.exit_ip !== shield.snapshot.expected_ip,
+  );
+
   return (
     <div className="space-y-4">
+      {isStaleExit && (
+        <ShieldAnnouncementBanner
+          icon={<AlertTriangle className="h-4 w-4" />}
+          title={`当前展示旧出口 ${p.exit_ip} 的历史体检记录`}
+          detail="空间或出口已切换，点击「重新体检」即可刷新当前出口数据"
+          tone="warn"
+          actionTitle="重新体检"
+          isBusy={shield.isAuditing}
+          onAction={() => void shield.refreshPurity(false)}
+        />
+      )}
       {/* Hero Risk Card */}
       <ShieldCard padding="p-5.5">
         <div className="flex flex-wrap items-center gap-5">

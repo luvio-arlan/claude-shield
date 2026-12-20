@@ -516,6 +516,7 @@ fn cmd_pf_guard(cfg: &ShieldConfig, action: &str, json_mode: bool) {
 }
 
 async fn cmd_telemetry(cfg: &ShieldConfig, light: bool) {
+    let observed_ms = claude_shield_core::exit_lease::current_unix_ms();
     let net = if light {
         light_telemetry_probe(cfg).await
     } else {
@@ -524,7 +525,9 @@ async fn cmd_telemetry(cfg: &ShieldConfig, light: bool) {
     let defenses = audit_local_defenses(cfg);
     let payload = build_telemetry_payload(cfg, net, defenses);
 
-    cfg.write_cache_json("last_telemetry.json", &payload);
+    if !claude_shield_core::exit_lease::is_timestamp_revoked(cfg, observed_ms) {
+        cfg.write_cache_json("last_telemetry.json", &payload);
+    }
     println!("{}", serde_json::to_string(&payload).unwrap_or_default());
 }
 
@@ -756,8 +759,18 @@ async fn cmd_launch_desktop(cfg: &ShieldConfig, force: bool) {
             verified_ip = Some(gate.proxy_ip);
         }
         if cfg.gate_enabled {
-            if let Ok(st) = ensure_gate_open_after_verified_exit(cfg, "launch_verified") {
-                if st.gate_port > 0 { effective_cfg.gate_port = st.gate_port; }
+            match ensure_gate_open_after_verified_exit(cfg, "launch_verified") {
+                Ok(st) if st.running && st.mode == "open" => {
+                    if st.gate_port > 0 { effective_cfg.gate_port = st.gate_port; }
+                }
+                Ok(_) => {
+                    show_launch_alert("Claude Shield 熔断拦截\\n\\n0ms 保护闸门未处于放行状态，已中止启动。", true);
+                    std::process::exit(1);
+                }
+                Err(why) => {
+                    show_launch_alert(&format!("Claude Shield 熔断拦截\\n\\n{why}"), true);
+                    std::process::exit(1);
+                }
             }
         }
     }

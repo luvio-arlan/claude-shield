@@ -198,8 +198,15 @@ pub fn dispatch_chrome_command(state: Rc<RefCell<ShellState>>, cmd: ChromeComman
             if let Ok(exe) = std::env::current_exe() {
                 let mut cmd = std::process::Command::new(exe);
                 cmd.arg("--private");
-                if let Some(ref pid) = state.borrow().profile_override {
-                    cmd.args(["--profile", pid]);
+                {
+                    let st = state.borrow();
+                    let active_pid = st
+                        .profile_override
+                        .as_deref()
+                        .or_else(|| st.guard.runtime.as_ref().map(|r| r.identity.profile_id.as_str()));
+                    if let Some(pid) = active_pid.filter(|s| !s.trim().is_empty()) {
+                        cmd.args(["--profile", pid]);
+                    }
                 }
                 let _ = cmd.spawn();
             }

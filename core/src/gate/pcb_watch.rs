@@ -120,10 +120,52 @@ mod macos {
         None
     }
 
-    pub fn find_tcp_listener_via_pcblist_n(port: u16) -> Option<BackendListenerIdentity> {
-        if port == 0 {
+    fn parse_client_from_pcblist_n(data: &[u8], client_port: u16, server_port: u16) -> Option<u32> {
+        if client_port == 0 || server_port == 0 || data.len() < 24 {
             return None;
         }
+        let xig_len = read_u32_ne(data, 0)? as usize;
+        if xig_len < 16 || xig_len >= data.len() {
+            return None;
+        }
+        let mut off = xig_len;
+        let mut cur_pid: Option<u32> = None;
+        while off + 8 <= data.len() {
+            let rlen = read_u32_ne(data, off)? as usize;
+            let rkind = read_u32_ne(data, off + 4)?;
+            if rlen < 8 || off.checked_add(rlen).is_none_or(|end| end > data.len()) {
+                break;
+            }
+            if rlen == xig_len && off + rlen == data.len() {
+                break;
+            }
+            let rec = &data[off..off + rlen];
+            match rkind {
+                XSO_SOCKET if rec.len() >= MIN_XSOCKET_N_LEN => {
+                    let pid = read_i32_ne(rec, OFF_SO_LAST_PID).unwrap_or(0);
+                    cur_pid = (pid > 0).then_some(pid as u32);
+                }
+                XSO_INPCB if rec.len() >= MIN_XINPCB_N_LEN => {
+                    let fport = read_u16_be(rec, OFF_INP_FPORT).unwrap_or(0);
+                    let lport = read_u16_be(rec, OFF_INP_LPORT).unwrap_or(0);
+                    if lport == client_port && fport == server_port {
+                        if let Some(pid) = cur_pid {
+                            return Some(pid);
+                        }
+                    }
+                }
+                XSO_TCPCB => {
+                    cur_pid = None;
+                }
+                _ => {}
+            }
+            let aligned = (rlen.checked_add(7)?) & !7;
+            off = off.checked_add(aligned)?;
+        }
+        None
+    }
+
+    fn read_pcblist_n_buffer() -> Option<Vec<u8>> {
         let mut needed: usize = 0;
         let rc = unsafe {
             sysctlbyname(
@@ -152,7 +194,21 @@ mod macos {
         if rc2 != 0 || actual == 0 {
             return None;
         }
-        let (pid, socket_id) = parse_listener_from_pcblist_n(&buf[..actual.min(buf.len())], port)?;
+        buf.truncate(actual.min(buf.len()));
+        Some(buf)
+    }
+
+    pub fn lookup_tcp_client_via_pcblist_n(client_port: u16, server_port: u16) -> Option<u32> {
+        let buf = read_pcblist_n_buffer()?;
+        parse_client_from_pcblist_n(&buf, client_port, server_port)
+    }
+
+    pub fn find_tcp_listener_via_pcblist_n(port: u16) -> Option<BackendListenerIdentity> {
+        if port == 0 {
+            return None;
+        }
+        let buf = read_pcblist_n_buffer()?;
+        let (pid, socket_id) = parse_listener_from_pcblist_n(&buf, port)?;
         let (sec, usec, process) = crate::gate_net_watch::pid_identity(pid)
             .unwrap_or_else(|| (0, 0, crate::gate_net_watch::process_basename_for_pid(pid as i32)));
         Some(BackendListenerIdentity {
@@ -164,33 +220,71 @@ mod macos {
         })
     }
 
-    pub fn snapshot_network_topology_ipv4() -> BTreeMap<String, Vec<Ipv4Addr>> {
-        let mut out: BTreeMap<String, Vec<Ipv4Addr>> = BTreeMap::new();
+    fn extract_utun_interfaces(
+        topo: &BTreeMap<String, Vec<Ipv4Addr>>,
+    ) -> BTreeMap<String, Vec<Ipv4Addr>> {
+        topo.iter()
+            .filter(|(name, _)| name.starts_with("utun"))
+            .map(|(name, ips)| (name.to_owned(), ips.to_vec()))
+            .collect()
+    }
+
+    pub fn snapshot_interfaces_ipv4() -> (BTreeMap<String, Vec<Ipv4Addr>>, BTreeMap<String, Vec<Ipv4Addr>>) {
+        let mut topo: BTreeMap<String, Vec<Ipv4Addr>> = BTreeMap::new();
         for (name, ip) in crate::gate_net_watch::active_ipv4_interfaces() {
             if name.starts_with("lo") || ip.is_loopback() {
                 continue;
             }
-            let entry = out.entry(name).or_default();
-            if !entry.contains(&ip) {
-                entry.push(ip);
+            let te = topo.entry(name).or_default();
+            if !te.contains(&ip) {
+                te.push(ip);
             }
         }
-        for ips in out.values_mut() {
+        for ips in topo.values_mut() {
             ips.sort();
         }
-        out
+        let utun = extract_utun_interfaces(&topo);
+        (utun, topo)
+    }
+
+    pub fn snapshot_network_topology_ipv4() -> BTreeMap<String, Vec<Ipv4Addr>> {
+        snapshot_interfaces_ipv4().1
     }
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{find_tcp_listener_via_pcblist_n, snapshot_network_topology_ipv4};
+pub use macos::{
+    find_tcp_listener_via_pcblist_n, lookup_tcp_client_via_pcblist_n, snapshot_interfaces_ipv4,
+    snapshot_network_topology_ipv4,
+};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn find_tcp_listener_via_pcblist_n(port: u16) -> Option<BackendListenerIdentity> {
+    crate::platform::windows::net_watch_win::find_tcp_listener_process(port)
+}
+
+#[cfg(windows)]
+pub fn snapshot_interfaces_ipv4() -> (BTreeMap<String, Vec<Ipv4Addr>>, BTreeMap<String, Vec<Ipv4Addr>>) {
+    crate::platform::windows::net_watch_win::snapshot_interfaces_ipv4()
+}
+
+#[cfg(windows)]
+pub fn snapshot_network_topology_ipv4() -> BTreeMap<String, Vec<Ipv4Addr>> {
+    snapshot_interfaces_ipv4().1
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn find_tcp_listener_via_pcblist_n(_port: u16) -> Option<BackendListenerIdentity> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn snapshot_interfaces_ipv4() -> (BTreeMap<String, Vec<Ipv4Addr>>, BTreeMap<String, Vec<Ipv4Addr>>) {
+    let u = crate::gate_net_watch::snapshot_utun_ipv4();
+    (u.clone(), u)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn snapshot_network_topology_ipv4() -> BTreeMap<String, Vec<Ipv4Addr>> {
     crate::gate_net_watch::snapshot_utun_ipv4()
 }
