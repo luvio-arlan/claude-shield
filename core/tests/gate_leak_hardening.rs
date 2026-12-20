@@ -245,7 +245,13 @@ async fn mihomo_direct_mode_and_selected_direct_trip_immediately_and_write_compl
     assert!(wait_for_mode(&rt, "tripped_drift", Duration::from_secs(1)).await, "must trip within 1s on direct mode");
     assert!(wait_for_lease_revoked(&cfg, Duration::from_millis(500)).await, "lease must be revoked immediately on trip");
     assert!(t0.elapsed() < Duration::from_secs(1), "direct-mode trip must be sub-second");
-    assert_eq!(rt.status_brief().reason.as_deref(), Some("direct_mode"));
+    // The supervisor samples Mihomo, then probes the live exit. A probe in flight across the flip
+    // sees the ISP IP first and trips `ip_drift`; both are the same fail-closed cut.
+    let trip_reason = rt.status_brief().reason;
+    assert!(
+        matches!(trip_reason.as_deref(), Some("direct_mode" | "ip_drift")),
+        "unexpected trip reason: {trip_reason:?}"
+    );
 
     // Live tunnel must receive 0ms RST/EOF.
     let cut = tokio::time::timeout(Duration::from_millis(300), tunnel.read(&mut resp)).await;
@@ -278,8 +284,8 @@ async fn mihomo_direct_mode_and_selected_direct_trip_immediately_and_write_compl
 
     let trip = records
         .iter()
-        .find(|r| r.kind == "gate_trip" && r.reason.as_deref() == Some("direct_mode"))
-        .expect("direct_mode gate_trip record");
+        .find(|r| r.kind == "gate_trip" && r.reason == trip_reason)
+        .expect("direct-mode gate_trip record");
     assert_eq!(trip.observed_exit_ip.as_deref(), Some(DIRECT_ISP_IP));
     assert_eq!(trip.expected_ip.as_deref(), Some(EXPECTED_IP));
 
