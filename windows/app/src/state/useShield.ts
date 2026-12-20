@@ -82,6 +82,7 @@ export interface ShieldContextValue extends ReturnType<typeof useUsageGuard> {
   groupNodes: Record<string, string[]>;
   groupCurrentNode: Record<string, string>;
   nodeMeta: Record<string, MihomoNodeMeta>;
+  mihomoListenPort: number | null;
   isLoadingGroups: boolean;
   refreshSelectorGroups: () => Promise<void>;
 

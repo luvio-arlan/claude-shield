@@ -263,6 +263,34 @@ fn shared_exit_owners(cfg: &ShieldConfig, editing_id: Option<&str>, ip: &str) ->
     if names.is_empty() { None } else { Some(names.join("、")) }
 }
 
+/// When `requested_port` has no local listener at all (e.g. a subscription switched Mihomo's
+/// `mixed-port` from 7897 to 7900), return Mihomo's live `listen_port` so exit probes self-align
+/// without ever hijacking a separate proxy that IS listening on `requested_port`.
+pub(crate) fn resolve_fallback_mihomo_port(
+    requested_port: u16,
+    gate_port: u16,
+    mihomo_listen_port: Option<u16>,
+    requested_port_open: bool,
+) -> Option<u16> {
+    if requested_port_open {
+        return None;
+    }
+    mihomo_listen_port.filter(|&lp| lp > 0 && lp != requested_port && lp != gate_port)
+}
+
+fn candidate_alt_ports(port: u16, gate_port: u16, mihomo_port: Option<u16>) -> Vec<u16> {
+    let mut scan = Vec::with_capacity(crate::detect::COMMON_PROXY_PORTS.len() + 1);
+    if let Some(mp) = mihomo_port.filter(|&p| p > 0 && p != port && p != gate_port) {
+        scan.push(mp);
+    }
+    for &p in crate::detect::COMMON_PROXY_PORTS {
+        if p != port && p != gate_port && !scan.contains(&p) {
+            scan.push(p);
+        }
+    }
+    scan
+}
+
 /// Measure the exit a space would get: `port` = local proxy port, optional mihomo `group`+`node`.
 pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: Option<&str>, node: Option<&str>) -> SpaceExitMeasurement {
     let port = if port == 0 { cfg.proxy_port } else { port };
@@ -276,6 +304,7 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     let runtime = crate::mihomo_ctl::runtime_config(cfg);
     let mihomo_mode = runtime.as_ref().and_then(|r| r.mode.as_deref());
     let tun_enabled = runtime.as_ref().and_then(|r| r.tun_enabled);
+    let mihomo_port = runtime.as_ref().and_then(|r| r.listen_port);
     if mihomo_mode == Some("direct") {
         return fail("代理软件当前处于「直连模式」，流量不会走任何代理节点。请先在代理软件中切换为「全局模式」并开启 TUN 后，再重新检测。", port);
     }
@@ -327,11 +356,26 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     let result = tokio::runtime::Builder::new_current_thread().enable_all().build().ok().and_then(|rt| {
         rt.block_on(async {
             let task = async {
+                let mut effective_port = port;
                 let mut pool = crate::probe_pool::ProbePool::new(&probe_cfg);
                 let mut probes = pool.probe_gate(&probe_cfg, true).await;
                 if (!probes.0.reachable || !probes.1.reachable || probes.0.ip != probes.1.ip) && must_route {
                     tokio::time::sleep(Duration::from_millis(450)).await;
                     probes = pool.probe_gate(&probe_cfg, true).await;
+                }
+                if !probes.0.reachable || probes.0.ip.is_empty() {
+                    let port_open = crate::detect::is_port_open_async(port).await;
+                    if let Some(alt) = resolve_fallback_mihomo_port(port, cfg.gate_port, mihomo_port, port_open) {
+                        let mut alt_cfg = probe_cfg.clone();
+                        alt_cfg.proxy_port = alt;
+                        let mut alt_pool = crate::probe_pool::ProbePool::new(&alt_cfg);
+                        let alt_probes = alt_pool.probe_gate(&alt_cfg, true).await;
+                        if alt_probes.0.reachable && !alt_probes.0.ip.is_empty() {
+                            probe_cfg = alt_cfg;
+                            effective_port = alt;
+                            probes = alt_probes;
+                        }
+                    }
                 }
                 let (geo, open_alt_ports) = if probes.0.reachable && !probes.0.ip.is_empty() {
                     let pc = crate::probe::build_proxy_client(&probe_cfg, 5).ok();
@@ -346,18 +390,14 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
                     (crate::detect::lookup_ip_geo(&clients, &probes.0.ip).await, Vec::new())
                 } else {
                     let alt_ports = if crate::aegis_install::is_real_home(cfg) {
-                        let scan: Vec<u16> = crate::detect::COMMON_PROXY_PORTS
-                            .iter()
-                            .copied()
-                            .filter(|&p| p != port && p != cfg.gate_port)
-                            .collect();
+                        let scan = candidate_alt_ports(port, cfg.gate_port, mihomo_port);
                         crate::detect::open_ports_async(&scan).await
                     } else {
                         Vec::new()
                     };
                     ((None, None, String::new(), String::new()), alt_ports)
                 };
-                (probes, geo, open_alt_ports)
+                (effective_port, probes, geo, open_alt_ports)
             };
             tokio::time::timeout(Duration::from_secs(15), task).await.ok()
         })
@@ -367,7 +407,7 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         let _ = std::fs::remove_file(&marker);
     }
 
-    let Some((probes, (tz_opt, _, city, isp), open_alt_ports)) = result else {
+    let Some((effective_port, probes, (tz_opt, _, city, isp), open_alt_ports)) = result else {
         return fail("检测超时，这个节点可能不可用", port);
     };
     let judge_ctx = ExitJudgeContext {
@@ -376,15 +416,20 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         selected_group: selection.map(|(g, _)| g),
         open_alt_ports: &open_alt_ports,
     };
-    match judge_with_context(port, probes, judge_ctx) {
+    match judge_with_context(effective_port, probes, judge_ctx) {
         Ok((ip, country)) => {
             remember_measured(&ip);
             let tz = tz_opt.unwrap_or_default();
             let place = if city.is_empty() { country.clone() } else { format!("{} · {}", country, city) };
             let burned = crate::purify_history::check_burned_exit(cfg, &ip);
+            let port_note = if effective_port != port {
+                format!(" · 已自动对齐端口 :{}", effective_port)
+            } else {
+                String::new()
+            };
             let message = match shared_exit_owners(cfg, editing_id, &ip) {
-                Some(owner) => format!("检测通过：出口 {}（{}）· 与「{}」共用出口", ip, place, owner),
-                None => format!("检测通过：出口 {}（{}）", ip, place),
+                Some(owner) => format!("检测通过：出口 {}（{}）· 与「{}」共用出口{}", ip, place, owner, port_note),
+                None => format!("检测通过：出口 {}（{}）{}", ip, place, port_note),
             };
             SpaceExitMeasurement {
                 ok: true,
@@ -394,12 +439,12 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
                 city,
                 detected_tz: tz,
                 isp,
-                proxy_port: port,
+                proxy_port: effective_port,
                 burned_match: burned.as_ref().map(|b| b.kind.to_string()),
                 burned_detail: burned.map(|b| b.detail),
             }
         }
-        Err(why) => fail(why, port),
+        Err(why) => fail(why, effective_port),
     }
 }
 
@@ -438,6 +483,7 @@ pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionO
     let runtime = crate::mihomo_ctl::runtime_config(cfg);
     let mihomo_mode = runtime.as_ref().and_then(|r| r.mode.as_deref());
     let tun_enabled = runtime.as_ref().and_then(|r| r.tun_enabled);
+    let mihomo_port = runtime.as_ref().and_then(|r| r.listen_port);
     if mihomo_mode == Some("direct") {
         return fail_out("代理软件当前处于「直连模式」，请先切换为全局或规则代理模式".into());
     }
@@ -448,33 +494,54 @@ pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionO
     let probed = tokio::runtime::Builder::new_current_thread().enable_all().build().ok().and_then(|rt| {
         rt.block_on(async {
             let task = async {
+                let mut effective_port = port;
                 let mut pool = crate::probe_pool::ProbePool::new(&probe_cfg);
-                let probes = pool.probe_gate(&probe_cfg, true).await;
-                let tz = if probes.0.reachable && !probes.0.ip.is_empty() {
+                let mut probes = pool.probe_gate(&probe_cfg, true).await;
+                if !probes.0.reachable || probes.0.ip.is_empty() {
+                    let port_open = crate::detect::is_port_open_async(port).await;
+                    if let Some(alt) = resolve_fallback_mihomo_port(port, cfg.gate_port, mihomo_port, port_open) {
+                        let mut alt_cfg = probe_cfg.clone();
+                        alt_cfg.proxy_port = alt;
+                        let mut alt_pool = crate::probe_pool::ProbePool::new(&alt_cfg);
+                        let alt_probes = alt_pool.probe_gate(&alt_cfg, true).await;
+                        if alt_probes.0.reachable && !alt_probes.0.ip.is_empty() {
+                            probe_cfg = alt_cfg;
+                            effective_port = alt;
+                            probes = alt_probes;
+                        }
+                    }
+                }
+                let (tz, open_alt_ports) = if probes.0.reachable && !probes.0.ip.is_empty() {
                     let pc = crate::probe::build_proxy_client(&probe_cfg, 4).ok();
                     let dc = crate::probe::build_direct_v4_client(4).ok();
                     let mut clients: Vec<&reqwest::Client> = Vec::with_capacity(2);
                     if let Some(ref c) = pc { clients.push(c); }
                     if let Some(ref c) = dc { clients.push(c); }
-                    crate::detect::lookup_ip_geo(&clients, &probes.0.ip).await.0
+                    (crate::detect::lookup_ip_geo(&clients, &probes.0.ip).await.0, Vec::new())
                 } else {
-                    None
+                    let alt_ports = if crate::aegis_install::is_real_home(cfg) {
+                        let scan = candidate_alt_ports(port, cfg.gate_port, mihomo_port);
+                        crate::detect::open_ports_async(&scan).await
+                    } else {
+                        Vec::new()
+                    };
+                    (None, alt_ports)
                 };
-                (probes, tz)
+                (effective_port, probes, tz, open_alt_ports)
             };
             tokio::time::timeout(Duration::from_secs(12), task).await.ok()
         })
     });
-    let Some((probes, tz_opt)) = probed else {
+    let Some((effective_port, probes, tz_opt, open_alt_ports)) = probed else {
         return fail_out("当前网络响应超时，未能确认新出口，请稍后重试".into());
     };
     let judge_ctx = ExitJudgeContext {
         mihomo_mode,
         tun_enabled,
         selected_group: current.mihomo_group.as_deref(),
-        open_alt_ports: &[],
+        open_alt_ports: &open_alt_ports,
     };
-    let (new_ip, country) = match judge_with_context(port, probes, judge_ctx) {
+    let (new_ip, country) = match judge_with_context(effective_port, probes, judge_ctx) {
         Ok(v) => v,
         Err(why) => return fail_out(why),
     };
@@ -500,7 +567,7 @@ pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionO
             name: current.name,
             color: current.color,
             expected_ip: new_ip.clone(),
-            proxy_port: port,
+            proxy_port: effective_port,
             target_tz,
             mihomo_group,
             mihomo_node,
@@ -651,6 +718,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("6152") && err.contains("10809") && err.contains("7897"));
+    }
+
+    #[test]
+    fn fallback_mihomo_port_triggers_only_when_requested_port_is_closed_and_distinct() {
+        assert_eq!(resolve_fallback_mihomo_port(7897, 17897, Some(7900), false), Some(7900));
+        assert_eq!(resolve_fallback_mihomo_port(7897, 17897, Some(7900), true), None);
+        assert_eq!(resolve_fallback_mihomo_port(7897, 17897, Some(7897), false), None);
+        assert_eq!(resolve_fallback_mihomo_port(7897, 17897, Some(17897), false), None);
+        assert_eq!(resolve_fallback_mihomo_port(7897, 17897, Some(0), false), None);
+        assert_eq!(resolve_fallback_mihomo_port(7897, 17897, None, false), None);
+        let candidates = candidate_alt_ports(7897, 17897, Some(7900));
+        assert_eq!(candidates.first().copied(), Some(7900));
+        assert!(!candidates.contains(&7897) && !candidates.contains(&17897));
     }
 
     #[test]

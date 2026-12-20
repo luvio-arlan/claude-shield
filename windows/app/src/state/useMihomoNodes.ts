@@ -57,13 +57,34 @@ export function useMihomoNodes(params: {
   const [groupNodes, setGroupNodes] = useState<Record<string, string[]>>({});
   const [groupCurrentNode, setGroupCurrentNode] = useState<Record<string, string>>({});
   const [nodeMeta, setNodeMeta] = useState<Record<string, MihomoNodeMeta>>({});
+  const [mihomoListenPort, setMihomoListenPort] = useState<number | null>(null);
   const [isLoadingGroups, setIsLoadingGroups] = useState(false);
   const lastAutoFailoverAtRef = useRef<number>(0);
 
   const refreshSelectorGroups = useCallback(async () => {
     setIsLoadingGroups(true);
     try {
-      const resp = await bridge.mihomo_request({ method: "GET", path: "/proxies" });
+      const [resp, cfgResp] = await Promise.all([
+        bridge.mihomo_request({ method: "GET", path: "/proxies" }),
+        bridge.mihomo_request({ method: "GET", path: "/configs" }).catch((err) => {
+          console.debug("[mihomo] /configs fetch skipped:", err);
+          return null;
+        }),
+      ]);
+      if (cfgResp?.ok && cfgResp.body) {
+        try {
+          const cfgObj = JSON.parse(cfgResp.body) as Record<string, unknown>;
+          for (const key of ["mixed-port", "port", "socks-port"]) {
+            const val = cfgObj[key];
+            if (typeof val === "number" && Number.isInteger(val) && val >= 1 && val <= 65535) {
+              setMihomoListenPort(val);
+              break;
+            }
+          }
+        } catch (err) {
+          console.debug("[mihomo] /configs parse skipped:", err);
+        }
+      }
       if (!resp.ok || !resp.body) return;
       const parsed = JSON.parse(resp.body) as {
         proxies?: Record<
@@ -181,6 +202,7 @@ export function useMihomoNodes(params: {
       groupNodes,
       groupCurrentNode,
       nodeMeta,
+      mihomoListenPort,
       isLoadingGroups,
       refreshSelectorGroups,
     }),
@@ -193,6 +215,7 @@ export function useMihomoNodes(params: {
       groupNodes,
       groupCurrentNode,
       nodeMeta,
+      mihomoListenPort,
       isLoadingGroups,
       refreshSelectorGroups,
     ],

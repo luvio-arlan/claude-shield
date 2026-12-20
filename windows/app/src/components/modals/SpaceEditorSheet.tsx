@@ -43,11 +43,14 @@ export function SpaceEditorSheet({
   const [group, setGroup] = useState<string | null>(editing?.mihomo_group ?? null);
   const [node, setNode] = useState<string | null>(editing?.mihomo_node ?? null);
   const [expectedIP, setExpectedIP] = useState(editing?.expected_ip ?? "");
-  const [portText, setPortText] = useState(String(editing?.proxy_port ?? shield.snapshot.proxy_port));
+  const [portText, setPortText] = useState(
+    String(editing?.proxy_port ?? shield.mihomoListenPort ?? shield.snapshot.proxy_port),
+  );
   const [tz, setTz] = useState(editing?.target_tz ?? shield.snapshot.target_tz);
   const [measured, setMeasured] = useState<SpaceExitMeasurement | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
   const measurementId = useRef(0);
+  const portEditedRef = useRef(false);
   const mountedRef = useRef(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -62,6 +65,19 @@ export function SpaceEditorSheet({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (
+      isCreating &&
+      !portEditedRef.current &&
+      !isDetecting &&
+      !measured &&
+      shield.mihomoListenPort &&
+      shield.mihomoListenPort !== shield.gateStatus?.gate_port
+    ) {
+      setPortText(String(shield.mihomoListenPort));
+    }
+  }, [isCreating, isDetecting, measured, shield.mihomoListenPort, shield.gateStatus?.gate_port]);
 
   const hasMihomo = shield.selectorGroups.length > 0;
   const resolvedGroup =
@@ -106,6 +122,7 @@ export function SpaceEditorSheet({
   };
 
   const changePort = (value: string) => {
+    portEditedRef.current = true;
     invalidateMeasurement();
     setPortText(value);
   };
@@ -135,11 +152,13 @@ export function SpaceEditorSheet({
         d: editing?.id ?? null,
       })) as SpaceExitMeasurement | null;
       if (!mountedRef.current || measurementId.current !== id) return;
-      if (!m?.ok || m.proxy_port !== parsedPort) {
+      if (!m?.ok || !m.exit_ip) {
         setMeasured(null);
         setProbeError(m?.message || "出口核验失败，请确认代理软件运行正常");
       } else {
-        setMeasured(m);
+        const resolvedPort = m.proxy_port >= 1 && m.proxy_port <= 65535 ? m.proxy_port : parsedPort;
+        if (resolvedPort !== parsedPort) setPortText(String(resolvedPort));
+        setMeasured({ ...m, proxy_port: resolvedPort });
         setExpectedIP(m.exit_ip);
         if (m.detected_tz) setTz(m.detected_tz);
         if (m.city) {

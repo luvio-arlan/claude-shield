@@ -238,11 +238,12 @@ final class SpacePurifyState: ObservableObject {
         SpaceTransition.shared.measure(port: port, group: group, node: node, editingID: editingID) { [weak self] m in
             guard let self, gen == self.measureGeneration else { return }
             self.isMeasuringExit = false
-            guard let m, m.proxy_port == port else {
+            guard let m else {
                 self.exitFeedback = "暂时无法探测出口，请检查代理软件是否正在运行。"
                 return
             }
-            self.measuredTarget = (port, group, node)
+            let resolvedPort = m.ok && (1...65535).contains(m.proxy_port) ? m.proxy_port : port
+            self.measuredTarget = (resolvedPort, group, node)
             self.measuredExit = m
             if !m.ok {
                 self.exitFeedback = m.message.isEmpty ? "该节点未能通过出口校验，请换另一个支持地区的节点。" : m.message
@@ -266,8 +267,8 @@ final class SpacePurifyState: ObservableObject {
         guard !exitApplied, !isApplyingExit else { return }
         let prof = targetProfile ?? vm.profileStore?.activeProfile
         guard let prof, let m = measuredExit, m.ok, !m.exit_ip.isEmpty,
-              let measuredTarget, measuredTarget == (prof.proxy_port, selectedGroup, selectedNode),
-              m.proxy_port == prof.proxy_port else { return }
+              let measuredTarget, measuredTarget.group == selectedGroup, measuredTarget.node == selectedNode,
+              (1...65535).contains(measuredTarget.port), m.proxy_port == measuredTarget.port else { return }
         isApplyingExit = true
         let tz = m.detected_tz.isEmpty ? prof.target_tz : m.detected_tz
         let binding: (group: String, node: String)? = {
@@ -279,7 +280,7 @@ final class SpacePurifyState: ObservableObject {
         let id = prof.id
         let name = prof.name
         let color = prof.color
-        let port = prof.proxy_port
+        let port = measuredTarget.port
         let newIP = m.exit_ip
 
         Task.detached(priority: .userInitiated) {

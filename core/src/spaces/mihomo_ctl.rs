@@ -21,7 +21,8 @@ use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -198,26 +199,24 @@ enum DiscoveryCache {
     Missing(Instant),
 }
 
-fn cache() -> &'static Mutex<Option<DiscoveryCache>> {
-    static C: OnceLock<Mutex<Option<DiscoveryCache>>> = OnceLock::new();
+fn cache() -> &'static Mutex<Option<(PathBuf, DiscoveryCache)>> {
+    static C: OnceLock<Mutex<Option<(PathBuf, DiscoveryCache)>>> = OnceLock::new();
     C.get_or_init(|| Mutex::new(None))
 }
 
-/// First controller that answers `GET /version` (cached; 30s negative cache avoids repeated 800ms timeouts).
+/// First controller that answers `GET /version` (cached per home; 30s negative cache avoids repeated 800ms timeouts).
 pub fn discover(cfg: &ShieldConfig) -> Option<Controller> {
     if let Ok(g) = cache().lock() {
         match g.as_ref() {
-            Some(DiscoveryCache::Found(c)) => return Some(c.clone()),
-            Some(DiscoveryCache::Missing(at)) if at.elapsed() < NEGATIVE_CACHE_TTL => return None,
+            Some((h, DiscoveryCache::Found(c))) if h == &cfg.home_dir => return Some(c.clone()),
+            Some((h, DiscoveryCache::Missing(at))) if h == &cfg.home_dir && at.elapsed() < NEGATIVE_CACHE_TTL => return None,
             _ => {}
         }
     }
     let found = candidates(cfg).into_iter().find(|c| send(c, "GET", "/version", None, PROBE_TIMEOUT).map(|(s, _)| s == 200).unwrap_or(false));
     if let Ok(mut g) = cache().lock() {
-        *g = Some(match &found {
-            Some(c) => DiscoveryCache::Found(c.clone()),
-            None => DiscoveryCache::Missing(Instant::now()),
-        });
+        let entry = found.as_ref().cloned().map(DiscoveryCache::Found).unwrap_or_else(|| DiscoveryCache::Missing(Instant::now()));
+        *g = Some((cfg.home_dir.clone(), entry));
     }
     found
 }
@@ -427,14 +426,15 @@ fn complete_enough(raw: &[u8]) -> bool {
     parse_response(raw).is_some()
 }
 
-/// Mode and TUN state parsed from mihomo's `GET /configs`.
+/// Mode, TUN state, and active local proxy port parsed from mihomo's `GET /configs`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MihomoRuntimeConfig {
     pub mode: Option<String>,
     pub tun_enabled: Option<bool>,
+    pub listen_port: Option<u16>,
 }
 
-/// Parse normalized `mode` (`global` | `rule` | `direct` | `script`) and `tun.enable` from `/configs`.
+/// Parse normalized `mode` (`global` | `rule` | `direct` | `script`), `tun.enable`, and active port from `/configs`.
 pub(crate) fn parse_runtime_config(body: &str) -> MihomoRuntimeConfig {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
         return MihomoRuntimeConfig::default();
@@ -445,7 +445,10 @@ pub(crate) fn parse_runtime_config(body: &str) -> MihomoRuntimeConfig {
         .map(|m| m.trim().to_ascii_lowercase())
         .filter(|m| matches!(m.as_str(), "global" | "rule" | "direct" | "script"));
     let tun_enabled = val.pointer("/tun/enable").and_then(|v| v.as_bool());
-    MihomoRuntimeConfig { mode, tun_enabled }
+    let listen_port = ["mixed-port", "port", "socks-port"]
+        .into_iter()
+        .find_map(|k| val.get(k).and_then(|v| v.as_u64()).and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0));
+    MihomoRuntimeConfig { mode, tun_enabled, listen_port }
 }
 
 /// Normalize mihomo's `GET /configs` `mode` field (`global` | `rule` | `direct` | `script`).
@@ -453,14 +456,14 @@ pub(crate) fn parse_mode_from_configs(body: &str) -> Option<String> {
     parse_runtime_config(body).mode
 }
 
-/// Best-effort read of mihomo `mode` and `tun.enable` via the discovered local controller.
+/// Best-effort read of mihomo `mode`, `tun.enable`, and `listen_port` via the discovered local controller.
 pub fn runtime_config(cfg: &ShieldConfig) -> Option<MihomoRuntimeConfig> {
     let r = request(cfg, "GET", "/configs", None);
     if !r.ok {
         return None;
     }
     let parsed = parse_runtime_config(&r.body);
-    (parsed.mode.is_some() || parsed.tun_enabled.is_some()).then_some(parsed)
+    (parsed.mode.is_some() || parsed.tun_enabled.is_some() || parsed.listen_port.is_some()).then_some(parsed)
 }
 
 /// Fast, best-effort read of the user's mihomo routing mode (`global` / `rule` / `direct` / `script`).
@@ -756,13 +759,14 @@ mod tests {
         assert_eq!(parse_mode_from_configs(r#"{"port":7897}"#), None);
         assert_eq!(parse_mode_from_configs("not json"), None);
         assert_eq!(
-            parse_runtime_config(r#"{"mode":"rule","tun":{"enable":true}}"#),
-            MihomoRuntimeConfig { mode: Some("rule".into()), tun_enabled: Some(true) }
+            parse_runtime_config(r#"{"mode":"rule","mixed-port":7900,"port":0,"tun":{"enable":true}}"#),
+            MihomoRuntimeConfig { mode: Some("rule".into()), tun_enabled: Some(true), listen_port: Some(7900) }
         );
         assert_eq!(
-            parse_runtime_config(r#"{"mode":"global","tun":{"enable":false}}"#),
-            MihomoRuntimeConfig { mode: Some("global".into()), tun_enabled: Some(false) }
+            parse_runtime_config(r#"{"mode":"global","mixed-port":0,"port":7890,"tun":{"enable":false}}"#),
+            MihomoRuntimeConfig { mode: Some("global".into()), tun_enabled: Some(false), listen_port: Some(7890) }
         );
+        assert_eq!(parse_runtime_config(r#"{"mixed-port":0,"socks-port":70000}"#).listen_port, None);
     }
 
     #[test]

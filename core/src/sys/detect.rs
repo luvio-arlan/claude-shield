@@ -23,7 +23,7 @@ pub struct DetectResult {
     pub already_configured: bool,
 }
 
-async fn is_port_open_async(port: u16) -> bool {
+pub(crate) async fn is_port_open_async(port: u16) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     matches!(
         tokio::time::timeout(Duration::from_millis(160), tokio::net::TcpStream::connect(addr)).await,
@@ -189,7 +189,7 @@ pub(crate) async fn lookup_ip_geo(
 }
 
 /// Common local HTTP/mixed proxy ports across Clash/Mihomo, Clearpath, Surge, V2Ray, sing-box, etc.
-pub const COMMON_PROXY_PORTS: &[u16] = &[7897, 7890, 7891, 6152, 10809, 10808, 1087, 1080, 2080, 20171, 7899, 9910];
+pub const COMMON_PROXY_PORTS: &[u16] = &[7897, 7890, 7891, 7900, 6152, 10809, 10808, 1087, 1080, 2080, 20171, 7899, 9910];
 
 /// Probe local candidate ports concurrently (capped at 160ms total), preserving input order.
 pub async fn open_ports_async(candidates: &[u16]) -> Vec<u16> {
@@ -208,8 +208,16 @@ pub async fn open_ports_async(candidates: &[u16]) -> Vec<u16> {
 
 pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>) -> DetectResult {
     let mut candidates: Vec<u16> = Vec::new();
+    let mihomo_port = crate::mihomo_ctl::runtime_config(cfg)
+        .and_then(|r| r.listen_port)
+        .filter(|&p| p != cfg.gate_port);
     if let Some(p) = preferred_port {
         candidates.push(p);
+    }
+    if let Some(mp) = mihomo_port {
+        if !candidates.contains(&mp) {
+            candidates.push(mp);
+        }
     }
     if !candidates.contains(&cfg.proxy_port) {
         candidates.push(cfg.proxy_port);

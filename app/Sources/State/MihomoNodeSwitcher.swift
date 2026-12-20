@@ -65,6 +65,7 @@ final class MihomoNodeSwitcher: ObservableObject {
     @Published private(set) var nodeMeta: [String: MihomoNodeMeta] = [:]
     @Published private(set) var isLoadingGroups: Bool = false
     @Published private(set) var detectedGroup: String?
+    @Published private(set) var liveListenPort: Int?
     @Published private(set) var isSwitching = false
 
     private weak var vm: ShieldViewModel?
@@ -147,12 +148,26 @@ final class MihomoNodeSwitcher: ObservableObject {
         return pseudoKeywords.contains { lower.contains($0) }
     }
 
+    private nonisolated static func parseListenPort(_ cfg: [String: Any]?) -> Int? {
+        guard let cfg else { return nil }
+        for key in ["mixed-port", "port", "socks-port"] {
+            if let p = cfg[key] as? Int, (1...65535).contains(p) { return p }
+        }
+        return nil
+    }
+
     func refreshSelectorGroups() {
         guard !isLoadingGroups else { return }
         isLoadingGroups = true
         Task {
             defer { if isLoadingGroups { isLoadingGroups = false } }
-            guard let (_, data) = await request("/proxies") else { return }
+            async let proxiesReq = request("/proxies")
+            async let cfgJson = json("/configs")
+            let (proxiesRes, cfgObj) = await (proxiesReq, cfgJson)
+            if let lp = Self.parseListenPort(cfgObj), liveListenPort != lp {
+                liveListenPort = lp
+            }
+            guard let (_, data) = proxiesRes else { return }
             let parsed = await Task.detached(priority: .utility) { () -> ([String: MihomoNodeMeta], [String], [String: String], [String: [String]])? in
                 guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                       let proxies = root["proxies"] as? [String: [String: Any]] else { return nil }

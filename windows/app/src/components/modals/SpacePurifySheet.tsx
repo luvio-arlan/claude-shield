@@ -183,8 +183,8 @@ export function SpacePurifySheet({
         d: profile.id,
       })) as SpaceExitMeasurement | null;
       if (!mountedRef.current || id !== measurementId.current) return;
-      if (res?.ok && res.proxy_port !== profile.proxy_port) {
-        setExitFeedback("检测端口已变化，请重新核验出口。");
+      if (res?.ok && (res.proxy_port < 1 || res.proxy_port > 65535)) {
+        setExitFeedback("检测端口无效，请重新核验出口。");
         return;
       }
       setMeasuredExit(res);

@@ -598,4 +598,41 @@ describe("Multi-Window Surface Routing & Core Views", () => {
     const switchedFlags = computeTelemetryFlags(switchedSnap);
     expect(resolveAdoptableNewExitIp(switchedSnap, switchedFlags)).toBe(newClean);
   });
+
+  it("auto-aligns SpaceEditorSheet to Mihomo live mixed-port when subscription shifts from 7897 to 7900", async () => {
+    const user = userEvent.setup();
+    const bridge = getShieldBridge();
+    const origMihomo = bridge.mihomo_request.bind(bridge);
+    const mihomoSpy = vi.spyOn(bridge, "mihomo_request").mockImplementation(async (params) => {
+      if (params.method === "GET" && params.path === "/configs") {
+        return { ok: true, status: 200, body: JSON.stringify({ mode: "global", "mixed-port": 7900, tun: { enable: true } }), error: null };
+      }
+      return origMihomo(params);
+    });
+    const spaceActionSpy = vi.spyOn(bridge, "space_action").mockResolvedValue({
+      ok: true,
+      message: "检测通过：出口 192.220.27.106（US · Los Angeles）",
+      exit_ip: "192.220.27.106",
+      country_code: "US",
+      city: "Los Angeles",
+      detected_tz: "America/Los_Angeles",
+      isp: "Cogent",
+      proxy_port: 7900,
+      burned_match: null,
+      burned_detail: null,
+    });
+
+    render(<App initialRoute={{ surface: "console", section: "spaces", firstRun: false }} />);
+    const [createBtn] = await screen.findAllByRole("button", { name: /新建空间/ });
+    if (!createBtn) throw new Error("create-space button missing");
+    await user.click(createBtn);
+
+    await waitFor(() => expect(screen.getByText(/:7900/)).toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: /检测出口/ }));
+    await waitFor(() => expect(screen.getByText("192.220.27.106")).toBeInTheDocument());
+    expect(spaceActionSpy).toHaveBeenCalledWith(expect.objectContaining({ action: "measure", a: "7900" }));
+
+    spaceActionSpy.mockRestore();
+    mihomoSpy.mockRestore();
+  });
 });

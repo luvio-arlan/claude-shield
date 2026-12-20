@@ -477,6 +477,14 @@ export function createMockBridge(): ShieldBridge {
         if (parsed.name) mihomoSelected[group] = parsed.name;
         return { ok: true, status: 204, body: "", error: null };
       }
+      if (params.method === "GET" && params.path === "/configs") {
+        return {
+          ok: true,
+          status: 200,
+          body: JSON.stringify({ mode: "rule", "mixed-port": activeProfile().proxy_port, tun: { enable: true } }),
+          error: null,
+        };
+      }
       return { ok: true, status: 200, body: "{}", error: null };
     },
 

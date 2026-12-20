@@ -47,6 +47,7 @@ struct SpaceEditorSheet: View {
     @StateObject private var showAdvanced = LocalState(false)
     @StateObject private var errorState = LocalState<SheetError?>(nil)
     @StateObject private var confirmingDelete = LocalState(false)
+    @StateObject private var portEdited = LocalState(false)
     @StateObject private var presented = LocalState(ShieldSnapshot.isRendering)
     @StateObject private var isDismissing = LocalState(false)
 
@@ -80,7 +81,7 @@ struct SpaceEditorSheet: View {
             _draftNode = StateObject(wrappedValue: LocalState(nil))
             // Start empty on creation so every new space runs a live three-point exit measurement.
             _draftProfileIP = StateObject(wrappedValue: LocalState(""))
-            _draftPort = StateObject(wrappedValue: LocalState(String(vm.snapshot.proxy_port)))
+            _draftPort = StateObject(wrappedValue: LocalState(String(nodeSwitcher.liveListenPort ?? vm.snapshot.proxy_port)))
             _draftTZ = StateObject(wrappedValue: LocalState(vm.snapshot.target_tz))
         }
     }
@@ -149,6 +150,7 @@ struct SpaceEditorSheet: View {
     private var portBinding: Binding<String> {
         Binding(get: { draftPort.value }, set: { port in
             guard port != draftPort.value else { return }
+            portEdited.value = true
             draftPort.value = port
             invalidateMeasurement()
         })
@@ -214,6 +216,12 @@ struct SpaceEditorSheet: View {
             ShieldSoundEngine.shared.play(.sheetOpen)
             DispatchQueue.main.async {
                 presented.value = true
+            }
+        }
+        .onChange(of: nodeSwitcher.liveListenPort) { nextPort in
+            if isCreating, !portEdited.value, !isDetecting.value, measured.value == nil,
+               let lp = nextPort, lp != vm.gateStatus?.gate_port, String(lp) != draftPort.value {
+                draftPort.value = String(lp)
             }
         }
         .onChange(of: resolvedGroup) { nextGroup in
@@ -700,12 +708,14 @@ struct SpaceEditorSheet: View {
             guard gen == measureGen.value else { return }
             isDetecting.value = false
             guard parsedDraftPort == port, effectiveGroup == target.group, effectiveNode == node else { return }
-            guard let m, m.proxy_port == port else {
+            guard let m else {
                 errorState.value = SheetError(title: "出口核验未通过", detail: "出口核验失败，请确认代理软件运行正常", retryTitle: "重新检测")
                 return
             }
             if m.ok && !m.exit_ip.isEmpty {
-                measuredBinding.value = target
+                let resolvedPort = (1...65535).contains(m.proxy_port) ? m.proxy_port : port
+                if resolvedPort != port { draftPort.value = String(resolvedPort) }
+                measuredBinding.value = (port: resolvedPort, group: target.group, node: node)
                 measured.value = m
                 if !m.detected_tz.isEmpty { draftTZ.value = m.detected_tz }
                 if draftName.value.trimmingCharacters(in: .whitespaces).isEmpty, !m.city.isEmpty {
