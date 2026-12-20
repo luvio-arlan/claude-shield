@@ -93,7 +93,7 @@ pub fn snapshot_interfaces_ipv4() -> (BTreeMap<String, Vec<Ipv4Addr>>, BTreeMap<
             continue;
         }
         let name = if !ad.AdapterName.is_null() {
-            unsafe { CStr::from_ptr(ad.AdapterName) }.to_string_lossy().into_owned()
+            unsafe { CStr::from_ptr(ad.AdapterName.cast()) }.to_string_lossy().into_owned()
         } else {
             unsafe { pwstr_to_string(ad.FriendlyName) }
         };
@@ -282,7 +282,7 @@ impl KernelEventPump {
                 AF_UNSPEC,
                 Some(on_ip_change),
                 ctx_raw.cast(),
-                0,
+                false,
                 &mut mib_handle,
             )
         };
@@ -300,7 +300,7 @@ impl KernelEventPump {
         let handle = thread::Builder::new()
             .name("shield-gate-winwatch".into())
             .spawn(move || {
-                let stamp = |p: &PathBuf| -> Option<SystemTime> {
+                let stamp = |p: &std::path::Path| -> Option<SystemTime> {
                     std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
                 };
                 let mut stamps: Vec<(PathBuf, Option<SystemTime>)> =

@@ -6,11 +6,17 @@
 //! - `EVFILT_VNODE` wakes immediately when Clash Verge / Mihomo config or `cache.db` changes;
 //! - `libproc` identifies listening backend PIDs/socket IDs and loopback client PIDs for audit logs.
 
+#[cfg(not(windows))]
 use crate::gate_audit::SourceProcessInfo;
+#[cfg(not(windows))]
 use std::collections::BTreeMap;
+#[cfg(not(windows))]
 use std::net::{Ipv4Addr, SocketAddr};
+#[cfg(not(windows))]
 use std::path::PathBuf;
+#[cfg(not(windows))]
 use std::sync::Arc;
+#[cfg(not(windows))]
 use tokio::sync::Notify;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
