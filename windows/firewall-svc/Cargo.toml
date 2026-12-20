@@ -1,6 +1,6 @@
 [package]
 name = "claude-shield-fw"
-version = "9.0.2"
+version = "9.5.0"
 edition = "2021"
 publish = false
 
