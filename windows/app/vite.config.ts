@@ -25,8 +25,11 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: false,
+    modulePreload: { polyfill: false },
     rollupOptions: {
       output: {
+        // Keep shared state outside lazy views so the entry does not preload analytics and UI.
+        onlyExplicitManualChunks: true,
         footer: (chunk) => chunk.name === "icons"
           ? `/*!\n${readFileSync(path.resolve(__dirname, "node_modules/lucide-react/LICENSE"), "utf8")}\n*/`
           : "",

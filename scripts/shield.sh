@@ -14,7 +14,7 @@ Usage: ./scripts/shield.sh <command> [args...]
   test                Run all Rust, Aegis, and Windows BoardUI unit tests
   build [X.Y.Z]       Run full quality gate and build release artifacts
   release <X.Y.Z>     Sync version, update CHANGELOG, run full gate, tag & push release
-  clean               Remove local target/, dist/, gen/, __pycache__ & .claude/ junk
+  clean               Remove local target/, dist/, gen/ and tool caches (keep .claude/)
   hooks               Configure git core.hooksPath to .githooks
 EOF
 }
@@ -72,9 +72,8 @@ case "${cmd}" in
       "${REPO_ROOT}/windows/app/.vite" \
       "${REPO_ROOT}/windows/app/coverage" \
       "${REPO_ROOT}/target-win" \
-      "${REPO_ROOT}/dist" \
-      "${REPO_ROOT}/.claude"
-    find "${REPO_ROOT}" -maxdepth 4 -not -path '*/.git/*' -not -path '*/node_modules/*' \
+      "${REPO_ROOT}/dist"
+    find "${REPO_ROOT}" -maxdepth 4 -not -path '*/.git/*' -not -path '*/.claude/*' -not -path '*/node_modules/*' \
       \( -name '__pycache__' -o -name '.DS_Store' \) -exec rm -rf {} + 2>/dev/null || true
     echo "✅ Cleaned local build caches and workspace junk (kept windows/app/node_modules)."
     ;;

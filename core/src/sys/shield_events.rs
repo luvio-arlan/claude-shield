@@ -14,7 +14,6 @@ use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDateTime, TimeZon
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -225,7 +224,7 @@ pub fn tag_sleep_episodes(events: &mut [ShieldEvent]) {
     for e in events.iter_mut() {
         match e.kind.as_str() {
             kind::GATE_TRIP => sleep_until = (e.detail == "wake").then_some(i64::MAX),
-            kind::GATE_RESTORE if sleep_until == Some(i64::MAX) => sleep_until = Some(e.ts + PAUSE_SAMPLE_GRACE_SECS),
+            kind::GATE_RESTORE if sleep_until == Some(i64::MAX) => sleep_until = Some(e.ts.saturating_add(PAUSE_SAMPLE_GRACE_SECS)),
             kind::LEAK_BLOCKED if e.detail.is_empty() && sleep_until.is_some_and(|t| e.ts <= t) => e.detail = "wake".into(),
             _ => {}
         }
@@ -280,46 +279,12 @@ pub fn record_now(cfg: &ShieldConfig, kind: &str, detail: &str) -> bool {
 }
 
 fn append_batch(cfg: &ShieldConfig, batch: &[ShieldEvent], max_lines: usize) -> bool {
-    if crate::fs_atomic::ensure_dir_private(&cfg.config_dir).is_err() {
-        return false;
-    }
-    let Ok(lock) = crate::platform::open_private_lock(&cfg.config_dir.join(LOCK_FILE)) else {
-        return false;
-    };
-    if lock.lock().is_err() {
-        return false;
-    }
-    let dst = cfg.config_dir.join(EVENTS_FILE);
-    let new_lines: Vec<String> = batch.iter().filter_map(|e| serde_json::to_string(e).ok()).collect();
-    let existing_len = fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
-    // Avoid reading the full JSONL file on every flush when byte size proves it is well below max_lines.
-    let wrote = if existing_len < (max_lines.saturating_sub(new_lines.len()) as u64) * 32 {
-        crate::platform::open_private_append(&dst)
-            .and_then(|mut f| f.write_all(new_lines.iter().map(|l| format!("{}\n", l)).collect::<String>().as_bytes()))
-            .is_ok()
-    } else {
-        let existing = fs::read_to_string(&dst).unwrap_or_default();
-        let mut lines: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
-        if lines.len() + new_lines.len() <= max_lines {
-            crate::platform::open_private_append(&dst)
-                .and_then(|mut f| f.write_all(new_lines.iter().map(|l| format!("{}\n", l)).collect::<String>().as_bytes()))
-                .is_ok()
-        } else {
-            lines.extend(new_lines.iter().map(String::as_str));
-            let keep = &lines[lines.len().saturating_sub(max_lines)..];
-            let content = format!("{}\n", keep.join("\n"));
-            crate::fs_atomic::write_atomic(&dst, content.as_bytes(), 0o600).is_ok()
-        }
-    };
-    let _ = lock.unlock();
-    wrote
+    crate::jsonl::append(&cfg.config_dir, LOCK_FILE, EVENTS_FILE, batch, max_lines).is_ok()
 }
 
 pub fn load_events(cfg: &ShieldConfig, since_ts: i64) -> Vec<ShieldEvent> {
-    fs::read_to_string(cfg.config_dir.join(EVENTS_FILE))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str::<ShieldEvent>(l).ok())
+    let bytes = fs::read(cfg.config_dir.join(EVENTS_FILE)).unwrap_or_default();
+    crate::jsonl::rows::<ShieldEvent>(&bytes)
         .filter(|e| e.ts >= since_ts)
         .collect()
 }
@@ -338,6 +303,10 @@ pub fn week_start(ts: i64) -> i64 {
 }
 
 pub fn summarize(events: &[ShieldEvent], now: i64) -> ShieldEventsWeeklySummary {
+    summarize_in_place(&mut events.to_vec(), now)
+}
+
+fn summarize_in_place(events: &mut [ShieldEvent], now: i64) -> ShieldEventsWeeklySummary {
     let start = week_start(now);
     let prev_start = week_start(start - 1);
     let mut s = ShieldEventsWeeklySummary { week_start_ts: start, ..Default::default() };
@@ -345,29 +314,28 @@ pub fn summarize(events: &[ShieldEvent], now: i64) -> ShieldEventsWeeklySummary 
         s.last_node_switch_ts = Some(last.ts);
         s.last_node_switch_to = Some(last.detail.clone());
     }
-    let mut events = events.to_vec();
     events.sort_by_key(|e| e.ts);
-    tag_sleep_episodes(&mut events);
-    for e in &events {
+    tag_sleep_episodes(events);
+    for e in events.iter() {
         if is_sleep_related(e) {
             continue;
         }
         let risky = matches!(e.kind.as_str(), kind::GATE_TRIP | kind::LEAK_BLOCKED);
         if e.ts >= prev_start && e.ts < start && risky {
-            s.last_week_protections += e.count;
+            s.last_week_protections = s.last_week_protections.saturating_add(e.count);
         }
         if e.ts < start {
             continue;
         }
         match e.kind.as_str() {
-            kind::GATE_TRIP => s.gate_trips += e.count,
-            kind::LEAK_BLOCKED => s.leaks_blocked += e.count,
-            kind::TELEMETRY_BLOCKED => s.telemetry_blocked += e.count,
-            kind::PURITY_CHANGE => s.purity_changes += e.count,
+            kind::GATE_TRIP => s.gate_trips = s.gate_trips.saturating_add(e.count),
+            kind::LEAK_BLOCKED => s.leaks_blocked = s.leaks_blocked.saturating_add(e.count),
+            kind::TELEMETRY_BLOCKED => s.telemetry_blocked = s.telemetry_blocked.saturating_add(e.count),
+            kind::PURITY_CHANGE => s.purity_changes = s.purity_changes.saturating_add(e.count),
             _ => {}
         }
     }
-    s.protections = s.gate_trips + s.leaks_blocked;
+    s.protections = s.gate_trips.saturating_add(s.leaks_blocked);
     s.guard_since_ts = events.iter().filter(|e| e.ts >= MIN_VALID_GUARD_TS).map(|e| e.ts).min();
     s.guarded_days = s.guard_since_ts.map(|ts| guarded_days_since(ts, now)).unwrap_or(0);
     s
@@ -404,9 +372,8 @@ fn file_earliest_ts(path: &std::path::Path, now: i64) -> Option<i64> {
 }
 
 fn earliest_event_line_ts(path: &std::path::Path, now: i64) -> Option<i64> {
-    let text = fs::read_to_string(path).ok()?;
-    text.lines()
-        .filter_map(|l| serde_json::from_str::<ShieldEvent>(l).ok())
+    let bytes = fs::read(path).ok()?;
+    crate::jsonl::rows::<ShieldEvent>(&bytes)
         .filter_map(|e| valid_guard_ts(e.ts, now))
         .min()
 }
@@ -468,7 +435,7 @@ pub fn ensure_guard_since(cfg: &ShieldConfig) -> i64 {
 
 pub fn weekly_summary(cfg: &ShieldConfig) -> ShieldEventsWeeklySummary {
     let now = now_ts();
-    let mut s = summarize(&load_events(cfg, week_start(week_start(now) - 1)), now);
+    let mut s = summarize_in_place(&mut load_events(cfg, week_start(week_start(now) - 1)), now);
     if let Some(since) = resolve_guard_since(cfg, now) {
         s.guard_since_ts = Some(since);
         s.guarded_days = guarded_days_since(since, now);
@@ -636,6 +603,43 @@ mod tests {
         assert!(all.iter().any(|e| e.kind == kind::GATE_TRIP && e.detail == "wake" && !e.profile_id.is_empty()));
         assert!(all.iter().any(|e| e.kind == kind::GATE_RESTORE));
         assert!(fs::read_to_string(cfg.config_dir.join(EVENTS_FILE)).map(|t| !t.contains("system_sleep")).unwrap_or(false));
+        let _ = fs::remove_dir_all(&cfg.home_dir);
+    }
+
+    #[test]
+    fn interrupted_tail_does_not_hide_adjacent_events() {
+        let cfg = test_cfg("tail");
+        let path = cfg.config_dir.join(EVENTS_FILE);
+        let batch: Vec<_> = (0..4).map(|i| ev(MIN_VALID_GUARD_TS + i, kind::GATE_TRIP, 1)).collect();
+        fs::create_dir_all(&cfg.config_dir).unwrap();
+        fs::write(&path, serde_json::to_vec(&batch[0]).unwrap()).unwrap();
+        assert!(append_batch(&cfg, &batch[1..2], MAX_EVENTS));
+        assert_eq!(load_events(&cfg, 0), batch[..2]);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"{\"detail\":\"\xe4");
+        fs::write(&path, bytes).unwrap();
+        assert!(append_batch(&cfg, &batch[2..], MAX_EVENTS));
+        assert_eq!(load_events(&cfg, 0), batch);
+        assert_eq!(earliest_event_line_ts(&path, now_ts()), Some(MIN_VALID_GUARD_TS));
+        let _ = fs::remove_dir_all(&cfg.home_dir);
+    }
+
+    #[test]
+    fn weekly_counts_saturate_instead_of_wrapping() {
+        let now = now_ts();
+        let events = [ev(now, kind::GATE_TRIP, u64::MAX), ev(now, kind::GATE_TRIP, 1), ev(now, kind::LEAK_BLOCKED, 1)];
+        let summary = summarize(&events, now);
+        assert_eq!(summary.gate_trips, u64::MAX);
+        assert_eq!(summary.protections, u64::MAX);
+    }
+
+    #[test]
+    fn oversized_batch_replaces_existing_history_with_newest_rows() {
+        let cfg = test_cfg("oversize");
+        let batch: Vec<_> = (0..10).map(|i| ev(i, kind::GATE_TRIP, 1)).collect();
+        assert!(append_batch(&cfg, &batch[..2], 3));
+        assert!(append_batch(&cfg, &batch[2..], 3));
+        assert_eq!(load_events(&cfg, 0), batch[7..]);
         let _ = fs::remove_dir_all(&cfg.home_dir);
     }
 

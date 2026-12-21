@@ -4,53 +4,15 @@ All notable changes to Claude Shield are documented in this file.
 
 ## [v9.5.1] - 2026-12-20
 
-> **全链路零盲区防护加固 · 内核级事件驱动探测 · 双端视觉质感与生命周期里程碑版（macOS / Windows）**：全面收紧数据面 0-byte 预连接围栏、TUN 路由门控双跳核验、净尘淘汰节点跨链路拦截与内核级 pf / WFP 防泄露规则，落地事件驱动网络状态监听与后台零开销渲染，并统一打磨 macOS SwiftUI / Aegis 与 Windows BoardUI 的视觉质感、防抖冷却提示及安装卸载闭环。
-
-### 零盲区防泄漏与内核级网络守护
-
-- **0-Byte 预连接围栏与目标识别全覆盖**：
-  - 将 `fence_claude_pre_connect` 扩展至明文 HTTP 代理转发路径，收紧空闲复核新鲜窗口（`8s → 3s`），并在 `is_claude_service_host` 中补齐 IPv6 方括号剥离、`anthropic.io` 域名以及 Anthropic `AS399358` 原生 IP 段（`160.79.104.0/23`、`2607:6bc0::/48`）匹配，消除明文转发与直连 IP 字面量绕过风险。
-  - 严格按活动虚拟网卡（`has_active_tun`）门控第二阶段系统直连 `claude.ai` 落地确认（`should_confirm_split_egress_claude_on_route`）：未开启 TUN 时绝不在物理网卡发送业务域名 `SNI` 或回退明文 HTTP 探测；开启 TUN 且首跳为 `HK` / `MO` 中转隧道时自动完成双跳住宅落地确认，避免误报地区异常。
-- **内核级 pf / WFP 防泄露规则与事件驱动监听升级**：
-  - 双端系统级防火墙同步扩展至 16 个公共 DoH 解析器 IPv4 地址，新增阻断备用 QUIC 端口 `UDP 8443` 与 RFC 5780 STUN 端口 `3479 / 5350`；移除 Windows WFP 中遮蔽规则的宽泛回环放行项，修复前缀长度 `0` 位移溢出与服务进程 `PID=0` 误判。
-  - 新增 Windows `NotifyIpInterfaceChange` 内核事件 0ms 唤醒与单次 `GetAdaptersAddresses` 拓扑快照（`net_watch_win`，修复 MSVC `windows-sys 0.61` `PSTR` / `bool` 签名对齐与跨平台导入条件编译），macOS 接入 `sysctlbyname("net.inet.tcp.pcblist_n")` 亚毫秒级套接字进程归属查询并替代外部 `/sbin/ifconfig` 子进程调用。
-- **净尘淘汰出口跨链路拦截与输入边界硬化**：
-  - 在同地区自动换节点（`node_switch`）、身份空间新建与编辑（`space_exit::guard_upsert` / `profiles`）全路径打通 `burned-ips.json` 淘汰出口校验，自动跳过曾被净尘淘汰的节点；`adopt_current_exit` 校验未通过时立即触发 `trip_if_open` 保护。
-  - 加固白名单出口 `validate_ip_input`（拒绝回环、未指定、链路本地、组播及 `198.18.0.0/15` Fake-IP 地址），补齐受限 DNS 地区关键词，并在切换身份空间时自动同步 Windows WFP 规则与 WSL2 代理脚本。
-
-### 双端视觉质感、状态诚实度与生命周期体验
-
-- **防抖冷却状态透明化与全端语义对齐**：
-  - 跨 Rust IPC、SwiftUI、Aegis 与 Windows Tauri / React 贯通 `cooldown_remaining_secs` 字段：120 秒内连续异常断流进入 30 秒防抖冷却时，双端主横幅、菜单栏/托盘与「立即核验」提示统一呈现琥珀色冷却倒计时，补齐全部断流成因文案与陈旧出口纯净度提示条。
-  - 修复 Windows 冷启动挂载覆盖缓存闸门状态、最小化窗口后台轮询及 Setup 版未启用 WFP 时的误告警；macOS 在界面隐藏期间自动合并仅计数器变化的后台推送，降低空闲唤醒开销。
-- **精致卡片交互质感与模态框/浏览器细节打磨**：
-  - 统一双端卡片顶部微高光（`--card-top-highlight`）、交互行悬停过渡与标题语义徽章（`ShieldTitleBadge`），移除主雷达横幅重复的空间切换胶囊与九景藏馆空格键误劫持，优化延迟折线图大数值基线排版。
-  - 修复 `LaunchGuard` 采用新出口失败后的按钮锁死与 `claude_edge` 地区漏检、空间切换失败 HUD 高度裁切、macOS 应用内更新二次管理员授权弹窗、Aegis `--private` 启动会话恢复覆盖与地址栏下拉穿透，以及 Windows Aegis 身份空间窗口隔离与 NSIS 卸载配置清理闭环。
+- 修复 Windows 网络监听器与 `windows-sys 0.61` 的指针和布尔类型不匹配问题。按目标平台导入网络监听依赖，恢复 MSVC 构建兼容性。
 
 ## [v9.5.0] - 2026-12-20
 
-> **全链路零盲区防护加固 · 内核级事件驱动探测 · 双端视觉质感与生命周期里程碑版（macOS / Windows）**：全面收紧数据面 0-byte 预连接围栏、TUN 路由门控双跳核验、净尘淘汰节点跨链路拦截与内核级 pf / WFP 防泄露规则，落地事件驱动网络状态监听与后台零开销渲染，并统一打磨 macOS SwiftUI / Aegis 与 Windows BoardUI 的视觉质感、防抖冷却提示及安装卸载闭环。
-
-### 零盲区防泄漏与内核级网络守护
-
-- **0-Byte 预连接围栏与目标识别全覆盖**：
-  - 将 `fence_claude_pre_connect` 扩展至明文 HTTP 代理转发路径，收紧空闲复核新鲜窗口（`8s → 3s`），并在 `is_claude_service_host` 中补齐 IPv6 方括号剥离、`anthropic.io` 域名以及 Anthropic `AS399358` 原生 IP 段（`160.79.104.0/23`、`2607:6bc0::/48`）匹配，消除明文转发与直连 IP 字面量绕过风险。
-  - 严格按活动虚拟网卡（`has_active_tun`）门控第二阶段系统直连 `claude.ai` 落地确认（`should_confirm_split_egress_claude_on_route`）：未开启 TUN 时绝不在物理网卡发送业务域名 `SNI` 或回退明文 HTTP 探测；开启 TUN 且首跳为 `HK` / `MO` 中转隧道时自动完成双跳住宅落地确认，避免误报地区异常。
-- **内核级 pf / WFP 防泄露规则与事件驱动监听升级**：
-  - 双端系统级防火墙同步扩展至 16 个公共 DoH 解析器 IPv4 地址，新增阻断备用 QUIC 端口 `UDP 8443` 与 RFC 5780 STUN 端口 `3479 / 5350`；移除 Windows WFP 中遮蔽规则的宽泛回环放行项，修复前缀长度 `0` 位移溢出与服务进程 `PID=0` 误判。
-  - 新增 Windows `NotifyIpInterfaceChange` 内核事件 0ms 唤醒与单次 `GetAdaptersAddresses` 拓扑快照（`net_watch_win`），macOS 接入 `sysctlbyname("net.inet.tcp.pcblist_n")` 亚毫秒级套接字进程归属查询并替代外部 `/sbin/ifconfig` 子进程调用。
-- **净尘淘汰出口跨链路拦截与输入边界硬化**：
-  - 在同地区自动换节点（`node_switch`）、身份空间新建与编辑（`space_exit::guard_upsert` / `profiles`）全路径打通 `burned-ips.json` 淘汰出口校验，自动跳过曾被净尘淘汰的节点；`adopt_current_exit` 校验未通过时立即触发 `trip_if_open` 保护。
-  - 加固白名单出口 `validate_ip_input`（拒绝回环、未指定、链路本地、组播及 `198.18.0.0/15` Fake-IP 地址），补齐受限 DNS 地区关键词，并在切换身份空间时自动同步 Windows WFP 规则与 WSL2 代理脚本。
-
-### 双端视觉质感、状态诚实度与生命周期体验
-
-- **防抖冷却状态透明化与全端语义对齐**：
-  - 跨 Rust IPC、SwiftUI、Aegis 与 Windows Tauri / React 贯通 `cooldown_remaining_secs` 字段：120 秒内连续异常断流进入 30 秒防抖冷却时，双端主横幅、菜单栏/托盘与「立即核验」提示统一呈现琥珀色冷却倒计时，补齐全部断流成因文案与陈旧出口纯净度提示条。
-  - 修复 Windows 冷启动挂载覆盖缓存闸门状态、最小化窗口后台轮询及 Setup 版未启用 WFP 时的误告警；macOS 在界面隐藏期间自动合并仅计数器变化的后台推送，降低空闲唤醒开销。
-- **精致卡片交互质感与模态框/浏览器细节打磨**：
-  - 统一双端卡片顶部微高光（`--card-top-highlight`）、交互行悬停过渡与标题语义徽章（`ShieldTitleBadge`），移除主雷达横幅重复的空间切换胶囊与九景藏馆空格键误劫持，优化延迟折线图大数值基线排版。
-  - 修复 `LaunchGuard` 采用新出口失败后的按钮锁死与 `claude_edge` 地区漏检、空间切换失败 HUD 高度裁切、macOS 应用内更新二次管理员授权弹窗、Aegis `--private` 启动会话恢复覆盖与地址栏下拉穿透，以及 Windows Aegis 身份空间窗口隔离与 NSIS 卸载配置清理闭环。
+- **出口核验**。明文 HTTP 转发也执行连接前检查，复核窗口从 8 秒缩短到 3 秒。仅在检测到活动 TUN 时执行第二阶段直连核验。
+- **防火墙与网络监听**。更新 pf 和 WFP 的 DNS、QUIC 与 STUN 规则，修复 Windows 前缀长度为零和进程识别异常。Windows 监听网卡变化，macOS 直接查询套接字归属。
+- **工作区**。自动切换和编辑工作区时检查已淘汰的出口，收紧 IP 输入校验。Windows 切换工作区时同步 WFP 规则与 WSL2 代理脚本。
+- **状态与性能**。两端显示异常断流后的冷却倒计时。减少 Windows 窗口最小化后的轮询，合并 macOS 隐藏窗口的计数更新。
+- **交互与安装**。修复采用新出口失败后按钮无法操作、切换提示被裁切、Aegis 私密会话恢复及窗口隔离问题。调整 macOS 更新授权和 Windows 卸载清理流程。
 
 ## [v9.0.2] - 2026-12-20
 

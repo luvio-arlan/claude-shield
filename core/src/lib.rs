@@ -31,6 +31,8 @@ pub mod ffi_gate;
 pub mod ffi_usage;
 #[path = "sys/fs_atomic.rs"]
 pub mod fs_atomic;
+#[path = "sys/jsonl.rs"]
+mod jsonl;
 #[path = "gate/gate_audit.rs"]
 pub mod gate_audit;
 #[path = "gate/gate_ipc.rs"]

@@ -14,6 +14,21 @@ afterEach(() => {
   localStorage.removeItem("claude-shield.last-update-check-at");
 });
 
+it("cancels queued update checks when the console stops auto-checking", async () => {
+  vi.useFakeTimers();
+  const bridge = createMockBridge();
+  bridge.isTauriRuntime = () => true;
+  const check = vi.spyOn(bridge, "check_app_update");
+  const toast = vi.fn();
+  const { rerender } = renderHook((enabled) => useAppUpdater(bridge, toast, enabled), { initialProps: true });
+  rerender(false);
+  await act(() => vi.advanceTimersByTimeAsync(5000));
+  expect(check).not.toHaveBeenCalled();
+  rerender(true);
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(check).toHaveBeenCalledTimes(1);
+});
+
 it("keeps a manual result when a slower launch check finishes, and clears it after 10 seconds", async () => {
   vi.useFakeTimers();
   const bridge = createMockBridge();

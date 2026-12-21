@@ -73,7 +73,7 @@ export function useAppUpdater(
   autoCheckEnabled = true,
 ) {
   const updatePreviewMode = useMemo(
-    () => isUpdatePreviewRequested(bridge.isTauriRuntime()),
+    () => import.meta.env.DEV && isUpdatePreviewRequested(bridge.isTauriRuntime()),
     [bridge],
   );
   const [updatePhase, setUpdatePhase] = useState<UpdatePhase>(() =>
@@ -144,7 +144,7 @@ export function useAppUpdater(
   }, [bridge]);
 
   useEffect(() => {
-    if (!updatePreviewMode || !updateOverlayOpen) return;
+    if (!import.meta.env.DEV || !updatePreviewMode || !updateOverlayOpen) return;
     let pct = 0.12;
     setUpdatePhase({ kind: "downloading", info: PREVIEW_UPDATE_INFO, progress: pct });
     const timer = window.setInterval(() => {
@@ -260,20 +260,32 @@ export function useAppUpdater(
       () => checkForUpdatesIfStale(AUTO_UPDATE_CHECK_INTERVAL_MS - 30_000),
       AUTO_UPDATE_CHECK_INTERVAL_MS,
     );
-    const catchUp = () => checkForUpdatesIfStale(AUTO_UPDATE_CHECK_INTERVAL_MS, 4000);
-    const subscriptions = [
-      ...["system-woke", "network-reconnected"].map((event) => bridge.subscribe(event, catchUp)),
-      bridge.subscribe("check-updates-now", () => void checkForUpdates(true)),
-    ];
+    let active = true;
+    const catchUp = () => {
+      if (active) checkForUpdatesIfStale(AUTO_UPDATE_CHECK_INTERVAL_MS, 4000);
+    };
+    const listeners: Array<() => void> = [];
+    const listen = async (event: string, handler: () => void) => {
+      try {
+        const dispose = await bridge.subscribe(event, handler);
+        if (active) listeners.push(dispose);
+        else dispose();
+      } catch (err) {
+        console.warn("[updater] subscription failed:", err);
+      }
+    };
+    void listen("system-woke", catchUp);
+    void listen("network-reconnected", catchUp);
+    void listen("check-updates-now", () => {
+      if (active) void checkForUpdates(true);
+    });
     window.addEventListener("online", catchUp);
     return () => {
+      active = false;
+      window.clearTimeout(deferred.current);
       window.clearInterval(timer);
       window.removeEventListener("online", catchUp);
-      subscriptions.forEach((pending) => {
-        void pending
-          .then((unsubscribe) => unsubscribe())
-          .catch((err) => console.warn("[updater] unsubscribe failed:", err));
-      });
+      listeners.forEach((dispose) => dispose());
     };
   }, [autoCheckEnabled, bridge, checkForUpdates, checkForUpdatesIfStale, updatePreviewMode]);
 

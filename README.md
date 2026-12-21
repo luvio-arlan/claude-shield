@@ -40,7 +40,16 @@ Claude Shield 守护通过本机闸门访问网络的 Claude 桌面版、命令�
 
 ## 防护记录与九景藏馆
 
-控制台可查看异常成因和事件明细。九景藏馆使用近 30 天的本地记录解锁卡面，声音可在设置中关闭。
+控制台可查看异常成因和事件明细。两类记录分别保存在本机，各保留最近 2,000 行。
+
+| 文件 | 记录内容 |
+|---|---|
+| `shield-events.jsonl` | 时间、工作区、事件类别、原因和计数，用于时间线与周报 |
+| `gate-audit.jsonl` | 诊断明细，可能包含出口 IP、目标主机和端口、进程名与 PID |
+
+反馈问题时，请提供版本、系统、发生时间和界面状态。分享日志前请隐去地址、工作区及进程信息。
+
+九景藏馆使用近 30 天的本地记录解锁卡面，声音可在设置中关闭。
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/images/gallery-dark.jpg"><img src="./docs/images/gallery.jpg" alt="九景守护卡册，含题句、试听、翻面及佩戴操作"></picture>
 
@@ -52,7 +61,7 @@ Claude Shield 守护通过本机闸门访问网络的 Claude 桌面版、命令�
 
 ```bash
 ./scripts/shield.sh lint          # 静态检查
-./scripts/shield.sh test          # 全量测试与前端预算
+./scripts/shield.sh test          # 本机验证，前端检查需先安装依赖
 ./scripts/shield.sh build         # 检查并打包
 ./scripts/shield.sh dev           # macOS 编译、替换本机应用并重启守护进程
 

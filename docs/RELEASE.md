@@ -14,7 +14,17 @@ cargo test --manifest-path core/Cargo.toml --lib rapid_switch -- --nocapture
 ./scripts/shield.sh build
 ```
 
-切换回归使用本机模拟端口。macOS 的 200 次推送采样从闸门变更计时到本机套接字读回并解码，单独评估该路径。网络探测、磁盘持久化和屏幕绘制另计。体积上限见 [perf/budget.json](../perf/budget.json)。
+若 macOS 输出 `[Win-UI] SKIPPED`，请补装上面的依赖并重跑。macOS 上的 Windows 组件测试只覆盖宿主机可执行的代码，MSVC 编译、WFP 服务和安装流程仍需在 Windows 验证。
+核心测试需要绑定回环端口，并在 macOS 读取 `kern.bootsessionuuid`。遇到 `Operation not permitted` 时，先确认运行环境允许这两项操作，再重跑完整检查。可单独运行以下命令定位日志或前端体积问题。
+
+```bash
+cargo test --manifest-path core/Cargo.toml --lib -- shield_events gate_audit
+pnpm --dir windows/app run build && python3 scripts/check-perf-budget.py --assets --frontend
+```
+
+`./scripts/shield.sh clean` 会删除本地构建产物（包括 `dist/` 安装包）和工具缓存，保留 `.claude/` 与前端依赖。需要留存的安装包请先移出构建目录。
+
+切换回归使用本机模拟端口。macOS 的 200 次推送采样从闸门变更计时到本机套接字读回并解码，单独评估该路径。网络探测、磁盘持久化和屏幕绘制另计。前端启动体积统计 HTML 入口与预加载的 JS，不含后续按需加载的页面。体积上限见 [perf/budget.json](../perf/budget.json)。
 
 在 macOS 上运行 `./scripts/shield.sh dev` 会替换本机应用、同步命令行并重启闸门。重载前保存工作，重载后核对主程序、Aegis 和核心版本，确认保护状态。不要在生产线路上做切换压测。
 

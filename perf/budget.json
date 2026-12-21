@@ -5,6 +5,7 @@
     "app_icons_total_kb": 800
   },
   "frontend": {
+    "startup_js_raw_kb": 310,
     "entry_js_raw_kb": 60,
     "entry_js_gzip_kb": 25,
     "total_js_kb": 660,

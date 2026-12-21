@@ -9,7 +9,6 @@ use crate::config::ShieldConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
-use std::io::Write;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -220,45 +219,12 @@ impl GateAuditRing {
 }
 
 fn append_audit_batch(cfg: &ShieldConfig, batch: &[GateForensicRecord], max_lines: usize) -> bool {
-    if crate::fs_atomic::ensure_dir_private(&cfg.config_dir).is_err() {
-        return false;
-    }
-    let Ok(lock) = crate::platform::open_private_lock(&cfg.config_dir.join(LOCK_FILE)) else {
-        return false;
-    };
-    if lock.lock().is_err() {
-        return false;
-    }
-    let dst = cfg.config_dir.join(GATE_AUDIT_FILE);
-    let new_lines: Vec<String> = batch.iter().filter_map(|r| serde_json::to_string(r).ok()).collect();
-    let existing = fs::read_to_string(&dst).unwrap_or_default();
-    let mut lines: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
-    let wrote = if lines.len() + new_lines.len() <= max_lines {
-        crate::platform::open_private_append(&dst)
-            .and_then(|mut f| {
-                let mut payload = String::new();
-                for l in &new_lines {
-                    payload.push_str(l);
-                    payload.push('\n');
-                }
-                f.write_all(payload.as_bytes())
-            })
-            .is_ok()
-    } else {
-        lines.extend(new_lines.iter().map(String::as_str));
-        let keep = &lines[lines.len().saturating_sub(max_lines)..];
-        let content = format!("{}\n", keep.join("\n"));
-        crate::fs_atomic::write_atomic(&dst, content.as_bytes(), 0o600).is_ok()
-    };
-    let _ = lock.unlock();
-    wrote
+    crate::jsonl::append(&cfg.config_dir, LOCK_FILE, GATE_AUDIT_FILE, batch, max_lines).is_ok()
 }
 
 pub fn load_records(cfg: &ShieldConfig, since_ts: i64) -> Vec<GateForensicRecord> {
-    fs::read_to_string(cfg.config_dir.join(GATE_AUDIT_FILE))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str::<GateForensicRecord>(l).ok())
+    let bytes = fs::read(cfg.config_dir.join(GATE_AUDIT_FILE)).unwrap_or_default();
+    crate::jsonl::rows::<GateForensicRecord>(&bytes)
         .filter(|r| r.ts >= since_ts)
         .collect()
 }

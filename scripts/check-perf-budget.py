@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -48,6 +49,13 @@ def check_frontend(budget: dict, failures: list[str]) -> None:
         failures.append("[PERF_BUDGET] Missing built index-*.js/css in windows/app/dist/assets.")
         return
 
+    # Vite lists the entry and static module preloads in index.html. Lazy views are separate.
+    html = (assets_dir.parent / "index.html").read_text(encoding="utf-8")
+    startup = set(re.findall(r'(?:src|href)="\/assets\/([^"/]+\.js)"', html))
+    if entry_js[0].name not in startup or any(not (assets_dir / name).is_file() for name in startup):
+        failures.append("[PERF_BUDGET] Invalid startup JS references in dist/index.html.")
+        return
+    startup_kb = sum((assets_dir / name).stat().st_size for name in startup) / 1024.0
     all_js = sorted(assets_dir.glob("*.js"))
     all_css = sorted(assets_dir.glob("*.css"))
     entry_raw = entry_js[0].read_bytes()
@@ -58,6 +66,7 @@ def check_frontend(budget: dict, failures: list[str]) -> None:
     css_gz_kb = sum(len(gzip.compress(p.read_bytes(), compresslevel=9)) for p in all_css) / 1024.0
 
     for label, actual, key in (
+        ("Startup JS raw", startup_kb, "startup_js_raw_kb"),
         ("Entry JS raw", entry_raw_kb, "entry_js_raw_kb"),
         ("Entry JS gzip", entry_gz_kb, "entry_js_gzip_kb"),
         ("Total JS", total_js_kb, "total_js_kb"),
@@ -67,7 +76,8 @@ def check_frontend(budget: dict, failures: list[str]) -> None:
         _enforce_max(label, actual, limits[key], "KB", failures)
 
     print(
-        f"  frontend: entry={entry_raw_kb:.1f}/{limits['entry_js_raw_kb']} KB raw "
+        f"  frontend: startup={startup_kb:.1f}/{limits['startup_js_raw_kb']} KB "
+        f"entry={entry_raw_kb:.1f}/{limits['entry_js_raw_kb']} KB raw "
         f"({entry_gz_kb:.2f}/{limits['entry_js_gzip_kb']} KB gz), "
         f"total_js={total_js_kb:.1f}/{limits['total_js_kb']} KB "
         f"({total_js_gz_kb:.1f}/{limits['total_js_gzip_kb']} KB gz), "
