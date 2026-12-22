@@ -4,13 +4,13 @@
 
 ## 本地验证
 
-- macOS 使用 [固定 Rust 工具链](../rust-toolchain.toml) 和 Xcode Command Line Tools。安装 Windows 前端依赖后再运行完整检查，避免漏掉跨平台测试。
-- Windows x64 使用 Rust MSVC、Visual Studio C++ Build Tools、Node 22 或更新版、项目指定的 pnpm 和 NSIS 3。运行 `./scripts/check.ps1` 和 `./windows/installer/build-release.ps1`。安装及便携版需要 WebView2，静默安装缺失组件时返回 2，便携版不含 WFP 服务。
+- 两端完整检查均需 Node.js 22 或更新版和 [package.json](../windows/app/package.json) 指定的 pnpm。首次运行前先安装前端依赖。
+- macOS 使用[固定 Rust 工具链](../rust-toolchain.toml) 和 Xcode Command Line Tools。
+- Windows x64 使用 Rust MSVC、Visual Studio C++ Build Tools 和 NSIS 3。运行 `./scripts/check.ps1` 和 `./windows/installer/build-release.ps1`。安装及便携版需要 WebView2，静默安装缺失组件时返回 2，便携版不含 WFP 服务。
 
 ```bash
 pnpm --dir windows/app install --frozen-lockfile
 ./scripts/shield.sh test
-cargo test --manifest-path core/Cargo.toml --lib rapid_switch -- --nocapture
 ./scripts/shield.sh build
 ```
 
@@ -22,7 +22,7 @@ cargo test --manifest-path core/Cargo.toml --lib -- shield_events gate_audit
 pnpm --dir windows/app run build && python3 scripts/check-perf-budget.py --assets --frontend
 ```
 
-`./scripts/shield.sh clean` 会删除本地构建产物（包括 `dist/` 安装包）和工具缓存，保留 `.claude/` 与前端依赖。需要留存的安装包请先移出构建目录。
+`./scripts/shield.sh clean` 会删除本地构建产物（包括 `dist/` 安装包）、Tauri 生成文件和前端测试覆盖率报告，保留 `.claude/`、前端依赖和 pnpm 存储目录。需要留存的安装包请先移出构建目录。
 
 切换回归使用本机模拟端口。macOS 的 200 次推送采样从闸门变更计时到本机套接字读回并解码，单独评估该路径。网络探测、磁盘持久化和屏幕绘制另计。前端启动体积统计 HTML 入口与预加载的 JS，不含后续按需加载的页面。体积上限见 [perf/budget.json](../perf/budget.json)。
 
@@ -30,7 +30,7 @@ pnpm --dir windows/app run build && python3 scripts/check-perf-budget.py --asset
 
 ## 正式发布
 
-1. 在干净的 `main` 上核对远程提交和标签，按 [CHANGELOG](../CHANGELOG.md) 现有格式写好本版说明并提交。
+1. 在 macOS 上切到 `main`，确认工作区干净，核对远程提交和标签，按 [CHANGELOG](../CHANGELOG.md) 现有格式写好本版说明并提交。
 2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本、补齐更新日志、运行检查、提交版本并推送分支和带注释的标签。预演可加 `--dry-run`，会在工作区留下版本改动。
 3. 查看 [发布工作流](../.github/workflows/release.yml)。双端打包和冒烟测试通过，且四个安装文件和两份摘要齐备后，草稿才会发布为最新正式版。
 

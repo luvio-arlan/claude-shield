@@ -40,8 +40,6 @@ Claude Shield 守护通过本机闸门访问网络的 Claude 桌面版、命令�
 | 出口地址时而不同 | 分别核对本机代理与系统隧道的首选探测、备用探测和实际映射域名。业务域名需要独立核验，确认超时应保持未核验状态。 |
 | 代理组出现直连或后端重启 | 先恢复预期策略，再等待闸门重新核验。不要为了消除告警直接采用陌生出口。 |
 
-报告问题时请保留事件时间、持续时长、客户端版本和核验是否匹配。请勿公开真实地址、订阅链接或访问凭据。
-
 ## 能力边界
 
 项目只做一件事，保护本机网络与运行环境。Rust 闸门默认监听 `127.0.0.1:17897`。macOS 使用 SwiftUI 和 WebKit，Windows 使用 Tauri、React 和 WebView2。Aegis 按工作区隔离浏览数据。
@@ -59,7 +57,7 @@ Claude Shield 守护通过本机闸门访问网络的 Claude 桌面版、命令�
 | `shield-events.jsonl` | 时间、工作区、事件类别、原因和计数，用于时间线与周报 |
 | `gate-audit.jsonl` | 诊断明细，可能包含出口 IP、目标主机和端口、进程名与 PID |
 
-反馈问题时，请提供版本、系统、发生时间和界面状态。分享日志前请隐去地址、工作区及进程信息。
+反馈断流问题时，请提供系统和客户端版本、事件时间与时区、持续时长、界面状态及出口核验结果。分享日志前请隐去地址、工作区、进程信息、订阅链接和访问凭据。
 
 九景藏馆使用近 30 天的本地记录解锁卡面，声音可在设置中关闭。
 
@@ -76,11 +74,13 @@ Claude Shield 守护通过本机闸门访问网络的 Claude 桌面版、命令�
 ./scripts/shield.sh test          # 本机验证，前端检查需先安装依赖
 ./scripts/shield.sh build         # 检查并打包
 ./scripts/shield.sh dev           # macOS 编译、替换本机应用并重启守护进程
+./scripts/shield.sh clean         # 清理构建产物，含 dist/ 安装包，保留前端依赖
 
+# macOS 完成命令行安装后可运行以下诊断命令
 claude-shield detect              # 检查本机上游端口与出口
 claude-shield purity              # 检查出口质量、DNS 和 IPv6
 claude-shield pf-guard status     # 检查系统级防护状态
-claude-shield profile list        # 查看工作区
+claude-shield profile             # 查看工作区
 claude-shield usage-guard         # 查看本机进程与调用频次
 ```
 
