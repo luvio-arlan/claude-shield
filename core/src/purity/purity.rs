@@ -196,6 +196,9 @@ async fn probe_ipv6_leak() -> (bool, Option<String>) {
 pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let checked_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
+    if crate::gate_supervisor::block_service_probe(cfg).await {
+        return fallback_error_report(cfg, checked_at);
+    }
     let pc = match build_proxy_client(cfg, 8) {
         Ok(c) => c,
         Err(_) => return fallback_error_report(cfg, checked_at),
@@ -346,9 +349,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         has_tun,
     ) {
         let confirmed = probe_trace_channel(&dc, "https://claude.ai/cdn-cgi/trace", false).await;
-        if confirmed.reachable {
-            tun_trace = confirmed;
-        }
+        tun_trace = confirmed;
     }
     let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipquery_val) =
         (phase2.scamalytics, phase2.proxycheck, phase2.ipapi, phase2.ipinfo, phase2.ipquery);

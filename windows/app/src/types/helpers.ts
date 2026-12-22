@@ -379,6 +379,10 @@ export function resolveShieldStatusPresentation(
     if (gateReason === "transit_hop") {
       return s("danger", "中转节点变化，已保护通道", "已秒断", "已秒断", "中转节点变化", "已秒断", "中转变化");
     }
+    if (gateReason === "upstream_wave_drop" || gateReason === "backend_restart") {
+      const label = gateReason === "upstream_wave_drop" ? "上游连接中断" : "代理后端中断";
+      return s("warn", label, "已暂停", "已暂停", label, "已暂停", label);
+    }
     if (gateReason === "direct_mode") {
       return s("danger", "代理直连已拦，已保护通道", "已秒断", "已秒断", "代理直连已拦", "已秒断", "直连已拦");
     }

@@ -142,6 +142,10 @@ fn chain_hits_direct(chain: &[String]) -> bool {
 }
 
 pub fn active_mihomo_chain(state: &MihomoControlState, bound_group: Option<&str>) -> Vec<String> {
+    if state.mode == "rule" && bound_group.is_none_or(str::is_empty) {
+        return state.selections.keys().filter(|name| is_primary_proxy_group(name))
+            .flat_map(|name| resolve_leaf_chain(&state.selections, name)).collect();
+    }
     mihomo_ctl::route_chain(&state.selections, bound_group, state.mode == "global")
 }
 
@@ -158,21 +162,14 @@ pub fn check_mihomo_violation(
     if chain_hits_direct(&chain) {
         return Some("direct_mode");
     }
-    if state.mode != "global" && bound_group.filter(|g| !g.is_empty()).is_none() {
-        for group in state.selections.keys() {
-            if is_primary_proxy_group(group) {
-                let g_chain = resolve_leaf_chain(&state.selections, group);
-                if chain_hits_direct(&g_chain) {
-                    return Some("direct_mode");
-                }
-            }
-        }
+    if chain.is_empty() && (state.mode == "global" || bound_group.is_some_and(|s| !s.is_empty())) {
+        return Some("network_unverified");
     }
     if let Some(prev) = baseline {
         if state.mode != prev.mode {
             return Some("route_changed");
         }
-        if !chain.is_empty() && !prev.chain.is_empty() && chain != prev.chain {
+        if chain != prev.chain {
             return Some("route_changed");
         }
     }
@@ -181,21 +178,18 @@ pub fn check_mihomo_violation(
 
 fn format_selected_node(state: &MihomoControlState, bound_group: Option<&str>) -> Option<String> {
     let chain = active_mihomo_chain(state, bound_group);
-    if !chain.is_empty() {
-        return Some(chain.join(" -> "));
-    }
-    state
-        .selections
-        .get("GLOBAL")
-        .map(|n| format!("GLOBAL={}", n))
+    (!chain.is_empty()).then(|| chain.join(" -> "))
 }
 
 // Real-home workspaces inspect discovered local controllers (catching `direct` mode & `global` switches
 // even without a bound group); temp-dir tests without `ctl` stay strictly hermetic.
-fn bound_control_state(cfg: &ShieldConfig, group: Option<&str>, ctl: Option<&Controller>, active: bool) -> Option<MihomoControlState> {
-    let _ = group;
-    if ctl.is_none() && !crate::aegis_install::is_real_home(cfg) { return None; }
-    mihomo_ctl::fetch_control_state(cfg, ctl, active)
+/// Absence is expected for other proxy clients. A known controller failing
+/// mid-switch must never silently downgrade to verification without policy.
+fn bound_control_state(cfg: &ShieldConfig, ctl: Option<&Controller>, active: bool) -> Result<Option<MihomoControlState>, ()> {
+    if ctl.is_none() && !crate::aegis_install::is_real_home(cfg) { return Ok(None); }
+    let required = ctl.is_some() || mihomo_ctl::verge_socket_present(cfg) || mihomo_ctl::discover(cfg).is_some();
+    if !required { return Ok(None); }
+    mihomo_ctl::fetch_control_state(cfg, ctl, active).map(Some).ok_or(())
 }
 
 fn port_only_backend(upstream_port: u16, mihomo_mode: Option<String>) -> ProxyBackendInfo {
@@ -227,7 +221,7 @@ fn capture_backend_snapshot(
 #[path = "gate_restore.rs"]
 mod restore;
 pub use restore::{observe_exit_ip_after_trip, verify_exit_for_restore};
-pub(crate) use restore::verify_exit_for_restore_with_client;
+pub(crate) use restore::{block_service_probe, check_connect_policy, verify_exit_for_restore_with_client};
 
 pub async fn record_leak_blocked_for_peer(
     rt: &Arc<GateRuntime>,
@@ -277,7 +271,7 @@ pub fn spawn_post_trip_audit(
                 let cfg = v_snap.fresh_config();
                 let expected = cfg.is_ip_configured().then_some(cfg.expected_ip.clone());
                 let bg = active_profile(&cfg).mihomo_group;
-                let m = bound_control_state(&cfg, bg.as_deref(), v_snap.mihomo_override.as_ref(), false);
+                let m = bound_control_state(&cfg, v_snap.mihomo_override.as_ref(), false).ok().flatten();
                 let b = capture_backend_snapshot(upstream_port, m.as_ref(), bg.as_deref()).0;
                 (expected, Some(b))
             })
@@ -360,6 +354,7 @@ struct SupervisorSample {
     utun: BTreeMap<String, Vec<Ipv4Addr>>,
     topology: BTreeMap<String, Vec<Ipv4Addr>>,
     mihomo: Option<mihomo_ctl::MihomoControlState>,
+    control_failed: bool,
     backend: ProxyBackendInfo,
     listener: Option<BackendListenerIdentity>,
 }
@@ -372,12 +367,14 @@ async fn sample_supervisor_state(verifier: &Arc<GateVerifierConfig>, upstream_po
         let expected_ip = (cfg_snap.is_ip_configured() && cfg_snap.proxy_port == upstream_port)
             .then_some(cfg_snap.expected_ip.clone());
         let (utun, topology) = v_utun.snapshot_interfaces();
-        let m = bound_control_state(&cfg_snap, bg_snap.as_deref(), ctl_override.as_ref(), active_tunnels > 0);
+        let state = bound_control_state(&cfg_snap, ctl_override.as_ref(), active_tunnels > 0);
+        let control_failed = state.is_err();
+        let m = state.ok().flatten();
         let (backend, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
-        SupervisorSample { bound_group: bg_snap, expected_ip, utun, topology, mihomo: m, backend, listener }
+        SupervisorSample { bound_group: bg_snap, expected_ip, utun, topology, mihomo: m, control_failed, backend, listener }
     }).await.unwrap_or_else(|_| SupervisorSample {
         bound_group: None, expected_ip: None, utun: BTreeMap::new(), topology: BTreeMap::new(),
-        mihomo: None, backend: port_only_backend(upstream_port, None), listener: None,
+        mihomo: None, control_failed: true, backend: port_only_backend(upstream_port, None), listener: None,
     })
 }
 
@@ -424,6 +421,12 @@ pub fn spawn_gate_supervisor(
                 continue;
             }
 
+            if sample.control_failed || (sample.mihomo.is_none() && baseline.as_ref().is_some_and(|b| b.mihomo.is_some())) {
+                trip_from_supervisor(&rt, &verifier, Some(open_seq), "network_unverified", upstream_port, sample.backend, None).await;
+                baseline = None;
+                sentinel.reset();
+                continue;
+            }
             if let Some(ref state) = sample.mihomo {
                 let prev_m = baseline.as_ref().and_then(|b| b.mihomo.as_ref());
                 if let Some(reason) = check_mihomo_violation(state, sample.bound_group.as_deref(), prev_m) {
@@ -435,6 +438,12 @@ pub fn spawn_gate_supervisor(
             }
 
             if let Some(ref mut prev) = baseline {
+                if prev.mihomo.is_none() && sample.mihomo.is_some() {
+                    trip_from_supervisor(&rt, &verifier, Some(open_seq), "route_changed", upstream_port, sample.backend, None).await;
+                    baseline = None;
+                    sentinel.reset();
+                    continue;
+                }
                 if prev.exit.as_ref().is_some_and(|e| Some(&e.claude_ip) != sample.expected_ip.as_ref()) {
                     trip_from_supervisor(&rt, &verifier, Some(open_seq), "route_changed", upstream_port, sample.backend, None).await;
                     baseline = None;
@@ -669,7 +678,11 @@ pub async fn verify_before_ipc_open(
     } else {
         start_seq
     };
-    match verify_exit_for_restore(&verifier, target_port).await {
+    let reason = rt.current_reason();
+    let verify = verify_exit_for_restore_with_client(&verifier, target_port, None, reason.as_deref());
+    // Bound the entire recovery inside the IPC deadline. A late result must not reopen the gate.
+    match tokio::time::timeout(Duration::from_secs(6), verify).await
+        .map_err(|_| "出口核验超时，未恢复放行".to_string())? {
         Ok(verified) => {
             if rt.current_mode_seq() != start_seq {
                 return Err("出口校验期间保护状态已变化，已中止恢复放行".to_string());
@@ -739,6 +752,16 @@ mod tests {
             check_mihomo_violation(&state("rule", &[("PROXY", "HK-02")], false), Some("PROXY"), Some(&base)),
             Some("route_changed")
         );
+    }
+
+    #[test]
+    fn route_guard_rejects_missing_global_and_detects_unbound_rule_switch() {
+        assert_eq!(check_mihomo_violation(&state("global", &[], false), None, None), Some("network_unverified"));
+        let rule = state("rule", &[("GLOBAL", "DIRECT"), ("PROXY", "A")], false);
+        assert_eq!(format_selected_node(&rule, None).as_deref(), Some("PROXY=A"));
+        let prev = MihomoBaseline { mode: "rule".into(), chain: active_mihomo_chain(&rule, None) };
+        let changed = state("rule", &[("GLOBAL", "DIRECT"), ("PROXY", "B")], false);
+        assert_eq!(check_mihomo_violation(&changed, None, Some(&prev)), Some("route_changed"));
     }
 
     #[test]

@@ -15,6 +15,14 @@ trap 'rm -rf "${STAGE}"' EXIT
 (cd "${REPO_ROOT}/core" && MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --release --quiet)
 verify_core_min_macos
 assemble_shield_bundle "${STAGE}/Claude Shield.app" "${VERSION}"
+codesign --verify --strict --deep "${STAGE}/Claude Shield.app"
+domain="gui/$(id -u)"
+gate_job="${domain}/com.local.claude.shield.gate"
+patrol_job="${domain}/com.local.claude.shield.patrol"
+patrol_plist="${HOME}/Library/LaunchAgents/com.local.claude.shield.patrol.plist"
+core="${APP}/Contents/MacOS/claude-shield-core"
+old_pid="$("${STAGE}/Claude Shield.app/Contents/MacOS/claude-shield-core" gate-control status --json |
+  python3 -c 'import json, sys; print(json.load(sys.stdin).get("daemon_pid") or "")')"
 quit_process ClaudeShield
 swap_app_bundle "${STAGE}/Claude Shield.app" "${APP}"
 
@@ -24,9 +32,28 @@ if [[ -d "${HOME}/.local/bin" ]]; then
   chmod +x "${HOME}/.local/bin/.claude-shield-core.tmp.$$"
   mv -f "${HOME}/.local/bin/.claude-shield-core.tmp.$$" "${HOME}/.local/bin/claude-shield-core"
 fi
-# Shut down any fallback non-LaunchAgent gate daemon, then kickstart the LaunchAgent so the fresh binary runs.
-"${APP}/Contents/MacOS/claude-shield-core" gate-control shutdown >/dev/null 2>&1 || true
-launchctl kickstart -k "gui/$(id -u)/com.local.claude.shield.gate" >/dev/null 2>&1 || true
+# A replaced ad-hoc binary can fail the previous launchd registration's launch constraint.
+# Re-register loaded jobs. The core owns the gate bootstrap, bind retry and fallback.
+if [[ -n "${old_pid}" ]] || launchctl print "${gate_job}" >/dev/null 2>&1; then
+  if launchctl print "${gate_job}" >/dev/null 2>&1; then
+    launchctl bootout "${gate_job}"
+  fi
+  "${core}" gate-control shutdown >/dev/null 2>&1 || true
+  for _ in {1..40}; do
+    [[ -n "${old_pid}" ]] && kill -0 "${old_pid}" 2>/dev/null || break
+    sleep 0.05
+  done
+  "${core}" gate-control start --json | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+if not status.get("running") or not status.get("daemon_pid") or str(status["daemon_pid"]) == sys.argv[1] or status.get("core_version") != sys.argv[2]:
+    sys.exit("Gate did not restart with the new core")
+' "${old_pid}" "${VERSION}"
+fi
+if [[ -f "${patrol_plist}" ]] && launchctl print "${patrol_job}" >/dev/null 2>&1; then
+  launchctl bootout "${patrol_job}"
+  launchctl bootstrap "${domain}" "${patrol_plist}"
+fi
 "${APP}/Contents/MacOS/claude-shield-core" aegis install --from "${APP}" || true
 
 # Founder-only opt-in (`SHIELD_FOUNDER_BUILD=1`) reserves Guardian Pass NO.0001 once (never overwrites).

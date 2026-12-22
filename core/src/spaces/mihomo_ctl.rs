@@ -192,6 +192,12 @@ fn candidates(cfg: &ShieldConfig) -> Vec<Controller> {
     out
 }
 
+pub(crate) fn verge_socket_present(cfg: &ShieldConfig) -> bool {
+    #[cfg(unix)]
+    return crate::aegis_install::is_real_home(cfg) && owned_socket(&PathBuf::from(format!("/var/run/clash-verge-service/users/{}/verge-mihomo.sock", current_uid())));
+    #[cfg(not(unix))]
+    { let _ = cfg; false }
+}
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
 
 enum DiscoveryCache {
@@ -209,7 +215,7 @@ pub fn discover(cfg: &ShieldConfig) -> Option<Controller> {
     if let Ok(g) = cache().lock() {
         match g.as_ref() {
             Some((h, DiscoveryCache::Found(c))) if h == &cfg.home_dir => return Some(c.clone()),
-            Some((h, DiscoveryCache::Missing(at))) if h == &cfg.home_dir && at.elapsed() < NEGATIVE_CACHE_TTL => return None,
+            Some((h, DiscoveryCache::Missing(at))) if h == &cfg.home_dir && at.elapsed() < NEGATIVE_CACHE_TTL && !verge_socket_present(cfg) => return None,
             _ => {}
         }
     }
@@ -596,8 +602,7 @@ pub fn fetch_control_state(
                 let selections = send(&fresh, "GET", "/proxies", None, PROBE_TIMEOUT)
                     .ok()
                     .filter(|(s, _)| (200..300).contains(s))
-                    .and_then(|(_, b)| parse_selected_nodes(&b))
-                    .unwrap_or_default();
+                    .and_then(|(_, b)| parse_selected_nodes(&b))?;
                 let direct_claude_connection = check_connections
                     && send(&fresh, "GET", "/connections", None, PROBE_TIMEOUT)
                         .ok()
@@ -617,8 +622,7 @@ pub fn fetch_control_state(
     let selections = send(ctl, "GET", "/proxies", None, PROBE_TIMEOUT)
         .ok()
         .filter(|(s, _)| (200..300).contains(s))
-        .and_then(|(_, b)| parse_selected_nodes(&b))
-        .unwrap_or_default();
+        .and_then(|(_, b)| parse_selected_nodes(&b))?;
     let direct_claude_connection = check_connections
         && send(ctl, "GET", "/connections", None, PROBE_TIMEOUT)
             .ok()

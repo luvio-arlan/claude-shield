@@ -116,10 +116,12 @@ fn push_bounded(q: &mut VecDeque<ShieldEvent>, ev: ShieldEvent, cap: usize) {
 pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
     match reason.unwrap_or("") {
         "wake" | "system_sleep" => Some("wake"),
-        "drift" | "ip_drift" | "region_banned" | "route_changed" | "transit_hop"
+        "drift" | "ip_drift" | "region_banned" | "transit_hop"
         | "tun_region_leak" | "aegis_exit_check" => Some("drift"),
         "direct_mode" => Some("direct_mode"),
-        "backend_restart" | "upstream_wave_drop" => Some("backend_restart"),
+        "upstream_wave_drop" => Some("upstream_wave_drop"),
+        "route_changed" => Some("route_changed"),
+        "backend_restart" => Some("backend_restart"),
         "utun_changed" | "network_changed" => Some("utun_changed"),
         "offline" | "upstream_down" | "tun_lost" => Some("offline"),
         // `exit_verifying`: trip-first hold while a just-changed route is re-verified (~1 RTT). Not an
@@ -147,6 +149,8 @@ fn encode_cause(c: &str) -> u8 {
         "direct_mode" => 6,
         "backend_restart" => 7,
         "utun_changed" => 8,
+        "upstream_wave_drop" => 9,
+        "route_changed" => 10,
         _ => 0,
     }
 }
@@ -161,6 +165,8 @@ fn decode_cause(v: u8) -> &'static str {
         6 => "direct_mode",
         7 => "backend_restart",
         8 => "utun_changed",
+        9 => "upstream_wave_drop",
+        10 => "route_changed",
         _ => "",
     }
 }
@@ -578,6 +584,15 @@ mod tests {
 
     fn ev(ts: i64, k: &str, count: u64) -> ShieldEvent {
         ShieldEvent { ts, kind: k.to_string(), profile_id: "p".into(), detail: String::new(), count }
+    }
+
+    #[test]
+    fn route_guard_preserves_cause_in_audit_timeline_and_block_counter() {
+        for reason in ["upstream_wave_drop", "route_changed", "backend_restart", "direct_mode"] {
+            assert_eq!(crate::gate_audit::normalize_trip_reason(Some(reason)), reason);
+            assert_eq!(trip_detail(Some(reason)), Some(reason));
+            assert_eq!(decode_cause(encode_cause(reason)), reason);
+        }
     }
 
     #[test]

@@ -466,9 +466,8 @@ pub(crate) async fn fetch_direct_system_trace(
         && is_split_egress_transit_eligible(stage1.1.as_deref(), has_active_tun)
     {
         let confirm_deadline = Instant::now() + SENTINEL_PROBE_TIMEOUT;
-        if let Some(confirmed) = fetch_trace(direct_client, None, CLAUDE_TRACE_URLS, confirm_deadline).await {
-            return Some(confirmed);
-        }
+        // A transit IP is not evidence of the service exit if confirmation failed.
+        return fetch_trace(direct_client, None, CLAUDE_TRACE_URLS, confirm_deadline).await;
     }
     Some(stage1)
 }
@@ -479,6 +478,7 @@ pub async fn fence_claude_pre_connect(
     upstream_port: u16,
 ) -> bool {
     let Some(v) = rt.verifier() else { return true };
+    if !crate::gate_supervisor::check_connect_policy(rt, &v, upstream_port).await { return false; }
     if !rt.anomaly().needs_pre_connect_fence() {
         return true;
     }
@@ -696,7 +696,7 @@ pub(crate) async fn wait_and_auto_reverify(
         _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
         _ = signal_rx.changed() => return false,
         _ = wake.notified() => { *attempt = 0; return false; }
-        result = crate::gate_supervisor::verify_exit_for_restore_with_client(verifier, target_port, warm.as_ref()) => result,
+        result = crate::gate_supervisor::verify_exit_for_restore_with_client(verifier, target_port, warm.as_ref(), reason.as_deref()) => result,
     };
     if rt.current_mode_seq() != closed_seq {
         *attempt = 0;

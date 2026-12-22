@@ -264,7 +264,9 @@ struct DashboardEventsSection: View {
         switch detail {
         case "drift": return "出口 IP 变化"
         case "offline": return "代理中断"
-        case "backend_restart": return "后端重启"
+        case "route_changed": return "代理路由变化"
+        case "upstream_wave_drop": return "上游连接中断"
+        case "backend_restart": return "后端中断"
         case "direct_mode": return "直连模式"
         case "utun_changed": return "虚拟网卡变化"
         default: return "出口无法核验"

@@ -167,6 +167,13 @@ impl ProbePool {
         full_burst: bool,
         skip_api: bool,
     ) -> NetworkProbeResult {
+        if crate::gate_supervisor::block_service_probe(cfg).await {
+            self.reset(cfg);
+            return NetworkProbeResult {
+                proxy: ChannelProbe::unreachable(), tun: ChannelProbe::unreachable(),
+                claude_edge: ChannelProbe::unreachable(), api_latency: ApiLatencyMetrics::empty(),
+            };
+        }
         let had_proxy_history = !reset_pool && self.last_cf_used.is_some();
         let had_tun_history = !reset_pool && self.last_tun_used.is_some();
         self.ensure_clients(cfg, reset_pool, full_burst);
@@ -286,9 +293,7 @@ impl ProbePool {
                     LiveTraceBudget::FRESH_RETRY,
                 )
                 .await;
-                if confirmed.reachable {
-                    tun = confirmed;
-                }
+                tun = confirmed;
             }
         }
 
@@ -435,6 +440,11 @@ impl ProbePool {
         cfg: &ShieldConfig,
         reset_pool: bool,
     ) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
+        if crate::gate_supervisor::block_service_probe(cfg).await {
+            self.reset(cfg);
+            let err = ChannelProbe::unreachable();
+            return (err.clone(), err.clone(), err);
+        }
         self.ensure_clients(cfg, reset_pool, false);
         match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
             (Some(pc), Some(dc)) => {
@@ -449,9 +459,7 @@ impl ProbePool {
                 let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
                 if crate::probe::should_confirm_split_egress_claude_on_route(&tun, target_ip, has_tun) {
                     let confirmed = probe_trace_channel(dc, "https://claude.ai/cdn-cgi/trace", false).await;
-                    if confirmed.reachable {
-                        tun = confirmed;
-                    }
+                    tun = confirmed;
                 }
                 let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
                 (proxy, tun, claude_edge)

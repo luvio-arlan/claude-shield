@@ -209,7 +209,14 @@ struct ShieldTimelineRow: Identifiable, Equatable {
                 openPause = rows.count - 1
                 closedPause = nil
             case "leak_blocked":
-                if let idx = openPause ?? closedPause.flatMap({ ev.ts <= $0.graceUntil ? $0.row : nil }) {
+                // A delayed sample may arrive after the next, unrelated trip.
+                let recent = openPause ?? closedPause.flatMap { ev.ts <= $0.graceUntil ? $0.row : nil }
+                let matching = rows.lastIndex { row in
+                    row.event.kind == "gate_trip" && row.event.profile_id == ev.profile_id &&
+                        row.event.detail == ev.detail &&
+                        (row.pausedSeconds.map { ev.ts <= row.event.ts + $0 + pauseSampleGrace } ?? true)
+                }
+                if let idx = ev.detail.isEmpty ? recent : matching {
                     rows[idx].blockedDuringPause += ev.count
                 } else if let last = rows.last, last.event.kind == "leak_blocked", last.event.detail == ev.detail,
                           ev.ts - last.event.ts <= 300 {
@@ -271,7 +278,9 @@ extension ShieldEventModel {
             case "wake": return "电脑进入睡眠，已暂停访问"
             case "drift": return "出口 IP 变化，已自动断开 Claude 流量"
             case "direct_mode": return "代理切入直连模式，已立即断开 Claude 流量"
-            case "backend_restart": return "代理后端断开或重启，已立即暂停访问"
+            case "route_changed": return "代理路由变化，已暂停访问"
+            case "upstream_wave_drop": return "上游连接中断，已暂停访问"
+            case "backend_restart": return "代理后端连接中断，已暂停访问"
             case "utun_changed": return "虚拟网卡状态变化，已立即暂停访问"
             case "offline": return "代理中断，已自动暂停访问防止裸连"
             default: return "出口无法核验，已自动暂停访问"

@@ -255,7 +255,7 @@ struct GuardianBoardSnapshot: Equatable {
             if let sp = spaceID, !sp.isEmpty, row.event.profile_id != sp { return false }
             if let cause = causeDetail, !cause.isEmpty {
                 guard row.event.kind == "gate_trip", !row.event.isSleepRelated else { return false }
-                let known: Set<String> = ["drift", "offline", "backend_restart", "direct_mode", "utun_changed"]
+                let known: Set<String> = ["drift", "offline", "route_changed", "upstream_wave_drop", "backend_restart", "direct_mode", "utun_changed"]
                 let normalized = known.contains(row.event.detail) ? row.event.detail : "unknown_exit"
                 return normalized == cause
             }

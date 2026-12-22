@@ -67,10 +67,12 @@ pub struct GateForensicRecord {
 /// Normalize raw trip reasons onto the canonical forensic reason vocabulary (idempotent).
 pub fn normalize_trip_reason(raw: Option<&str>) -> &'static str {
     match raw.unwrap_or("") {
-        "drift" | "ip_drift" | "region_banned" | "route_changed" | "transit_hop"
+        "drift" | "ip_drift" | "region_banned" | "transit_hop"
         | "tun_region_leak" | "aegis_exit_check" => "drift",
         "direct_mode" => "direct_mode",
-        "backend_restart" | "upstream_wave_drop" => "backend_restart",
+        "upstream_wave_drop" => "upstream_wave_drop",
+        "route_changed" => "route_changed",
+        "backend_restart" => "backend_restart",
         "utun_changed" | "network_changed" => "utun_changed",
         "offline" | "upstream_down" | "tun_lost" => "offline",
         "wake" | "system_sleep" => "wake",

@@ -658,6 +658,10 @@ pub(crate) fn split_primary_edge_probe(proxy: &ChannelProbe, matched_primary: bo
 }
 
 pub async fn quick_gate_probe(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
+    if crate::gate_supervisor::block_service_probe(cfg).await {
+        let err = ChannelProbe::unreachable();
+        return (err.clone(), err.clone(), err);
+    }
     let proxy_client = build_proxy_client(cfg, 5);
     let direct_client = build_direct_v4_client(5);
 
@@ -674,9 +678,7 @@ pub async fn quick_gate_probe(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe
             let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
             if should_confirm_split_egress_claude_on_route(&tun, target_ip, has_tun) {
                 let confirmed = probe_trace_channel(&dc, "https://claude.ai/cdn-cgi/trace", false).await;
-                if confirmed.reachable {
-                    tun = confirmed;
-                }
+                tun = confirmed;
             }
             let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
             (proxy, tun, claude_edge)

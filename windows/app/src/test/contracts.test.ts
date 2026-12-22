@@ -282,3 +282,16 @@ describe("DTO Parity & Honesty Contracts", () => {
     expect(route.launchGuardContext?.threshold).toBe(SAFE_PURITY_THRESHOLD);
   });
 });
+
+it("attributes a delayed blocked sample to the matching trip across a rapid route switch", () => {
+  const base = { ts: 100, kind: "gate_trip", profile_id: "primary", count: 1, detail: "route_changed" };
+  const { allRows } = buildGuardianBoardSnapshot([
+    base,
+    { ...base, ts: 127, kind: "gate_restore", detail: "" },
+    { ...base, ts: 128, detail: "direct_mode" },
+    { ...base, ts: 130, kind: "leak_blocked", count: 6 },
+    { ...base, ts: 132, kind: "leak_blocked", count: 1, detail: "direct_mode" },
+  ], null);
+  expect(allRows.find((row) => row.event.detail === "route_changed")?.blockedDuringPause).toBe(6);
+  expect(allRows.find((row) => row.event.detail === "direct_mode")?.blockedDuringPause).toBe(1);
+});

@@ -795,3 +795,6 @@ async fn rapid_switch_missing_region_cannot_authorize_a_restore() {
     answer.await.unwrap();
     assert!(result.is_err(), "incomplete proof authorized a restore");
 }
+
+#[path = "common/route_guard.rs"]
+mod route_guard;

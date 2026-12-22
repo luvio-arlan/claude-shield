@@ -476,7 +476,7 @@ struct GuardianDeepAnalytics: Equatable {
         for ev in events where ev.kind == "gate_trip" && !ev.isSleepRelated {
             let key: String
             switch ev.detail {
-            case "drift", "offline", "backend_restart", "direct_mode", "utun_changed":
+            case "drift", "offline", "route_changed", "upstream_wave_drop", "backend_restart", "direct_mode", "utun_changed":
                 key = ev.detail
             default:
                 key = "unknown_exit"
@@ -488,7 +488,9 @@ struct GuardianDeepAnalytics: Equatable {
         let labels: [String: String] = [
             "drift": "出口 IP 变化",
             "offline": "代理中断防裸连",
-            "backend_restart": "代理后端重启",
+            "route_changed": "代理路由变化",
+            "upstream_wave_drop": "上游连接中断",
+            "backend_restart": "代理后端中断",
             "direct_mode": "切入直连模式",
             "utun_changed": "虚拟网卡变化",
             "unknown_exit": "出口无法核验"

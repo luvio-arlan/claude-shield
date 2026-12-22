@@ -6,50 +6,17 @@ use crate::gate_sentinel::{
 
 const POST_TRIP_OBSERVE_TIMEOUT: Duration = Duration::from_millis(1800);
 
-/// Best-effort post-cut observation of the real drifted exit IP (always called AFTER 0ms TCP RST).
-/// Checks both proxy and system route, preferring whichever channel differs from `expected_ip`.
+/// Post-cut evidence is a neutral system-path sample only. Never reconnect to a
+/// service through the very proxy or split route that just failed verification.
 pub async fn observe_exit_ip_after_trip(
     verifier: &GateVerifierConfig,
     upstream_port: u16,
 ) -> Option<String> {
-    if upstream_port == 0 {
-        return None;
-    }
-    let v_cfg = verifier.clone();
-    let (expected, has_tun) = tokio::task::spawn_blocking(move || {
-        let cfg = v_cfg.fresh_config();
-        (cfg.is_ip_configured().then_some(cfg.expected_ip), !v_cfg.snapshot_utun().is_empty())
-    })
-    .await
-    .ok()
-    .unwrap_or((None, false));
+    if upstream_port == 0 { return None; }
+    let dc = build_warm_direct_client(Duration::from_millis(900)).ok()?;
     let deadline = Instant::now() + POST_TRIP_OBSERVE_TIMEOUT;
-    let override_url = verifier.trace_url_override.as_deref();
-    let exp_ref = expected.as_deref().unwrap_or("");
-    let proxy_fut = async {
-        let pc = build_warm_proxy_client(upstream_port, Duration::from_millis(1000)).ok()?;
-        fetch_trace(&pc, override_url, CLAUDE_TRACE_URLS, deadline).await.map(|t| t.0)
-    };
-    let direct_fut = async {
-        let dc = build_warm_direct_client(Duration::from_millis(900)).ok()?;
-        if override_url.is_some() {
-            fetch_trace(&dc, override_url, &[DIRECT_SAFE_TRACE_URL], deadline).await.map(|t| t.0)
-        } else {
-            fetch_direct_system_trace(&dc, exp_ref, has_tun, deadline).await.map(|t| t.0)
-        }
-    };
-    let (proxy_ip, direct_ip) = tokio::join!(proxy_fut, direct_fut);
-    if let Some(ref p) = proxy_ip {
-        if expected.as_deref() != Some(p.as_str()) {
-            return proxy_ip;
-        }
-    }
-    if let Some(ref d) = direct_ip {
-        if expected.as_deref() != Some(d.as_str()) {
-            return direct_ip;
-        }
-    }
-    proxy_ip.or(direct_ip).or_else(|| Some("unreachable".to_string()))
+    let observed = fetch_trace(&dc, verifier.trace_url_override.as_deref(), &[DIRECT_SAFE_TRACE_URL], deadline).await;
+    Some(observed.map_or_else(|| "unreachable".into(), |t| t.0))
 }
 
 struct RestoreSnapshot {
@@ -72,10 +39,10 @@ async fn restore_snapshot(
         let cfg = v.fresh_config();
         let profile = active_profile(&cfg);
         let group = profile.mihomo_group.as_deref();
-        let control = bound_control_state(&cfg, group, v.mihomo_override.as_ref(), false);
+        let control = bound_control_state(&cfg, v.mihomo_override.as_ref(), true).ok()?;
         let (backend, listener) = capture_backend_snapshot(port, control.as_ref(), group);
         let (utun, topology) = v.snapshot_interfaces();
-        RestoreSnapshot {
+        Some(RestoreSnapshot {
             cfg,
             profile,
             control,
@@ -83,10 +50,10 @@ async fn restore_snapshot(
             listener,
             utun,
             topology,
-        }
+        })
     })
-    .await
-    .map_err(|_| {
+    .await.ok().flatten()
+    .ok_or_else(|| {
         Box::new(ExitVerifyFailure {
             reason: "network_unverified",
             observed_exit_ip: None,
@@ -102,14 +69,15 @@ pub async fn verify_exit_for_restore(
     verifier: &GateVerifierConfig,
     upstream_port: u16,
 ) -> Result<VerifiedExit, Box<ExitVerifyFailure>> {
-    verify_exit_for_restore_with_client(verifier, upstream_port, None).await
+    verify_exit_for_restore_with_client(verifier, upstream_port, None, None).await
 }
 pub(crate) async fn verify_exit_for_restore_with_client(
     verifier: &GateVerifierConfig,
     upstream_port: u16,
     warm_client: Option<&reqwest::Client>,
+    previous_reason: Option<&str>,
 ) -> Result<VerifiedExit, Box<ExitVerifyFailure>> {
-    let observed_at = crate::exit_lease::current_unix_ms();
+
     let lease_epoch = crate::exit_lease::current_lease_epoch();
     let start = restore_snapshot(verifier, upstream_port).await?;
     let cfg = start.cfg;
@@ -134,17 +102,29 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         );
     }
     if let Some(ref state) = start.control {
-        if check_mihomo_violation(state, bound_group, None) == Some("direct_mode") {
+        if let Some(reason) = check_mihomo_violation(state, bound_group, None) {
             let observed = observe_exit_ip_after_trip(verifier, upstream_port).await;
-            return fail(
-                "direct_mode",
-                observed,
-                Some(cfg.expected_ip),
-                "代理当前处于直连模式或指向 DIRECT，拒绝恢复放行".to_string(),
-            );
+            return fail(reason, observed, Some(cfg.expected_ip),
+                "代理处于直连模式或策略无法确认，保持关闭".into());
         }
     }
 
+    // When a client reloads, rule/global can alternate while GLOBAL is still DIRECT.
+    // Wait out the short safe interval before sending service probes, then re-snapshot.
+    if matches!(previous_reason, Some("direct_mode" | "route_changed")) {
+        tokio::time::sleep(Duration::from_millis(2250)).await;
+        let settled = restore_snapshot(verifier, upstream_port).await?;
+        if let Some(reason) = settled.control.as_ref().and_then(|s| check_mihomo_violation(s, bound_group, None)) {
+            return fail(reason, None, Some(cfg.expected_ip), "代理策略尚未稳定，保持关闭".into());
+        }
+        if settled.backend != backend || settled.listener != start.listener || settled.utun != start.utun
+            || settled.topology != start.topology || settled.cfg.expected_ip != cfg.expected_ip
+            || settled.cfg.proxy_port != upstream_port || settled.profile.id != start.profile.id
+        {
+            return fail("route_changed", None, Some(cfg.expected_ip), "出口配置尚未稳定，保持关闭".into());
+        }
+    }
+    let observed_at = crate::exit_lease::current_unix_ms();
     let deadline = Instant::now() + RESTORE_VERIFY_TIMEOUT;
     let built;
     let client = match warm_client {
@@ -259,6 +239,9 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         );
     }
     let end = restore_snapshot(verifier, upstream_port).await?;
+    if let Some(reason) = end.control.as_ref().and_then(|s| check_mihomo_violation(s, bound_group, None)) {
+        return fail(reason, None, Some(cfg.expected_ip), "核验期间代理策略不安全，保持关闭".into());
+    }
     if end.cfg.expected_ip != cfg.expected_ip
         || end.cfg.proxy_port != upstream_port
         || end.profile.id != start.profile.id
@@ -287,4 +270,35 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         observed_at,
         lease_epoch,
     })
+}
+
+/// Check controller state independently of the IP lease, including the fresh-lease
+/// path. Non-Mihomo proxies still require the normal two-path exit verification.
+async fn unsafe_route(cfg: ShieldConfig, ctl: Option<Controller>) -> Option<&'static str> {
+    tokio::task::spawn_blocking(move || {
+        let state = bound_control_state(&cfg, ctl.as_ref(), false);
+        match state {
+            Ok(Some(state)) => check_mihomo_violation(&state, active_profile(&cfg).mihomo_group.as_deref(), None),
+            Err(()) => Some("network_unverified"),
+            Ok(None) => None,
+        }
+    }).await.unwrap_or(Some("network_unverified"))
+}
+
+pub(crate) async fn block_service_probe(cfg: &ShieldConfig) -> bool {
+    if !crate::aegis_install::is_real_home(cfg) { return false; }
+    unsafe_route(cfg.clone(), None).await.is_some()
+}
+
+pub(crate) async fn check_connect_policy(
+    rt: &Arc<GateRuntime>, verifier: &Arc<GateVerifierConfig>, port: u16,
+) -> bool {
+    let seq = rt.current_mode_seq();
+    if !rt.fast_control().0.is_open() { return false; }
+    let cfg = verifier.fresh_config();
+    if let Some(reason) = unsafe_route(cfg, verifier.mihomo_override.clone()).await {
+        trip_from_supervisor(rt, verifier, Some(seq), reason, port, port_only_backend(port, None), None).await;
+        return false;
+    }
+    rt.current_mode_seq() == seq && rt.fast_control().0.is_open()
 }

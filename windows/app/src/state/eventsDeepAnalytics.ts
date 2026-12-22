@@ -322,7 +322,7 @@ function buildSparklines(
 
 function buildCauseSlices(events: ShieldEvent[]): GuardianCauseSlice[] {
   const counts = new Map<string, number>();
-  const known = new Set(["drift", "offline", "backend_restart", "direct_mode", "utun_changed"]);
+  const known = new Set(["drift", "offline", "route_changed", "upstream_wave_drop", "backend_restart", "direct_mode", "utun_changed"]);
   for (const ev of events) {
     if (ev.kind !== "gate_trip" || isSleepEv(ev)) continue;
     const key = known.has(ev.detail) ? ev.detail : "unknown_exit";
@@ -334,7 +334,9 @@ function buildCauseSlices(events: ShieldEvent[]): GuardianCauseSlice[] {
   const labels: Record<string, string> = {
     drift: "出口 IP 变化",
     offline: "代理中断防裸连",
-    backend_restart: "代理后端重启",
+    route_changed: "代理路由变化",
+    upstream_wave_drop: "上游连接中断",
+    backend_restart: "代理后端中断",
     direct_mode: "切入直连模式",
     utun_changed: "虚拟网卡变化",
     unknown_exit: "出口无法核验",

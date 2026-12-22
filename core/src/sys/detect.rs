@@ -236,8 +236,11 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
 
     let mut probe_cfg = cfg.clone();
     probe_cfg.proxy_port = chosen_port;
-    let proxy_client = build_proxy_client(&probe_cfg, 5).ok();
-    let direct_client = build_direct_v4_client(5).ok();
+    let (proxy_client, direct_client) = if crate::gate_supervisor::block_service_probe(&probe_cfg).await {
+        (None, None)
+    } else {
+        (build_proxy_client(&probe_cfg, 5).ok(), build_direct_v4_client(5).ok())
+    };
 
     let (proxy_probe, mut tun_probe) = tokio::join!(
         async {
@@ -261,9 +264,7 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
     ) {
         if let Some(dc) = direct_client.as_ref() {
             let confirmed = probe_trace_channel(dc, "https://claude.ai/cdn-cgi/trace", false).await;
-            if confirmed.reachable {
-                tun_probe = confirmed;
-            }
+            tun_probe = confirmed;
         }
     }
 
