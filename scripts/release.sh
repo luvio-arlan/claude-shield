@@ -87,4 +87,4 @@ echo "🚀 [5/5] Pushing ${BRANCH} and tag ${TAG} to origin..."
 git push origin "${BRANCH}"
 git push origin "${TAG}"
 
-echo "✅ Released ${TAG}. Monitor GitHub Actions dual-OS matrix with: gh run watch"
+echo "✅ Released ${TAG}. Monitor GitHub Actions macOS release with: gh run watch"

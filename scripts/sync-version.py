@@ -15,9 +15,6 @@ SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 CARGO_MANIFESTS = [
     ROOT / "core/Cargo.toml",
-    ROOT / "windows/app/src-tauri/Cargo.toml",
-    ROOT / "windows/aegis/Cargo.toml",
-    ROOT / "windows/firewall-svc/Cargo.toml",
     ROOT / "mobile/core-ffi/Cargo.toml",
 ]
 
@@ -79,12 +76,6 @@ def sync_all(version: str, check_only: bool) -> int:
         (ROOT / "design/tokens.json", r'"version": "[0-9]+\.[0-9]+\.[0-9]+"', f'"version": "{version}"'),
         (ROOT / "core/Cargo.toml", r'^version = "[0-9]+\.[0-9]+\.[0-9]+"', f'version = "{version}"'),
         (ROOT / "app/Sources/State/AppVersion.swift", r'return "[0-9]+\.[0-9]+\.[0-9]+"', f'return "{version}"'),
-        (ROOT / "windows/app/package.json", r'"version": "[0-9]+\.[0-9]+\.[0-9]+"', f'"version": "{version}"'),
-        (ROOT / "windows/app/src/types/constants.ts", r'^export const APP_VERSION = "[0-9]+\.[0-9]+\.[0-9]+";', f'export const APP_VERSION = "{version}";'),
-        (ROOT / "windows/app/src-tauri/Cargo.toml", r'^version = "[0-9]+\.[0-9]+\.[0-9]+"', f'version = "{version}"'),
-        (ROOT / "windows/app/src-tauri/tauri.conf.json", r'"version": "[0-9]+\.[0-9]+\.[0-9]+"', f'"version": "{version}"'),
-        (ROOT / "windows/aegis/Cargo.toml", r'^version = "[0-9]+\.[0-9]+\.[0-9]+"', f'version = "{version}"'),
-        (ROOT / "windows/firewall-svc/Cargo.toml", r'^version = "[0-9]+\.[0-9]+\.[0-9]+"', f'version = "{version}"'),
         (ROOT / "mobile/core-ffi/Cargo.toml", r'^version = "[0-9]+\.[0-9]+\.[0-9]+"', f'version = "{version}"'),
         (ROOT / "mobile/android/app/build.gradle.kts", r'versionName = "[0-9]+\.[0-9]+\.[0-9]+"', f'versionName = "{version}"'),
         (ROOT / "mobile/ios/project.yml", r'MARKETING_VERSION: "[0-9]+\.[0-9]+\.[0-9]+"', f'MARKETING_VERSION: "{version}"'),
@@ -99,7 +90,7 @@ def sync_all(version: str, check_only: bool) -> int:
         print("❌ Version sync check failed:\n" + "\n".join(f"  - {m}" for m in mismatches), file=sys.stderr)
         return 1
     msg = (
-        f"✅ All manifests match VERSION ({version})." if check_only
+        f"✅ Active manifests match VERSION ({version})." if check_only
         else (f"✅ Synced version {version} across {len(changed)} file(s)." if changed else f"✅ Already at {version}.")
     )
     print(msg)
@@ -109,7 +100,7 @@ def sync_all(version: str, check_only: bool) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sync Claude Shield version from repo-root VERSION.")
     parser.add_argument("version", nargs="?", help="Optional new semver X.Y.Z to write into VERSION and sync.")
-    parser.add_argument("--check", action="store_true", help="Verify all files match VERSION without modifying.")
+    parser.add_argument("--check", action="store_true", help="Verify active files match VERSION without modifying.")
     args = parser.parse_args()
 
     target = args.version or (VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.is_file() else "")

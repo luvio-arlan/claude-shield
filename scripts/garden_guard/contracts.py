@@ -135,23 +135,6 @@ def check_version_parity(errors: list[str]) -> None:
             )
         )
 
-    for win_ver_file, needle in (
-        (ROOT / "windows" / "app" / "package.json", f'"version": "{ver}"'),
-        (ROOT / "windows" / "app" / "src" / "types" / "constants.ts", f'APP_VERSION = "{ver}"'),
-        (ROOT / "windows" / "app" / "src-tauri" / "Cargo.toml", f'version = "{ver}"'),
-        (ROOT / "windows" / "app" / "src-tauri" / "tauri.conf.json", f'"version": "{ver}"'),
-        (ROOT / "windows" / "aegis" / "Cargo.toml", f'version = "{ver}"'),
-        (ROOT / "windows" / "firewall-svc" / "Cargo.toml", f'version = "{ver}"'),
-    ):
-        if win_ver_file.exists() and needle not in win_ver_file.read_text(encoding="utf-8"):
-            errors.append(
-                fail(
-                    "VERSION_PARITY",
-                    f"{win_ver_file.relative_to(ROOT)} version does not match core/Cargo.toml (`{ver}`).",
-                    f"Update {win_ver_file.relative_to(ROOT)} to `{ver}`.",
-                )
-            )
-
 
 def check_toolchain_single_source(errors: list[str]) -> None:
     if not TOOLCHAIN_SH.exists():
@@ -270,10 +253,12 @@ def _check_release_build_and_notary(errors: list[str]) -> None:
     build = BUILD_SH.read_text(encoding="utf-8")
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     gate = CHECK_SH.read_text(encoding="utf-8")
-    for job in ("verify-macos", "verify-windows"):
-        section = ci.partition(f"  {job}:")[2].split("\n  verify-", 1)[0]
-        if "github.event_name == 'pull_request'" not in section:
-            errors.append(fail("NATIVE_PR_GATES", f"{job} missing on pull requests.", "Run both native gates on pull requests."))
+    mac = ci.partition("  verify-macos:")[2].split("\n  verify-", 1)[0]
+    release = read_text(ROOT / ".github/workflows/release.yml")
+    if "pull_request:" not in ci or not has_all(mac, "runs-on: macos-", "run: ./scripts/check.sh"):
+        errors.append(fail("NATIVE_PR_GATES", "macOS quality gate missing.", "Run scripts/check.sh on macOS for pull requests."))
+    if any("windows" in text.lower() for text in (ci, release, gate, build, read_text(ROOT / "scripts/shield.sh"), read_text(ROOT / "scripts/sync-version.py"))):
+        errors.append(fail("MACOS_ONLY", "Windows is frozen at v10.0.1.", "Keep Windows out of CI, version sync and release packaging."))
     submit = build.find("notarytool submit")
     checks = (
         ("RELEASE_NATIVE_GATE", all((0 <= build.find('"${SCRIPT_DIR}/check.sh"') < build.find("assemble_shield_bundle"), has_all(gate, "test-aegis-store.sh", "test-aegis-purge.sh"))), "Run check.sh with both Aegis suites before packaging."),

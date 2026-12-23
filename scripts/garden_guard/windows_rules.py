@@ -1,4 +1,4 @@
-"""Windows v1 deterministic L2/L3 guardrails (DTO 3-way parity, WFP zero-fake, Aegis WebView2, BoardUI tokens)."""
+"""Frozen Windows source checks and Aegis timezone aliases."""
 
 from __future__ import annotations
 
@@ -13,104 +13,12 @@ WIN_AEGIS_DIR = WIN_ROOT / "aegis" / "src"
 WIN_APP_SRC = WIN_ROOT / "app" / "src"
 WIN_INSTALLER_DIR = WIN_ROOT / "installer"
 
-TS_DTO_NAMES: tuple[str, ...] = (
-    "ChannelProbe",
-    "ApiLatencyMetrics",
-    "LocalDefenseAudit",
-    "LaunchDesktopOutcome",
-    "KillOutcome",
-    "TelemetryJson",
-    "RiskFactor",
-    "DnsProbeInfo",
-    "PurityReport",
-    "PatrolReport",
-    "DetectResult",
-    "SetupReport",
-    "UninstallReport",
-    "GateJson",
-    "GateAuditEntry",
-    "ProxyGateStatus",
-    "PfGuardStatus",
-    "AegisIdentity",
-    "AegisStatus",
-    "AegisLaunchOutcome",
-    "ProtectionReport",
-    "IdentityProfile",
-    "ProfileStoreSnapshot",
-    "ProfileActionOutcome",
-    "SpaceSwitchOutcome",
-    "SpaceSwitchInflight",
-    "SpaceExitMeasurement",
-    "ShieldEvent",
-    "ShieldEventsWeeklySummary",
-    "PhoneCheckSession",
-    "PhoneCheckResult",
-    "PhoneCheckItem",
-    "RiskLevel",
-    "NodeSwitchPlan",
-    "NodeSwitchOutcome",
-    "NodeSwitchInflight",
-    "MihomoResponse",
-    "PurifyItem",
-    "PurifyCategoryReport",
-    "EnvSecretWarning",
-    "PurifyScanReport",
-    "PurifyStepResult",
-    "PurifyResidual",
-    "PurifyExecutionReport",
-)
-
-
-def _parse_ts_interface_fields(ts_src: str, name: str) -> list[str]:
-    m = re.search(rf"export\s+interface\s+{re.escape(name)}\b[^{{]*\{{(.*?)\n\}}", ts_src, re.S)
-    if not m:
-        return []
-    return re.findall(r"^\s*([a-zA-Z_][a-zA-Z0-9_]*)\??\s*:", m.group(1), re.M)
-
-
-def _check_ts_dto_pairs(all_rust: str, ts_text: str, errors: list[str]) -> None:
-    for name in TS_DTO_NAMES:
-        r_fields = set(parse_rust_struct_fields(all_rust, name))
-        t_fields = set(_parse_ts_interface_fields(ts_text, name))
-        if not r_fields or not t_fields:
-            errors.append(fail("RUST_TS_DTO_PARITY", f"Missing DTO pair Rust `{name}` ({len(r_fields)}) / TS `{name}` ({len(t_fields)}).", "Keep all 44 core DTO interfaces declared in windows/app/src/types/core.ts."))
-            continue
-        missing, extra = sorted(r_fields - t_fields), sorted(t_fields - r_fields)
-        if missing or extra:
-            errors.append(fail("RUST_TS_DTO_PARITY", f"DTO drift between Rust `{name}` and TS `{name}`: missing_in_ts={missing}, extra_in_ts={extra}.", "Sync Rust Serialize structs and windows/app/src/types/core.ts fields 1:1."))
-
-
-def _check_ts_scale_and_helpers(all_rust: str, errors: list[str]) -> None:
-    consts_ts = read_text(WIN_APP_SRC / "types" / "constants.ts")
+def _check_frozen_helpers(errors: list[str]) -> None:
     helpers_ts = read_text(WIN_APP_SRC / "types" / "helpers.ts")
-    rust_regions_m = re.search(r"BLOCKED_CLAUDE_REGIONS\s*:\s*&\[&str\]\s*=\s*&\[([^\]]+)\]", all_rust, re.S)
-    ts_regions_m = re.search(r"BLOCKED_CLAUDE_REGIONS\s*=\s*\[([^\]]+)\]", consts_ts, re.S)
-    if rust_regions_m and ts_regions_m:
-        r_regs = set(re.findall(r'"([A-Z]{2})"', rust_regions_m.group(1)))
-        t_regs = set(re.findall(r'"([A-Z]{2})"', ts_regions_m.group(1)))
-        if r_regs != t_regs:
-            errors.append(fail("WIN_BLOCKED_REGIONS_PARITY", f"Blocked regions drift: Rust={sorted(r_regs)} vs TS={sorted(t_regs)}.", "Keep BLOCKED_CLAUDE_REGIONS identical in core/src/purity/purity_score.rs and windows/app/src/types/constants.ts."))
-
-    rl_rs = read_text(core_file("risk_level.rs"))
-    for grade in ("S", "A", "B", "C"):
-        r_m = re.search(rf"GRADE_{grade}_MIN:\s*u8\s*=\s*(\d+)", rl_rs)
-        t_m = re.search(rf"\b{grade}\s*:\s*(\d+)", consts_ts)
-        if not r_m or not t_m or r_m.group(1) != t_m.group(1):
-            errors.append(fail("WIN_RISK_SCALE_PARITY", f"Risk grade {grade} threshold differs between core/src/purity/risk_level.rs and windows/app/src/types/constants.ts.", "Match RISK_GRADE_THRESHOLDS in windows/app/src/types/constants.ts to Rust GRADE_*_MIN."))
-
     if not has_all(helpers_ts, "dns_proxy?.geo", "dns_tun?.geo"):
         errors.append(fail("WIN_DNS_VERIFIED_BOTH_CHANNELS", "windows/app/src/types/helpers.ts::isDnsVerified must require BOTH dns_proxy.geo and dns_tun.geo.", "Require both Proxy and TUN resolver geo before reporting DNS verified."))
     if "report.ip_timezone != null && report.timezone_aligned" not in helpers_ts:
         errors.append(fail("WIN_TZ_UNKNOWN_NOT_GREEN", "windows/app/src/types/helpers.ts::isTimezoneVerified does not reject null ip_timezone.", "Require `report.ip_timezone != null && report.timezone_aligned` so unknown timezone is never green."))
-
-
-def check_rust_ts_dto_and_scale_parity(errors: list[str]) -> None:
-    core_ts = WIN_APP_SRC / "types" / "core.ts"
-    if not core_ts.exists():
-        return
-    all_rust = "\n".join(read_text(p) for p in sorted((ROOT / "core" / "src").rglob("*.rs")))
-    _check_ts_dto_pairs(all_rust, read_text(core_ts), errors)
-    _check_ts_scale_and_helpers(all_rust, errors)
 
 
 def _check_windows_wfp_invariants(errors: list[str]) -> None:
@@ -246,7 +154,7 @@ def _check_windows_parity_matrix(tauri_src: pathlib.Path, errors: list[str]) -> 
         ("WIN_AEGIS_PENDING_URL_HARDENING", has_all(win_aegis_tabs, "should_defer_pending_url", "pending_is_user_initiated", "private_downloads"), "Reject private/loopback deferred pending URLs and track private downloads eagerly in windows/aegis/src/win_tabs.rs."),
         ("WIN_GATE_SPAWN_NO_INHERIT", all(("CreateProcessW" in read_text(win_plat / "ipc_win.rs"), "spawn_gate_daemon_detached" in read_text(core_file("gate_ipc.rs")))), "Spawn Windows gate-daemon via CreateProcessW with bInheritHandles=0 so piped callers (Aegis.exe / PowerShell) never deadlock waiting for EOF."),
         ("WIN_GATE_AND_AEGIS_AUTO_RECOVERY", all(('matches!(status.mode.as_str(), "tripped_drift" | "frozen_sleep")' in watchers_rs, 'Some("ip_drift" |' not in watchers_rs, "watchers::kick" in read_text(tauri_src / "commands" / "spaces.rs"), "ensure_gate_open_after_verified_exit" in read_text(tauri_src / "commands" / "telemetry.rs"), has_all(win_aegis_tabs, 'control_gate("open_auto"', "can_auto_reopen_gate", "tick_recovery"))), "Lift all automatic `tripped_drift`/`frozen_sleep` cuts (incl. `space_purify_done`) via `open_auto` in Windows radar (no narrow reason allowlist), wake radar after space purify/upsert, reopen on desktop launch, and auto-recover in Aegis without reopening `paused`."),
-        ("WIN_AEGIS_SELF_TEST_HTTPS_ORIGIN", all(("https://aegis.invalid/__aegis_self_test" in smoke_rs, "NavigateToString" not in smoke_rs, has_all(eng_rs, "Target.attachedToTarget", "CallDevToolsProtocolMethodForSession", "ICoreWebView2DevToolsProtocolEventReceiver"), "_cdp_target_receiver" in win_aegis_tabs, "is_mdns_obfuscated_ice_host" in read_text(WIN_AEGIS_DIR / "self_test.rs"), "failure_summary" in read_text(WIN_AEGIS_DIR / "guard.rs"), "--self-test" in read_text(WIN_INSTALLER_DIR / "e2e-smoke.ps1"), "--self-test" in read_text(ROOT / ".github" / "workflows" / "ci.yml"))), "Serve Windows Aegis self-test on synthetic https://aegis.invalid/ origin, retain CDP event receiver COM handle, allow only canonical <uuid>.local W3C mDNS tokens, report exact failure_summary, and enforce live 6/6 `--self-test` in both e2e-smoke.ps1 and ci.yml."),
+        ("WIN_AEGIS_SELF_TEST_HTTPS_ORIGIN", all(("https://aegis.invalid/__aegis_self_test" in smoke_rs, "NavigateToString" not in smoke_rs, has_all(eng_rs, "Target.attachedToTarget", "CallDevToolsProtocolMethodForSession", "ICoreWebView2DevToolsProtocolEventReceiver"), "_cdp_target_receiver" in win_aegis_tabs, "is_mdns_obfuscated_ice_host" in read_text(WIN_AEGIS_DIR / "self_test.rs"), "failure_summary" in read_text(WIN_AEGIS_DIR / "guard.rs"), "--self-test" in read_text(WIN_INSTALLER_DIR / "e2e-smoke.ps1"))), "Serve Windows Aegis self-test on synthetic https://aegis.invalid/ origin, retain CDP event receiver COM handle, allow only canonical <uuid>.local W3C mDNS tokens, report exact failure_summary, and enforce live 6/6 `--self-test` in e2e-smoke.ps1."),
         ("WIN_DESKTOP_MSIX_AND_STATUS_PARITY", all((has_all(read_text(win_plat / "detect_win.rs"), "GetPackagesByPackageFamily", r"AppModel\Repository\Packages", "exe_exists", "is_windows_desktop_process_path"), has_all(read_text(win_plat / "proc_win.rs"), "is_windows_desktop_process_path", "has_electron_desktop_siblings", "is_electron_desktop_args"), "resolveShieldStatusPresentation" in radar_tsx, has_all(console_tsx, "resolveShieldStatusPresentation", "resolveToastTone"))), "Resolve MSIX Claude Desktop via AppModel API + HKCU repository registry (never relying solely on TrustedInstaller-locked WindowsApps read_dir), classify custom/Electron desktop processes accurately, and drive Windows console/radar/tray status from resolveShieldStatusPresentation."),
         ("WIN_V52_AEGIS_WFP_PARITY", all(('"aegis_self_test"' not in win_aegis_tabs, "smoke.is_some()" in win_aegis_tabs, has_all(read_text(WIN_AEGIS_DIR / "win_guards.rs"), "add_FrameNavigationStarting", "add_NewWindowRequested", "add_PermissionRequested", "COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED", "purge_private_downloads"), "SystemBootEnvironmentInfo" in read_text(WIN_FW_DIR / "win.rs"), "SystemBootEnvironmentInfo" in read_text(win_plat / "mod.rs"), "authorize_mutation" in read_text(WIN_FW_DIR / "pipe_server.rs"), has_all(read_text(WIN_FW_DIR / "service.rs"), "NotifyIpInterfaceChange", "SERVICE_CONFIG_FAILURE_ACTIONS"), "stripWfpWeight" in read_text(WIN_APP_SRC / "state" / "firewallFormatter.ts"), "复测中" in read_text(WIN_APP_SRC / "types" / "helpers.ts"))), "Keep Windows Aegis content-tab self-test isolated, guard iframes/popups/permissions/completed-MoTW/private-download-purge, match immutable WFP BootIdentifier, authorize WFP pipe mutations, reconcile TUN adapters live, parse WFP [weight] rules, and render calm `复测中` on transient blips."),
     )
@@ -254,6 +162,7 @@ def _check_windows_parity_matrix(tauri_src: pathlib.Path, errors: list[str]) -> 
 
 
 def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
+    _check_frozen_helpers(errors)
     _check_windows_frontend(errors)
     _check_windows_installer(errors)
     tauri_src = WIN_ROOT / "app" / "src-tauri" / "src"
@@ -263,20 +172,18 @@ def check_windows_frontend_and_installer_guardrails(errors: list[str]) -> None:
 
 
 def check_aegis_timezone_alias_parity(errors: list[str]) -> None:
-    """Both Aegis engines compare self-test timezones through one strict IANA synonym table.
+    """Aegis and the core compare self-test timezones through one strict IANA synonym table.
 
     Chromium/WebKit may report ICU legacy names (Asia/Saigon) for the zone geolocation stored
     (Asia/Ho_Chi_Minh); a raw `==` fails closed and pauses the user (v5.0.8 Hanoi regression)."""
-    rust_src = ROOT / "windows" / "aegis" / "src" / "tz_alias.rs"
     swift_src = BROWSER_SOURCES_DIR / "AegisEngine.swift"
     pair = re.compile(r'\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)')
-    rust_pairs = set(pair.findall(read_text(rust_src).split("TZ_ALIASES", 1)[-1].split("];", 1)[0])) if rust_src.exists() else set()
     swift_text = read_text(swift_src)
     swift_pairs = set(pair.findall(swift_text.split("enum AegisTimezone", 1)[-1].split("static func canonical", 1)[0])) if "enum AegisTimezone" in swift_text else set()
-    if not rust_pairs or rust_pairs != swift_pairs:
-        errors.append(fail("AEGIS_TZ_ALIAS_PARITY", f"Aegis timezone synonym tables differ (only Windows: {sorted(rust_pairs - swift_pairs)}, only macOS: {sorted(swift_pairs - rust_pairs)}).", "Keep windows/aegis/src/tz_alias.rs TZ_ALIASES and AegisTimezone.aliases in browser/Sources/AegisEngine.swift identical."))
+    if not swift_pairs:
+        errors.append(fail("AEGIS_TZ_ALIAS_PARITY", "Missing Aegis timezone aliases.", "Restore AegisTimezone.aliases."))
     norm = read_text(core_file("purity_score.rs")).split("fn normalize_timezone", 1)[-1].split("\n}", 1)[0]
-    missing = [a for a, c in sorted(rust_pairs) if c != "UTC" and not re.search(rf'"{re.escape(a)}"[^\n]*=>\s*"{re.escape(c)}"', norm)]
+    missing = [a for a, c in sorted(swift_pairs) if c != "UTC" and not re.search(rf'"{re.escape(a)}"[^\n]*=>\s*"{re.escape(c)}"', norm)]
     if missing:
         errors.append(fail("AEGIS_TZ_ALIAS_PARITY", f"core normalize_timezone lacks Aegis synonyms {missing}; purity check and Aegis would disagree.", "Add each Aegis synonym to core/src/purity/purity_score.rs::normalize_timezone."))
     _check_tz_no_raw_eq(swift_src, errors)

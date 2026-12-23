@@ -1,16 +1,16 @@
 # 界面与交互规范
 
-[design/tokens.json](../design/tokens.json) 统一定义设计令牌。CI 校验 macOS 的 `app/Sources/Design/` 和 Windows 的 `windows/app/src/styles/tokens.css`。
+[design/tokens.json](../design/tokens.json) 统一定义设计令牌。CI 校验 `app/Sources/Design/` 中的 SwiftUI 实现。
 
 ## 实时状态
 
 - 绿色仅用于闸门在线且已放行、网络稳定、出口和进程均通过检查的状态。警告用琥珀色，危险用红色，核验和信息用钛色。选中导航使用 `claudeSpark`，次要文字用中性色。
-- 菜单栏、托盘、弹窗与控制台采用同一状态判断。实时断流优先显示，后台检测可以合并。按守护进程及状态序号丢弃旧回复，重启后接受新进程的序号。
+- 菜单栏、弹窗与控制台采用同一状态判断。实时断流优先显示，后台检测可以合并。按守护进程及状态序号丢弃旧回复，重启后接受新进程的序号。
 - 断流立即更新标题与徽标，恢复正常时可用短过渡。观测地址标为「观测」。手动核验时显示进度并防止重复提交，缺失数据用「—」。休眠暂停不计为异常。
 
 ## 组件与可访问性
 
-- 两端侧栏保留七个主入口，左下角展示活动工作区。雷达区展示期望出口和观测结果。破坏性操作写明后果，日常浏览器称为「你的默认浏览器」。
+- 侧栏保留七个主入口，左下角展示活动工作区。雷达区展示期望出口和观测结果。破坏性操作写明后果，日常浏览器称为「你的默认浏览器」。
 - 标题与 `ShieldTitleBadge` 对齐首行基线（SwiftUI 用 `.firstTextBaseline`）。`ShieldChip` 用于独立标签和计数。动态状态显示圆点，静态标签设置 `dot: false`。
 - macOS 按钮使用 `.shieldLiquidGlass(...)` 与 `ShieldLiquidPressStyle`。文字浮层、对话框和弹窗使用 `.regular`，以 `dialogCardSurface` 和 `hoverGlassWash` 保证高透明度下的对比度。
 - 尊重减少动态效果和降低透明度偏好。必要时使用不透明、高对比度背景。

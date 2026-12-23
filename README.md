@@ -1,21 +1,20 @@
 <p align="center"><img src="./assets/icon.png" width="112" height="112" alt="Claude Shield Icon" /></p>
 
 <h1 align="center">Claude Shield</h1>
-<p align="center"><strong>macOS Apple Silicon 与 Windows x64 本地网络诊断、进程环境隔离与出口防护工具 · MIT</strong></p>
+<p align="center"><strong>Mac 本地网络诊断、进程环境隔离与出口防护工具 · MIT</strong></p>
 <p align="center">
   <a href="https://github.com/luvio-arlan/claude-shield/releases/latest">下载最新版本</a> ·
   <a href="./CHANGELOG.md">更新日志</a> ·
   <a href="./docs/RELEASE.md">构建与发版</a>
 </p>
 
-Claude Shield 为经本机闸门联网的 Claude 桌面版、命令行和 Aegis 浏览器核验出口。发现异常时关闭通道。菜单栏或系统托盘显示实时状态，控制台保存本地记录。
+Claude Shield 为经本机闸门联网的 Claude 桌面版、命令行和 Aegis 浏览器核验出口。发现异常时关闭通道。菜单栏显示实时状态，控制台保存本地记录。
 
 ## 安装与首次使用
 
-| 平台 | 安装包 | 要求 |
-|---|---|---|
-| macOS Apple Silicon | DMG 或 ZIP | 主程序需 macOS 13+，Aegis 需 macOS 14+ |
-| Windows x64 | Setup 或便携 ZIP | 需要 WebView2；仅 Setup 含 WFP 防火墙服务 |
+仅维护 Apple Silicon Mac 版本，提供 DMG 和 ZIP。主程序需要 macOS 13 或更高版本，Aegis 需要 macOS 14 或更高版本。
+
+Windows 已停止维护，最后版本为 [v10.0.1](https://github.com/luvio-arlan/claude-shield/releases/tag/v10.0.1)。
 
 下载后[核对 SHA-256](./docs/RELEASE.md#核验与回滚)。在控制台填写本机上游端口和期望出口 IP，确认工作区。等状态显示「防护正常运行」后，从受保护的入口启动应用。
 
@@ -46,9 +45,9 @@ Claude Shield 为经本机闸门联网的 Claude 桌面版、命令行和 Aegis 
 
 ## 能力边界
 
-项目只做一件事，保护本机网络与运行环境。Rust 闸门默认监听 `127.0.0.1:17897`。macOS 使用 SwiftUI 和 WebKit，Windows 使用 Tauri、React 和 WebView2。Aegis 按工作区隔离浏览数据。
+项目只做一件事，保护本机网络与运行环境。Rust 闸门默认监听 `127.0.0.1:17897`。Aegis 按工作区隔离浏览数据。
 
-- 本机闸门只控制经它转发的连接。系统级防护需单独启用，macOS 使用 pf，Windows 使用 WFP。启用前请确认相关 DNS、IPv6 和 UDP 限制对其他应用的影响。
+- 本机闸门只控制经它转发的连接。系统级防护使用 macOS 的 pf，需单独启用。启用前请确认相关 DNS、IPv6 和 UDP 限制对其他应用的影响。
 - macOS 非管理员界面显示本次开机最近一次可信的规则校验记录。规则变化、记录失效或实时查询失败时，请重新检查防火墙。
 - 付款卡、手机号、账号资料、服务可用性及平台处理结果均超出本工具范围。使用者须遵守所在地法律、服务条款和使用政策。
 
@@ -71,7 +70,7 @@ Claude Shield 为经本机闸门联网的 Claude 桌面版、命令行和 Aegis 
 
 ## 本机诊断
 
-构建环境、发布流程和回滚见[发布手册](./docs/RELEASE.md)，跨平台状态与视觉规范见[设计规范](./docs/DESIGN_SYSTEM.md)。
+构建环境、发布流程和回滚见[发布手册](./docs/RELEASE.md)，状态与视觉规范见[设计规范](./docs/DESIGN_SYSTEM.md)。
 
 ```bash
 # macOS 完成命令行安装后可运行以下诊断命令
