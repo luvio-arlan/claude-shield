@@ -140,14 +140,6 @@ enum RustCoreBridge {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    static func saveLastLaunchIP(_ ip: String) {
-        let trimmed = ip.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "无法连通", trimmed != "未配置", trimmed != "..." else { return }
-        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let url = cacheDir.appendingPathComponent("last_launch_ip")
-        try? (trimmed + "\n").write(to: url, atomically: true, encoding: .utf8)
-    }
-
     static func claudeDesktopAppURL() -> URL? {
         let vault = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".local/apps/Claude.app")

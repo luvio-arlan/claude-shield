@@ -3,6 +3,11 @@ import Foundation
 // MARK: - Rust Core Data Models
 
 struct ChannelProbeModel: Codable, Sendable, Equatable {
+    func statusHint(_ unavailable: String) -> String {
+        if reachable { return "已连通，暂无机房信息" }
+        return ip == "..." ? "检测中…" : unavailable
+    }
+
     let ip: String
     let latency_ms: Int?
     let colo: String?
@@ -642,6 +647,12 @@ struct SpaceSwitchInflightModel: Codable, Sendable, Equatable {
 }
 
 struct SpaceExitMeasurementModel: Codable, Sendable, Equatable {
+    static func proxyPort(_ text: String, excluding gatePort: Int?) -> Int? {
+        guard let port = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (1...65535).contains(port), port != gatePort else { return nil }
+        return port
+    }
+
     let ok: Bool
     let message: String
     let exit_ip: String

@@ -2,7 +2,14 @@ import Foundation
 
 @main struct GateUpdateTests {
     static func main() throws {
+        precondition(SpaceExitMeasurementModel.proxyPort(" 7890 ", excluding: 17897) == 7890)
+        for invalid in ["", "0", "65536", "17897", "999999999999999999999999"] {
+            precondition(SpaceExitMeasurementModel.proxyPort(invalid, excluding: 17897) == nil)
+        }
         let decoder = JSONDecoder()
+        precondition(TelemetrySnapshot.initial.proxy.statusHint("检查端口") == "检测中…")
+        let down = try decoder.decode(ChannelProbeModel.self, from: Data(#"{"ip":"无法连通","reachable":false}"#.utf8))
+        precondition(down.statusHint("检查端口") == "检查端口")
         let encoded = try JSONEncoder().encode(TelemetrySnapshot.initial)
         var fixture = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
         fixture["expected_ip"] = "192.0.2.1"

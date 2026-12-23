@@ -276,7 +276,7 @@ struct SpacePurifySheet: View {
                                 : (purify.isMeasuredExitBurnedExact ? palette.dangerRed : palette.subtleLabelColor)
                         )
                     if let m = purify.measuredExit, m.ok {
-                        Text("\(m.exit_ip)\(m.country_code.isEmpty ? "" : " · \(m.country_code)")")
+                        Text("\(m.exit_ip)\(m.country_code.isEmpty ? "" : " · \(m.country_code)") · :\(String(m.proxy_port))")
                             .font(ShieldType.monoBody)
                             .foregroundColor(
                                 purify.isMeasuredExitFresh
@@ -284,7 +284,7 @@ struct SpacePurifySheet: View {
                                     : (purify.isMeasuredExitBurnedExact ? palette.dangerRed : palette.warnAmber)
                             )
                     } else {
-                        Text("尚未探测")
+                        Text(purify.isMeasuringExit ? "核验中…" : (purify.exitFeedback == nil ? "尚未探测" : "核验未通过"))
                             .font(ShieldType.body2Medium)
                             .foregroundColor(palette.subtleLabelColor)
                     }
@@ -362,8 +362,15 @@ struct SpacePurifySheet: View {
                     }
                 }
             } else {
+                let port = SpaceExitMeasurementModel.proxyPort(purify.proxyPortText, excluding: vm.gateStatus?.gate_port)
                 HStack(spacing: 12) {
-                    Text("请在你的代理软件中切换到未关联旧号的全新干净节点，再点击右侧按钮实时核验。")
+                    Text("本地代理端口")
+                        .font(ShieldType.captionSemibold)
+                    ShieldTextField(placeholder: "7897", text: $purify.proxyPortText, height: 34, palette: palette)
+                        .frame(width: 90)
+                        .accessibilityLabel("本地代理端口")
+                        .disabled(purify.isApplyingExit)
+                    Text(port == nil ? "请输入 1–65535 的端口，不能使用保护闸门端口。" : "填写代理软件的 HTTP 或混合端口，核验通过后再保存。")
                         .font(ShieldType.captionRegular)
                         .foregroundColor(palette.labelColor)
                         .fixedSize(horizontal: false, vertical: true)
@@ -372,12 +379,14 @@ struct SpacePurifySheet: View {
                         title: purify.isMeasuringExit ? "核验中…" : "探测当前出口",
                         icon: "wand.and.stars",
                         isLoading: purify.isMeasuringExit,
+                        isEnabled: port != nil && !purify.isApplyingExit,
                         height: 34,
                         palette: palette
                     ) {
+                        guard let port else { return }
                         purify.selectedGroup = nil
                         purify.selectedNode = nil
-                        purify.measureCandidateExit(port: profile.proxy_port, group: nil, node: nil, otherProfiles: vm.profileStore?.profiles ?? [])
+                        purify.measureCandidateExit(port: port, group: nil, node: nil, otherProfiles: vm.profileStore?.profiles ?? [])
                     }
                 }
                 .padding(14)

@@ -110,10 +110,9 @@ async fn handle_launch_desktop_job(
 ) {
     let mut cfg = ShieldConfig::load();
     let mut approved_ip = verified_ip;
-    if !skip_gate {
-        let gate_closed = cfg.gate_enabled && crate::gate_ipc::query_gate_status_brief(&cfg).mode != "open";
+    if !skip_gate || !cfg.is_ip_configured() || approved_ip.as_deref() != Some(cfg.expected_ip.as_str()) {
         let (observed_ms, lease_epoch, t0) = (current_unix_ms(), current_lease_epoch(), Instant::now());
-        let (proxy, tun, edge) = pool.probe_gate(&cfg, gate_closed).await;
+        let (proxy, tun, edge) = pool.probe_gate(&cfg, true).await;
         let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, t0.elapsed().as_millis() as u64);
         let (cfg_lease, gate_ok, gate_proxy_ip, gate_err) = (cfg.clone(), gate.ok, gate.proxy_ip.clone(), gate.error.clone());
         tokio::task::spawn_blocking(move || {
@@ -125,29 +124,18 @@ async fn handle_launch_desktop_job(
             return;
         }
         if !gate_proxy_ip.is_empty() && gate_proxy_ip != "无法连通" { approved_ip = Some(gate_proxy_ip); }
-        if cfg.gate_enabled {
-            let cfg_open = cfg.clone();
-            let fail_msg = match tokio::task::spawn_blocking(move || crate::gate_ipc::ensure_gate_open_after_verified_exit(&cfg_open, "launch_verified")).await {
-                Ok(Ok(st)) if st.running && st.mode == "open" => { if st.gate_port > 0 { cfg.gate_port = st.gate_port; } None }
-                Ok(Err(why)) => Some(format!("0ms 保护闸门未能完成放行核验：{why}")),
-                _ => Some("0ms 保护闸门未处于放行状态，已中止启动".into()),
-            };
-            if let Some(message) = fail_msg {
-                let _ = reply.send(serde_json::to_string(&LaunchDesktopOutcome { ok: false, already_running: false, pid: None, message }).ok());
-                return;
-            }
-        }
-    } else if cfg.gate_enabled && approved_ip.as_deref() == Some(cfg.expected_ip.as_str()) {
-        let cfg_open = cfg.clone();
-        if let Ok(Some(port)) = tokio::task::spawn_blocking(move || {
-            let st = crate::gate_ipc::query_gate_status_brief(&cfg_open);
-            let res = if st.running && matches!(st.mode.as_str(), "tripped_drift" | "frozen_sleep") {
-                crate::gate_ipc::ensure_gate_open_after_verified_exit(&cfg_open, "launch_verified").ok()
-            } else { Some(st) };
-            res.and_then(|s| (s.gate_port > 0).then_some(s.gate_port))
-        }).await { cfg.gate_port = port; }
     }
     tokio::task::spawn_blocking(move || {
+        if cfg.gate_enabled {
+            match crate::gate_ipc::ensure_gate_open_after_verified_exit(&cfg, "launch_verified")
+                .and_then(|st| st.desktop_launch_port(&cfg)) {
+                Ok(port) => cfg.gate_port = port,
+                Err(message) => {
+                    let _ = reply.send(serde_json::to_string(&LaunchDesktopOutcome { ok: false, already_running: false, pid: None, message }).ok());
+                    return;
+                }
+            }
+        }
         let out = spawn_hardened_claude_desktop(&cfg, approved_ip.as_deref());
         let _ = reply.send(serde_json::to_string(&out).ok());
     });

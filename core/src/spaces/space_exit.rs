@@ -192,6 +192,9 @@ pub fn judge_with_context(
 ) -> Result<(String, String), String> {
     let (proxy, tun, edge) = probes;
     if !proxy.reachable || proxy.ip.is_empty() {
+        let observed = if tun.reachable && !tun.ip.is_empty() {
+            format!("系统出口 {}（仅观测）。", tun.ip)
+        } else { String::new() };
         if !ctx.open_alt_ports.is_empty() {
             let suggested = ctx
                 .open_alt_ports
@@ -201,12 +204,12 @@ pub fn judge_with_context(
                 .collect::<Vec<_>>()
                 .join(" / ");
             return Err(format!(
-                "通过本地代理端口 {} 无法连通 Claude。检测到本机端口 {} 正在监听，如已切换其他代理软件（Clearpath / Surge / Clash / sing-box / V2Ray 等），请改用对应端口后重试。",
+                "{observed}本地代理端口 {} 无法连通 Claude。检测到端口 {} 正在监听，请确认代理软件的 HTTP 或混合端口，修改后重新探测。",
                 port, suggested
             ));
         }
         return Err(format!(
-            "通过本地代理端口 {} 无法连通 Claude。请确认代理软件（Clearpath / Surge / Clash / sing-box / V2Ray 等）正在运行，且本地代理端口填写正确。",
+            "{observed}本地代理端口 {} 无法连通 Claude。请开启并填写本地 HTTP 或混合端口。仅有系统 VPN 隧道无法完成代理核验。",
             port
         ));
     }
@@ -305,6 +308,7 @@ fn candidate_alt_ports(port: u16, gate_port: u16, mihomo_port: Option<u16>) -> V
 /// Measure the exit a space would get: `port` = local proxy port, optional mihomo `group`+`node`.
 pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: Option<&str>, node: Option<&str>) -> SpaceExitMeasurement {
     let port = if port == 0 { cfg.proxy_port } else { port };
+    if port == cfg.gate_port { return fail("本地代理不能使用保护闸门端口", port); }
     let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
         Ok(lock) => lock,
         Err(e) => return fail(e, port),
@@ -755,6 +759,9 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("6152") && err.contains("10809") && err.contains("7897"));
+        assert!(err.contains("198.51.100.9") && err.contains("仅观测"));
+        let err = judge(7897, (ChannelProbe::unreachable(), probe("198.51.100.9", "US"), ChannelProbe::unreachable())).unwrap_err();
+        assert!(err.contains("系统 VPN") && err.contains("198.51.100.9"));
     }
 
     #[test]

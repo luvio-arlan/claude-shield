@@ -139,7 +139,8 @@ final class SetupWizardState: ObservableObject {
                     }
                 }
                 if !res.proxy_reachable {
-                    self.errorMessage = "未检测到可用的本地代理（已扫描 7897/7890/6152 等端口），请先开启代理后点击「重新探测」。"
+                    let route = res.tun_ip.isEmpty ? "未检测到系统出口。" : "已检测到系统出口 \(res.tun_ip)，仅供参考。"
+                    self.errorMessage = route + "本地代理未连通，请在代理软件中开启 HTTP 或混合端口，填写端口后点击「重新检测」。"
                 }
             }
         }

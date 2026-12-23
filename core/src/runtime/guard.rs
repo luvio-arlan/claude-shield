@@ -614,39 +614,16 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
         std::thread::sleep(std::time::Duration::from_millis(320));
     }
 
-    if let Some(ip) = verified_ip {
-        let trimmed = ip.trim();
-        if !trimmed.is_empty() && trimmed != "无法连通" && trimmed != "未配置" {
-            let _ = crate::fs_atomic::write_atomic(
-                &cfg.config_dir.join("last_launch_ip"),
-                format!("{}\n", trimmed).as_bytes(),
-                0o600,
-            );
-        }
-    }
-
     let mut effective_cfg = cfg.clone();
     if cfg.gate_enabled {
-        match ensure_gate_daemon_started(cfg) {
-            Ok(st) if st.running && st.mode == "open" => {
-                if st.gate_port > 0 {
-                    effective_cfg.gate_port = st.gate_port;
-                }
-            }
-            Ok(st) => {
-                return LaunchDesktopOutcome {
-                    ok: false,
-                    already_running: false,
-                    pid: None,
-                    message: format!("本地 0ms 安全闸门当前未放行（{}），已中止启动", st.mode),
-                };
-            }
+        match ensure_gate_daemon_started(cfg).and_then(|st| st.desktop_launch_port(cfg)) {
+            Ok(port) => effective_cfg.gate_port = port,
             Err(err) => {
                 return LaunchDesktopOutcome {
                     ok: false,
                     already_running: false,
                     pid: None,
-                    message: format!("本地 0ms 安全闸门启动失败（已熔断中止）：{}", err),
+                    message: format!("启动已中止：{err}"),
                 };
             }
         }
@@ -698,6 +675,9 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
                     pid: None,
                     message: format!("Claude 桌面版异常退出 (code: {:?})", code),
                 };
+            }
+            if let Some(ip) = verified_ip.filter(|ip| ip.parse::<std::net::IpAddr>().is_ok()) {
+                let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join("last_launch_ip"), format!("{ip}\n").as_bytes(), 0o600);
             }
             // Reap the child process asynchronously on exit so ClaudeShield never leaks zombie PIDs.
             let _ = std::thread::Builder::new()

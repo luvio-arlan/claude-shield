@@ -31,6 +31,7 @@ final class SpacePurifyState: ObservableObject {
     @Published var targetProfile: IdentityProfileModel? {
         didSet {
             if oldValue?.id != targetProfile?.id || oldValue?.proxy_port != targetProfile?.proxy_port {
+                proxyPortText = targetProfile.map { String($0.proxy_port) } ?? ""
                 invalidateMeasuredExit()
             }
         }
@@ -45,6 +46,9 @@ final class SpacePurifyState: ObservableObject {
     @Published var errorMessage: String?
 
     // Stage 3: Exit rotation state (Console sheet)
+    @Published var proxyPortText = "" {
+        didSet { if oldValue != proxyPortText { invalidateMeasuredExit() } }
+    }
     @Published var selectedGroup: String? {
         didSet { if oldValue != selectedGroup { invalidateMeasuredExit() } }
     }
@@ -244,6 +248,7 @@ final class SpacePurifyState: ObservableObject {
                 return
             }
             let resolvedPort = m.ok && (1...65535).contains(m.proxy_port) ? m.proxy_port : port
+            if resolvedPort != port { self.proxyPortText = String(resolvedPort) }
             self.measuredTarget = (resolvedPort, group, node)
             self.measuredExit = m
             if !m.ok {

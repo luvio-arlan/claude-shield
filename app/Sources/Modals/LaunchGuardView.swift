@@ -609,15 +609,17 @@ struct LaunchGuardView: View {
 
             Spacer(minLength: 8)
 
-            ShieldGhostButton(
-                title: "忽略风险强制启动",
-                icon: "exclamationmark.triangle",
-                tone: ctx.isCritical ? .danger : .warn,
-                isEnabled: !state.isRechecking && !state.passedAndLaunching,
-                palette: palette,
-                action: onForceLaunch
-            )
-            .help("忽略本次拦截，仍通过代理保护启动 Claude 桌面版")
+            if ctx.gateOK {
+                ShieldGhostButton(
+                    title: "忽略告警并复核启动",
+                    icon: "exclamationmark.triangle",
+                    tone: ctx.isCritical ? .danger : .warn,
+                    isEnabled: !state.isRechecking && !state.passedAndLaunching,
+                    palette: palette,
+                    action: onForceLaunch
+                )
+                .help("仅忽略本次风险提示，出口复核通过后才会启动")
+            }
 
             if let onAdoptExit,
                !ctx.currentIP.isEmpty, ctx.currentIP != "无法连通",
@@ -707,10 +709,10 @@ final class LaunchGuardWindowController {
                 }
             },
             onForceLaunch: { [weak self, weak viewModel, weak guardState] in
-                guard self?.state?.passedAndLaunching != true else { return }
-                let ip = guardState?.context.currentIP
-                self?.dismiss()
-                viewModel?.executeDesktopLaunch(force: true, recordIP: ip)
+                guard let self, self.showGeneration == gen, let st = guardState,
+                      st.context.gateOK, !st.isRechecking, !st.passedAndLaunching else { return }
+                self.dismiss()
+                viewModel?.executeDesktopLaunch(force: true, recordIP: nil)
             },
             onAdoptExit: { [weak self, weak viewModel, weak guardState] in
                 guard let self, let vm = viewModel, let st = guardState, !st.isRechecking, !st.passedAndLaunching else { return }

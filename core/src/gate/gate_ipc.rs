@@ -67,6 +67,17 @@ pub struct ProxyGateStatus {
 }
 
 impl ProxyGateStatus {
+    pub(crate) fn desktop_launch_port(&self, cfg: &ShieldConfig) -> Result<u16, String> {
+        if self.mode == "paused" { return Err("保护已暂停，请先恢复保护再启动".into()); }
+        if !self.running || self.mode != "open" || self.gate_port == 0 {
+            return Err("保护闸门尚未放行，请重新检测出口".into());
+        }
+        if self.upstream_port != cfg.proxy_port || self.gate_port == self.upstream_port {
+            return Err("代理端口与当前空间不一致，请检查端口后重新检测".into());
+        }
+        Ok(self.gate_port)
+    }
+
     pub fn stopped(cfg: &ShieldConfig) -> Self {
         Self {
             running: false,
@@ -651,6 +662,24 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_launch_requires_live_open_gate_on_verified_upstream() {
+        let cfg = ShieldConfig::from_home(PathBuf::from("/tmp/nonexistent-gate-ipc-test"));
+        let mut st = ProxyGateStatus::stopped(&cfg);
+        st.running = true;
+        for mode in ["paused", "tripped_drift", "frozen_sleep", "unknown"] {
+            st.mode = mode.into();
+            assert!(st.desktop_launch_port(&cfg).is_err());
+        }
+        st.mode = "open".into();
+        assert_eq!(st.desktop_launch_port(&cfg), Ok(cfg.gate_port));
+        st.running = false;
+        assert!(st.desktop_launch_port(&cfg).is_err());
+        st.running = true;
+        st.upstream_port = 7890;
+        assert!(st.desktop_launch_port(&cfg).is_err());
+    }
 
     #[test]
     fn stopped_status_reflects_config_ports() {

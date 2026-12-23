@@ -216,29 +216,15 @@ extension ShieldViewModel {
         if !wasAlreadyRunning {
             onRequestClosePopover?()
         }
-        if let ip = recordIP {
-            RustCoreBridge.saveLastLaunchIP(ip)
-        }
         maybePromptSystemURLRouterBeforeDesktopLaunch()
-
-        let skipGate = force || gateAlreadyPassed
-        let canAutoOpen = gateAlreadyPassed && !force
-            && !isSystemAsleep && !spaceTransitionActive && !MihomoNodeSwitcher.shared.isSwitching
-        showToast(
-            wasAlreadyRunning
-                ? "检测通过，正在将 Claude 桌面版拉至前台…"
-                : (force ? "已忽略告警并安全启动 Claude 桌面版" : "检测通过，正在启动 Claude 桌面版…")
-        )
+        guard !isSystemAsleep, !spaceTransitionActive, !MihomoNodeSwitcher.shared.isSwitching else {
+            showToast("网络状态正在变化，请稍后重新检测并启动")
+            return
+        }
+        showToast(force ? "正在复核出口，核验通过后启动…" : "正在准备 Claude 桌面版…")
 
         Task.detached(priority: .userInitiated) {
-            if canAutoOpen,
-               let st = RustCoreBridge.fetchGateDaemonStatus(),
-               st.running, st.mode == "frozen_sleep" || st.mode == "tripped_drift" {
-                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                    GateControlQueue.shared.enqueue(action: "open_auto", reason: "launch_verified") { _ in cont.resume() }
-                }
-            }
-            let outcome = RustCoreBridge.launchDesktop(skipGate: skipGate, verifiedIP: recordIP)
+            let outcome = RustCoreBridge.launchDesktop(skipGate: gateAlreadyPassed && !force, verifiedIP: recordIP)
             let alreadyRunning = outcome?.already_running == true
             await MainActor.run {
                 if let outcome = outcome {
@@ -250,23 +236,16 @@ extension ShieldViewModel {
                         self.showToast("已将 Claude 桌面版拉至前台")
                     } else {
                         self.onRequestClosePopover?()
+                        self.showToast(outcome.message)
                     }
                 } else {
                     self.onRequestClosePopover?()
-                    // Fallback to CLI helper only if in-process FFI returned nil
-                    let bin = RustCoreBridge.coreBinaryPath
-                    let task = Process()
-                    if FileManager.default.isExecutableFile(atPath: bin) {
-                        task.executableURL = URL(fileURLWithPath: bin)
-                        task.arguments = skipGate ? ["launch-desktop", "--force"] : ["launch-desktop"]
-                    } else {
-                        let script = FileManager.default.homeDirectoryForCurrentUser
-                            .appendingPathComponent(".local/bin/claude-desktop-safe").path
-                        task.executableURL = URL(fileURLWithPath: "/bin/bash")
-                        task.arguments = [script]
-                    }
-                    try? task.run()
+                    self.showToast("未收到启动结果，请检查桌面版状态后重试")
                 }
+            }
+            guard outcome?.ok == true else {
+                await MainActor.run { self.refresh(force: true) }
+                return
             }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             await MainActor.run {

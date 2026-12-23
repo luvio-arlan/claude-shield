@@ -201,7 +201,7 @@ extension ShieldDashboardView {
                 dashboardTunnelCard(
                     title: "代理出口 :\(String(vm.snapshot.proxy_port))",
                     ip: vm.snapshot.proxy.ip,
-                    subtitle: proxyColo.map { "Cloudflare \($0)\(proxyLoc)" } ?? "检测中…",
+                    subtitle: proxyColo.map { "Cloudflare \($0)\(proxyLoc)" } ?? vm.snapshot.proxy.statusHint("请检查本地 HTTP 或混合端口"),
                     latency: vm.snapshot.proxy.latency_ms,
                     ok: vm.snapshot.proxyOK,
                     icon: "arrow.triangle.branch"
@@ -209,7 +209,7 @@ extension ShieldDashboardView {
                 dashboardTunnelCard(
                     title: "系统全局出口",
                     ip: vm.snapshot.tun.ip,
-                    subtitle: vm.snapshot.tun.colo.flatMap { $0.isEmpty ? nil : "Cloudflare \($0)\(tunLoc)" } ?? "检测中…",
+                    subtitle: vm.snapshot.tun.colo.flatMap { $0.isEmpty ? nil : "Cloudflare \($0)\(tunLoc)" } ?? vm.snapshot.tun.statusHint("请检查系统路由或 VPN"),
                     latency: vm.snapshot.tun.latency_ms,
                     ok: vm.snapshot.tunOK,
                     icon: "shield.lefthalf.filled"

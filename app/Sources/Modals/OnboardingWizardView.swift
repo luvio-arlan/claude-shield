@@ -376,7 +376,7 @@ struct OnboardingWizardView: View {
                             .foregroundColor(palette.inkPrimary)
                             .lineLimit(1)
                         Spacer()
-                        Text(info.tun_matches ? "代理与全局出口一致" : "建议开启 TUN 全局模式")
+                        Text(info.tun_matches ? "代理与全局出口一致" : (info.proxy_reachable ? "请检查 TUN 全局模式" : "仅检测到系统出口"))
                             .font(ShieldType.captionSemibold)
                             .foregroundColor(info.tun_matches ? palette.safeGreen : palette.warnAmber)
                     }
