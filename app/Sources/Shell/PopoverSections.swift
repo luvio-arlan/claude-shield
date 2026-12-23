@@ -10,7 +10,7 @@ extension ShieldPopoverView {
         let tunLoc = vm.snapshot.tun.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
         return HStack(spacing: 8) {
             tunnelCard(
-                title: "代理出口 :\(String(vm.snapshot.proxy_port))",
+                title: "代理出口 · \(String(vm.snapshot.proxy_port))",
                 ip: vm.snapshot.proxy.ip,
                 subtitle: proxyColo.map { "机房 \($0)\(proxyLoc)" },
                 latency: vm.snapshot.proxy.latency_ms,
@@ -26,6 +26,7 @@ extension ShieldPopoverView {
                 icon: "shield.lefthalf.filled"
             )
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func tunnelCard(title: String, ip: String, subtitle: String?, latency: Int?, ok: Bool, icon: String) -> some View {
@@ -34,44 +35,40 @@ extension ShieldPopoverView {
             HStack(spacing: 5) {
                 Circle().fill(dotColor).frame(width: 7, height: 7)
                 Text(title)
-                    .font(ShieldType.caption2Semibold)
+                    .font(ShieldType.captionSemibold)
                     .foregroundColor(labelColor)
                     .lineLimit(1)
-                Spacer(minLength: 3)
-                if let ms = latency {
-                    let lc = (ok && vm.showsSafe) ? latencyColor(ms) : labelColor
-                    Text(verbatim: "\(ms)ms")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(lc)
-                        .contentTransition(.numericText())
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: ms)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(lc.opacity(isDark ? 0.18 : 0.10)))
-                }
             }
 
             HStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(ShieldType.captionSemibold)
                     .foregroundColor(dotColor)
                 Text(ip)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .font(ShieldType.monoBody)
                     .foregroundColor(inkPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
 
-            if let sub = subtitle {
-                Text(sub)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundColor(labelColor)
-                    .lineLimit(1)
+            HStack(spacing: 4) {
+                Text(subtitle ?? "机房未知")
+                Spacer(minLength: 0)
+                if let ms = latency {
+                    Text(verbatim: "\(ms) ms")
+                        .monospacedDigit()
+                        .foregroundColor(ok && vm.showsSafe ? latencyColor(ms) : labelColor)
+                        .contentTransition(.numericText())
+                        .layoutPriority(1)
+                }
             }
+            .font(ShieldType.captionMedium)
+            .foregroundColor(labelColor)
+            .lineLimit(1)
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .shieldGlassCard(radius: 12, fill: cardSurface, shadowRadius: 5, shadowY: 1.5, palette: palette)
     }
 
@@ -161,10 +158,10 @@ extension ShieldPopoverView {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(ShieldType.caption2Medium)
+                    .font(ShieldType.captionMedium)
                     .foregroundColor(labelColor)
                 Text(value)
-                    .font(ShieldType.captionSemibold)
+                    .font(ShieldType.body2Semibold)
                     .foregroundColor(dim ? labelColor : inkPrimary)
                     .lineLimit(1)
             }
@@ -224,7 +221,7 @@ extension ShieldPopoverView {
                     .foregroundColor(isOn ? activeTint : labelColor)
             }
             Text(title)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(ShieldType.body2Medium)
                 .foregroundColor(inkPrimary)
                 .lineLimit(1)
             Spacer(minLength: 6)
@@ -252,11 +249,11 @@ extension ShieldPopoverView {
                             .animation(.spring(response: 0.45, dampingFraction: 0.82), value: p.purity_score)
                         VStack(spacing: 0) {
                             Text("\(p.purity_score)")
-                                .font(.system(size: 16, weight: .bold, design: .rounded))
+                                .font(ShieldType.kpiMedium)
                                 .foregroundColor(pc)
                                 .monospacedDigit()
                             Text("\(p.grade)级")
-                                .font(ShieldType.caption2Semibold)
+                                .font(ShieldType.captionSemibold)
                                 .foregroundColor(labelColor)
                         }
                     }
@@ -264,28 +261,32 @@ extension ShieldPopoverView {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Text(p.ip_type)
-                                .font(ShieldType.captionSemibold)
+                                .font(ShieldType.body2Semibold)
                                 .foregroundColor(inkPrimary)
                             Text(p.country_code)
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .font(ShieldType.captionSemibold)
                                 .foregroundColor(p.region_supported ? safeGreen : dangerRed)
                                 .padding(.horizontal, 5.5)
                                 .padding(.vertical, 1)
                                 .background(Capsule().fill((p.region_supported ? safeGreen : dangerRed).opacity(0.16)))
+                            Spacer(minLength: 4)
+                            Text("综合风险 \(p.combined_fraud_score.map(String.init) ?? "—")")
+                                .font(ShieldType.captionMedium)
+                                .foregroundColor(labelColor)
+                                .fixedSize()
                         }
                         Text(p.verdict)
-                            .font(ShieldType.caption2Semibold)
+                            .font(ShieldType.body2Semibold)
                             .foregroundColor(pc)
                         Text("\(p.asn) · \(p.isp)")
-                            .font(ShieldType.caption2Medium)
+                            .font(ShieldType.captionMedium)
                             .foregroundColor(labelColor)
                             .lineLimit(1)
-                        Text("\(p.country) · \(p.city)  |  综合风险: \(p.combined_fraud_score.map(String.init) ?? "—")")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        Text(p.country == p.city || p.city.isEmpty ? p.country : "\(p.country) · \(p.city)")
+                            .font(ShieldType.captionRegular)
                             .foregroundColor(labelColor)
                             .lineLimit(1)
                     }
-                    Spacer(minLength: 0)
                 }
                 .padding(10.5)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
@@ -300,34 +301,36 @@ extension ShieldPopoverView {
 
                 ZStack(alignment: .bottom) {
                     ScrollView(.vertical, showsIndicators: true) {
-                        VStack(spacing: 5.5) {
+                        VStack(spacing: 7) {
                             ForEach(p.factors) { f in
                                 HStack(alignment: .top, spacing: 7) {
                                     Image(systemName: f.severity == "good" ? "checkmark.circle.fill" : (f.severity == "warn" ? "exclamationmark.triangle.fill" : "xmark.octagon.fill"))
-                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .font(ShieldType.body2Semibold)
+                                        .frame(width: 16)
                                         .foregroundColor(f.severity == "good" ? safeGreen : (f.severity == "warn" ? warnAmber : dangerRed))
                                         .padding(.top, 1.5)
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: 4) {
                                         HStack {
                                             Text(f.title)
-                                                .font(ShieldType.caption2Semibold)
+                                                .font(ShieldType.body2Semibold)
                                                 .foregroundColor(inkPrimary)
                                             Spacer()
                                             if f.penalty < 0 {
                                                 Text("\(f.penalty)")
-                                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                                    .font(ShieldType.body2Semibold)
+                                                    .monospacedDigit()
                                                     .foregroundColor(f.severity == "good" ? labelColor : (f.severity == "warn" ? warnAmber : dangerRed))
                                             }
                                         }
                                         Text(f.detail)
-                                            .font(ShieldType.caption2Medium)
+                                            .font(ShieldType.captionRegular)
                                             .foregroundColor(labelColor)
-                                            .lineLimit(2)
+                                            .lineSpacing(2)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                                 .padding(.horizontal, 9.5)
-                                .padding(.vertical, 6)
+                                .padding(.vertical, 9)
                                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(cardSurface))
                                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.65))
                             }
@@ -350,14 +353,14 @@ extension ShieldPopoverView {
                     if vm.isAuditing {
                         ProgressView().controlSize(.small)
                         Text("正在执行多源 IP 纯净度与防泄露体检…")
-                            .font(ShieldType.caption2Medium)
+                            .font(ShieldType.body2Medium)
                             .foregroundColor(labelColor)
                     } else {
                         Image(systemName: "sparkle.magnifyingglass")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(labelColor)
                         Text("暂未获取体检报告，点击下方按钮立即检测")
-                            .font(ShieldType.caption2Medium)
+                            .font(ShieldType.body2Medium)
                             .foregroundColor(labelColor)
                     }
                 }
@@ -405,10 +408,10 @@ extension ShieldPopoverView {
         }
         return VStack(spacing: 2) {
             Text(title)
-                .font(ShieldType.caption2Medium)
+                .font(ShieldType.captionMedium)
                 .foregroundColor(labelColor)
             Text(value)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .font(ShieldType.body2Semibold)
                 .foregroundColor(color)
                 .lineLimit(1)
         }

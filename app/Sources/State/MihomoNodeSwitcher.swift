@@ -357,6 +357,7 @@ final class MihomoNodeSwitcher: ObservableObject {
                 monitor.adoptCurrentRoute { cont.resume() }
             }
         }
+        vm?.scheduleRouteAudit()
         vm?.refresh(force: true, mode: .full, resetPool: true)
         ShieldEventsStore.shared.refreshSummary()
     }

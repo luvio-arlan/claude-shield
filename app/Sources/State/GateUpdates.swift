@@ -1,6 +1,12 @@
 import Foundation
 
 extension ProxyGateStatusModel {
+    func signalsRouteChange(after previous: ProxyGateStatusModel?) -> Bool {
+        guard isClosedByGate, let reason,
+              ["network_changed", "utun_changed", "tun_lost", "route_changed", "ip_drift"].contains(reason) else { return false }
+        return previous?.reason != reason || previous?.mode != mode || previous?.displayObservedIP != displayObservedIP
+    }
+
     func canFollow(_ previous: ProxyGateStatusModel?) -> Bool {
         guard let previous, daemon_pid == previous.daemon_pid, let last = previous.status_revision else { return true }
         guard let revision = status_revision else { return false }

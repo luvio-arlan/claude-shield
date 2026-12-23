@@ -204,40 +204,37 @@ struct ShieldPopoverView: View {
                         )
                     }
 
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(vm.snapshot.expected_ip)
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundColor(inkPrimary.opacity(0.84))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .layoutPriority(1)
-                        if let obs = vm.effectiveObservedDriftIP, !vm.showsSafe {
-                            Text(verbatim: "→ 观测 \(obs)")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundColor(accentColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .layoutPriority(-1)
-                        } else if vm.showsSafe, let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
-                            let jitter = vm.snapshot.api_latency.jitter_ms
-                            let jitterText = jitter.map { " ±\($0)" } ?? ""
-                            Text(verbatim: "· API \(apiMs)ms\(jitterText)")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundColor(apiLatencyColor(apiMs, jitter: jitter))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .layoutPriority(-1)
-                                .contentTransition(.numericText())
-                                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: apiMs)
-                                .help("Claude API 日常延迟（已滤除偶发卡顿）± 网络抖动")
-                        } else if let colo = vm.snapshot.claude_edge.colo {
-                            Text("· 机房 \(colo)")
-                                .font(ShieldType.caption2Medium)
+                    if let obs = vm.effectiveObservedDriftIP, !vm.showsSafe {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: "设定  \(vm.snapshot.expected_ip)")
                                 .foregroundColor(labelColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .layoutPriority(-1)
+                            Text(verbatim: "观测  \(obs)")
+                                .foregroundColor(accentColor)
                         }
+                        .font(ShieldType.monoBody)
+                        .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(vm.snapshot.expected_ip)
+                                .font(ShieldType.monoCaption)
+                                .foregroundColor(inkPrimary)
+                                .layoutPriority(1)
+                            if vm.showsSafe, let apiMs = vm.snapshot.api_latency.warm_rtt_ms {
+                                let jitter = vm.snapshot.api_latency.jitter_ms
+                                let jitterText = jitter.map { " ±\($0)" } ?? ""
+                                Text(verbatim: "· API \(apiMs)ms\(jitterText)")
+                                    .font(ShieldType.captionSemibold)
+                                    .foregroundColor(apiLatencyColor(apiMs, jitter: jitter))
+                                    .contentTransition(.numericText())
+                                    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: apiMs)
+                                    .help("Claude API 日常延迟（已滤除偶发卡顿）± 网络抖动")
+                            } else if let colo = vm.snapshot.claude_edge.colo {
+                                Text("· 机房 \(colo)")
+                                    .font(ShieldType.captionMedium)
+                                    .foregroundColor(labelColor)
+                            }
+                        }
+                        .lineLimit(1)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -252,7 +249,7 @@ struct ShieldPopoverView: View {
                                     Image(systemName: "checkmark.shield.fill")
                                         .font(.system(size: 11, weight: .semibold))
                                     Text(vm.liveExit.adoptPending ? "采用中…" : "采用新出口")
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(ShieldType.captionSemibold)
                                 }
                                 .foregroundColor(palette.primaryCTAForeground)
                                 .padding(.horizontal, 8.5)
@@ -271,7 +268,7 @@ struct ShieldPopoverView: View {
                                     Image(systemName: "bolt.fill")
                                         .font(.system(size: 11, weight: .semibold))
                                     Text(vm.liveExit.manualCheckPending ? "核验中…" : "立即核验")
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(ShieldType.captionSemibold)
                                 }
                                 .foregroundColor(accentColor)
                                 .padding(.horizontal, 8.5)
@@ -551,8 +548,8 @@ struct ShieldPopoverView: View {
                     id: tab,
                     title: tab.rawValue,
                     icon: tab == .radar ? "shield.checkered" : "sparkle.magnifyingglass",
-                    badge: tab == .purity ? vm.freshPurity.map { "\($0.purity_score)分" } : nil,
-                    badgeColor: vm.freshPurity.map { purityColor($0.purity_score) }
+                    badge: tab == .purity ? (vm.isAuditing ? "检测中" : vm.freshPurity.map { "\($0.purity_score)分" }) : nil,
+                    badgeColor: vm.isAuditing ? titaniumAccent : vm.freshPurity.map { purityColor($0.purity_score) }
                 )
             },
             selection: vm.selectedTab,

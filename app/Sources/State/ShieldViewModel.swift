@@ -41,6 +41,8 @@ final class ShieldViewModel: ObservableObject {
     }
     var profileRevision: UInt64 = 0
     var pendingPurityRefreshAfterAudit = false
+    var routeRevision: UInt64 = 0
+    var routeAuditTask: Task<Void, Never>?
     @Published var selectedTab: ShieldTab = .radar
     @Published var isRefreshing: Bool = false
     @Published var isAuditing: Bool = false
@@ -169,6 +171,7 @@ final class ShieldViewModel: ObservableObject {
         graceRecheckTask?.cancel()
         routerRecheckTask?.cancel()
         deferredPurityCheckTask?.cancel()
+        routeAuditTask?.cancel()
         hideOriginalRetryTask?.cancel()
         toastDismissTask?.cancel()
         pathMonitor?.cancel()

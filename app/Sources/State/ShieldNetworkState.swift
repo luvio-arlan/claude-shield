@@ -41,6 +41,7 @@ extension ShieldViewModel {
         if deadline > networkSettlingUntil {
             networkSettlingUntil = deadline
         }
+        scheduleRouteAudit()
         consecutiveUnreachableCount = 0
         isRetryingTransientProbe = false
         persistentUnsafeTicks = 0
@@ -78,6 +79,9 @@ extension ShieldViewModel {
     }
 
     func handleNetworkOffline() {
+        routeRevision &+= 1
+        routeAuditTask?.cancel()
+        routeAuditTask = nil
         gateEpoch &+= 1
         isPathSatisfied = false
         consecutiveUnreachableCount = 0
@@ -259,6 +263,23 @@ extension ShieldViewModel {
         return true
     }
 
+    // Coalesce path, controller and gate notifications independently of fast exit verification.
+    func scheduleRouteAudit() {
+        guard !isSystemAsleep, isPathSatisfied else { return }
+        routeRevision &+= 1
+        routeAuditTask?.cancel()
+        let delay = max(1.5, networkSettlingUntil.timeIntervalSinceNow + 0.25)
+        routeAuditTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.routeAuditTask = nil
+            guard !self.isSystemAsleep, self.isPathSatisfied, !self.spaceTransitionActive,
+                  !MihomoNodeSwitcher.shared.isSwitching else { return }
+            self.purity = nil
+            self.refreshPurity(silent: true)
+        }
+    }
+
     /// Guard the 4-hour background checkup against wake/settling windows so overdue macOS timers
     /// never audit a half-awake TUN interface right after sleep.
     func handleScheduledPurityTick() {
@@ -279,7 +300,7 @@ extension ShieldViewModel {
     /// Reconcile a stale/degraded cached purity report once live telemetry confirms the network is
     /// healthy (`isSafe`), rate-limited so transient wake blips self-heal without polling loops.
     func reconcileStalePurityIfNeeded(for snap: TelemetrySnapshot) {
-        guard !isSystemAsleep, !isAuditing, !spaceTransitionActive, !isInNetworkGrace else { return }
+        guard routeAuditTask == nil, !isSystemAsleep, !isAuditing, !spaceTransitionActive, !isInNetworkGrace else { return }
         guard let current = purity, current.needsRecoveryRefresh(against: snap) else { return }
         guard Date().timeIntervalSince(lastAutoPurityRecoveryAt) >= 90 else { return }
         lastAutoPurityRecoveryAt = Date()
@@ -425,7 +446,18 @@ extension ShieldViewModel {
         }
     }
 
+    private func finishAudit(profile: UInt64, route: UInt64) -> Bool {
+        isAuditing = false
+        let followUp = pendingPurityRefreshAfterAudit || profile != profileRevision
+        pendingPurityRefreshAfterAudit = false
+        if followUp, routeAuditTask == nil, !isSystemAsleep, isPathSatisfied, !spaceTransitionActive {
+            refreshPurity(silent: true)
+        }
+        return profile == profileRevision && route == routeRevision
+    }
+
     func refreshPurity(silent: Bool = false) {
+        if silent && routeAuditTask != nil { return }
         if isAuditing {
             if silent { pendingPurityRefreshAfterAudit = true }
             return
@@ -433,18 +465,11 @@ extension ShieldViewModel {
         isAuditing = true
         pendingPurityRefreshAfterAudit = false
         let rev = profileRevision
+        let route = routeRevision
         Task.detached(priority: silent ? .utility : .userInitiated) {
             let report = RustCoreBridge.fetchPurity()
             await MainActor.run {
-                self.isAuditing = false
-                if rev != self.profileRevision {
-                    let shouldFollowUp = self.pendingPurityRefreshAfterAudit || !self.isSystemAsleep
-                    self.pendingPurityRefreshAfterAudit = false
-                    if shouldFollowUp && !self.spaceTransitionActive {
-                        self.refreshPurity(silent: true)
-                    }
-                    return
-                }
+                guard self.finishAudit(profile: rev, route: route) else { return }
                 if let report = report {
                     self.purity = report
                     self.onStatusChange?(self.snapshot, report)
@@ -453,12 +478,6 @@ extension ShieldViewModel {
                     }
                 } else if !silent {
                     self.showToast("全面体检失败，请检查代理连通性")
-                }
-                if self.pendingPurityRefreshAfterAudit {
-                    self.pendingPurityRefreshAfterAudit = false
-                    if !self.isSystemAsleep && !self.spaceTransitionActive {
-                        self.refreshPurity(silent: true)
-                    }
                 }
             }
         }
@@ -469,16 +488,11 @@ extension ShieldViewModel {
         isAuditing = true
         let autoKill = autoKillOnBreach
         let rev = profileRevision
+        let route = routeRevision
         Task.detached(priority: silent ? .utility : .userInitiated) {
             let report = RustCoreBridge.runPatrol(notify: silent, autoKill: autoKill)
             await MainActor.run {
-                self.isAuditing = false
-                if rev != self.profileRevision {
-                    if !self.isSystemAsleep && !self.spaceTransitionActive {
-                        self.refreshPurity(silent: true)
-                    }
-                    return
-                }
+                guard self.finishAudit(profile: rev, route: route) else { return }
                 if let report = report {
                     let updatedSnap = self.snapshot.replacingDefenses(report.defenses).withLiveGate(self.gateStatus)
                     self.snapshot = updatedSnap
