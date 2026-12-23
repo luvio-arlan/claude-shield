@@ -21,6 +21,15 @@ impl PendingCut {
 }
 
 impl GateRuntime {
+    pub(crate) fn mark_verified_if_open(&self, seq: u64) -> bool {
+        let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+        if self.current_mode_seq() != seq || !self.fast_control().0.is_open() {
+            return false;
+        }
+        self.anomaly.mark_exit_verified();
+        true
+    }
+
     // Call only under mode_write, including the check for a paused or superseded transition.
     pub(super) fn begin_cut_locked(
         &self,

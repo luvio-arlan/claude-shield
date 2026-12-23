@@ -104,6 +104,25 @@ pub(crate) mod suite {
     }
 
     #[tokio::test]
+    async fn rapid_switch_releases_queued_verification_before_lock_is_free() {
+        let rt = GateRuntime::new(17897, 7897, true);
+        let cfg = ShieldConfig::from_home(std::env::temp_dir().join("shield-queued-verification"));
+        rt.set_verifier(Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg)));
+        rt.anomaly().request_reverify();
+        let _held = rt.pre_connect_lock().lock().await;
+        let old = rt.current_mode_seq();
+        let pending = crate::gate_sentinel::fence_claude_pre_connect(&rt, 7897);
+        tokio::pin!(pending);
+        assert!(tokio::time::timeout(Duration::from_millis(100), &mut pending).await.is_err());
+        rt.set_mode(GateMode::FrozenSleep, Some("system_sleep".into()));
+        rt.set_mode(GateMode::Open, None);
+        rt.anomaly().request_reverify();
+        assert!(!rt.mark_verified_if_open(old));
+        assert!(rt.anomaly().needs_pre_connect_fence());
+        assert!(!tokio::time::timeout(Duration::from_millis(500), pending).await.expect("queued request survived cut"));
+    }
+
+    #[tokio::test]
     async fn rapid_switch_cut_beats_a_ready_write() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut client = TcpStream::connect(l.local_addr().unwrap()).await.unwrap();

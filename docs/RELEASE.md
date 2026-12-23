@@ -4,12 +4,12 @@
 
 ## 本地验证
 
-- 两端完整检查均需 Node.js 22 或更新版和 [package.json](../windows/app/package.json) 指定的 pnpm。首次运行前先安装前端依赖。
-- macOS 使用[固定 Rust 工具链](../rust-toolchain.toml) 和 Xcode Command Line Tools。
+- 两端均需 Node.js 22+ 和 [package.json](../windows/app/package.json) 指定的 pnpm。macOS 另需[固定 Rust 工具链](../rust-toolchain.toml) 和 Xcode Command Line Tools。
 - Windows x64 使用 Rust MSVC、Visual Studio C++ Build Tools 和 NSIS 3。运行 `./scripts/check.ps1` 和 `./windows/installer/build-release.ps1`。安装及便携版需要 WebView2，静默安装缺失组件时返回 2，便携版不含 WFP 服务。
 
 ```bash
 pnpm --dir windows/app install --frozen-lockfile
+./scripts/shield.sh lint            # 仅静态检查
 ./scripts/shield.sh test
 ./scripts/shield.sh build
 ```
@@ -32,7 +32,7 @@ pnpm --dir windows/app run build && python3 scripts/check-perf-budget.py --asset
 
 1. 在 macOS 上切到 `main`，确认工作区干净，核对远程提交和标签，按 [CHANGELOG](../CHANGELOG.md) 现有格式写好本版说明并提交。
 2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本、补齐更新日志、运行检查、提交版本并推送分支和带注释的标签。预演可加 `--dry-run`，会在工作区留下版本改动。
-3. 查看 [发布工作流](../.github/workflows/release.yml)。双端打包和冒烟测试通过，且四个安装文件和两份摘要齐备后，草稿才会发布为最新正式版。
+3. [跟踪发布任务](https://github.com/luvio-arlan/claude-shield/actions/workflows/release.yml)。双端打包和冒烟测试通过，且四个安装文件和两份摘要齐备后，草稿才会发布为最新正式版。
 
 若默认 macOS 构建机反复排队超时，在确认原任务已结束且版本仍为草稿后，使用 `gh workflow run release.yml --ref main -f release_tag=vX.Y.Z -f macos_image=macos-15`。备用环境使用 Apple Silicon 和 Xcode 26.3，按原标签重新构建并检查两端产物。
 

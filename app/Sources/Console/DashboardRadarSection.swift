@@ -29,6 +29,8 @@ extension ShieldDashboardView {
                     let status = vm.statusPresentation
                     HStack(alignment: .firstTextBaseline, spacing: 8.5) {
                         Text(status.heroTitle)
+                            .contentTransition(.opacity)
+                            .animation(reduceMotion || status.tone != .good ? nil : ShieldMotion.decelEase, value: status.tone)
                             .font(ShieldType.title2)
                             .foregroundColor(inkPrimary)
 
@@ -47,7 +49,7 @@ extension ShieldDashboardView {
                             .textSelection(.enabled)
 
                         if let obs = vm.effectiveObservedDriftIP, !vm.showsSafe {
-                            Text(verbatim: "→ 实际 \(obs)")
+                            Text(verbatim: "→ 观测 \(obs)")
                                 .font(ShieldType.monoCaption)
                                 .foregroundColor(accentColor)
                                 .textSelection(.enabled)

@@ -136,8 +136,8 @@ export function DashboardRadarSection() {
         <ShieldStatusBadge isSafe={heroTone === "good"} tone={heroTone} />
 
         <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[20px] font-bold" style={{ color: "var(--ink-primary)" }}>
+          <div role="status" aria-atomic="true" className="flex flex-wrap items-baseline gap-2">
+            <h2 className={`text-[20px] font-bold ${heroTone === "good" ? "animate-condense-in" : ""}`} style={{ color: "var(--ink-primary)" }}>
               {heroHeading}
             </h2>
             <ShieldTitleBadge text={heroChipText} tone={heroTone} />
@@ -149,7 +149,7 @@ export function DashboardRadarSection() {
             </span>
             {observedIp ? (
               <span className="font-mono-num selectable text-[12.5px] font-semibold" style={{ color: toneColorVar(heroTone) }}>
-                → 实际 {observedIp}
+                → 观测 {observedIp}
               </span>
             ) : (snapshot.claude_edge.colo ?? snapshot.proxy.colo) ? (
               <span className="font-mono-num text-[12px]" style={{ color: "var(--label-color)" }}>

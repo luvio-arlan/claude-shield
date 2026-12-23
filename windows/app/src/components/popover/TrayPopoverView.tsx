@@ -123,8 +123,8 @@ export function TrayPopoverView() {
             <ShieldStatusBadge isSafe={accentTone === "good"} tone={accentTone} size={36} />
 
             <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-[14.5px] font-bold" style={{ color: "var(--ink-primary)" }}>
+              <div role="status" aria-atomic="true" className="flex items-baseline gap-1.5">
+                <span className={`truncate text-[14.5px] font-bold ${accentTone === "good" ? "animate-condense-in" : ""}`} style={{ color: "var(--ink-primary)" }}>
                   {headerTitle}
                 </span>
                 <span
@@ -145,7 +145,7 @@ export function TrayPopoverView() {
                 </span>
                 {observedIp ? (
                   <span className="font-mono-num truncate font-semibold" style={{ color: toneColorVar(accentTone) }}>
-                    → 实际 {observedIp}
+                    → 观测 {observedIp}
                   </span>
                 ) : flags.isSafe && snapshot.api_latency.warm_rtt_ms !== null ? (
                   <span

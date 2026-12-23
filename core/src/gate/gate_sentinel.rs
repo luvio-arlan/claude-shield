@@ -6,8 +6,7 @@
 //! - Runs a fresh-connection continuous exit-IP + split-egress transit-hop + TUN-leak verifier.
 //! - Latches a 30s auto-reopen cooldown (`FlapGuard`) on rapid repeated protective trips (3+/120s).
 
-use crate::gate_audit::ProxyBackendInfo;
-use crate::gate_supervisor::GateVerifierConfig;
+use crate::gate_supervisor::{port_only_backend, GateVerifierConfig};
 use crate::probe::{is_valid_ip_str, parse_cf_trace, read_bounded_text, MAX_TRACE_BODY_BYTES};
 use crate::purity_score::is_region_supported;
 use reqwest::{Client, Proxy};
@@ -478,31 +477,31 @@ pub async fn fence_claude_pre_connect(
     upstream_port: u16,
 ) -> bool {
     let Some(v) = rt.verifier() else { return true };
+    let mut cut = rt.subscribe_cut();
+    let open_seq = rt.current_mode_seq();
     if !crate::gate_supervisor::check_connect_policy(rt, &v, upstream_port).await { return false; }
     if !rt.anomaly().needs_pre_connect_fence() {
         return true;
     }
-    let _guard = rt.pre_connect_lock().lock().await;
-    if !rt.fast_control().0.is_open() {
+    let _guard = tokio::select! {
+        biased;
+        _ = cut.changed() => return false,
+        guard = rt.pre_connect_lock().lock() => guard,
+    };
+    if rt.current_mode_seq() != open_seq || !rt.fast_control().0.is_open() {
         return false;
     }
     if !rt.anomaly().needs_pre_connect_fence() {
         return true;
     }
-    let open_seq = rt.current_mode_seq();
     let v_cfg = std::sync::Arc::clone(&v);
-    let Ok((cfg, has_tun)) = tokio::task::spawn_blocking(move || {
-        (v_cfg.fresh_config(), !v_cfg.snapshot_utun().is_empty())
-    }).await else {
-        return false;
-    };
-    let backend = ProxyBackendInfo {
-        upstream_port,
-        pid: None,
-        process: None,
-        mihomo_mode: None,
-        selected_node: None,
-    };
+    let snapshot = tokio::task::spawn_blocking(move || (v_cfg.fresh_config(), !v_cfg.snapshot_utun().is_empty()));
+    let Ok((cfg, has_tun)) = (tokio::select! {
+        biased;
+        _ = cut.changed() => return false,
+        result = snapshot => result,
+    }) else { return false };
+    let backend = port_only_backend(upstream_port, None);
     if !cfg.is_ip_configured() || cfg.proxy_port != upstream_port {
         crate::gate_supervisor::trip_from_supervisor_observed(
             rt, &v, Some(open_seq), "route_changed", upstream_port, backend, None,
@@ -511,11 +510,16 @@ pub async fn fence_claude_pre_connect(
     }
     let epoch = crate::exit_lease::current_lease_epoch();
     let mut pool = SentinelProbePool::new(upstream_port);
-    match pool.verify_live(&v, upstream_port, &cfg.expected_ip, has_tun, None).await {
+    let verdict = tokio::select! {
+        biased;
+        _ = cut.changed() => return false,
+        verdict = pool.verify_live(&v, upstream_port, &cfg.expected_ip, has_tun, None) => verdict,
+    };
+    match verdict {
         SentinelVerdict::Ok { loc, colo, .. } => {
-            rt.anomaly().mark_exit_verified();
+            if !rt.mark_verified_if_open(open_seq) { return false; }
             refresh_lease_async(&v, &cfg.expected_ip, upstream_port, epoch, loc, colo).await;
-            true
+            rt.current_mode_seq() == open_seq && rt.fast_control().0.is_open()
         }
         SentinelVerdict::Trip { reason, observed_ip } => {
             crate::gate_supervisor::trip_from_supervisor_observed(
@@ -536,13 +540,7 @@ pub async fn trip_on_upstream_wave(
     if !rt.fast_control().0.is_open() {
         return;
     }
-    let backend = ProxyBackendInfo {
-        upstream_port,
-        pid: None,
-        process: None,
-        mihomo_mode: None,
-        selected_node: None,
-    };
+    let backend = port_only_backend(upstream_port, None);
     crate::gate_supervisor::trip_from_supervisor_pub(
         rt,
         &v,

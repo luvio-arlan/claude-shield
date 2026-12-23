@@ -44,6 +44,23 @@ it("keeps the last live cut across reordered gate events, stale telemetry and an
   }
 });
 
+it("publishes the live cut even when an unrelated firewall lookup fails", async () => {
+  const bridge = getShieldBridge();
+  const wrapper = ({ children }: { children: ReactNode }) => <ShieldProvider surface="popover">{children}</ShieldProvider>;
+  const { result, unmount } = renderHook(() => useShield(), { wrapper });
+  try {
+    await waitFor(() => expect(result.current.gateStatus?.mode).toBe("open"));
+    const gate = await bridge.get_gate_status();
+    vi.spyOn(bridge, "get_gate_status").mockResolvedValueOnce({ ...gate, mode: "tripped_drift", status_revision: 10 });
+    vi.spyOn(bridge, "get_firewall_status").mockRejectedValueOnce(new Error("offline"));
+    await act(() => result.current.refreshAll());
+    expect(result.current.snapshot.defenses.gate_mode).toBe("tripped_drift");
+  } finally {
+    unmount();
+    vi.restoreAllMocks();
+  }
+});
+
 it("preserves cached running gate mode on cold telemetry mount before live IPC arrives", () => {
   const { result } = renderHook(() => useLiveTelemetry());
   const cachedOpen = {
@@ -69,7 +86,7 @@ it("renders calm warn presentation when FlapGuard cooldown_remaining_secs is act
     claude_edge: { ...INITIAL_TELEMETRY.claude_edge, reachable: true, ip: "198.51.100.10", loc: "US" },
     defenses: { ...INITIAL_TELEMETRY.defenses, gate_running: true, gate_mode: "tripped_drift" },
   };
-  const status = resolveShieldStatusPresentation(snap, undefined, "steady", {
+  const gate = {
     running: true,
     mode: "tripped_drift",
     reason: "backend_restart",
@@ -83,8 +100,13 @@ it("renders calm warn presentation when FlapGuard cooldown_remaining_secs is act
     daemon_pid: 99,
     recent_audit: [],
     cooldown_remaining_secs: 18,
-  });
+  };
+  const status = resolveShieldStatusPresentation(snap, undefined, "steady", gate);
   expect(status.tone).toBe("warn");
   expect(status.heroChip).toBe("冷却中");
   expect(status.heroHeading).toContain("18s");
+  const cached = { ...snap, defenses: { ...snap.defenses, gate_mode: "open" } };
+  const live = { ...gate, cooldown_remaining_secs: 0 };
+  expect(resolveShieldStatusPresentation(cached, undefined, "steady", live).heroHeading).toBe("代理后端中断");
+  expect(resolveShieldStatusPresentation(cached, undefined, "steady", null).tone).not.toBe("good");
 });

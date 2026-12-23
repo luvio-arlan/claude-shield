@@ -295,8 +295,13 @@ pub(crate) async fn check_connect_policy(
 ) -> bool {
     let seq = rt.current_mode_seq();
     if !rt.fast_control().0.is_open() { return false; }
-    let cfg = verifier.fresh_config();
-    if let Some(reason) = unsafe_route(cfg, verifier.mihomo_override.clone()).await {
+    let mut cut = rt.subscribe_cut();
+    let reason = tokio::select! {
+        biased;
+        _ = cut.changed() => return false,
+        result = unsafe_route(verifier.fresh_config(), verifier.mihomo_override.clone()) => result,
+    };
+    if let Some(reason) = reason {
         trip_from_supervisor(rt, verifier, Some(seq), reason, port, port_only_backend(port, None), None).await;
         return false;
     }

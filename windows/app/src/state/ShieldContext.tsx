@@ -190,22 +190,27 @@ export function ShieldProvider({
     [bridge, setPurity, showToast],
   );
 
+  const refreshGate = useCallback(async () => {
+    const epoch = gateEpoch.current;
+    const gen = refreshGenRef.current;
+    const gate = await bridge.get_gate_status();
+    if (gen === refreshGenRef.current) setGateStatus(gate, epoch);
+  }, [bridge, gateEpoch, setGateStatus]);
+
   const refreshAll = useCallback(
     async (opts?: { full?: boolean; resetPool?: boolean; userInitiated?: boolean }) => {
       const gen = ++refreshGenRef.current;
-      const epoch = gateEpoch.current;
       setIsRefreshing(true);
       try {
-        const [tel, store, aegis, gate, fw, wsl] = await Promise.all([
+        const [tel, store, aegis, fw, wsl] = await Promise.all([
           bridge.get_telemetry({ light: !opts?.full, reset_pool: Boolean(opts?.resetPool) }),
           bridge.get_profiles(),
           bridge.get_aegis_status(),
-          bridge.get_gate_status(),
           bridge.get_firewall_status(),
           bridge.get_wsl_bridge_status(),
+          refreshGate(),
         ]);
         if (gen !== refreshGenRef.current) return;
-        setGateStatus(gate, epoch);
         setSnapshot(tel);
         setProfileStore(store);
         setAegisStatus(aegis);
@@ -226,7 +231,7 @@ export function ShieldProvider({
         if (gen === refreshGenRef.current) setIsRefreshing(false);
       }
     },
-    [bridge, gateEpoch, setAegisStatus, setFirewallStatus, setGateStatus, setProfileStore, setSnapshot, setWslStatus, showToast],
+    [bridge, refreshGate, setAegisStatus, setFirewallStatus, setProfileStore, setSnapshot, setWslStatus, showToast],
   );
 
   const onNodeAutoSwitched = useCallback(() => {
@@ -259,19 +264,17 @@ export function ShieldProvider({
         }
         if (cached.purity) setPurity(cached.purity);
         if (surface === "popover" || surface === "tray-menu") {
-          const epoch = gateEpoch.current;
           void Promise.all([
             bridge.get_profiles(),
             bridge.get_aegis_status(),
-            bridge.get_gate_status(),
             bridge.get_firewall_status(),
             surface === "popover" ? bridge.get_events_weekly_summary() : Promise.resolve(null),
+            refreshGate(),
           ])
-            .then(([store, aegis, gate, fw, summary]) => {
+            .then(([store, aegis, fw, summary]) => {
               if (cancelled) return;
               setProfileStore(store);
               setAegisStatus(aegis);
-              setGateStatus(gate, epoch);
               setFirewallStatus(fw);
               if (summary) setWeeklySummary(summary);
             })

@@ -188,6 +188,8 @@ struct ShieldPopoverView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(status.title)
+                            .contentTransition(.opacity)
+                            .animation(reduceMotion || status.tone != .good ? nil : ShieldMotion.decelEase, value: status.tone)
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                             .foregroundColor(inkPrimary)
                             .lineLimit(1)
@@ -210,7 +212,7 @@ struct ShieldPopoverView: View {
                             .minimumScaleFactor(0.85)
                             .layoutPriority(1)
                         if let obs = vm.effectiveObservedDriftIP, !vm.showsSafe {
-                            Text(verbatim: "→ 实际 \(obs)")
+                            Text(verbatim: "→ 观测 \(obs)")
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .foregroundColor(accentColor)
                                 .lineLimit(1)

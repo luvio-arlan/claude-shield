@@ -192,7 +192,7 @@ fn bound_control_state(cfg: &ShieldConfig, ctl: Option<&Controller>, active: boo
     mihomo_ctl::fetch_control_state(cfg, ctl, active).map(Some).ok_or(())
 }
 
-fn port_only_backend(upstream_port: u16, mihomo_mode: Option<String>) -> ProxyBackendInfo {
+pub(crate) fn port_only_backend(upstream_port: u16, mihomo_mode: Option<String>) -> ProxyBackendInfo {
     ProxyBackendInfo { upstream_port, pid: None, process: None, mihomo_mode, selected_node: None }
 }
 
@@ -502,9 +502,9 @@ pub fn spawn_gate_supervisor(
                         };
                         match probe_verdict {
                             Some(SentinelVerdict::Ok { loc, colo, fingerprint, .. }) => {
+                                if !rt.mark_verified_if_open(open_seq) { continue; }
                                 prev.exit = Some(fingerprint);
                                 prev.last_sentinel_check = Instant::now();
-                                rt.anomaly().mark_exit_verified();
                                 refresh_lease_async(&verifier, exp_ip, upstream_port, lease_epoch, loc, colo).await;
                             }
                             Some(SentinelVerdict::Trip { reason, observed_ip }) => {
@@ -569,7 +569,6 @@ pub fn commit_verified_restore(
             );
         }
     }
-    rt.anomaly().mark_exit_verified();
     rt.audit_ring().record_restore(reason, verified.exit_ip, verified.expected_ip, verified.backend);
     rt.event_notify().notify_one();
 }

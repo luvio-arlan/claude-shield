@@ -17,6 +17,7 @@ struct ShieldDashboardView: View {
     let onApplied: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Namespace private var navNamespace
     @StateObject var updateHover = LocalState(false)
@@ -471,7 +472,7 @@ struct ShieldDashboardView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
-        .animation(ShieldMotion.modalEase, value: vm.toastMessage)
+        .animation(reduceMotion ? nil : ShieldMotion.modalEase, value: vm.toastMessage)
     }
 
     private var topBarHeader: some View {
@@ -595,7 +596,7 @@ struct ShieldDashboardView: View {
             .background(Capsule().fill(updatePillBackground))
         }
         .buttonStyle(ShieldTonalPressStyle())
-        .animation(ShieldMotion.hoverEase, value: updateHover.value)
+        .animation(reduceMotion ? nil : ShieldMotion.hoverEase, value: updateHover.value)
         .onHover { updateHover.value = $0 }
         .disabled(isChecking)
         .help(vm.updateCheckHelpText)
