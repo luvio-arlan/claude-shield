@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "claude-shield-fw"
-version = "9.5.3"
+version = "10.0.0"
 dependencies = [
  "chrono",
  "serde",
