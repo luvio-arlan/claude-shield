@@ -343,7 +343,7 @@ struct ShieldSwitchRow: View {
     }
 }
 
-// MARK: - Text Field & Segmented Control
+// MARK: - Text Field
 
 struct ShieldTextField: View {
     let placeholder: String
@@ -364,107 +364,6 @@ struct ShieldTextField: View {
             .overlay(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).strokeBorder(isFocused ? palette.titaniumAccent.opacity(0.85) : palette.cardBorder, lineWidth: isFocused ? 1.5 : 0.9))
             .shadow(color: isFocused ? palette.titaniumAccent.opacity(0.14) : .clear, radius: 4, y: 0)
             .animation(.easeOut(duration: 0.14), value: isFocused)
-    }
-}
-
-struct ShieldSegmentItem<ID: Hashable>: Identifiable {
-    let id: ID
-    let title: String
-    var icon: String? = nil
-    var badge: String? = nil
-    var badgeColor: Color? = nil
-}
-
-struct ShieldSegmentedControl<ID: Hashable>: View {
-    let items: [ShieldSegmentItem<ID>]
-    let selection: ID
-    var fullWidth: Bool = true
-    var height: CGFloat = 32
-    let palette: ShieldPalette
-    let onSelect: (ID) -> Void
-
-    @Namespace private var pillNS
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 3) {
-            ForEach(items) { item in
-                ShieldSegmentButton(
-                    item: item,
-                    active: item.id == selection,
-                    fullWidth: fullWidth,
-                    height: height,
-                    palette: palette,
-                    namespace: pillNS
-                ) {
-                    if item.id != selection {
-                        ShieldHapticSound.play?(.softTap)
-                    }
-                    if reduceMotion {
-                        onSelect(item.id)
-                    } else {
-                        withAnimation(ShieldMotion.snappySpring) {
-                            onSelect(item.id)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(palette.recessedTray))
-        .overlay(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.7))
-    }
-}
-
-private struct ShieldSegmentButton<ID: Hashable>: View {
-    let item: ShieldSegmentItem<ID>
-    let active: Bool
-    let fullWidth: Bool
-    let height: CGFloat
-    let palette: ShieldPalette
-    let namespace: Namespace.ID
-    let action: () -> Void
-
-    @StateObject private var hover = ShieldLocal(false)
-
-    var body: some View {
-        let hovered = hover.value && !active
-        let fg: Color = active ? palette.inkPrimary : palette.labelColor.opacity(hovered ? 1.0 : 0.88)
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if let icon = item.icon {
-                    Image(systemName: icon).font(.system(size: 11.5, weight: active ? .semibold : .medium)).foregroundColor(active ? palette.titaniumAccent : fg)
-                }
-                Text(item.title).font(.system(size: 12, weight: active ? .semibold : .medium)).lineLimit(1)
-                if let badge = item.badge {
-                    let bColor = item.badgeColor ?? palette.labelColor
-                    Text(badge)
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(bColor)
-                        .padding(.horizontal, 5.5).padding(.vertical, 1)
-                        .background(Capsule().fill(bColor.opacity(palette.isDark ? 0.18 : 0.12)))
-                }
-            }
-            .foregroundColor(fg)
-            .padding(.horizontal, fullWidth ? 8 : 11).frame(maxWidth: fullWidth ? .infinity : nil).frame(height: height)
-            .background(
-                ZStack {
-                    if active {
-                        RoundedRectangle(cornerRadius: ShieldRadius.small, style: .continuous)
-                            .fill(palette.activeSegmentFill)
-                            .overlay(RoundedRectangle(cornerRadius: ShieldRadius.small, style: .continuous).strokeBorder(palette.cardSpecularBorder, lineWidth: 0.7))
-                            .shadow(color: palette.cardShadow, radius: 3, y: 1)
-                            .matchedGeometryEffect(id: "shieldSegmentPill", in: namespace)
-                    } else if hovered {
-                        RoundedRectangle(cornerRadius: ShieldRadius.small, style: .continuous)
-                            .fill(palette.isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.035))
-                    }
-                }
-            )
-            .contentShape(RoundedRectangle(cornerRadius: ShieldRadius.small, style: .continuous))
-        }
-        .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.02))
-        .onHover { h in withAnimation(ShieldMotion.hoverEase) { hover.value = h } }
     }
 }
 

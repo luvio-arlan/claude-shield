@@ -13,6 +13,7 @@ CONSOLE_UI_FILES = {
     "ClawdGuardianCard.swift",
     "GuardianCardReverse.swift",
     "SpaceEditorSheet.swift",
+    "SpaceEditorComponents.swift",
     "SpacePurifySheet.swift",
     "SpacePurifyVisuals.swift",
     "PhoneCheckSheet.swift",

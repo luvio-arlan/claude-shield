@@ -171,6 +171,21 @@ struct SpaceEditorSheet: View {
         draftTZ.value.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? draftTZ.value
     }
 
+    private var selectedColorLabel: String {
+        Self.colorTokens.first(where: { $0.0 == draftColor.value })?.1 ?? "翡翠"
+    }
+
+    private var exitModeHint: String {
+        if useVPN.value { return "仅使用当前 IPv4 隧道" }
+        if hasMihomo, let g = resolvedGroup { return "策略组 · \(g) · \(availableNodes.count) 个可用节点" }
+        return "HTTP 或混合代理端口"
+    }
+
+    private var advancedSummary: String {
+        let endpoint = useVPN.value ? "系统 VPN" : ":\(draftPort.value.isEmpty ? "—" : draftPort.value)"
+        return "\(endpoint) · \(currentCityLabel) · en-US"
+    }
+
     private func dismissAnimated() {
         guard !isDismissing.value else { return }
         isDismissing.value = true
@@ -240,27 +255,32 @@ struct SpaceEditorSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             headerRow
                 .padding(.horizontal, 24)
-                .padding(.top, 22)
+                .padding(.top, 20)
                 .padding(.bottom, 16)
+
+            Rectangle()
+                .fill(palette.dividerColor.opacity(0.85))
+                .frame(height: 1)
 
             if ShieldSnapshot.isRendering {
                 formBody
                     .padding(.horizontal, 24)
-                    .padding(.bottom, 16)
+                    .padding(.top, 18)
+                    .padding(.bottom, 18)
             } else {
                 // Hug form content tightly when it fits; fall back to scrolling only on real overflow.
                 ViewThatFits(in: .vertical) {
                     formBody
                         .padding(.horizontal, 24)
-                        .padding(.top, 2)
-                        .padding(.bottom, 16)
+                        .padding(.top, 18)
+                        .padding(.bottom, 18)
                         .fixedSize(horizontal: false, vertical: true)
 
                     ScrollView(.vertical, showsIndicators: true) {
                         formBody
                             .padding(.horizontal, 24)
-                            .padding(.top, 2)
-                            .padding(.bottom, 16)
+                            .padding(.top, 18)
+                            .padding(.bottom, 18)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -271,10 +291,11 @@ struct SpaceEditorSheet: View {
         .frame(width: 552)
         .shieldModalSheetSurface(radius: ShieldRadius.sheet, shadowRadius: 28, shadowY: 12, palette: palette)
         .padding(.vertical, 24)
-        .animation(ShieldMotion.modalEase, value: showAdvanced.value)
-        .animation(ShieldMotion.modalEase, value: measured.value)
-        .animation(ShieldMotion.modalEase, value: errorState.value)
-        .animation(ShieldMotion.modalEase, value: confirmingDelete.value)
+        .animation(reduceMotion ? nil : ShieldMotion.modalEase, value: showAdvanced.value)
+        .animation(reduceMotion ? nil : ShieldMotion.modalEase, value: useVPN.value)
+        .animation(reduceMotion ? nil : ShieldMotion.modalEase, value: measured.value)
+        .animation(reduceMotion ? nil : ShieldMotion.modalEase, value: errorState.value)
+        .animation(reduceMotion ? nil : ShieldMotion.modalEase, value: confirmingDelete.value)
     }
 
     private var bottomChrome: some View {
@@ -341,16 +362,19 @@ struct SpaceEditorSheet: View {
                 isPrimary: editing?.is_primary ?? false,
                 size: 46
             )
-            VStack(alignment: .leading, spacing: 2) {
+            .animation(reduceMotion ? nil : ShieldMotion.hoverEase, value: draftColor.value)
+
+            VStack(alignment: .leading, spacing: 3) {
                 Text(isCreating ? "新建身份空间" : "编辑身份空间")
                     .font(ShieldType.title3)
                     .foregroundColor(palette.inkPrimary)
-                Text(isCreating ? "独立保存登录与容器；支持独立或共用干净出口" : "修改名称、颜色或重新绑定出口节点")
+                Text(isCreating ? "独立保存登录与容器，支持独立或共用干净出口" : "修改名称、颜色或重新绑定出口节点")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
+                    .lineLimit(1)
             }
-            Spacer()
-            ShieldCloseButton(helpText: "关闭", palette: palette) {
+            Spacer(minLength: 10)
+            ShieldCloseButton(size: 28, helpText: "关闭", palette: palette) {
                 guard !isDetecting.value else { return }
                 dismissAnimated()
             }
@@ -360,8 +384,8 @@ struct SpaceEditorSheet: View {
     }
 
     private var nameAndColorSection: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
+        HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: 7) {
                 Text("空间名称")
                     .font(ShieldType.captionSemibold)
                     .foregroundColor(palette.labelColor)
@@ -369,121 +393,117 @@ struct SpaceEditorSheet: View {
                     placeholder: "例如：工作账号",
                     text: $draftName.value,
                     isMonospaced: false,
-                    height: 36,
+                    height: 38,
                     palette: palette
                 )
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("标识颜色")
-                    .font(ShieldType.captionSemibold)
-                    .foregroundColor(palette.labelColor)
-                HStack(spacing: 7) {
-                    ForEach(Self.colorTokens, id: \.0) { token, label in
-                        let c = palette.profileColor(token)
-                        let selected = draftColor.value == token
-                        Button {
-                            draftColor.value = token
-                        } label: {
-                            Circle()
-                                .fill(c)
-                                .frame(width: 20, height: 20)
-                                .overlay(Circle().strokeBorder(Color.white, lineWidth: selected ? 2 : 0).padding(3))
-                                .padding(2)
-                                .overlay(Circle().strokeBorder(selected ? c : Color.clear, lineWidth: 1.5))
-                        }
-                        .buttonStyle(.plain)
-                        .help(label)
-                    }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("标识颜色")
+                        .font(ShieldType.captionSemibold)
+                        .foregroundColor(palette.labelColor)
+                    Spacer(minLength: 4)
+                    Text(selectedColorLabel)
+                        .font(ShieldType.caption2Medium)
+                        .foregroundColor(palette.subtleLabelColor)
                 }
-                .frame(height: 36)
+                SpaceColorSwatchBar(
+                    tokens: Self.colorTokens,
+                    selection: $draftColor.value,
+                    height: 38,
+                    palette: palette
+                )
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
     private var exitSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center) {
-                Picker("出口方式", selection: Binding(get: { useVPN.value }, set: { vpn in
-                    invalidateMeasurement()
-                    useVPN.value = vpn
-                })) {
-                    Text("本地代理").tag(false)
-                    Text("系统 VPN").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("出口方式")
                     .font(ShieldType.captionSemibold)
                     .foregroundColor(palette.labelColor)
-                Spacer()
-                if hasMihomo, let g = resolvedGroup {
-                    Text("策略组 · \(g) · \(availableNodes.count) 个可用节点")
-                        .font(ShieldType.caption2Medium)
-                        .foregroundColor(palette.subtleLabelColor)
-                } else {
-                    Text(useVPN.value ? "仅使用当前 IPv4 隧道" : "HTTP 或混合端口")
-                        .font(ShieldType.caption2Medium)
-                        .foregroundColor(palette.subtleLabelColor)
-                }
+                Spacer(minLength: 8)
+                Text(exitModeHint)
+                    .font(ShieldType.caption2Medium)
+                    .foregroundColor(palette.subtleLabelColor)
+                    .lineLimit(1)
             }
 
-            HStack(spacing: 10) {
-                if useVPN.value {
-                    Text("请连接一个系统 VPN，无需填写代理端口。")
-                        .font(ShieldType.captionMedium).foregroundColor(palette.labelColor)
-                    Spacer(minLength: 0)
-                } else if hasMihomo {
-                    ShieldProxyNodePicker(
-                        selectedGroup: resolvedGroup,
-                        selectedNode: draftNode.value,
-                        selectorGroups: nodeSwitcher.selectorGroups,
-                        nodes: availableNodes,
-                        currentProxyNode: resolvedGroup.flatMap { nodeSwitcher.groupCurrentNode[$0] },
-                        nodeMeta: nodeSwitcher.nodeMeta,
-                        occupiedNodes: occupiedNodesByOthers,
-                        allowOccupiedSelection: true,
-                        placeholder: isCreating ? "选择代理出口节点…" : "未绑定（跟随当前代理）",
-                        allowUnbound: true,
-                        isLoading: nodeSwitcher.isLoadingGroups,
-                        palette: palette,
-                         onSelectGroup: { groupName in
-                            if draftGroup.value != groupName { invalidateMeasurement() }
-                            draftGroup.value = groupName
-                            if let cur = draftNode.value, !(nodeSwitcher.groupNodes[groupName] ?? []).contains(cur) {
-                                draftNode.value = nil
-                                invalidateMeasurement()
-                            }
-                        },
-                         onSelectNode: { node in
-                            if draftNode.value != node { invalidateMeasurement() }
-                            draftNode.value = node
-                            errorState.value = nil
-                        },
-                        onRefreshNodes: { nodeSwitcher.refreshSelectorGroups() }
-                    )
-                } else {
-                    HStack(spacing: 8) {
-                        Text("端口")
-                            .font(ShieldType.captionMedium)
-                            .foregroundColor(palette.subtleLabelColor)
-                        ShieldTextField(placeholder: "7897", text: portBinding, height: 40, palette: palette)
-                            .frame(width: 110)
-                        Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 12) {
+                SpaceExitModeToggle(
+                    useVPN: useVPN.value,
+                    isEnabled: !isDetecting.value,
+                    height: 32,
+                    palette: palette
+                ) { vpn in
+                    guard vpn != useVPN.value else { return }
+                    invalidateMeasurement()
+                    useVPN.value = vpn
+                }
+
+                HStack(spacing: 10) {
+                    if useVPN.value {
+                        SpaceVPNExitBadge(height: 40, palette: palette)
+                    } else if hasMihomo {
+                        ShieldProxyNodePicker(
+                            selectedGroup: resolvedGroup,
+                            selectedNode: draftNode.value,
+                            selectorGroups: nodeSwitcher.selectorGroups,
+                            nodes: availableNodes,
+                            currentProxyNode: resolvedGroup.flatMap { nodeSwitcher.groupCurrentNode[$0] },
+                            nodeMeta: nodeSwitcher.nodeMeta,
+                            occupiedNodes: occupiedNodesByOthers,
+                            allowOccupiedSelection: true,
+                            placeholder: isCreating ? "选择代理出口节点…" : "未绑定（跟随当前代理）",
+                            allowUnbound: true,
+                            isLoading: nodeSwitcher.isLoadingGroups,
+                            palette: palette,
+                            onSelectGroup: { groupName in
+                                if draftGroup.value != groupName { invalidateMeasurement() }
+                                draftGroup.value = groupName
+                                if let cur = draftNode.value, !(nodeSwitcher.groupNodes[groupName] ?? []).contains(cur) {
+                                    draftNode.value = nil
+                                    invalidateMeasurement()
+                                }
+                            },
+                            onSelectNode: { node in
+                                if draftNode.value != node { invalidateMeasurement() }
+                                draftNode.value = node
+                                errorState.value = nil
+                            },
+                            onRefreshNodes: { nodeSwitcher.refreshSelectorGroups() }
+                        )
+                    } else {
+                        SpacePortInputField(text: portBinding, height: 40, palette: palette)
+                    }
+
+                    ShieldSecondaryButton(
+                        title: isDetecting.value ? "核验中…" : "检测出口",
+                        icon: "antenna.radiowaves.left.and.right",
+                        tone: needsMeasure && (!hasMihomo || draftNode.value != nil) ? .good : .neutral,
+                        isLoading: isDetecting.value,
+                        isEnabled: canProbe,
+                        height: 40,
+                        palette: palette
+                    ) {
+                        measureExit()
                     }
                 }
 
-                ShieldSecondaryButton(
-                    title: isDetecting.value ? "核验中…" : "检测出口",
-                    icon: "antenna.radiowaves.left.and.right",
-                    tone: needsMeasure && (!hasMihomo || draftNode.value != nil) ? .good : .neutral,
-                    isLoading: isDetecting.value,
-                    isEnabled: canProbe,
-                    height: 40,
-                    palette: palette
-                ) {
-                    measureExit()
-                }
+                exitVerificationStrip
             }
-
-            exitVerificationStrip
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous)
+                    .fill(palette.recessedTray.opacity(palette.isDark ? 0.44 : 0.52))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous)
+                    .strokeBorder(palette.cardBorder, lineWidth: 0.85)
+            )
 
             if let m = currentMeasurement,
                let burnedMatch = m.burned_match, let burnedDetail = m.burned_detail {
@@ -508,107 +528,40 @@ struct SpaceEditorSheet: View {
         }
     }
 
-    @ViewBuilder
-    private var exitVerificationStrip: some View {
+    private var exitVerificationState: SpaceExitVerificationStrip.State {
         if let m = currentMeasurement {
             let place = [m.country_code, m.city].filter { !$0.isEmpty }.joined(separator: " · ")
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(palette.safeGreen)
-                Text(m.exit_ip)
-                    .font(ShieldType.monoCaption)
-                    .foregroundColor(palette.inkPrimary)
-                if !place.isEmpty {
-                    Text("· \(place)")
-                        .font(ShieldType.captionMedium)
-                        .foregroundColor(palette.labelColor)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                Text("已核验")
-                    .font(ShieldType.caption2Semibold)
-                    .foregroundColor(palette.safeGreen)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(palette.safeGreen.opacity(palette.isDark ? 0.14 : 0.08)))
-            .overlay(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).strokeBorder(palette.safeGreen.opacity(0.24), lineWidth: 0.75))
-        } else if let prof = editing, !needsMeasure, !isDetecting.value {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(palette.safeGreen)
-                    .frame(width: 7, height: 7)
-                Text(prof.expected_ip)
-                    .font(ShieldType.monoCaption)
-                    .foregroundColor(palette.inkPrimary)
-                Text("· \(currentCityLabel)")
-                    .font(ShieldType.captionMedium)
-                    .foregroundColor(palette.labelColor)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                Text("已保存出口")
-                    .font(ShieldType.caption2Medium)
-                    .foregroundColor(palette.subtleLabelColor)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(palette.recessedTray))
-        } else if isDetecting.value {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.mini)
-                Text(hasMihomo && draftNode.value != nil
-                     ? "正在连通节点核验真实出口，期间会短暂暂停 Claude 访问…"
-                     : "正在核验所选线路的出口与时区…")
-                    .font(ShieldType.captionRegular)
-                    .foregroundColor(palette.labelColor)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(palette.recessedTray))
-        } else {
-            HStack(spacing: 7) {
-                Image(systemName: "info.circle")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(palette.subtleLabelColor)
-                Text("点击「检测出口」核验真实 IP 并自动匹配时区（支持共用当前干净节点）")
-                    .font(ShieldType.captionRegular)
-                    .foregroundColor(palette.subtleLabelColor)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 2)
+            return .verified(ip: m.exit_ip, place: place)
         }
+        if let prof = editing, !needsMeasure, !isDetecting.value {
+            return .saved(ip: prof.expected_ip, city: currentCityLabel)
+        }
+        if isDetecting.value {
+            return .detecting(bindingNode: hasMihomo && draftNode.value != nil)
+        }
+        return .idle
+    }
+
+    private var exitVerificationStrip: some View {
+        SpaceExitVerificationStrip(state: exitVerificationState, palette: palette)
     }
 
     private var advancedDisclosure: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button {
+        let shape = RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            SpaceAdvancedDisclosureHeader(
+                isExpanded: showAdvanced.value,
+                summary: advancedSummary,
+                palette: palette
+            ) {
                 showAdvanced.value.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: showAdvanced.value ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(palette.subtleLabelColor)
-                        .frame(width: 12)
-                    Text("高级设置")
-                        .font(ShieldType.captionSemibold)
-                        .foregroundColor(palette.labelColor)
-                    Spacer()
-                    Text("\(useVPN.value ? "VPN" : ":" + draftPort.value) · \(currentCityLabel) · en-US")
-                        .font(ShieldType.monoCaption)
-                        .foregroundColor(palette.subtleLabelColor)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(palette.recessedTray.opacity(0.7)))
-                .contentShape(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous))
             }
-            .buttonStyle(.plain)
 
             if showAdvanced.value {
+                Rectangle()
+                    .fill(palette.dividerColor)
+                    .frame(height: 1)
+
                 VStack(alignment: .leading, spacing: 12) {
                     if hasMihomo {
                         HStack(spacing: 12) {
@@ -636,11 +589,12 @@ struct SpaceEditorSheet: View {
                     }
                 }
                 .padding(14)
-                .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.recessedTray.opacity(0.45)))
-                .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.7))
-                .transition(.opacity.combined(with: .scale(scale: 0.99, anchor: .top)))
+                .transition(.opacity)
             }
         }
+        .background(shape.fill(palette.recessedTray.opacity(palette.isDark ? 0.38 : 0.45)))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(palette.cardBorder, lineWidth: 0.8))
     }
 
     private var footerRow: some View {
@@ -660,7 +614,7 @@ struct SpaceEditorSheet: View {
                         icon: "trash",
                         tone: .danger,
                         isEnabled: !isDetecting.value && !vm.isMutatingProfile,
-                        height: 34,
+                        height: 36,
                         palette: palette
                     ) {
                         errorState.value = nil
@@ -669,7 +623,7 @@ struct SpaceEditorSheet: View {
                 }
             }
             Spacer()
-            ShieldGhostButton(title: "取消", isEnabled: !isDetecting.value, palette: palette, action: dismissAnimated)
+            ShieldGhostButton(title: "取消", isEnabled: !isDetecting.value, height: 36, palette: palette, action: dismissAnimated)
             ShieldPrimaryButton(
                 title: isCreating ? "创建空间" : "保存修改",
                 icon: "checkmark",

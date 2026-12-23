@@ -392,6 +392,28 @@ struct OnboardingWizardView: View {
                     ShieldTextField(placeholder: "例如：主力身份 · 洛杉矶", text: $state.profileName, isMonospaced: false, palette: palette)
                 }
 
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("出口方式")
+                            .font(ShieldType.captionSemibold)
+                            .foregroundColor(palette.labelColor)
+                        Spacer()
+                        Text(state.proxyPortText == "0" ? "仅使用当前 IPv4 隧道" : "本地 HTTP 或混合代理端口")
+                            .font(ShieldType.caption2Medium)
+                            .foregroundColor(palette.subtleLabelColor)
+                    }
+                    SpaceExitModeToggle(
+                        useVPN: state.proxyPortText == "0",
+                        isEnabled: !state.isDetecting,
+                        height: 32,
+                        palette: palette
+                    ) { vpn in
+                        guard vpn != (state.proxyPortText == "0") else { return }
+                        state.proxyPortText = vpn ? "0" : "7897"
+                        state.runAutoDetect()
+                    }
+                }
+
                 HStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 7) {
                         Text("绑定出口 IP")
@@ -399,15 +421,11 @@ struct OnboardingWizardView: View {
                             .foregroundColor(palette.labelColor)
                         ShieldTextField(placeholder: "例如 45.77.12.34", text: $state.expectedIP, palette: palette)
                     }
-                    VStack(alignment: .leading, spacing: 7) {
-                        Picker("出口方式", selection: Binding(get: { state.proxyPortText == "0" }, set: { vpn in
-                            state.proxyPortText = vpn ? "0" : "7897"
-                            state.runAutoDetect()
-                        })) {
-                            Text("本地代理").tag(false)
-                            Text("系统 VPN").tag(true)
-                        }.labelsHidden().disabled(state.isDetecting)
-                        if state.proxyPortText != "0" {
+                    if state.proxyPortText != "0" {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("本地代理端口")
+                                .font(ShieldType.captionSemibold)
+                                .foregroundColor(palette.labelColor)
                             ShieldTextField(placeholder: "7897", text: $state.proxyPortText, palette: palette)
                                 .frame(width: 140)
                         }
