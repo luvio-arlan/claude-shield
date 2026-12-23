@@ -8,10 +8,13 @@ import SwiftUI
 enum SpaceEditorMode: Equatable {
     case create
     case edit(IdentityProfileModel)
+    case editPort(IdentityProfileModel)
 
     var editingProfile: IdentityProfileModel? {
-        if case .edit(let p) = self { return p }
-        return nil
+        switch self {
+        case .edit(let profile), .editPort(let profile): return profile
+        case .create: return nil
+        }
     }
 }
 
@@ -127,7 +130,7 @@ struct SpaceEditorSheet: View {
     }
 
     private var parsedDraftPort: Int? {
-        Int(draftPort.value.trimmingCharacters(in: .whitespacesAndNewlines))
+        SpaceExitMeasurementModel.proxyPort(draftPort.value, excluding: vm.gateStatus?.gate_port)
     }
 
     private var needsMeasure: Bool {
@@ -211,6 +214,7 @@ struct SpaceEditorSheet: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .onAppear {
+            if case .editPort = mode { showAdvanced.value = true }
             nodeSwitcher.refreshSelectorGroups()
             guard !ShieldSnapshot.isRendering, !presented.value else { return }
             ShieldSoundEngine.shared.play(.sheetOpen)
@@ -689,8 +693,8 @@ struct SpaceEditorSheet: View {
 
     private func measureExit() {
         guard !isDetecting.value else { return }
-        guard let port = parsedDraftPort, (1...65535).contains(port) else {
-            errorState.value = SheetError(title: "出口核验未通过", detail: "请输入有效的本地代理端口（1–65535）", retryTitle: nil)
+        guard let port = parsedDraftPort else {
+            setSaveError("请输入 1–65535 的本地代理端口，不能使用保护闸门端口。", title: "出口核验未通过")
             return
         }
         let node = effectiveNode
@@ -733,8 +737,8 @@ struct SpaceEditorSheet: View {
             setSaveError("请填写空间名称（例如：工作账号）")
             return
         }
-        guard let port = parsedDraftPort, (1...65535).contains(port) else {
-            setSaveError("请输入有效的本地代理端口（1–65535）")
+        guard let port = parsedDraftPort else {
+            setSaveError("请输入 1–65535 的本地代理端口，不能使用保护闸门端口。")
             return
         }
         let tz = draftTZ.value.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -135,12 +135,10 @@ extension ShieldViewModel {
             let gateOK = gate?.ok ?? false
             let gateError = gate?.error ?? (gate == nil ? "无法调用 Rust 安全内核进行门禁校验。" : nil)
 
-            var purityReport = cachedPurity
-            let needsFreshPurity = (purityReport == nil || purityReport?.exit_ip != currentIP) && currentIP != "无法连通"
-            if needsFreshPurity {
-                if let fresh = RustCoreBridge.fetchPurity() {
-                    purityReport = fresh
-                }
+            var purityReport = cachedPurity?.exit_ip == currentIP ? cachedPurity : nil
+            if purityReport == nil, currentIP != "无法连通",
+               let fresh = RustCoreBridge.fetchPurity(), fresh.exit_ip == currentIP {
+                purityReport = fresh
             }
 
             let threshold = LaunchGuardContext.safePurityThreshold
@@ -200,56 +198,49 @@ extension ShieldViewModel {
                 self.onStatusChange?(self.snapshot, p)
             }
 
-            let shouldIntercept = !ctx.gateOK || ctx.ipChangedFromLast || ctx.purityBelowThreshold || ctx.isCritical
-            if shouldIntercept {
+            if !ctx.allowsLaunch() {
                 self.onRequestClosePopover?()
                 self.onShowLaunchGuard?(ctx)
             } else {
                 // Gate just passed on warm pool -> skip redundant cold gate re-probe
-                self.executeDesktopLaunch(force: false, recordIP: ctx.currentIP, gateAlreadyPassed: true)
+                self.executeDesktopLaunch(verifiedIP: ctx.currentIP)
             }
         }
     }
 
-    func executeDesktopLaunch(force: Bool, recordIP: String?, gateAlreadyPassed: Bool = false) {
+    func executeDesktopLaunch(verifiedIP: String?, completion: (@MainActor (String?) -> Void)? = nil) {
         let wasAlreadyRunning = findRunningClaudeApp() != nil
         if !wasAlreadyRunning {
             onRequestClosePopover?()
         }
         maybePromptSystemURLRouterBeforeDesktopLaunch()
         guard !isSystemAsleep, !spaceTransitionActive, !MihomoNodeSwitcher.shared.isSwitching else {
-            showToast("网络状态正在变化，请稍后重新检测并启动")
+            let message = "网络状态正在变化，请稍后重新检测并启动"
+            if let completion { completion(message) } else { showToast(message) }
             return
         }
-        showToast(force ? "正在复核出口，核验通过后启动…" : "正在准备 Claude 桌面版…")
+        if completion == nil { showToast("正在准备 Claude 桌面版…") }
 
         Task.detached(priority: .userInitiated) {
-            let outcome = RustCoreBridge.launchDesktop(skipGate: gateAlreadyPassed && !force, verifiedIP: recordIP)
-            let alreadyRunning = outcome?.already_running == true
-            await MainActor.run {
-                if let outcome = outcome {
-                    if !outcome.ok {
-                        self.onRequestClosePopover?()
-                        self.showToast(outcome.message)
-                    } else if outcome.already_running {
-                        self.focusClaudeDesktop()
-                        self.showToast("已将 Claude 桌面版拉至前台")
-                    } else {
-                        self.onRequestClosePopover?()
-                        self.showToast(outcome.message)
-                    }
-                } else {
+            let outcome = RustCoreBridge.launchDesktop(skipGate: verifiedIP != nil, verifiedIP: verifiedIP)
+            guard let outcome, outcome.ok else {
+                await MainActor.run {
                     self.onRequestClosePopover?()
-                    self.showToast("未收到启动结果，请检查桌面版状态后重试")
+                    let message = outcome?.message ?? "未收到启动结果，请检查桌面版状态后重试"
+                    if let completion { completion(message) } else { self.showToast(message) }
+                    self.refresh(force: true)
                 }
-            }
-            guard outcome?.ok == true else {
-                await MainActor.run { self.refresh(force: true) }
                 return
+            }
+            await MainActor.run {
+                completion?(nil)
+                self.onRequestClosePopover?()
+                if outcome.already_running { self.focusClaudeDesktop() }
+                self.showToast(outcome.message)
             }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             await MainActor.run {
-                if !alreadyRunning || self.findRunningClaudeApp()?.isActive != true {
+                if !outcome.already_running || self.findRunningClaudeApp()?.isActive != true {
                     self.focusClaudeDesktop()
                 }
                 self.refresh(force: true)

@@ -412,6 +412,17 @@ struct LaunchGuardContext: Sendable {
     let purityBelowThreshold: Bool
     let threshold: Int
 
+    func allowsLaunch(ignoringWarnings: Bool = false) -> Bool {
+        gateOK && (ignoringWarnings || (!ipChangedFromLast && !purityBelowThreshold && !isCritical))
+    }
+
+    var canAdoptExit: Bool {
+        guard !gateOK, currentIP != expectedIP, tunIP == currentIP,
+              !currentIP.isEmpty, currentIP != "无法连通", purity?.region_supported != false else { return false }
+        let code = (claudeLoc ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return !TelemetrySnapshot.blockedRegions.contains(code) && !TelemetrySnapshot.extraUnsupportedRegions.contains(code)
+    }
+
     var isCritical: Bool {
         if !gateOK { return true }
         if let p = purity {

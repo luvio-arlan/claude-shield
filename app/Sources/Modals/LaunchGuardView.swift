@@ -8,6 +8,7 @@ import SwiftUI
 final class LaunchGuardState: ObservableObject {
     @Published var context: LaunchGuardContext
     @Published var isRechecking: Bool = false
+    @Published var failure: String?
     @Published var passedAndLaunching: Bool = false
 
     init(context: LaunchGuardContext) {
@@ -19,8 +20,8 @@ struct LaunchGuardView: View {
     @ObservedObject var state: LaunchGuardState
     var usesNativeGlass: Bool = false
     let onCancel: () -> Void
-    let onRecheck: () -> Void
-    let onForceLaunch: () -> Void
+    let onRecheck: (Bool) -> Void
+    let onEditPort: () -> Void
     var onAdoptExit: (() -> Void)? = nil
 
     @ObservedObject private var glass = ShieldGlassAppearance.shared
@@ -142,20 +143,20 @@ struct LaunchGuardView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 9) {
-                    Text(state.passedAndLaunching ? "安全校验已通过" : ctx.headline)
+                    Text(state.passedAndLaunching ? "正在确认保护状态" : (state.failure == nil ? ctx.headline : "启动已暂停"))
                         .font(ShieldType.title2)
                         .foregroundColor(palette.inkPrimary)
 
                     ShieldChip(
-                        text: state.passedAndLaunching ? "正在启动" : ctx.badgeText,
+                        text: state.passedAndLaunching ? "正在启动" : (state.failure == nil ? ctx.badgeText : "请检查"),
                         tone: state.passedAndLaunching ? .good : (ctx.isCritical ? .danger : .warn),
                         palette: palette
                     )
                 }
 
                 Text(state.passedAndLaunching
-                     ? "出口 IP 与纯净度已符合安全标准，正在安全拉起 Claude 桌面版…"
-                     : ctx.subtitle)
+                     ? "保护闸门放行后将启动 Claude 桌面版。"
+                     : state.failure ?? ctx.subtitle)
                     .font(ShieldType.body2Regular)
                     .foregroundColor(palette.labelColor)
                     .fixedSize(horizontal: false, vertical: true)
@@ -594,8 +595,6 @@ struct LaunchGuardView: View {
         )
     }
 
-    // MARK: Footer Actions
-
     private var footerActionBar: some View {
         HStack(spacing: 10) {
             ShieldSecondaryButton(
@@ -609,37 +608,31 @@ struct LaunchGuardView: View {
 
             Spacer(minLength: 8)
 
-            if ctx.gateOK {
-                ShieldGhostButton(
-                    title: "忽略告警并复核启动",
-                    icon: "exclamationmark.triangle",
-                    tone: ctx.isCritical ? .danger : .warn,
-                    isEnabled: !state.isRechecking && !state.passedAndLaunching,
-                    palette: palette,
-                    action: onForceLaunch
-                )
-                .help("仅忽略本次风险提示，出口复核通过后才会启动")
-            }
+            let ready = !state.isRechecking && !state.passedAndLaunching
+            ShieldGhostButton(
+                title: "忽略风险启动",
+                icon: "exclamationmark.triangle",
+                tone: ctx.isCritical ? .danger : .warn,
+                isEnabled: ready,
+                palette: palette,
+                action: { onRecheck(true) }
+            )
+            .help("忽略本次评分和历史 IP 提示，重新核验出口。保护闸门放行后才会启动。")
 
-            if let onAdoptExit,
-               !ctx.currentIP.isEmpty, ctx.currentIP != "无法连通",
-               ctx.tunIP == ctx.currentIP, ctx.currentIP != ctx.expectedIP,
-               ctx.purity?.region_supported != false,
-               !(ctx.claudeLoc.map {
-                   let code = $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                   return !code.isEmpty && (TelemetrySnapshot.blockedRegions.contains(code) || TelemetrySnapshot.extraUnsupportedRegions.contains(code))
-               } ?? false) {
-                ShieldSecondaryButton(title: "采用新出口并启动", icon: "checkmark.shield.fill", isEnabled: !state.isRechecking && !state.passedAndLaunching, palette: palette, action: onAdoptExit)
-                    .help("双通道新出口一致，更新为当前空间出口并安全启动")
+            if let onAdoptExit, ctx.canAdoptExit {
+                ShieldSecondaryButton(title: "采用当前出口并启动", isEnabled: ready, palette: palette, action: onAdoptExit)
+                    .help("重新核验并更新当前空间绑定的出口 IP")
+            } else if !ctx.gateOK || state.failure != nil {
+                ShieldSecondaryButton(title: "修改代理端口", isEnabled: ready, palette: palette, action: onEditPort)
             }
 
             ShieldPrimaryButton(
                 title: state.isRechecking ? "正在检测…" : "重新检测并启动",
                 icon: "arrow.clockwise",
                 isLoading: state.isRechecking,
-                isEnabled: !state.passedAndLaunching,
+                isEnabled: ready,
                 palette: palette,
-                action: onRecheck
+                action: { onRecheck(false) }
             )
             .help("切回已绑定节点后点击重新检测")
         }
@@ -665,7 +658,7 @@ final class LaunchGuardWindowController {
 
     func show(
         context: LaunchGuardContext,
-        viewModel: ShieldViewModel
+        viewModel: ShieldViewModel, editPort: @escaping () -> Void
     ) {
         dismiss()
         showGeneration &+= 1
@@ -682,8 +675,9 @@ final class LaunchGuardWindowController {
                 guard self?.state?.passedAndLaunching != true else { return }
                 self?.dismiss()
             },
-            onRecheck: { [weak self, weak viewModel, weak guardState] in
-                guard let self = self, let vm = viewModel, let st = guardState, !st.isRechecking, !st.passedAndLaunching else { return }
+            onRecheck: { [weak self, weak viewModel, weak guardState] ignore in
+                guard let self, let vm = viewModel, let st = guardState, self.state === st, !st.isRechecking, !st.passedAndLaunching else { return }
+                let revision = vm.profileRevision
                 st.isRechecking = true
                 self.recheckTask?.cancel()
                 self.recheckTask = Task { @MainActor [weak self, weak vm, weak st] in
@@ -692,39 +686,42 @@ final class LaunchGuardWindowController {
                     guard !Task.isCancelled, self.showGeneration == gen, self.state === st else { return }
                     st.isRechecking = false
                     st.context = fresh
+                    st.failure = nil
+                    guard revision == vm.profileRevision else {
+                        st.failure = "当前空间已变更，请重新检测。"
+                        self.resizeAndCenter()
+                        return
+                    }
                     if let p = fresh.purity {
                         vm.purity = p
                         vm.onStatusChange?(vm.snapshot, p)
                     }
-                    let stillRisky = !fresh.gateOK || fresh.ipChangedFromLast || fresh.purityBelowThreshold || fresh.isCritical
-                    if !stillRisky {
-                        st.passedAndLaunching = true
-                        try? await Task.sleep(nanoseconds: 650_000_000)
-                        guard !Task.isCancelled, self.showGeneration == gen else { return }
-                        self.dismiss()
-                        vm.executeDesktopLaunch(force: false, recordIP: fresh.currentIP, gateAlreadyPassed: true)
+                    if fresh.allowsLaunch(ignoringWarnings: ignore) {
+                        self.launch(vm, st, fresh.currentIP)
                     } else {
+                        if ignore { st.failure = "出口复核未通过：\(fresh.subtitle)" }
                         self.resizeAndCenter()
                     }
                 }
             },
-            onForceLaunch: { [weak self, weak viewModel, weak guardState] in
-                guard let self, self.showGeneration == gen, let st = guardState,
-                      st.context.gateOK, !st.isRechecking, !st.passedAndLaunching else { return }
+            onEditPort: { [weak self] in
+                guard let self, self.showGeneration == gen else { return }
                 self.dismiss()
-                viewModel?.executeDesktopLaunch(force: true, recordIP: nil)
+                editPort()
             },
             onAdoptExit: { [weak self, weak viewModel, weak guardState] in
-                guard let self, let vm = viewModel, let st = guardState, !st.isRechecking, !st.passedAndLaunching else { return }
+                guard let self, let vm = viewModel, let st = guardState, self.state === st,
+                      st.context.canAdoptExit, !st.isRechecking, !st.passedAndLaunching else { return }
                 st.isRechecking = true
-                vm.adoptCurrentExitNow { [weak self, weak vm, weak st] ok, _ in
-                    guard let self, let vm, let st, self.showGeneration == gen else { return }
+                vm.adoptCurrentExitNow { [weak self, weak vm, weak st] ok, message in
+                    guard let self, let vm, let st, self.state === st else { return }
                     st.isRechecking = false
-                    guard ok else { return }
-                    st.passedAndLaunching = true
-                    let targetIP = vm.profileStore?.activeProfile?.expected_ip ?? st.context.currentIP
-                    self.dismiss()
-                    vm.executeDesktopLaunch(force: false, recordIP: targetIP, gateAlreadyPassed: true)
+                    guard ok else {
+                        st.failure = message ?? "暂时无法采用当前出口，请稍后重试。"
+                        self.resizeAndCenter()
+                        return
+                    }
+                    self.launch(vm, st, vm.profileStore?.activeProfile?.expected_ip)
                 }
             }
         )
@@ -754,6 +751,18 @@ final class LaunchGuardWindowController {
         resizeAndCenter()
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func launch(_ vm: ShieldViewModel, _ st: LaunchGuardState, _ ip: String?) {
+        st.passedAndLaunching = true
+        resizeAndCenter()
+        vm.executeDesktopLaunch(verifiedIP: ip) { [weak self, weak st] failure in
+            guard let self, let st, self.state === st else { return }
+            guard let failure else { self.dismiss(); return }
+            st.passedAndLaunching = false
+            st.failure = failure
+            self.resizeAndCenter()
+        }
     }
 
     private func resizeAndCenter() {

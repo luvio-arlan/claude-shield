@@ -336,6 +336,7 @@ enum ShieldDashboardSection: String, CaseIterable, Identifiable {
 
 @MainActor
 final class ShieldDashboardNavState: ObservableObject {
+    @Published var editorMode: SpaceEditorMode?
     @Published var selectedSection: ShieldDashboardSection = .radar
     @Published var isWindowExpanded: Bool = false
 }
@@ -403,6 +404,13 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         let target: NSApplication.ActivationPolicy = visible ? .regular : .accessory
         if NSApp.activationPolicy() != target {
             NSApp.setActivationPolicy(target)
+        }
+    }
+
+    func editProxyPort(viewModel: ShieldViewModel) {
+        show(viewModel: viewModel, section: .spaces)
+        if let profile = viewModel.profileStore?.activeProfile, navState.editorMode == nil {
+            navState.editorMode = .editPort(profile)
         }
     }
 
@@ -636,6 +644,7 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         win.delegate = nil
         win.contentViewController = nil
         if self.window === win {
+            navState.editorMode = nil
             self.window = nil
         }
         self.wizardState = nil

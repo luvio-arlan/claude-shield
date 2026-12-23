@@ -25,7 +25,6 @@ struct ShieldDashboardView: View {
     @StateObject var showPfRules = LocalState(false)
     @StateObject var phoneCheckOpen = LocalState(false)
     @StateObject var purityFilter = LocalState<String>("all")
-    @StateObject var spaceEditorMode = LocalState<SpaceEditorMode?>(nil)
     @StateObject var purifyingProfile = LocalState<IdentityProfileModel?>(nil)
     @StateObject var confirmingDeleteProfileID = LocalState<String?>(nil)
     @ObservedObject var spaceTransition = SpaceTransition.shared
@@ -101,14 +100,14 @@ struct ShieldDashboardView: View {
                         .zIndex(20)
                     }
 
-                    if let editorMode = spaceEditorMode.value {
+                    if let editorMode = nav.editorMode {
                         SpaceEditorSheet(
                             mode: editorMode,
                             vm: vm,
                             nodeSwitcher: nodeSwitcher,
                             palette: palette
                         ) {
-                            withAnimation(ShieldMotion.modalEase) { spaceEditorMode.value = nil }
+                            withAnimation(ShieldMotion.modalEase) { nav.editorMode = nil }
                         }
                         .transition(.opacity)
                         .zIndex(21)
@@ -436,7 +435,7 @@ struct ShieldDashboardView: View {
                                     wide: contentWidth >= 664,
                                     spacious: contentWidth >= 820,
                                     isModalBlocked: phoneCheckOpen.value
-                                        || spaceEditorMode.value != nil
+                                        || nav.editorMode != nil
                                         || purifyingProfile.value != nil
                                         || updateOverlay.isPresented
                                         || state.showOnboarding,

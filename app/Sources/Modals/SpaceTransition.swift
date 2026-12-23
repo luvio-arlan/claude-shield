@@ -273,7 +273,7 @@ final class SpaceTransition: ObservableObject {
         switch then {
         case .none: break
         case .desktop where !verified: vm?.launchClaudeSafe()
-        case .desktop: vm?.executeDesktopLaunch(force: false, recordIP: vm?.profileStore?.activeProfile?.expected_ip, gateAlreadyPassed: true)
+        case .desktop: vm?.executeDesktopLaunch(verifiedIP: vm?.profileStore?.activeProfile?.expected_ip)
         case .aegis: vm?.openAegis()
         }
     }

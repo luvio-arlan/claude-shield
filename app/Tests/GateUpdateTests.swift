@@ -2,6 +2,17 @@ import Foundation
 
 @main struct GateUpdateTests {
     static func main() throws {
+        func launch(_ ok: Bool, warning: Bool = false, tun: String = "192.0.2.2", region: String = "US") -> LaunchGuardContext {
+            LaunchGuardContext(currentIP: "192.0.2.2", lastLaunchIP: nil, expectedIP: ok ? "192.0.2.2" : "192.0.2.1",
+                               tunIP: tun, gateOK: ok, gateError: ok ? nil : "出口不一致", claudeLoc: region,
+                               purity: nil, ipChangedFromLast: false, purityBelowThreshold: warning, threshold: 78)
+        }
+        precondition(launch(true).allowsLaunch())
+        let warning = launch(true, warning: true)
+        precondition(!warning.allowsLaunch() && warning.allowsLaunch(ignoringWarnings: true))
+        let drift = launch(false)
+        precondition(!drift.allowsLaunch(ignoringWarnings: true) && drift.canAdoptExit)
+        precondition(!launch(false, tun: "无法连通").canAdoptExit && !launch(false, region: "XX").canAdoptExit)
         precondition(SpaceExitMeasurementModel.proxyPort(" 7890 ", excluding: 17897) == 7890)
         for invalid in ["", "0", "65536", "17897", "999999999999999999999999"] {
             precondition(SpaceExitMeasurementModel.proxyPort(invalid, excluding: 17897) == nil)

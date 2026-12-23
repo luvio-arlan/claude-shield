@@ -152,7 +152,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         viewModel.onShowLaunchGuard = { [weak self] context in
             guard let self = self else { return }
-            self.launchGuardController.show(context: context, viewModel: self.viewModel)
+            self.launchGuardController.show(context: context, viewModel: self.viewModel) { [weak self] in
+                guard let self else { return }
+                self.dashboardController.editProxyPort(viewModel: self.viewModel)
+            }
         }
 
         viewModel.onShowUsageAdvice = { [weak self] finding, userInitiated in

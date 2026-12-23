@@ -400,7 +400,7 @@ extension ShieldDashboardView {
     private func openSpaceEditor(_ mode: SpaceEditorMode) {
         confirmingDeleteProfileID.value = nil
         withAnimation(ShieldMotion.modalEase) {
-            spaceEditorMode.value = mode
+            nav.editorMode = mode
         }
     }
 
