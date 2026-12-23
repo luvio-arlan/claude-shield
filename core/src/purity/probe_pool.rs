@@ -1,8 +1,8 @@
 use crate::config::ShieldConfig;
 use crate::latency::ChannelRttTracker;
 use crate::probe::{
-    build_direct_v4_client, build_proxy_client, is_connection_fresh, probe_trace_channel,
-    probe_trace_channel_live, probe_trace_channel_with_provenance, sample_anthropic_api_live,
+    build_proxy_client, build_system_v4_client, gate_probe_with_clients, is_connection_fresh,
+    probe_trace_channel_live, sample_anthropic_api_live,
     split_primary_edge_probe, warmup_anthropic_api, ApiLatencyMetrics, ApiWarmupState,
     ChannelProbe, LiveTraceBudget, NetworkProbeResult,
 };
@@ -134,8 +134,8 @@ impl ProbePool {
         self.last_api_warm = None;
     }
 
-    fn rebuild_direct_client(&mut self) {
-        self.direct_v4 = build_direct_v4_client(6).ok();
+    fn rebuild_direct_client(&mut self, cfg: &ShieldConfig) {
+        self.direct_v4 = build_system_v4_client(cfg, 6).ok();
         self.last_tun_used = None;
     }
 
@@ -143,17 +143,19 @@ impl ProbePool {
         let port_changed = self.proxy_port != cfg.proxy_port;
         let ip_changed = !self.expected_ip.is_empty() && self.expected_ip != cfg.expected_ip;
         self.expected_ip.clone_from(&cfg.expected_ip);
-        if force_reset || port_changed || ip_changed || self.proxy_client.is_none() {
+        // A VPN can reconnect on a different utun without changing port or exit IP.
+        let route_changed = port_changed || ip_changed || cfg.proxy_port == 0;
+        if force_reset || route_changed || self.proxy_client.is_none() {
             self.rebuild_proxy_client(cfg);
-            if clear_trackers || port_changed || ip_changed {
+            if clear_trackers || route_changed {
                 self.cf_tracker.clear();
                 self.api_tracker.clear();
                 self.last_cf_rtt = None;
             }
         }
-        if force_reset || ip_changed || self.direct_v4.is_none() {
-            self.rebuild_direct_client();
-            if clear_trackers || ip_changed {
+        if force_reset || route_changed || self.direct_v4.is_none() {
+            self.rebuild_direct_client(cfg);
+            if clear_trackers || route_changed {
                 self.tun_tracker.clear();
                 self.last_tun_rtt = None;
             }
@@ -174,9 +176,9 @@ impl ProbePool {
                 claude_edge: ChannelProbe::unreachable(), api_latency: ApiLatencyMetrics::empty(),
             };
         }
-        let had_proxy_history = !reset_pool && self.last_cf_used.is_some();
-        let had_tun_history = !reset_pool && self.last_tun_used.is_some();
         self.ensure_clients(cfg, reset_pool, full_burst);
+        let had_proxy_history = self.last_cf_used.is_some();
+        let had_tun_history = self.last_tun_used.is_some();
         let now = Instant::now();
         let cf_fresh = is_connection_fresh(self.last_cf_used, now);
         let tun_fresh = is_connection_fresh(self.last_tun_used, now);
@@ -222,7 +224,7 @@ impl ProbePool {
             self.rebuild_proxy_client(cfg);
         }
         if rebuild_tun {
-            self.rebuild_direct_client();
+            self.rebuild_direct_client(cfg);
         }
         let retry_proxy = rebuild_proxy && had_proxy_history;
         let retry_tun = rebuild_tun && had_tun_history;
@@ -276,14 +278,13 @@ impl ProbePool {
 
         // Two-hop / split-egress residential confirmation: only after `1.1.1.1` proves a supported
         // overseas tunnel (`is_region_supported`), confirm the system route's actual Claude exit IP.
-        let target_claude_ip = proxy
-            .reachable
+        let target_claude_ip = (matched_edge && proxy.reachable)
             .then_some(proxy.ip.as_str())
             .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
         let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
         if crate::probe::should_confirm_split_egress_claude_on_route(&tun, target_claude_ip, has_tun) {
             if let Some(dc) = self.direct_v4.as_ref() {
-                let (confirmed, _) = probe_trace_channel_live(
+                let (confirmed, primary) = probe_trace_channel_live(
                     dc,
                     "https://claude.ai/cdn-cgi/trace",
                     tun_fresh,
@@ -293,7 +294,7 @@ impl ProbePool {
                     LiveTraceBudget::FRESH_RETRY,
                 )
                 .await;
-                tun = confirmed;
+                tun = split_primary_edge_probe(&confirmed, primary);
             }
         }
 
@@ -447,23 +448,7 @@ impl ProbePool {
         }
         self.ensure_clients(cfg, reset_pool, false);
         match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
-            (Some(pc), Some(dc)) => {
-                let ((proxy, matched_edge), mut tun) = tokio::join!(
-                    probe_trace_channel_with_provenance(pc, "https://claude.ai/cdn-cgi/trace", false),
-                    probe_trace_channel(dc, "https://1.1.1.1/cdn-cgi/trace", false)
-                );
-                let target_ip = proxy
-                    .reachable
-                    .then_some(proxy.ip.as_str())
-                    .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
-                let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
-                if crate::probe::should_confirm_split_egress_claude_on_route(&tun, target_ip, has_tun) {
-                    let confirmed = probe_trace_channel(dc, "https://claude.ai/cdn-cgi/trace", false).await;
-                    tun = confirmed;
-                }
-                let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
-                (proxy, tun, claude_edge)
-            }
+            (Some(pc), Some(dc)) => gate_probe_with_clients(cfg, pc, dc).await,
             _ => {
                 let err = ChannelProbe::unreachable();
                 (err.clone(), err.clone(), err)
@@ -533,6 +518,25 @@ mod tests {
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &good, &good));
         cfg.expected_ip = "未配置".to_string();
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &good, &good));
+    }
+
+    #[test]
+    fn vpn_cycles_and_mode_changes_discard_both_warm_routes() {
+        let mut cfg = ShieldConfig::from_home(PathBuf::from("/tmp/nonexistent-pool-vpn-test"));
+        cfg.proxy_port = 7897;
+        let mut pool = ProbePool::new(&cfg);
+        for port in [0, 0, 7897] {
+            let now = Instant::now();
+            pool.last_cf_used = Some(now);
+            pool.last_tun_used = Some(now);
+            pool.last_cf_rtt = Some((String::new(), now, 50));
+            pool.last_tun_rtt = Some((String::new(), now, 50));
+            cfg.proxy_port = port;
+            pool.ensure_clients(&cfg, false, false);
+            assert!(pool.last_cf_used.is_none() && pool.last_tun_used.is_none());
+            assert!(pool.last_cf_rtt.is_none() && pool.last_tun_rtt.is_none());
+        }
+        assert!(pool.proxy_client.is_some() && pool.direct_v4.is_some());
     }
 
     #[test]

@@ -90,6 +90,7 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
     }
     let now = crate::shield_events::now_ts();
     let previous = active_profile(cfg);
+    if previous.proxy_port == 0 { return outcome(false, "请在系统 VPN 客户端切换线路后重新核验", None, None); }
     let profile = previous.id.clone();
     let mut all = load_history(cfg);
     let history = all.get(&profile).cloned().unwrap_or_default();

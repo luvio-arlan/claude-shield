@@ -113,8 +113,18 @@ extension ShieldViewModel {
         )
     }
 
+    var launchCheckRevision: LaunchCheckRevision {
+        let active = profileStore?.activeProfile
+        return LaunchCheckRevision(profile: profileRevision, route: routeRevision,
+                                   expectedIP: active?.expected_ip, proxyPort: active?.proxy_port)
+    }
+
     func evaluateLaunchGuardContext() async -> LaunchGuardContext {
-        let cachedPurity = self.purity ?? RustCoreBridge.loadCachedPurity()
+        await evaluateLaunchGuardContext(ignoringWarnings: false)
+    }
+
+    func evaluateLaunchGuardContext(ignoringWarnings: Bool) async -> LaunchGuardContext {
+        let cachedPurity = self.purity
         let fallbackExpected = self.snapshot.expected_ip
 
         return await Task.detached(priority: .userInitiated) {
@@ -135,11 +145,10 @@ extension ShieldViewModel {
             let gateOK = gate?.ok ?? false
             let gateError = gate?.error ?? (gate == nil ? "无法调用 Rust 安全内核进行门禁校验。" : nil)
 
-            var purityReport = cachedPurity?.exit_ip == currentIP ? cachedPurity : nil
-            if purityReport == nil, currentIP != "无法连通",
-               let fresh = RustCoreBridge.fetchPurity(), fresh.exit_ip == currentIP {
-                purityReport = fresh
-            }
+            let purityReport = LaunchGuardContext.launchPurity(
+                currentIP: currentIP, cached: cachedPurity ?? RustCoreBridge.loadCachedPurity(),
+                ignoringWarnings: ignoringWarnings, fetch: { RustCoreBridge.fetchPurity() }
+            )
 
             let threshold = LaunchGuardContext.safePurityThreshold
             let ipChanged: Bool = {
@@ -158,7 +167,7 @@ extension ShieldViewModel {
                 currentIP: currentIP,
                 lastLaunchIP: lastIP,
                 expectedIP: expectedIP,
-                tunIP: tunIP,
+                tunIP: tunIP, edgeIP: gate?.claude_edge_ip,
                 gateOK: gateOK,
                 gateError: gateError,
                 claudeLoc: gate?.claude_loc ?? purityReport?.country_code,
@@ -170,7 +179,12 @@ extension ShieldViewModel {
         }.value
     }
 
+    var desktopLaunchReady: Bool {
+        !isMutatingProfile && !liveExit.adoptPending && !isSystemAsleep && !spaceTransitionActive && !MihomoNodeSwitcher.shared.isSwitching
+    }
+
     func launchClaudeSafe() {
+        guard desktopLaunchReady else { showToast("空间或网络正在变化，请稍后重新检测并启动"); return }
         // Only short-circuit to focusing an existing Desktop window when telemetry is fresh (<10s) and safe.
         let telemetryFresh = lastRefreshAt.map { Date().timeIntervalSince($0) < 10.0 } ?? false
         if telemetryFresh,
@@ -189,9 +203,14 @@ extension ShieldViewModel {
         isCheckingLaunch = true
         showToast("正在检测出口与纯净度…")
 
+        let revision = launchCheckRevision
         Task { @MainActor in
             let ctx = await evaluateLaunchGuardContext()
             self.isCheckingLaunch = false
+            guard self.desktopLaunchReady, revision == self.launchCheckRevision else {
+                self.showToast("当前空间或网络已变更，请重新检测并启动。")
+                return
+            }
 
             if let p = ctx.purity {
                 self.purity = p
@@ -209,16 +228,15 @@ extension ShieldViewModel {
     }
 
     func executeDesktopLaunch(verifiedIP: String?, completion: (@MainActor (String?) -> Void)? = nil) {
-        let wasAlreadyRunning = findRunningClaudeApp() != nil
-        if !wasAlreadyRunning {
-            onRequestClosePopover?()
-        }
-        maybePromptSystemURLRouterBeforeDesktopLaunch()
-        guard !isSystemAsleep, !spaceTransitionActive, !MihomoNodeSwitcher.shared.isSwitching else {
-            let message = "网络状态正在变化，请稍后重新检测并启动"
+        func rejectLaunch() {
+            let message = "空间或网络正在变化，请稍后重新检测并启动"
             if let completion { completion(message) } else { showToast(message) }
-            return
         }
+        guard desktopLaunchReady else { rejectLaunch(); return }
+        let revision = launchCheckRevision
+        if findRunningClaudeApp() == nil { onRequestClosePopover?() }
+        maybePromptSystemURLRouterBeforeDesktopLaunch()
+        guard desktopLaunchReady, revision == launchCheckRevision else { rejectLaunch(); return }
         if completion == nil { showToast("正在准备 Claude 桌面版…") }
 
         Task.detached(priority: .userInitiated) {

@@ -164,10 +164,19 @@ final class MihomoNodeSwitcher: ObservableObject {
             async let proxiesReq = request("/proxies")
             async let cfgJson = json("/configs")
             let (proxiesRes, cfgObj) = await (proxiesReq, cfgJson)
-            if let lp = Self.parseListenPort(cfgObj), liveListenPort != lp {
-                liveListenPort = lp
+            let listenPort = Self.parseListenPort(cfgObj)
+            if liveListenPort != listenPort { liveListenPort = listenPort }
+            // An unavailable controller must not leave the previous client's picker active.
+            @MainActor func clearSelectors() {
+                selectorGroups = []
+                groupNodes = [:]
+                groupCurrentNode = [:]
+                nodeMeta = [:]
+                detectedGroup = nil
             }
-            guard let (_, data) = proxiesRes else { return }
+            guard let (status, data) = proxiesRes, (200..<300).contains(status) else {
+                return clearSelectors()
+            }
             let parsed = await Task.detached(priority: .utility) { () -> ([String: MihomoNodeMeta], [String], [String: String], [String: [String]])? in
                 guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                       let proxies = root["proxies"] as? [String: [String: Any]] else { return nil }
@@ -187,7 +196,8 @@ final class MihomoNodeSwitcher: ObservableObject {
                 }
                 return (metaMap, groups, current, nodes)
             }.value
-            guard let (metaMap, groups, current, nodes) = parsed else { return }
+            guard let (metaMap, groups, current, nodes) = parsed else { return clearSelectors() }
+            if let detectedGroup, nodes[detectedGroup] == nil { self.detectedGroup = nil }
             if nodeMeta != metaMap { nodeMeta = metaMap }
             if selectorGroups != groups { selectorGroups = groups }
             if groupCurrentNode != current { groupCurrentNode = current }

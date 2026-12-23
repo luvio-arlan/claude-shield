@@ -3,7 +3,7 @@
 //! Eliminates the radar polling gap by running inside `gate-daemon` itself:
 //! - Reacts immediately to `utun` changes (`PF_ROUTE`), proxy backend exit (`EVFILT_PROC NOTE_EXIT`),
 //!   backend PID/socket/port rebuilds, and Clash/Mihomo `direct` / `DIRECT` switches;
-//! - Enforces a live exit-IP check strictly through `127.0.0.1:proxy_port` before any `gate_restore`;
+//! - Enforces a live exit-IP check through the selected proxy or bound VPN before any `gate_restore`;
 //! - Populates full forensic audit records (`gate-audit.jsonl`) off the 0ms data path.
 
 use crate::config::ShieldConfig;
@@ -77,6 +77,7 @@ impl GateVerifierConfig {
 
 #[derive(Debug, Clone)]
 pub struct VerifiedExit {
+    pub(crate) vpn_route: Option<crate::vpn::Route>,
     pub exit_ip: String,
     pub expected_ip: String,
     pub loc: Option<String>,
@@ -186,6 +187,7 @@ fn format_selected_node(state: &MihomoControlState, bound_group: Option<&str>) -
 /// Absence is expected for other proxy clients. A known controller failing
 /// mid-switch must never silently downgrade to verification without policy.
 fn bound_control_state(cfg: &ShieldConfig, ctl: Option<&Controller>, active: bool) -> Result<Option<MihomoControlState>, ()> {
+    if cfg.proxy_port == 0 { return Ok(None); }
     if ctl.is_none() && !crate::aegis_install::is_real_home(cfg) { return Ok(None); }
     let required = ctl.is_some() || mihomo_ctl::verge_socket_present(cfg) || mihomo_ctl::discover(cfg).is_some();
     if !required { return Ok(None); }
@@ -201,6 +203,7 @@ fn capture_backend_snapshot(
     mihomo_state: Option<&MihomoControlState>,
     bound_group: Option<&str>,
 ) -> (ProxyBackendInfo, Option<BackendListenerIdentity>) {
+    if upstream_port == 0 { return (port_only_backend(0, None), None); }
     let mut listener = find_tcp_listener_process(upstream_port);
     if listener.is_none() {
         if let Some(pid) = mihomo_state.and_then(|s| s.peer_pid) {
@@ -271,7 +274,7 @@ pub fn spawn_post_trip_audit(
                 let cfg = v_snap.fresh_config();
                 let expected = cfg.is_ip_configured().then_some(cfg.expected_ip.clone());
                 let bg = active_profile(&cfg).mihomo_group;
-                let m = bound_control_state(&cfg, v_snap.mihomo_override.as_ref(), false).ok().flatten();
+                let m = if upstream_port == 0 { None } else { bound_control_state(&cfg, v_snap.mihomo_override.as_ref(), false).ok().flatten() };
                 let b = capture_backend_snapshot(upstream_port, m.as_ref(), bg.as_deref()).0;
                 (expected, Some(b))
             })
@@ -295,7 +298,7 @@ pub fn spawn_post_trip_audit(
 }
 
 async fn tcp_port_reachable(port: u16) -> bool {
-    if port == 0 { return false; }
+    if port == 0 { return crate::vpn::interface().is_ok(); }
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     matches!(tokio::time::timeout(BACKEND_TCP_PROBE_TIMEOUT, TcpStream::connect(addr)).await, Ok(Ok(_)))
 }
@@ -367,7 +370,7 @@ async fn sample_supervisor_state(verifier: &Arc<GateVerifierConfig>, upstream_po
         let expected_ip = (cfg_snap.is_ip_configured() && cfg_snap.proxy_port == upstream_port)
             .then_some(cfg_snap.expected_ip.clone());
         let (utun, topology) = v_utun.snapshot_interfaces();
-        let state = bound_control_state(&cfg_snap, ctl_override.as_ref(), active_tunnels > 0);
+        let state = if upstream_port == 0 { Ok(None) } else { bound_control_state(&cfg_snap, ctl_override.as_ref(), active_tunnels > 0) };
         let control_failed = state.is_err();
         let m = state.ok().flatten();
         let (backend, listener) = capture_backend_snapshot(upstream_port, m.as_ref(), bg_snap.as_deref());
@@ -395,6 +398,7 @@ pub fn spawn_gate_supervisor(
         let pump = KernelEventPump::start(Arc::clone(&wake), vnode_paths);
 
         let mut baseline: Option<OpenBaseline> = None;
+        let mut cuts = rt.subscribe_cut();
         let mut sentinel = SentinelProbePool::new(rt.fast_control().1);
         let mut reverify_attempt: usize = 0;
 
@@ -402,9 +406,15 @@ pub fn spawn_gate_supervisor(
             if *shutdown_rx.borrow() { break; }
             let open_seq = rt.current_mode_seq();
             let (mode, upstream_port, _) = rt.fast_control();
-            if !mode.is_open() {
+            // A cut and verified reopen can coalesce into one wake. Never compare the new
+            // route against the previous generation's listener or controller.
+            if !mode.is_open() || cuts.has_changed().unwrap_or(true) {
+                cuts.borrow_and_update();
                 baseline = None;
+                sentinel.reset();
                 if let Some(ref p) = pump { p.watch_pid(None); }
+            }
+            if !mode.is_open() {
                 if wait_and_auto_reverify(&rt, &verifier, &mut sentinel, &wake, &mut signal_rx, &mut shutdown_rx, &mut reverify_attempt).await { break; }
                 continue;
             }
@@ -610,7 +620,7 @@ pub async fn apply_ipc_open(
         Some(seq)
     } else { None };
     match verify_before_ipc_open(rt, req.upstream_port, is_auto).await {
-        Ok(Some((seq, target_port, v, verified))) => match rt.try_open_checked_async(owned_seq.or(Some(seq)), refuse_paused, Some(target_port), req.telemetry_block_enabled).await {
+        Ok(Some((seq, target_port, v, verified))) => match rt.open_with_route(owned_seq.or(Some(seq)), refuse_paused, Some(target_port), req.telemetry_block_enabled, verified.vpn_route.clone()).await {
             Ok(true) => {
                 if !is_auto { rt.flap_guard().clear_cooldown(); }
                 let rt_c = Arc::clone(rt);
@@ -645,6 +655,9 @@ pub async fn verify_before_ipc_open(
     req_upstream_port: Option<u16>,
     is_auto: bool,
 ) -> Result<Option<(u64, u16, Arc<GateVerifierConfig>, VerifiedExit)>, String> {
+    if req_upstream_port.is_some_and(|p| !crate::vpn::valid_upstream(p, rt.gate_port())) {
+        return Err("无效上游端口".into());
+    }
     let Some(verifier) = rt.verifier() else {
         return Ok(None);
     };
@@ -665,10 +678,8 @@ pub async fn verify_before_ipc_open(
     let fresh_port = tokio::task::spawn_blocking(move || v_port.fresh_config().proxy_port)
         .await
         .unwrap_or(cur_up);
-    let target_port = req_upstream_port
-        .filter(|&p| p > 0 && p != rt.gate_port())
-        .or_else(|| (fresh_port > 0 && fresh_port != rt.gate_port()).then_some(fresh_port))
-        .unwrap_or(cur_up);
+    let target_port = req_upstream_port.unwrap_or(fresh_port);
+    if !crate::vpn::valid_upstream(target_port, rt.gate_port()) { return Err("无效上游端口".into()); }
     let start_seq = if mode.is_open() && target_port != cur_up {
         rt.cut_checked_with_observed(
             GateMode::FrozenSleep, Some("exit_verifying".into()), None, Some(start_seq), true, None,
@@ -681,7 +692,10 @@ pub async fn verify_before_ipc_open(
     let verify = verify_exit_for_restore_with_client(&verifier, target_port, None, reason.as_deref());
     // Bound the entire recovery inside the IPC deadline. A late result must not reopen the gate.
     match tokio::time::timeout(Duration::from_secs(6), verify).await
-        .map_err(|_| "出口核验超时，未恢复放行".to_string())? {
+        .unwrap_or_else(|_| Err(Box::new(ExitVerifyFailure {
+            reason: "network_unverified", observed_exit_ip: None, expected_ip: None,
+            backend: port_only_backend(target_port, None), message: "出口核验超时，未恢复放行".into(),
+        }))) {
         Ok(verified) => {
             if rt.current_mode_seq() != start_seq {
                 return Err("出口校验期间保护状态已变化，已中止恢复放行".to_string());
@@ -712,6 +726,15 @@ mod tests {
             peer_pid: None,
             direct_claude_connection: direct_conn,
         }
+    }
+
+    #[test]
+    fn vpn_backend_ignores_stale_controller() {
+        let mut stale = state("direct", &[], true);
+        stale.peer_pid = Some(std::process::id());
+        let (backend, listener) = capture_backend_snapshot(0, Some(&stale), None);
+        assert!(listener.is_none());
+        assert_eq!(backend, port_only_backend(0, None));
     }
 
     #[test]

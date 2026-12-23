@@ -1,5 +1,5 @@
 use crate::config::ShieldConfig;
-use crate::probe::{build_direct_v4_client, build_proxy_client, probe_trace_channel};
+use crate::probe::{build_proxy_client, build_system_v4_client, probe_primary_claude_trace, probe_trace_channel};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
@@ -9,6 +9,9 @@ use std::time::Duration;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetectResult {
     pub proxy_port: u16,
+    /// A loopback TCP listener is not evidence of a working HTTPS tunnel.
+    #[serde(default)]
+    pub proxy_port_open: bool,
     pub proxy_reachable: bool,
     pub exit_ip: String,
     pub tun_ip: String,
@@ -206,46 +209,35 @@ pub async fn open_ports_async(candidates: &[u16]) -> Vec<u16> {
     candidates.iter().copied().filter(|p| open.contains(p)).collect()
 }
 
-pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>) -> DetectResult {
-    let mut candidates: Vec<u16> = Vec::new();
-    let mihomo_port = crate::mihomo_ctl::runtime_config(cfg)
-        .and_then(|r| r.listen_port)
-        .filter(|&p| p != cfg.gate_port);
-    if let Some(p) = preferred_port {
-        candidates.push(p);
-    }
-    if let Some(mp) = mihomo_port {
-        if !candidates.contains(&mp) {
-            candidates.push(mp);
+fn proxy_candidates(preferred: Option<u16>, runtime: Option<u16>, configured: u16, gate: u16) -> Vec<u16> {
+    let mut candidates = Vec::new();
+    for port in preferred.into_iter().chain(runtime).chain([configured]).chain(COMMON_PROXY_PORTS.iter().copied()) {
+        if port != 0 && port != gate && !candidates.contains(&port) {
+            candidates.push(port);
         }
     }
-    if !candidates.contains(&cfg.proxy_port) {
-        candidates.push(cfg.proxy_port);
-    }
-    for &p in COMMON_PROXY_PORTS {
-        if !candidates.contains(&p) {
-            candidates.push(p);
-        }
-    }
+    candidates
+}
 
-    let open_ports = open_ports_async(&candidates).await;
-    let chosen_port = open_ports
-        .first()
-        .copied()
-        .unwrap_or_else(|| preferred_port.unwrap_or(cfg.proxy_port));
+pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>) -> DetectResult {
+    let mihomo_port = crate::mihomo_ctl::runtime_config(cfg).and_then(|r| r.listen_port);
+    let candidates = proxy_candidates(preferred_port, mihomo_port, cfg.proxy_port, cfg.gate_port);
+    let system_vpn = cfg!(target_os = "macos") && preferred_port.unwrap_or(cfg.proxy_port) == 0;
+    let open_ports = if system_vpn { Vec::new() } else { open_ports_async(&candidates).await };
+    let chosen_port = if system_vpn { 0 } else { open_ports.first().copied().unwrap_or(candidates[0]) };
 
     let mut probe_cfg = cfg.clone();
     probe_cfg.proxy_port = chosen_port;
     let (proxy_client, direct_client) = if crate::gate_supervisor::block_service_probe(&probe_cfg).await {
         (None, None)
     } else {
-        (build_proxy_client(&probe_cfg, 5).ok(), build_direct_v4_client(5).ok())
+        (build_proxy_client(&probe_cfg, 5).ok(), build_system_v4_client(&probe_cfg, 5).ok())
     };
 
     let (proxy_probe, mut tun_probe) = tokio::join!(
         async {
             match proxy_client.as_ref() {
-                Some(c) => probe_trace_channel(c, "https://claude.ai/cdn-cgi/trace", false).await,
+                Some(c) => probe_primary_claude_trace(c).await,
                 None => crate::probe::ChannelProbe::unreachable(),
             }
         },
@@ -263,14 +255,13 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
         has_tun,
     ) {
         if let Some(dc) = direct_client.as_ref() {
-            let confirmed = probe_trace_channel(dc, "https://claude.ai/cdn-cgi/trace", false).await;
-            tun_probe = confirmed;
+            tun_probe = probe_primary_claude_trace(dc).await;
         }
     }
 
     let exit_ip = if proxy_probe.reachable {
         proxy_probe.ip.clone()
-    } else if tun_probe.reachable {
+    } else if !system_vpn && tun_probe.reachable {
         tun_probe.ip.clone()
     } else {
         String::new()
@@ -323,6 +314,7 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
 
     DetectResult {
         proxy_port: chosen_port,
+        proxy_port_open: chosen_port != 0 && (!open_ports.is_empty() || proxy_probe.reachable),
         proxy_reachable: proxy_probe.reachable,
         exit_ip,
         tun_ip: tun_ip.clone(),
@@ -335,5 +327,19 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
         claude_app_hidden,
         claude_cli_path: find_real_claude_cli(&cfg.home_dir),
         already_configured: cfg.is_ip_configured(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn proxy_discovery_excludes_gate_and_preserves_mixed_port_priority() {
+        let ports = super::proxy_candidates(Some(7897), Some(7900), 7897, 7890);
+        assert_eq!(&ports[..2], &[7897, 7900]);
+        assert_eq!(ports.iter().filter(|&&p| p == 7897).count(), 1);
+        assert!(!ports.contains(&7890));
+        let ports = super::proxy_candidates(Some(7897), Some(7897), 0, 7897);
+        assert!(!ports.contains(&7897) && !ports.contains(&0));
+        assert_eq!(ports[0], 7890);
     }
 }

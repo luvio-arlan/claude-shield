@@ -1,6 +1,6 @@
 use crate::config::ShieldConfig;
 use crate::latency::{ChannelRttTracker, RECONNECT_SUSPECT_FLOOR_MS};
-use reqwest::{Client, Proxy};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
@@ -137,6 +137,8 @@ pub(crate) async fn read_bounded_text(resp: reqwest::Response, max_bytes: usize)
 
 fn configure_h2_client(builder: reqwest::ClientBuilder, timeout_secs: u64) -> Result<Client, reqwest::Error> {
     builder
+        // Keep the selected destination fixed, including for IP-only direct canaries.
+        .redirect(reqwest::redirect::Policy::none())
         .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
         .user_agent(UA)
         .timeout(Duration::from_secs(timeout_secs))
@@ -152,8 +154,17 @@ fn configure_h2_client(builder: reqwest::ClientBuilder, timeout_secs: u64) -> Re
         .build()
 }
 
-pub fn build_proxy_client(cfg: &ShieldConfig, timeout_secs: u64) -> Result<Client, reqwest::Error> {
-    configure_h2_client(Client::builder().proxy(Proxy::all(cfg.proxy_http_url())?), timeout_secs)
+pub fn build_proxy_client(cfg: &ShieldConfig, timeout_secs: u64) -> Result<Client, String> {
+    configure_h2_client(crate::vpn::client(cfg.proxy_port)?, timeout_secs).map_err(|e| e.to_string())
+}
+
+/// Keep the system canary independent, but never let it escape a selected VPN.
+pub(crate) fn build_system_v4_client(cfg: &ShieldConfig, timeout_secs: u64) -> Result<Client, String> {
+    if cfg.proxy_port == 0 {
+        build_proxy_client(cfg, timeout_secs)
+    } else {
+        build_direct_v4_client(timeout_secs).map_err(|e| e.to_string())
+    }
 }
 
 pub fn build_direct_v4_client(timeout_secs: u64) -> Result<Client, reqwest::Error> {
@@ -312,17 +323,15 @@ async fn fetch_trace_body(
     }
     let send_cap = live_trace_attempt_timeout(rem, attempt_cap);
     let t0 = Instant::now();
-    let resp = tokio::time::timeout(send_cap, client.get(url).send()).await.ok()?.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let rem_body = deadline.saturating_duration_since(Instant::now());
-    let body = tokio::time::timeout(
-        live_trace_attempt_timeout(rem_body, attempt_cap).max(Duration::from_millis(300)),
-        read_bounded_text(resp, MAX_TRACE_BODY_BYTES),
-    )
-    .await
-    .ok()??;
+    // Headers and body share one attempt budget so a stalled body cannot starve fallback.
+    let body = tokio::time::timeout(send_cap, async {
+        let resp = client.get(url).send().await.ok()?;
+        // A redirect to a different trace endpoint cannot verify the requested edge.
+        if !resp.status().is_success() || resp.url().as_str() != url {
+            return None;
+        }
+        read_bounded_text(resp, MAX_TRACE_BODY_BYTES).await
+    }).await.ok()??;
     Some((body, t0.elapsed().as_millis().max(1) as u64))
 }
 
@@ -657,32 +666,43 @@ pub(crate) fn split_primary_edge_probe(proxy: &ChannelProbe, matched_primary: bo
     if matched_primary { proxy.clone() } else { ChannelProbe::unreachable() }
 }
 
+/// A reachable fallback domain does not confirm the primary service route.
+pub(crate) async fn probe_primary_claude_trace(client: &Client) -> ChannelProbe {
+    let (trace, primary) = probe_trace_channel_with_provenance(
+        client, "https://claude.ai/cdn-cgi/trace", false,
+    ).await;
+    split_primary_edge_probe(&trace, primary)
+}
+
+pub(crate) async fn gate_probe_with_clients(
+    cfg: &ShieldConfig,
+    pc: &Client,
+    dc: &Client,
+) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
+    let ((proxy, matched_edge), mut tun) = tokio::join!(
+        probe_trace_channel_with_provenance(pc, "https://claude.ai/cdn-cgi/trace", false),
+        probe_trace_channel(dc, "https://1.1.1.1/cdn-cgi/trace", false)
+    );
+    let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
+    let target_ip = claude_edge.reachable.then_some(claude_edge.ip.as_str())
+        .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
+    let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
+    if should_confirm_split_egress_claude_on_route(&tun, target_ip, has_tun) {
+        tun = probe_primary_claude_trace(dc).await;
+    }
+    (proxy, tun, claude_edge)
+}
+
 pub async fn quick_gate_probe(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
     if crate::gate_supervisor::block_service_probe(cfg).await {
         let err = ChannelProbe::unreachable();
         return (err.clone(), err.clone(), err);
     }
     let proxy_client = build_proxy_client(cfg, 5);
-    let direct_client = build_direct_v4_client(5);
+    let direct_client = build_system_v4_client(cfg, 5);
 
     match (proxy_client, direct_client) {
-        (Ok(pc), Ok(dc)) => {
-            let ((proxy, matched_edge), mut tun) = tokio::join!(
-                probe_trace_channel_with_provenance(&pc, "https://claude.ai/cdn-cgi/trace", false),
-                probe_trace_channel(&dc, "https://1.1.1.1/cdn-cgi/trace", false)
-            );
-            let target_ip = proxy
-                .reachable
-                .then_some(proxy.ip.as_str())
-                .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
-            let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
-            if should_confirm_split_egress_claude_on_route(&tun, target_ip, has_tun) {
-                let confirmed = probe_trace_channel(&dc, "https://claude.ai/cdn-cgi/trace", false).await;
-                tun = confirmed;
-            }
-            let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
-            (proxy, tun, claude_edge)
-        }
+        (Ok(pc), Ok(dc)) => gate_probe_with_clients(cfg, &pc, &dc).await,
         _ => {
             let err = ChannelProbe::unreachable();
             (err.clone(), err.clone(), err)
@@ -711,85 +731,5 @@ pub async fn light_telemetry_probe(cfg: &ShieldConfig) -> NetworkProbeResult {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{is_connection_fresh, is_valid_ip_str, parse_cf_trace, ChannelProbe, WARM_CONN_TTL};
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn connection_freshness_expires_after_warm_ttl() {
-        let t0 = Instant::now();
-        assert!(!is_connection_fresh(None, t0));
-        assert!(is_connection_fresh(Some(t0), t0 + Duration::from_secs(15)));
-        assert!(!is_connection_fresh(Some(t0), t0 + WARM_CONN_TTL));
-    }
-
-    #[test]
-    fn parse_cf_trace_extracts_fields_and_validates_ip() {
-        let trace = parse_cf_trace(
-            "ip=45.77.12.34\ncolo=LAX\nloc=US\ntls=TLSv1.3\nhttp=http/2\nwarp=off\n",
-        );
-        assert_eq!(trace.ip, "45.77.12.34");
-        assert_eq!(trace.colo.as_deref(), Some("LAX"));
-        assert_eq!(trace.loc.as_deref(), Some("US"));
-        assert_eq!(trace.tls.as_deref(), Some("TLSv1.3"));
-        assert_eq!(trace.http.as_deref(), Some("http/2"));
-        assert_eq!(trace.warp.as_deref(), Some("off"));
-        assert!(is_valid_ip_str(&trace.ip));
-        assert!(is_valid_ip_str("2001:db8::1"));
-        assert!(!is_valid_ip_str("45.77.12.34/bad"));
-        assert!(!is_valid_ip_str("<html>error</html>"));
-        assert_eq!(ChannelProbe::unreachable().ip, "无法连通");
-    }
-
-    #[test]
-    fn live_trace_budgets_prevent_keepalive_and_single_attempt_starvation() {
-        assert!(super::HTTP2_KEEPALIVE_TIMEOUT < super::LIVE_TRACE_ATTEMPT_BUDGET);
-        assert!(super::LIVE_TRACE_ATTEMPT_BUDGET * 2 <= super::LIVE_TRACE_TOTAL_BUDGET);
-        assert_eq!(
-            super::live_trace_attempt_timeout(super::LIVE_TRACE_TOTAL_BUDGET, super::LIVE_TRACE_ATTEMPT_BUDGET),
-            super::LIVE_TRACE_ATTEMPT_BUDGET
-        );
-        assert_eq!(
-            super::live_trace_attempt_timeout(Duration::from_millis(500), super::LIVE_TRACE_ATTEMPT_BUDGET),
-            Duration::from_millis(500)
-        );
-        for primary in ["https://claude.ai/cdn-cgi/trace", "https://1.1.1.1/cdn-cgi/trace"] {
-            let cands = super::trace_url_candidates(primary);
-            assert!(cands.iter().all(|u| !u.contains("www.cloudflare.com") && !u.contains("ipify") && !u.contains("ifconfig")));
-        }
-        assert_eq!(
-            super::trace_url_candidates("https://1.1.1.1/cdn-cgi/trace"),
-            ["https://1.1.1.1/cdn-cgi/trace", "https://1.0.0.1/cdn-cgi/trace"]
-        );
-        assert_eq!(
-            super::trace_url_candidates("https://claude.ai/cdn-cgi/trace"),
-            ["https://claude.ai/cdn-cgi/trace", "https://claude.com/cdn-cgi/trace"]
-        );
-        let cn_leak = ChannelProbe { ip: "114.114.114.114".into(), latency_ms: Some(12), colo: Some("SHA".into()), loc: Some("CN".into()), tls: None, http: None, warp: None, reachable: true };
-        assert!(!super::should_confirm_split_egress_claude(&cn_leak, Some("198.51.100.1")), "banned direct region must never touch claude.ai");
-        let split_us = ChannelProbe { ip: "198.51.100.2".into(), loc: Some("US".into()), ..cn_leak };
-        assert!(super::should_confirm_split_egress_claude(&split_us, Some("198.51.100.1")));
-        assert!(!super::should_confirm_split_egress_claude(&split_us, Some("198.51.100.2")));
-    }
-
-    #[test]
-    fn fallback_trace_answer_never_spoofs_claude_edge_probe() {
-        let fallback_proxy = ChannelProbe {
-            ip: "45.77.12.34".into(),
-            latency_ms: Some(42),
-            colo: Some("LAX".into()),
-            loc: Some("US".into()),
-            tls: Some("TLSv1.3".into()),
-            http: Some("http/2".into()),
-            warp: Some("off".into()),
-            reachable: true,
-        };
-        let verified_edge = super::split_primary_edge_probe(&fallback_proxy, true);
-        assert!(verified_edge.reachable);
-        assert_eq!(verified_edge.ip, "45.77.12.34");
-
-        let unverified_edge = super::split_primary_edge_probe(&fallback_proxy, false);
-        assert!(!unverified_edge.reachable);
-        assert_eq!(unverified_edge.ip, "无法连通");
-    }
-}
+#[path = "probe_tests.rs"]
+mod probe_tests;

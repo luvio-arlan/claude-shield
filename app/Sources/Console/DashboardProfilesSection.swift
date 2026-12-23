@@ -117,7 +117,7 @@ extension ShieldDashboardView {
                             Text("·")
                                 .foregroundColor(subtleLabelColor)
 
-                            Text(":\(String(prof.proxy_port))")
+                            Text(prof.proxy_port == 0 ? "系统 VPN" : ":\(String(prof.proxy_port))")
                                 .font(ShieldType.monoCaption)
                                 .foregroundColor(subtleLabelColor)
                                 .lineLimit(1)

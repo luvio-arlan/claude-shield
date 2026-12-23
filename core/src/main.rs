@@ -1,3 +1,6 @@
+#[path = "sys/cli_args.rs"]
+mod cli_args;
+use cli_args::{arg_value, upstream_arg};
 use claude_shield_core::aegis::{
     aegis_status, handle_oauth_url, is_direct_oauth_url_arg, open_in_aegis, set_oauth_takeover,
     sync_verified_exit_lease_from_gate, AegisLaunchOutcome,
@@ -62,12 +65,10 @@ async fn main() {
         "pf-guard" => {
             let action = args.get(2).map(|s| s.as_str()).unwrap_or("status");
             let mut pf_cfg = cfg.clone();
-            if let Some(p) = arg_value(&args, "--port").and_then(|s| s.parse::<u16>().ok()) {
-                if p > 0 {
-                    pf_cfg.proxy_port = p;
-                    if pf_cfg.gate_port == p {
-                        pf_cfg.gate_port = if p == 17897 { 17898 } else { 17897 };
-                    }
+            if let Some(p) = upstream_arg(&args) {
+                pf_cfg.proxy_port = p;
+                if pf_cfg.gate_port == p {
+                    pf_cfg.gate_port = if p == 17897 { 17898 } else { 17897 };
                 }
             }
             cmd_pf_guard(&pf_cfg, action, json_mode);
@@ -151,7 +152,7 @@ async fn main() {
             cmd_launch_desktop(&cfg, force).await;
         }
         "detect" => {
-            let preferred_port = arg_value(&args, "--port").and_then(|s| s.parse::<u16>().ok());
+            let preferred_port = upstream_arg(&args);
             let res = detect_environment(&cfg, preferred_port).await;
             if json_mode {
                 println!("{}", serde_json::to_string(&res).unwrap_or_default());
@@ -170,9 +171,7 @@ async fn main() {
         }
         "setup" => {
             let ip = arg_value(&args, "--ip").unwrap_or_else(|| cfg.expected_ip.clone());
-            let port = arg_value(&args, "--port")
-                .and_then(|s| s.parse::<u16>().ok())
-                .unwrap_or(cfg.proxy_port);
+            let port = upstream_arg(&args).unwrap_or(cfg.proxy_port);
             let tz = arg_value(&args, "--tz").unwrap_or_else(|| cfg.target_tz.clone());
             let hide_original = !args.iter().any(|a| a == "--no-hide");
             let enable_autostart = !args.iter().any(|a| a == "--no-autostart");
@@ -291,10 +290,6 @@ async fn main() {
             println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|purify|profile|patrol|usage-guard|hide-original|detect|setup|uninstall|exec-cli|run|launch-desktop|--version> [--json]");
         }
     }
-}
-
-fn arg_value(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].to_owned())
 }
 
 fn cmd_gate_control(cfg: &ShieldConfig, action: &str, reason: Option<&str>, json_mode: bool) {

@@ -398,10 +398,16 @@ pub extern "C" fn claude_shield_patrol_json(notify: bool, auto_kill: bool) -> *m
     ffi_catch_ptr(|| send_engine_job_json(|reply| EngineJob::Patrol { notify, auto_kill, reply }))
 }
 
+/// -1 requests automatic detection; 0 explicitly selects the macOS system VPN.
 #[no_mangle]
 pub extern "C" fn claude_shield_detect_json(preferred_port: i32) -> *mut c_char {
     ffi_catch_ptr(|| {
-        let port_opt = (1..=65535).contains(&preferred_port).then_some(preferred_port as u16);
+        let port_opt = match preferred_port {
+            -1 => None,
+            0 if cfg!(target_os = "macos") => Some(0),
+            1..=65535 => Some(preferred_port as u16),
+            _ => return ptr::null_mut(),
+        };
         send_engine_job_json(|reply| EngineJob::Detect { preferred_port: port_opt, reply })
     })
 }

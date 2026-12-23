@@ -74,9 +74,9 @@ final class CoreWorkerClient: @unchecked Sendable {
     }
 
     func detectEnvironment(port: Int?) -> DetectResultModel? {
-        // The port comes straight from a text field: `Int32(_:)` traps on huge values, so pass
-        // only a real TCP port (0 = "scan the usual ports").
-        let portArg = port.flatMap { (1...65535).contains($0) ? Int32($0) : nil } ?? 0
+        // -1 discovers ports; only an explicit zero requests the system tunnel.
+        if let port, !(0...65535).contains(port) { return nil }
+        guard let portArg = Int32(exactly: port ?? -1) else { return nil }
         return decodeFFI(claude_shield_detect_json(portArg), as: DetectResultModel.self)
     }
 
@@ -192,7 +192,7 @@ final class CoreWorkerClient: @unchecked Sendable {
         targetTZ: String,
         binding: (group: String, node: String)? = nil
     ) -> ProfileActionOutcomeModel? {
-        let port = UInt16(clamping: proxyPort)
+        guard let port = UInt16(exactly: proxyPort) else { return nil }
         func withOpt<R>(_ v: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
             guard let v else { return body(nil) }
             return v.withCString { body($0) }

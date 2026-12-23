@@ -70,6 +70,7 @@ pub struct GateRuntime {
     watchers: AtomicUsize,
     audit_log: Mutex<VecDeque<RawAuditEntry>>,
     audit_ring: Arc<crate::gate_audit::GateAuditRing>,
+    vpn_route: RwLock<Option<crate::vpn::Route>>,
     verifier: RwLock<Option<Arc<crate::gate_supervisor::GateVerifierConfig>>>,
     peer_lookup_sem: Arc<Semaphore>,
     pre_connect_lock: tokio::sync::Mutex<()>,
@@ -90,6 +91,7 @@ impl GateRuntime {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (GateMode::FrozenSleep, Some("boot_unverified".to_string())),
             Err(_) => (GateMode::TrippedDrift, Some("state_corrupt".to_string())),
         };
+        let (mode, reason) = if cfg.proxy_port == 0 && mode.is_open() { (GateMode::FrozenSleep, Some("exit_verifying".into())) } else { (mode, reason) };
         Self::new_with_state(cfg.gate_port, cfg.proxy_port, cfg.gate_block_telemetry, mode, reason, Some(state_path))
     }
 
@@ -127,6 +129,7 @@ impl GateRuntime {
             watchers: AtomicUsize::new(0),
             audit_log: Mutex::new(VecDeque::with_capacity(MAX_AUDIT_ENTRIES)),
             audit_ring: Arc::new(crate::gate_audit::GateAuditRing::new()),
+            vpn_route: RwLock::new(None),
             verifier: RwLock::new(None),
             peer_lookup_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_PEER_LOOKUPS)),
             pre_connect_lock: tokio::sync::Mutex::new(()),
@@ -222,7 +225,7 @@ impl GateRuntime {
     pub fn reload_policy(&self, upstream_port: Option<u16>, telemetry_block: Option<bool>) {
         let gate_port = self.gate_port;
         let _ = self.update_ctrl(|mode, cur_up, cur_tb| {
-            let next_up = upstream_port.filter(|&p| p > 0 && p != gate_port).unwrap_or(cur_up);
+            let next_up = upstream_port.filter(|&p| crate::vpn::valid_upstream(p, gate_port)).unwrap_or(cur_up);
             (mode, next_up, telemetry_block.unwrap_or(cur_tb))
         });
     }
@@ -270,41 +273,6 @@ impl GateRuntime {
 
     pub async fn try_open_auto_async(&self, upstream_port: Option<u16>, telemetry_block: Option<bool>) -> std::io::Result<bool> {
         self.try_open_checked_async(None, true, upstream_port, telemetry_block).await
-    }
-
-    pub(crate) async fn try_open_checked_async(
-        &self,
-        expected_seq: Option<u64>,
-        refuse_paused: bool,
-        upstream_port: Option<u16>,
-        telemetry_block: Option<bool>,
-    ) -> std::io::Result<bool> {
-        let (seq, rx) = {
-            let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
-            if *self.shutdown_tx.borrow() || expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
-                || (refuse_paused && self.fast_control().0 == GateMode::Paused)
-            { return Ok(false); }
-            let seq = self.mode_seq.fetch_add(1, Ordering::AcqRel) + 1;
-            let rx = self.mode_state_path.as_ref().map(|path| {
-                let bytes = format_mode_state_line(&crate::pf_guard::current_boot_session_uuid(), GateMode::Open, None).into_bytes();
-                ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, false)
-            });
-            (seq, rx)
-        };
-        if let Some(rx) = rx { rx.await.map_err(std::io::Error::other)??; }
-        let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
-        if self.mode_seq.load(Ordering::Acquire) != seq || (refuse_paused && self.fast_control().0 == GateMode::Paused) {
-            return Ok(false);
-        }
-        self.reload_policy(upstream_port, telemetry_block);
-        let prev = self.update_ctrl(|_, up, tb| (GateMode::Open, up, tb));
-        if let Ok(mut g) = self.reason.write() { *g = None; }
-        if let Ok(mut g) = self.observed_exit_ip.write() { *g = None; }
-        self.anomaly.reset();
-        crate::shield_events::record_gate_transition(prev.is_open(), true, None);
-        self.event_notify.notify_one();
-        self.bump_signal();
-        Ok(true)
     }
 
     pub(crate) fn event_notify(&self) -> Arc<Notify> { Arc::clone(&self.event_notify) }
@@ -506,7 +474,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
         let dial_res = tokio::select! {
             biased;
             _ = cut_rx.changed() => None,
-            r = dial_upstream_connect(upstream_port, &host, port) => Some(r),
+            r = rt.connect_selected(upstream_port, &host, port) => Some(r),
         };
         match dial_res {
             None => {
@@ -551,6 +519,7 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             }
         }
     } else {
+        if upstream_port == 0 { return write_error_reply(&mut client, b"HTTP/1.1 403 HTTPS Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await; }
         let Some(body_len) = http_request_body_len(&head_str) else {
             rt.record_audit(&host, port, "HTTP", "blocked_invalid");
             write_error_reply(&mut client, b"HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
@@ -649,7 +618,7 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
     let dial_res = tokio::select! {
         biased;
         _ = cut_rx.changed() => None,
-        r = dial_upstream_connect(upstream_port, &host, port) => Some(r),
+        r = rt.connect_selected(upstream_port, &host, port) => Some(r),
     };
     match dial_res {
         None => {

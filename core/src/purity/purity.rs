@@ -1,6 +1,6 @@
 use crate::config::ShieldConfig;
 use crate::probe::{
-    build_direct_v4_client, build_direct_v6_client, build_proxy_client, is_valid_ip_str,
+    build_system_v4_client, build_direct_v6_client, probe_primary_claude_trace, build_proxy_client, is_valid_ip_str,
     parse_cf_trace, probe_trace_channel,
 };
 use crate::purity_intel::{
@@ -179,8 +179,17 @@ async fn probe_ipv6_ipify(client: &Client) -> Option<String> {
     }
 }
 
-async fn probe_ipv6_leak() -> (bool, Option<String>) {
-    let client = match build_direct_v6_client(2) {
+async fn probe_ipv6_leak(vpn: bool) -> (bool, Option<String>) {
+    let built = if vpn {
+        let Ok(name) = crate::vpn::interface() else { return (false, None) };
+        #[cfg(target_os = "macos")]
+        let builder = Client::builder().no_proxy().interface(&name);
+        #[cfg(not(target_os = "macos"))]
+        let builder = { let _ = name; Client::builder().no_proxy() };
+        builder.local_address(std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED))
+            .redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(2)).build()
+    } else { build_direct_v6_client(2) };
+    let client = match built {
         Ok(c) => c,
         Err(_) => return (false, None),
     };
@@ -203,7 +212,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         Ok(c) => c,
         Err(_) => return fallback_error_report(cfg, checked_at),
     };
-    let dc = match build_direct_v4_client(8) {
+    let dc = match build_system_v4_client(cfg, 8) {
         Ok(c) => c,
         Err(_) => return fallback_error_report(cfg, checked_at),
     };
@@ -215,9 +224,9 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let mut ippure_fut = Some(tokio::spawn(async move { fetch_json_guarded(&pc_bg, "https://my.ippure.com/v1/info", Some("ippure")).await }));
     let edns_proxy_fut = tokio::spawn(async move { probe_edns(&pc_edns, 0).await });
     let edns_tun_fut = tokio::spawn(async move { probe_edns(&dc_bg2, 120).await });
-    let ipv6_fut = tokio::spawn(probe_ipv6_leak());
+    let ipv6_fut = tokio::spawn(probe_ipv6_leak(cfg.proxy_port == 0));
 
-    let mut claude_trace = probe_trace_channel(&pc, "https://claude.ai/cdn-cgi/trace", false).await;
+    let mut claude_trace = probe_primary_claude_trace(&pc).await;
     let mut tun_trace_opt: Option<crate::probe::ChannelProbe> = None;
     let mut claude_early_retried = false;
 
@@ -240,7 +249,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         // retry Claude edge once with a fresh proxy client before judging or fetching Phase 2 intel.
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
         let pc_retry = build_proxy_client(cfg, 6).unwrap_or_else(|_| pc.clone());
-        let r_claude = probe_trace_channel(&pc_retry, "https://claude.ai/cdn-cgi/trace", false).await;
+        let r_claude = probe_primary_claude_trace(&pc_retry).await;
         claude_early_retried = true;
         if r_claude.reachable {
             claude_trace = r_claude;
@@ -311,7 +320,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let ippure_missing_for_retry = ippure_val.is_none() && !ippure_split_egress;
     if needs_partial_recovery(tun_trace.reachable, claude_colo_ok, &dns_proxy, &dns_tun, ippure_missing_for_retry) {
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-        let dc_retry = build_direct_v4_client(6).unwrap_or_else(|_| dc.clone());
+        let dc_retry = build_system_v4_client(cfg, 6).unwrap_or_else(|_| dc.clone());
         let retry_tun_needed = !tun_trace.reachable;
         let retry_claude_needed = !claude_colo_ok;
         let retry_dns_p_needed = !dns_proxy.leaked && dns_proxy.geo.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
@@ -320,7 +329,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
 
         let (r_tun, r_claude, r_dns_p, r_dns_t, r_ippure) = tokio::join!(
             async { if retry_tun_needed { Some(probe_trace_channel(&dc_retry, "https://1.1.1.1/cdn-cgi/trace", false).await) } else { None } },
-            async { if retry_claude_needed { Some(probe_trace_channel(&pc, "https://claude.ai/cdn-cgi/trace", false).await) } else { None } },
+            async { if retry_claude_needed { Some(probe_primary_claude_trace(&pc).await) } else { None } },
             async { if retry_dns_p_needed { Some(probe_edns(&pc, 0).await) } else { None } },
             async { if retry_dns_t_needed { Some(probe_edns(&dc_retry, 100).await) } else { None } },
             async { if retry_ippure_needed { fetch_json_guarded(&pc, "https://my.ippure.com/v1/info", Some("ippure")).await } else { None } }
@@ -348,7 +357,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         Some(exit_ip.as_str()),
         has_tun,
     ) {
-        let confirmed = probe_trace_channel(&dc, "https://claude.ai/cdn-cgi/trace", false).await;
+        let confirmed = probe_primary_claude_trace(&dc).await;
         tun_trace = confirmed;
     }
     let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipquery_val) =
@@ -566,7 +575,7 @@ fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> PurityReport
         factors: vec![RiskFactor {
             severity: "critical".to_string(),
             title: "无法连通本地代理".to_string(),
-            detail: format!("请检查代理服务 127.0.0.1:{} 与 TUN 模式是否运行", cfg.proxy_port),
+            detail: if cfg.proxy_port == 0 { crate::vpn::UNAVAILABLE.into() } else { format!("请检查代理服务 127.0.0.1:{} 与 TUN 模式是否运行", cfg.proxy_port) },
             penalty: -100,
         }],
     }

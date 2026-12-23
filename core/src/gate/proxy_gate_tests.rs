@@ -136,6 +136,49 @@ pub(crate) mod suite {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn vpn_requires_a_verified_route_before_forwarding() {
+        let rt = GateRuntime::new(17897, 7897, true);
+        assert!(!rt.try_open_auto_async(Some(0), None).await.unwrap());
+        assert_eq!(rt.fast_control().1, 7897);
+        assert!(rt.connect_selected(0, "example.invalid", 443).await.is_err());
+        let stale = [("utun999999".to_owned(), vec![Ipv4Addr::LOCALHOST])].into_iter().collect();
+        assert!(crate::vpn::dial("example.invalid", 443, Duration::from_secs(1), stale).await.is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn vpn_ipc_reload_keeps_zero_and_cuts_old_listener() {
+        let (_, rt, srv, socket) = spawn_gate_with_socket("vpn-reload").await;
+        let old = rt.current_mode_seq();
+        let response = tokio::task::spawn_blocking(move || {
+            crate::gate_ipc::ipc_roundtrip(&socket, &GateControlRequest {
+                cmd: "reload".into(), reason: None, upstream_port: Some(0),
+                telemetry_block_enabled: Some(true), observed_exit_ip: None,
+            }).unwrap()
+        }).await.unwrap();
+        assert!(response.ok);
+        assert_eq!(response.status.upstream_port, 0);
+        assert_ne!(response.status.mode, "open");
+        assert!(!rt.try_open_checked_async(Some(old), true, None, None).await.unwrap());
+        rt.trigger_shutdown();
+        srv.await.unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn vpn_restore_rejects_stale_loopback_before_probing() {
+        let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-vpn-{}", std::process::id())));
+        let cfg = ShieldConfig::from_home(dir.to_path_buf());
+        std::fs::create_dir_all(&cfg.config_dir).unwrap();
+        std::fs::write(cfg.config_dir.join("proxy_port"), "0").unwrap();
+        let verifier = crate::gate_supervisor::GateVerifierConfig::live(cfg);
+        assert_eq!(verifier.fresh_config().proxy_port, 0);
+        let failure = crate::gate_supervisor::verify_exit_for_restore(&verifier, 7897).await.err().unwrap();
+        assert_eq!(failure.reason, "network_unverified");
+    }
+
     #[tokio::test]
     async fn rapid_switch_reload_closes_before_rebinding_and_invalidates_inflight_open() {
         let (_, rt, srv, socket) = spawn_gate_with_socket("reload").await;

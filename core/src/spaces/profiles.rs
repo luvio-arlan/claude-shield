@@ -309,6 +309,12 @@ pub fn load_profiles_strict(cfg: &ShieldConfig) -> Result<ProfileStoreSnapshot, 
             active.target_tz = cfg.target_tz.clone();
         }
     }
+    for profile in &mut store.profiles {
+        if profile.proxy_port == 0 {
+            profile.mihomo_group = None;
+            profile.mihomo_node = None;
+        }
+    }
     Ok(store)
 }
 
@@ -356,6 +362,10 @@ pub fn sync_primary_on_setup(
     {
         active.expected_ip = expected_ip.to_string();
         active.proxy_port = proxy_port;
+        if proxy_port == 0 {
+            active.mihomo_group = None;
+            active.mihomo_node = None;
+        }
         active.target_tz = target_tz.to_string();
         if let Some(name) = clean_name {
             active.name = name;
@@ -365,6 +375,16 @@ pub fn sync_primary_on_setup(
     ShieldConfig::invalidate_cache();
     crate::exit_lease::invalidate_verified_exit_lease(cfg);
     ok
+}
+
+fn validate_profile_port(cfg: &ShieldConfig, port: u16) -> Result<(), String> {
+    if port == 0 && (!cfg!(target_os = "macos") || !cfg.gate_enabled) {
+        return Err("系统 VPN 模式仅支持启用保护闸门的 macOS".into());
+    }
+    if cfg.gate_enabled && port == cfg.gate_port {
+        return Err(format!("本地代理端口不能与 0ms 保护闸门端口（{}）相同", cfg.gate_port));
+    }
+    Ok(())
 }
 
 pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileActionOutcome {
@@ -400,12 +420,8 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
             }
         }
     };
-    if input.proxy_port == 0 || (cfg.gate_enabled && input.proxy_port == cfg.gate_port) {
-        return ProfileActionOutcome {
-            ok: false,
-            message: format!("本地代理端口不能为 0 或与 0ms 保护闸门端口（{}）相同", cfg.gate_port),
-            store,
-        };
+    if let Err(message) = validate_profile_port(cfg, input.proxy_port) {
+        return ProfileActionOutcome { ok: false, message, store };
     }
     let color = sanitize_color(&input.color);
 
@@ -425,7 +441,11 @@ pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileA
             .collect();
         if peers.is_empty() { None } else { Some(peers.join("、")) }
     };
-    let clean_binding = |v: &Option<String>| v.as_ref().map(|s| s.trim().chars().take(128).collect::<String>());
+    // None preserves an existing selector; an empty string explicitly clears it.
+    let clean_binding = |v: &Option<String>| {
+        if input.proxy_port == 0 { return Some(String::new()); }
+        v.as_ref().map(|s| s.trim().chars().take(128).collect::<String>())
+    };
     let (new_group, new_node) = (clean_binding(&input.mihomo_group), clean_binding(&input.mihomo_node));
 
     let (is_update, saved_profile, ip_changed, network_changed, binding_changed) = if let Some(ref existing_id) = target_id {
@@ -552,6 +572,9 @@ fn switch_active_inner(cfg: &ShieldConfig, profile_id: &str, trip: bool) -> Prof
         };
     };
 
+    if let Err(message) = validate_profile_port(cfg, target.proxy_port) {
+        return ProfileActionOutcome { ok: false, message, store };
+    }
     store.active_profile_id = target.id.clone();
     if let Err(message) = commit::apply(cfg, &store, &target, true) {
         return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) };
@@ -667,125 +690,5 @@ pub fn rotate_profile_store_uuid(cfg: &ShieldConfig, profile_id: &str) -> Result
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_home(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("cs-profiles-{}-{}-{}", tag, std::process::id(), nanos));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("mkdir");
-        dir
-    }
-
-    #[test]
-    fn corrupt_profiles_and_incompatible_settings_are_never_overwritten() {
-        let cfg = ShieldConfig::from_home(temp_home("corrupt"));
-        fs::create_dir_all(&cfg.config_dir).unwrap();
-        fs::write(profiles_path(&cfg), "{").unwrap();
-        sync_primary_on_setup(&cfg, "1.2.3.4", 7897, "UTC", None);
-        assert!(!switch_active_profile_paused(&cfg, "primary").ok);
-        assert!(rotate_profile_store_uuid(&cfg, "primary").is_err());
-        assert_eq!(fs::read(profiles_path(&cfg)).unwrap(), b"{");
-        let path = cfg.home_dir.join("settings.json");
-        for value in ["[]", r#"{"env":null}"#, r#"{"sandbox":false}"#, "{"] {
-            fs::write(&path, value).unwrap();
-            assert!(ensure_profile_cli_settings(&cfg.home_dir, &cfg, &active_profile(&cfg)).is_err());
-            assert_eq!(fs::read_to_string(&path).unwrap(), value);
-        }
-        fs::remove_dir_all(cfg.home_dir).unwrap();
-    }
-
-    #[test]
-    fn upgrades_existing_single_config_preserving_legacy_aegis_uuid() {
-        let home = temp_home("legacy");
-        let cfg_dir = home.join(".config/claude-guard");
-        fs::create_dir_all(&cfg_dir).expect("mkdir");
-        fs::write(cfg_dir.join("expected_ip"), "45.77.12.34\n").expect("ip");
-        fs::write(cfg_dir.join("target_tz"), "Asia/Tokyo\n").expect("tz");
-
-        let cfg = ShieldConfig::from_home(home.clone());
-        let store = load_profiles(&cfg);
-        assert_eq!(store.profiles.len(), 1);
-        assert_eq!(store.active_profile_id, PRIMARY_PROFILE_ID);
-        assert_eq!(store.profiles[0].store_uuid, DEFAULT_PRIMARY_STORE_UUID);
-        assert_eq!(store.profiles[0].expected_ip, "45.77.12.34");
-        assert!(store.profiles[0].cli_config_dir.is_none());
-
-        let _ = fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn create_switch_and_delete_isolated_profiles_roundtrip() {
-        let home = temp_home("crud");
-        let cfg = ShieldConfig::from_home(home.clone());
-        sync_primary_on_setup(&cfg, "45.77.12.34", 7897, "America/Los_Angeles", Some("主力 · 洛杉矶"));
-
-        let created = upsert_profile(
-            &cfg,
-            ProfileUpsertInput {
-                id: None,
-                name: "工作备用 · 东京".to_string(),
-                color: "indigo".to_string(),
-                expected_ip: "104.28.1.9".to_string(),
-                proxy_port: 7898,
-                target_tz: "Asia/Tokyo".to_string(),
-                mihomo_group: Some("Proxy".to_string()),
-                mihomo_node: Some("🇯🇵 日本 01".to_string()),
-            },
-        );
-        assert!(created.ok);
-        assert_eq!(created.store.profiles[1].mihomo_node.as_deref(), Some("🇯🇵 日本 01"));
-
-        // A second identity on the primary's exit IP is allowed with an explicit shared-exit notice
-        // and still gets its own isolated Aegis container UUID and CLI config dir.
-        let shared = upsert_profile(&cfg, ProfileUpsertInput { id: None, name: "备用 · 同出口".into(), color: "coral".into(), expected_ip: "45.77.12.34".into(), proxy_port: 7897, target_tz: "America/Los_Angeles".into(), mihomo_group: None, mihomo_node: None });
-        assert!(shared.ok && shared.message.contains("共用出口"));
-        assert_eq!(shared.store.profiles.len(), 3);
-        let shared_prof = shared.store.profiles[2].clone();
-        assert_ne!(shared_prof.store_uuid, DEFAULT_PRIMARY_STORE_UUID);
-        assert!(shared_prof.cli_config_dir.is_some());
-        assert!(delete_profile(&cfg, &shared_prof.id).ok);
-        assert_eq!(created.store.profiles.len(), 2);
-        let second = created.store.profiles[1].clone();
-        assert_ne!(second.store_uuid, DEFAULT_PRIMARY_STORE_UUID);
-        assert!(second.cli_config_dir.is_some());
-
-        // Binding-only edit of the ACTIVE identity must leave the live network files alone.
-        fs::write(cfg.config_dir.join("last_telemetry.json"), "{}").expect("seed cache");
-        let primary = load_profiles(&cfg).profiles.into_iter().find(|p| p.is_primary).expect("primary");
-        let bound = upsert_profile(&cfg, ProfileUpsertInput { id: Some(primary.id.clone()), name: primary.name.clone(), color: primary.color.clone(), expected_ip: primary.expected_ip.clone(), proxy_port: primary.proxy_port, target_tz: primary.target_tz.clone(), mihomo_group: Some("Proxy".into()), mihomo_node: Some("🇺🇸 美国 01".into()) });
-        assert!(bound.ok);
-        assert!(cfg.config_dir.join("last_telemetry.json").exists(), "binding-only edit wiped the telemetry cache");
-
-        // Editing without touching the binding keeps it; "" clears it.
-        let keep = upsert_profile(&cfg, ProfileUpsertInput { id: Some(second.id.clone()), name: second.name.clone(), color: second.color.clone(), expected_ip: second.expected_ip.clone(), proxy_port: 7898, target_tz: "Asia/Tokyo".into(), mihomo_group: None, mihomo_node: None });
-        assert_eq!(keep.store.profiles[1].mihomo_node.as_deref(), Some("🇯🇵 日本 01"));
-
-        let switched = switch_active_profile(&cfg, &second.id);
-        assert!(switched.ok);
-        assert!(switched.message.contains("日本 01"));
-        assert_eq!(switched.store.active_profile_id, second.id);
-        let reloaded = ShieldConfig::from_home(home.clone());
-        assert_eq!(reloaded.expected_ip, "104.28.1.9");
-        assert_eq!(reloaded.proxy_port, 7898);
-        assert_eq!(reloaded.target_tz, "Asia/Tokyo");
-
-        let del_primary = delete_profile(&reloaded, PRIMARY_PROFILE_ID);
-        assert!(!del_primary.ok);
-
-        let in_use = delete_profile(&reloaded, &second.id);
-        assert!(!in_use.ok, "deleting the space you're in must be refused");
-        assert!(switch_active_profile(&reloaded, PRIMARY_PROFILE_ID).ok);
-        let deleted = delete_profile(&reloaded, &second.id);
-        assert!(deleted.ok);
-        assert_eq!(deleted.store.profiles.len(), 1);
-        assert_eq!(deleted.store.active_profile_id, PRIMARY_PROFILE_ID);
-
-        let _ = fs::remove_dir_all(&home);
-    }
-}
+#[path = "profiles_tests.rs"]
+mod profiles_tests;

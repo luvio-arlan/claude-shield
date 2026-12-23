@@ -10,7 +10,7 @@ extension ShieldPopoverView {
         let tunLoc = vm.snapshot.tun.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
         return HStack(spacing: 8) {
             tunnelCard(
-                title: "代理出口 · \(String(vm.snapshot.proxy_port))",
+                title: vm.snapshot.proxy_port == 0 ? "系统 VPN 出口" : "代理出口 · \(String(vm.snapshot.proxy_port))",
                 ip: vm.snapshot.proxy.ip,
                 subtitle: proxyColo.map { "机房 \($0)\(proxyLoc)" },
                 latency: vm.snapshot.proxy.latency_ms,

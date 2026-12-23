@@ -41,6 +41,8 @@ pub mod gate_ipc;
 pub mod gate_lifecycle;
 #[path = "gate/gate_net_watch.rs"]
 pub mod gate_net_watch;
+#[path = "gate/vpn.rs"]
+mod vpn;
 #[path = "gate/gate_supervisor.rs"]
 pub mod gate_supervisor;
 #[path = "gate/gate_watch.rs"]
@@ -214,6 +216,8 @@ pub fn evaluate_gate_borrowed(
     let mut error = None;
     if !has_ip {
         error = Some("未配置白名单出口 IP (~/.config/claude-guard/expected_ip)。".to_string());
+    } else if !proxy.reachable && cfg.proxy_port == 0 {
+        error = Some(vpn::UNAVAILABLE.into());
     } else if !proxy.reachable {
         error = Some(format!("本地代理 127.0.0.1:{} 无法连通 claude.ai。", cfg.proxy_port));
     } else if proxy.ip != exp {

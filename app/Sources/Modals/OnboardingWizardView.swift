@@ -400,11 +400,17 @@ struct OnboardingWizardView: View {
                         ShieldTextField(placeholder: "例如 45.77.12.34", text: $state.expectedIP, palette: palette)
                     }
                     VStack(alignment: .leading, spacing: 7) {
-                        Text("本地代理端口")
-                            .font(ShieldType.captionSemibold)
-                            .foregroundColor(palette.labelColor)
-                        ShieldTextField(placeholder: "7897", text: $state.proxyPortText, palette: palette)
-                            .frame(width: 140)
+                        Picker("出口方式", selection: Binding(get: { state.proxyPortText == "0" }, set: { vpn in
+                            state.proxyPortText = vpn ? "0" : "7897"
+                            state.runAutoDetect()
+                        })) {
+                            Text("本地代理").tag(false)
+                            Text("系统 VPN").tag(true)
+                        }.labelsHidden().disabled(state.isDetecting)
+                        if state.proxyPortText != "0" {
+                            ShieldTextField(placeholder: "7897", text: $state.proxyPortText, palette: palette)
+                                .frame(width: 140)
+                        }
                     }
                 }
 

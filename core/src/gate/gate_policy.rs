@@ -241,6 +241,7 @@ pub fn verify_ipc_peer_uid(_stream: &UnixStream) -> bool {
 }
 
 pub async fn dial_upstream_connect(upstream_port: u16, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>), String> {
+    if upstream_port == 0 { return Err(crate::vpn::UNAVAILABLE.into()); }
     let deadline = Instant::now() + UPSTREAM_CONNECT_TIMEOUT;
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
     let mut upstream = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr))

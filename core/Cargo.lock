@@ -99,12 +99,14 @@ dependencies = [
 
 [[package]]
 name = "claude-shield-core"
-version = "10.0.3"
+version = "10.0.4"
 dependencies = [
  "chrono",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
+ "socket2",
  "tokio",
  "windows-sys 0.61.2",
 ]

@@ -199,7 +199,7 @@ extension ShieldDashboardView {
                 let proxyColo = (vm.snapshot.claude_edge.colo ?? vm.snapshot.proxy.colo).flatMap { $0.isEmpty ? nil : $0 }
                 let tunLoc = vm.snapshot.tun.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
                 dashboardTunnelCard(
-                    title: "代理出口 :\(String(vm.snapshot.proxy_port))",
+                    title: vm.snapshot.proxy_port == 0 ? "系统 VPN 出口" : "代理出口 :\(String(vm.snapshot.proxy_port))",
                     ip: vm.snapshot.proxy.ip,
                     subtitle: proxyColo.map { "Cloudflare \($0)\(proxyLoc)" } ?? vm.snapshot.proxy.statusHint("请检查本地 HTTP 或混合端口"),
                     latency: vm.snapshot.proxy.latency_ms,

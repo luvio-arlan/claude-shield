@@ -241,6 +241,9 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
         return outcome(cfg, true, "verified", format!("你已经在「{}」里了", target.name), names, (Some(target.expected_ip.clone()), None));
     }
 
+    if let Err(message) = crate::space_exit::check_upstream(cfg, target.proxy_port) {
+        return outcome(cfg, false, "failed", message.into(), names, (None, None));
+    }
     // Remember what the proxy uses NOW so a failed entry can put it back exactly.
     let global_mode = crate::mihomo_ctl::runtime_config(cfg)
         .and_then(|r| r.mode)

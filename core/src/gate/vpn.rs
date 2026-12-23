@@ -1,0 +1,169 @@
+//! On macOS, upstream 0 explicitly selects a system VPN. Never fall back to an unbound socket.
+pub const UNAVAILABLE: &str =
+    "系统 VPN 无法连通 Claude。请只保留一个已连接的 IPv4 VPN，再重新检测。";
+
+pub fn valid_upstream(port: u16, gate: u16) -> bool {
+    port != gate && (port != 0 || cfg!(target_os = "macos"))
+}
+
+#[cfg(target_os = "macos")]
+fn select_interface(mut names: impl Iterator<Item = String>) -> Result<String, &'static str> {
+    match (names.next(), names.next()) {
+        (Some(name), None)
+            if name
+                .strip_prefix("utun")
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())) =>
+        {
+            Ok(name)
+        }
+        _ => Err(UNAVAILABLE),
+    }
+}
+
+pub fn interface() -> Result<String, &'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        select_interface(crate::gate_net_watch::snapshot_utun_ipv4().into_keys())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(UNAVAILABLE)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn public_v4(addr: &std::net::SocketAddr) -> bool {
+    addr.is_ipv4() && crate::fs_atomic::is_public_global_ip(addr.ip())
+}
+
+// Probe URLs are fixed public endpoints. Do not follow redirects to literal IPs,
+// which bypass reqwest's resolver; filter DNS answers before dialing as well.
+#[cfg(target_os = "macos")]
+struct PublicV4;
+#[cfg(target_os = "macos")]
+impl reqwest::dns::Resolve for PublicV4 {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addrs = tokio::net::lookup_host((name.as_str().to_owned(), 0)).await?;
+            Ok(Box::new(addrs.filter(public_v4)) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+pub fn client(port: u16) -> Result<reqwest::ClientBuilder, String> {
+    if port == 0 {
+        #[cfg(target_os = "macos")]
+        return Ok(reqwest::Client::builder()
+            .no_proxy()
+            .interface(&interface()?)
+            .dns_resolver(std::sync::Arc::new(PublicV4))
+            .redirect(reqwest::redirect::Policy::none()));
+        #[cfg(not(target_os = "macos"))]
+        return Err(UNAVAILABLE.into());
+    }
+    let proxy =
+        reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).map_err(|e| e.to_string())?;
+    Ok(reqwest::Client::builder().proxy(proxy))
+}
+
+pub type Route = std::collections::BTreeMap<String, Vec<std::net::Ipv4Addr>>;
+
+pub async fn dial(
+    host: &str,
+    port: u16,
+    timeout: std::time::Duration,
+    route: Route,
+) -> Result<(tokio::net::TcpStream, Vec<u8>), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let stream = tokio::time::timeout(timeout, connect(host, port, &route))
+            .await
+            .map_err(|_| "系统 VPN 连接超时")??;
+        Ok((stream, Vec::new()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (host, port, timeout, route);
+        Err(UNAVAILABLE.into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn connect(host: &str, port: u16, route: &Route) -> Result<tokio::net::TcpStream, String> {
+    use std::{ffi::CString, num::NonZeroU32};
+    if port == 0 {
+        return Err(UNAVAILABLE.into());
+    }
+    let selected = select_interface(route.keys().cloned())?;
+    if *route != crate::gate_net_watch::snapshot_utun_ipv4() { return Err(UNAVAILABLE.into()); }
+    let addresses = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| e.to_string())?;
+    let name = CString::new(selected.as_str()).map_err(|_| UNAVAILABLE)?;
+    for addr in addresses.filter(public_v4) {
+        if *route != crate::gate_net_watch::snapshot_utun_ipv4() {
+            return Err(UNAVAILABLE.into());
+        }
+        // SAFETY: name is NUL-terminated and remains live throughout the call.
+        let index =
+            NonZeroU32::new(unsafe { libc::if_nametoindex(name.as_ptr()) }).ok_or(UNAVAILABLE)?;
+        let socket = tokio::net::TcpSocket::new_v4().map_err(|e| e.to_string())?;
+        socket2::SockRef::from(&socket)
+            .bind_device_by_index_v4(Some(index))
+            .map_err(|_| UNAVAILABLE)?;
+        if let Ok(stream) = socket.connect(addr).await {
+            if *route != crate::gate_net_watch::snapshot_utun_ipv4() {
+                return Err(UNAVAILABLE.into());
+            }
+            let _ = stream.set_nodelay(true);
+            return Ok(stream);
+        }
+    }
+    Err(UNAVAILABLE.into())
+}
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vpn_requires_one_numbered_utun() {
+        assert_eq!(
+            select_interface(["utun10".into()].into_iter()).unwrap(),
+            "utun10"
+        );
+        for names in [
+            vec![],
+            vec!["en0"],
+            vec!["utun"],
+            vec!["utun0x"],
+            vec!["utun0", "utun1"],
+        ] {
+            assert!(select_interface(names.into_iter().map(String::from)).is_err());
+        }
+    }
+
+    #[test]
+    fn vpn_filters_each_resolved_target() {
+        let answers = [
+            "127.0.0.1:80",
+            "10.0.0.1:443",
+            "169.254.169.254:80",
+            "100.64.0.1:443",
+            "198.18.0.1:443",
+            "[::ffff:127.0.0.1]:443",
+            "[2606:4700:4700::1111]:443",
+            "1.1.1.1:443",
+        ];
+        let allowed: Vec<_> = answers
+            .iter()
+            .map(|a| a.parse().unwrap())
+            .filter(public_v4)
+            .collect();
+        assert_eq!(
+            allowed,
+            ["1.1.1.1:443".parse::<std::net::SocketAddr>().unwrap()]
+        );
+    }
+}

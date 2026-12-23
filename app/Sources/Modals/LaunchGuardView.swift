@@ -11,8 +11,10 @@ final class LaunchGuardState: ObservableObject {
     @Published var failure: String?
     @Published var passedAndLaunching: Bool = false
 
-    init(context: LaunchGuardContext) {
+    @Published var revision: LaunchCheckRevision?
+    init(context: LaunchGuardContext, revision: LaunchCheckRevision) {
         self.context = context
+        self.revision = revision
     }
 }
 
@@ -619,11 +621,11 @@ struct LaunchGuardView: View {
             )
             .help("忽略本次评分和历史 IP 提示，重新核验出口。保护闸门放行后才会启动。")
 
-            if let onAdoptExit, ctx.canAdoptExit {
+            if let onAdoptExit, ctx.canAdoptExit, state.revision != nil {
                 ShieldSecondaryButton(title: "采用当前出口并启动", isEnabled: ready, palette: palette, action: onAdoptExit)
                     .help("重新核验并更新当前空间绑定的出口 IP")
             } else if !ctx.gateOK || state.failure != nil {
-                ShieldSecondaryButton(title: "修改代理端口", isEnabled: ready, palette: palette, action: onEditPort)
+                ShieldSecondaryButton(title: "修改出口方式", isEnabled: ready, palette: palette, action: onEditPort)
             }
 
             ShieldPrimaryButton(
@@ -654,44 +656,42 @@ final class LaunchGuardWindowController {
     private var state: LaunchGuardState?
     private var hostingView: NSHostingView<LaunchGuardView>?
     private var recheckTask: Task<Void, Never>?
-    private var showGeneration: UInt64 = 0
+    private func invalidate(_ st: LaunchGuardState) {
+        st.revision = nil
+        st.failure = "当前空间或网络已变更，请重新检测。"
+        resizeAndCenter()
+    }
 
     func show(
         context: LaunchGuardContext,
         viewModel: ShieldViewModel, editPort: @escaping () -> Void
     ) {
         dismiss()
-        showGeneration &+= 1
-        let gen = showGeneration
-
-        let guardState = LaunchGuardState(context: context)
+        let guardState = LaunchGuardState(context: context, revision: viewModel.launchCheckRevision)
         self.state = guardState
-
-        let useNativeGlass = ShieldGlassPanelHost.supportsNativePanelGlass
+        let cancel = { [weak self, weak guardState] in
+            guard let self, let guardState, self.state === guardState, !guardState.passedAndLaunching else { return }
+            self.dismiss()
+        }
         let view = LaunchGuardView(
             state: guardState,
-            usesNativeGlass: useNativeGlass,
-            onCancel: { [weak self] in
-                guard self?.state?.passedAndLaunching != true else { return }
-                self?.dismiss()
-            },
+            usesNativeGlass: ShieldGlassPanelHost.supportsNativePanelGlass,
+            onCancel: cancel,
             onRecheck: { [weak self, weak viewModel, weak guardState] ignore in
                 guard let self, let vm = viewModel, let st = guardState, self.state === st, !st.isRechecking, !st.passedAndLaunching else { return }
-                let revision = vm.profileRevision
+                guard vm.desktopLaunchReady else { self.invalidate(st); return }
+                let revision = vm.launchCheckRevision
                 st.isRechecking = true
                 self.recheckTask?.cancel()
                 self.recheckTask = Task { @MainActor [weak self, weak vm, weak st] in
                     guard let self, let vm, let st else { return }
-                    let fresh = await vm.evaluateLaunchGuardContext()
-                    guard !Task.isCancelled, self.showGeneration == gen, self.state === st else { return }
+                    let fresh = await vm.evaluateLaunchGuardContext(ignoringWarnings: ignore)
+                    guard !Task.isCancelled, self.state === st else { return }
                     st.isRechecking = false
+                    guard vm.desktopLaunchReady, revision == vm.launchCheckRevision else { self.invalidate(st); return }
+                    st.revision = revision
                     st.context = fresh
                     st.failure = nil
-                    guard revision == vm.profileRevision else {
-                        st.failure = "当前空间已变更，请重新检测。"
-                        self.resizeAndCenter()
-                        return
-                    }
                     if let p = fresh.purity {
                         vm.purity = p
                         vm.onStatusChange?(vm.snapshot, p)
@@ -699,29 +699,39 @@ final class LaunchGuardWindowController {
                     if fresh.allowsLaunch(ignoringWarnings: ignore) {
                         self.launch(vm, st, fresh.currentIP)
                     } else {
-                        if ignore { st.failure = "出口复核未通过：\(fresh.subtitle)" }
+                        if ignore {
+                            st.failure = fresh.canAdoptExit ? "出口已变更。请选「采用当前出口并启动」或切回已绑定节点。" : "出口复核未通过：\(fresh.subtitle)"
+                        }
                         self.resizeAndCenter()
                     }
                 }
             },
-            onEditPort: { [weak self] in
-                guard let self, self.showGeneration == gen else { return }
+            onEditPort: { [weak self, weak guardState] in
+                guard let self, let guardState, self.state === guardState else { return }
                 self.dismiss()
                 editPort()
             },
             onAdoptExit: { [weak self, weak viewModel, weak guardState] in
                 guard let self, let vm = viewModel, let st = guardState, self.state === st,
                       st.context.canAdoptExit, !st.isRechecking, !st.passedAndLaunching else { return }
+                let revision = vm.launchCheckRevision
+                guard vm.desktopLaunchReady, st.revision == revision else { self.invalidate(st); return }
+                let adopted = LaunchCheckRevision(profile: revision.profile, route: revision.route,
+                                                  expectedIP: st.context.currentIP, proxyPort: revision.proxyPort)
                 st.isRechecking = true
                 vm.adoptCurrentExitNow { [weak self, weak vm, weak st] ok, message in
                     guard let self, let vm, let st, self.state === st else { return }
                     st.isRechecking = false
+                    guard vm.desktopLaunchReady, vm.launchCheckRevision == (ok ? adopted : revision) else {
+                        self.invalidate(st); return
+                    }
                     guard ok else {
                         st.failure = message ?? "暂时无法采用当前出口，请稍后重试。"
                         self.resizeAndCenter()
                         return
                     }
-                    self.launch(vm, st, vm.profileStore?.activeProfile?.expected_ip)
+                    st.revision = nil
+                    self.launch(vm, st, adopted.expectedIP)
                 }
             }
         )
@@ -742,11 +752,7 @@ final class LaunchGuardWindowController {
         panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
-        panel.onEscape = { [weak self] in
-            guard self?.state?.passedAndLaunching != true else { return }
-            self?.dismiss()
-        }
-
+        panel.onEscape = cancel
         self.panel = panel
         resizeAndCenter()
         panel.makeKeyAndOrderFront(nil)
@@ -778,12 +784,8 @@ final class LaunchGuardWindowController {
         }
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let vf = screen.visibleFrame
-            let sz = panel.frame.size
-            let origin = NSPoint(
-                x: vf.midX - sz.width / 2.0,
-                y: vf.midY - sz.height / 2.0 + 24
-            )
-            panel.setFrameOrigin(origin)
+            panel.setFrameOrigin(NSPoint(x: vf.midX - panel.frame.width / 2,
+                                         y: vf.midY - panel.frame.height / 2 + 24))
         } else {
             panel.center()
         }

@@ -2,17 +2,37 @@ import Foundation
 
 @main struct GateUpdateTests {
     static func main() throws {
-        func launch(_ ok: Bool, warning: Bool = false, tun: String = "192.0.2.2", region: String = "US") -> LaunchGuardContext {
+        func launch(_ ok: Bool, warning: Bool = false, tun: String = "192.0.2.2", region: String = "US", edge: String? = "192.0.2.2") -> LaunchGuardContext {
             LaunchGuardContext(currentIP: "192.0.2.2", lastLaunchIP: nil, expectedIP: ok ? "192.0.2.2" : "192.0.2.1",
-                               tunIP: tun, gateOK: ok, gateError: ok ? nil : "出口不一致", claudeLoc: region,
+                               tunIP: tun, edgeIP: edge, gateOK: ok, gateError: ok ? nil : "出口不一致", claudeLoc: region,
                                purity: nil, ipChangedFromLast: false, purityBelowThreshold: warning, threshold: 78)
         }
         precondition(launch(true).allowsLaunch())
         let warning = launch(true, warning: true)
         precondition(!warning.allowsLaunch() && warning.allowsLaunch(ignoringWarnings: true))
+        var auditCalls = 0
+        for ignore in [true, false] {
+            _ = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: nil, ignoringWarnings: ignore) {
+                auditCalls += 1
+                return nil
+            }
+            precondition(auditCalls == (ignore ? 0 : 1), "Only normal checks wait for a missing advisory score")
+        }
+        let checked = LaunchCheckRevision(profile: 1, route: 2, expectedIP: warning.currentIP, proxyPort: 7890)
+        precondition(checked != LaunchCheckRevision(profile: 1, route: 3, expectedIP: warning.currentIP, proxyPort: 7890))
+        precondition(checked != LaunchCheckRevision(profile: 1, route: 2, expectedIP: warning.currentIP, proxyPort: 7891))
+        precondition(!launch(false, region: "").canAdoptExit && !launch(false, edge: nil).canAdoptExit)
         let drift = launch(false)
         precondition(!drift.allowsLaunch(ignoringWarnings: true) && drift.canAdoptExit)
         precondition(!launch(false, tun: "无法连通").canAdoptExit && !launch(false, region: "XX").canAdoptExit)
+        precondition(SpaceExitMeasurementModel.verifiedPort(0, vpn: true, excluding: 17897) == 0)
+        precondition(SpaceExitMeasurementModel.verifiedPort(0, vpn: false, excluding: 17897) == nil)
+        precondition(SpaceExitMeasurementModel.verifiedPort(7897, vpn: true, excluding: 17897) == nil)
+        precondition(SpaceExitMeasurementModel.editorPort(preferred: 10808, fallback: 7897, excluding: 17897) == 10808)
+        for missing in [nil, 0, 17897, 65536] as [Int?] {
+            precondition(SpaceExitMeasurementModel.editorPort(preferred: missing, fallback: 7897, excluding: 17897) == 7897)
+        }
+        precondition(SpaceExitMeasurementModel.editorPort(preferred: nil, fallback: 17897, excluding: 17897) == nil)
         precondition(SpaceExitMeasurementModel.proxyPort(" 7890 ", excluding: 17897) == 7890)
         for invalid in ["", "0", "65536", "17897", "999999999999999999999999"] {
             precondition(SpaceExitMeasurementModel.proxyPort(invalid, excluding: 17897) == nil)

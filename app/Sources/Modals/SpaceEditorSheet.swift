@@ -5,19 +5,6 @@ import SwiftUI
 // port, timezone). Proxy node selection and exit measurement are unified so a space's bound node,
 // exit IP and timezone can never contradict each other.
 
-enum SpaceEditorMode: Equatable {
-    case create
-    case edit(IdentityProfileModel)
-    case editPort(IdentityProfileModel)
-
-    var editingProfile: IdentityProfileModel? {
-        switch self {
-        case .edit(let profile), .editPort(let profile): return profile
-        case .create: return nil
-        }
-    }
-}
-
 struct SpaceEditorSheet: View {
     private struct SheetError: Equatable {
         let title: String
@@ -50,6 +37,7 @@ struct SpaceEditorSheet: View {
     @StateObject private var showAdvanced = LocalState(false)
     @StateObject private var errorState = LocalState<SheetError?>(nil)
     @StateObject private var confirmingDelete = LocalState(false)
+    @StateObject private var useVPN: LocalState<Bool>
     @StateObject private var portEdited = LocalState(false)
     @StateObject private var presented = LocalState(ShieldSnapshot.isRendering)
     @StateObject private var isDismissing = LocalState(false)
@@ -66,6 +54,7 @@ struct SpaceEditorSheet: View {
         self.nodeSwitcher = nodeSwitcher
         self.palette = palette
         self.onClose = onClose
+        _useVPN = StateObject(wrappedValue: LocalState((mode.editingProfile?.proxy_port ?? vm.snapshot.proxy_port) == 0))
 
         if let prof = mode.editingProfile {
             _draftName = StateObject(wrappedValue: LocalState(prof.name))
@@ -73,7 +62,7 @@ struct SpaceEditorSheet: View {
             _draftGroup = StateObject(wrappedValue: LocalState(prof.mihomo_group))
             _draftNode = StateObject(wrappedValue: LocalState(prof.mihomo_node))
             _draftProfileIP = StateObject(wrappedValue: LocalState(prof.expected_ip))
-            _draftPort = StateObject(wrappedValue: LocalState(String(prof.proxy_port)))
+            _draftPort = StateObject(wrappedValue: LocalState(prof.proxy_port == 0 ? "7897" : String(prof.proxy_port)))
             _draftTZ = StateObject(wrappedValue: LocalState(prof.target_tz))
         } else {
             let used = Set((vm.profileStore?.profiles ?? []).map(\.color))
@@ -84,14 +73,16 @@ struct SpaceEditorSheet: View {
             _draftNode = StateObject(wrappedValue: LocalState(nil))
             // Start empty on creation so every new space runs a live three-point exit measurement.
             _draftProfileIP = StateObject(wrappedValue: LocalState(""))
-            _draftPort = StateObject(wrappedValue: LocalState(String(nodeSwitcher.liveListenPort ?? vm.snapshot.proxy_port)))
+            let initial = SpaceExitMeasurementModel.editorPort(preferred: nodeSwitcher.liveListenPort,
+                fallback: vm.snapshot.proxy_port == 0 ? 7897 : vm.snapshot.proxy_port, excluding: vm.gateStatus?.gate_port)
+            _draftPort = StateObject(wrappedValue: LocalState(initial.map(String.init) ?? ""))
             _draftTZ = StateObject(wrappedValue: LocalState(vm.snapshot.target_tz))
         }
     }
 
     private var editing: IdentityProfileModel? { mode.editingProfile }
     private var isCreating: Bool { editing == nil }
-    private var hasMihomo: Bool { !nodeSwitcher.selectorGroups.isEmpty }
+    private var hasMihomo: Bool { !useVPN.value && !nodeSwitcher.selectorGroups.isEmpty }
 
     private var resolvedGroup: String? {
         if let g = draftGroup.value, nodeSwitcher.groupNodes[g] != nil { return g }
@@ -100,7 +91,8 @@ struct SpaceEditorSheet: View {
         return nodeSwitcher.selectorGroups.first
     }
 
-    private var effectiveGroup: String? { hasMihomo ? resolvedGroup : nil }
+    private var effectiveGroup: String? { effectiveNode == nil ? nil : resolvedGroup }
+    private var canProbe: Bool { (useVPN.value || !nodeSwitcher.isLoadingGroups) && !vm.isMutatingProfile && !isDismissing.value }
     private var effectiveNode: String? { hasMihomo ? draftNode.value : nil }
 
     private var isEditingActive: Bool {
@@ -130,7 +122,7 @@ struct SpaceEditorSheet: View {
     }
 
     private var parsedDraftPort: Int? {
-        SpaceExitMeasurementModel.proxyPort(draftPort.value, excluding: vm.gateStatus?.gate_port)
+        useVPN.value ? 0 : SpaceExitMeasurementModel.proxyPort(draftPort.value, excluding: vm.gateStatus?.gate_port)
     }
 
     private var needsMeasure: Bool {
@@ -160,6 +152,7 @@ struct SpaceEditorSheet: View {
     }
 
     private func invalidateMeasurement() {
+        errorState.value = nil
         measureGen.value &+= 1
         measured.value = nil
         measuredBinding.value = nil
@@ -223,19 +216,16 @@ struct SpaceEditorSheet: View {
             }
         }
         .onChange(of: nodeSwitcher.liveListenPort) { nextPort in
-            if isCreating, !portEdited.value, !isDetecting.value, measured.value == nil,
-               let lp = nextPort, lp != vm.gateStatus?.gate_port, String(lp) != draftPort.value {
-                draftPort.value = String(lp)
-            }
+            guard isCreating, !useVPN.value, !portEdited.value else { return }
+            let next = SpaceExitMeasurementModel.editorPort(preferred: nextPort,
+                fallback: vm.snapshot.proxy_port == 0 ? 7897 : vm.snapshot.proxy_port, excluding: vm.gateStatus?.gate_port)
+            invalidateMeasurement()
+            draftPort.value = next.map(String.init) ?? ""
         }
-        .onChange(of: resolvedGroup) { nextGroup in
-            // Only invalidate if the user bound a node to a specific group that actually changed away.
-            if !isDetecting.value, draftNode.value != nil,
-               let measuredGrp = measuredBinding.value?.group,
-               measuredGrp != nextGroup {
-                invalidateMeasurement()
-            }
+        .onChange(of: availableNodes) { nodes in
+            if let node = effectiveNode, !nodes.contains(node) { invalidateMeasurement() }
         }
+        .onChange(of: effectiveGroup) { _ in invalidateMeasurement() }
     }
 
     private var formBody: some View {
@@ -414,7 +404,13 @@ struct SpaceEditorSheet: View {
     private var exitSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center) {
-                Text(hasMihomo ? "出口节点" : "代理出口")
+                Picker("出口方式", selection: Binding(get: { useVPN.value }, set: { vpn in
+                    invalidateMeasurement()
+                    useVPN.value = vpn
+                })) {
+                    Text("本地代理").tag(false)
+                    Text("系统 VPN").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
                     .font(ShieldType.captionSemibold)
                     .foregroundColor(palette.labelColor)
                 Spacer()
@@ -423,14 +419,18 @@ struct SpaceEditorSheet: View {
                         .font(ShieldType.caption2Medium)
                         .foregroundColor(palette.subtleLabelColor)
                 } else {
-                    Text("通用代理模式 · 适配任意代理客户端")
+                    Text(useVPN.value ? "仅使用当前 IPv4 隧道" : "HTTP 或混合端口")
                         .font(ShieldType.caption2Medium)
                         .foregroundColor(palette.subtleLabelColor)
                 }
             }
 
             HStack(spacing: 10) {
-                if hasMihomo {
+                if useVPN.value {
+                    Text("请连接一个系统 VPN，无需填写代理端口。")
+                        .font(ShieldType.captionMedium).foregroundColor(palette.labelColor)
+                    Spacer(minLength: 0)
+                } else if hasMihomo {
                     ShieldProxyNodePicker(
                         selectedGroup: resolvedGroup,
                         selectedNode: draftNode.value,
@@ -475,6 +475,7 @@ struct SpaceEditorSheet: View {
                     icon: "antenna.radiowaves.left.and.right",
                     tone: needsMeasure && (!hasMihomo || draftNode.value != nil) ? .good : .neutral,
                     isLoading: isDetecting.value,
+                    isEnabled: canProbe,
                     height: 40,
                     palette: palette
                 ) {
@@ -533,7 +534,7 @@ struct SpaceEditorSheet: View {
             .padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).fill(palette.safeGreen.opacity(palette.isDark ? 0.14 : 0.08)))
             .overlay(RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous).strokeBorder(palette.safeGreen.opacity(0.24), lineWidth: 0.75))
-        } else if let prof = editing, !needsMeasure {
+        } else if let prof = editing, !needsMeasure, !isDetecting.value {
             HStack(spacing: 8) {
                 Circle()
                     .fill(palette.safeGreen)
@@ -546,7 +547,7 @@ struct SpaceEditorSheet: View {
                     .foregroundColor(palette.labelColor)
                     .lineLimit(1)
                 Spacer(minLength: 6)
-                Text("当前出口")
+                Text("已保存出口")
                     .font(ShieldType.caption2Medium)
                     .foregroundColor(palette.subtleLabelColor)
             }
@@ -558,7 +559,7 @@ struct SpaceEditorSheet: View {
                 ProgressView().controlSize(.mini)
                 Text(hasMihomo && draftNode.value != nil
                      ? "正在连通节点核验真实出口，期间会短暂暂停 Claude 访问…"
-                     : "正在通过本地代理端口核验真实出口与时区…")
+                     : "正在核验所选线路的出口与时区…")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
                     .lineLimit(1)
@@ -595,7 +596,7 @@ struct SpaceEditorSheet: View {
                         .font(ShieldType.captionSemibold)
                         .foregroundColor(palette.labelColor)
                     Spacer()
-                    Text(":\(draftPort.value) · \(currentCityLabel) · en-US")
+                    Text("\(useVPN.value ? "VPN" : ":" + draftPort.value) · \(currentCityLabel) · en-US")
                         .font(ShieldType.monoCaption)
                         .foregroundColor(palette.subtleLabelColor)
                         .lineLimit(1)
@@ -609,7 +610,7 @@ struct SpaceEditorSheet: View {
 
             if showAdvanced.value {
                 VStack(alignment: .leading, spacing: 12) {
-                    if !nodeSwitcher.selectorGroups.isEmpty {
+                    if hasMihomo {
                         HStack(spacing: 12) {
                             Text("本地代理端口")
                                 .font(ShieldType.captionSemibold)
@@ -673,7 +674,7 @@ struct SpaceEditorSheet: View {
                 title: isCreating ? "创建空间" : "保存修改",
                 icon: "checkmark",
                 isLoading: vm.isMutatingProfile,
-                isEnabled: !isDetecting.value,
+                isEnabled: canProbe && !isDetecting.value,
                 height: 36,
                 palette: palette
             ) {
@@ -692,34 +693,56 @@ struct SpaceEditorSheet: View {
     }
 
     private func measureExit() {
-        guard !isDetecting.value else { return }
+        guard canProbe, !isDetecting.value else { return }
         guard let port = parsedDraftPort else {
             setSaveError("请输入 1–65535 的本地代理端口，不能使用保护闸门端口。", title: "出口核验未通过")
             return
         }
         let node = effectiveNode
-        let target = (port: port, group: effectiveGroup, node: node)
-        let group = node == nil ? nil : (target.group ?? draftGroup.value)
-        guard node == nil || (node?.isEmpty == false && group?.isEmpty == false) else {
-            errorState.value = SheetError(title: "出口核验未通过", detail: "无法确认所选节点的策略组，请刷新节点列表后重试", retryTitle: nil)
+        let group = effectiveGroup
+        if let node, group == nil || !availableNodes.contains(node) {
+            setSaveError("所选节点已不可用，请刷新后重新选择节点或取消绑定。", title: "出口核验未通过")
             return
         }
         invalidateMeasurement()
         let gen = measureGen.value
-        errorState.value = nil
         isDetecting.value = true
+        Task { @MainActor in
+            var requested = port
+            if port != 0, isCreating, !portEdited.value, nodeSwitcher.liveListenPort == nil {
+                requested = await mode.discoverPort(defaultPort: port, excluding: vm.gateStatus?.gate_port)
+            }
+            guard gen == measureGen.value else { return }
+            guard canProbe, parsedDraftPort == port, requested != vm.gateStatus?.gate_port,
+                  effectiveGroup == group, effectiveNode == node else { invalidateMeasurement(); return }
+            if requested != port { draftPort.value = String(requested) }
+            verify(port: requested, group: group, node: node, gen: gen)
+        }
+    }
+
+    private func verify(port: Int, group: String?, node: String?, gen: UInt64) {
         SpaceTransition.shared.measure(port: port, group: group, node: node, editingID: editing?.id) { m in
             guard gen == measureGen.value else { return }
             isDetecting.value = false
-            guard parsedDraftPort == port, effectiveGroup == target.group, effectiveNode == node else { return }
+            guard parsedDraftPort == port, effectiveGroup == group, effectiveNode == node else { return }
             guard let m else {
                 errorState.value = SheetError(title: "出口核验未通过", detail: "出口核验失败，请确认代理软件运行正常", retryTitle: "重新检测")
                 return
             }
             if m.ok && !m.exit_ip.isEmpty {
-                let resolvedPort = (1...65535).contains(m.proxy_port) ? m.proxy_port : port
-                if resolvedPort != port { draftPort.value = String(resolvedPort) }
-                measuredBinding.value = (port: resolvedPort, group: target.group, node: node)
+                guard let resolvedPort = SpaceExitMeasurementModel.verifiedPort(m.proxy_port, vpn: useVPN.value, excluding: vm.gateStatus?.gate_port) else {
+                    setSaveError("核验返回的代理端口无效，请检查端口后重试。", title: "出口核验未通过")
+                    return
+                }
+                if resolvedPort != port {
+                    guard isCreating, !portEdited.value else {
+                        showAdvanced.value = true
+                        setSaveError("端口 \(port) 未通过核验。检测到可用端口 \(resolvedPort)，请确认后手动修改并重新检测。", title: "代理端口不一致")
+                        return
+                    }
+                    draftPort.value = String(resolvedPort)
+                }
+                measuredBinding.value = (port: resolvedPort, group: group, node: node)
                 measured.value = m
                 if !m.detected_tz.isEmpty { draftTZ.value = m.detected_tz }
                 if draftName.value.trimmingCharacters(in: .whitespaces).isEmpty, !m.city.isEmpty {
@@ -746,41 +769,21 @@ struct SpaceEditorSheet: View {
             setSaveError("请填写目标时区（例如 America/Los_Angeles）")
             return
         }
-        if needsMeasure {
+        if needsMeasure || effectiveNode.map({ !availableNodes.contains($0) }) == true {
             setSaveError("请先点击「检测出口」核验节点真实出口 IP，确认一致后再保存。", title: "需要先检测出口", retryTitle: "立即检测")
             return
         }
         let finalIP = currentMeasurement?.exit_ip
             ?? draftProfileIP.value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalPort = port
 
-        let binding: (group: String, node: String)? = {
-            if hasMihomo {
-                if let node = draftNode.value, !node.isEmpty {
-                    if let g = resolvedGroup ?? draftGroup.value, !g.isEmpty {
-                        if editing?.mihomo_node == node && editing?.mihomo_group == g { return nil }
-                        return (g, node)
-                    }
-                    return nil
-                }
-                if editing?.mihomo_node != nil {
-                    return ("", "")
-                }
-                return nil
-            }
-            if (currentMeasurement != nil || parsedDraftPort != editing?.proxy_port),
-               (editing?.mihomo_node != nil || editing?.mihomo_group != nil) {
-                return ("", "")
-            }
-            return nil
-        }()
-
+        let binding = mode.updatedBinding(group: effectiveGroup, node: effectiveNode,
+            clear: hasMihomo || port != editing?.proxy_port)
         vm.upsertProfile(
             id: editing?.id,
             name: trimmedName,
             color: draftColor.value,
             expectedIP: finalIP,
-            proxyPort: finalPort,
+            proxyPort: port,
             targetTZ: tz,
             binding: binding
         ) { ok, msg in

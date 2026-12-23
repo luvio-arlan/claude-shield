@@ -1,5 +1,23 @@
 import Foundation
 
+struct LaunchCheckRevision: Equatable, Sendable {
+    let profile: UInt64
+    let route: UInt64
+    let expectedIP: String?
+    let proxyPort: Int?
+}
+
+extension LaunchGuardContext {
+    static func launchPurity(currentIP: String, cached: PurityReport?, ignoringWarnings: Bool,
+                             fetch: () -> PurityReport?) -> PurityReport? {
+        guard !currentIP.isEmpty, currentIP != "无法连通" else { return nil }
+        if let cached, cached.exit_ip == currentIP { return cached }
+        // A fresh gate is mandatory; an advisory audit must not delay an explicit override.
+        guard !ignoringWarnings, let fresh = fetch(), fresh.exit_ip == currentIP else { return nil }
+        return fresh
+    }
+}
+
 extension ProxyGateStatusModel {
     func signalsRouteChange(after previous: ProxyGateStatusModel?) -> Bool {
         guard isClosedByGate, let reason,
@@ -50,5 +68,17 @@ extension TelemetrySnapshot {
             proxy: proxy, tun: tun, claude_edge: claude_edge, api_latency: api_latency,
             defenses: defenses, checked_at: checked_at
         )
+    }
+}
+
+extension SpaceExitMeasurementModel {
+    static func verifiedPort(_ port: Int, vpn: Bool, excluding gatePort: Int?) -> Int? {
+        if vpn { return port == 0 ? 0 : nil }
+        return proxyPort(String(port), excluding: gatePort)
+    }
+
+    static func editorPort(preferred: Int?, fallback: Int, excluding gatePort: Int?) -> Int? {
+        if let preferred, let valid = proxyPort(String(preferred), excluding: gatePort) { return valid }
+        return proxyPort(String(fallback), excluding: gatePort)
     }
 }

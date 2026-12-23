@@ -75,6 +75,26 @@ fn cli_matching_covers_native_versions_and_avoids_false_positives() {
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn desktop_binary_skips_incomplete_vault_and_prefers_it_once_ready() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = crate::TestTempPath(std::env::temp_dir().join(format!("cs-launch-bin-{}", std::process::id())));
+    let cfg = ShieldConfig::from_home(home.0.clone());
+    let vault = home.join(".local/apps/Claude.app/Contents/MacOS/Claude");
+    let exposed = home.join("Applications/Claude.app/Contents/MacOS/Claude");
+    for bin in [&vault, &exposed] {
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(bin, b"fixture").unwrap();
+        fs::set_permissions(bin, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(desktop_binary(&cfg).is_err());
+    fs::set_permissions(&exposed, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(desktop_binary(&cfg).unwrap(), exposed);
+    fs::set_permissions(&vault, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(desktop_binary(&cfg).unwrap(), vault);
+}
+
 #[test]
 fn escape_applescript_sanitizes_quotes_and_newlines() {
     assert_eq!(escape_applescript("a\"b\\c\nd\re"), "a'b\\\\c d e");

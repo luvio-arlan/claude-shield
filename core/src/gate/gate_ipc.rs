@@ -72,7 +72,7 @@ impl ProxyGateStatus {
         if !self.running || self.mode != "open" || self.gate_port == 0 {
             return Err("保护闸门尚未放行，请重新检测出口".into());
         }
-        if self.upstream_port != cfg.proxy_port || self.gate_port == self.upstream_port {
+        if self.upstream_port != cfg.proxy_port || !crate::vpn::valid_upstream(self.upstream_port, self.gate_port) {
             return Err("代理端口与当前空间不一致，请检查端口后重新检测".into());
         }
         Ok(self.gate_port)
@@ -590,9 +590,11 @@ pub fn ensure_gate_daemon_started(cfg: &ShieldConfig) -> Result<ProxyGateStatus,
             if current.upstream_port != effective_cfg.proxy_port
                 || current.telemetry_block_enabled != effective_cfg.gate_block_telemetry
             {
-                if let Ok(reloaded) = send_gate_control(&effective_cfg, "reload", None) {
-                    return Ok(reloaded);
+                let reloaded = send_gate_control(&effective_cfg, "reload", None)?;
+                if reloaded.upstream_port != effective_cfg.proxy_port {
+                    return Err("保护闸门未切换至当前上游，请重启保护服务".into());
                 }
+                return Ok(reloaded);
             }
             return Ok(current);
         }

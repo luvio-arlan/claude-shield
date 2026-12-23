@@ -572,9 +572,7 @@ fn purify_cli_and_keychain(
     if cfg.is_ip_configured() {
         let _ = fs::create_dir_all(&cli_dir);
         let mut prof_cfg = cfg.clone();
-        if profile.proxy_port > 0 {
-            prof_cfg.proxy_port = profile.proxy_port;
-        }
+        prof_cfg.proxy_port = profile.proxy_port;
         if let Err(reason) = crate::profiles::ensure_profile_cli_settings(&cli_dir, &prof_cfg, profile) {
             ok = false;
             residuals.push(PurifyResidual { category: "cli".into(), label: "终端配置".into(), reason, hint: cli_dir.display().to_string() });

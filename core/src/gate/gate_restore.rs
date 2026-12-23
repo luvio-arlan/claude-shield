@@ -37,6 +37,7 @@ async fn restore_snapshot(
     let v = verifier.clone();
     tokio::task::spawn_blocking(move || {
         let cfg = v.fresh_config();
+        if cfg.proxy_port != port { return None; }
         let profile = active_profile(&cfg);
         let group = profile.mihomo_group.as_deref();
         let control = bound_control_state(&cfg, v.mihomo_override.as_ref(), true).ok()?;
@@ -64,7 +65,7 @@ async fn restore_snapshot(
     })
 }
 
-/// Mandatory live exit-IP check strictly through `127.0.0.1:<upstream_port>` before `gate_restore`.
+/// Mandatory live exit-IP check through the selected proxy or bound VPN before `gate_restore`.
 pub async fn verify_exit_for_restore(
     verifier: &GateVerifierConfig,
     upstream_port: u16,
@@ -111,7 +112,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
 
     // When a client reloads, rule/global can alternate while GLOBAL is still DIRECT.
     // Wait out the short safe interval before sending service probes, then re-snapshot.
-    if matches!(previous_reason, Some("direct_mode" | "route_changed")) {
+    if upstream_port != 0 && matches!(previous_reason, Some("direct_mode" | "route_changed")) {
         tokio::time::sleep(Duration::from_millis(2250)).await;
         let settled = restore_snapshot(verifier, upstream_port).await?;
         if let Some(reason) = settled.control.as_ref().and_then(|s| check_mihomo_violation(s, bound_group, None)) {
@@ -127,7 +128,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
     let observed_at = crate::exit_lease::current_unix_ms();
     let deadline = Instant::now() + RESTORE_VERIFY_TIMEOUT;
     let built;
-    let client = match warm_client {
+    let client = match warm_client.filter(|_| upstream_port != 0) {
         Some(c) => c,
         None => match build_warm_proxy_client(upstream_port, RESTORE_VERIFY_TIMEOUT) {
             Ok(c) => {
@@ -144,7 +145,8 @@ pub(crate) async fn verify_exit_for_restore_with_client(
             }
         },
     };
-    let check_tun = verifier.trace_url_override.is_none();
+    // The VPN probe is itself the bound system path; never create an unbound second probe.
+    let check_tun = upstream_port != 0 && verifier.trace_url_override.is_none();
     let has_active_tun = !start.utun.is_empty();
     let expected_for_tun = cfg.expected_ip.clone();
     let direct = async {
@@ -183,10 +185,9 @@ pub(crate) async fn verify_exit_for_restore_with_client(
             "offline",
             Some("unreachable".into()),
             Some(cfg.expected_ip),
-            format!(
-                "无法经由本地代理 127.0.0.1:{} 校验真实出口 IP，拒绝恢复放行",
-                upstream_port
-            ),
+            if upstream_port == 0 { crate::vpn::UNAVAILABLE.into() } else {
+                format!("无法经由本地代理 127.0.0.1:{} 校验真实出口 IP，拒绝恢复放行", upstream_port)
+            },
         );
     };
     if exit_ip != cfg.expected_ip {
@@ -262,6 +263,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         );
     }
     Ok(VerifiedExit {
+        vpn_route: (upstream_port == 0).then_some(end.utun),
         exit_ip,
         expected_ip: cfg.expected_ip,
         loc,
@@ -296,10 +298,12 @@ pub(crate) async fn check_connect_policy(
     let seq = rt.current_mode_seq();
     if !rt.fast_control().0.is_open() { return false; }
     let mut cut = rt.subscribe_cut();
+    let cfg = verifier.fresh_config();
+    if cfg.proxy_port != port { return false; }
     let reason = tokio::select! {
         biased;
         _ = cut.changed() => return false,
-        result = unsafe_route(verifier.fresh_config(), verifier.mihomo_override.clone()) => result,
+        result = unsafe_route(cfg, verifier.mihomo_override.clone()) => result,
     };
     if let Some(reason) = reason {
         trip_from_supervisor(rt, verifier, Some(seq), reason, port, port_only_backend(port, None), None).await;

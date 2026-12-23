@@ -234,7 +234,7 @@ final class SpacePurifyState: ObservableObject {
 
     func measureCandidateExit(port: Int, group: String?, node: String?, otherProfiles: [IdentityProfileModel] = []) {
         invalidateMeasuredExit()
-        guard (1...65535).contains(port), group == selectedGroup, node == selectedNode else { return }
+        guard SpaceExitMeasurementModel.verifiedPort(port, vpn: targetProfile?.proxy_port == 0, excluding: nil) != nil, group == selectedGroup, node == selectedNode else { return }
         guard node == nil || (node?.isEmpty == false && group?.isEmpty == false) else { return }
         let gen = measureGeneration
         isMeasuringExit = true
@@ -247,7 +247,11 @@ final class SpacePurifyState: ObservableObject {
                 self.exitFeedback = "暂时无法探测出口，请检查代理软件是否正在运行。"
                 return
             }
-            let resolvedPort = m.ok && (1...65535).contains(m.proxy_port) ? m.proxy_port : port
+            guard !m.ok || SpaceExitMeasurementModel.verifiedPort(m.proxy_port, vpn: port == 0, excluding: nil) != nil else {
+                self.exitFeedback = "出口方式已变化，请重新核验。"
+                return
+            }
+            let resolvedPort = m.ok ? m.proxy_port : port
             if resolvedPort != port { self.proxyPortText = String(resolvedPort) }
             self.measuredTarget = (resolvedPort, group, node)
             self.measuredExit = m
@@ -274,7 +278,7 @@ final class SpacePurifyState: ObservableObject {
         let prof = targetProfile ?? vm.profileStore?.activeProfile
         guard let prof, let m = measuredExit, m.ok, !m.exit_ip.isEmpty,
               let measuredTarget, measuredTarget.group == selectedGroup, measuredTarget.node == selectedNode,
-              (1...65535).contains(measuredTarget.port), m.proxy_port == measuredTarget.port else { return }
+              SpaceExitMeasurementModel.verifiedPort(measuredTarget.port, vpn: prof.proxy_port == 0, excluding: vm.gateStatus?.gate_port) == m.proxy_port else { return }
         isApplyingExit = true
         let tz = m.detected_tz.isEmpty ? prof.target_tz : m.detected_tz
         let binding: (group: String, node: String)? = {

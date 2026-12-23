@@ -355,6 +355,7 @@ struct PatrolReportModel: Codable, Sendable {
 }
 
 struct DetectResultModel: Codable, Sendable {
+    let proxy_port_open: Bool?
     let proxy_port: Int
     let proxy_reachable: Bool
     let exit_ip: String
@@ -404,6 +405,7 @@ struct LaunchGuardContext: Sendable {
     let lastLaunchIP: String?
     let expectedIP: String
     let tunIP: String
+    let edgeIP: String?
     let gateOK: Bool
     let gateError: String?
     let claudeLoc: String?
@@ -417,10 +419,10 @@ struct LaunchGuardContext: Sendable {
     }
 
     var canAdoptExit: Bool {
-        guard !gateOK, currentIP != expectedIP, tunIP == currentIP,
+        guard !gateOK, currentIP != expectedIP, tunIP == currentIP, edgeIP == currentIP,
               !currentIP.isEmpty, currentIP != "无法连通", purity?.region_supported != false else { return false }
         let code = (claudeLoc ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        return !TelemetrySnapshot.blockedRegions.contains(code) && !TelemetrySnapshot.extraUnsupportedRegions.contains(code)
+        return code.utf8.count == 2 && code.utf8.allSatisfy { (65...90).contains($0) } && !TelemetrySnapshot.blockedRegions.contains(code) && !TelemetrySnapshot.extraUnsupportedRegions.contains(code)
     }
 
     var isCritical: Bool {

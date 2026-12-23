@@ -1,6 +1,6 @@
 use crate::config::ShieldConfig;
 use crate::guard::{
-    audit_local_defenses, hide_original_claude_app, kill_claude_desktop,
+    audit_local_defenses, hide_original_claude_app,
     send_macos_notification, LocalDefenseAudit,
 };
 use crate::purity::{run_purity_audit, PurityReport};
@@ -170,6 +170,19 @@ pub fn network_alerts(purity: &PurityReport, expected_ip: &str) -> Vec<String> {
     alerts
 }
 
+fn same_patrol_route(before: &ShieldConfig, after: &ShieldConfig) -> bool {
+    before.expected_ip == after.expected_ip
+        && before.proxy_port == after.proxy_port
+        && before.gate_enabled == after.gate_enabled
+        && (!before.gate_enabled || before.gate_port == after.gate_port)
+}
+
+async fn stop_audited_desktop(pids: &[String]) -> bool {
+    let audited = pids.to_vec();
+    tokio::task::spawn_blocking(move || crate::proc_audit::kill_live_claude_pids(&audited))
+        .await.is_ok_and(|count| count > 0)
+}
+
 async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
     let started = Local::now();
     let timestamp = started.format("%Y-%m-%d %H:%M:%S").to_string();
@@ -188,11 +201,19 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
         auto_healed.extend(actions);
     }
 
+    let observed_at = crate::exit_lease::current_unix_ms();
     let purity = run_purity_audit(cfg).await;
-    let cfg_post = cfg.clone();
-    let defenses = tokio::task::spawn_blocking(move || audit_local_defenses(&cfg_post))
+    // A space or proxy switch during the network audit can change the required local
+    // port. Audit live processes against the current route, never the old binding.
+    let audit_current = |home| {
+        let post = ShieldConfig::from_home(home);
+        let defenses = audit_local_defenses(&post);
+        (post, defenses)
+    };
+    let home = cfg.home_dir.clone();
+    let (route_current, defenses) = tokio::task::spawn_blocking(move || audit_current(home))
         .await
-        .unwrap_or_else(|_| audit_local_defenses(cfg));
+        .unwrap_or_else(|_| audit_current(cfg.home_dir.clone()));
     let offline = network_unmeasured(&purity);
     if !offline {
         alerts.extend(network_alerts(&purity, &cfg.expected_ip));
@@ -216,8 +237,7 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
 
     if desktop_unprotected {
         alerts.push("发现未绑定硬代理或未封闭 Bypass/QUIC/WebRTC 的 Claude 桌面版进程！".to_string());
-        if auto_kill {
-            let _ = tokio::task::spawn_blocking(kill_claude_desktop).await;
+        if auto_kill && stop_audited_desktop(&defenses.desktop_pids).await {
             desktop_killed = true;
             auto_healed.push("已自动急停未受保护的 Claude 桌面版进程".to_string());
         }
@@ -269,17 +289,13 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
             || purity.is_tor
             || purity.is_blacklisted);
 
-    if auto_kill && critical_network_breach {
-        // Re-verify expected_ip on disk so a space switch that completed during the 5-15s probe
-        // never triggers a false auto_kill against the newly active space.
+    if auto_kill && critical_network_breach && same_patrol_route(cfg, &route_current) {
+        // Recheck after local enforcement: different proxies can share the same exit IP.
         let home_dir = cfg.home_dir.clone();
-        let fresh_expected = tokio::task::spawn_blocking(move || ShieldConfig::from_home(home_dir).expected_ip)
-            .await
-            .ok();
-        let config_shifted = fresh_expected.as_deref().is_some_and(|ip| ip != cfg.expected_ip);
-        if !config_shifted {
-            if !desktop_killed && !defenses.desktop_pids.is_empty() {
-                let _ = tokio::task::spawn_blocking(kill_claude_desktop).await;
+        let fresh = tokio::task::spawn_blocking(move || ShieldConfig::from_home(home_dir)).await;
+        if fresh.is_ok_and(|current| same_patrol_route(cfg, &current))
+            && !crate::exit_lease::is_timestamp_revoked(cfg, observed_at) {
+            if !desktop_killed && !defenses.desktop_pids.is_empty() && stop_audited_desktop(&defenses.desktop_pids).await {
                 auto_healed.push("巡检发现出口/防泄露高危异常，已自动急停 Claude 桌面版防裸连".to_string());
             }
             if !defenses.active_cli_pids.is_empty() {
@@ -404,6 +420,26 @@ fn persist(cfg: &ShieldConfig, report: &PatrolReport, notify: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patrol_rejects_stale_network_enforcement_after_same_ip_port_switch() {
+        let home = crate::TestTempPath(std::env::temp_dir().join(format!("cs-patrol-route-{}", std::process::id())));
+        let mut before = ShieldConfig::from_home(home.0.clone());
+        before.expected_ip = "192.0.2.1".into();
+        assert!(same_patrol_route(&before, &before));
+        let mut current = before.clone();
+        current.proxy_port += 1;
+        assert!(!same_patrol_route(&before, &current));
+        current = before.clone();
+        current.gate_enabled = !before.gate_enabled;
+        assert!(!same_patrol_route(&before, &current));
+        current = before.clone();
+        current.gate_port += 1;
+        assert!(!same_patrol_route(&before, &current));
+        current = before.clone();
+        current.expected_ip = "192.0.2.2".into();
+        assert!(!same_patrol_route(&before, &current));
+    }
 
     fn offline_report() -> PurityReport {
         let raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/patrol-offline-purity.json")).expect("fixture");

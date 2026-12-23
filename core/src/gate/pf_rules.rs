@@ -86,9 +86,9 @@ pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
          pass quick on lo0 all\n\
          pass out quick inet proto tcp from 127.0.0.1 to 127.0.0.1 port {port}\n",
         anchor = PF_ANCHOR_NAME,
-        port = cfg.proxy_port
+        port = if cfg.proxy_port == 0 { cfg.gate_port } else { cfg.proxy_port }
     );
-    if cfg.gate_port != cfg.proxy_port {
+    if cfg.proxy_port != 0 && cfg.gate_port != cfg.proxy_port {
         rules.push_str(&format!(
             "pass out quick inet proto tcp from 127.0.0.1 to 127.0.0.1 port {}\n",
             cfg.gate_port

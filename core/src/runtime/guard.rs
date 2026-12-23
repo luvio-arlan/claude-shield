@@ -562,6 +562,20 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
     }
 }
 
+#[cfg(unix)]
+fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
+    let vault = cfg.home_dir.join(".local/apps/Claude.app");
+    let exposed = crate::app_vault::exposed_claude_app_paths(cfg);
+    if !vault.exists() && exposed.is_empty() {
+        return Err("未检测到 Claude 桌面版（Claude.app），请先安装 Claude Desktop。".into());
+    }
+    std::iter::once(vault)
+        .chain(exposed)
+        .map(|app| app.join("Contents/MacOS/Claude"))
+        .find(|bin| is_executable(bin))
+        .ok_or_else(|| "Claude.app 缺少可执行文件，请等待安装完成或重新安装 Claude Desktop。".into())
+}
+
 /// Spawn or focus hardened Claude Desktop in-process (zero CLI subprocess fork).
 /// Caller is responsible for running gate verification unless `verified_ip` is already approved.
 #[cfg(unix)] pub fn spawn_hardened_claude_desktop(
@@ -572,22 +586,40 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
         hide_original_claude_app(cfg);
     }
 
-    let vault_app = cfg.home_dir.join(".local/apps/Claude.app");
-    let app_path = if vault_app.exists() {
-        vault_app
-    } else if let Some(exposed) = crate::app_vault::exposed_claude_app_paths(cfg).into_iter().next() {
-        exposed
-    } else {
-        return LaunchDesktopOutcome {
-            ok: false,
-            already_running: false,
-            pid: None,
-            message: "未检测到 Claude 桌面版（Claude.app），请先安装 Claude Desktop。".to_string(),
-        };
+    let failed = |message| LaunchDesktopOutcome { ok: false, already_running: false, pid: None, message };
+    let bin = match desktop_binary(cfg) {
+        Ok(bin) => bin,
+        Err(message) => return failed(message),
     };
 
     let active_prof = active_profile(cfg);
     let expected_data_dir = crate::profiles::desktop_user_data_dir(cfg, &active_prof);
+    // Validate the new space before terminating a running Desktop instance.
+    if let Some(dir) = &expected_data_dir {
+        let writable = fs::create_dir_all(dir).and_then(|_| {
+            let probe = dir.join(format!(".launch-check-{}-{}", std::process::id(), crate::exit_lease::current_unix_ms()));
+            let _file = fs::File::create_new(&probe)?;
+            fs::remove_file(probe)
+        });
+        if let Err(err) = writable {
+            return failed(format!("无法写入当前身份空间的桌面版数据目录：{err}"));
+        }
+    }
+    let mut effective_cfg = cfg.clone();
+    if cfg.gate_enabled {
+        match ensure_gate_daemon_started(cfg).and_then(|st| st.desktop_launch_port(cfg)) {
+            Ok(port) => effective_cfg.gate_port = port,
+            Err(err) => {
+                return LaunchDesktopOutcome {
+                    ok: false,
+                    already_running: false,
+                    pid: None,
+                    message: format!("启动已中止：{err}"),
+                };
+            }
+        }
+    }
+
     let defenses = audit_local_defenses(cfg);
     if let Some(ref pid_str) = defenses.desktop_pid {
         let space_matches = pid_str
@@ -614,26 +646,10 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
         std::thread::sleep(std::time::Duration::from_millis(320));
     }
 
-    let mut effective_cfg = cfg.clone();
-    if cfg.gate_enabled {
-        match ensure_gate_daemon_started(cfg).and_then(|st| st.desktop_launch_port(cfg)) {
-            Ok(port) => effective_cfg.gate_port = port,
-            Err(err) => {
-                return LaunchDesktopOutcome {
-                    ok: false,
-                    already_running: false,
-                    pid: None,
-                    message: format!("启动已中止：{err}"),
-                };
-            }
-        }
-    }
-
     // `--lang` does not reach Chromium's Cocoa language list (navigator.languages,
     // window.desktopPreferredLanguages): re-verify uncached right before Desktop starts.
     let _ = ensure_desktop_locale_pin_fresh(&effective_cfg);
 
-    let bin = app_path.join("Contents/MacOS/Claude");
     let mut cmd = Command::new(&bin);
     cmd.args([
         &format!("--proxy-server=http://127.0.0.1:{}", effective_cfg.client_proxy_port()),
@@ -645,7 +661,6 @@ pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcom
     ]);
     // Every non-primary 身份空间 gets its own Desktop data folder = its own Claude login.
     if let Some(dir) = expected_data_dir {
-        let _ = fs::create_dir_all(&dir);
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }
     apply_hardened_env(&mut cmd, &effective_cfg);

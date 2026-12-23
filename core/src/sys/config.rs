@@ -150,8 +150,7 @@ impl ShieldConfig {
             .map(|s| s.parse::<std::net::IpAddr>().map(|ip| ip.to_string()).unwrap_or(s))
             .unwrap_or_else(|| "未配置".to_string());
         let proxy_port = read_trimmed(&config_dir.join("proxy_port"))
-            .and_then(|s| s.parse::<u16>().ok())
-            .filter(|&p| p > 0)
+            .and_then(|s| parse_upstream_port(&s))
             .unwrap_or(7897);
         let target_tz = read_trimmed(&config_dir.join("target_tz"))
             .filter(|s| !s.is_empty())
@@ -231,7 +230,8 @@ impl ShieldConfig {
     }
 
     pub fn is_ip_configured(&self) -> bool {
-        !self.expected_ip.is_empty() && self.expected_ip != "未配置"
+        (self.proxy_port != 0 || (cfg!(target_os = "macos") && self.gate_enabled))
+            && !self.expected_ip.is_empty() && self.expected_ip != "未配置"
     }
 
     pub fn write_cache_json<T: Serialize>(&self, name: &str, value: &T) {
@@ -284,6 +284,15 @@ impl ShieldConfig {
             let _ = writeln!(f, "{}", line);
         }
     }
+}
+
+/// Only the literal `0` opts into system VPN mode. Missing or malformed input is not a route.
+pub fn parse_upstream_port(raw: &str) -> Option<u16> {
+    let raw = raw.trim();
+    if raw == "0" && cfg!(target_os = "macos") {
+        return Some(0);
+    }
+    raw.parse::<u16>().ok().filter(|&p| p != 0)
 }
 
 pub fn read_trimmed(path: &Path) -> Option<String> {
@@ -345,6 +354,27 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp home");
         dir
+    }
+
+    #[test]
+    fn only_explicit_zero_selects_system_vpn() {
+        let home = temp_home("vpn");
+        let dir = ShieldConfig::from_home(home.clone()).config_dir;
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("expected_ip"), "203.0.113.8").unwrap();
+        for raw in ["", "invalid", "-1", "+0", "00", "65536"] {
+            fs::write(dir.join("proxy_port"), raw).unwrap();
+            assert_eq!(ShieldConfig::from_home(home.clone()).proxy_port, 7897);
+        }
+        fs::write(dir.join("proxy_port"), "0\n").unwrap();
+        let cfg = ShieldConfig::from_home(home.clone());
+        assert_eq!(cfg.proxy_port, if cfg!(target_os = "macos") { 0 } else { 7897 });
+        assert_eq!(cfg.client_proxy_port(), cfg.gate_port);
+        if cfg!(target_os = "macos") {
+            fs::write(dir.join("gate_enabled"), "0").unwrap();
+            assert!(!ShieldConfig::from_home(home.clone()).is_ip_configured());
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

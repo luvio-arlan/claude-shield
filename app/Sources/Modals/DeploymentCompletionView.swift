@@ -78,7 +78,7 @@ struct DeploymentCompletionView: View {
                     HStack(spacing: 0) {
                         summaryCell(label: "已绑定出口", value: expectedIP, mono: true)
                         Rectangle().fill(palette.dividerColor).frame(width: 1, height: 32)
-                        summaryCell(label: "代理端口", value: ":\(String(proxyPort))", mono: true)
+                        summaryCell(label: "出口方式", value: proxyPort == 0 ? "系统 VPN" : ":\(String(proxyPort))", mono: true)
                         Rectangle().fill(palette.dividerColor).frame(width: 1, height: 32)
                         summaryCell(label: "固定身份", value: "\(cityName) · en-US", mono: false)
                     }

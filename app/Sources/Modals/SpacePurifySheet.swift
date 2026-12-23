@@ -276,7 +276,7 @@ struct SpacePurifySheet: View {
                                 : (purify.isMeasuredExitBurnedExact ? palette.dangerRed : palette.subtleLabelColor)
                         )
                     if let m = purify.measuredExit, m.ok {
-                        Text("\(m.exit_ip)\(m.country_code.isEmpty ? "" : " · \(m.country_code)") · :\(String(m.proxy_port))")
+                        Text("\(m.exit_ip)\(m.country_code.isEmpty ? "" : " · \(m.country_code)") · \(m.proxy_port == 0 ? "VPN" : ":" + String(m.proxy_port))")
                             .font(ShieldType.monoBody)
                             .foregroundColor(
                                 purify.isMeasuredExitFresh
@@ -306,7 +306,7 @@ struct SpacePurifySheet: View {
             }
 
             // Optional direct mihomo node picker when local controller is available
-            if !nodeSwitcher.selectorGroups.isEmpty, let group = resolvedGroup {
+            if profile.proxy_port != 0, !nodeSwitcher.selectorGroups.isEmpty, let group = resolvedGroup {
                 let othersOccupied: [String: String] = Dictionary(
                     (vm.profileStore?.profiles ?? [])
                         .filter { $0.id != profile.id }
@@ -362,8 +362,10 @@ struct SpacePurifySheet: View {
                     }
                 }
             } else {
-                let port = SpaceExitMeasurementModel.proxyPort(purify.proxyPortText, excluding: vm.gateStatus?.gate_port)
+                let vpn = profile.proxy_port == 0
+                let port = vpn ? 0 : SpaceExitMeasurementModel.proxyPort(purify.proxyPortText, excluding: vm.gateStatus?.gate_port)
                 HStack(spacing: 12) {
+                    if vpn { Text("系统 VPN") } else {
                     Text("本地代理端口")
                         .font(ShieldType.captionSemibold)
                     ShieldTextField(placeholder: "7897", text: $purify.proxyPortText, height: 34, palette: palette)
@@ -374,6 +376,7 @@ struct SpacePurifySheet: View {
                         .font(ShieldType.captionRegular)
                         .foregroundColor(palette.labelColor)
                         .fixedSize(horizontal: false, vertical: true)
+                    }
                     Spacer(minLength: 8)
                     ShieldSecondaryButton(
                         title: purify.isMeasuringExit ? "核验中…" : "探测当前出口",

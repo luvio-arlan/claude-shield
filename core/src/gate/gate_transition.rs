@@ -85,7 +85,7 @@ impl GateRuntime {
                 )
             }
         };
-        if port == 0 || port == self.gate_port() {
+        if !crate::vpn::valid_upstream(port, self.gate_port()) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "无效上游端口"));
         }
         let pending = {
@@ -104,4 +104,57 @@ impl GateRuntime {
         };
         pending.finish().await.map(|_| ())
     }
+}
+
+impl GateRuntime {
+    pub(super) async fn connect_selected(&self, upstream: u16, host: &str, port: u16) -> Result<(tokio::net::TcpStream, Vec<u8>), String> {
+        if upstream != 0 { return super::dial_upstream_connect(upstream, host, port).await; }
+        let route = self.vpn_route.read().ok().and_then(|r| r.clone()).ok_or(crate::vpn::UNAVAILABLE)?;
+        crate::vpn::dial(host, port, super::UPSTREAM_CONNECT_TIMEOUT, route).await
+    }
+
+    pub(crate) async fn try_open_checked_async(
+        &self,
+        expected_seq: Option<u64>,
+        refuse_paused: bool,
+        upstream_port: Option<u16>,
+        telemetry_block: Option<bool>,
+    ) -> std::io::Result<bool> {
+        self.open_with_route(expected_seq, refuse_paused, upstream_port, telemetry_block, None).await
+    }
+
+    pub(crate) async fn open_with_route(
+        &self, expected_seq: Option<u64>, refuse_paused: bool, upstream_port: Option<u16>,
+        telemetry_block: Option<bool>, vpn_route: Option<crate::vpn::Route>,
+    ) -> io::Result<bool> {
+        let (seq, rx) = {
+            let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+            if upstream_port.unwrap_or(self.fast_control().1) == 0 && vpn_route.is_none() { return Ok(false); }
+            if *self.shutdown_tx.borrow() || expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
+                || (refuse_paused && self.fast_control().0 == GateMode::Paused)
+            { return Ok(false); }
+            let seq = self.mode_seq.fetch_add(1, Ordering::AcqRel) + 1;
+            let rx = self.mode_state_path.as_ref().map(|path| {
+                let bytes = format_mode_state_line(&crate::pf_guard::current_boot_session_uuid(), GateMode::Open, None).into_bytes();
+                ModePersistWorker::enqueue_or_sync(&self.persist_worker, path, bytes, false)
+            });
+            (seq, rx)
+        };
+        if let Some(rx) = rx { rx.await.map_err(std::io::Error::other)??; }
+        let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+        if self.mode_seq.load(Ordering::Acquire) != seq || (refuse_paused && self.fast_control().0 == GateMode::Paused) {
+            return Ok(false);
+        }
+        *self.vpn_route.write().unwrap_or_else(|p| p.into_inner()) = vpn_route;
+        self.reload_policy(upstream_port, telemetry_block);
+        let prev = self.update_ctrl(|_, up, tb| (GateMode::Open, up, tb));
+        if let Ok(mut g) = self.reason.write() { *g = None; }
+        if let Ok(mut g) = self.observed_exit_ip.write() { *g = None; }
+        self.anomaly.reset();
+        crate::shield_events::record_gate_transition(prev.is_open(), true, None);
+        self.event_notify.notify_one();
+        self.bump_signal();
+        Ok(true)
+    }
+
 }

@@ -211,6 +211,12 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     let mut actions = Vec::new();
     let mut warnings = Vec::new();
 
+    if opts.proxy_port == 0 && (!cfg!(target_os = "macos") || !opts.enable_proxy_gate) {
+        return SetupReport {
+            ok: false, actions, warnings: vec!["系统 VPN 需要启用 macOS 保护闸门".into()],
+            expected_ip: opts.expected_ip.clone(), proxy_port: 0, target_tz: opts.target_tz.clone(),
+        };
+    }
     let clean_ip = match validate_ip_input(&opts.expected_ip) {
         Ok(ip) => ip,
         Err(err) => {
@@ -282,6 +288,7 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     ] {
         if let Err(e) = crate::fs_atomic::write_atomic(&config_dir.join(file), body.as_bytes(), 0o600) {
             warnings.push(format!("写入配置 {} 失败: {}", file, e));
+            return SetupReport { ok: false, actions, warnings, expected_ip: clean_ip, proxy_port: opts.proxy_port, target_tz: clean_tz };
         }
     }
     if !sync_primary_on_setup(
@@ -292,6 +299,7 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
         opts.profile_name.as_deref(),
     ) {
         warnings.push("无法更新身份空间，请检查空间配置文件".into());
+        return SetupReport { ok: false, actions, warnings, expected_ip: clean_ip, proxy_port: opts.proxy_port, target_tz: clean_tz };
     }
     actions.push(format!(
         "已锁定白名单出口 IP {} · 上游代理 :{} · 0ms 闸门 {} · 时区 {}",
