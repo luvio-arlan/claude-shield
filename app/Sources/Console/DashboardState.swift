@@ -580,7 +580,6 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         }
         self.wizardState = nil
         boundViewModel?.setDashboardVisible(false)
-        AppUpdateOverlayState.shared.stopPreview()
         ShieldSoundEngine.shared.stopCardSound()
         ShieldSoundEngine.shared.purgeCache()
         GuardianArtworkCache.purge()
