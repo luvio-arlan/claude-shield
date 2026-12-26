@@ -694,10 +694,12 @@ pub fn kill_live_claude_pids(pids: &[String]) -> usize {
             .filter(|&(pid, ts)| ts.is_some() && crate::proc_ancestry::process_start_time(pid) == ts)
             .map(|(pid, _)| pid.to_string())
             .collect();
-        return crate::guard::kill_pids(&verified);
+        crate::guard::kill_pids(&verified)
     }
     #[cfg(not(target_os = "macos"))]
-    crate::guard::kill_pids(&still_claude)
+    {
+        crate::guard::kill_pids(&still_claude)
+    }
 }
 
 #[cfg(test)]
