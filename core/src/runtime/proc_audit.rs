@@ -481,7 +481,7 @@ mod macos {
     }
 
     fn flag_last_before_dashdash<'a>(args: &'a [String], prefix: &str) -> Option<&'a str> {
-        args.iter().skip(1).take_while(|a| a.as_str() != "--").rev().find_map(|a| a.strip_prefix(prefix))
+        args.iter().skip(1).take_while(|a| a.as_str() != "--").filter_map(|a| a.strip_prefix(prefix)).last()
     }
 
     fn audit_desktop_pid(
