@@ -47,7 +47,7 @@ pub fn find_real_claude_cli(home: &Path) -> Option<String> {
                 continue;
             }
             let dir_path = Path::new(dir);
-            if dir_path == guard_bin_dir {
+            if !dir_path.is_absolute() || dir_path == guard_bin_dir {
                 continue;
             }
             let cand = dir_path.join("claude");
@@ -133,56 +133,57 @@ pub(crate) async fn lookup_ip_geo(
     let mut city = String::new();
     let mut isp = String::new();
 
-    if exit_ip.is_empty() {
+    let Ok(parsed_ip) = exit_ip.trim().parse::<std::net::IpAddr>() else {
         return (detected_tz, country_code, city, isp);
-    }
+    };
+    let clean_ip = parsed_ip.to_string();
 
-    let ip_api_url = format!(
-        "http://ip-api.com/json/{}?fields=status,countryCode,city,timezone,isp",
-        exit_ip
-    );
+    // HTTPS-only geo lookups so exit IP metadata never crosses plaintext HTTP.
+    let ipinfo_url = format!("https://ipinfo.io/{}/json", clean_ip);
     for client in geo_clients {
-        if let Ok(resp) = client.get(&ip_api_url).send().await {
+        if let Ok(resp) = client.get(&ipinfo_url).send().await {
             if let Some(bytes) = crate::probe::read_bounded_bytes(resp, 64 * 1024).await {
                 if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    if val.get("status").and_then(|s| s.as_str()) == Some("success") {
-                        if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                            detected_tz = Some(tz.to_string());
-                        }
-                        if let Some(cc) = val.get("countryCode").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                            country_code = Some(cc.to_string());
-                        }
-                        if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
-                            city = c.to_string();
-                        }
-                        if let Some(i) = val.get("isp").and_then(|s| s.as_str()) {
-                            isp = i.to_string();
-                        }
+                    if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                        detected_tz = Some(tz.to_string());
+                    }
+                    if let Some(cc) = val.get("countryCode").or_else(|| val.get("country")).and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                        country_code = Some(cc.to_string());
+                    }
+                    if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
+                        city = c.to_string();
+                    }
+                    if let Some(org) = val.get("org").and_then(|s| s.as_str()) {
+                        isp = org.to_string();
+                    }
+                    if detected_tz.is_some() || !city.is_empty() {
                         break;
                     }
                 }
             }
         }
     }
-    if city.is_empty() {
-        let ipinfo_url = format!("https://ipinfo.io/{}/json", exit_ip);
+    if detected_tz.is_none() || city.is_empty() {
+        let ipquery_url = format!("https://api.ipquery.io/{}", clean_ip);
         for client in geo_clients {
-            if let Ok(resp) = client.get(&ipinfo_url).send().await {
+            if let Ok(resp) = client.get(&ipquery_url).send().await {
                 if let Some(bytes) = crate::probe::read_bounded_bytes(resp, 64 * 1024).await {
                     if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                        if let Some(tz) = val.get("timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                            detected_tz = Some(tz.to_string());
+                        if detected_tz.is_none() {
+                            detected_tz = val.pointer("/location/timezone").and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(String::from);
                         }
-                        if let Some(cc) = val.get("countryCode").or_else(|| val.get("country")).and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
-                            country_code = Some(cc.to_string());
+                        if country_code.is_none() {
+                            country_code = val.pointer("/location/country_code").and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(String::from);
                         }
-                        if let Some(c) = val.get("city").and_then(|s| s.as_str()) {
-                            city = c.to_string();
+                        if city.is_empty() {
+                            if let Some(c) = val.pointer("/location/city").and_then(|s| s.as_str()) { city = c.to_string(); }
                         }
-                        if let Some(org) = val.get("org").and_then(|s| s.as_str()) {
-                            isp = org.to_string();
+                        if isp.is_empty() {
+                            if let Some(i) = val.pointer("/isp/isp").or_else(|| val.pointer("/isp/org")).and_then(|s| s.as_str()) { isp = i.to_string(); }
                         }
-                        break;
+                        if detected_tz.is_some() || !city.is_empty() {
+                            break;
+                        }
                     }
                 }
             }

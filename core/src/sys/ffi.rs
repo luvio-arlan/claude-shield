@@ -16,16 +16,14 @@ use crate::guard::{
 use crate::patrol::run_daily_patrol;
 use crate::pf_guard::pf_guard_status;
 use crate::probe::{ProbePool, ProbePreempt};
-use crate::profiles::{
-    delete_profile, load_profiles, switch_active_profile, upsert_profile, ProfileUpsertInput,
-};
+use crate::profiles::{delete_profile, load_profiles, upsert_profile, ProfileUpsertInput};
 use crate::purity::run_purity_audit;
 use crate::worker::{should_flush_telemetry_cache, telemetry_cache_signature};
 use crate::{build_telemetry_payload, evaluate_gate_with_probes};
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 enum EngineJob {
     Telemetry {
@@ -57,13 +55,11 @@ enum EngineJob {
         preferred_port: Option<u16>,
         reply: mpsc::SyncSender<Option<String>>,
     },
-    ResetPool {
-        reply: mpsc::SyncSender<bool>,
-    },
     Shutdown,
 }
 
 const ENGINE_QUEUE_CAP: usize = 64;
+const ENGINE_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[allow(clippy::too_many_arguments)]
 async fn handle_telemetry_job(
@@ -110,7 +106,11 @@ async fn handle_launch_desktop_job(
 ) {
     let mut cfg = ShieldConfig::load();
     let mut approved_ip = verified_ip;
-    if !skip_gate || !cfg.is_ip_configured() || approved_ip.as_deref() != Some(cfg.expected_ip.as_str()) {
+    let lease_ok = skip_gate
+        && cfg.is_ip_configured()
+        && approved_ip.as_deref() == Some(cfg.expected_ip.as_str())
+        && crate::exit_lease::check_verified_exit_lease(&cfg).is_some();
+    if !lease_ok {
         let (observed_ms, lease_epoch, t0) = (current_unix_ms(), current_lease_epoch(), Instant::now());
         let (proxy, tun, edge) = pool.probe_gate(&cfg, true).await;
         let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, t0.elapsed().as_millis() as u64);
@@ -142,7 +142,7 @@ async fn handle_launch_desktop_job(
 }
 
 struct FfiEngine {
-    tx: Mutex<Option<tokio::sync::mpsc::Sender<EngineJob>>>,
+    tx: Mutex<Option<(tokio::sync::mpsc::Sender<EngineJob>, std::thread::JoinHandle<()>)>>,
     preempt: Arc<ProbePreempt>,
 }
 
@@ -157,7 +157,7 @@ impl FfiEngine {
 
     fn ensure_sender(&self) -> Option<tokio::sync::mpsc::Sender<EngineJob>> {
         let mut guard = self.tx.lock().ok()?;
-        if let Some(ref sender) = *guard {
+        if let Some((ref sender, _)) = *guard {
             if !sender.is_closed() {
                 return Some(sender.clone());
             }
@@ -165,7 +165,7 @@ impl FfiEngine {
 
         let (tx, mut rx) = tokio::sync::mpsc::channel::<EngineJob>(ENGINE_QUEUE_CAP);
         let preempt = Arc::clone(&self.preempt);
-        let spawn_ok = std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("claude-shield-core-rt".to_string())
             .spawn(move || {
                 let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -182,25 +182,8 @@ impl FfiEngine {
 
                     while let Some(job) = rx.recv().await {
                         match job {
-                            EngineJob::Telemetry {
-                                light,
-                                reset_pool,
-                                skip_api,
-                                mark,
-                                reply,
-                            } => {
-                                handle_telemetry_job(
-                                    &mut pool,
-                                    &preempt,
-                                    &mut last_cache_sig,
-                                    &mut last_cache_written,
-                                    light,
-                                    reset_pool,
-                                    skip_api,
-                                    mark,
-                                    reply,
-                                )
-                                .await;
+                            EngineJob::Telemetry { light, reset_pool, skip_api, mark, reply } => {
+                                handle_telemetry_job(&mut pool, &preempt, &mut last_cache_sig, &mut last_cache_written, light, reset_pool, skip_api, mark, reply).await;
                             }
                             EngineJob::Gate { reset_pool, reply } => {
                                 let cfg = ShieldConfig::load_cached();
@@ -212,24 +195,12 @@ impl FfiEngine {
                                 let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, elapsed_ms);
                                 let _ = reply.send(serde_json::to_string(&gate).ok());
                                 tokio::task::spawn_blocking(move || {
-                                    sync_verified_exit_lease_from_gate_at(
-                                        &cfg,
-                                        &gate,
-                                        observed_ms,
-                                        Some(lease_epoch),
-                                    );
+                                    sync_verified_exit_lease_from_gate_at(&cfg, &gate, observed_ms, Some(lease_epoch));
                                 });
                             }
-                            EngineJob::LaunchDesktop {
-                                skip_gate,
-                                verified_ip,
-                                reply,
-                            } => {
-                                handle_launch_desktop_job(&mut pool, skip_gate, verified_ip, reply)
-                                    .await;
+                            EngineJob::LaunchDesktop { skip_gate, verified_ip, reply } => {
+                                handle_launch_desktop_job(&mut pool, skip_gate, verified_ip, reply).await;
                             }
-                            // Independent long-running jobs spawn concurrently on the same single-threaded
-                            // Tokio reactor so they NEVER head-of-line block Telemetry or Gate checks.
                             EngineJob::Purity { reply } => {
                                 tokio::spawn(async move {
                                     let cfg = ShieldConfig::load();
@@ -237,51 +208,37 @@ impl FfiEngine {
                                     let _ = reply.send(serde_json::to_string(&report).ok());
                                 });
                             }
-                            EngineJob::Patrol {
-                                notify,
-                                auto_kill,
-                                reply,
-                            } => {
+                            EngineJob::Patrol { notify, auto_kill, reply } => {
                                 tokio::spawn(async move {
                                     let cfg = ShieldConfig::load();
                                     let report = run_daily_patrol(&cfg, notify, auto_kill).await;
                                     let _ = reply.send(serde_json::to_string(&report).ok());
                                 });
                             }
-                            EngineJob::Detect {
-                                preferred_port,
-                                reply,
-                            } => {
+                            EngineJob::Detect { preferred_port, reply } => {
                                 tokio::spawn(async move {
                                     let cfg = ShieldConfig::load();
                                     let res = detect_environment(&cfg, preferred_port).await;
                                     let _ = reply.send(serde_json::to_string(&res).ok());
                                 });
                             }
-                            EngineJob::ResetPool { reply } => {
-                                let cfg = ShieldConfig::load();
-                                pool.reset(&cfg);
-                                let _ = reply.send(true);
-                            }
                             EngineJob::Shutdown => break,
                         }
                     }
                 });
             })
-            .is_ok();
+            .ok()?;
 
-        if !spawn_ok {
-            return None;
-        }
-        *guard = Some(tx.clone());
+        *guard = Some((tx.clone(), handle));
         Some(tx)
     }
 
     fn shutdown(&self) {
-        if let Ok(mut guard) = self.tx.lock() {
-            if let Some(tx) = guard.take() {
-                let _ = tx.try_send(EngineJob::Shutdown);
-            }
+        let taken = self.tx.lock().ok().and_then(|mut g| g.take());
+        if let Some((tx, handle)) = taken {
+            let _ = tx.try_send(EngineJob::Shutdown);
+            drop(tx);
+            let _ = handle.join();
         }
     }
 }
@@ -320,7 +277,7 @@ fn send_engine_job_json(make_job: impl FnOnce(mpsc::SyncSender<Option<String>>) 
     if tx.try_send(make_job(reply_tx)).is_err() {
         return ptr::null_mut();
     }
-    into_raw_c_string(reply_rx.recv().ok().flatten())
+    into_raw_c_string(reply_rx.recv_timeout(ENGINE_REPLY_TIMEOUT).ok().flatten())
 }
 
 /// # Safety
@@ -462,20 +419,6 @@ pub unsafe extern "C" fn claude_shield_kill_pids_json(csv_pids: *const c_char) -
 }
 
 #[no_mangle]
-pub extern "C" fn claude_shield_reset_pool() -> bool {
-    ffi_catch_bool(|| {
-        let Some(tx) = FfiEngine::global().ensure_sender() else {
-            return false;
-        };
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        if tx.try_send(EngineJob::ResetPool { reply: reply_tx }).is_err() {
-            return false;
-        }
-        reply_rx.recv().unwrap_or(false)
-    })
-}
-
-#[no_mangle]
 pub extern "C" fn claude_shield_pf_status_json() -> *mut c_char {
     ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&pf_guard_status()).ok()))
 }
@@ -598,16 +541,6 @@ pub unsafe extern "C" fn claude_shield_space_json(action: *const c_char, a: *con
             unsafe { c_str_opt(action) }.unwrap_or(""),
             [unsafe { c_str_opt(a) }, unsafe { c_str_opt(b) }, unsafe { c_str_opt(c) }, unsafe { c_str_opt(d) }],
         ))
-    })
-}
-
-/// # Safety
-/// `id` must either be null or a valid NUL-terminated UTF-8 C string.
-#[no_mangle]
-pub unsafe extern "C" fn claude_shield_profile_switch_json(id: *const c_char) -> *mut c_char {
-    ffi_catch_ptr(|| {
-        let cfg = ShieldConfig::load();
-        into_raw_c_string(serde_json::to_string(&switch_active_profile(&cfg, unsafe { c_str_opt(id) }.unwrap_or(""))).ok())
     })
 }
 

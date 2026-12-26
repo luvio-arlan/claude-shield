@@ -74,7 +74,7 @@ else
 fi
 
 echo "📦 [4/4] Creating DMG & ZIP release artifacts (from the stapled app when notarized)..."
-cp -R "${APP_DIR}" "${DMG_STAGING}/${APP_NAME}"
+/usr/bin/ditto "${APP_DIR}" "${DMG_STAGING}/${APP_NAME}"
 ln -s /Applications "${DMG_STAGING}/Applications"
 
 hdiutil create \

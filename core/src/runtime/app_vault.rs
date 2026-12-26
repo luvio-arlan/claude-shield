@@ -63,7 +63,7 @@ fn is_app_bundle_ready_for_vault_at(app: &Path, settle: Duration, now: SystemTim
         for path in &watched {
             if let Ok(meta) = fs::metadata(path) {
                 if let Ok(modified) = meta.modified() {
-                    if now.duration_since(modified).map(|age| age < settle).unwrap_or(false) {
+                    if now.duration_since(modified).map(|age| age < settle).unwrap_or(true) {
                         return false;
                     }
                 }
@@ -116,28 +116,35 @@ pub fn exposed_claude_app_paths(cfg: &ShieldConfig) -> Vec<std::path::PathBuf> {
 }
 
 /// Complete original Claude.app hiding & quarantine (hermetic: no-ops outside real `$HOME`):
-/// 1) Moves /Applications/Claude.app & ~/Applications/Claude.app -> ~/.local/apps/Claude.app
+/// 1) Moves ready exposed Claude.app bundles -> ~/.local/apps/Claude.app under app_vault.lock
 /// 2) Marks ~/.local/apps and ~/.local/apps/Claude.app as macOS hidden + .metadata_never_index
 /// 3) Unregisters exposed & vault paths from LaunchServices (Spotlight/Launchpad)
-/// 4) Atomically cleans stale Claude.app icon from Dock via `defaults import` (cfprefsd-safe)
+/// 4) Atomically cleans stale Claude.app icon from Dock via `defaults export/import` (cfprefsd-safe)
 pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static BACKUP_SEQ: AtomicU64 = AtomicU64::new(0);
     let mut actions = Vec::new();
     if !is_real_home(cfg) {
         return actions;
     }
+    let Ok(lock_file) = crate::platform::open_private_lock(&cfg.config_dir.join("app_vault.lock")) else {
+        return actions;
+    };
+    if lock_file.try_lock().is_err() {
+        return actions;
+    }
     let exposed_apps = exposed_claude_app_paths(cfg);
+    let ready_apps: Vec<std::path::PathBuf> = exposed_apps
+        .into_iter()
+        .filter(|p| is_app_bundle_ready_for_vault(p))
+        .collect();
     let vault_dir = cfg.home_dir.join(".local/apps");
     let vault_app = vault_dir.join("Claude.app");
     let _ = fs::create_dir_all(&vault_dir);
 
-    let was_exposed = !exposed_apps.is_empty();
-    if exposed_apps.iter().any(|p| !is_app_bundle_ready_for_vault(p)) {
-        // Finder / DMG drag or auto-updater is still copying Claude.app; wait until it settles.
-        return actions;
-    }
+    let was_exposed = !ready_apps.is_empty();
     let desktop_running = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
     if !desktop_running {
-        // Reclaim any orphaned `Claude.app.old.<pid>` left behind after an in-flight update.
         if let Ok(entries) = fs::read_dir(&vault_dir) {
             for entry in entries.flatten() {
                 if let Some(name) = entry.file_name().to_str() {
@@ -148,9 +155,10 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
             }
         }
     }
-    for apps_src in &exposed_apps {
+    for apps_src in &ready_apps {
         if vault_app.exists() {
-            let backup = vault_dir.join(format!("Claude.app.old.{}", std::process::id()));
+            let seq = BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let backup = vault_dir.join(format!("Claude.app.old.{}.{}", std::process::id(), seq));
             let _ = fs::remove_dir_all(&backup);
             if fs::rename(&vault_app, &backup).is_ok() {
                 if Command::new("/bin/mv")
@@ -180,8 +188,8 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
     }
 
     let marker = vault_dir.join(".metadata_never_index");
-    if !marker.exists() {
-        let _ = fs::write(&marker, "");
+    if fs::symlink_metadata(&marker).is_err() {
+        let _ = crate::fs_atomic::write_atomic(&marker, b"", 0o600);
     }
     if !is_macos_hidden(&vault_dir) {
         let _ = Command::new("/usr/bin/chflags").arg("hidden").arg(&vault_dir).status();
@@ -193,7 +201,7 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
 
     let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
     if (was_exposed || app_needs_hide) && Path::new(lsreg).exists() {
-        for candidate in exposed_apps.iter().map(|p| p.as_path()).chain(std::iter::once(Path::new("/Applications/Claude.app"))) {
+        for candidate in ready_apps.iter().map(|p| p.as_path()).chain(std::iter::once(Path::new("/Applications/Claude.app"))) {
             if was_exposed || candidate.exists() {
                 let _ = Command::new(lsreg)
                     .arg("-u")
@@ -217,7 +225,6 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
     }
 
     let dock_plist = cfg.home_dir.join("Library/Preferences/com.apple.dock.plist");
-    // Match exact Claude Desktop bundle ID or path — NOT generic "Claude" (which matches "Claude Shield.app"!).
     let dock_may_contain_claude = fs::read(&dock_plist)
         .map(|bytes| {
             bytes.windows(30).any(|w| w == b"com.anthropic.claudefordesktop")
@@ -225,14 +232,12 @@ pub fn hide_original_claude_app(cfg: &ShieldConfig) -> Vec<String> {
         })
         .unwrap_or(false);
 
-    // `/usr/bin/python3` is only a shim on Macs without the Command Line Tools: running it pops
-    // an "install developer tools" dialog every patrol. The Dock tidy-up is cosmetic, so skip it.
     if dock_may_contain_claude && developer_python_available() {
         let dock_clean_script = r#"
 import plistlib, os, subprocess, sys, tempfile
-p = sys.argv[1]
-if not os.path.exists(p): sys.exit(0)
-with open(p, "rb") as f: data = plistlib.load(f)
+exp = subprocess.run(["/usr/bin/defaults", "export", "com.apple.dock", "-"], capture_output=True, check=False)
+if exp.returncode != 0 or not exp.stdout: sys.exit(0)
+data = plistlib.loads(exp.stdout)
 removed = False
 for key in ("persistent-apps", "recent-apps"):
     apps = data.get(key, [])
@@ -252,7 +257,7 @@ if removed:
     fd, tmp = tempfile.mkstemp(prefix="cs-dock-", suffix=".plist")
     try:
         with os.fdopen(fd, "wb") as f: plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
-        subprocess.run(["/usr/bin/defaults", "import", "com.apple.dock", tmp], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["/usr/bin/defaults", "import", "com.apple.dock", tmp], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
     subprocess.run(["/usr/bin/killall", "Dock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -261,7 +266,6 @@ if removed:
         let dock_out = Command::new("/usr/bin/python3")
             .arg("-c")
             .arg(dock_clean_script)
-            .arg(&dock_plist)
             .output()
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())

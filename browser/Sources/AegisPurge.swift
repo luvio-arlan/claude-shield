@@ -60,6 +60,10 @@ enum AegisPurge {
 
     static func storeIsAbsent(uuid: UUID, home: URL) -> Bool {
         let root = home.appendingPathComponent("Library/WebKit/com.local.claude.shield.aegis")
+        var rootStat = stat()
+        if lstat(root.path, &rootStat) == 0 && (rootStat.st_mode & S_IFMT) != S_IFDIR {
+            return false
+        }
         for layout in ["WebsiteDataStore", "WebsiteData/DataStores"] {
             let base = root.appendingPathComponent(layout)
             do {

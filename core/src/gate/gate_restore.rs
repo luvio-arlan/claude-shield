@@ -298,7 +298,13 @@ pub(crate) async fn check_connect_policy(
     let seq = rt.current_mode_seq();
     if !rt.fast_control().0.is_open() { return false; }
     let mut cut = rt.subscribe_cut();
-    let cfg = verifier.fresh_config();
+    let v_cfg = Arc::clone(verifier);
+    let cfg_res = tokio::select! {
+        biased;
+        _ = cut.changed() => return false,
+        res = tokio::task::spawn_blocking(move || v_cfg.fresh_config()) => res,
+    };
+    let Ok(cfg) = cfg_res else { return false };
     if cfg.proxy_port != port { return false; }
     let reason = tokio::select! {
         biased;

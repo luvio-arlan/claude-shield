@@ -16,7 +16,6 @@ char *claude_shield_launch_desktop_json(bool skip_gate, const char *verified_ip)
 char *claude_shield_kill_claude_json(bool include_cli);
 char *claude_shield_kill_pids_json(const char *csv_pids);
 char *claude_shield_usage_guard_json(const char *action, const char *arg);
-bool claude_shield_reset_pool(void);
 char *claude_shield_gate_daemon_status_json(void);
 char *claude_shield_gate_watch_next_json(void);
 char *claude_shield_gate_daemon_control_json(const char *action, const char *reason);
@@ -31,7 +30,6 @@ bool claude_shield_aegis_mark_running(bool running);
 char *claude_shield_ensure_protection_json(const char *app_bundle);
 char *claude_shield_profiles_json(void);
 char *claude_shield_profile_upsert_json(const char *id, const char *name, const char *color, const char *expected_ip, uint16_t proxy_port, const char *target_tz, const char *mihomo_group, const char *mihomo_node);
-char *claude_shield_profile_switch_json(const char *id);
 char *claude_shield_profile_delete_json(const char *id);
 char *claude_shield_space_json(const char *action, const char *a, const char *b, const char *c, const char *d);
 char *claude_shield_events_json(int64_t since_ts);

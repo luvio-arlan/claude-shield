@@ -131,8 +131,14 @@ final class CoreWorkerClient: @unchecked Sendable {
         decodeFFI(claude_shield_gate_daemon_status_json(), as: ProxyGateStatusModel.self)
     }
 
+    private func isSafeCStr(_ s: String?) -> Bool {
+        guard let s else { return true }
+        return !s.utf8.contains(0)
+    }
+
     func controlGateDaemon(action: String, reason: String?) -> ProxyGateStatusModel? {
-        action.withCString { actPtr in
+        guard isSafeCStr(action), isSafeCStr(reason) else { return nil }
+        return action.withCString { actPtr in
             if let reason = reason, !reason.isEmpty {
                 return reason.withCString { rsnPtr in
                     decodeFFI(claude_shield_gate_daemon_control_json(actPtr, rsnPtr), as: ProxyGateStatusModel.self)
@@ -151,6 +157,7 @@ final class CoreWorkerClient: @unchecked Sendable {
     }
 
     func openAegis(url: String?) -> AegisLaunchOutcomeModel? {
+        guard isSafeCStr(url) else { return nil }
         if let url, !url.isEmpty {
             return url.withCString { ptr in
                 decodeFFI(claude_shield_aegis_open_json(ptr), as: AegisLaunchOutcomeModel.self)
@@ -160,7 +167,8 @@ final class CoreWorkerClient: @unchecked Sendable {
     }
 
     func handleOAuthURL(_ url: String) -> AegisLaunchOutcomeModel? {
-        url.withCString { ptr in
+        guard isSafeCStr(url) else { return nil }
+        return url.withCString { ptr in
             decodeFFI(claude_shield_aegis_handle_oauth_json(ptr), as: AegisLaunchOutcomeModel.self)
         }
     }
@@ -170,6 +178,7 @@ final class CoreWorkerClient: @unchecked Sendable {
     }
 
     func ensureProtection(appBundlePath: String?) -> ProtectionReportModel? {
+        guard isSafeCStr(appBundlePath) else { return nil }
         if let path = appBundlePath, !path.isEmpty {
             return path.withCString { ptr in
                 decodeFFI(claude_shield_ensure_protection_json(ptr), as: ProtectionReportModel.self)
@@ -192,7 +201,9 @@ final class CoreWorkerClient: @unchecked Sendable {
         targetTZ: String,
         binding: (group: String, node: String)? = nil
     ) -> ProfileActionOutcomeModel? {
-        guard let port = UInt16(exactly: proxyPort) else { return nil }
+        guard let port = UInt16(exactly: proxyPort),
+              isSafeCStr(id), isSafeCStr(name), isSafeCStr(color), isSafeCStr(expectedIP),
+              isSafeCStr(targetTZ), isSafeCStr(binding?.group), isSafeCStr(binding?.node) else { return nil }
         func withOpt<R>(_ v: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
             guard let v else { return body(nil) }
             return v.withCString { body($0) }
@@ -218,13 +229,15 @@ final class CoreWorkerClient: @unchecked Sendable {
     }
 
     func deleteProfile(id: String) -> ProfileActionOutcomeModel? {
-        id.withCString { ptr in
+        guard isSafeCStr(id) else { return nil }
+        return id.withCString { ptr in
             decodeFFI(claude_shield_profile_delete_json(ptr), as: ProfileActionOutcomeModel.self)
         }
     }
 
     /// 身份空间 actions (blocking — call off the main thread). See `core/src/space_exit.rs::dispatch`.
     private func space(_ action: String, _ args: [String?]) -> UnsafeMutablePointer<CChar>? {
+        guard isSafeCStr(action), args.allSatisfy({ isSafeCStr($0) }) else { return nil }
         func with(_ i: Int, _ body: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
             guard i < args.count, let v = args[i] else { return body(nil) }
             return v.withCString { body($0) }
@@ -241,7 +254,8 @@ final class CoreWorkerClient: @unchecked Sendable {
     func spaceVerifiedTimes() -> [String: Int64]? { decodeFFI(space("verified", []), as: [String: Int64].self) }
 
     func measureSpaceExit(port: Int, group: String?, node: String?, editingID: String?) -> SpaceExitMeasurementModel? {
-        decodeFFI(space("measure", [String(port), group, node, editingID]), as: SpaceExitMeasurementModel.self)
+        guard (0...65535).contains(port) else { return nil }
+        return decodeFFI(space("measure", [String(port), group, node, editingID]), as: SpaceExitMeasurementModel.self)
     }
 
     func adoptCurrentExit() -> ProfileActionOutcomeModel? {
@@ -278,18 +292,21 @@ final class CoreWorkerClient: @unchecked Sendable {
     }
 
     func mihomoRequest(method: String, path: String, body: String?) -> MihomoResponseModel? {
-        method.withCString { m in path.withCString { p in
+        guard isSafeCStr(method), isSafeCStr(path), isSafeCStr(body) else { return nil }
+        return method.withCString { m in path.withCString { p in
             if let body { return body.withCString { b in decodeFFI(claude_shield_mihomo_request_json(m, p, b), as: MihomoResponseModel.self) } }
             return decodeFFI(claude_shield_mihomo_request_json(m, p, nil), as: MihomoResponseModel.self)
         } }
     }
 
     func planNodeSwitch(_ inputJSON: String) -> NodeSwitchPlanModel? {
-        inputJSON.withCString { decodeFFI(claude_shield_node_switch_plan_json($0), as: NodeSwitchPlanModel.self) }
+        guard isSafeCStr(inputJSON) else { return nil }
+        return inputJSON.withCString { decodeFFI(claude_shield_node_switch_plan_json($0), as: NodeSwitchPlanModel.self) }
     }
 
     func beginNodeSwitch(group: String, from: String, to: String, country: String) -> NodeSwitchOutcomeModel? {
-        group.withCString { g in from.withCString { f in to.withCString { t in country.withCString { c in
+        guard isSafeCStr(group), isSafeCStr(from), isSafeCStr(to), isSafeCStr(country) else { return nil }
+        return group.withCString { g in from.withCString { f in to.withCString { t in country.withCString { c in
             decodeFFI(claude_shield_node_switch_begin_json(g, f, t, c), as: NodeSwitchOutcomeModel.self)
         } } } }
     }
@@ -308,12 +325,14 @@ final class CoreWorkerClient: @unchecked Sendable {
 
     @discardableResult
     func recordNodeReputation(node: String, exitIP: String, country: String, score: Int) -> Bool {
-        node.withCString { n in exitIP.withCString { i in country.withCString { c in
+        guard isSafeCStr(node), isSafeCStr(exitIP), isSafeCStr(country) else { return false }
+        return node.withCString { n in exitIP.withCString { i in country.withCString { c in
             claude_shield_node_reputation_record(n, i, c, UInt8(clamping: score))
         } } }
     }
 
     private func purify(_ action: String, _ args: [String?]) -> UnsafeMutablePointer<CChar>? {
+        guard isSafeCStr(action), args.allSatisfy({ isSafeCStr($0) }) else { return nil }
         func with(_ i: Int, _ body: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
             guard i < args.count, let v = args[i], !v.isEmpty else { return body(nil) }
             return v.withCString { body($0) }

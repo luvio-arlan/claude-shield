@@ -17,7 +17,6 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-#[cfg(unix)] use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -133,10 +132,6 @@ pub fn plist_string_value(plist: &str, key: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-pub fn aegis_identity(cfg: &ShieldConfig) -> AegisIdentity {
-    identity_for_profile(cfg, active_profile(cfg))
-}
-
 fn identity_with_mode(cfg: &ShieldConfig) -> (AegisIdentity, Option<String>) {
     let profile = active_profile(cfg);
     let mode = if profile.mihomo_group.as_deref().is_some_and(|g| !g.trim().is_empty()) {
@@ -182,7 +177,7 @@ fn check_fresh_verified_telemetry(
                 &owned
             }
         };
-        if !gate.running || gate.mode != "open" {
+        if !gate.running || gate.mode != "open" || gate.gate_port == 0 || gate.upstream_port != cfg.proxy_port {
             return (false, None, None);
         }
     }
@@ -190,9 +185,12 @@ fn check_fresh_verified_telemetry(
         return (true, loc, colo);
     }
     let path = cfg.config_dir.join("last_telemetry.json");
-    let Ok(meta) = fs::metadata(&path) else {
+    let Ok(meta) = fs::symlink_metadata(&path) else {
         return (false, None, None);
     };
+    if !meta.is_file() {
+        return (false, None, None);
+    }
     let modified = meta.modified().ok();
     let fresh = modified
         .and_then(|m| SystemTime::now().duration_since(m).ok())
@@ -209,7 +207,7 @@ fn check_fresh_verified_telemetry(
             return (false, None, None);
         }
     }
-    let Ok(raw) = fs::read_to_string(&path) else {
+    let Some(raw) = crate::fs_atomic::read_bounded_string(&path, 512 * 1024) else {
         return (false, None, None);
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -217,7 +215,6 @@ fn check_fresh_verified_telemetry(
     };
     let expected = val.pointer("/expected_ip").and_then(|v| v.as_str()).unwrap_or("");
     let port = val.pointer("/proxy_port").and_then(|v| v.as_u64());
-    // Same binding as the lease: a snapshot taken through another proxy port proves nothing.
     if expected != cfg.expected_ip || port != Some(u64::from(cfg.proxy_port)) {
         return (false, None, None);
     }
@@ -260,10 +257,10 @@ fn check_fresh_verified_telemetry(
         .pointer("/claude_edge/colo")
         .and_then(|v| v.as_str())
         .map(String::from);
-    (true, edge_loc, colo)
+    (true, edge_loc.or(tun_loc), colo)
 }
 
-/// Fail-closed network path for Aegis: the 0ms gate must be listening before any page loads.
+/// Fail-closed network path for Aegis: the 0ms gate must be listening on a valid port with matching upstream.
 fn ensure_aegis_network_status(cfg: &ShieldConfig) -> Result<(u16, Option<crate::gate_ipc::ProxyGateStatus>), String> {
     if !cfg.is_ip_configured() {
         return Err("尚未完成一键部署，请先在 Claude Shield 中完成设置".to_string());
@@ -271,9 +268,17 @@ fn ensure_aegis_network_status(cfg: &ShieldConfig) -> Result<(u16, Option<crate:
     if !cfg.gate_enabled {
         return Ok((cfg.proxy_port, None));
     }
-    ensure_gate_daemon_started(cfg)
-        .map(|st| (st.gate_port, Some(st)))
-        .map_err(|e| format!("保护通道未就绪：{}", e))
+    let st = ensure_gate_daemon_started(cfg).map_err(|e| format!("保护通道未就绪：{}", e))?;
+    if !st.running || st.gate_port == 0 {
+        return Err("保护通道未就绪：0ms 保护闸门未绑定有效监听端口".to_string());
+    }
+    if st.upstream_port != cfg.proxy_port {
+        return Err(format!(
+            "保护通道端口未同步（当前上游 {}，期望 {}），请稍后重试",
+            st.upstream_port, cfg.proxy_port
+        ));
+    }
+    Ok((st.gate_port, Some(st)))
 }
 
 pub fn ensure_aegis_network(cfg: &ShieldConfig) -> Result<u16, String> {
@@ -286,7 +291,7 @@ pub fn aegis_status(cfg: &ShieldConfig) -> AegisStatus {
     let (gate_ready, gate_port) = if cfg.gate_enabled {
         let gate = query_gate_status_brief(cfg);
         let port = if gate.running && gate.gate_port > 0 { gate.gate_port } else { cfg.client_proxy_port() };
-        (gate.running && gate.mode == "open", port)
+        (gate.running && gate.mode == "open" && gate.upstream_port == cfg.proxy_port, port)
     } else {
         (true, cfg.client_proxy_port())
     };
@@ -340,18 +345,22 @@ pub fn aegis_runtime(cfg: &ShieldConfig) -> AegisRuntime {
     }
 }
 
-/// Only plain `http(s)` links with no control characters may ever reach the browser.
+/// Only valid `http(s)` URLs with a host, no credentials, and no control characters may reach the browser.
 pub fn validate_launch_url(raw: &str) -> Result<String, String> {
     let url = raw.trim();
     if url.is_empty() || url.len() > MAX_URL_LEN {
         return Err("链接为空或过长，已拒绝打开".to_string());
     }
-    let lower = url.to_ascii_lowercase();
-    if !lower.starts_with("https://") && !lower.starts_with("http://") {
-        return Err(format!("仅允许打开 http(s) 安全链接，已拒绝: {}", url));
-    }
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("链接包含非法字符，已拒绝打开".to_string());
+    }
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| format!("链接格式无效，已拒绝打开: {}", url))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(format!("仅允许打开 http(s) 安全链接，已拒绝: {}", url));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("链接包含内嵌凭据，已拒绝打开".to_string());
     }
     Ok(url.to_string())
 }
@@ -360,9 +369,7 @@ pub fn inbox_dir(cfg: &ShieldConfig) -> PathBuf {
     cfg.config_dir.join("aegis").join("inbox")
 }
 
-/// Atomically enqueue a URL for Aegis (0600 temp file + rename). Aegis drains the inbox on
-/// launch, on activation and through a kqueue directory watcher, so no Apple Events, URL
-/// scheme claims or default-browser registration are ever needed.
+/// Atomically enqueue a URL for Aegis (0600 temp file + rename).
 pub fn enqueue_url(cfg: &ShieldConfig, url: &str) -> Result<PathBuf, String> {
     static INBOX_SEQ: AtomicU64 = AtomicU64::new(0);
     let clean = validate_launch_url(url)?;
@@ -386,10 +393,11 @@ pub fn enqueue_url(cfg: &ShieldConfig, url: &str) -> Result<PathBuf, String> {
     Ok(dst)
 }
 
-/// Drain every pending URL (oldest first). Stale entries (> 15 min) are discarded so an old
-/// OAuth link can never pop up unexpectedly.
+/// Drain every pending URL (oldest first) via atomic claim rename + bounded O_NOFOLLOW read.
 pub fn drain_inbox(cfg: &ShieldConfig) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(inbox_dir(cfg)) else {
+    static CLAIM_SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = inbox_dir(cfg);
+    let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
     let mut files: Vec<PathBuf> = entries
@@ -397,22 +405,29 @@ pub fn drain_inbox(cfg: &ShieldConfig) -> Vec<String> {
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .map(|n| n.ends_with(".url") && !n.starts_with('.'))
-                .unwrap_or(false)
+                .is_some_and(|n| n.ends_with(".url") && !n.starts_with('.'))
         })
         .collect();
     files.sort();
     let now = SystemTime::now();
     let mut urls = Vec::new();
     for path in files {
-        let fresh = fs::metadata(&path)
-            .and_then(|m| m.modified())
+        let seq = CLAIM_SEQ.fetch_add(1, Ordering::Relaxed);
+        let claimed = dir.join(format!(".claiming.{}.{}.url", std::process::id(), seq));
+        if fs::rename(&path, &claimed).is_err() {
+            continue;
+        }
+        let fresh = fs::symlink_metadata(&claimed)
             .ok()
-            .and_then(|m| now.duration_since(m).ok())
-            .map(|age| age <= INBOX_TTL)
-            .unwrap_or(false);
-        let content = fs::read_to_string(&path).unwrap_or_default();
-        let _ = fs::remove_file(&path);
+            .filter(|m| m.is_file())
+            .and_then(|m| m.modified().ok())
+            .is_some_and(|m| match now.duration_since(m) {
+                Ok(age) => age <= INBOX_TTL,
+                Err(skew) => skew.duration() <= Duration::from_secs(5),
+            });
+        let content = crate::fs_atomic::read_bounded_string(&claimed, (MAX_URL_LEN + 256) as u64)
+            .unwrap_or_default();
+        let _ = fs::remove_file(&claimed);
         if let (true, Ok(url)) = (fresh, validate_launch_url(&content)) {
             urls.push(url);
         }
@@ -455,16 +470,10 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
             return blocked(&shown, e);
         }
     }
-    static AEGIS_LOCALE_PINNED: AtomicBool = AtomicBool::new(false);
     let aegis_prefs_plist = cfg
         .home_dir
         .join(format!("Library/Preferences/{}.plist", crate::aegis_install::AEGIS_BUNDLE_ID));
-    if crate::aegis_install::is_real_home(cfg)
-        && !AEGIS_LOCALE_PINNED.swap(true, Ordering::Relaxed)
-        && !aegis_prefs_plist.exists()
-    {
-        // Pre-pin Aegis's per-app Cocoa locale once on virgin Macs before first launch;
-        // subsequent launches are already pinned by Aegis's own main.swift (~100ms faster).
+    if crate::aegis_install::is_real_home(cfg) && !aegis_prefs_plist.exists() {
         let _ = Command::new("/usr/bin/defaults")
             .args(["write", crate::aegis_install::AEGIS_BUNDLE_ID, "AppleLanguages", "-array", "en-US"])
             .stdout(Stdio::null())
@@ -523,8 +532,8 @@ pub fn copy_to_clipboard(text: &str) {
 
 /// Returns `true` when CLI `argv[1]` is a direct HTTP(S) URL passed via `$BROWSER`.
 pub fn is_direct_oauth_url_arg(arg: &str) -> bool {
-    let trimmed = arg.trim();
-    trimmed.starts_with("https://") || trimmed.starts_with("http://")
+    let lower = arg.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
 }
 
 /// OAuth handoff shared by the CLI `open` interceptor and the macOS URL router (Claude Desktop):
@@ -596,7 +605,7 @@ mod tests {
     fn identity_is_pinned_to_config_and_english_without_webrtc() {
         let mut cfg = ShieldConfig::from_home(temp_home("id"));
         cfg.target_tz = "Asia/Tokyo".to_string();
-        let id = aegis_identity(&cfg);
+        let id = identity_for_profile(&cfg, active_profile(&cfg));
         assert_eq!(id.timezone, "Asia/Tokyo");
         assert_eq!(id.language, "en-US");
         assert_eq!(id.accept_language, "en-US,en;q=0.9");

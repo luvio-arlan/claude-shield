@@ -82,7 +82,7 @@ struct ShieldDashboardView: View {
                         sidebarColumn
                             .frame(width: 224)
 
-                        if !palette.isGlassActive || reduceTransparency || ShieldSnapshot.isRendering {
+                        if !palette.isGlassActive || reduceTransparency {
                             Rectangle()
                                 .fill(dividerColor)
                                 .frame(width: 1)
@@ -192,7 +192,7 @@ struct ShieldDashboardView: View {
     // MARK: - Sidebar
 
     private var sidebarColumn: some View {
-        let isFloatingGlass = palette.isGlassActive && !reduceTransparency && !ShieldSnapshot.isRendering
+        let isFloatingGlass = palette.isGlassActive && !reduceTransparency
         let sidebarShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return ZStack {
             if !isFloatingGlass {

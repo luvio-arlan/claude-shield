@@ -233,19 +233,20 @@ pub fn allowed_roots_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) 
                 "Library/Application Support/Claude",
                 "Library/Application Support/Claude-3p",
                 "Library/Application Support/Aegis",
-                "Library/Application Support/CrashReporter",
-                "Library/Caches",
-                "Library/HTTPStorages",
                 "Library/Logs/Claude",
                 "Library/Logs/Claude-3p",
-                "Library/Preferences",
-                "Library/Saved Application State",
+                "Library/Caches/Claude",
+                "Library/Caches/Claude-3p",
+                "Library/Caches/claude-cli-nodejs",
+                "Library/Caches/claude-hostloop-plugins",
                 ".cache/claude",
                 ".cache/claude-cli-nodejs",
                 ".local/state/claude",
             ] {
                 roots.push(cfg.home_dir.join(rel));
             }
+            roots.extend(crate::space_purify_scan::primary_desktop_aux_paths(&cfg.home_dir));
+            roots.extend(crate::space_purify_scan::aegis_aux_paths(&cfg.home_dir));
             for ide in ["Code", "Cursor", "Windsurf"] {
                 roots.push(
                     cfg.home_dir
@@ -271,7 +272,7 @@ pub fn allowed_roots_for_profile(cfg: &ShieldConfig, profile: &IdentityProfile) 
     roots
 }
 
-/// Discover Claude Code `.claude.json.backup*` and third-party `.claude.json*.bak` backup files
+/// Discover Claude Code `.claude.json.{backup,corrupted,tmp,lock}*` and `.claude.json*.bak` files
 /// in `dir` and its `backups/` subdirectory (which retain old `userID` / `oauthAccount`).
 pub fn claude_json_backup_paths(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -281,6 +282,9 @@ pub fn claude_json_backup_paths(dir: &Path) -> Vec<PathBuf> {
             let name = e.file_name().to_string_lossy().to_string();
             let is_backup = name == ".claude.json.backup"
                 || name.starts_with(".claude.json.backup.")
+                || name.starts_with(".claude.json.corrupted")
+                || name.starts_with(".claude.json.tmp")
+                || name.starts_with(".claude.json.lock")
                 || (name.starts_with(".claude.json.") && name.ends_with(".bak"));
             if is_backup {
                 found.push(e.path());
@@ -430,24 +434,31 @@ impl SafePurifyTarget {
     }
 
     /// Symlink-safe deletion returning `(freed_bytes, removed_entries)`.
-    /// If the target or any nested child is a symlink, only the symlink itself is unlinked;
-    /// the linked external target is never touched.
+    /// On Unix, traverses strictly via `openat(O_NOFOLLOW | O_DIRECTORY)` + `fstatat` + `unlinkat`.
     pub fn remove_safely(&self) -> Result<(u64, u32), String> {
         #[cfg(windows)] if self.path.ancestors().any(crate::platform::windows::fs_win::is_reparse_point){return Err("目标路径已被重定向".into());}
-        let meta = match fs::symlink_metadata(&self.path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
-            Err(e) => return Err(format!("无法读取元数据：{}", e)),
-        };
-        if meta.file_type().is_symlink() || meta.is_file() {
-            let sz = if meta.file_type().is_symlink() { 0 } else { meta.len() };
-            fs::remove_file(&self.path).map_err(|e| format!("删除文件失败：{}", e))?;
-            return Ok((sz, 1));
+        #[cfg(unix)]
+        {
+            Self::resolve(&self.allowed_roots, self.path.clone())?;
+            crate::fs_atomic::remove_path_fd_safe(&self.path)
         }
-        if meta.is_dir() {
-            return remove_dir_symlink_safe(&self.path, &self.allowed_roots);
+        #[cfg(not(unix))]
+        {
+            let meta = match fs::symlink_metadata(&self.path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+                Err(e) => return Err(format!("无法读取元数据：{}", e)),
+            };
+            if meta.file_type().is_symlink() || meta.is_file() {
+                let sz = if meta.file_type().is_symlink() { 0 } else { meta.len() };
+                fs::remove_file(&self.path).map_err(|e| format!("删除文件失败：{}", e))?;
+                return Ok((sz, 1));
+            }
+            if meta.is_dir() {
+                return remove_dir_symlink_safe(&self.path, &self.allowed_roots);
+            }
+            Ok((0, 0))
         }
-        Ok((0, 0))
     }
 }
 
@@ -466,6 +477,7 @@ fn canonicalize_nearest_existing(path: &Path) -> Option<PathBuf> {
     Some(base)
 }
 
+#[cfg(not(unix))]
 fn remove_dir_symlink_safe(dir: &Path, allowed_roots: &[PathBuf]) -> Result<(u64, u32), String> {
     let mut freed = 0u64;
     let mut count = 0u32;
@@ -474,15 +486,13 @@ fn remove_dir_symlink_safe(dir: &Path, allowed_roots: &[PathBuf]) -> Result<(u64
         let entry = entry_res.map_err(|e| format!("遍历目录项失败：{}", e))?;
         let child_path = entry.path();
         #[cfg(windows)] if crate::platform::windows::fs_win::is_reparse_point(&child_path){return Err("目录包含重解析点，已停止清理".into());}
-        let child_meta = fs::symlink_metadata(&child_path)
-            .map_err(|e| format!("读取子项元数据失败：{}", e))?;
+        let child_meta = fs::symlink_metadata(&child_path).map_err(|e| format!("读取子项元数据失败：{}", e))?;
         if child_meta.file_type().is_symlink() || child_meta.is_file() {
             let sz = if child_meta.file_type().is_symlink() { 0 } else { child_meta.len() };
             fs::remove_file(&child_path).map_err(|e| format!("删除文件失败：{}", e))?;
             freed = freed.saturating_add(sz);
             count = count.saturating_add(1);
         } else if child_meta.is_dir() {
-            // Re-verify child remains inside allowed roots before descending.
             let _ = SafePurifyTarget::resolve(allowed_roots, child_path.to_path_buf())?;
             let (sub_b, sub_c) = remove_dir_symlink_safe(&child_path, allowed_roots)?;
             freed = freed.saturating_add(sub_b);
@@ -745,6 +755,19 @@ mod tests {
         assert!(SafePurifyTarget::resolve(&roots, cfg.config_dir.join("profiles/id-other")).is_err());
         assert!(SafePurifyTarget::resolve(&roots, home.join(".claude.json")).is_ok());
         assert!(SafePurifyTarget::resolve(&roots, home.join(".claude")).is_ok());
+        #[cfg(unix)]
+        {
+            let outside = home.join("outside_secret");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("keep.txt"), b"ok").unwrap();
+            let link = home.join(".claude/escape_link");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(SafePurifyTarget::resolve(&roots, link.join("keep.txt")).is_err());
+            let target = SafePurifyTarget::resolve(&roots, link.clone()).unwrap();
+            target.remove_safely().unwrap();
+            assert!(fs::symlink_metadata(&link).is_err());
+            assert!(outside.join("keep.txt").is_file());
+        }
         let _ = fs::remove_dir_all(&home);
     }
 }

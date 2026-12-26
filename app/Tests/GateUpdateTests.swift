@@ -25,6 +25,39 @@ import Foundation
         let drift = launch(false)
         precondition(!drift.allowsLaunch(ignoringWarnings: true) && drift.canAdoptExit)
         precondition(!launch(false, tun: "无法连通").canAdoptExit && !launch(false, region: "XX").canAdoptExit)
+        let basePurityJSON: [String: Any] = [
+            "checked_at": "2026-12-26T00:00:00Z", "exit_ip": "192.0.2.2", "expected_ip": "192.0.2.2",
+            "claude_edge_ip": "192.0.2.2", "tun_ip": "192.0.2.2", "dual_channel_match": true, "claude_edge_match": true,
+            "country_code": "US", "country": "United States", "region": "CA", "city": "LA", "isp": "ISP", "asn": "AS1",
+            "ip_type": "Residential", "is_residential": true, "is_hosting": false, "is_proxy_or_vpn": false,
+            "is_tor": false, "is_broadcast": false, "is_blacklisted": false, "region_supported": true,
+            "target_timezone": "America/Los_Angeles", "timezone_aligned": true,
+            "dns_proxy": ["leaked": false], "dns_tun": ["leaked": false],
+            "dns_leak": false, "dns_ecs_leak": false, "ipv6_leak": false,
+            "purity_score": 70, "grade": "B", "verdict": "B", "factors": []
+        ]
+        func purityWith(_ patch: [String: Any]) throws -> PurityReport {
+            var d = basePurityJSON
+            for (k, v) in patch { d[k] = v }
+            return try JSONDecoder().decode(PurityReport.self, from: JSONSerialization.data(withJSONObject: d))
+        }
+        let gradeB = LaunchGuardContext(
+            currentIP: "192.0.2.2", lastLaunchIP: nil, expectedIP: "192.0.2.2", tunIP: "192.0.2.2", edgeIP: "192.0.2.2",
+            gateOK: true, gateError: nil, claudeLoc: "US", purity: try purityWith([:]),
+            ipChangedFromLast: false, purityBelowThreshold: true, threshold: 78
+        )
+        precondition(!gradeB.isCritical && !gradeB.allowsLaunch() && gradeB.allowsLaunch(ignoringWarnings: true))
+        for patch in [
+            ["dns_leak": true], ["dns_ecs_leak": true], ["ipv6_leak": true], ["is_tor": true],
+            ["is_blacklisted": true], ["region_supported": false], ["purity_score": 59]
+        ] as [[String: Any]] {
+            let crit = LaunchGuardContext(
+                currentIP: "192.0.2.2", lastLaunchIP: nil, expectedIP: "192.0.2.2", tunIP: "192.0.2.2", edgeIP: "192.0.2.2",
+                gateOK: true, gateError: nil, claudeLoc: "US", purity: try purityWith(patch),
+                ipChangedFromLast: false, purityBelowThreshold: true, threshold: 78
+            )
+            precondition(crit.isCritical && !crit.allowsLaunch(ignoringWarnings: true), "Critical hazard must never be bypassed: \(patch)")
+        }
         precondition(SpaceExitMeasurementModel.verifiedPort(0, vpn: true, excluding: 17897) == 0)
         precondition(SpaceExitMeasurementModel.verifiedPort(0, vpn: false, excluding: 17897) == nil)
         precondition(SpaceExitMeasurementModel.verifiedPort(7897, vpn: true, excluding: 17897) == nil)

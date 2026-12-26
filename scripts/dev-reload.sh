@@ -28,9 +28,10 @@ swap_app_bundle "${STAGE}/Claude Shield.app" "${APP}"
 
 # Keep the CLI used by wrappers / the gate LaunchAgent in lockstep (atomic rename).
 if [[ -d "${HOME}/.local/bin" ]]; then
-  cp "${APP}/Contents/MacOS/claude-shield-core" "${HOME}/.local/bin/.claude-shield-core.tmp.$$"
-  chmod +x "${HOME}/.local/bin/.claude-shield-core.tmp.$$"
-  mv -f "${HOME}/.local/bin/.claude-shield-core.tmp.$$" "${HOME}/.local/bin/claude-shield-core"
+  TMP_CORE="$(mktemp "${HOME}/.local/bin/.claude-shield-core.tmp.XXXXXXXX")"
+  cp "${APP}/Contents/MacOS/claude-shield-core" "${TMP_CORE}"
+  chmod 755 "${TMP_CORE}"
+  mv -f "${TMP_CORE}" "${HOME}/.local/bin/claude-shield-core"
 fi
 # A replaced ad-hoc binary can fail the previous launchd registration's launch constraint.
 # Re-register loaded jobs. The core owns the gate bootstrap, bind retry and fallback.
@@ -58,7 +59,7 @@ fi
 
 # Founder-only opt-in (`SHIELD_FOUNDER_BUILD=1`) reserves Guardian Pass NO.0001 once (never overwrites).
 SERIAL_FILE="${HOME}/.config/claude-guard/guardian-serial.json"
-if [[ "${SHIELD_FOUNDER_BUILD:-0}" == "1" && ! -f "${SERIAL_FILE}" ]]; then
+if [[ "${SHIELD_FOUNDER_BUILD:-0}" == "1" && ! -e "${SERIAL_FILE}" && ! -L "${SERIAL_FILE}" ]]; then
   mkdir -p "$(dirname "${SERIAL_FILE}")"
   chmod 700 "$(dirname "${SERIAL_FILE}")"
   umask 077

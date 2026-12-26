@@ -34,8 +34,17 @@ struct ProbeInflight {
 /// True while an exit probe is still holding the gate paused in a live process.
 /// Automatically cleans up orphaned markers (and restores selector state) if the probing process died.
 pub fn probe_in_progress(cfg: &ShieldConfig) -> bool {
+    probe_in_progress_inner(cfg, false)
+}
+
+/// Variant for callers that ALREADY hold `route-op.lock` (avoids self-deadlock on dead markers).
+pub fn probe_in_progress_locked(cfg: &ShieldConfig) -> bool {
+    probe_in_progress_inner(cfg, true)
+}
+
+fn probe_in_progress_inner(cfg: &ShieldConfig, holds_route_lock: bool) -> bool {
     let marker_path = cfg.config_dir.join(PROBE_MARKER);
-    let fresh = std::fs::metadata(&marker_path)
+    let fresh = std::fs::symlink_metadata(&marker_path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.elapsed().ok())
@@ -44,25 +53,20 @@ pub fn probe_in_progress(cfg: &ShieldConfig) -> bool {
         let _ = std::fs::remove_file(&marker_path);
         return false;
     }
-    let parsed = std::fs::read(&marker_path)
-        .ok()
+    let parsed = crate::fs_atomic::read_bounded_regular_file(&marker_path, 64 * 1024)
         .and_then(|b| serde_json::from_slice::<ProbeInflight>(&b).ok());
     if let Some(info) = parsed {
         if info.pid == std::process::id() {
             return true;
         }
-        // `measure` holds `route-op.lock` throughout; if we can acquire it, the writer is dead.
-        if let Ok(lock) = crate::platform::open_private_lock(&cfg.config_dir.join("route-op.lock")) {
-            if lock.try_lock().is_ok() {
-                restore_node_selection(
-                    cfg,
-                    info.group.as_deref(),
-                    info.prev_node.as_deref(),
-                    info.prev_global.as_deref(),
-                );
-                let _ = std::fs::remove_file(&marker_path);
-                return false;
-            }
+        let writer_dead = holds_route_lock
+            || crate::platform::open_private_lock(&cfg.config_dir.join("route-op.lock"))
+                .ok()
+                .is_some_and(|l| l.try_lock().is_ok());
+        if writer_dead {
+            restore_node_selection(cfg, info.group.as_deref(), info.prev_node.as_deref(), info.prev_global.as_deref());
+            let _ = std::fs::remove_file(&marker_path);
+            return false;
         }
     }
     true
@@ -387,7 +391,7 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
         Ok(lock) => lock,
         Err(e) => return fail(e, port),
     };
-    if crate::space_exit::probe_in_progress(cfg) || crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
+    if probe_in_progress_locked(cfg) || crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
         return fail("正在切换空间或节点，请等当前切换完成后再检测出口", port);
     }
     let runtime = (port != 0).then(|| crate::mihomo_ctl::runtime_config(cfg)).flatten();
@@ -404,9 +408,7 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     };
     let (selection, prev, prev_global, must_route) = match probe_plan {
         ProbeSelection::DirectPort => (None, None, None, false),
-        ProbeSelection::SwitchNode { group: g, node: n, prev, prev_global, must_route } => {
-            (Some((g, n)), Some(prev), prev_global, must_route)
-        }
+        ProbeSelection::SwitchNode { group: g, node: n, prev, prev_global, must_route } => (Some((g, n)), Some(prev), prev_global, must_route),
     };
     let marker = cfg.config_dir.join(PROBE_MARKER);
     let was_manual_pause = must_route && cfg.gate_enabled && {
@@ -449,41 +451,22 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
     let Some(ExitProbe { port: effective_port, probes, geo: (tz_opt, _, city, isp), port_open, open_alt_ports }) = result else {
         return fail("检测超时，这个节点可能不可用", port);
     };
-    let judge_ctx = ExitJudgeContext {
-        mihomo_mode,
-        tun_enabled,
-        selected_group: selection.map(|(g, _)| g),
-        port_open, open_alt_ports: &open_alt_ports,
-    };
+    let judge_ctx = ExitJudgeContext { mihomo_mode, tun_enabled, selected_group: selection.map(|(g, _)| g), port_open, open_alt_ports: &open_alt_ports };
     match judge_with_context(effective_port, probes, judge_ctx) {
         Ok((ip, country)) => {
             let burned = crate::purify_history::check_burned_exit(cfg, &ip);
             let exact_burned = burned.as_ref().is_some_and(|b| b.kind == "exact");
-            if !exact_burned {
-                remember_measured(&ip);
-            }
+            if !exact_burned { remember_measured(&ip); }
             let tz = tz_opt.unwrap_or_default();
             let place = if city.is_empty() { country.clone() } else { format!("{} · {}", country, city) };
-            let port_note = if effective_port != port {
-                format!(" · 已自动对齐端口 :{}", effective_port)
-            } else {
-                String::new()
-            };
+            let port_note = if effective_port != port { format!(" · 已自动对齐端口 :{}", effective_port) } else { String::new() };
             let message = match shared_exit_owners(cfg, editing_id, &ip) {
                 Some(owner) => format!("检测通过：出口 {}（{}）· 与「{}」共用出口{}", ip, place, owner, port_note),
                 None => format!("检测通过：出口 {}（{}）{}", ip, place, port_note),
             };
             SpaceExitMeasurement {
-                ok: true,
-                message,
-                exit_ip: ip,
-                country_code: country,
-                city,
-                detected_tz: tz,
-                isp,
-                proxy_port: effective_port,
-                burned_match: burned.as_ref().map(|b| b.kind.to_string()),
-                burned_detail: burned.map(|b| b.detail),
+                ok: true, message, exit_ip: ip, country_code: country, city, detected_tz: tz, isp, proxy_port: effective_port,
+                burned_match: burned.as_ref().map(|b| b.kind.to_string()), burned_detail: burned.map(|b| b.detail),
             }
         }
         Err(why) => fail(why, effective_port),
@@ -493,9 +476,7 @@ pub fn measure(cfg: &ShieldConfig, editing_id: Option<&str>, port: u16, group: O
 /// Put the node in use before the probe back and reopen only once the active exit verifies.
 fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&str>, prev_global: Option<&str>, was_manual_pause: bool) {
     restore_node_selection(cfg, group, prev, prev_global);
-    if was_manual_pause || !cfg.gate_enabled {
-        return;
-    }
+    if was_manual_pause || !cfg.gate_enabled { return; }
     let (ok, _) = verify_active_exit(cfg, Duration::from_secs(8));
     if !ok || send_gate_control(cfg, "open_switch", Some(PROBE_REASON)).is_err() {
         let _ = send_gate_control(cfg, "trip_switch", Some(PROBE_REASON));
@@ -507,19 +488,12 @@ fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&st
 /// the active space's `expected_ip` + timezone (and live Mihomo selector node if bound), and opens
 /// the 0ms gate immediately in one RTT.
 pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionOutcome {
-    let fail_out = |msg: String| crate::profiles::ProfileActionOutcome {
-        ok: false,
-        message: msg,
-        store: load_profiles(cfg),
-    };
+    let fail_out = |msg: String| crate::profiles::ProfileActionOutcome { ok: false, message: msg, store: load_profiles(cfg) };
     let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
         Ok(lock) => lock,
         Err(e) => return fail_out(e),
     };
-    if probe_in_progress(cfg)
-        || crate::space_switch::load_inflight(cfg).is_some()
-        || crate::node_switch_exec::load_inflight(cfg).is_some()
-    {
+    if probe_in_progress_locked(cfg) || crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
         return fail_out("正在切换空间或节点，请稍候完成后再试".into());
     }
     let current = crate::profiles::active_profile(cfg);
@@ -772,7 +746,10 @@ mod tests {
         cfg.proxy_port = 7897;
         let json = dispatch(&cfg, "measure", [Some("0"), Some("old"), Some("node"), None]).unwrap();
         let result: SpaceExitMeasurement = serde_json::from_str(&json).unwrap();
+        #[cfg(target_os = "macos")]
         assert!(!result.ok && result.proxy_port == 0 && result.message.contains("闸门"));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!result.ok);
         assert_eq!(resolve_fallback_mihomo_port(0, 17897, Some(7900), false), None);
         let bad = ChannelProbe::unreachable();
         let good = probe("198.51.100.9", "US");

@@ -107,7 +107,7 @@ pub fn set_strict(cfg: &ShieldConfig, on: bool) -> std::io::Result<()> {
 // MARK: - Process classification (pure, tested)
 
 pub(crate) fn env_value<'a>(envp: &'a [String], key: &str) -> Option<&'a str> {
-    envp.iter().find_map(|entry| {
+    envp.iter().rev().find_map(|entry| {
         let (name, value) = entry.split_once('=')?;
         (name == key || (cfg!(windows) && name.eq_ignore_ascii_case(key))).then_some(value)
     })
@@ -115,8 +115,11 @@ pub(crate) fn env_value<'a>(envp: &'a [String], key: &str) -> Option<&'a str> {
 
 /// Billed to the pay-as-you-go API (or a cloud provider), not the consumer subscription.
 pub fn is_api_billed(envp: &[String]) -> bool {
-    let set = |k: &str| env_value(envp, k).map(|v| !v.trim().is_empty()).unwrap_or(false);
-    let on = |k: &str| env_value(envp, k).map(|v| matches!(v.trim(), "1" | "true")).unwrap_or(false);
+    let set = |k: &str| env_value(envp, k).is_some_and(|v| !v.trim().is_empty());
+    let on = |k: &str| {
+        env_value(envp, k)
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+    };
     set("ANTHROPIC_API_KEY")
         || set("ANTHROPIC_AUTH_TOKEN")
         || on("CLAUDE_CODE_USE_BEDROCK")
@@ -131,7 +134,7 @@ pub fn is_headless_invocation(args: &[String], envp: &[String]) -> bool {
         .skip(1)
         .take_while(|a| a.as_str() != "--")
         .any(|a| a == "-p" || a == "--print" || a.starts_with("--print="));
-    flag || env_value(envp, "CLAUDE_CODE_ENTRYPOINT").map(|v| v.starts_with("sdk-")).unwrap_or(false)
+    flag || env_value(envp, "CLAUDE_CODE_ENTRYPOINT").is_some_and(|v| v.starts_with("sdk-"))
 }
 
 pub fn is_subscription_headless(args: &[String], envp: &[String]) -> bool {
@@ -139,14 +142,14 @@ pub fn is_subscription_headless(args: &[String], envp: &[String]) -> bool {
 }
 
 fn non_empty_str(v: Option<&serde_json::Value>) -> bool {
-    v.and_then(serde_json::Value::as_str).map(|s| !s.trim().is_empty()).unwrap_or(false)
+    v.and_then(serde_json::Value::as_str).is_some_and(|s| !s.trim().is_empty())
 }
 
 fn truthy(v: Option<&serde_json::Value>) -> bool {
     match v {
         Some(serde_json::Value::Bool(b)) => *b,
         Some(serde_json::Value::Number(n)) => n.as_i64() == Some(1),
-        Some(serde_json::Value::String(s)) => matches!(s.trim(), "1" | "true"),
+        Some(serde_json::Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true"),
         _ => false,
     }
 }
@@ -162,9 +165,12 @@ pub fn is_api_billed_settings_json(raw: &str) -> bool {
         || truthy(v.pointer("/env/CLAUDE_CODE_USE_FOUNDRY"))
 }
 
+const MAX_USAGE_SETTINGS_BYTES: u64 = 512 * 1024;
+
 pub fn is_api_billed_in_config_dir(dir: &Path) -> bool {
     ["settings.json", "settings.local.json"].iter().any(|name| {
-        fs::read_to_string(dir.join(name)).map(|raw| is_api_billed_settings_json(&raw)).unwrap_or(false)
+        crate::fs_atomic::read_bounded_string(&dir.join(name), MAX_USAGE_SETTINGS_BYTES)
+            .is_some_and(|raw| is_api_billed_settings_json(&raw))
     })
 }
 
@@ -228,11 +234,11 @@ fn script_mentions_package_runner(args: &[String]) -> bool {
 /// Classify one ancestor by its executable path (and argv for script runtimes).
 pub fn classify_ancestor(exec_path: &str, argv: Option<&[String]>) -> Ancestor {
     let path = exec_path.replace('\\', "/").to_ascii_lowercase();
-    if exec_path.contains("/Claude.app/Contents/") || path.ends_with("/anthropicclaude/claude.exe")
+    if path.contains("/claude.app/contents/") || path.ends_with("/anthropicclaude/claude.exe")
         || path.contains("/windowsapps/claude_") {
         return Ancestor::ClaudeDesktop;
     }
-    if exec_path.contains("/Claude Shield.app/") || path.contains("/claude shield/") || base_name(&path) == "claude shield.exe" {
+    if path.contains("/claude shield.app/") || path.contains("/claude shield/") || base_name(&path) == "claude shield.exe" {
         return Ancestor::Transparent;
     }
     let base = base_name(exec_path);
@@ -245,9 +251,10 @@ pub fn classify_ancestor(exec_path: &str, argv: Option<&[String]>) -> Ancestor {
         | "cmd" | "powershell" | "pwsh" | "conhost" | "openconsole" | "wsl" | "wslhost" => {
             return Ancestor::Transparent
         }
-        "terminal" | "iterm2" | "warp" | "stable" | "ghostty" | "kitty" | "wezterm-gui" | "alacritty" | "hyper"
+        "terminal" | "iterm2" | "warp" | "ghostty" | "kitty" | "wezterm-gui" | "alacritty" | "hyper"
         | "tabby" | "rio" | "sshd" | "sshd-session" | "mosh-server" | "zed" | "nova" | "emacs" | "nvim"
         | "vim" | "windowsterminal" | "wt" | "mintty" | "explorer" | "code" | "cursor" | "windsurf" => return Ancestor::Human,
+        "stable" if path.contains("/warp.app/") => return Ancestor::Human,
         _ => {}
     }
     if lower.starts_with("code helper") || lower.starts_with("cursor helper") || lower.starts_with("windsurf helper")
@@ -255,17 +262,17 @@ pub fn classify_ancestor(exec_path: &str, argv: Option<&[String]>) -> Ancestor {
     {
         return Ancestor::Human;
     }
-    if exec_path.contains("/Antigravity.app/") || path.contains("/antigravity/") {
+    if path.contains("/antigravity.app/") || path.contains("/antigravity/") {
         return if lower.starts_with("antigravity helper") {
             Ancestor::Human
         } else {
             Ancestor::Driver("Antigravity".into())
         };
     }
-    if exec_path.contains("/OpenCode.app/") || matches!(stem, "opencode" | "opencode-cli") {
+    if path.contains("/opencode.app/") || matches!(stem, "opencode" | "opencode-cli") {
         return Ancestor::Driver("OpenCode".into());
     }
-    if exec_path.contains("/.local/share/claude/versions/") || exec_path.contains("/claude/versions/") {
+    if path.contains("/.local/share/claude/versions/") || path.contains("/claude/versions/") {
         return Ancestor::Driver("另一个 Claude 会话".into());
     }
     if matches!(stem, "node" | "bun" | "deno") {
@@ -395,13 +402,6 @@ pub fn orchestrated_finding(pid: &str, driver: &str, concurrent: u32) -> UsageFi
             pid, pad(driver, true), driver, pad(driver, false), tail
         ),
     }
-}
-
-pub fn burst_finding(tokens: u64) -> UsageFinding {
-    burst_finding_for_stats(
-        HourlyUsageStats { output_tokens: tokens, cache_tokens: 0, turns: 0 },
-        None,
-    )
 }
 
 pub fn burst_finding_for_stats(stats: HourlyUsageStats, warmup_elapsed_hours: Option<u32>) -> UsageFinding {
@@ -655,7 +655,9 @@ fn recent_transcripts(root: &Path, cutoff: SystemTime) -> Vec<(PathBuf, u64)> {
 
 fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsageStats> {
     if fs::read_dir(root).is_err() { return None; }
-    let cutoff = SystemTime::now() - Duration::from_secs(BURST_WINDOW_SECS as u64 + 120);
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(BURST_WINDOW_SECS as u64 + 120))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
     let files = recent_transcripts(root, cutoff);
     let mut budget = MAX_READ_PER_PASS;
     for (path, hint_len) in &files {
@@ -679,8 +681,13 @@ fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsa
             continue;
         }
         budget = budget.saturating_sub(buf.len() as u64);
-        // Only consume complete lines; a half-written last line is read next pass.
-        let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else { continue };
+        // Only consume complete lines; if a single line exceeds MAX_READ_PER_PASS, advance past it to prevent starvation.
+        let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
+            if buf.len() as u64 >= MAX_READ_PER_PASS {
+                st.cursors.insert(path.to_path_buf(), start.saturating_add(buf.len() as u64));
+            }
+            continue;
+        };
         let mut body = &buf[..=last_nl];
         if start > 0 && fresh_read {
             // Tail read (or truncated file) began mid-line: drop the fragment.
@@ -739,6 +746,14 @@ pub fn parse_usage_line(line: &[u8]) -> Option<(String, i64, u64, u64)> {
     let cache_create = usage.get("cache_creation_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
     let ts = chrono::DateTime::parse_from_rfc3339(v.get("timestamp")?.as_str()?).ok()?.timestamp();
     Some((id, ts, tokens, cache_read.saturating_add(cache_create)))
+}
+
+#[cfg(test)]
+pub fn burst_finding(tokens: u64) -> UsageFinding {
+    burst_finding_for_stats(
+        HourlyUsageStats { output_tokens: tokens, cache_tokens: 0, turns: 0 },
+        None,
+    )
 }
 
 #[cfg(test)]

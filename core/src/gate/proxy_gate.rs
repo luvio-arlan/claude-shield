@@ -9,7 +9,7 @@ use crate::gate_ipc::{
 pub use crate::gate_policy::GateMode;
 use crate::gate_policy::{
     abort_tcp_stream, dial_upstream_connect, extract_http_target_host_port, format_mode_state_line,
-    format_recent_audit, push_audit, is_blocked_telemetry_host, is_claude_service_host, is_self_loop_target, is_valid_proxy_host,
+    format_recent_audit, push_audit, is_blocked_telemetry_host, is_claude_service_host, is_forbidden_local_target, is_valid_proxy_host,
     pack_ctrl, parse_socks5_connect_request, persist_mode_atomic,
     sanitize_header_value, send_socks5_reply, unpack_ctrl,
     write_all_or_cut, RawAuditEntry,
@@ -433,13 +433,13 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
     let (host, port) = extract_http_target_host_port(&method, &target, &head_str);
     let protocol: &'static str = if method.eq_ignore_ascii_case("CONNECT") { "CONNECT" } else { "HTTP" };
 
-    if !is_valid_proxy_host(&host) || is_self_loop_target(&host, port, rt.gate_port) {
+    let (mode, mut upstream_port, telemetry_block) = rt.fast_control();
+    if !is_valid_proxy_host(&host) || is_forbidden_local_target(&host, port, rt.gate_port, upstream_port) {
         rt.record_audit(&host, port, protocol, "blocked_invalid");
         write_error_reply(&mut client, b"HTTP/1.1 403 Forbidden\r\nX-Claude-Shield: invalid-target\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
         return;
     }
 
-    let (mode, upstream_port, telemetry_block) = rt.fast_control();
     if !mode.is_open() {
         rt.inc_fail_closed();
         rt.record_audit(&host, port, protocol, mode.as_str());
@@ -460,16 +460,25 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let claude = is_claude_service_host(&host);
-        if claude && !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
-            rt.inc_fail_closed();
-            let cur_mode = rt.fast_control().0;
-            rt.record_audit(&host, port, "CONNECT", cur_mode.as_str());
-            let why_raw = rt.current_reason();
-            crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "CONNECT", client.peer_addr().ok(), why_raw.clone()).await;
-            let why = sanitize_header_value(&why_raw.unwrap_or_else(|| cur_mode.as_str().to_string()));
-            let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
-            write_error_reply(&mut client, resp.as_bytes()).await;
-            return;
+        if claude {
+            if !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
+                rt.inc_fail_closed();
+                let cur_mode = rt.fast_control().0;
+                rt.record_audit(&host, port, "CONNECT", cur_mode.as_str());
+                let why_raw = rt.current_reason();
+                crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "CONNECT", client.peer_addr().ok(), why_raw.clone()).await;
+                let why = sanitize_header_value(&why_raw.unwrap_or_else(|| cur_mode.as_str().to_string()));
+                let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
+                write_error_reply(&mut client, resp.as_bytes()).await;
+                return;
+            }
+            let (post_mode, post_up, _) = rt.fast_control();
+            if !post_mode.is_open() {
+                rt.inc_fail_closed();
+                abort_tcp_stream(client);
+                return;
+            }
+            upstream_port = post_up;
         }
         let dial_res = tokio::select! {
             biased;
@@ -526,16 +535,25 @@ async fn handle_http_proxy(mut client: TcpStream, rt: Arc<GateRuntime>, first_by
             return;
         };
         let claude = is_claude_service_host(&host);
-        if claude && !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
-            rt.inc_fail_closed();
-            let cur_mode = rt.fast_control().0;
-            rt.record_audit(&host, port, "HTTP", cur_mode.as_str());
-            let why_raw = rt.current_reason();
-            crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "HTTP", client.peer_addr().ok(), why_raw.clone()).await;
-            let why = sanitize_header_value(&why_raw.unwrap_or_else(|| cur_mode.as_str().to_string()));
-            let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
-            write_error_reply(&mut client, resp.as_bytes()).await;
-            return;
+        if claude {
+            if !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
+                rt.inc_fail_closed();
+                let cur_mode = rt.fast_control().0;
+                rt.record_audit(&host, port, "HTTP", cur_mode.as_str());
+                let why_raw = rt.current_reason();
+                crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "HTTP", client.peer_addr().ok(), why_raw.clone()).await;
+                let why = sanitize_header_value(&why_raw.unwrap_or_else(|| cur_mode.as_str().to_string()));
+                let resp = format!("HTTP/1.1 503 Service Unavailable\r\nX-Claude-Shield: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", why);
+                write_error_reply(&mut client, resp.as_bytes()).await;
+                return;
+            }
+            let (post_mode, post_up, _) = rt.fast_control();
+            if !post_mode.is_open() || post_up == 0 {
+                rt.inc_fail_closed();
+                abort_tcp_stream(client);
+                return;
+            }
+            upstream_port = post_up;
         }
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstream_port));
         let connect_res = tokio::select! {
@@ -586,13 +604,13 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
     };
     let Some((host, port, client_trailing)) = request else { return };
 
-    if !is_valid_proxy_host(&host) || is_self_loop_target(&host, port, rt.gate_port) {
+    let (mode, mut upstream_port, telemetry_block) = rt.fast_control();
+    if !is_valid_proxy_host(&host) || is_forbidden_local_target(&host, port, rt.gate_port, upstream_port) {
         rt.record_audit(&host, port, "SOCKS5", "blocked_invalid");
         send_socks5_reply(&mut client, 0x02).await;
         return;
     }
 
-    let (mode, upstream_port, telemetry_block) = rt.fast_control();
     if !mode.is_open() {
         rt.inc_fail_closed();
         rt.record_audit(&host, port, "SOCKS5", mode.as_str());
@@ -607,12 +625,21 @@ async fn handle_socks5(mut client: TcpStream, rt: Arc<GateRuntime>, first_bytes:
         return;
     }
     let claude = is_claude_service_host(&host);
-    if claude && !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
-        rt.inc_fail_closed();
-        rt.record_audit(&host, port, "SOCKS5", rt.fast_control().0.as_str());
-        crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "SOCKS5", client.peer_addr().ok(), rt.current_reason()).await;
-        send_socks5_reply(&mut client, 0x02).await;
-        return;
+    if claude {
+        if !crate::gate_sentinel::fence_claude_pre_connect(&rt, upstream_port).await {
+            rt.inc_fail_closed();
+            rt.record_audit(&host, port, "SOCKS5", rt.fast_control().0.as_str());
+            crate::gate_supervisor::record_leak_blocked_for_peer(&rt, &host, port, "SOCKS5", client.peer_addr().ok(), rt.current_reason()).await;
+            send_socks5_reply(&mut client, 0x02).await;
+            return;
+        }
+        let (post_mode, post_up, _) = rt.fast_control();
+        if !post_mode.is_open() {
+            rt.inc_fail_closed();
+            abort_tcp_stream(client);
+            return;
+        }
+        upstream_port = post_up;
     }
 
     let dial_res = tokio::select! {

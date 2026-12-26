@@ -145,8 +145,17 @@ final class AegisGuard: ObservableObject {
         Task.detached(priority: .utility) {
             let profStore = AegisCore.profiles()
             await MainActor.run {
-                if let profStore, self.profiles != profStore.profiles {
+                guard let profStore else { return }
+                if self.profiles != profStore.profiles {
                     self.profiles = profStore.profiles
+                }
+                if AegisEngine.shared.isConfigured, let rt = self.runtime {
+                    if profStore.active_profile_id != rt.identity.profile_id {
+                        self.lockForProfileChange("控制台已切换身份空间，请重启 Aegis 以进入独立环境")
+                    } else if let active = profStore.profiles.first(where: { $0.id == rt.identity.profile_id }),
+                              active.target_tz != rt.identity.timezone {
+                        self.lockForProfileChange("当前空间的时区设置已变更，请重启 Aegis 以重新锁定")
+                    }
                 }
             }
         }
@@ -286,12 +295,35 @@ final class AegisGuard: ObservableObject {
             )
             self.lastVerifiedAt = Date()
             let epoch = self.phaseEpoch
+            let expectedPort = rt.proxy_port
+            let expectedProfileID = rt.identity.profile_id
+            let expectedTZ = rt.identity.timezone
             Task { @MainActor [weak self] in
                 await AegisEngine.shared.ensureContentRulesReady()
                 await AegisEngine.shared.ensureSelfTestReady()
-                guard self?.finishFastPath(epoch: epoch) == true else { return }
+                let (gate, profStore) = await Task.detached(priority: .userInitiated) {
+                    (AegisCore.gateState(), AegisCore.profiles())
+                }.value
+                guard let self, self.phaseEpoch == epoch, !self.isProfileChanged else { return }
+                if let profStore {
+                    if profStore.active_profile_id != expectedProfileID {
+                        self.lockForProfileChange("控制台已切换身份空间，请重启 Aegis 以进入独立环境")
+                        return
+                    }
+                    if let active = profStore.profiles.first(where: { $0.id == expectedProfileID }),
+                       active.target_tz != expectedTZ {
+                        self.lockForProfileChange("当前空间的时区设置已变更，请重启 Aegis 以重新锁定")
+                        return
+                    }
+                }
+                if let gate, gate.gate_port > 0 { Self.knownGatePort = gate.gate_port }
+                if let gate, expectedPort == gate.gate_port, (!gate.running || !gate.isOpen) {
+                    self.verify(resetPool: false, silent: false)
+                    return
+                }
+                guard self.finishFastPath(epoch: epoch) else { return }
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
-                guard let self, self.phaseEpoch == epoch, self.phase == .ready else { return }
+                guard self.phaseEpoch == epoch, self.phase == .ready else { return }
                 self.verify(resetPool: false, silent: true)
             }
             return
@@ -438,8 +470,10 @@ final class AegisGuard: ObservableObject {
 
     private func engineBlockReason() -> String? {
         guard AegisEngine.shared.hasCompiledRules else { return "本地防探测规则加载失败，已暂停联网" }
-        if integrity.selfTest != nil, let expectedTZ = runtime?.identity.timezone,
-           !expectedTZ.isEmpty, !integrity.isCoherent(expectedTimezone: expectedTZ) {
+        guard let expectedTZ = runtime?.identity.timezone, !expectedTZ.isEmpty else {
+            return "缺少锁定时区配置，已暂停联网以保护隐私"
+        }
+        guard integrity.selfTest != nil, integrity.isCoherent(expectedTimezone: expectedTZ) else {
             return "环境一致性自检未通过，已暂停联网以保护隐私"
         }
         return nil
@@ -580,6 +614,7 @@ final class AegisGuard: ObservableObject {
         advancePhaseEpoch()
         // Synchronously freeze before macOS suspends the process so zero sleep/DarkWake bytes leak.
         AegisCore.controlGate("freeze", reason: "system_sleep")
+        AegisDownloads.shared.cancelAllActiveDownloads()
         pathDebounce?.cancel()
         AegisEngine.shared.releaseStandbyWebView()
         if !isProfileChanged {
@@ -633,14 +668,15 @@ final class AegisGuard: ObservableObject {
         pathMonitor = monitor
     }
 
-    /// Check the gate and active profile while a window is visible.
+    /// Check the gate and active profile while any browser window exists (throttled when hidden).
     private func startGateWatchdog() {
         guard gateWatchdogTask == nil, !isProfileChanged else { return }
         gateWatchdogTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                let anyVisible = NSApp.windows.contains(where: \.isVisible)
+                try? await Task.sleep(nanoseconds: anyVisible ? 4_000_000_000 : 10_000_000_000)
                 guard let self, !Task.isCancelled else { return }
-                guard NSApp.windows.contains(where: \.isVisible) else {
+                guard !NSApp.windows.isEmpty else {
                     self.gateWatchdogTask = nil
                     return
                 }

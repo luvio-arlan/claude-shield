@@ -28,7 +28,9 @@ pub(crate) fn anchor_content_hash(content: &str) -> String {
     format!("{:016x}", hash)
 }
 
-const DOH_IPV4_LIST: &str = "223.5.5.5, 223.6.6.6, 119.29.29.29, 119.28.28.28, 1.12.12.12, 120.53.53.53, 180.184.1.1, 180.184.2.2, 8.8.8.8, 8.8.4.4, 9.9.9.9, 149.112.112.112, 208.67.222.222, 208.67.220.220, 94.140.14.14, 94.140.15.15";
+const DOH_IPV4_LIST: &str = "223.5.5.5, 223.6.6.6, 119.29.29.29, 119.28.28.28, 1.12.12.12, 1.12.12.21, 120.53.53.53, 180.184.1.1, 180.184.2.2, 114.114.114.114, 114.114.115.115, 180.76.76.76, 8.8.8.8, 8.8.4.4, 9.9.9.9, 9.9.9.10, 9.9.9.11, 149.112.112.112, 149.112.112.10, 149.112.112.11, 104.16.248.249, 104.16.249.249, 208.67.222.222, 208.67.220.220, 94.140.14.14, 94.140.15.15, 185.222.222.222, 45.11.45.11, 194.242.2.2, 194.242.2.3, 45.90.28.0/24, 45.90.30.0/24, 76.76.2.0/24, 76.76.10.0/24";
+/// Dedicated Anthropic ASN (AS399358) IPv4 prefix blocked on physical NICs (non-utun) to prevent direct ISP exposure.
+const ANTHROPIC_DIRECT_IPV4_CIDR: &str = "160.79.104.0/23";
 
 fn is_allowed_pf_exit_ipv4(ip: Ipv4Addr) -> bool {
     let [a, b, _, _] = ip.octets();
@@ -123,8 +125,8 @@ pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
         }
     }
     rules.push_str(
-        "# Block user-space QUIC (UDP/443,8443) & WebRTC STUN/TURN leaks (UDP/TCP 3478-3479/5349-5350 + Google STUN 19302-19309) even on utun\n\
-         block drop out quick inet proto udp from any to any port { 443, 8443, 3478, 3479, 5349, 5350, 19302:19309 }\n\
+        "# Block user-space QUIC (UDP/443,8443), DoQ (UDP/784,8853) & WebRTC STUN/TURN leaks even on utun\n\
+         block drop out quick inet proto udp from any to any port { 443, 784, 8443, 8853, 3478, 3479, 5349, 5350, 19302:19309 }\n\
          block drop out quick inet proto tcp from any to any port { 3478, 3479, 5349, 5350 }\n\
          # Permit remaining IPv4 traffic inside TUN interfaces (Clash/Mihomo)\n\
          pass quick on utun inet all\n",
@@ -133,11 +135,13 @@ pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
         rules.push_str(&format!("pass quick on {} inet all\n", iface));
     }
     rules.push_str(&format!(
-        "# Allow local/LAN/Fake-IP DNS resolvers; block direct public IPv4 DNS (53), DoT (853) & physical-NIC DoH (443) leaks\n\
+        "# Allow local/LAN/Fake-IP DNS resolvers; block direct public IPv4 DNS (53), DoT (853), physical-NIC DoH (443) & direct Anthropic AS399358 egress\n\
          pass out quick inet proto {{ udp, tcp }} from any to {{ 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 }} port {{ 53, 853 }}\n\
          block drop out quick inet proto {{ udp, tcp }} from any to any port {{ 53, 853 }}\n\
-         block drop out quick inet proto tcp from any to {{ {doh} }} port 443\n",
-        doh = DOH_IPV4_LIST
+         block drop out quick inet proto tcp from any to {{ {doh} }} port 443\n\
+         block drop out quick inet proto tcp from any to {anthropic} port {{ 80, 443, 8443 }}\n",
+        doh = DOH_IPV4_LIST,
+        anthropic = ANTHROPIC_DIRECT_IPV4_CIDR,
     ));
     rules
 }
@@ -206,12 +210,15 @@ pub(crate) fn write_atomic_root_file(path: &str, content: &[u8], mode: u32) -> R
         .mode(mode)
         .open(&tmp)
         .map_err(|e| format!("无法安全创建临时文件 {}: {}", tmp, e))?;
-    if let Err(e) = f.write_all(content).and_then(|_| f.sync_all()) {
+    if let Err(e) = f
+        .set_permissions(fs::Permissions::from_mode(mode))
+        .and_then(|_| f.write_all(content))
+        .and_then(|_| f.sync_all())
+    {
         let _ = fs::remove_file(&tmp);
         return Err(format!("无法写入 {}: {}", path, e));
     }
     drop(f);
-    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("无法原子落盘 {}: {}", path, e)

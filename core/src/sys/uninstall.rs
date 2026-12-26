@@ -35,38 +35,36 @@ pub fn remove_shell_path_block_for_test(rc_path: &Path) -> bool {
 pub(crate) fn remove_shell_path_block(rc_path: &Path) -> bool {
     const START_MARK: &str = "# >>> Claude Shield >>>";
     const END_MARK: &str = "# <<< Claude Shield <<<";
-    let Ok(content) = fs::read_to_string(rc_path) else {
-        return false;
-    };
-    if !content.contains(START_MARK) {
-        return false;
-    }
-
-    let mut out = Vec::new();
-    let mut skipping = false;
-    for line in content.lines() {
-        if line.trim() == START_MARK {
-            skipping = true;
-            continue;
-        }
-        if skipping {
-            if line.trim() == END_MARK {
-                skipping = false;
+    let Ok(raw) = fs::read(rc_path) else { return false };
+    let Ok(content) = String::from_utf8(raw) else { return false };
+    let lines: Vec<&str> = content.lines().collect();
+    let mut out = Vec::with_capacity(lines.len());
+    let mut idx = 0usize;
+    let mut removed = false;
+    while idx < lines.len() {
+        if lines[idx].trim() == START_MARK {
+            if let Some(rel_end) = lines[idx + 1..].iter().position(|l| l.trim() == END_MARK) {
+                idx += rel_end + 2;
+                removed = true;
+                continue;
             }
-            continue;
+            // Orphan START_MARK without matching END_MARK: never truncate user's rc file to EOF.
+            return false;
         }
-        out.push(line);
+        out.push(lines[idx]);
+        idx += 1;
+    }
+    if !removed {
+        return false;
     }
 
-    while out.last().map(|l| l.is_empty()).unwrap_or(false) {
+    while out.last().is_some_and(|l| l.is_empty()) {
         out.pop();
     }
     let mut final_text = out.join("\n");
     if !final_text.is_empty() {
         final_text.push('\n');
     }
-    // Rewrite the REAL file: a dotfile-managed `~/.zshrc` symlink must stay a symlink, and the
-    // user's own permissions (often 0600) are kept.
     let target = fs::canonicalize(rc_path).unwrap_or_else(|_| rc_path.to_path_buf());
     let mode = {
         use std::os::unix::fs::PermissionsExt;
@@ -243,7 +241,7 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     let mut removed_cli = false;
 
     let claude_wrapper = local_bin.join("claude");
-    if claude_wrapper.exists()
+    if fs::symlink_metadata(&claude_wrapper).is_ok()
         && crate::detect::is_shield_managed_wrapper(&claude_wrapper)
         && fs::remove_file(&claude_wrapper).is_ok()
     {
@@ -259,12 +257,12 @@ pub fn run_uninstall(cfg: &ShieldConfig, remove_app: bool) -> UninstallReport {
     }
     for name in ["claude-shield", "claude-shield-core", "claude-guard.sh", "claude-desktop-safe"] {
         let p = local_bin.join(name);
-        if p.exists() && fs::remove_file(&p).is_ok() {
+        if fs::symlink_metadata(&p).is_ok() && fs::remove_file(&p).is_ok() {
             removed_cli = true;
         }
     }
     let guard_bin = home.join(".local/lib/claude-guard-bin");
-    if guard_bin.exists() && fs::remove_dir_all(&guard_bin).is_ok() {
+    if fs::symlink_metadata(&guard_bin).is_ok() && fs::remove_dir_all(&guard_bin).is_ok() {
         removed_cli = true;
     }
     if removed_cli {
@@ -442,5 +440,30 @@ mod tests {
         assert_eq!(doc["env"]["USER_CUSTOM"], "keep");
         assert_eq!(doc["env"].as_object().unwrap().len(), 1);
         assert!(doc.get("sandbox").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_shell_path_block_preserves_orphan_start_marker_and_symlinks() {
+        let dir = std::env::temp_dir().join(format!(
+            "cs-uninstall-rc-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let orphan = dir.join("orphan.rc");
+        let orphan_body = "export A=1\n# >>> Claude Shield >>>\nexport USER_KEEP=1\n";
+        std::fs::write(&orphan, orphan_body).unwrap();
+        assert!(!remove_shell_path_block_for_test(&orphan));
+        assert_eq!(std::fs::read_to_string(&orphan).unwrap(), orphan_body);
+
+        let real = dir.join("dotfiles_zshrc");
+        let link = dir.join(".zshrc");
+        std::fs::write(&real, "export PRE=1\n# >>> Claude Shield >>>\nexport PATH=x\n# <<< Claude Shield <<<\nexport POST=1\n").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(remove_shell_path_block_for_test(&link));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "export PRE=1\nexport POST=1\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

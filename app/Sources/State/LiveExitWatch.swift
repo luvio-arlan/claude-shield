@@ -178,17 +178,24 @@ extension ShieldViewModel {
     }
 
     func adoptCurrentExitNow(onAdopted: (@MainActor (_ ok: Bool, _ message: String?) -> Void)? = nil) {
-        guard !liveExit.adoptPending, !liveExit.manualCheckPending, !isSystemAsleep, !spaceTransitionActive else {
+        guard !liveExit.adoptPending, !liveExit.manualCheckPending, !isMutatingProfile, !isSystemAsleep, !spaceTransitionActive else {
             onAdopted?(false, nil)
             return
         }
         liveExit.adoptPending = true
+        isMutatingProfile = true
+        SpaceTransition.shared.beginExternalQuietTransition()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let outcome = RustCoreBridge.adoptCurrentExit()
             let freshGate = RustCoreBridge.fetchGateDaemonStatus()
             Task { @MainActor in
-                guard let self else { return }
+                guard let self else {
+                    SpaceTransition.shared.endExternalQuietTransition()
+                    return
+                }
                 self.liveExit.adoptPending = false
+                self.isMutatingProfile = false
+                SpaceTransition.shared.endExternalQuietTransition()
                 if let outcome, outcome.ok {
                     self.profileStore = outcome.store
                     self.purity = nil

@@ -24,13 +24,17 @@ const O_WRONLY: c_int = 1;
 const WNOHANG: c_int = 1;
 const EINTR: c_int = 4;
 const POSIX_SPAWN_SETPGROUP: i16 = 0x0002;
+const POSIX_SPAWN_SETSIGDEF: i16 = 0x0004;
+const POSIX_SPAWN_SETSIGMASK: i16 = 0x0008;
+const POSIX_SPAWN_CLOEXEC_DEFAULT: i16 = 0x4000;
 
 extern "C" {
     fn posix_spawnattr_init(attr: *mut PosixSpawnAttr) -> c_int;
     fn posix_spawnattr_destroy(attr: *mut PosixSpawnAttr) -> c_int;
     fn posix_spawnattr_setflags(attr: *mut PosixSpawnAttr, flags: i16) -> c_int;
     fn posix_spawnattr_setpgroup(attr: *mut PosixSpawnAttr, pgroup: PidT) -> c_int;
-    fn responsibility_spawnattrs_setdisclaim(attr: *mut PosixSpawnAttr, disclaim: c_int) -> c_int;
+    fn posix_spawnattr_setsigdefault(attr: *mut PosixSpawnAttr, sigdefault: *const libc::sigset_t) -> c_int;
+    fn posix_spawnattr_setsigmask(attr: *mut PosixSpawnAttr, sigmask: *const libc::sigset_t) -> c_int;
     fn posix_spawn_file_actions_init(actions: *mut PosixSpawnFileActions) -> c_int;
     fn posix_spawn_file_actions_destroy(actions: *mut PosixSpawnFileActions) -> c_int;
     fn posix_spawn_file_actions_addopen(
@@ -39,6 +43,10 @@ extern "C" {
         path: *const c_char,
         oflag: c_int,
         mode: ModeT,
+    ) -> c_int;
+    fn posix_spawn_file_actions_addchdir_np(
+        actions: *mut PosixSpawnFileActions,
+        path: *const c_char,
     ) -> c_int;
     fn posix_spawn(
         pid: *mut PidT,
@@ -49,6 +57,22 @@ extern "C" {
         envp: *const *const c_char,
     ) -> c_int;
     fn waitpid(pid: PidT, stat_loc: *mut c_int, options: c_int) -> PidT;
+}
+
+type DisclaimFn = unsafe extern "C" fn(*mut PosixSpawnAttr, c_int) -> c_int;
+
+fn try_set_disclaim(attr: *mut PosixSpawnAttr) -> io::Result<()> {
+    let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_spawnattrs_setdisclaim".as_ptr()) };
+    if sym.is_null() {
+        return Ok(());
+    }
+    let func: DisclaimFn = unsafe { std::mem::transmute(sym) };
+    let rc = unsafe { func(attr, 1) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(rc))
+    }
 }
 
 struct SpawnAttrGuard(PosixSpawnAttr);
@@ -71,6 +95,8 @@ impl Drop for FileActionsGuard {
 
 pub struct DisclaimedChild {
     pid: PidT,
+    reaped: bool,
+    exit_code: Option<i32>,
 }
 
 impl DisclaimedChild {
@@ -79,23 +105,33 @@ impl DisclaimedChild {
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<Option<i32>>> {
+        if self.reaped {
+            return Ok(Some(self.exit_code));
+        }
         let mut status: c_int = 0;
         let rc = unsafe { waitpid(self.pid, &mut status, WNOHANG) };
         if rc == 0 {
             Ok(None)
         } else if rc == self.pid {
-            Ok(Some(decode_exit_code(status)))
+            self.reaped = true;
+            self.exit_code = decode_exit_code(status);
+            Ok(Some(self.exit_code))
         } else {
             Err(io::Error::last_os_error())
         }
     }
 
     pub fn wait(&mut self) -> io::Result<Option<i32>> {
+        if self.reaped {
+            return Ok(self.exit_code);
+        }
         let mut status: c_int = 0;
         loop {
             let rc = unsafe { waitpid(self.pid, &mut status, 0) };
             if rc == self.pid {
-                return Ok(decode_exit_code(status));
+                self.reaped = true;
+                self.exit_code = decode_exit_code(status);
+                return Ok(self.exit_code);
             }
             let err = io::Error::last_os_error();
             if err.raw_os_error() == Some(EINTR) {
@@ -148,7 +184,7 @@ fn build_envp(cmd: &Command) -> io::Result<Vec<CString>> {
     Ok(out)
 }
 
-/// Spawn `cmd` with stdin/stdout/stderr attached to `/dev/null` and TCC responsibility disclaimed.
+/// Spawn `cmd` with stdin/stdout/stderr attached to `/dev/null`, FDs closed, signals reset, and TCC disclaimed.
 pub fn spawn_disclaimed(cmd: &Command) -> io::Result<DisclaimedChild> {
     let program = os_to_cstring(cmd.get_program())?;
     let mut arg_cstrings = Vec::new();
@@ -170,7 +206,11 @@ pub fn spawn_disclaimed(cmd: &Command) -> io::Result<DisclaimedChild> {
     }
     let mut attr = SpawnAttrGuard(raw_attr);
 
-    let rc = unsafe { posix_spawnattr_setflags(&mut attr.0, POSIX_SPAWN_SETPGROUP) };
+    let flags = POSIX_SPAWN_SETPGROUP
+        | POSIX_SPAWN_SETSIGDEF
+        | POSIX_SPAWN_SETSIGMASK
+        | POSIX_SPAWN_CLOEXEC_DEFAULT;
+    let rc = unsafe { posix_spawnattr_setflags(&mut attr.0, flags) };
     if rc != 0 {
         return Err(io::Error::from_raw_os_error(rc));
     }
@@ -179,10 +219,16 @@ pub fn spawn_disclaimed(cmd: &Command) -> io::Result<DisclaimedChild> {
         return Err(io::Error::from_raw_os_error(rc));
     }
 
-    let rc = unsafe { responsibility_spawnattrs_setdisclaim(&mut attr.0, 1) };
-    if rc != 0 {
-        return Err(io::Error::from_raw_os_error(rc));
+    let mut empty_mask: libc::sigset_t = 0;
+    let mut full_def: libc::sigset_t = 0;
+    unsafe {
+        libc::sigemptyset(&mut empty_mask);
+        libc::sigfillset(&mut full_def);
+        let _ = posix_spawnattr_setsigmask(&mut attr.0, &empty_mask);
+        let _ = posix_spawnattr_setsigdefault(&mut attr.0, &full_def);
     }
+
+    try_set_disclaim(&mut attr.0)?;
 
     let mut raw_actions: PosixSpawnFileActions = ptr::null_mut();
     let rc = unsafe { posix_spawn_file_actions_init(&mut raw_actions) };
@@ -194,6 +240,13 @@ pub fn spawn_disclaimed(cmd: &Command) -> io::Result<DisclaimedChild> {
     let dev_null = c"/dev/null";
     for (fd, flag) in [(0, O_RDONLY), (1, O_WRONLY), (2, O_WRONLY)] {
         let rc = unsafe { posix_spawn_file_actions_addopen(&mut actions.0, fd, dev_null.as_ptr(), flag, 0) };
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+    }
+    if let Some(cwd) = cmd.get_current_dir() {
+        let cwd_c = os_to_cstring(cwd.as_os_str())?;
+        let rc = unsafe { posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd_c.as_ptr()) };
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc));
         }
@@ -213,7 +266,7 @@ pub fn spawn_disclaimed(cmd: &Command) -> io::Result<DisclaimedChild> {
     if rc != 0 {
         return Err(io::Error::from_raw_os_error(rc));
     }
-    Ok(DisclaimedChild { pid })
+    Ok(DisclaimedChild { pid, reaped: false, exit_code: None })
 }
 
 #[cfg(test)]

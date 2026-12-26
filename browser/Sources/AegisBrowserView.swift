@@ -613,11 +613,13 @@ private struct AegisGuardPanel: View {
         let tz = guardian.identity?.timezone ?? "—"
 
         switch guardian.phase {
-        case .preparing, .verifying, .ready:
+        case .ready:
+            EmptyView()
+        case .preparing, .verifying:
             AegisNoticePanel(
                 icon: "checkmark.shield",
                 badge: s.exitVerifyBadge,
-                tint: guardian.isReady ? palette.safeGreen : palette.titaniumAccent,
+                tint: palette.titaniumAccent,
                 isCritical: false,
                 title: guardian.statusTitle,
                 detail: guardian.statusDetail,

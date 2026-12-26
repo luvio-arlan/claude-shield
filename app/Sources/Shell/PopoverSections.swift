@@ -76,12 +76,13 @@ extension ShieldPopoverView {
         let d = vm.snapshot.defenses
         return VStack(spacing: 8) {
             HStack(spacing: 8) {
-                let tzKnown = vm.purity?.ip_timezone != nil
+                let fp = vm.freshPurity
+                let tzKnown = fp?.ip_timezone != nil
                 metricTile(
                     icon: "globe.americas.fill",
                     title: "时区与语言",
                     value: tzKnown ? "\(vm.snapshot.region_short) · en-US" : "时区待确认",
-                    ok: tzKnown && (vm.purity?.timezone_aligned ?? false),
+                    ok: tzKnown && (fp?.timezone_aligned ?? false),
                     dim: !tzKnown
                 )
                 let wantsAegisOAuth = vm.aegisStatus?.oauth_takeover ?? true

@@ -232,7 +232,6 @@ struct AegisStrings {
     var rowCoherence: String { pick("环境一致性", "Environment Coherence") }
     var valueWebRTCFailed: String { pick("未能关闭 WebRTC", "WebRTC Still Exposed") }
     var valueWebRTCDisabled: String { pick("已关闭 WebRTC", "WebRTC Disabled") }
-    var valueWebRTCScriptFallback: String { pick("脚本拦截", "Script Fallback") }
     var valueBlocked: String { pick("已拦截", "Blocked") }
     var valueEnabled: String { pick("已开启", "Enabled") }
     var valuePreparing: String { pick("准备中", "Preparing") }
@@ -245,8 +244,7 @@ struct AegisStrings {
 
     func webrtcSummary(_ integrity: AegisIntegrity) -> String {
         if integrity.selfTest == nil { return checkingEllipsis }
-        if !integrity.webrtcVerifiedOff { return valueWebRTCFailed }
-        return integrity.webrtcDisabled ? valueWebRTCDisabled : valueWebRTCScriptFallback
+        return integrity.webrtcVerifiedOff ? valueWebRTCDisabled : valueWebRTCFailed
     }
 
     func privateSharedIPCompact(_ sharedIP: String) -> String {

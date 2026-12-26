@@ -285,16 +285,16 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     private func observeWorkspace() {
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.guardian.systemWillSleep() }
+            MainActor.assumeIsolated { self?.guardian.systemWillSleep() }
         })
         workspaceObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.guardian.systemDidWake() }
+            MainActor.assumeIsolated { self?.guardian.systemDidWake() }
         })
         workspaceObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in AegisEngine.shared.releaseStandbyWebView() }
+            MainActor.assumeIsolated { AegisEngine.shared.releaseStandbyWebView() }
         })
         workspaceObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.guardian.onWindowBecameActive() }
+            MainActor.assumeIsolated { self?.guardian.onWindowBecameActive() }
         })
     }
 

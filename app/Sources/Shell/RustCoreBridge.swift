@@ -53,23 +53,42 @@ enum RustCoreBridge {
         task.executableURL = URL(fileURLWithPath: bin)
         task.arguments = args
         let pipe = Pipe()
+        let exited = DispatchSemaphore(value: 0)
+        let drained = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var output = Data()
+        var overflowed = false
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
+        task.terminationHandler = { _ in exited.signal() }
         do { try task.run() } catch { return nil }
-        let watchdog = DispatchWorkItem {
-            guard task.isRunning else { return }
-            task.terminate()
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
-                if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+        DispatchQueue.global(qos: .utility).async {
+            defer { drained.signal() }
+            while let chunk = try? pipe.fileHandleForReading.read(upToCount: 16_384), !chunk.isEmpty {
+                lock.lock()
+                if output.count + chunk.count <= 16 * 1024 * 1024 {
+                    output.append(chunk)
+                } else {
+                    overflowed = true
+                }
+                lock.unlock()
             }
         }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: watchdog)
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        task.waitUntilExit()
-        watchdog.cancel()
-        // Killed by the watchdog (or any signal): whatever was printed is incomplete.
+        if exited.wait(timeout: .now() + timeout) == .timedOut {
+            if task.isRunning { task.terminate() }
+            if exited.wait(timeout: .now() + 2) == .timedOut, task.isRunning {
+                kill(task.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 1)
+            }
+            return nil
+        }
+        _ = drained.wait(timeout: .now() + 2)
         guard task.terminationReason == .exit else { return nil }
-        return data.isEmpty ? nil : data
+        lock.lock()
+        let data = output
+        let tooBig = overflowed
+        lock.unlock()
+        return (tooBig || data.isEmpty) ? nil : data
     }
 
     static func fetchTelemetry(mode: TelemetryProbeMode = .full, resetPool: Bool = false, skipApi: Bool = false) -> TelemetrySnapshot? {
@@ -265,7 +284,8 @@ enum RustCoreBridge {
         on run argv
           set binPath to item 1 of argv
           set subCmd to item 2 of argv
-          set cmd to quoted form of binPath & " pf-guard " & quoted form of subCmd
+          set helperScript to "set -euo pipefail; STAGE=$(/usr/bin/mktemp -d /var/run/claude-shield-pf.XXXXXXXX); trap 'rm -rf \"$STAGE\"' EXIT; /bin/chmod 700 \"$STAGE\"; /bin/cp -p \"$1\" \"$STAGE/core\"; /usr/sbin/chown root:wheel \"$STAGE/core\"; /bin/chmod 700 \"$STAGE/core\"; /usr/bin/codesign --verify --strict \"$STAGE/core\" >/dev/null 2>&1; shift; exec \"$STAGE/core\" pf-guard \"$@\""
+          set cmd to "/bin/bash -c " & quoted form of helperScript & " -- " & quoted form of binPath & " " & quoted form of subCmd
           if (count of argv) >= 3 then
             set cmd to cmd & " --port " & quoted form of (item 3 of argv)
           end if
@@ -285,18 +305,23 @@ enum RustCoreBridge {
             try proc.run()
             try inPipe.fileHandleForWriting.write(contentsOf: Data(appleScript.utf8))
             try? inPipe.fileHandleForWriting.close()
+            let lock = NSLock()
             var outData = Data()
             var errData = Data()
             let group = DispatchGroup()
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
-                outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                group.leave()
+                defer { group.leave() }
+                while let chunk = try? outPipe.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
+                    lock.lock(); if outData.count < 262_144 { outData.append(chunk) }; lock.unlock()
+                }
             }
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
-                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                group.leave()
+                defer { group.leave() }
+                while let chunk = try? errPipe.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
+                    lock.lock(); if errData.count < 262_144 { errData.append(chunk) }; lock.unlock()
+                }
             }
             proc.waitUntilExit()
             group.wait()

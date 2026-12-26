@@ -165,9 +165,6 @@ struct GuardianCardArtworkLayer: View, Equatable {
     }
 
     private var resolvedImage: NSImage? {
-        if ShieldSnapshot.isRendering {
-            return GuardianArtworkCache.image(forLevel: level, tier: tier)
-        }
         if let hit = GuardianArtworkCache.cachedImage(forLevel: level, tier: tier) {
             return hit
         }
@@ -187,7 +184,6 @@ struct GuardianCardArtworkLayer: View, Equatable {
             }
         }
         .task(id: "\(level)-\(tier)") {
-            guard !ShieldSnapshot.isRendering else { return }
             if GuardianArtworkCache.cachedImage(forLevel: level, tier: tier) != nil { return }
             let targetLevel = level
             let targetTier = tier

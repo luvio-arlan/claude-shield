@@ -42,8 +42,11 @@ pub fn record(cfg: &ShieldConfig, entry: NodeReputation) -> bool {
     if entry.node_name.trim().is_empty() || entry.node_name.chars().count() > 128 || entry.country.len() != 2 {
         return false;
     }
-    let list = upsert(load(cfg), entry);
     let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
+    let _lock = crate::platform::open_private_lock(&cfg.config_dir.join("node-reputation.lock"))
+        .ok()
+        .and_then(|f| f.lock().ok().map(|()| f));
+    let list = upsert(load(cfg), entry);
     let Ok(json) = serde_json::to_string(&list) else { return false };
     crate::fs_atomic::write_atomic(&cfg.config_dir.join(REPUTATION_FILE), json.as_bytes(), 0o600).is_ok()
 }

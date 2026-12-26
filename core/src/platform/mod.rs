@@ -122,13 +122,16 @@ fn private_open(path: &Path, append: bool) -> io::Result<File> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        OpenOptions::new()
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = OpenOptions::new()
             .create(true)
             .write(true)
             .append(append)
+            .custom_flags(libc::O_NOFOLLOW)
             .mode(0o600)
-            .open(path)
+            .open(path)?;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        Ok(file)
     }
 }
 

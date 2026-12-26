@@ -58,11 +58,15 @@ const NOT_A_NODE: &[&str] = &[
 pub fn region_from_name(name: &str) -> Option<String> {
     let mut found: Vec<String> = Vec::new();
     let chars: Vec<char> = name.chars().collect();
-    for w in chars.windows(2) {
-        let (a, b) = (w[0] as u32, w[1] as u32);
+    let mut i = 0;
+    while i + 1 < chars.len() {
+        let (a, b) = (chars[i] as u32, chars[i + 1] as u32);
         if (0x1F1E6..=0x1F1FF).contains(&a) && (0x1F1E6..=0x1F1FF).contains(&b) {
             let cc: String = [a, b].iter().filter_map(|c| char::from_u32(c - 0x1F1E6 + 'A' as u32)).collect();
             found.push(if cc == "UK" { "GB".into() } else { cc });
+            i += 2;
+        } else {
+            i += 1;
         }
     }
     let lower = name.to_lowercase();
@@ -219,13 +223,18 @@ fn prune_history_entry(k: &str, h: &SwitchHistory, now: i64) -> (String, SwitchH
     (k.to_owned(), SwitchHistory { switches, last_notify: h.last_notify })
 }
 
-pub(crate) fn save_history(cfg: &ShieldConfig, all: &HashMap<String, SwitchHistory>) {
+pub(crate) fn update_history(cfg: &ShieldConfig, f: impl FnOnce(&mut HashMap<String, SwitchHistory>)) {
+    let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
+    let _lock = crate::platform::open_private_lock(&cfg.config_dir.join("node-switch-history.lock"))
+        .ok()
+        .and_then(|lock| lock.lock().ok().map(|()| lock));
+    let mut all = load_history(cfg);
+    f(&mut all);
     let now = crate::shield_events::now_ts();
     let pruned: HashMap<String, SwitchHistory> = all
         .iter()
         .map(|(k, h)| prune_history_entry(k, h, now))
         .collect();
-    let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
     if let Ok(json) = serde_json::to_string(&pruned) {
         let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join(HISTORY_FILE), json.as_bytes(), 0o600);
     }
@@ -322,12 +331,12 @@ pub fn plan(cfg: &ShieldConfig, input: &PlanInput) -> NodeSwitchPlan {
         let st = map.entry((profile.clone(), input.current.clone())).or_default();
         evaluate_trigger(st, &input.signals, now)
     });
-    let mut all = load_history(cfg);
-    let history = all.get(&profile).cloned().unwrap_or_default();
+    let history = load_history(cfg).get(&profile).cloned().unwrap_or_default();
+    let burned_store = crate::purify_history::load_store(cfg);
     let mut reputation = node_reputation::load(cfg);
     for r in &mut reputation {
         if !r.exit_ip.is_empty()
-            && crate::purify_history::check_burned_exit(cfg, &r.exit_ip)
+            && crate::purify_history::check_burned_exit_at(&burned_store, &r.exit_ip, now)
                 .is_some_and(|b| b.kind == "exact")
         {
             r.score = 0;
@@ -336,8 +345,9 @@ pub fn plan(cfg: &ShieldConfig, input: &PlanInput) -> NodeSwitchPlan {
     let out = decide(input, trigger, &history, &reputation, now);
     // `check` must never consume the notify window; only real notifications do.
     if out.action == "notify" {
-        all.entry(profile).or_default().last_notify = now;
-        save_history(cfg, &all);
+        update_history(cfg, |all| {
+            all.entry(profile).or_default().last_notify = now;
+        });
     }
     out
 }

@@ -14,7 +14,6 @@ use crate::shield_events::now_ts;
 use crate::space_purify::PURIFIED_IPS_FILE;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
 use std::net::Ipv4Addr;
 
 pub const BURNED_IPS_FILE: &str = "burned-ips.json";
@@ -71,13 +70,15 @@ fn is_trackable_ip(ip: &str) -> bool {
 }
 
 pub fn load_store(cfg: &ShieldConfig) -> BurnedExitStore {
-    let mut store: BurnedExitStore = fs::read_to_string(cfg.config_dir.join(BURNED_IPS_FILE))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-
-    // Expand-only backward compatibility: merge legacy `purified-ips.json` entries not yet present.
-    if let Ok(raw) = fs::read_to_string(cfg.config_dir.join(PURIFIED_IPS_FILE)) {
+    let burned_path = cfg.config_dir.join(BURNED_IPS_FILE);
+    if let Some(raw) = crate::fs_atomic::read_bounded_string(&burned_path, 512 * 1024) {
+        if let Ok(store) = serde_json::from_str::<BurnedExitStore>(&raw) {
+            return store;
+        }
+    }
+    // One-time backward compatibility: import legacy `purified-ips.json` only before `burned-ips.json` exists.
+    let mut store = BurnedExitStore::default();
+    if let Some(raw) = crate::fs_atomic::read_bounded_string(&cfg.config_dir.join(PURIFIED_IPS_FILE), 256 * 1024) {
         if let Ok(legacy) = serde_json::from_str::<BTreeMap<String, String>>(&raw) {
             for (profile_id, ip) in legacy {
                 let clean = ip.trim().to_string();
@@ -96,6 +97,10 @@ pub fn load_store(cfg: &ShieldConfig) -> BurnedExitStore {
 }
 
 pub fn record_purify_event(cfg: &ShieldConfig, profile_id: &str, profile_name: &str, ip: &str) {
+    let _ = ensure_dir_private(&cfg.config_dir);
+    let _lock = crate::platform::open_private_lock(&cfg.config_dir.join("burned-ips.lock"))
+        .ok()
+        .and_then(|f| f.lock().ok().map(|()| f));
     let now = now_ts();
     let mut store = load_store(cfg);
     store.profile_purified_at.insert(profile_id.to_string(), now);
@@ -113,7 +118,6 @@ pub fn record_purify_event(cfg: &ShieldConfig, profile_id: &str, profile_name: &
         store.burned.truncate(MAX_BURNED_RECORDS);
     }
 
-    let _ = ensure_dir_private(&cfg.config_dir);
     if let Ok(json) = serde_json::to_string_pretty(&store) {
         let _ = write_atomic(
             &cfg.config_dir.join(BURNED_IPS_FILE),
@@ -211,6 +215,7 @@ fn format_ago(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn temp_cfg(tag: &str) -> ShieldConfig {
         let nanos = std::time::SystemTime::now()

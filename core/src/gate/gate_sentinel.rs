@@ -684,7 +684,8 @@ pub(crate) async fn wait_and_auto_reverify(
         *attempt = 0;
         return false;
     }
-    let target_port = verifier.fresh_config().proxy_port;
+    let v_cfg = std::sync::Arc::clone(verifier);
+    let Ok(target_port) = tokio::task::spawn_blocking(move || v_cfg.fresh_config().proxy_port).await else { return false };
     let warm = if target_port == 0 { None } else { sentinel.proxy_client(target_port).cloned() };
     let verdict = tokio::select! {
         biased;

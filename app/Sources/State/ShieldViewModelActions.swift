@@ -25,7 +25,11 @@ extension ShieldViewModel {
             let actual = RustCoreBridge.toggleLaunchAgent(enabled: enabled)
             await MainActor.run {
                 self.loginAutoStart = actual
-                self.showToast(actual ? "已开启开机自启保护雷达" : "已关闭开机自启雷达")
+                if actual == enabled {
+                    self.showToast(actual ? "已开启开机自启保护雷达" : "已关闭开机自启雷达")
+                } else {
+                    self.showToast(enabled ? "开启开机自启失败，请检查系统登录项权限" : "关闭开机自启失败，请检查系统权限")
+                }
             }
             try? await Task.sleep(nanoseconds: 400_000_000)
             await MainActor.run {
@@ -757,17 +761,17 @@ extension ShieldViewModel {
         }
         if enabled {
             enableSystemURLRouter(showAlreadyActiveToast: false)
-        } else if SystemURLRouter.isDefaultForHTTPS() {
-            Task.detached(priority: .userInitiated) {
-                SystemURLRouter.restorePreviousDefaultBrowser()
-                await MainActor.run { [weak self] in
-                    self?.refreshSystemURLRouterStatus()
-                }
-            }
         }
         Task.detached(priority: .userInitiated) {
+            let shouldRestore = !enabled && SystemURLRouter.isDefaultForHTTPS()
+            if shouldRestore {
+                SystemURLRouter.restorePreviousDefaultBrowser()
+            }
             let updated = RustCoreBridge.setOAuthTakeover(enabled)
             await MainActor.run {
+                if shouldRestore {
+                    self.refreshSystemURLRouterStatus()
+                }
                 if let updated { self.applyAegisStatus(updated) }
                 if !enabled {
                     self.showToast("Claude 登录链接将只复制到剪贴板，已恢复默认浏览器")

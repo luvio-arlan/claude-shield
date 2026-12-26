@@ -199,7 +199,6 @@ extern "C" {
     fn setsockopt(socket: i32, level: i32, option_name: i32, option_value: *const core::ffi::c_void, option_len: u32) -> i32;
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn getpeereid(fd: i32, euid: *mut u32, egid: *mut u32) -> i32;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn geteuid() -> u32;
 }
 
@@ -236,8 +235,10 @@ pub fn verify_ipc_peer_uid(stream: &UnixStream) -> bool {
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
-pub fn verify_ipc_peer_uid(_stream: &UnixStream) -> bool {
-    false
+pub fn verify_ipc_peer_uid(stream: &UnixStream) -> bool {
+    let Ok(cred) = stream.peer_cred() else { return false };
+    let self_uid = unsafe { geteuid() };
+    cred.uid() == self_uid || cred.uid() == 0
 }
 
 pub async fn dial_upstream_connect(upstream_port: u16, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>), String> {
@@ -426,146 +427,73 @@ pub fn is_blocked_telemetry_host(raw_host: &str) -> bool {
     }
 
     const CORE_ALLOW: &[&str] = &[
-        "localhost",
-        "127.0.0.1",
-        "::1",
-        "claude.ai",
-        "api.anthropic.com",
-        "console.anthropic.com",
-        "claude.com",
-        "accounts.google.com",
-        "challenges.cloudflare.com",
+        "localhost", "127.0.0.1", "::1", "claude.ai", "api.anthropic.com",
+        "console.anthropic.com", "claude.com", "accounts.google.com", "challenges.cloudflare.com",
     ];
-    if CORE_ALLOW.contains(&host.as_str()) {
-        return false;
-    }
+    if CORE_ALLOW.contains(&host.as_str()) { return false; }
 
     const EXACT_BLOCK: &[&str] = &[
-        "statsig.anthropic.com",
-        "telemetry.anthropic.com",
-        "cdn.segment.com",
-        "events.launchdarkly.com",
-        "api.amplitude.com",
-        "api2.amplitude.com",
-        "api.mixpanel.com",
-        "update.electronjs.org",
-        "r.lr-ingest.io",
+        "statsig.anthropic.com", "telemetry.anthropic.com", "cdn.segment.com",
+        "events.launchdarkly.com", "api.amplitude.com", "api2.amplitude.com",
+        "api.mixpanel.com", "update.electronjs.org", "r.lr-ingest.io",
     ];
-    if EXACT_BLOCK.contains(&host.as_str()) {
-        return true;
-    }
+    if EXACT_BLOCK.contains(&host.as_str()) { return true; }
 
-    // Keep feature-flag delivery (`growthbook.io`, `featureassets.org`) unblocked: Claude
-    // Desktop gates dictation interim-typing (`brick_follow_main` -> `forward_interims="typed"`),
-    // insertion lifecycle, and macOS audio-processing flags through them; blocking them causes
-    // interim speech hypotheses to append repeatedly instead of replacing in place.
+    // Keep feature-flag delivery (`growthbook.io`, `featureassets.org`) unblocked for Claude dictation interim-typing.
     const DOMAIN_TREE_BLOCK: &[&str] = &[
-        "statsig.com",
-        "statsigapi.net",
-        "sentry.io",
-        "segment.io",
-        "datadoghq.com",
-        "crashlytics.com",
-        "hotjar.com",
-        "fullstory.com",
-        "logrocket.io",
-        "logrocket.com",
-        "posthog.com",
-        "bugsnag.com",
-        "nr-data.net",
-        "heapanalytics.com",
-        "clarity.ms",
+        "statsig.com", "statsigapi.net", "sentry.io", "segment.io", "datadoghq.com",
+        "crashlytics.com", "hotjar.com", "fullstory.com", "logrocket.io", "logrocket.com",
+        "posthog.com", "bugsnag.com", "nr-data.net", "heapanalytics.com", "clarity.ms",
     ];
     DOMAIN_TREE_BLOCK.iter().any(|d| matches_domain(&host, d))
 }
 
-/// Claude's own service hosts and dedicated Anthropic ASN (AS399358) IP blocks: only their tunnels
-/// count as node-health evidence and trigger the 0-byte pre-connect verification fence.
+fn is_anthropic_ipv4(v4: Ipv4Addr) -> bool {
+    let [a, b, c, _] = v4.octets();
+    a == 160 && b == 79 && (c == 104 || c == 105)
+}
+
+/// Claude's own service hosts and dedicated Anthropic ASN (AS399358) IP blocks.
 pub fn is_claude_service_host(raw_host: &str) -> bool {
-    let host = raw_host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host.is_empty() {
-        return false;
-    }
+    let host = raw_host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() { return false; }
     if let Ok(ip) = host.parse::<IpAddr>() {
         return match ip {
-            IpAddr::V4(v4) => {
-                let [a, b, c, _] = v4.octets();
-                a == 160 && b == 79 && (c == 104 || c == 105)
-            }
+            IpAddr::V4(v4) => is_anthropic_ipv4(v4),
             IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() { return is_anthropic_ipv4(v4); }
                 let seg = v6.segments();
                 seg[0] == 0x2607 && seg[1] == 0x6bc0 && seg[2] == 0
             }
         };
     }
-    [
-        "claude.ai",
-        "claude.com",
-        "anthropic.com",
-        "anthropic.io",
-        "claudeusercontent.com",
-        "clau.de",
-    ]
-    .iter()
-    .any(|d| matches_domain(&host, d))
+    ["claude.ai", "claude.com", "anthropic.com", "anthropic.io", "claudeusercontent.com", "clau.de"]
+        .iter().any(|d| matches_domain(&host, d))
 }
 
-/// Strictly validate a proxy target host (RFC 3986 reg-name / IPv4 / IPv6) to prevent
-/// CRLF header injection / request smuggling when forwarding SOCKS5 or HTTP targets upstream.
+/// Strictly validate a proxy target host (RFC 3986 reg-name / IPv4 / IPv6).
 pub fn is_valid_proxy_host(raw_host: &str) -> bool {
     let h = raw_host.trim();
-    if h.is_empty() || h.len() > 253 {
-        return false;
-    }
-    let inner = h
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(h);
-    if inner.is_empty() {
-        return false;
-    }
-    if inner.parse::<IpAddr>().is_ok() {
-        return true;
-    }
-    inner.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_'
-    }) && !inner.starts_with('-')
+    if h.is_empty() || h.len() > 253 { return false; }
+    let inner = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(h);
+    if inner.is_empty() { return false; }
+    if inner.parse::<IpAddr>().is_ok() { return true; }
+    inner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_') && !inner.starts_with('-')
 }
 
-/// Reject self-loop connections back into the local 0ms gate port (prevents FD exhaustion DoS).
-/// Handles IPv4, IPv6, IPv4-mapped IPv6 (`[::ffff:127.0.0.1]`), `*.localhost`, and shorthand loopback.
-pub fn is_self_loop_target(raw_host: &str, port: u16, gate_port: u16) -> bool {
-    if port != gate_port {
-        return false;
-    }
-    let h = raw_host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if h == "localhost" || h.ends_with(".localhost") {
-        return true;
-    }
+fn is_loopback_or_unspecified_host(raw_host: &str) -> bool {
+    let h = raw_host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") { return true; }
     if let Ok(ip) = h.parse::<IpAddr>() {
         return match ip {
             IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
             IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.to_ipv4_mapped().map(|v4| v4.is_loopback() || v4.is_unspecified()).unwrap_or(false)
+                v6.is_loopback() || v6.is_unspecified()
+                    || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
             }
         };
     }
-    // Reject non-canonical numeric host forms targeting loopback / 0.0.0.0 (127.1, 0x7f000001, 2130706433, 0).
-    if h == "0" || h.starts_with("127.") || h.starts_with("0x7f") || h.starts_with("0177.") {
-        return true;
-    }
+    if h == "0" || h.starts_with("127.") || h.starts_with("0x7f") || h.starts_with("0177.") { return true; }
     if h.chars().all(|c| c.is_ascii_digit()) {
         if let Ok(n) = h.parse::<u32>() {
             let v4 = Ipv4Addr::from(n);
@@ -575,58 +503,75 @@ pub fn is_self_loop_target(raw_host: &str, port: u16, gate_port: u16) -> bool {
     false
 }
 
+/// Reject self-loop connections back into the local 0ms gate port.
+pub fn is_self_loop_target(raw_host: &str, port: u16, gate_port: u16) -> bool {
+    port == gate_port && is_loopback_or_unspecified_host(raw_host)
+}
+
+/// Block port 0, self-loops into the gate, proxy-chaining directly to upstream_port, and Mihomo controller SSRF.
+pub fn is_forbidden_local_target(raw_host: &str, port: u16, gate_port: u16, upstream_port: u16) -> bool {
+    if port == 0 { return true; }
+    if !is_loopback_or_unspecified_host(raw_host) { return false; }
+    if port == gate_port || (upstream_port > 0 && port == upstream_port) { return true; }
+    crate::mihomo_ctl::cached_tcp_controller_port().is_some_and(|mp| mp == port)
+}
+
 /// Sanitize a single-line HTTP header value (strips CR/LF and control characters).
 pub fn sanitize_header_value(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| c.is_ascii_graphic() || *c == ' ')
-        .take(120)
-        .collect()
+    raw.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(120).collect()
 }
 
 pub fn parse_host_port(authority: &str, default_port: u16) -> (String, u16) {
     let trimmed = authority.trim();
+    if trimmed.is_empty() || trimmed.contains('\\') { return (String::new(), 0); }
     let without_userinfo = trimmed.rsplit_once('@').map(|(_, h)| h).unwrap_or(trimmed);
+    if without_userinfo.is_empty() { return (String::new(), 0); }
     if let Some(rest) = without_userinfo.strip_prefix('[') {
-        if let Some((v6, after)) = rest.split_once(']') {
-            let port = after
-                .strip_prefix(':')
-                .and_then(|p| p.parse::<u16>().ok())
-                .unwrap_or(default_port);
-            return (v6.to_string(), port);
-        }
+        let Some((v6, after)) = rest.split_once(']') else { return (String::new(), 0); };
+        if v6.parse::<Ipv6Addr>().is_err() { return (String::new(), 0); }
+        if after.is_empty() { return (v6.to_string(), default_port); }
+        return match after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()).filter(|&p| p > 0) {
+            Some(port) => (v6.to_string(), port),
+            None => (String::new(), 0),
+        };
     }
     if let Some((h, p_str)) = without_userinfo.rsplit_once(':') {
-        if let Ok(port) = p_str.parse::<u16>() {
-            return (h.to_string(), port);
-        }
+        if h.contains(':') { return (String::new(), 0); }
+        return match p_str.parse::<u16>().ok().filter(|&p| p > 0) {
+            Some(port) => (h.to_string(), port),
+            None => (String::new(), 0),
+        };
     }
     (without_userinfo.to_string(), default_port)
 }
 
 pub fn extract_http_target_host_port(method: &str, target: &str, headers: &str) -> (String, u16) {
     if method.eq_ignore_ascii_case("CONNECT") {
+        if target.contains('@') || target.contains('\\') || target.contains('/') {
+            return (String::new(), 0);
+        }
         return parse_host_port(target, 443);
     }
     let mut host_header: Option<&str> = None;
     for line in headers.split("\r\n").skip(1) {
         if line.is_empty() { break; }
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("host") {
-                if host_header.is_some() {
-                    return (String::new(), 80); // Reject duplicate Host headers
-                }
-                host_header = Some(v.trim());
-            }
+        if line.starts_with(' ') || line.starts_with('\t') { return (String::new(), 0); }
+        let Some((k, v)) = line.split_once(':') else { return (String::new(), 0); };
+        if k.trim().eq_ignore_ascii_case("host") {
+            if host_header.is_some() { return (String::new(), 80); }
+            host_header = Some(v.trim());
         }
     }
-    if let Some((_, rest)) = target.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-        let default_port = if target.to_ascii_lowercase().starts_with("https://") { 443 } else { 80 };
+    if let Some((scheme, rest)) = target.split_once("://") {
+        let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or(rest);
+        if authority.contains('@') && rest.contains('\\') { return (String::new(), 0); }
+        let default_port = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
         let (u_host, u_port) = parse_host_port(authority, default_port);
+        if u_host.is_empty() || u_port == 0 { return (String::new(), 0); }
         if let Some(hdr) = host_header {
             let (h_host, h_port) = parse_host_port(hdr, default_port);
             if !h_host.eq_ignore_ascii_case(&u_host) || h_port != u_port {
-                return (String::new(), 80); // Reject Host conflicting with URI authority
+                return (String::new(), 80);
             }
         }
         return (u_host, u_port);
@@ -635,17 +580,14 @@ pub fn extract_http_target_host_port(method: &str, target: &str, headers: &str) 
 }
 
 /// Byte-safe rewrite of a plain HTTP proxy request's header block to force `Connection: close`
-/// and `Proxy-Connection: close` without corrupting non-UTF-8 obs-text bytes.
+/// and strip hop-by-hop tunnel headers (`Connection`, `Proxy-Connection`, `Keep-Alive`, `Upgrade`, `TE`).
 pub fn rewrite_http_head_connection_close(head: &[u8], header_end: usize) -> Vec<u8> {
     let end = header_end.min(head.len());
     let mut out = Vec::with_capacity(head.len() + 48);
     let mut pos = 0usize;
     let mut first = true;
     while pos < end {
-        let rel_end = head[pos..end]
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .unwrap_or(end - pos);
+        let rel_end = head[pos..end].windows(2).position(|w| w == b"\r\n").unwrap_or(end - pos);
         let line = &head[pos..pos + rel_end];
         pos += rel_end + 2.min(end - (pos + rel_end));
         if first {
@@ -654,12 +596,15 @@ pub fn rewrite_http_head_connection_close(head: &[u8], header_end: usize) -> Vec
             out.extend_from_slice(b"\r\n");
             continue;
         }
-        if line.is_empty() {
-            break;
-        }
+        if line.is_empty() { break; }
         if let Some(colon) = line.iter().position(|&b| b == b':') {
             let key = line[..colon].trim_ascii();
-            if key.eq_ignore_ascii_case(b"connection") || key.eq_ignore_ascii_case(b"proxy-connection") {
+            if key.eq_ignore_ascii_case(b"connection")
+                || key.eq_ignore_ascii_case(b"proxy-connection")
+                || key.eq_ignore_ascii_case(b"keep-alive")
+                || key.eq_ignore_ascii_case(b"upgrade")
+                || key.eq_ignore_ascii_case(b"te")
+            {
                 continue;
             }
         }
@@ -667,9 +612,7 @@ pub fn rewrite_http_head_connection_close(head: &[u8], header_end: usize) -> Vec
         out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(b"Connection: close\r\nProxy-Connection: close\r\n\r\n");
-    if end < head.len() {
-        out.extend_from_slice(&head[end..]);
-    }
+    if end < head.len() { out.extend_from_slice(&head[end..]); }
     out
 }
 
@@ -794,5 +737,22 @@ mod tests {
         assert_eq!(extract_http_target_host_port("GET", "http://a.com/", "GET http://a.com/ HTTP/1.1\r\nHost: a.com\r\nHost: b.com\r\n\r\n").0, "");
         assert_eq!(extract_http_target_host_port("GET", "http://a.com/", "GET http://a.com/ HTTP/1.1\r\nHost: evil.com\r\n\r\n").0, "");
         assert_eq!(extract_http_target_host_port("GET", "http://a.com/", "GET http://a.com/ HTTP/1.1\r\nHost: a.com\r\n\r\n"), ("a.com".into(), 80));
+    }
+
+    #[test]
+    fn v11_hardening_blocks_authority_tricks_port0_local_ssrf_and_upgrade_headers() {
+        assert_eq!(parse_host_port(r"evil.com\@claude.ai", 80), ("".into(), 0));
+        assert_eq!(parse_host_port("[::1]garbage", 80), ("".into(), 0));
+        assert_eq!(parse_host_port("claude.ai:0", 80), ("".into(), 0));
+        assert_eq!(parse_host_port("[::1]:0", 80), ("".into(), 0));
+        assert_eq!(extract_http_target_host_port("CONNECT", "user@claude.ai:443", ""), ("".into(), 0));
+        assert!(is_forbidden_local_target("claude.ai", 0, 17897, 7897));
+        assert!(is_forbidden_local_target("127.0.0.1", 7897, 17897, 7897));
+        assert!(is_forbidden_local_target("localhost.", 17897, 17897, 7897));
+        assert!(is_forbidden_local_target("::ffff:127.0.0.1", 7897, 17897, 7897));
+        assert!(!is_forbidden_local_target("claude.ai", 443, 17897, 7897));
+        let raw = b"GET http://claude.ai/ HTTP/1.1\r\nHost: claude.ai\r\nUpgrade: websocket\r\nTE: trailers\r\n\r\n";
+        let out = String::from_utf8_lossy(&rewrite_http_head_connection_close(raw, raw.len())).to_ascii_lowercase();
+        assert!(!out.contains("upgrade:") && !out.contains("\nte:"));
     }
 }

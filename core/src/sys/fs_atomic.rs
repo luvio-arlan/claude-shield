@@ -4,9 +4,7 @@
 use std::fs;
 #[cfg(unix)]
 use std::fs::OpenOptions;
-#[cfg(any(not(unix), test))]
-use std::io::Read;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -18,6 +16,139 @@ static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Create `dir` (and parents) and lock its leaf permissions to `0o700`.
 pub(crate) fn ensure_dir_private(dir: &Path) -> std::io::Result<()> {
     crate::platform::ensure_dir_private(dir)
+}
+
+/// Read a regular file (never following symlinks on Unix) up to `max_bytes`, preserving `io::Error` kinds.
+pub(crate) fn read_bounded_regular_file_io(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    #[cfg(unix)]
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    #[cfg(not(unix))]
+    let file = {
+        if fs::symlink_metadata(path)?.file_type().is_symlink() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "refusing symlink"));
+        }
+        fs::File::open(path)?
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    if meta.len() > max_bytes {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file exceeds size limit"));
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes as usize));
+    file.take(max_bytes.saturating_add(1)).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file exceeds size limit"));
+    }
+    Ok(buf)
+}
+
+/// Read a regular file (never following symlinks on Unix) up to `max_bytes`.
+pub(crate) fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    read_bounded_regular_file_io(path, max_bytes).ok()
+}
+
+/// Read a UTF-8 regular file (no symlink follow) up to `max_bytes`.
+pub(crate) fn read_bounded_string(path: &Path, max_bytes: u64) -> Option<String> {
+    String::from_utf8(read_bounded_regular_file(path, max_bytes)?).ok()
+}
+
+/// Fd-relative symlink-safe recursive removal (`openat(O_NOFOLLOW | O_DIRECTORY)` + `fstatat` + `unlinkat`).
+#[cfg(unix)]
+pub(crate) fn remove_path_fd_safe(path: &Path) -> Result<(u64, u32), String> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let parent = path.parent().ok_or_else(|| "目标路径缺少父目录".to_string())?;
+    let fname = path.file_name().ok_or_else(|| "目标路径缺少文件名".to_string())?;
+    let c_parent = CString::new(parent.as_os_str().as_bytes()).map_err(|_| "父目录路径含非法字节".to_string())?;
+    let c_name = CString::new(fname.as_bytes()).map_err(|_| "文件名含非法字节".to_string())?;
+    // SAFETY: valid NUL-terminated path passed to open(2); result checked before wrapping in OwnedFd.
+    let pfd = unsafe { libc::open(c_parent.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+    if pfd < 0 {
+        let e = std::io::Error::last_os_error();
+        return if e.kind() == std::io::ErrorKind::NotFound { Ok((0, 0)) } else { Err(format!("打开父目录失败：{e}")) };
+    }
+    let pfd = unsafe { OwnedFd::from_raw_fd(pfd) };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(pfd.as_raw_fd(), c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        let e = std::io::Error::last_os_error();
+        return if e.kind() == std::io::ErrorKind::NotFound { Ok((0, 0)) } else { Err(format!("无法读取元数据：{e}")) };
+    }
+    if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+        return remove_dir_fd_safe(pfd.as_raw_fd(), &c_name);
+    }
+    let sz = if (st.st_mode & libc::S_IFMT) == libc::S_IFREG { st.st_size.max(0) as u64 } else { 0 };
+    if unsafe { libc::unlinkat(pfd.as_raw_fd(), c_name.as_ptr(), 0) } != 0 {
+        let e = std::io::Error::last_os_error();
+        return if e.kind() == std::io::ErrorKind::NotFound { Ok((0, 0)) } else { Err(format!("删除文件失败：{e}")) };
+    }
+    Ok((sz, 1))
+}
+
+#[cfg(unix)]
+fn remove_dir_fd_safe(parent_fd: libc::c_int, name: &std::ffi::CStr) -> Result<(u64, u32), String> {
+    use std::ffi::{CStr, CString};
+    struct DirGuard(*mut libc::DIR);
+    impl Drop for DirGuard {
+        fn drop(&mut self) { unsafe { libc::closedir(self.0); } }
+    }
+    let fd = unsafe {
+        libc::openat(parent_fd, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        return if e.kind() == std::io::ErrorKind::NotFound { Ok((0, 0)) } else { Err(format!("打开目录失败：{e}")) };
+    }
+    let dirp = unsafe { libc::fdopendir(fd) };
+    if dirp.is_null() {
+        let e = std::io::Error::last_os_error();
+        unsafe { libc::close(fd); }
+        return Err(format!("读取目录失败：{e}"));
+    }
+    let guard = DirGuard(dirp);
+    let mut children = Vec::new();
+    loop {
+        let ent = unsafe { libc::readdir(guard.0) };
+        if ent.is_null() { break; }
+        let raw = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+        if raw.to_bytes() == b"." || raw.to_bytes() == b".." { continue; }
+        children.push(CString::from(raw));
+    }
+    let dir_fd = unsafe { libc::dirfd(guard.0) };
+    let (mut freed, mut count) = (0u64, 0u32);
+    for child in children {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatat(dir_fd, child.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::NotFound { continue; }
+            return Err(format!("读取子项元数据失败：{e}"));
+        }
+        if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+            let (sb, sc) = remove_dir_fd_safe(dir_fd, &child)?;
+            freed = freed.saturating_add(sb);
+            count = count.saturating_add(sc);
+        } else {
+            let sz = if (st.st_mode & libc::S_IFMT) == libc::S_IFREG { st.st_size.max(0) as u64 } else { 0 };
+            if unsafe { libc::unlinkat(dir_fd, child.as_ptr(), 0) } != 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() != std::io::ErrorKind::NotFound { return Err(format!("删除文件失败：{e}")); }
+            } else {
+                freed = freed.saturating_add(sz);
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    drop(guard);
+    if unsafe { libc::unlinkat(parent_fd, name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::NotFound { return Err(format!("删除目录失败：{e}")); }
+    }
+    Ok((freed, count.saturating_add(1)))
 }
 
 /// Write `bytes` atomically to `path` via a unique same-directory `create_new` temp file + rename.
@@ -53,7 +184,13 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
         file.sync_all()?;
         drop(file);
         #[cfg(unix)]
-        { fs::rename(&tmp, path) }
+        {
+            fs::rename(&tmp, path)?;
+            if let Ok(dir) = fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+            Ok(())
+        }
         #[cfg(windows)]
         { crate::platform::publish_atomic(&tmp, path) }
     })();
@@ -103,7 +240,6 @@ pub(crate) fn copy_file_exclusive(src: &Path, dst: &Path) -> std::io::Result<()>
 }
 
 /// Stream-compare two files in bounded 16 KiB chunks (no full-file heap allocations).
-#[cfg(any(not(unix), test))]
 pub(crate) fn files_identical_streaming(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else {
         return false;

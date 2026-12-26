@@ -39,7 +39,7 @@ struct SpaceEditorSheet: View {
     @StateObject private var confirmingDelete = LocalState(false)
     @StateObject private var useVPN: LocalState<Bool>
     @StateObject private var portEdited = LocalState(false)
-    @StateObject private var presented = LocalState(ShieldSnapshot.isRendering)
+    @StateObject private var presented = LocalState(false)
     @StateObject private var isDismissing = LocalState(false)
 
     init(
@@ -191,7 +191,7 @@ struct SpaceEditorSheet: View {
         isDismissing.value = true
         ShieldSoundEngine.shared.play(.sheetClose)
         presented.value = false
-        if reduceMotion || ShieldSnapshot.isRendering {
+        if reduceMotion {
             onClose()
             return
         }
@@ -224,7 +224,7 @@ struct SpaceEditorSheet: View {
         .onAppear {
             if case .editPort = mode { showAdvanced.value = true }
             nodeSwitcher.refreshSelectorGroups()
-            guard !ShieldSnapshot.isRendering, !presented.value else { return }
+            guard !presented.value else { return }
             ShieldSoundEngine.shared.play(.sheetOpen)
             DispatchQueue.main.async {
                 presented.value = true
@@ -262,27 +262,20 @@ struct SpaceEditorSheet: View {
                 .fill(palette.dividerColor.opacity(0.85))
                 .frame(height: 1)
 
-            if ShieldSnapshot.isRendering {
+            // Hug form content tightly when it fits; fall back to scrolling only on real overflow.
+            ViewThatFits(in: .vertical) {
                 formBody
                     .padding(.horizontal, 24)
                     .padding(.top, 18)
                     .padding(.bottom, 18)
-            } else {
-                // Hug form content tightly when it fits; fall back to scrolling only on real overflow.
-                ViewThatFits(in: .vertical) {
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ScrollView(.vertical, showsIndicators: true) {
                     formBody
                         .padding(.horizontal, 24)
                         .padding(.top, 18)
                         .padding(.bottom, 18)
                         .fixedSize(horizontal: false, vertical: true)
-
-                    ScrollView(.vertical, showsIndicators: true) {
-                        formBody
-                            .padding(.horizontal, 24)
-                            .padding(.top, 18)
-                            .padding(.bottom, 18)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
             }
 

@@ -415,7 +415,7 @@ struct LaunchGuardContext: Sendable {
     let threshold: Int
 
     func allowsLaunch(ignoringWarnings: Bool = false) -> Bool {
-        gateOK && (ignoringWarnings || (!ipChangedFromLast && !purityBelowThreshold && !isCritical))
+        gateOK && !isCritical && (ignoringWarnings || (!ipChangedFromLast && !purityBelowThreshold))
     }
 
     var canAdoptExit: Bool {

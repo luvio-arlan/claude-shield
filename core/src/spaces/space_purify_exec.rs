@@ -58,7 +58,7 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
         Ok(lock) => lock,
         Err(e) => return abort(e),
     };
-    if crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() || crate::space_exit::probe_in_progress(cfg) {
+    if crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() || crate::space_exit::probe_in_progress_locked(cfg) {
         return abort("空间切换或检测正在进行，请稍后重试".into());
     }
     let _lock = match recovery::try_lock(cfg) {
@@ -257,7 +257,13 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
 
     // Stage 6: Independent post-wipe forensic verification (zero-fake proof)
     let t5 = Instant::now();
-    crate::purify_history::record_purify_event(cfg, &profile.id, &profile.name, &profile.expected_ip);
+    if is_active_space {
+        let _ = SafePurifyTarget::resolve(std::slice::from_ref(&cfg.config_dir), cfg.config_dir.join("last_launch_ip"))
+            .and_then(|t| t.remove_safely());
+    }
+    if desk_removed > 0 || cli_removed > 0 || aegis_removed > 0 || matches!(reclaim, Reclaim::Queued | Reclaim::Confirmed | Reclaim::AckFailed) {
+        crate::purify_history::record_purify_event(cfg, &profile.id, &profile.name, &profile.expected_ip);
+    }
     invalidate_verified_exit_lease(cfg);
     if gate_paused {
         if let Err(e) = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON)) {
@@ -265,7 +271,9 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
                 reason: e, hint: "请检查断线保护状态".into() });
         }
     }
-    if cli_ok && reclaim != Reclaim::QueueFailed {
+    let can_clear_inflight = (cli_ok && reclaim != Reclaim::QueueFailed)
+        || (!cli_ok && marker.assets.is_empty());
+    if can_clear_inflight {
         if let Err(e) = clear_inflight(cfg) {
             residuals.push(PurifyResidual { category: "recovery".into(), label: "净尘记录".into(),
                 reason: e.to_string(), hint: "请检查配置目录的写入权限".into() });
@@ -370,6 +378,7 @@ fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
 }
 #[cfg(unix)] fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
     let mut signaled = 0u32;
+    let self_pid = std::process::id() as i32;
     let desktop_pids = crate::proc_audit::find_all_claude_desktop_bundle_pids();
     let cli_pids = crate::proc_audit::inspect_claude_processes(cfg.client_proxy_port()).active_cli_pids;
     let aegis_was_running = is_aegis_running(cfg);
@@ -378,26 +387,26 @@ fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
         crate::aegis_install::stop_running_aegis(cfg);
         signaled += 1;
     }
-    for pid in &desktop_pids {
-        let _ = Command::new("/bin/kill").args(["-TERM", pid]).output();
-        signaled += 1;
-    }
-    for pid in &cli_pids {
-        let _ = Command::new("/bin/kill").args(["-TERM", pid]).output();
+    for pid in desktop_pids
+        .iter()
+        .chain(cli_pids.iter())
+        .filter_map(|p| p.parse::<i32>().ok())
+        .filter(|&p| p > 1 && p != self_pid)
+    {
+        // SAFETY: validated PID > 1 and != self; SIGTERM only.
+        let _ = unsafe { libc::kill(pid, libc::SIGTERM) };
         signaled += 1;
     }
 
     if signaled > 0 {
-        extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
         let deadline = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < deadline {
             let desktop_alive = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
             let cli_alive = cli_pids
                 .iter()
                 .filter_map(|p| p.parse::<i32>().ok())
-                .any(|p| unsafe { kill(p, 0) } == 0);
+                .filter(|&p| p > 1 && p != self_pid)
+                .any(|p| unsafe { libc::kill(p, 0) } == 0);
             if !desktop_alive && !cli_alive && !is_aegis_running(cfg) {
                 break;
             }
@@ -411,7 +420,7 @@ fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
         if !cli_pids.is_empty() {
             let still_cli: Vec<String> = cli_pids
                 .iter()
-                .filter(|p| p.parse::<i32>().map(|pid| unsafe { kill(pid, 0) } == 0).unwrap_or(false))
+                .filter(|p| p.parse::<i32>().is_ok_and(|pid| pid > 1 && pid != self_pid && unsafe { libc::kill(pid, 0) } == 0))
                 .cloned()
                 .collect();
             if !still_cli.is_empty() {
@@ -424,14 +433,14 @@ fn quiesce_claude_processes(cfg: &ShieldConfig) -> u32 {
             hard_killed = true;
         }
         if hard_killed {
-            // Wait briefly for the kernel to reap SIGKILLed processes before Stage 2 re-scans PIDs.
             let reap_deadline = Instant::now() + Duration::from_millis(1500);
             while Instant::now() < reap_deadline {
                 let desktop_alive = !crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty();
                 let cli_alive = cli_pids
                     .iter()
                     .filter_map(|p| p.parse::<i32>().ok())
-                    .any(|p| unsafe { kill(p, 0) } == 0);
+                    .filter(|&p| p > 1 && p != self_pid)
+                    .any(|p| unsafe { libc::kill(p, 0) } == 0);
                 if !desktop_alive && !cli_alive && !is_aegis_running(cfg) {
                     break;
                 }
@@ -503,7 +512,6 @@ fn purify_cli_and_keychain(
     let mut ok = true;
     let cli_dir = cli_dir_for_profile(cfg, profile);
 
-    // 1. Stage preservable engineering assets (strictly non-identity files/dirs)
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
     marker.staging_name = format!("purify-staging-{}-{}-{nanos}", now_ts(), std::process::id());
     let staging_dir = cfg.config_dir.join(&marker.staging_name);
@@ -567,8 +575,6 @@ fn purify_cli_and_keychain(
         }
     }
 
-    // 3b. Re-apply Claude Shield's clean Seatbelt sandbox & proxy hardening (zero old identity/tokens)
-    // so defenses never regress to yellow after purification.
     if cfg.is_ip_configured() {
         let _ = fs::create_dir_all(&cli_dir);
         let mut prof_cfg = cfg.clone();
@@ -579,7 +585,6 @@ fn purify_cli_and_keychain(
         }
     }
 
-    // 4. Delete scoped macOS Keychain credentials (hermetic guard: real home only)
     #[cfg(windows)] match crate::platform::windows::purify_win::remove_credentials(cfg,profile){Ok(n)=>removed=removed.saturating_add(n),Err(e)=>{ok=false;residuals.push(PurifyResidual{category:"keychain".into(),label:"Windows 凭据".into(),reason:e.to_string(),hint:"检查凭据管理器访问权限".into()});}}
     #[cfg(unix)]
     if is_real_home(cfg) {
@@ -587,7 +592,6 @@ fn purify_cli_and_keychain(
             if !keychain_service_exists(&service) {
                 continue;
             }
-            // Loop bounded at 8 in case multiple matching keychain accounts share one service name.
             let mut deleted_any = false;
             for _ in 0..8 {
                 let status = Command::new("/usr/bin/security")
@@ -658,15 +662,13 @@ fn purify_aegis_container(
         Reclaim::QueueFailed
     } else { Reclaim::Queued };
 
-    // 3. Remove Aegis session tabs & scrub history (optionally preserving bookmarks)
     #[cfg(windows)] let prof_dir=cfg.config_dir.join("aegis/profiles").join(&profile.id);
-    #[cfg(unix)] let prof_dir = cfg
-        .home_dir
-        .join("Library/Application Support/Aegis/profiles")
-        .join(&profile.id);
+    #[cfg(unix)] let prof_dir = cfg.home_dir.join("Library/Application Support/Aegis/profiles").join(&profile.id);
     let mut session_files = vec![prof_dir.join("session.json"), prof_dir.join("downloads.json")];
     if profile.is_primary {
         session_files.push(cfg.home_dir.join("Library/Application Support/Aegis/session.json"));
+        #[cfg(unix)]
+        session_files.extend(crate::space_purify_scan::aegis_aux_paths(&cfg.home_dir));
     }
     for sp in session_files {
         if fs::symlink_metadata(&sp).is_ok() {
@@ -678,16 +680,12 @@ fn purify_aegis_container(
     }
 
     let store_path = prof_dir.join("store.json");
-    if store_path.is_file() {
-        if preserve_bookmarks {
-            if let Ok(raw) = fs::read_to_string(&store_path) {
+    if let Ok(sm) = fs::symlink_metadata(&store_path) {
+        if preserve_bookmarks && sm.is_file() {
+            if let Some(raw) = crate::fs_atomic::read_bounded_string(&store_path, 4 * 1024 * 1024) {
                 if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) {
                     if let Some(obj) = val.as_object_mut() {
-                        let had_hist = obj
-                            .get("history")
-                            .and_then(|v| v.as_array())
-                            .map(|a| !a.is_empty())
-                            .unwrap_or(false);
+                        let had_hist = obj.get("history").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty());
                         obj.insert("history".to_string(), serde_json::Value::Array(Vec::new()));
                         if had_hist {
                             if let Ok(out) = serde_json::to_string_pretty(&val) {
@@ -698,9 +696,7 @@ fn purify_aegis_container(
                     }
                 }
             }
-        } else if let Ok((b, c)) =
-            SafePurifyTarget::resolve(allowed_roots, store_path).and_then(|t| t.remove_safely())
-        {
+        } else if let Ok((b, c)) = SafePurifyTarget::resolve(allowed_roots, store_path).and_then(|t| t.remove_safely()) {
             freed = freed.saturating_add(b);
             removed = removed.saturating_add(c);
         }

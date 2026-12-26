@@ -264,24 +264,34 @@ pub(crate) fn profile_settings_bytes(mut val: serde_json::Value, cfg: &ShieldCon
 
 pub fn load_profiles(cfg: &ShieldConfig) -> ProfileStoreSnapshot {
     use std::sync::{Mutex, OnceLock};
-    type Entry = (PathBuf, Option<std::time::SystemTime>, u64, String, u16, String, ProfileStoreSnapshot);
+    type Entry = (PathBuf, u64, Option<std::time::SystemTime>, u64, u64, String, u16, String, ProfileStoreSnapshot);
     static CACHE: OnceLock<Mutex<Option<Entry>>> = OnceLock::new();
     let path = profiles_path(cfg);
-    let (mtime, len) = match fs::metadata(&path) {
-        Ok(m) => (m.modified().ok(), m.len()),
-        Err(_) => (None, 0),
+    let epoch = crate::config::cache_epoch();
+    let (mtime, len, ino) = match fs::metadata(&path) {
+        Ok(m) => {
+            #[cfg(unix)]
+            let ino = {
+                use std::os::unix::fs::MetadataExt;
+                m.ino()
+            };
+            #[cfg(not(unix))]
+            let ino = 0u64;
+            (m.modified().ok(), m.len(), ino)
+        }
+        Err(_) => (None, 0, 0),
     };
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(g) = cache.lock() {
-        if let Some((ref p, mt, l, ref ip, port, ref tz, ref snap)) = *g {
-            if p == &path && mt == mtime && l == len && ip == &cfg.expected_ip && port == cfg.proxy_port && tz == &cfg.target_tz {
+        if let Some((ref p, ep, mt, l, i, ref ip, port, ref tz, ref snap)) = *g {
+            if p == &path && ep == epoch && mt == mtime && l == len && i == ino && ip == &cfg.expected_ip && port == cfg.proxy_port && tz == &cfg.target_tz {
                 return snap.clone();
             }
         }
     }
     let snap = load_profiles_strict(cfg).unwrap_or_else(|_| initial_store(cfg));
     if let Ok(mut g) = cache.lock() {
-        *g = Some((path, mtime, len, cfg.expected_ip.clone(), cfg.proxy_port, cfg.target_tz.clone(), snap.clone()));
+        *g = Some((path, epoch, mtime, len, ino, cfg.expected_ip.clone(), cfg.proxy_port, cfg.target_tz.clone(), snap.clone()));
     }
     snap
 }
@@ -581,7 +591,6 @@ fn switch_active_inner(cfg: &ShieldConfig, profile_id: &str, trip: bool) -> Prof
     }
     drop(_lock);
     notify_profile_change(cfg, &target, trip, true);
-    crate::aegis::invalidate_verified_exit_lease(cfg);
     crate::shield_events::record_now(cfg, crate::shield_events::kind::PROFILE_SWITCH, "");
 
     ProfileActionOutcome {
@@ -595,6 +604,10 @@ fn switch_active_inner(cfg: &ShieldConfig, profile_id: &str, trip: bool) -> Prof
 }
 
 pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutcome {
+    let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(message) => return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) },
+    };
     let (_lock, mut store) = match locked_profiles(cfg) {
         Ok(locked) => locked,
         Err(message) => return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) },
@@ -622,7 +635,11 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
         };
     }
     // The space you're in still has Claude Desktop / Aegis running on its data: leave it first.
-    if store.profiles[idx].id == store.active_profile_id || crate::space_switch::load_inflight(cfg).is_some() {
+    if store.profiles[idx].id == store.active_profile_id
+        || crate::space_switch::load_inflight(cfg).is_some()
+        || crate::node_switch_exec::load_inflight(cfg).is_some()
+        || crate::space_exit::probe_in_progress_locked(cfg)
+    {
         return ProfileActionOutcome { ok: false, message: "你正在使用这个空间（或正在切换中），请先进入其他空间再删除它".to_string(), store };
     }
 

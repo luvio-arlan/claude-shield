@@ -65,9 +65,12 @@ pub(crate) async fn read_http_head(client: &mut TcpStream, first: &[u8], max: us
         return None;
     }
     let line = String::from_utf8_lossy(&bytes[..end]).split("\r\n").next().unwrap_or("").to_string();
-    let mut parts = line.split_whitespace();
-    let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
-    if method.is_empty() || target.is_empty() {
+    let mut parts = line.split(' ');
+    let (method, target, version, extra) = (parts.next(), parts.next(), parts.next(), parts.next());
+    let valid_method = method.is_some_and(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_uppercase() || b == b'-'));
+    let valid_target = target.is_some_and(|t| !t.is_empty() && t.bytes().all(|b| (0x21..=0x7e).contains(&b)));
+    let valid_version = version.is_some_and(|v| v == "HTTP/1.1" || v == "HTTP/1.0");
+    if !valid_method || !valid_target || !valid_version || extra.is_some() {
         let _ = tokio::time::timeout(
             Duration::from_secs(2),
             client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"),
@@ -75,7 +78,12 @@ pub(crate) async fn read_http_head(client: &mut TcpStream, first: &[u8], max: us
         .await;
         return None;
     }
-    Some(HttpHead { bytes, end, method, target })
+    Some(HttpHead {
+        bytes,
+        end,
+        method: method.unwrap_or_default().to_string(),
+        target: target.unwrap_or_default().to_string(),
+    })
 }
 
 fn has_bare_cr_or_lf(header_body: &[u8]) -> bool {
@@ -261,7 +269,13 @@ pub(crate) async fn await_first_reply(
                 Ok(n) if n > 0 => tokio::select! {
                     biased;
                     _ = cut_rx.changed() => return FirstReply::Cut,
-                    w = uw.write_all(&buf[..n]) => if w.is_err() { return FirstReply::Unknown },
+                    w = uw.write_all(&buf[..n]) => if let Err(e) = w {
+                        return if is_reset_err(&e) && started.elapsed() < SILENT_CLOSE_WINDOW {
+                            FirstReply::DiedSilent
+                        } else {
+                            FirstReply::Unknown
+                        };
+                    },
                 },
                 // Client half-closed or failed: the full relay takes over (it re-reads the EOF).
                 _ => return FirstReply::Unknown,
@@ -271,7 +285,7 @@ pub(crate) async fn await_first_reply(
 }
 
 /// Body length of a plain-HTTP request head (`Content-Length`, else 0). `None` for framings the
-/// gate cannot bound (`Transfer-Encoding`, repeated/invalid/conflicting `Content-Length`).
+/// gate cannot bound (`Transfer-Encoding`, `Upgrade`, obs-fold, malformed headers, or conflicting `Content-Length`).
 pub fn http_request_body_len(head: &str) -> Option<u64> {
     if has_bare_cr_or_lf(head.trim_end_matches("\r\n\r\n").as_bytes()) {
         return None;
@@ -281,9 +295,19 @@ pub fn http_request_body_len(head: &str) -> Option<u64> {
         if line.is_empty() {
             break;
         }
-        let Some((key, value)) = line.split_once(':') else { continue };
-        let key = key.trim();
-        if key.eq_ignore_ascii_case("transfer-encoding") {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            return None;
+        }
+        let (key, value) = line.split_once(':')?;
+        if key.is_empty()
+            || !key.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
+            })
+        {
+            return None;
+        }
+        if key.eq_ignore_ascii_case("transfer-encoding") || key.eq_ignore_ascii_case("upgrade") {
             return None;
         }
         if key.eq_ignore_ascii_case("content-length") {
@@ -384,6 +408,10 @@ mod tests {
         assert_eq!(http_request_body_len(&h("Content-Length: +5\r\n")), None);
         assert_eq!(http_request_body_len("POST http://a/ HTTP/1.1\r\nHost: a\nConnection: keep-alive\r\n\r\n"), None);
         assert_eq!(http_request_body_len(&h("Transfer-Encoding: chunked\r\n")), None);
+        assert_eq!(http_request_body_len(&h("Upgrade: websocket\r\n")), None);
+        assert_eq!(http_request_body_len("POST http://a/ HTTP/1.1\r\nHost: a\r\n obs-fold: 1\r\n\r\n"), None);
+        assert_eq!(http_request_body_len(&h("Content-Length : 5\r\n")), None);
+        assert_eq!(http_request_body_len(&h("MalformedNoColon\r\n")), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::*;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use crate::profiles::{upsert_profile, ProfileUpsertInput};
 use crate::profiles::DEFAULT_PRIMARY_STORE_UUID;
 use std::time::{SystemTime, UNIX_EPOCH};

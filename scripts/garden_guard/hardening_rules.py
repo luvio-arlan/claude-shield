@@ -295,10 +295,38 @@ def _check_explicit_aegis_routing(errors: list[str]) -> None:
         ))
 
 
+def _check_v11_security_invariants(errors: list[str]) -> None:
+    gate_policy = read_text(core_file("gate_policy.rs")).rsplit("#[cfg(test)]", 1)[0]
+    pf_rules = read_prod(core_file("pf_rules.rs"))
+    models_sw = read_text(app_file("Models.swift"))
+    updater_sw = read_text(app_file("Updater.swift"))
+    patrol_sw = read_text(app_file("PatrolPermissionMonitor.swift"))
+    bridge_sw = read_text(app_file("RustCoreBridge.swift"))
+    aegis_eng = read_text(BROWSER_SOURCES_DIR / "AegisEngine.swift")
+    aegis_plist = read_text(TOOLCHAIN_SH).split("assemble_aegis_bundle()", 1)[-1].split("assemble_shield_bundle()", 1)[0]
+    missing = (
+        missing_tokens(gate_policy, ("pub fn is_forbidden_local_target(", "fn is_anthropic_ipv4("))
+        + missing_tokens(pf_rules, ("160.79.104.0/23", "8853"))
+        + missing_tokens(models_sw, ("gateOK && !isCritical && (ignoringWarnings",))
+        + missing_tokens(updater_sw, ("currentAppTeamID(", "hasEscapingSymlink(", "verifyBundleSignature("))
+        + missing_tokens(patrol_sw, ("on run argv",))
+        + missing_tokens(bridge_sw, ("/var/run/claude-shield-pf.",))
+        + missing_tokens(aegis_eng, ("makePrivateProcessPool()", "makeClosedFallbackStore()", "_setDNSPrefetchingEnabled:"))
+        + missing_tokens(aegis_plist, ("<key>LSFileQuarantineEnabled</key><true/>",))
+    )
+    if missing:
+        errors.append(fail(
+            "V11_SECURITY_INVARIANTS",
+            f"v11.0 security hardening invariants regressed: {missing}.",
+            "Keep gate SSRF/Anthropic ASN guards, PF DoQ+Anthropic kill-switch, non-bypassable critical LaunchGuard, Team ID updater pinning, argv-only osascript, root-staged pf install, Aegis process/DNS/quarantine isolation.",
+        ))
+
+
 def check_hardening_and_hygiene(errors: list[str]) -> None:
     _check_gate_and_preempt_hardening(errors)
     _check_purify_and_updater_hardening(errors)
     _check_aegis_and_bounded_io_hardening(errors)
     _check_probe_budget_and_transient_ui_resilience(errors)
     _check_v52_security_invariants(errors)
+    _check_v11_security_invariants(errors)
     _check_active_comment_hygiene(errors)

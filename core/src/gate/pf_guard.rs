@@ -357,7 +357,8 @@ fn anchor_is_v8_current(content: &str) -> bool {
     let has_udp = before.lines().any(|l| {
         matches!(
             l.trim(),
-            "block drop out quick inet proto udp from any to any port { 443, 8443, 3478, 3479, 5349, 5350, 19302:19309 }"
+            "block drop out quick inet proto udp from any to any port { 443, 784, 8443, 8853, 3478, 3479, 5349, 5350, 19302:19309 }"
+                | "block drop out quick inet proto udp from any to any port { 443, 8443, 3478, 3479, 5349, 5350, 19302:19309 }"
                 | "block drop out quick inet proto udp from any to any port { 443, 3478, 5349, 19302:19309 }"
         )
     });
@@ -550,7 +551,10 @@ pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
 pub fn boot_reload_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
     let existing = fs::read_to_string(PF_ANCHOR_PATH)
         .map_err(|_| "未找到防火墙锚点文件，跳过开机加载".to_string())?;
-    let rules = if !existing.trim().is_empty() && syntax_check_anchor_rules(&existing, is_root()).is_ok() {
+    let rules = if !existing.trim().is_empty()
+        && anchor_is_v8_current(&existing)
+        && syntax_check_anchor_rules(&existing, is_root()).is_ok()
+    {
         existing
     } else {
         let generated = generate_anchor_rules(cfg);
@@ -667,8 +671,9 @@ block drop out quick inet proto udp from any to any port = 853";
         assert!(rules.contains("port { 53, 853 } user root"));
         assert!(rules.contains("port 443 user root"));
         assert!(rules.contains("203.0.113.10 port 443"));
-        assert!(rules.contains("443, 8443, 3478, 3479, 5349, 5350, 19302:19309"));
+        assert!(rules.contains("443, 784, 8443, 8853, 3478, 3479, 5349, 5350, 19302:19309"));
         assert!(rules.contains("proto tcp from any to any port { 3478, 3479, 5349, 5350 }"));
+        assert!(rules.contains("block drop out quick inet proto tcp from any to 160.79.104.0/23 port { 80, 443, 8443 }"));
         // Critical ordering: IPv6 and QUIC/WebRTC blocks must precede `pass quick on utun`;
         // root DoH permit precedes `utun`, while physical-NIC DoH block follows `utun` (and never blocks 1.1.1.1).
         let v6_idx = rules.find("block drop out quick inet6").expect("v6");
@@ -680,6 +685,7 @@ block drop out quick inet proto udp from any to any port = 853";
         assert!(!rules[block_doh_idx..].contains("1.1.1.1"));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn generated_anchor_rules_pass_real_macos_pfctl_syntax_check() {
         let mut cfg = ShieldConfig::from_home(PathBuf::from("/tmp/nonexistent-pf-syntax"));

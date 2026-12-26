@@ -17,9 +17,9 @@ VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "${REPO_ROOT}/core/Cargo
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --ip) EXPECTED_IP="$2"; shift 2 ;;
-    --port) PROXY_PORT="$2"; shift 2 ;;
-    --tz) TARGET_TZ="$2"; shift 2 ;;
+    --ip) [[ $# -ge 2 ]] || { echo "Error: --ip requires a value." >&2; exit 1; }; EXPECTED_IP="$2"; shift 2 ;;
+    --port) [[ $# -ge 2 ]] || { echo "Error: --port requires a value." >&2; exit 1; }; PROXY_PORT="$2"; shift 2 ;;
+    --tz) [[ $# -ge 2 ]] || { echo "Error: --tz requires a value." >&2; exit 1; }; TARGET_TZ="$2"; shift 2 ;;
     --no-autostart) ENABLE_AUTOSTART="0"; shift ;;
     --no-patrol) ENABLE_DAILY_PATROL="0"; shift ;;
     --no-hide) HIDE_ORIGINAL="0"; shift ;;
@@ -48,9 +48,9 @@ if command -v cargo >/dev/null 2>&1 && [[ -f "${REPO_ROOT}/core/Cargo.toml" ]]; 
   echo "🦀 Building native Rust core engine v${VERSION} (claude-shield-core)..."
   (cd "${REPO_ROOT}/core" && MACOSX_DEPLOYMENT_TARGET="${SHIELD_MIN_MACOS}" cargo build --release --quiet)
   verify_core_min_macos
-  CORE_TMP="${CORE_BIN}.tmp.$$"
+  CORE_TMP="$(mktemp "${CORE_BIN}.tmp.XXXXXXXX")"
   cp "${REPO_ROOT}/core/target/release/claude-shield-core" "${CORE_TMP}"
-  chmod +x "${CORE_TMP}"
+  chmod 755 "${CORE_TMP}"
   mv -f "${CORE_TMP}" "${CORE_BIN}"
   echo "✅ Built native Rust core: ${CORE_BIN}"
 elif [[ ! -x "${CORE_BIN}" ]]; then

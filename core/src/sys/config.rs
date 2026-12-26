@@ -1,13 +1,16 @@
 use crate::fs_atomic::{ensure_dir_private, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 static CONFIG_CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn cache_epoch() -> u64 {
+    CONFIG_CACHE_EPOCH.load(Ordering::Acquire)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
@@ -246,43 +249,7 @@ impl ShieldConfig {
 
     /// Append a JSON line while keeping the file bounded to `max_lines` most recent entries.
     pub fn append_jsonl_capped<T: Serialize>(&self, name: &str, value: &T, max_lines: usize) {
-        if max_lines == 0 {
-            return;
-        }
-        if ensure_dir_private(&self.config_dir).is_err() {
-            return;
-        }
-        let dst = self.config_dir.join(name);
-        let Ok(line) = serde_json::to_string(value) else {
-            return;
-        };
-        let lock_path = self.config_dir.join(format!(".{}.lock", name));
-        let Ok(lock) = crate::platform::open_private_lock(&lock_path) else {
-            return;
-        };
-        if lock.lock().is_err() {
-            return;
-        }
-
-        if let Ok(existing) = fs::read_to_string(&dst) {
-            let mut lines: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
-            if lines.len() >= max_lines {
-                let drop_count = lines.len() + 1 - max_lines;
-                lines.drain(0..drop_count);
-                let mut rotated = lines.join("\n");
-                if !rotated.is_empty() {
-                    rotated.push('\n');
-                }
-                rotated.push_str(&line);
-                rotated.push('\n');
-                let _ = write_atomic(&dst, rotated.as_bytes(), 0o600);
-                return;
-            }
-        }
-
-        if let Ok(mut f) = crate::platform::open_private_append(&dst) {
-            let _ = writeln!(f, "{}", line);
-        }
+        let _ = crate::jsonl::append(&self.config_dir, &format!(".{name}.lock"), name, &[value], max_lines);
     }
 }
 

@@ -379,13 +379,13 @@ extension ShieldViewModel {
             refresh(force: true, mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
             return
         }
-        guard !isRefreshing else { return }
-        isRefreshing = true
+        guard !isReconnectingNode else { return }
+        isReconnectingNode = true
         Task.detached(priority: .userInitiated) {
             let mode = Self.queryMihomoMode()
             if mode == "direct" {
                 await MainActor.run {
-                    self.isRefreshing = false
+                    self.isReconnectingNode = false
                     self.mihomoProxyState = MihomoProxyState(mode: "direct", globalNode: self.mihomoProxyState.globalNode)
                     self.showToast("代理软件当前为「直连」模式，请先切回「规则」或「全局」模式")
                 }
@@ -415,7 +415,7 @@ extension ShieldViewModel {
             }
             // Mihomo applies selector changes synchronously before HTTP 204: verify on fresh sockets now.
             await MainActor.run {
-                self.isRefreshing = false
+                self.isReconnectingNode = false
                 self.pathDebounceTask?.cancel()
                 self.pathDebounceTask = nil
                 if !ok {

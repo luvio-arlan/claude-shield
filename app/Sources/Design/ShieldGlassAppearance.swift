@@ -112,7 +112,7 @@ struct ShieldGlassSurfaceBackground: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var isNativePopoverGlass: Bool {
-        guard !reduceTransparency, !ShieldSnapshot.isRendering else { return false }
+        guard !reduceTransparency else { return false }
         if #available(macOS 26.0, *) {
             return role == .popover
         }
@@ -133,7 +133,7 @@ struct ShieldGlassSurfaceBackground: View {
 
     @ViewBuilder
     private var baseLayer: some View {
-        if reduceTransparency || ShieldSnapshot.isRendering {
+        if reduceTransparency {
             opaqueSurface
         } else if isNativePopoverGlass || usesNativePanelGlass {
             ZStack(alignment: .top) {
@@ -481,7 +481,7 @@ struct ShieldGlassSettingsCard: View {
     private func previewPillGlass(shape: RoundedRectangle, isDark: Bool) -> some View {
         if reduceTransparency {
             shape.fill(palette.cardSurface)
-        } else if !ShieldSnapshot.isRendering, #available(macOS 26.0, *) {
+        } else if #available(macOS 26.0, *) {
             ZStack {
                 Color.clear
                     .glassEffect(.regular, in: shape)
@@ -489,9 +489,7 @@ struct ShieldGlassSettingsCard: View {
             }
         } else {
             ZStack {
-                if !ShieldSnapshot.isRendering {
-                    shape.fill(.ultraThinMaterial)
-                }
+                shape.fill(.ultraThinMaterial)
                 shape.fill(palette.popoverGlassWash)
                 shape.fill(
                     LinearGradient(

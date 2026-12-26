@@ -68,7 +68,7 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
     }
 
     func play(_ sound: UISound) {
-        guard isEnabled, !ShieldSnapshot.isRendering else { return }
+        guard isEnabled else { return }
         if sound == .primaryTap || sound == .softTap {
             let now = CFAbsoluteTimeGetCurrent()
             if now - lastTapAt < 0.024 { return }
@@ -95,7 +95,7 @@ final class ShieldSoundEngine: NSObject, ObservableObject, NSSoundDelegate {
     /// Play the bespoke Song-Dynasty acoustic signature for Guardian Pass LV.1..LV.9.
     /// Interrupts any prior card preview cleanly so rapid gallery browsing never overlaps or clips.
     func playCardSignature(level: Int, unlocked: Bool) {
-        guard isEnabled, !ShieldSnapshot.isRendering else { return }
+        guard isEnabled else { return }
         let clamped = max(1, min(9, level))
         stopCardSound()
 
@@ -218,20 +218,6 @@ enum ShieldSoundDSP {
                 b0: ((1.0 - cosw) * 0.5) / a0,
                 b1: (1.0 - cosw) / a0,
                 b2: ((1.0 - cosw) * 0.5) / a0,
-                a1: (-2.0 * cosw) / a0,
-                a2: (1.0 - alpha) / a0
-            )
-        }
-
-        static func highpass(freq: Double, q: Double = 0.707) -> Biquad {
-            let w0 = 2.0 * .pi * freq / sampleRate
-            let cosw = cos(w0)
-            let alpha = sin(w0) / (2.0 * max(0.2, q))
-            let a0 = 1.0 + alpha
-            return Biquad(
-                b0: ((1.0 + cosw) * 0.5) / a0,
-                b1: -(1.0 + cosw) / a0,
-                b2: ((1.0 + cosw) * 0.5) / a0,
                 a1: (-2.0 * cosw) / a0,
                 a2: (1.0 - alpha) / a0
             )

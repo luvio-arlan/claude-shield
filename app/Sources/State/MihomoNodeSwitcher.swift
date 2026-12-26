@@ -114,8 +114,11 @@ final class MihomoNodeSwitcher: ObservableObject {
         name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) ?? name
     }
 
-    /// The Selector group currently carrying Claude traffic and its selected node.
     private func discoverGroup() async -> (group: String, now: String, all: [String])? {
+        if let bound = vm?.profileStore?.activeProfile?.mihomo_group?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !bound.isEmpty, let g = await selector(bound) {
+            return (bound, g.now, g.all)
+        }
         if let conns = await json("/connections")?["connections"] as? [[String: Any]] {
             for c in conns {
                 let host = ((c["metadata"] as? [String: Any])?["host"] as? String ?? "").lowercased()
@@ -391,8 +394,8 @@ final class MihomoNodeSwitcher: ObservableObject {
             guard let live = await discoverGroup() else { return }
             detectedGroup = live.group
             currentNode = live.now
-            // Never record reputation under a node whose current proxy exit IP no longer matches the report.
-            if let snap = vm?.snapshot, snap.proxy.reachable, !snap.proxy.ip.isEmpty, snap.proxy.ip != ip {
+            // Only record reputation when live telemetry is safe and matches this report's exit IP.
+            guard let snap = vm?.snapshot, snap.isSafe, snap.proxy.reachable, !snap.proxy.ip.isEmpty, snap.proxy.ip == ip else {
                 return
             }
             await Task.detached(priority: .utility) {

@@ -14,7 +14,6 @@ use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDateTime, TimeZon
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -132,12 +131,10 @@ pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// Called by `GateRuntime::set_mode` after the CAS switch (never on the per-connection path).
-// A restore is only meaningful after a protective trip (not after a manual pause or an identity
-// switch), otherwise the timeline would show "已恢复" with no cause.
-static LOGGED_TRIP_PENDING: AtomicBool = AtomicBool::new(false);
-/// Coarse cause of the most recent non-open transition.
-static LAST_PAUSE_CAUSE: AtomicU8 = AtomicU8::new(0);
+fn transition_state() -> &'static Mutex<(bool, u8)> {
+    static STATE: OnceLock<Mutex<(bool, u8)>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new((false, 0)))
+}
 
 fn encode_cause(c: &str) -> u8 {
     match c {
@@ -172,12 +169,15 @@ fn decode_cause(v: u8) -> &'static str {
 }
 
 pub fn record_gate_transition(was_open: bool, now_open: bool, reason: Option<&str>) {
-    if !now_open {
-        LAST_PAUSE_CAUSE.store(encode_cause(leak_cause(reason)), Ordering::Relaxed);
-    }
-    let pending = LOGGED_TRIP_PENDING.load(Ordering::Relaxed);
-    let (event, next_pending) = gate_transition_event(was_open, now_open, pending, reason);
-    LOGGED_TRIP_PENDING.store(next_pending, Ordering::Relaxed);
+    let event = {
+        let mut guard = transition_state().lock().unwrap_or_else(|e| e.into_inner());
+        if !now_open {
+            guard.1 = encode_cause(leak_cause(reason));
+        }
+        let (event, next_pending) = gate_transition_event(was_open, now_open, guard.0, reason);
+        guard.0 = next_pending;
+        event
+    };
     match event {
         Some(GateTransitionEvent::Trip(detail)) => record(kind::GATE_TRIP, detail, 1),
         Some(GateTransitionEvent::Restore) => record(kind::GATE_RESTORE, "", 1),
@@ -289,7 +289,8 @@ fn append_batch(cfg: &ShieldConfig, batch: &[ShieldEvent], max_lines: usize) -> 
 }
 
 pub fn load_events(cfg: &ShieldConfig, since_ts: i64) -> Vec<ShieldEvent> {
-    let bytes = fs::read(cfg.config_dir.join(EVENTS_FILE)).unwrap_or_default();
+    let bytes = crate::fs_atomic::read_bounded_regular_file(&cfg.config_dir.join(EVENTS_FILE), 4 * 1024 * 1024)
+        .unwrap_or_default();
     crate::jsonl::rows::<ShieldEvent>(&bytes)
         .filter(|e| e.ts >= since_ts)
         .collect()
@@ -378,14 +379,14 @@ fn file_earliest_ts(path: &std::path::Path, now: i64) -> Option<i64> {
 }
 
 fn earliest_event_line_ts(path: &std::path::Path, now: i64) -> Option<i64> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = crate::fs_atomic::read_bounded_regular_file(path, 4 * 1024 * 1024)?;
     crate::jsonl::rows::<ShieldEvent>(&bytes)
         .filter_map(|e| valid_guard_ts(e.ts, now))
         .min()
 }
 
 fn earliest_patrol_line_ts(path: &std::path::Path, now: i64) -> Option<i64> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = crate::fs_atomic::read_bounded_string(path, 4 * 1024 * 1024)?;
     let first = text.lines().find(|l| !l.trim().is_empty())?;
     let v: serde_json::Value = serde_json::from_str(first).ok()?;
     if let Some(ts) = v.get("unix_ts").and_then(|n| n.as_i64()).and_then(|t| valid_guard_ts(t, now)) {
@@ -495,11 +496,12 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
         let mut shutdown_rx = rt.subscribe_shutdown();
         let st = rt.status_brief();
         if st.mode != crate::gate_policy::GateMode::Open.as_str() {
-            LOGGED_TRIP_PENDING.store(trip_detail(st.reason.as_deref()).is_some(), Ordering::Relaxed);
-            LAST_PAUSE_CAUSE.store(encode_cause(leak_cause(st.reason.as_deref())), Ordering::Relaxed);
+            let mut g = transition_state().lock().unwrap_or_else(|e| e.into_inner());
+            g.0 = trip_detail(st.reason.as_deref()).is_some();
+            g.1 = encode_cause(leak_cause(st.reason.as_deref()));
         }
         let (mut last_leak, mut last_tel) = (st.blocked_fail_closed, st.blocked_telemetry);
-        let mut last_cause = decode_cause(LAST_PAUSE_CAUSE.load(Ordering::Relaxed));
+        let mut last_cause = decode_cause(transition_state().lock().unwrap_or_else(|e| e.into_inner()).1);
         let mut last_sample_at = std::time::Instant::now();
         let sample_window = FLUSH_INTERVAL * COUNTER_SAMPLE_EVERY_TICKS;
         loop {
@@ -524,7 +526,7 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
             let cur_cause = if st.mode != crate::gate_policy::GateMode::Open.as_str() {
                 leak_cause(st.reason.as_deref())
             } else {
-                decode_cause(LAST_PAUSE_CAUSE.load(Ordering::Relaxed))
+                decode_cause(transition_state().lock().unwrap_or_else(|e| e.into_inner()).1)
             };
             let cause_changed = !last_cause.is_empty() && !cur_cause.is_empty() && cur_cause != last_cause;
             let (leak, tel) = (st.blocked_fail_closed, st.blocked_telemetry);
@@ -543,7 +545,7 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
                 (last_leak, last_tel) = (leak, tel);
                 last_sample_at = std::time::Instant::now();
                 if st.mode == crate::gate_policy::GateMode::Open.as_str() {
-                    LAST_PAUSE_CAUSE.store(0, Ordering::Relaxed);
+                    transition_state().lock().unwrap_or_else(|e| e.into_inner()).1 = 0;
                     last_cause = "";
                 } else {
                     last_cause = cur_cause;

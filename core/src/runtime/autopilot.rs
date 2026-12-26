@@ -54,7 +54,7 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
 
     if configured && cfg.gate_enabled {
         let flag = cfg.config_dir.join("gate_enabled");
-        if !flag.exists() && fs::write(&flag, "1\n").is_ok() {
+        if !flag.exists() && crate::fs_atomic::write_atomic(&flag, b"1\n", 0o600).is_ok() {
             actions.push("已默认开启 0ms 断线保护".to_string());
         }
         if cfg.gate_keep_alive && !is_gate_launch_agent_installed(cfg) && install_gate_launch_agent(cfg, true) {
@@ -62,8 +62,11 @@ pub fn ensure_protection(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Prote
         }
         let before = query_gate_status_brief(cfg);
         if is_stale_gate_daemon(&before, core_updated) {
-            restart_stale_gate_daemon(cfg, before.daemon_pid);
-            actions.push("已重启本地 0ms 断线保护以应用新版本内核".to_string());
+            if restart_stale_gate_daemon(cfg, before.daemon_pid) {
+                actions.push("已重启本地 0ms 断线保护以应用新版本内核".to_string());
+            } else {
+                warnings.push("旧版 0ms 保护守护未能及时退出，将在下次唤醒时重试重启".to_string());
+            }
         }
         match ensure_gate_daemon_started(cfg) {
             Ok(st) => {
@@ -132,18 +135,19 @@ pub(crate) fn is_stale_gate_daemon(st: &ProxyGateStatus, core_updated: bool) -> 
     st.running && (core_updated || st.core_version.as_deref() != Some(env!("CARGO_PKG_VERSION")))
 }
 
-fn restart_stale_gate_daemon(cfg: &ShieldConfig, old_pid: Option<u32>) {
+fn restart_stale_gate_daemon(cfg: &ShieldConfig, old_pid: Option<u32>) -> bool {
     let _ = send_gate_control(cfg, "shutdown", Some("upgrade_restart"));
-    for _ in 0..32 {
+    for _ in 0..40 {
         std::thread::sleep(std::time::Duration::from_millis(25));
         let cur = query_gate_status_brief(cfg);
         if !cur.running
             || (cur.daemon_pid != old_pid
                 && cur.core_version.as_deref() == Some(env!("CARGO_PKG_VERSION")))
         {
-            break;
+            return true;
         }
     }
+    false
 }
 
 #[cfg(unix)]
@@ -170,7 +174,7 @@ fn find_embedded_core(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Option<s
 
 #[cfg(unix)]
 pub(crate) fn sync_core_binary(cfg: &ShieldConfig, app_bundle: Option<&Path>) -> Result<bool, String> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let Some(src) = find_embedded_core(cfg, app_bundle) else {
@@ -183,24 +187,35 @@ pub(crate) fn sync_core_binary(cfg: &ShieldConfig, app_bundle: Option<&Path>) ->
             return Ok(false);
         }
     }
-    if dst.is_file() && crate::aegis_install::files_identical(&src, &dst) {
+    if dst.is_file() && crate::fs_atomic::files_identical_streaming(&src, &dst) {
         return Ok(false);
     }
     fs::create_dir_all(&local_bin)
         .map_err(|e| format!("无法创建 {}: {}", local_bin.display(), e))?;
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = local_bin.join(format!(".claude-shield-core.{}.{}.tmp", std::process::id(), seq));
-    if let Err(e) = fs::copy(&src, &tmp) {
+    let (tmp, mut out) = loop {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = local_bin.join(format!(".claude-shield-core.{}.{}.tmp", std::process::id(), seq));
+        match fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("无法创建临时安全核心文件: {}", e)),
+        }
+    };
+    let res = (|| -> std::io::Result<()> {
+        let mut inp = fs::File::open(&src)?;
+        std::io::copy(&mut inp, &mut out)?;
+        out.set_permissions(fs::Permissions::from_mode(0o755))?;
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&tmp, &dst)?;
+        if let Ok(dir) = fs::File::open(&local_bin) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("同步安全核心引擎失败: {}", e));
-    }
-    if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("设置核心引擎权限失败: {}", e));
-    }
-    if let Err(e) = fs::rename(&tmp, &dst) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("替换 ~/.local/bin/claude-shield-core 失败: {}", e));
+        return Err(format!("同步 ~/.local/bin/claude-shield-core 失败: {}", e));
     }
     Ok(true)
 }

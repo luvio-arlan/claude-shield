@@ -64,6 +64,8 @@ impl DefaultsDomain {
     fn run(&self, args: &[&str]) -> Result<std::process::Output, String> {
         Command::new(DEFAULTS_BIN)
             .args(args)
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("无法执行 defaults: {}", e))
@@ -232,11 +234,13 @@ pub(crate) fn backup_meta_path(cfg: &ShieldConfig) -> PathBuf {
     cfg.config_dir.join("backup").join("meta.json")
 }
 
-fn load_meta(path: &Path) -> BackupMeta {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+fn load_meta_strict(path: &Path) -> Result<BackupMeta, String> {
+    match fs::read_to_string(path) {
+        Ok(s) => serde_json::from_str(&s)
+            .map_err(|e| format!("备份元数据 {} 已损坏，已跳过修改以防覆盖原值: {}", path.display(), e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BackupMeta::default()),
+        Err(e) => Err(format!("无法读取备份元数据 {}: {}", path.display(), e)),
+    }
 }
 
 fn save_meta(path: &Path, meta: &BackupMeta) -> Result<(), String> {
@@ -252,6 +256,11 @@ fn pinned_languages() -> Vec<String> {
 /// Converge `store` to the pin. The pre-pin state is recorded in `meta_path` before the first write
 /// (and never overwritten afterwards). Returns `Ok(true)` when something was changed now.
 pub(crate) fn pin_desktop_locale(store: &mut dyn PrefStore, meta_path: &Path) -> Result<bool, String> {
+    let _lock = meta_path
+        .parent()
+        .map(|p| p.join("meta.lock"))
+        .and_then(|lp| crate::platform::open_private_lock(&lp).ok())
+        .and_then(|f| f.lock().ok().map(|()| f));
     let want = pinned_languages();
     let languages = store.read_array(KEY_LANGUAGES)?;
     let locale = store.read_string(KEY_LOCALE)?;
@@ -260,10 +269,9 @@ pub(crate) fn pin_desktop_locale(store: &mut dyn PrefStore, meta_path: &Path) ->
     if languages_ok && locale_ok {
         return Ok(false);
     }
-    let mut meta = load_meta(meta_path);
+    let mut meta = load_meta_strict(meta_path)?;
     if meta.desktop_locale.is_none() {
         meta.desktop_locale = Some(DesktopLocaleBackup { languages, locale });
-        // Without a record, uninstall could not put the user's values back: do not write.
         save_meta(meta_path, &meta)?;
     }
     if !languages_ok {
@@ -525,7 +533,7 @@ mod tests {
         assert_eq!(pin_desktop_locale(&mut store, &meta), Ok(true));
         assert_eq!(store.values.get(KEY_LANGUAGES), Some(&Val::Array(s(&["en-US"]))));
         assert_eq!(store.values.get(KEY_LOCALE), Some(&Val::Str("en_US".into())));
-        let backup = load_meta(&meta).desktop_locale.expect("recorded");
+        let backup = load_meta_strict(&meta).expect("meta").desktop_locale.expect("recorded");
         assert_eq!(backup, DesktopLocaleBackup { languages: None, locale: None });
 
         // Idempotent: already pinned => no writes.
@@ -536,7 +544,7 @@ mod tests {
         // Drift (e.g. per-app language changed in System Settings) is re-pinned; the record keeps the pristine state.
         store.values.insert(KEY_LANGUAGES.into(), Val::Array(s(&["zh-Hans-CN"])));
         assert_eq!(pin_desktop_locale(&mut store, &meta), Ok(true));
-        assert_eq!(load_meta(&meta).desktop_locale, Some(backup.clone()));
+        assert_eq!(load_meta_strict(&meta).expect("meta").desktop_locale, Some(backup.clone()));
 
         restore_with(&mut store, &backup).expect("restore");
         assert!(store.values.is_empty());
@@ -555,7 +563,7 @@ mod tests {
         let original = store.values.clone();
 
         assert_eq!(pin_desktop_locale(&mut store, &meta), Ok(true));
-        let recorded = load_meta(&meta);
+        let recorded = load_meta_strict(&meta).expect("meta");
         assert!(recorded.had_settings_file && recorded.had_sandbox_enabled && !recorded.had_auto_allow_bash);
         let backup = recorded.desktop_locale.expect("recorded");
         assert_eq!(backup.languages, Some(s(&["ja-JP", "en"])));
