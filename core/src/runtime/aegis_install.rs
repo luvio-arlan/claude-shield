@@ -2,7 +2,6 @@
 //! `Claude Shield.app/Contents/Helpers/`, track the running instance via a verified pid file,
 //! and remove it completely (app + WebKit identity data) on uninstall.
 
-use crate::aegis::plist_string_value;
 use crate::config::ShieldConfig;
 #[cfg(target_os = "macos")]
 use std::ffi::c_void;
@@ -94,7 +93,8 @@ fn pid_executable_path(_pid: i32) -> Option<String> {
 fn running_aegis_process(cfg: &ShieldConfig) -> Option<(i32, String)> {
     let pid = fs::read_to_string(pid_file(cfg)).ok()?.trim().parse::<i32>().ok()?;
     let exe = pid_executable_path(pid)?;
-    exe.ends_with(&format!("{}/{}", AEGIS_APP_DIR_NAME, AEGIS_EXEC_REL)).then_some((pid, exe))
+    let suffix = format!("/{}/{}", AEGIS_APP_DIR_NAME, AEGIS_EXEC_REL);
+    exe.to_ascii_lowercase().ends_with(&suffix.to_ascii_lowercase()).then_some((pid, exe))
 }
 
 /// Running = pid file names a live process whose executable really is an Aegis bundle
@@ -133,85 +133,28 @@ pub fn mark_aegis_running(cfg: &ShieldConfig, running: bool) -> bool {
         let mine = fs::read_to_string(&path)
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
-            .map(|pid| pid == std::process::id())
-            .unwrap_or(false);
+            .is_some_and(|pid| pid == std::process::id());
         mine && fs::remove_file(&path).is_ok()
     }
 }
 
-fn file_fnv1a_streaming(path: &Path) -> Option<u64> {
-    use std::io::Read;
-    let mut f = fs::File::open(path).ok()?;
-    let mut hash: u64 = 0xcbf29ce484222325;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        for &b in &buf[..n] {
-            hash ^= b as u64;
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-    }
-    Some(hash)
-}
-
-fn cached_exe_hash(exe_path: &Path, len: u64, mtime_nanos: u128) -> Option<u64> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    type ExeHashMap = HashMap<PathBuf, (u64, u128, u64)>;
-    static CACHE: OnceLock<Mutex<ExeHashMap>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(g) = cache.lock() {
-        if let Some(&(clen, cmtime, chash)) = g.get(exe_path) {
-            if clen == len && cmtime == mtime_nanos {
-                return Some(chash);
-            }
-        }
-    }
-    let hash = file_fnv1a_streaming(exe_path)?;
-    if let Ok(mut g) = cache.lock() {
-        if g.len() > 16 {
-            g.clear();
-        }
-        g.insert(exe_path.to_path_buf(), (len, mtime_nanos, hash));
-    }
-    Some(hash)
-}
-
-fn bundle_fingerprint(bundle: &Path) -> Option<(String, u64, u64)> {
-    let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
-    let version = plist_string_value(&plist, "CFBundleVersion").unwrap_or_default();
-    let exe_path = bundle.join(AEGIS_EXEC_REL);
-    let meta = fs::metadata(&exe_path).ok()?;
-    let mtime_nanos = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let hash = cached_exe_hash(&exe_path, meta.len(), mtime_nanos)?;
-    Some((version, meta.len(), hash))
-}
-
 fn bundles_identical(a: &Path, b: &Path) -> bool {
-    match (bundle_fingerprint(a), bundle_fingerprint(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => false,
-    }
-}
-
-pub(crate) fn files_identical(a: &Path, b: &Path) -> bool {
-    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
-    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+    let plist_ok = crate::fs_atomic::files_identical_streaming(
+        &a.join("Contents/Info.plist"),
+        &b.join("Contents/Info.plist"),
+    );
+    let exe_ok = crate::fs_atomic::files_identical_streaming(
+        &a.join(AEGIS_EXEC_REL),
+        &b.join(AEGIS_EXEC_REL),
+    );
+    if !plist_ok || !exe_ok {
         return false;
     }
-    let mtime = |m: &fs::Metadata| {
-        m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0)
-    };
-    match (cached_exe_hash(a, ma.len(), mtime(&ma)), cached_exe_hash(b, mb.len(), mtime(&mb))) {
-        (Some(ha), Some(hb)) => ha == hb,
+    let sig_a = a.join("Contents/_CodeSignature/CodeResources");
+    let sig_b = b.join("Contents/_CodeSignature/CodeResources");
+    match (sig_a.is_file(), sig_b.is_file()) {
+        (true, true) => crate::fs_atomic::files_identical_streaming(&sig_a, &sig_b),
+        (false, false) => true,
         _ => false,
     }
 }
@@ -232,9 +175,8 @@ pub fn stop_running_aegis(cfg: &ShieldConfig) {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        // Re-verify executable identity before SIGKILL so a recycled PID is never killed.
-        let expected_suffix = format!("{}/{}", AEGIS_APP_DIR_NAME, AEGIS_EXEC_REL);
-        if pid_executable_path(pid).is_some_and(|e| e.ends_with(&expected_suffix)) {
+        let expected_suffix = format!("/{}/{}", AEGIS_APP_DIR_NAME, AEGIS_EXEC_REL).to_ascii_lowercase();
+        if pid_executable_path(pid).is_some_and(|e| e.to_ascii_lowercase().ends_with(&expected_suffix)) {
             let _ = unsafe { kill(pid, SIGKILL) };
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -242,10 +184,19 @@ pub fn stop_running_aegis(cfg: &ShieldConfig) {
 }
 
 fn ditto(src: &Path, dst: &Path) -> bool {
-    Command::new("/usr/bin/ditto")
-        .arg(src)
-        .arg(dst)
-        .stdout(Stdio::null())
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("/usr/bin/ditto");
+        c.arg(src).arg(dst);
+        c
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut cmd = {
+        let mut c = Command::new("cp");
+        c.arg("-a").arg(src).arg(dst);
+        c
+    };
+    cmd.stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .map(|s| s.success())
@@ -265,28 +216,33 @@ fn lsregister(args: &[&str], path: &Path) {
 
 fn install_into(src: &Path, dst: &Path, register: bool) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let parent = dst.parent().ok_or_else(|| "无效的 Aegis 安装路径".to_string())?;
     fs::create_dir_all(parent).map_err(|e| format!("无法创建 {}: {}", parent.display(), e))?;
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".Aegis.app.{}.{}.tmp", std::process::id(), seq));
-    let old = parent.join(format!(".Aegis.app.{}.{}.old", std::process::id(), seq));
-    let _ = fs::remove_dir_all(&tmp);
+    let nonce = format!("{}.{}.{}", std::process::id(), seq, nanos);
+    let stage = parent.join(format!(".Aegis.stage.{nonce}"));
+    fs::create_dir(&stage).map_err(|e| format!("创建安全暂存目录失败: {}", e))?;
+    let tmp = stage.join(AEGIS_APP_DIR_NAME);
+    let old = parent.join(format!(".Aegis.old.{nonce}"));
     if !ditto(src, &tmp) {
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::remove_dir_all(&stage);
         return Err(format!("复制 Aegis 至 {} 失败", parent.display()));
     }
     if path_present(dst) && fs::rename(dst, &old).is_err() {
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::remove_dir_all(&stage);
         return Err(format!("无法替换旧版 {}", dst.display()));
     }
     if let Err(e) = fs::rename(&tmp, dst) {
         if path_present(&old) {
             let _ = fs::rename(&old, dst);
         }
-        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::remove_dir_all(&stage);
         return Err(format!("安装 Aegis 失败: {}", e));
     }
+    let _ = fs::remove_dir_all(&stage);
     let _ = fs::remove_dir_all(&old);
     if register {
         lsregister(&["-f"], dst);
@@ -298,7 +254,6 @@ fn prune_duplicate_bundle(cfg: &ShieldConfig, dup: &Path, keep: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(dup) else {
         return false;
     };
-    // Never delete the real bundle if `keep` is a symlink pointing to `dup`.
     if !meta.file_type().is_symlink()
         && matches!((fs::canonicalize(dup), fs::canonicalize(keep)), (Ok(a), Ok(b)) if a == b)
     {
@@ -330,16 +285,13 @@ pub fn sync_aegis_bundle(cfg: &ShieldConfig, src: &Path) -> Result<Option<PathBu
         return Ok(None);
     }
 
-    // Serialize concurrent syncs (e.g. reload/setup vs app startup autopilot) so rename races
-    // never trigger a spurious fallback copy.
-    let _lock = match crate::platform::open_private_lock(&cfg.config_dir.join("aegis/sync.lock")) {
-        Ok(f) => match f.try_lock() {
-            Ok(()) => Some(f),
-            Err(fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(_) => None,
-        },
-        Err(_) => None,
-    };
+    let lock_file = crate::platform::open_private_lock(&cfg.config_dir.join("aegis/sync.lock"))
+        .map_err(|e| format!("无法获取 Aegis 同步锁: {}", e))?;
+    match lock_file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(e) => return Err(format!("无法锁定 Aegis 同步状态: {}", e)),
+    }
 
     let sys_present = path_present(&system_dst);
     let usr_present = path_present(&user_dst);

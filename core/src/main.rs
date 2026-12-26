@@ -687,7 +687,7 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
     let mut effective_cfg = cfg.clone();
     let fast_lease = if cfg.gate_enabled {
         let st = query_gate_status_brief(cfg);
-        if st.running && st.mode == "open" {
+        if st.running && st.mode == "open" && st.upstream_port == cfg.proxy_port {
             if st.gate_port > 0 { effective_cfg.gate_port = st.gate_port; }
             check_verified_exit_lease(cfg)
         } else {
@@ -709,11 +709,11 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
         }
         if cfg.gate_enabled {
             match ensure_gate_open_after_verified_exit(cfg, "cli_verified") {
-                Ok(st) if st.running && st.mode == "open" => {
+                Ok(st) if st.running && st.mode == "open" && st.upstream_port == cfg.proxy_port => {
                     if st.gate_port > 0 { effective_cfg.gate_port = st.gate_port; }
                 }
                 Ok(st) => {
-                    eprintln!("\x1b[1;31m[Claude Shield 0ms 闸门熔断]\x1b[0m 保护闸门当前未放行（{}），已中止启动。请在 Claude Shield 中检查出口后恢复。", st.mode);
+                    eprintln!("\x1b[1;31m[Claude Shield 0ms 闸门熔断]\x1b[0m 保护闸门当前未放行（{}，上游端口 {}），已中止启动。请在 Claude Shield 中检查出口后恢复。", st.mode, st.upstream_port);
                     std::process::exit(1);
                 }
                 Err(err) => {
@@ -755,7 +755,7 @@ async fn cmd_launch_desktop(cfg: &ShieldConfig, force: bool) {
         }
         if cfg.gate_enabled {
             match ensure_gate_open_after_verified_exit(cfg, "launch_verified") {
-                Ok(st) if st.running && st.mode == "open" => {
+                Ok(st) if st.running && st.mode == "open" && st.upstream_port == cfg.proxy_port => {
                     if st.gate_port > 0 { effective_cfg.gate_port = st.gate_port; }
                 }
                 Ok(_) => {

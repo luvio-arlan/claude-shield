@@ -2,7 +2,7 @@
 
 use crate::config::ShieldConfig;
 use crate::gate_ipc::send_gate_control;
-use crate::node_switch::{load_history, rate_limit, reset_triggers, save_history};
+use crate::node_switch::{load_history, rate_limit, reset_triggers, update_history};
 use crate::probe::ChannelProbe;
 use crate::profiles::{active_profile, upsert_profile, IdentityProfile, ProfileUpsertInput};
 use crate::purity_score::is_region_supported;
@@ -81,7 +81,7 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
         Ok(lock) => lock,
         Err(e) => return outcome(false, e, None, None),
     };
-    if crate::space_exit::probe_in_progress(cfg) || cfg.config_dir.join(INFLIGHT_FILE).try_exists().unwrap_or(true) || crate::space_switch::load_inflight(cfg).is_some() {
+    if crate::space_exit::probe_in_progress_locked(cfg) || cfg.config_dir.join(INFLIGHT_FILE).try_exists().unwrap_or(true) || crate::space_switch::load_inflight(cfg).is_some() {
         return outcome(false, "已有切换正在进行中，请稍候", None, None);
     }
     let gate_st = crate::gate_ipc::query_gate_status_brief(cfg);
@@ -92,8 +92,7 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
     let previous = active_profile(cfg);
     if previous.proxy_port == 0 { return outcome(false, "请在系统 VPN 客户端切换线路后重新核验", None, None); }
     let profile = previous.id.clone();
-    let mut all = load_history(cfg);
-    let history = all.get(&profile).cloned().unwrap_or_default();
+    let history = load_history(cfg).get(&profile).cloned().unwrap_or_default();
     if let Err(why) = rate_limit(&history, now) {
         return outcome(false, why, None, None);
     }
@@ -108,9 +107,6 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
         Some("rule" | "script") => None,
         _ => return outcome(false, "无法确认当前路由模式，未自动切换", None, None),
     };
-    // Count the ATTEMPT (success or not) so a flapping node can never cause a switch storm.
-    all.entry(profile).or_default().switches.push(now);
-    save_history(cfg, &all);
     let marker = NodeSwitchInflight { group: group.into(), from: from.into(), to: to.into(), country: country.to_ascii_uppercase(), prev_global, started_at: now };
     let _ = crate::fs_atomic::ensure_dir_private(&cfg.config_dir);
     let Ok(marker_json) = serde_json::to_string(&NodeJournal { marker, previous: Some(previous) }) else {
@@ -123,6 +119,10 @@ pub fn begin(cfg: &ShieldConfig, group: &str, from: &str, to: &str, country: &st
         clear_inflight(cfg);
         return outcome(false, format!("无法暂停闸门，已取消切换：{}", e), None, None);
     }
+    // Count the attempt once the gate is actually paused so a failed preflight never burns quota.
+    update_history(cfg, |all| {
+        all.entry(profile).or_default().switches.push(now);
+    });
     crate::exit_lease::invalidate_verified_exit_lease(cfg);
     outcome(true, "已暂停访问，正在切换节点", None, None)
 }
@@ -204,8 +204,11 @@ pub fn complete(cfg: &ShieldConfig) -> NodeSwitchOutcome {
         }
     }
     let p = active_profile(cfg);
+    let global_mismatch = marker.prev_global.is_some()
+        && !matches!(crate::space_switch::selected_node(cfg, "GLOBAL").as_deref(), Some(g) if g == marker.to || g == marker.group);
     if journal.previous.as_ref().is_some_and(|old| old.id != p.id || old.store_uuid != p.store_uuid || old.expected_ip != p.expected_ip)
-        || crate::space_switch::selected_node(cfg, &marker.group).as_ref() != Some(&marker.to) {
+        || crate::space_switch::selected_node(cfg, &marker.group).as_ref() != Some(&marker.to)
+        || global_mismatch {
         return outcome(false, "空间或节点已变化，未更新出口", None, None);
     }
     let bind = |ip: String, group: Option<String>, node: Option<String>| {

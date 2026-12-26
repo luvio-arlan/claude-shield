@@ -35,7 +35,7 @@ struct UsageAdviceDialogView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @StateObject private var appeared = LocalState(ShieldSnapshot.isRendering)
+    @StateObject private var appeared = LocalState(false)
 
     private var isDark: Bool { colorScheme == .dark }
     private var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }

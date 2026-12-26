@@ -214,8 +214,10 @@ extension ShieldViewModel {
                         Task { @MainActor in
                             guard opID == self.updateScheduler.updateOpID else { return }
                             switch self.updatePhase {
-                            case .downloading, .installing:
+                            case .downloading:
                                 self.updatePhase = .downloading(resolved, progress)
+                            case .installing where progress == 0:
+                                self.updatePhase = .downloading(resolved, 0)
                             default:
                                 break
                             }

@@ -75,9 +75,12 @@ impl GateRuntime {
         let (port, telemetry) = match (req.upstream_port, req.telemetry_block_enabled) {
             (Some(port), Some(block)) => (port, block),
             _ => {
-                let cfg = tokio::task::spawn_blocking(ShieldConfig::load)
-                    .await
-                    .map_err(io::Error::other)?;
+                let verifier = self.verifier();
+                let cfg = tokio::task::spawn_blocking(move || {
+                    verifier.map_or_else(ShieldConfig::load, |v| v.fresh_config())
+                })
+                .await
+                .map_err(io::Error::other)?;
                 (
                     req.upstream_port.unwrap_or(cfg.proxy_port),
                     req.telemetry_block_enabled

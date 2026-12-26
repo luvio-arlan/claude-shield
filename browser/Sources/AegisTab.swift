@@ -15,6 +15,7 @@ protocol AegisTabHost: AnyObject {
     var isPrivate: Bool { get }
     var contentFrame: NSRect { get }
     func resolvePrivateDataStore() -> WKWebsiteDataStore?
+    func resolvePrivateProcessPool() -> NSObject?
     func isSelectedTab(_ tab: AegisTab) -> Bool
     @discardableResult
     func openTab(url: URL?, select: Bool, after opener: AegisTab?, userInitiated: Bool) -> AegisTab
@@ -162,13 +163,21 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
         if let webView { return webView }
         let frame = host?.contentFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 760)
         let storeOverride: WKWebsiteDataStore?
+        let poolOverride: NSObject?
         if host?.isPrivate == true {
-            guard let ephemeral = host?.resolvePrivateDataStore() else { return nil }
+            guard let ephemeral = host?.resolvePrivateDataStore(),
+                  let privatePool = host?.resolvePrivateProcessPool() else { return nil }
             storeOverride = ephemeral
+            poolOverride = privatePool
         } else {
             storeOverride = nil
+            poolOverride = nil
         }
-        let view = AegisEngine.shared.takeWebView(frame: frame, dataStoreOverride: storeOverride)
+        let view = AegisEngine.shared.takeWebView(
+            frame: frame,
+            dataStoreOverride: storeOverride,
+            processPoolOverride: poolOverride
+        )
         attach(view)
         return view
     }
@@ -309,6 +318,13 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     }
 
     func stop() { webView?.stopLoading() }
+    func suspendForCut() {
+        webView?.stopLoading()
+        webView?.setAllMediaPlaybackSuspended(true)
+    }
+    func resumeAfterCut() {
+        webView?.setAllMediaPlaybackSuspended(false)
+    }
     func goBack() {
         guard host?.guardReady == true, AegisEngine.shared.isConfigured else { return }
         failure = nil
@@ -420,21 +436,28 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
             let ip = UInt32(bigEndian: addr4.s_addr)
             let o1 = (ip >> 24) & 0xff
             let o2 = (ip >> 16) & 0xff
-            if o1 == 127 || o1 == 10 || o1 == 0 { return true }
-            if o1 == 192 && o2 == 168 { return true }
+            let o3 = (ip >> 8) & 0xff
+            if o1 == 127 || o1 == 10 || o1 == 0 || o1 >= 224 { return true }
+            if o1 == 192 && (o2 == 168 || (o2 == 0 && o3 == 0)) { return true }
             if o1 == 169 && o2 == 254 { return true }
             if o1 == 172 && (16...31).contains(o2) { return true }
             if o1 == 100 && (64...127).contains(o2) { return true }
+            if o1 == 198 && (18...19).contains(o2) { return true }
             return false
         }
         var addr6 = in6_addr()
         let v6Clean = clean.split(separator: "%", maxSplits: 1).first.map(String.init) ?? clean
         if inet_pton(AF_INET6, v6Clean, &addr6) == 1 {
             let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
-            if bytes.allSatisfy({ $0 == 0 }) { return true }
-            if bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true }
-            if (bytes[0] & 0xfe) == 0xfc { return true }
-            if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { return true }
+            // Unspecified (::), loopback (::1), and deprecated IPv4-compatible (::/96).
+            if bytes[0..<12].allSatisfy({ $0 == 0 }) { return true }
+            // ULA (fc00::/7), multicast (ff00::/8), link-local (fe80::/10), site-local (fec0::/10).
+            if (bytes[0] & 0xfe) == 0xfc || bytes[0] == 0xff { return true }
+            if bytes[0] == 0xfe && ((bytes[1] & 0xc0) == 0x80 || (bytes[1] & 0xc0) == 0xc0) { return true }
+            // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48).
+            if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b {
+                if bytes[4..<12].allSatisfy({ $0 == 0 }) || (bytes[4] == 0x00 && bytes[5] == 0x01) { return true }
+            }
             if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xff && bytes[11] == 0xff {
                 return isPrivateOrLoopbackHost("\(bytes[12]).\(bytes[13]).\(bytes[14]).\(bytes[15])")
             }

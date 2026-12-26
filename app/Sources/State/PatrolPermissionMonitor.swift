@@ -230,23 +230,25 @@ enum PatrolPermissionMonitor {
                     if delivered { return }
                 }
             }
-            postViaOsascript(title: title, body: body, sound: sound)
+            DispatchQueue.global(qos: .utility).async {
+                postViaOsascript(title: title, body: body, sound: sound)
+            }
         }
     }
 
     nonisolated private static func postViaOsascript(title: String, body: String, sound: String?) {
-        func esc(_ s: String) -> String {
-            s.replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "'")
-                .replacingOccurrences(of: "\r", with: " ")
-                .replacingOccurrences(of: "\n", with: " ")
+        let script: String
+        var args = ["-e"]
+        if let sound, !sound.isEmpty {
+            script = "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)\nend run"
+            args.append(contentsOf: [script, "--", body, title, sound])
+        } else {
+            script = "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run"
+            args.append(contentsOf: [script, "--", body, title])
         }
-        let script = sound.map {
-            "display notification \"\(esc(body))\" with title \"\(esc(title))\" sound name \"\(esc($0))\""
-        } ?? "display notification \"\(esc(body))\" with title \"\(esc(title))\""
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", script]
+        proc.arguments = args
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         proc.runAndWait()

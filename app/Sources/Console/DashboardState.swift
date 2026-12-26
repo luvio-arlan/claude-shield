@@ -171,7 +171,7 @@ final class SetupWizardState: ObservableObject {
         let ip = (active?.expected_ip ?? expectedIP).trimmingCharacters(in: .whitespacesAndNewlines)
         let tz = (active?.target_tz ?? targetTZ).trimmingCharacters(in: .whitespacesAndNewlines)
         let port = active?.proxy_port ?? (Int(proxyPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 7897)
-        guard !ip.isEmpty, ip != "未配置", Self.isValidIPAddress(ip), !tz.isEmpty, (1...65535).contains(port) else {
+        guard !ip.isEmpty, ip != "未配置", Self.isValidIPAddress(ip), !tz.isEmpty, (0...65535).contains(port) else {
             onFailure?()
             vm.showToast("请先在「身份空间」配置有效的出口 IP")
             return
@@ -580,7 +580,6 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         }
         self.wizardState = nil
         boundViewModel?.setDashboardVisible(false)
-        AppUpdateOverlayState.shared.stopPreview()
         ShieldSoundEngine.shared.stopCardSound()
         ShieldSoundEngine.shared.purgeCache()
         GuardianArtworkCache.purge()

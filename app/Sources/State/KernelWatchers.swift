@@ -53,12 +53,7 @@ final class VnodeWatcher: @unchecked Sendable {
     }
 
     deinit {
-        pendingWork?.cancel()
-        if let src = source {
-            src.cancel()
-        } else if fileDescriptor >= 0 {
-            Darwin.close(fileDescriptor)
-        }
+        stop()
     }
 
     private func attachLocked() -> Bool {
@@ -320,14 +315,17 @@ final class MihomoEventMonitor: @unchecked Sendable {
         }
     }
 
-    /// Everything that decides which exit Claude rides: mode, TUN, port and the selection chain from
-    /// the bound group (or GLOBAL in global mode). With no bound group in rule mode we cannot know
-    /// Claude's group, so unrelated auto-select flips must NOT cut live sessions; the exit probe
-    /// (4s while Claude runs) still catches real drift.
+    private static func listenPort(from json: [String: Any]) -> Int {
+        for key in ["mixed-port", "port", "socks-port"] {
+            if let p = json[key] as? Int, (1...65535).contains(p) { return p }
+        }
+        return 0
+    }
+
     static func routeKey(config json: [String: Any], selections: [String: String]?, boundGroup: String?) -> String {
         let mode = ((json["mode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let tun = ((json["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
-        let port = (json["mixed-port"] as? Int) ?? 0
+        let port = listenPort(from: json)
         let sel = selections ?? [:]
         var chain: [String] = []
         if let start = mode == "global" ? "GLOBAL" : boundGroup {
@@ -516,7 +514,7 @@ final class MihomoEventMonitor: @unchecked Sendable {
             let mode = ((json["mode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let tunDict = json["tun"] as? [String: Any]
             let tunEnabled = (tunDict?["enable"] as? Bool) ?? false
-            let mixedPort = (json["mixed-port"] as? Int) ?? 0
+            let mixedPort = Self.listenPort(from: json)
 
             let selectedNodes = (effectiveSelections ?? [:]).filter { !$0.value.isEmpty }
                 .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }

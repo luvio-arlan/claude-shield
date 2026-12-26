@@ -38,12 +38,25 @@ else
   fi
   for rc in "$HOME/.zshrc" "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.config/fish/config.fish"; do
     if [[ -f "${rc}" ]] && grep -q "# >>> Claude Shield >>>" "${rc}" 2>/dev/null; then
-      tmp_rc="${rc}.shield-uninstall.$$"
-      awk '
-        /^[[:space:]]*# >>> Claude Shield >>>[[:space:]]*$/ { skip = 1; next }
-        skip && /^[[:space:]]*# <<< Claude Shield <<<[[:space:]]*$/ { skip = 0; next }
-        !skip { print }
-      ' "${rc}" > "${tmp_rc}" && mv -f "${tmp_rc}" "${rc}"
+      target_rc="${rc}"
+      if [[ -L "${rc}" ]]; then
+        target_rc="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${rc}" 2>/dev/null || echo "${rc}")"
+      fi
+      tmp_rc="$(mktemp "${target_rc}.shield-uninstall.XXXXXXXX")"
+      if awk '
+        /^[[:space:]]*# >>> Claude Shield >>>[[:space:]]*$/ {
+          if (in_block) { printf "%s", buf; buf = "" }
+          in_block = 1; buf = $0 ORS; next
+        }
+        in_block && /^[[:space:]]*# <<< Claude Shield <<<[[:space:]]*$/ { in_block = 0; buf = ""; next }
+        in_block { buf = buf $0 ORS; next }
+        { print }
+        END { if (in_block) printf "%s", buf }
+      ' "${target_rc}" > "${tmp_rc}"; then
+        mv -f "${tmp_rc}" "${target_rc}"
+      else
+        rm -f "${tmp_rc}"
+      fi
     fi
   done
   rm -rf "$HOME/.local/lib/claude-guard-bin" "$HOME/.config/claude-guard" "$HOME/Applications/Claude Shield 空间" "$HOME/Applications/Aegis.app" "/Applications/Claude Shield.app" "/Applications/Aegis.app"

@@ -73,25 +73,38 @@ pub fn validate_ip_input(raw: &str) -> Result<String, String> {
         .parse()
         .map_err(|_| format!("白名单出口 IP 格式无效: {}", trimmed))?;
     let bogus = match parsed {
-        IpAddr::V4(v4) => {
-            let [a, b, _, _] = v4.octets();
-            v4.is_unspecified()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_multicast()
-                || (a == 198 && (18..=19).contains(&b))
-        }
+        IpAddr::V4(v4) => is_non_exit_v4(v4),
         IpAddr::V6(v6) => {
-            v6.is_unspecified()
-                || v6.is_loopback()
-                || v6.is_multicast()
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                is_non_exit_v4(v4)
+            } else {
+                v6.is_unspecified()
+                    || v6.is_loopback()
+                    || v6.is_multicast()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
         }
     };
     if bogus {
-        return Err(format!("白名单出口 IP 不能为本机回环、未指定或 Fake-IP 地址: {}", trimmed));
+        return Err(format!("白名单出口 IP 不能为本机回环、私有内网或 Fake-IP 地址: {}", trimmed));
     }
     Ok(parsed.to_string())
+}
+
+fn is_non_exit_v4(v4: std::net::Ipv4Addr) -> bool {
+    let [a, b, c, _] = v4.octets();
+    v4.is_private()
+        || v4.is_unspecified()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || a == 0
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (18..=19).contains(&b))
+        || a >= 240
 }
 
 pub fn validate_tz_input(raw: &str) -> Result<String, String> {
@@ -110,16 +123,11 @@ pub fn validate_tz_input(raw: &str) -> Result<String, String> {
 }
 
 #[cfg(unix)] pub(crate) fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
 #[cfg(unix)]
 pub(crate) fn write_executable(path: &Path, content: &str) -> Result<(), String> {
-    // Atomic tmp + rename so replacing a symlink (e.g. native `~/.local/bin/claude`) never truncates its target.
     crate::fs_atomic::write_atomic(path, content.as_bytes(), 0o755)
         .map_err(|e| format!("无法写入 {}: {}", path.display(), e))
 }
@@ -133,25 +141,26 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     const START_MARK: &str = "# >>> Claude Shield >>>";
     const END_MARK: &str = "# <<< Claude Shield <<<";
     let is_fish = rc_path.extension().and_then(|e| e.to_str()) == Some("fish");
-    let path_line = if is_fish {
-        "fish_add_path -p \"$HOME/.local/bin\""
-    } else {
-        "export PATH=\"$HOME/.local/bin:$PATH\""
-    };
-    let block = format!("{}\n{}\n{}", START_MARK, path_line, END_MARK);
+    let path_line = if is_fish { "fish_add_path -p \"$HOME/.local/bin\"" } else { "export PATH=\"$HOME/.local/bin:$PATH\"" };
+    let block = format!("{START_MARK}\n{path_line}\n{END_MARK}");
 
-    let existing = fs::read_to_string(rc_path).unwrap_or_default();
-    if existing.contains(START_MARK) && existing.contains(END_MARK) {
+    let existing = match fs::read(rc_path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return None, // Never overwrite an unreadable rc file.
+    };
+    let lossy = String::from_utf8_lossy(&existing);
+    if lossy.contains(START_MARK) && lossy.contains(END_MARK) {
         return None;
     }
 
     let mut updated = existing;
-    if !updated.is_empty() && !updated.ends_with('\n') {
-        updated.push('\n');
+    if !updated.is_empty() && !updated.ends_with(b"\n") {
+        updated.push(b'\n');
     }
-    updated.push('\n');
-    updated.push_str(&block);
-    updated.push('\n');
+    updated.push(b'\n');
+    updated.extend_from_slice(block.as_bytes());
+    updated.push(b'\n');
 
     if let Some(parent) = rc_path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -164,11 +173,9 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
             fs::metadata(&target).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644)
         }
         #[cfg(not(unix))]
-        {
-            0o644
-        }
+        { 0o644 }
     };
-    if crate::fs_atomic::write_atomic(&target, updated.as_bytes(), mode).is_ok() {
+    if crate::fs_atomic::write_atomic(&target, &updated, mode).is_ok() {
         let label = if is_fish {
             "~/.config/fish/config.fish".to_string()
         } else {
@@ -188,22 +195,8 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
         return true;
     }
     let gui = format!("gui/{}", current_uid());
-    let _ = Command::new("/bin/launchctl")
-        .arg("bootout")
-        .arg(&gui)
-        .arg(plist_path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    Command::new("/bin/launchctl")
-        .arg("bootstrap")
-        .arg(&gui)
-        .arg(plist_path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    let _ = Command::new("/bin/launchctl").arg("bootout").arg(&gui).arg(plist_path).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    Command::new("/bin/launchctl").arg("bootstrap").arg(&gui).arg(plist_path).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
 
 #[cfg(windows)] pub use crate::platform::windows::setup_win::run_setup;
@@ -221,28 +214,14 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
         Ok(ip) => ip,
         Err(err) => {
             warnings.push(err);
-            return SetupReport {
-                ok: false,
-                actions,
-                warnings,
-                expected_ip: opts.expected_ip.trim().to_string(),
-                proxy_port: opts.proxy_port,
-                target_tz: opts.target_tz.trim().to_string(),
-            };
+            return SetupReport { ok: false, actions, warnings, expected_ip: opts.expected_ip.trim().to_string(), proxy_port: opts.proxy_port, target_tz: opts.target_tz.trim().to_string() };
         }
     };
     let clean_tz = match validate_tz_input(&opts.target_tz) {
         Ok(tz) => tz,
         Err(err) => {
             warnings.push(err);
-            return SetupReport {
-                ok: false,
-                actions,
-                warnings,
-                expected_ip: clean_ip,
-                proxy_port: opts.proxy_port,
-                target_tz: opts.target_tz.trim().to_string(),
-            };
+            return SetupReport { ok: false, actions, warnings, expected_ip: clean_ip, proxy_port: opts.proxy_port, target_tz: opts.target_tz.trim().to_string() };
         }
     };
 
@@ -255,24 +234,17 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     let claude_dir = home.join(".claude");
     let agents_dir = home.join("Library/LaunchAgents");
 
-    for d in [config_dir, &backup_dir, &local_bin, &guard_bin, &vault_dir, &claude_dir, &agents_dir] {
+    for d in [config_dir, &backup_dir, &claude_dir] {
+        let _ = crate::fs_atomic::ensure_dir_private(d);
+    }
+    for d in [&local_bin, &guard_bin, &vault_dir, &agents_dir] {
         let _ = fs::create_dir_all(d);
     }
 
     let gate_port: u16 = crate::gate_lifecycle::choose_gate_port_for_setup(cfg, opts.proxy_port);
-    let effective_client_port = if opts.enable_proxy_gate {
-        gate_port
-    } else {
-        opts.proxy_port
-    };
-    let clean_oauth_mode = if opts.oauth_browser_mode == "clipboard" {
-        "clipboard"
-    } else {
-        "aegis"
-    };
+    let effective_client_port = if opts.enable_proxy_gate { gate_port } else { opts.proxy_port };
+    let clean_oauth_mode = if opts.oauth_browser_mode == "clipboard" { "clipboard" } else { "aegis" };
 
-    // Anchor `guard_since` before replacing `setup_complete` so re-running setup preserves the
-    // machine's original protection start date.
     let _ = crate::shield_events::ensure_guard_since(cfg);
     for (file, body) in [
         ("expected_ip", format!("{}\n", clean_ip)),
@@ -291,25 +263,14 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
             return SetupReport { ok: false, actions, warnings, expected_ip: clean_ip, proxy_port: opts.proxy_port, target_tz: clean_tz };
         }
     }
-    if !sync_primary_on_setup(
-        cfg,
-        &clean_ip,
-        opts.proxy_port,
-        &clean_tz,
-        opts.profile_name.as_deref(),
-    ) {
+    if !sync_primary_on_setup(cfg, &clean_ip, opts.proxy_port, &clean_tz, opts.profile_name.as_deref()) {
         warnings.push("无法更新身份空间，请检查空间配置文件".into());
         return SetupReport { ok: false, actions, warnings, expected_ip: clean_ip, proxy_port: opts.proxy_port, target_tz: clean_tz };
     }
     actions.push(format!(
         "已锁定白名单出口 IP {} · 上游代理 :{} · 0ms 闸门 {} · 时区 {}",
-        clean_ip,
-        opts.proxy_port,
-        if opts.enable_proxy_gate {
-            format!(":{}", gate_port)
-        } else {
-            "未启用".to_string()
-        },
+        clean_ip, opts.proxy_port,
+        if opts.enable_proxy_gate { format!(":{}", gate_port) } else { "未启用".to_string() },
         clean_tz
     ));
 
@@ -317,11 +278,17 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     if let Ok(cur_exe) = std::env::current_exe() {
         let same_file = fs::canonicalize(&cur_exe).ok() == fs::canonicalize(&core_dst).ok();
         if !same_file {
-            // Atomic temp copy + rename so Apple Silicon arm64 CS_BLOB cache is never invalidated in-place
-            let core_tmp = local_bin.join(format!(".claude-shield-core.{}.tmp", std::process::id()));
-            let copied = fs::copy(&cur_exe, &core_tmp)
-                .and_then(|_| fs::set_permissions(&core_tmp, fs::Permissions::from_mode(0o755)))
-                .and_then(|_| fs::rename(&core_tmp, &core_dst));
+            use std::os::unix::fs::OpenOptionsExt;
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let core_tmp = local_bin.join(format!(".claude-shield-core.{}.{}.tmp", std::process::id(), nanos));
+            let copied = fs::File::open(&cur_exe).and_then(|mut src| {
+                let mut dst = fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&core_tmp)?;
+                std::io::copy(&mut src, &mut dst)?;
+                dst.set_permissions(fs::Permissions::from_mode(0o755))?;
+                dst.sync_all()?;
+                drop(dst);
+                fs::rename(&core_tmp, &core_dst)
+            });
             if copied.is_ok() {
                 actions.push("已同步原生 Rust 核心引擎至 ~/.local/bin/claude-shield-core".to_string());
             } else {
@@ -332,9 +299,7 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     }
 
     let shield_cli = "#!/usr/bin/env bash\n# Claude Shield Managed Wrapper\nset -euo pipefail\nexec \"$HOME/.local/bin/claude-shield-core\" \"$@\"\n";
-    if let Err(e) = write_executable(&local_bin.join("claude-shield"), shield_cli) {
-        warnings.push(e);
-    }
+    if let Err(e) = write_executable(&local_bin.join("claude-shield"), shield_cli) { warnings.push(e); }
 
     let oauth_script = OAUTH_INTERCEPTOR_SCRIPT;
     if write_executable(&guard_bin.join("open"), oauth_script).is_ok() {
@@ -349,13 +314,16 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     let _ = write_executable(&local_bin.join("claude-guard.sh"), &guard_sh);
 
     let backup_meta_path = backup_dir.join("meta.json");
-    let mut backup_meta: BackupMeta = fs::read_to_string(&backup_meta_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let (mut backup_meta, meta_corrupt) = match fs::read(&backup_meta_path) {
+        Ok(bytes) => match serde_json::from_slice::<BackupMeta>(&bytes) {
+            Ok(m) => (m, false),
+            Err(_) => (BackupMeta::default(), true),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (BackupMeta::default(), false),
+        Err(_) => (BackupMeta::default(), true),
+    };
     let mut meta_dirty = false;
 
-    // Preserve Anthropic's native `~/.local/bin/claude` symlink or binary before deploying our wrapper.
     let claude_bin_path = local_bin.join("claude");
     let mut preserved_symlink_target: Option<String> = None;
     if let Ok(lmeta) = fs::symlink_metadata(&claude_bin_path) {
@@ -364,7 +332,7 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
                 if let Ok(raw_target) = fs::read_link(&claude_bin_path) {
                     let raw_str = raw_target.to_string_lossy().to_string();
                     let resolved = if raw_target.is_absolute() { raw_target } else { local_bin.join(&raw_target) };
-                    if backup_meta.orig_claude_symlink.is_none() {
+                    if !meta_corrupt && backup_meta.orig_claude_symlink.is_none() {
                         backup_meta.orig_claude_symlink = Some(raw_str);
                         meta_dirty = true;
                     }
@@ -391,24 +359,18 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
     let _ = write_executable(&local_bin.join("claude-desktop-safe"), desktop_safe);
 
     for always_rc in [".zshrc", ".zshenv"] {
-        if let Some(msg) = ensure_shell_path_block(&home.join(always_rc)) {
-            actions.push(msg);
-        }
+        if let Some(msg) = ensure_shell_path_block(&home.join(always_rc)) { actions.push(msg); }
     }
     for optional_rc in [".zprofile", ".bash_profile", ".bashrc"] {
         let p = home.join(optional_rc);
         if p.exists() {
-            if let Some(msg) = ensure_shell_path_block(&p) {
-                actions.push(msg);
-            }
+            if let Some(msg) = ensure_shell_path_block(&p) { actions.push(msg); }
         }
     }
     let fish_dir = home.join(".config/fish");
     let fish_rc = fish_dir.join("config.fish");
     if fish_dir.is_dir() || fish_rc.exists() {
-        if let Some(msg) = ensure_shell_path_block(&fish_rc) {
-            actions.push(msg);
-        }
+        if let Some(msg) = ensure_shell_path_block(&fish_rc) { actions.push(msg); }
     }
 
     let updated_cfg = ShieldConfig::from_home(cfg.home_dir.clone());
@@ -416,11 +378,13 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
 
     if let Some(ref cli_dir) = active_prof.cli_config_dir {
         let dir_path = Path::new(cli_dir);
-        let _ = fs::create_dir_all(dir_path);
+        let _ = crate::fs_atomic::ensure_dir_private(dir_path);
         match crate::profiles::ensure_profile_cli_settings(dir_path, &updated_cfg, &active_prof) {
             Ok(()) => actions.push(format!("已加固身份「{}」终端配置", active_prof.name)),
             Err(e) => warnings.push(format!("无法加固终端配置：{e}")),
         }
+    } else if meta_corrupt {
+        warnings.push("备份元数据损坏，已保留原备份与终端配置".into());
     } else {
         let settings_path = claude_dir.join("settings.json");
         let result = (|| -> std::io::Result<()> {
@@ -429,12 +393,13 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
             let orig_backup_path = backup_dir.join("settings.json.orig");
             if !backup_meta.settings_backed_up {
                 if settings_path.try_exists()? {
+                    let orig_raw = fs::read(&settings_path)?;
                     if orig_backup_path.try_exists()? {
-                        if fs::read(&orig_backup_path)? != fs::read(&settings_path)? {
+                        if fs::read(&orig_backup_path)? != orig_raw {
                             return Err(std::io::Error::other("发现未经确认的旧备份，已保留当前配置"));
                         }
                     } else {
-                        fs::copy(&settings_path, &orig_backup_path)?;
+                        crate::fs_atomic::write_atomic(&orig_backup_path, &orig_raw, 0o600)?;
                     }
                     backup_meta.had_settings_file = true;
                 }
@@ -451,7 +416,7 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
             Err(e) => warnings.push(format!("无法备份或加固终端配置：{e}")),
         }
     }
-    if meta_dirty {
+    if meta_dirty && !meta_corrupt {
         if let Ok(meta_json) = serde_json::to_string_pretty(&backup_meta) {
             let _ = crate::fs_atomic::write_atomic(&backup_meta_path, meta_json.as_bytes(), 0o600);
         }

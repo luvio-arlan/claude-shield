@@ -19,12 +19,14 @@ on:
           - macos-15
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   create-draft-release:
     name: Create Draft Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
@@ -70,6 +72,8 @@ jobs:
     name: macOS arm64 Gate, Package & Smoke Test
     needs: create-draft-release
     runs-on: ${{ inputs.macos_image == 'macos-15' && 'macos-15' || 'macos-latest' }}
+    permissions:
+      contents: write
     timeout-minutes: 35
     steps:
       - name: Checkout
@@ -108,6 +112,7 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
+          umask 077
           if [[ -z "${CERT_B64}" && -z "${SIGN_ID}" ]]; then
             if [[ -n "${NOTARY_KEY_B64}" || -n "${NOTARY_KEY_ID}" || -n "${NOTARY_ISSUER}" ]]; then
               echo "Notarization secrets are set without APPLE_DEV_CERT_B64 / APPLE_SIGN_IDENTITY." >&2
@@ -170,6 +175,14 @@ jobs:
           EXPECTED="${TAG#v}"
           echo "${VER_OUT}" | grep -Fq "${EXPECTED}"
 
+      - name: Clean Up Ephemeral Signing Keychain
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/dev-cert.pfx" "${RUNNER_TEMP}/notary-key.p8"
+          if [[ -f "${RUNNER_TEMP}/shield-signing.keychain-db" ]]; then
+            security delete-keychain "${RUNNER_TEMP}/shield-signing.keychain-db" 2>/dev/null || true
+          fi
+
       - name: Upload macOS Workflow Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -195,6 +208,8 @@ jobs:
     name: Verify Assets & Publish Release
     needs: [create-draft-release, build-macos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Verify macOS Assets & Publish Release
         env:

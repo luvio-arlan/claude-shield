@@ -21,7 +21,11 @@ pub extern "C" fn claude_shield_gate_daemon_status_json() -> *mut c_char {
 pub extern "C" fn claude_shield_gate_watch_next_json() -> *mut c_char {
     static WATCH: Mutex<Option<GateWatch>> = Mutex::new(None);
     ffi_catch_ptr(|| {
-        let Ok(mut slot) = WATCH.lock() else { return ptr::null_mut() };
+        let mut slot = WATCH.lock().unwrap_or_else(|e| {
+            let mut g = e.into_inner();
+            *g = None;
+            g
+        });
         if slot.is_none() {
             *slot = GateWatch::open(&ShieldConfig::load_cached()).ok();
         }
@@ -51,8 +55,12 @@ pub unsafe extern "C" fn claude_shield_gate_daemon_control_json(
         let rsn = unsafe { c_str_opt(reason) };
         let out = match act {
             "start" => ensure_gate_daemon_started(&cfg),
-            "status" => Ok(query_gate_status_brief(&cfg)),
-            other => send_gate_control(&cfg, other, rsn),
+            "status" | "status_brief" => Ok(query_gate_status_brief(&cfg)),
+            "open" | "resume" | "open_auto" | "open_switch" | "verify_now"
+            | "freeze" | "freeze_sleep" | "freeze_if_open"
+            | "trip" | "trip_drift" | "trip_if_open" | "trip_switch"
+            | "pause" | "pause_switch" | "reload" | "shutdown" => send_gate_control(&cfg, act, rsn),
+            _ => Err("不支持的闸门控制指令".into()),
         };
         match out {
             Ok(st) => into_raw_c_string(serde_json::to_string(&st).ok()),

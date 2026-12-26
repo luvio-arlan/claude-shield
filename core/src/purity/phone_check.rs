@@ -402,7 +402,11 @@ fn read_request_head(stream: &mut TcpStream, deadline: Instant) -> Option<Reques
     let mut chunked = false;
     for (k, v) in head.lines().skip(1).filter_map(|l| l.split_once(':')) {
         if k.trim().eq_ignore_ascii_case("content-length") {
-            let n = v.trim().parse::<usize>().ok()?;
+            let trimmed = v.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let n = trimmed.parse::<usize>().ok()?;
             if content_length.is_some_and(|prev| prev != n) {
                 return None;
             }

@@ -106,7 +106,6 @@ extension ShieldViewModel {
                 sound: nil
             )
             if !finding.isAIDriven,
-               !ShieldSnapshot.isRendering,
                !isSystemAsleep,
                !isScreenOff,
                !spaceTransitionActive,

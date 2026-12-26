@@ -120,36 +120,55 @@ pub fn loopback_addr(host_port: &str) -> Option<SocketAddr> {
         hp.to_string()
     };
     let addr = normalized.parse::<SocketAddr>().ok()?;
-    addr.ip().is_loopback().then_some(addr)
+    (addr.port() > 0 && addr.ip().is_loopback()).then_some(addr)
 }
 
-/// Only a socket owned by the current user (never another account's or a planted file).
+/// Only a non-symlink socket owned by the current user.
 #[cfg(unix)]
 fn owned_socket(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
-    std::fs::metadata(path).map(|m| m.uid() == current_uid() && m.file_type().is_socket()).unwrap_or(false)
+    std::fs::symlink_metadata(path).map(|m| m.uid() == current_uid() && m.file_type().is_socket()).unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn socket_identity(path: &Path) -> Option<(u64, u64)> {
+    std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(unix)]
+fn verify_unix_peer_uid(fd: libc::c_int) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let (mut euid, mut egid): (libc::uid_t, libc::gid_t) = (u32::MAX, u32::MAX);
+        if unsafe { libc::getpeereid(fd, &mut euid, &mut egid) } != 0 { return false; }
+        euid == current_uid() || euid == 0
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) } != 0 {
+            return false;
+        }
+        cred.uid == current_uid() || cred.uid == 0
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    { let _ = fd; true }
 }
 
 /// Every place a user's mihomo controller may live, most specific first.
 #[cfg(windows)]
 use crate::platform::windows::mihomo_win::candidates;
 #[cfg(unix)]
-fn push_parsed_controllers(
-    out: &mut Vec<Controller>,
-    tcp: Option<String>,
-    unix: Option<String>,
-    secret: Option<String>,
-    fallback_secret: Option<&str>,
-) {
-    let resolved = secret.or_else(|| fallback_secret.map(str::to_owned));
+fn push_parsed_controllers(out: &mut Vec<Controller>, tcp: Option<String>, unix: Option<String>, secret: Option<String>) {
     let addr = tcp.as_deref().and_then(loopback_addr);
     match (unix, addr) {
         (Some(u), Some(a)) => {
-            out.push(Controller { transport: Transport::Unix(PathBuf::from(u)), secret: resolved.clone() });
-            out.push(Controller { transport: Transport::Tcp(a), secret: resolved });
+            out.push(Controller { transport: Transport::Unix(PathBuf::from(u)), secret: secret.clone() });
+            out.push(Controller { transport: Transport::Tcp(a), secret });
         }
-        (Some(u), None) => out.push(Controller { transport: Transport::Unix(PathBuf::from(u)), secret: resolved }),
-        (None, Some(a)) => out.push(Controller { transport: Transport::Tcp(a), secret: resolved }),
+        (Some(u), None) => out.push(Controller { transport: Transport::Unix(PathBuf::from(u)), secret }),
+        (None, Some(a)) => out.push(Controller { transport: Transport::Tcp(a), secret }),
         (None, None) => {}
     }
 }
@@ -170,23 +189,24 @@ fn candidates(cfg: &ShieldConfig) -> Vec<Controller> {
         home.join(".config/clash/config.yaml"),
     ];
     let mut out = Vec::new();
-    let mut secret_any = None;
-    let parsed: Vec<_> = yamls.iter().filter_map(|p| std::fs::read_to_string(p).ok()).map(|t| parse_controller_yaml(&t)).collect();
-    for (_, _, s) in &parsed {
-        if secret_any.is_none() {
-            secret_any.clone_from(s);
-        }
+    let mut verge_secret = None;
+    let mut parsed = Vec::new();
+    for (idx, p) in yamls.iter().enumerate() {
+        let Some(t) = crate::fs_atomic::read_bounded_string(p, 256 * 1024) else { continue };
+        let row = parse_controller_yaml(&t);
+        if idx < 2 && verge_secret.is_none() { verge_secret.clone_from(&row.2); }
+        parsed.push(row);
     }
     if crate::aegis_install::is_real_home(cfg) {
         let service_sock = PathBuf::from(format!("/var/run/clash-verge-service/users/{}/verge-mihomo.sock", current_uid()));
-        out.push(Controller { transport: Transport::Unix(service_sock), secret: secret_any.clone() });
+        out.push(Controller { transport: Transport::Unix(service_sock), secret: verge_secret });
     }
     for (tcp, unix, secret) in parsed {
-        push_parsed_controllers(&mut out, tcp, unix, secret, secret_any.as_deref());
+        push_parsed_controllers(&mut out, tcp, unix, secret);
     }
     out.retain(|c| match &c.transport {
         Transport::Unix(p) => owned_socket(p),
-        Transport::Tcp(a) => a.ip().is_loopback(),
+        Transport::Tcp(a) => a.port() > 0 && a.ip().is_loopback(),
     });
     out.dedup();
     out
@@ -199,9 +219,10 @@ pub(crate) fn verge_socket_present(cfg: &ShieldConfig) -> bool {
     { let _ = cfg; false }
 }
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
+const POSITIVE_CACHE_TTL: Duration = Duration::from_secs(60);
 
 enum DiscoveryCache {
-    Found(Controller),
+    Found(Controller, Instant, Option<(u64, u64)>),
     Missing(Instant),
 }
 
@@ -210,53 +231,83 @@ fn cache() -> &'static Mutex<Option<(PathBuf, DiscoveryCache)>> {
     C.get_or_init(|| Mutex::new(None))
 }
 
-/// First controller that answers `GET /version` (cached per home; 30s negative cache avoids repeated 800ms timeouts).
+/// Loopback TCP controller port discovered for the current process, so the 0ms gate never forwards into it.
+pub(crate) fn cached_tcp_controller_port() -> Option<u16> {
+    let g = cache().lock().ok()?;
+    match g.as_ref() {
+        Some((_, DiscoveryCache::Found(Controller { transport: Transport::Tcp(addr), .. }, at, _)))
+            if at.elapsed() < POSITIVE_CACHE_TTL => Some(addr.port()),
+        _ => None,
+    }
+}
+
+/// First controller that answers `GET /version` (cached per home; TTL + Unix socket inode verified).
 pub fn discover(cfg: &ShieldConfig) -> Option<Controller> {
     if let Ok(g) = cache().lock() {
         match g.as_ref() {
-            Some((h, DiscoveryCache::Found(c))) if h == &cfg.home_dir => return Some(c.clone()),
+            Some((h, DiscoveryCache::Found(c, at, sock_id))) if h == &cfg.home_dir && at.elapsed() < POSITIVE_CACHE_TTL => {
+                #[cfg(unix)]
+                let fresh = match &c.transport { Transport::Unix(p) => socket_identity(p) == *sock_id, _ => true };
+                #[cfg(not(unix))]
+                let fresh = { let _ = sock_id; true };
+                if fresh { return Some(c.clone()); }
+            }
             Some((h, DiscoveryCache::Missing(at))) if h == &cfg.home_dir && at.elapsed() < NEGATIVE_CACHE_TTL && !verge_socket_present(cfg) => return None,
             _ => {}
         }
     }
     let found = candidates(cfg).into_iter().find(|c| send(c, "GET", "/version", None, PROBE_TIMEOUT).map(|(s, _)| s == 200).unwrap_or(false));
     if let Ok(mut g) = cache().lock() {
-        let entry = found.as_ref().cloned().map(DiscoveryCache::Found).unwrap_or_else(|| DiscoveryCache::Missing(Instant::now()));
+        let entry = match found.as_ref() {
+            Some(c) => {
+                #[cfg(unix)]
+                let sid = match &c.transport { Transport::Unix(p) => socket_identity(p), _ => None };
+                #[cfg(not(unix))]
+                let sid = None;
+                DiscoveryCache::Found(c.clone(), Instant::now(), sid)
+            }
+            None => DiscoveryCache::Missing(Instant::now()),
+        };
         *g = Some((cfg.home_dir.clone(), entry));
     }
     found
 }
 
+fn delay_query_safe(query: &str) -> bool {
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else { return false };
+        match k {
+            "timeout" => if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) { return false; },
+            "url" => {
+                let low = v.to_ascii_lowercase();
+                if low.contains("127.0.0.1") || low.contains("localhost") || low.contains("169.254.") || low.contains("%3a%3a1") || low.contains("[::1]") || low.contains("0.0.0.0") || low.contains("10.") && low.contains("://10.") {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Whitelist: GET /version, /configs, /connections, /proxies…; PUT /proxies/<group> only.
-/// Blocks control chars, fragments, backslashes, and dot-segment path traversal.
 pub fn allowed(method: &str, path: &str) -> bool {
     if !path.starts_with('/') || path.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'#' || b == b'\\') {
         return false;
     }
-    let (p, query) = match path.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (path, None),
-    };
+    let (p, query) = match path.split_once('?') { Some((p, q)) => (p, Some(q)), None => (path, None) };
     let lower_p = p.to_ascii_lowercase();
-    // Block encoded dot-segments and backslashes; allow `%2f` only inside `/proxies/` segment names
-    // (Clash groups/nodes like `AI / Claude` percent-encode `/` as `%2F`, and dot traversal is blocked).
-    if lower_p.contains("%2e") || lower_p.contains("%5c") {
-        return false;
-    }
-    if lower_p.contains("%2f") && !p.starts_with("/proxies/") {
-        return false;
-    }
-    if p.split('/').any(|seg| seg == "." || seg == "..") {
-        return false;
-    }
+    if lower_p.contains("%2e") || lower_p.contains("%5c") { return false; }
+    if lower_p.contains("%2f") && !p.starts_with("/proxies/") { return false; }
+    if p.split('/').any(|seg| seg == "." || seg == "..") { return false; }
     match method {
-        "GET" => p == "/version" || p == "/configs" || p == "/connections" || p == "/proxies" || p.starts_with("/proxies/"),
-        "PUT" => {
-            query.is_none()
-                && p.starts_with("/proxies/")
-                && p.matches('/').count() == 2
-                && !p["/proxies/".len()..].is_empty()
+        "GET" => {
+            if let Some(q) = query {
+                if !p.starts_with("/proxies/") || !p.ends_with("/delay") || !delay_query_safe(q) { return false; }
+            }
+            p == "/version" || p == "/configs" || p == "/connections" || p == "/proxies" || p.starts_with("/proxies/")
         }
+        "PUT" => query.is_none() && p.starts_with("/proxies/") && p.matches('/').count() == 2 && !p["/proxies/".len()..].is_empty(),
         _ => false,
     }
 }
@@ -272,6 +323,9 @@ fn connect(c: &Controller, timeout: Duration) -> std::io::Result<(Box<dyn Duplex
         Transport::Unix(p) => {
             use std::os::unix::io::AsRawFd;
             let s = UnixStream::connect(p)?;
+            if !verify_unix_peer_uid(s.as_raw_fd()) {
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "controller peer uid mismatch"));
+            }
             s.set_read_timeout(Some(timeout))?;
             s.set_write_timeout(Some(timeout))?;
             let peer_pid = crate::gate_net_watch::unix_peer_pid(s.as_raw_fd());
@@ -286,56 +340,43 @@ fn connect(c: &Controller, timeout: Duration) -> std::io::Result<(Box<dyn Duplex
     }
 }
 
-struct ParsedHead {
-    status: u16,
-    header_end: usize,
-    chunked: bool,
-    content_length: Option<usize>,
-}
+struct ParsedHead { status: u16, header_end: usize, chunked: bool, content_length: Option<usize> }
 
 fn parse_head(raw: &[u8]) -> Option<ParsedHead> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&raw[..split]);
     let status = head.lines().next()?.split_whitespace().nth(1)?.parse::<u16>().ok()?;
-    let mut chunked = false;
-    let mut content_length = None;
+    let (mut chunked, mut content_length) = (false, None);
     for (k, v) in head.lines().skip(1).filter_map(|l| l.split_once(':')) {
-        if k.trim().eq_ignore_ascii_case("transfer-encoding")
-            && v.to_ascii_lowercase().contains("chunked")
-        {
+        if k.trim().eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked") {
             chunked = true;
         } else if k.trim().eq_ignore_ascii_case("content-length") {
-            content_length = v.trim().parse::<usize>().ok();
+            let vt = v.trim();
+            if vt.is_empty() || !vt.bytes().all(|b| b.is_ascii_digit()) { return None; }
+            let n = vt.parse::<usize>().ok()?;
+            if content_length.is_some_and(|prev| prev != n) { return None; }
+            content_length = Some(n);
         }
     }
-    Some(ParsedHead {
-        status,
-        header_end: split + 4,
-        chunked,
-        content_length,
-    })
+    if chunked && content_length.is_some() { return None; }
+    if matches!(status, 204 | 304) || (100..200).contains(&status) {
+        chunked = false;
+        content_length = Some(0);
+    }
+    Some(ParsedHead { status, header_end: split + 4, chunked, content_length })
 }
 
 fn decode_chunked_complete(body: &[u8]) -> Option<Vec<u8>> {
     let (mut out, mut rest) = (Vec::new(), body);
     loop {
         let line_end = rest.windows(2).position(|w| w == b"\r\n")?;
-        let size = usize::from_str_radix(
-            String::from_utf8_lossy(&rest[..line_end]).split(';').next()?.trim(),
-            16,
-        )
-        .ok()?;
+        let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..line_end]).split(';').next()?.trim(), 16).ok()?;
         rest = &rest[line_end + 2..];
         if size == 0 {
-            if rest.starts_with(b"\r\n") || rest.windows(4).any(|w| w == b"\r\n\r\n") {
-                return Some(out);
-            }
-            return None;
+            return (rest.starts_with(b"\r\n") || rest.windows(4).any(|w| w == b"\r\n\r\n")).then_some(out);
         }
         let end = size.checked_add(2)?;
-        if rest.get(size..end) != Some(b"\r\n") {
-            return None;
-        }
+        if rest.get(size..end) != Some(b"\r\n") { return None; }
         out.extend_from_slice(&rest[..size]);
         rest = &rest[end..];
     }
@@ -345,14 +386,9 @@ fn decode_chunked_complete(body: &[u8]) -> Option<Vec<u8>> {
 pub fn parse_response(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
     let head = parse_head(raw)?;
     let body = &raw[head.header_end..];
-    if head.chunked {
-        return decode_chunked_complete(body).map(|b| (head.status, b));
-    }
+    if head.chunked { return decode_chunked_complete(body).map(|b| (head.status, b)); }
     if let Some(cl) = head.content_length {
-        if body.len() < cl {
-            return None;
-        }
-        return Some((head.status, body[..cl].to_vec()));
+        return (body.len() >= cl).then(|| (head.status, body[..cl].to_vec()));
     }
     Some((head.status, body.to_vec()))
 }
@@ -361,46 +397,29 @@ fn send(c: &Controller, method: &str, path: &str, body: Option<&str>, timeout: D
     send_with_peer_pid(c, method, path, body, timeout).map(|(st, body, _)| (st, body))
 }
 
-fn send_with_peer_pid(
-    c: &Controller,
-    method: &str,
-    path: &str,
-    body: Option<&str>,
-    timeout: Duration,
-) -> Result<(u16, String, Option<u32>), String> {
-    if !allowed(method, path) {
-        return Err("不允许的控制器请求".into());
-    }
+fn send_with_peer_pid(c: &Controller, method: &str, path: &str, body: Option<&str>, timeout: Duration) -> Result<(u16, String, Option<u32>), String> {
+    if !allowed(method, path) { return Err("不允许的控制器请求".into()); }
     let (mut s, peer_pid) = connect(c, timeout).map_err(|e| format!("无法连接代理软件控制器: {}", e))?;
     let body = body.unwrap_or("");
-    let auth = c
-        .secret
-        .as_deref()
-        .map(|x| x.replace(['\r', '\n'], ""))
+    let auth = c.secret.as_deref()
+        .map(|x| x.chars().filter(|&ch| !ch.is_control()).collect::<String>())
         .filter(|x| !x.is_empty())
         .map(|x| format!("Authorization: Bearer {}\r\n", x))
         .unwrap_or_default();
     let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 16 * 1024];
-    let mut parsed_head: Option<ParsedHead> = None;
-    let mut scan_from = 0usize;
+    let (mut raw, mut buf, mut parsed_head, mut scan_from) = (Vec::new(), [0u8; 16 * 1024], None::<ParsedHead>, 0usize);
     let deadline = Instant::now() + timeout;
     loop {
-        if Instant::now() > deadline {
-            return Err("控制器响应超时".into());
-        }
+        if Instant::now() > deadline { return Err("控制器响应超时".into()); }
         match s.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 raw.extend_from_slice(&buf[..n]);
-                if raw.len() > MAX_RESPONSE {
-                    return Err("控制器响应过大".into());
-                }
+                if raw.len() > MAX_RESPONSE { return Err("控制器响应过大".into()); }
                 if parsed_head.is_none() {
                     if raw[scan_from..].windows(4).any(|w| w == b"\r\n\r\n") {
-                        parsed_head = parse_head(&raw);
+                        parsed_head = Some(parse_head(&raw).ok_or_else(|| "控制器响应头无效".to_string())?);
                     } else {
                         scan_from = raw.len().saturating_sub(3);
                     }
@@ -428,75 +447,48 @@ fn send_with_peer_pid(
 }
 
 #[cfg(test)]
-fn complete_enough(raw: &[u8]) -> bool {
-    parse_response(raw).is_some()
-}
+fn complete_enough(raw: &[u8]) -> bool { parse_response(raw).is_some() }
 
 /// Mode, TUN state, and active local proxy port parsed from mihomo's `GET /configs`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct MihomoRuntimeConfig {
-    pub mode: Option<String>,
-    pub tun_enabled: Option<bool>,
-    pub listen_port: Option<u16>,
-}
+pub struct MihomoRuntimeConfig { pub mode: Option<String>, pub tun_enabled: Option<bool>, pub listen_port: Option<u16> }
 
 /// Parse normalized `mode` (`global` | `rule` | `direct` | `script`), `tun.enable`, and active port from `/configs`.
 pub(crate) fn parse_runtime_config(body: &str) -> MihomoRuntimeConfig {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
-        return MihomoRuntimeConfig::default();
-    };
-    let mode = val
-        .get("mode")
-        .and_then(|m| m.as_str())
-        .map(|m| m.trim().to_ascii_lowercase())
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else { return MihomoRuntimeConfig::default(); };
+    let mode = val.get("mode").and_then(|m| m.as_str()).map(|m| m.trim().to_ascii_lowercase())
         .filter(|m| matches!(m.as_str(), "global" | "rule" | "direct" | "script"));
     let tun_enabled = val.pointer("/tun/enable").and_then(|v| v.as_bool());
-    let listen_port = ["mixed-port", "port", "socks-port"]
-        .into_iter()
+    let listen_port = ["mixed-port", "port", "socks-port"].into_iter()
         .find_map(|k| val.get(k).and_then(|v| v.as_u64()).and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0));
     MihomoRuntimeConfig { mode, tun_enabled, listen_port }
 }
 
-/// Normalize mihomo's `GET /configs` `mode` field (`global` | `rule` | `direct` | `script`).
-pub(crate) fn parse_mode_from_configs(body: &str) -> Option<String> {
-    parse_runtime_config(body).mode
-}
+pub(crate) fn parse_mode_from_configs(body: &str) -> Option<String> { parse_runtime_config(body).mode }
 
-/// Best-effort read of mihomo `mode`, `tun.enable`, and `listen_port` via the discovered local controller.
 pub fn runtime_config(cfg: &ShieldConfig) -> Option<MihomoRuntimeConfig> {
     let r = request(cfg, "GET", "/configs", None);
-    if !r.ok {
-        return None;
-    }
+    if !r.ok { return None; }
     let parsed = parse_runtime_config(&r.body);
     (parsed.mode.is_some() || parsed.tun_enabled.is_some() || parsed.listen_port.is_some()).then_some(parsed)
 }
 
-/// Fast, best-effort read of the user's mihomo routing mode (`global` / `rule` / `direct` / `script`).
-/// Skipped for non-real-home hermetic configs and capped at `PROBE_TIMEOUT` so UI queries never stall.
 pub fn current_proxy_mode(cfg: &ShieldConfig) -> Option<String> {
-    if !crate::aegis_install::is_real_home(cfg) {
-        return None;
-    }
+    if !crate::aegis_install::is_real_home(cfg) { return None; }
     let ctl = discover(cfg)?;
     let body = match send(&ctl, "GET", "/configs", None, PROBE_TIMEOUT) {
         Ok((status, body)) if (200..300).contains(&status) => body,
         _ => {
-            if let Ok(mut g) = cache().lock() {
-                *g = None; // controller restarted or moved: rediscover once
-            }
+            if let Ok(mut g) = cache().lock() { *g = None; }
             let fresh = discover(cfg)?;
             let (status, body) = send(&fresh, "GET", "/configs", None, PROBE_TIMEOUT).ok()?;
-            if !(200..300).contains(&status) {
-                return None;
-            }
+            if !(200..300).contains(&status) { return None; }
             body
         }
     };
     parse_mode_from_configs(&body)
 }
 
-/// The background radar needs group selections, not every proxy's history and candidate list.
 pub(crate) fn selected_nodes(cfg: &ShieldConfig) -> Option<BTreeMap<String, String>> {
     let response = request(cfg, "GET", "/proxies", None);
     if !response.ok { return None; }
@@ -504,30 +496,18 @@ pub(crate) fn selected_nodes(cfg: &ShieldConfig) -> Option<BTreeMap<String, Stri
 }
 
 fn parse_selected_nodes(body: &str) -> Option<BTreeMap<String, String>> {
-    #[derive(Deserialize)]
-    struct Proxy { now: Option<String> }
-    #[derive(Deserialize)]
-    struct Response { proxies: BTreeMap<String, Proxy> }
+    #[derive(Deserialize)] struct Proxy { now: Option<String> }
+    #[derive(Deserialize)] struct Response { proxies: BTreeMap<String, Proxy> }
     let response: Response = serde_json::from_str(body).ok()?;
-    Some(response.proxies.into_iter().filter_map(|(name, proxy)| {
-        proxy.now.map(|node| (name, node))
-    }).collect())
+    Some(response.proxies.into_iter().filter_map(|(name, proxy)| proxy.now.map(|node| (name, node))).collect())
 }
 
-/// The selection chain Claude actually rides: from the bound group (GLOBAL in global mode) down
-/// through nested groups. Without a known group in rule mode it is empty, so unrelated auto-select
-/// flips never cut live sessions; the exit probe still catches real drift. Mirrors
-/// `MihomoEventMonitor.routeKey` in the macOS app.
 pub fn route_chain(selections: &BTreeMap<String, String>, bound_group: Option<&str>, global_mode: bool) -> Vec<String> {
     let mut chain = Vec::new();
-    let Some(mut cur) = (if global_mode { Some("GLOBAL") } else { bound_group.filter(|g| !g.is_empty()) }) else {
-        return chain;
-    };
+    let Some(mut cur) = (if global_mode { Some("GLOBAL") } else { bound_group.filter(|g| !g.is_empty()) }) else { return chain; };
     let mut seen = std::collections::BTreeSet::new();
     while let Some(next) = selections.get(cur).filter(|n| !n.is_empty()) {
-        if !seen.insert(cur) || chain.len() >= 8 {
-            break;
-        }
+        if !seen.insert(cur) || chain.len() >= 8 { break; }
         chain.push(format!("{}={}", cur, next));
         cur = next;
     }
@@ -542,97 +522,66 @@ pub struct MihomoControlState {
     pub direct_claude_connection: bool,
 }
 
-/// Detect whether any active mihomo connection to a Claude service host is routed via `DIRECT`.
+/// Detect whether any active mihomo connection to a Claude host/SNI/IP is routed via DIRECT/PASS/COMPATIBLE.
 pub fn has_direct_claude_connection(body: &str) -> bool {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
-        return false;
-    };
-    let Some(conns) = val.get("connections").and_then(|v| v.as_array()) else {
-        return false;
-    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else { return false; };
+    let Some(conns) = val.get("connections").and_then(|v| v.as_array()) else { return false; };
     for conn in conns {
-        let host = conn
-            .pointer("/metadata/host")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if !crate::gate_policy::is_claude_service_host(host) {
-            continue;
-        }
-        let Some(chains) = conn.get("chains").and_then(|v| v.as_array()) else {
-            continue;
-        };
-        if chains
-            .iter()
-            .filter_map(|v| v.as_str())
-            .any(|hop| hop.trim().eq_ignore_ascii_case("DIRECT"))
-        {
+        let is_claude = ["/metadata/host", "/metadata/sniffHost", "/metadata/destinationIP"].iter().any(|ptr| {
+            conn.pointer(ptr).and_then(|v| v.as_str()).is_some_and(crate::gate_policy::is_claude_service_host)
+        });
+        if !is_claude { continue; }
+        let Some(chains) = conn.get("chains").and_then(|v| v.as_array()) else { continue; };
+        if chains.iter().filter_map(|v| v.as_str()).any(|hop| {
+            matches!(hop.trim().to_ascii_uppercase().as_str(), "DIRECT" | "PASS" | "COMPATIBLE")
+        }) {
             return true;
         }
     }
     false
 }
 
-/// Read mihomo mode + selected nodes (+ optional `/connections` DIRECT check and Unix peer PID)
-/// using only whitelisted local-only endpoints.
-pub fn fetch_control_state(
-    cfg: &ShieldConfig,
-    controller_override: Option<&Controller>,
-    check_connections: bool,
-) -> Option<MihomoControlState> {
+fn check_direct_connections(ctl: &Controller) -> bool {
+    match send(ctl, "GET", "/connections", None, PROBE_TIMEOUT) {
+        Ok((s, b)) if (200..300).contains(&s) => {
+            if serde_json::from_str::<serde_json::Value>(&b).is_err() { return true; }
+            has_direct_claude_connection(&b)
+        }
+        Err(ref e) if e.contains("过大") => true,
+        _ => false,
+    }
+}
+
+pub fn fetch_control_state(cfg: &ShieldConfig, controller_override: Option<&Controller>, check_connections: bool) -> Option<MihomoControlState> {
     let discovered;
     let ctl = match controller_override {
         Some(c) => c,
-        None => {
-            discovered = discover(cfg)?;
-            &discovered
-        }
+        None => { discovered = discover(cfg)?; &discovered }
     };
     let (cfg_body, peer_pid) = match send_with_peer_pid(ctl, "GET", "/configs", None, PROBE_TIMEOUT) {
         Ok((st, body, pid)) if (200..300).contains(&st) => (body, pid),
         _ => {
             if controller_override.is_none() {
-                if let Ok(mut g) = cache().lock() {
-                    *g = None;
-                }
+                if let Ok(mut g) = cache().lock() { *g = None; }
                 let fresh = discover(cfg)?;
                 let (st, body, fresh_pid) = send_with_peer_pid(&fresh, "GET", "/configs", None, PROBE_TIMEOUT).ok()?;
-                if !(200..300).contains(&st) {
-                    return None;
-                }
-                let selections = send(&fresh, "GET", "/proxies", None, PROBE_TIMEOUT)
-                    .ok()
-                    .filter(|(s, _)| (200..300).contains(s))
-                    .and_then(|(_, b)| parse_selected_nodes(&b))?;
-                let direct_claude_connection = check_connections
-                    && send(&fresh, "GET", "/connections", None, PROBE_TIMEOUT)
-                        .ok()
-                        .filter(|(s, _)| (200..300).contains(s))
-                        .is_some_and(|(_, b)| has_direct_claude_connection(&b));
+                if !(200..300).contains(&st) { return None; }
+                let selections = send(&fresh, "GET", "/proxies", None, PROBE_TIMEOUT).ok()
+                    .filter(|(s, _)| (200..300).contains(s)).and_then(|(_, b)| parse_selected_nodes(&b))?;
                 return Some(MihomoControlState {
-                    mode: parse_mode_from_configs(&body)?,
-                    selections,
-                    peer_pid: fresh_pid,
-                    direct_claude_connection,
+                    mode: parse_mode_from_configs(&body)?, selections, peer_pid: fresh_pid,
+                    direct_claude_connection: check_connections && check_direct_connections(&fresh),
                 });
             }
             return None;
         }
     };
     let mode = parse_mode_from_configs(&cfg_body)?;
-    let selections = send(ctl, "GET", "/proxies", None, PROBE_TIMEOUT)
-        .ok()
-        .filter(|(s, _)| (200..300).contains(s))
-        .and_then(|(_, b)| parse_selected_nodes(&b))?;
-    let direct_claude_connection = check_connections
-        && send(ctl, "GET", "/connections", None, PROBE_TIMEOUT)
-            .ok()
-            .filter(|(s, _)| (200..300).contains(s))
-            .is_some_and(|(_, b)| has_direct_claude_connection(&b));
+    let selections = send(ctl, "GET", "/proxies", None, PROBE_TIMEOUT).ok()
+        .filter(|(s, _)| (200..300).contains(s)).and_then(|(_, b)| parse_selected_nodes(&b))?;
     Some(MihomoControlState {
-        mode,
-        selections,
-        peer_pid,
-        direct_claude_connection,
+        mode, selections, peer_pid,
+        direct_claude_connection: check_connections && check_direct_connections(ctl),
     })
 }
 
@@ -643,9 +592,7 @@ pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>)
     };
     match send(&ctl, method, path, body, IO_TIMEOUT) {
         Ok((status @ (401 | 403), old_body)) => {
-            if let Ok(mut g) = cache().lock() {
-                *g = None;
-            }
+            if let Ok(mut g) = cache().lock() { *g = None; }
             if let Some(fresh) = discover(cfg) {
                 if let Ok((s2, b2)) = send(&fresh, method, path, body, IO_TIMEOUT) {
                     return MihomoResponse { ok: (200..300).contains(&s2), status: s2, body: b2, error: None };
@@ -655,12 +602,13 @@ pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>)
         }
         Ok((status, resp_body)) => MihomoResponse { ok: (200..300).contains(&status), status, body: resp_body, error: None },
         Err(e) => {
-            if let Ok(mut g) = cache().lock() {
-                *g = None; // controller restarted / moved: rediscover once immediately
-            }
-            if let Some(fresh) = discover(cfg) {
-                if let Ok((status, resp_body)) = send(&fresh, method, path, body, IO_TIMEOUT) {
-                    return MihomoResponse { ok: (200..300).contains(&status), status, body: resp_body, error: None };
+            if let Ok(mut g) = cache().lock() { *g = None; }
+            // Never auto-replay mutating PUT requests on transport/timeout errors.
+            if method == "GET" {
+                if let Some(fresh) = discover(cfg) {
+                    if let Ok((status, resp_body)) = send(&fresh, method, path, body, IO_TIMEOUT) {
+                        return MihomoResponse { ok: (200..300).contains(&status), status, body: resp_body, error: None };
+                    }
                 }
             }
             MihomoResponse { ok: false, status: 0, body: String::new(), error: Some(e) }
@@ -793,5 +741,12 @@ mod tests {
         assert!(!has_direct_claude_connection(proxied));
         assert!(!has_direct_claude_connection(unrelated));
         assert!(!has_direct_claude_connection("not json"));
+        assert!(has_direct_claude_connection(r#"{"connections":[{"metadata":{"host":"","sniffHost":"claude.ai"},"chains":["DIRECT"]}]}"#));
+        assert!(has_direct_claude_connection(r#"{"connections":[{"metadata":{"host":"","destinationIP":"160.79.104.12"},"chains":["DIRECT"]}]}"#));
+        assert!(has_direct_claude_connection(r#"{"connections":[{"metadata":{"host":"","destinationIP":"2607:6bc0::1"},"chains":["DIRECT"]}]}"#));
+        assert_eq!(parse_response(b"HTTP/1.1 204 No Content\r\n\r\n"), Some((204, Vec::new())));
+        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n"), None);
+        assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F127.0.0.1%3A9090&timeout=3000"));
+        assert!(allowed("GET", "/proxies/US/delay?url=https%3A%2F%2Fapi.anthropic.com&timeout=3000"));
     }
 }

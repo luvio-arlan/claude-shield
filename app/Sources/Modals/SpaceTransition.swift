@@ -32,6 +32,8 @@ final class SpaceTransition: ObservableObject {
     private var quietTransitionCount = 0
     private var transitionGeneration: UInt64 = 0
     private var isFetchingProfiles = false
+    private var isAwaitingRecovery = false
+    private var recoveryTask: Task<Void, Never>?
     private var pendingMeasure: (port: Int, group: String?, node: String?, editingID: String?, completion: (SpaceExitMeasurementModel?) -> Void)?
 
     var isBusy: Bool { [.entering, .verifying, .returning].contains(phase) }
@@ -70,7 +72,17 @@ final class SpaceTransition: ObservableObject {
     }
 
     func enter(id: String, then: Then = .none) {
-        guard !isBusy, !isMeasuring, !isFetchingProfiles, let vm else { return }
+        guard !isBusy, !isMeasuring, !isFetchingProfiles, !isAwaitingRecovery, let vm else { return }
+        if let recovery = recoveryTask {
+            isAwaitingRecovery = true
+            Task { @MainActor in
+                await recovery.value
+                self.recoveryTask = nil
+                self.isAwaitingRecovery = false
+                self.enter(id: id, then: then)
+            }
+            return
+        }
         guard let store = vm.profileStore else {
             isFetchingProfiles = true
             Task.detached(priority: .userInitiated) {
@@ -280,7 +292,8 @@ final class SpaceTransition: ObservableObject {
 
     /// App quit or crashed mid-switch: return to the space we came from (fail closed meanwhile).
     private func recoverInterruptedSwitch() {
-        Task.detached(priority: .utility) {
+        recoveryTask = Task.detached(priority: .utility) {
+            defer { Task { @MainActor in SpaceTransition.shared.recoveryTask = nil } }
             guard CoreWorkerClient.shared.spaceSwitchInflight() != nil else { return }
             await MainActor.run { SpaceTransition.shared.beginQuietTransition() }
             let back = CoreWorkerClient.shared.rollbackSpaceSwitch()

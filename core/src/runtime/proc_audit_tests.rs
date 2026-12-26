@@ -230,3 +230,27 @@ fn macos_native_proc_audit_reads_self_process_without_fork() {
     assert!(!args.is_empty());
     assert!(!envp.is_empty());
 }
+
+#[test]
+fn v11_hardening_blocks_no_proxy_asn_oauth_empty_override_and_anthropic_ip_gateway() {
+    for bad in [
+        "NO_PROXY=160.79.104.0/23",
+        "NO_PROXY=160.79.104.12",
+        "NO_PROXY=2607:6bc0::/48",
+        "NO_PROXY=::/0",
+        "NO_PROXY=*.google.com",
+        "NO_PROXY=accounts.google.com",
+    ] {
+        assert!(has_dangerous_no_proxy_env(&envs(&[bad])), "expected dangerous: {bad}");
+    }
+    assert!(!has_dangerous_no_proxy_env(&envs(&["NO_PROXY=localhost,127.0.0.1,::1"])));
+    assert!(audit_proxy_env_entries(
+        &envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "https_proxy="]),
+        7897,
+    ).is_err());
+    assert!(!is_non_anthropic_gateway_url("https://160.79.104.12/v1"));
+    assert!(!is_custom_gateway_cli_env(&envs(&[
+        "ANTHROPIC_BASE_URL=https://160.79.104.12/v1",
+        "ANTHROPIC_AUTH_TOKEN=tok-fake",
+    ])));
+}

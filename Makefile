@@ -13,7 +13,7 @@ build:
 	./scripts/shield.sh build
 
 release:
-	./scripts/shield.sh release $(VERSION)
+	./scripts/shield.sh release "$(VERSION)"
 
 clean:
 	./scripts/shield.sh clean

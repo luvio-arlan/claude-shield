@@ -176,6 +176,7 @@ assemble_aegis_bundle() {
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>LSFileQuarantineEnabled</key><true/>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
@@ -238,20 +239,27 @@ signing_team_id() {
   return 0
 }
 
-# swap_app_bundle <staged.app> <destination.app> — atomic-as-possible replace (never writes over a
-# running executable in place, which would invalidate its code-signature pages).
-swap_app_bundle() {
-  local staged="$1" dest="$2" backup
-  backup="${dest%.app}.previous.$$.app"
-  if [[ -d "${dest}" ]]; then mv "${dest}" "${backup}"; fi
-  if mv "${staged}" "${dest}"; then
+# swap_app_bundle <staged.app> <destination.app> — prepare on the destination volume first so a
+# failed cross-volume copy never strands the existing app bundle, and roll back cleanly on error.
+swap_app_bundle() (
+  local staged="$1" dest="$2" prepared backup
+  prepared="$(mktemp -d "${dest}.stage.XXXXXXXX")" || return 1
+  trap 'rm -rf "${prepared}"' EXIT
+  /usr/bin/ditto "${staged}" "${prepared}/app" || return 1
+  [[ ! -L "${prepared}/app" ]] || return 1
+  backup="${dest%.app}.previous.$(basename "${prepared}").app"
+  [[ ! -e "${backup}" && ! -L "${backup}" ]] || return 1
+  if [[ -e "${dest}" || -L "${dest}" ]]; then
+    mv "${dest}" "${backup}" || return 1
+  fi
+  if [[ ! -e "${dest}" && ! -L "${dest}" ]] && mv "${prepared}/app" "${dest}"; then
     rm -rf "${backup}"
   else
-    [[ -d "${backup}" ]] && mv "${backup}" "${dest}"
+    [[ -e "${backup}" || -L "${backup}" ]] && [[ ! -e "${dest}" && ! -L "${dest}" ]] && mv "${backup}" "${dest}"
     return 1
   fi
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${dest}" >/dev/null 2>&1 || true
-}
+)
 
 # quit_process <exact process name> — the procps-style p-kill/p-grep tools fail on recent macOS (sysmond unavailable);
 # `killall` uses sysctl directly. Waits up to 3s for the process to exit.

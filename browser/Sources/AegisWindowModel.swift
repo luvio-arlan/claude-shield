@@ -113,6 +113,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     var onEmpty: (() -> Void)?
     var onChange: (() -> Void)?
     private var privateDataStore: WKWebsiteDataStore?
+    private var privateProcessPool: NSObject?
     private var closedURLs: [URL] = []
     private var cancellables: Set<AnyCancellable> = []
     private var toastTask: Task<Void, Never>?
@@ -132,18 +133,17 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
             .removeDuplicates()
             .sink { [weak self] phase in
                 guard let self else { return }
-                Task { @MainActor in
-                    switch phase {
-                    case .ready:
-                        self.tabs.forEach { $0.activatePendingIfReady(); $0.retryAfterRecovery() }
-                    case .profileChanged:
-                        // Terminal profile change: immediately tear down live WebViews so background SSE/JS stops.
-                        self.tabs.forEach { $0.tearDown() }
-                    case .paused, .reconnecting:
-                        self.tabs.forEach { $0.stop() }
-                    case .preparing, .verifying, .notConfigured:
-                        break
-                    }
+                switch phase {
+                case .ready:
+                    self.tabs.forEach { $0.resumeAfterCut(); $0.activatePendingIfReady(); $0.retryAfterRecovery() }
+                case .profileChanged:
+                    AegisDownloads.shared.cancelDownloads(for: self)
+                    self.tabs.forEach { $0.tearDown() }
+                case .paused, .reconnecting:
+                    AegisDownloads.shared.cancelDownloads(for: self)
+                    self.tabs.forEach { $0.suspendForCut() }
+                case .preparing, .verifying, .notConfigured:
+                    break
                 }
             }
             .store(in: &cancellables)
@@ -164,6 +164,14 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         if let existing = privateDataStore { return existing }
         let created = AegisEngine.shared.makePrivateDataStore()
         privateDataStore = created
+        return created
+    }
+
+    func resolvePrivateProcessPool() -> NSObject? {
+        guard isPrivate else { return nil }
+        if let existing = privateProcessPool { return existing }
+        let created = AegisEngine.shared.makePrivateProcessPool()
+        privateProcessPool = created
         return created
     }
 
@@ -259,7 +267,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func closeTab(_ tab: AegisTab) {
         guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-        if let url = tab.sessionURL {
+        if !isPrivate, let url = tab.sessionURL {
             closedURLs.append(url)
             if closedURLs.count > 30 { closedURLs.removeFirst() }
         }
@@ -371,7 +379,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     func closeOtherTabs(keeping survivor: AegisTab) {
         let others = tabs.filter { $0.id != survivor.id }
         for tab in others {
-            if let url = tab.sessionURL {
+            if !isPrivate, let url = tab.sessionURL {
                 closedURLs.append(url)
                 if closedURLs.count > 30 { closedURLs.removeFirst() }
             }
@@ -384,13 +392,23 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
 
     func copyTabURL(_ tab: AegisTab) {
         guard let url = tab.sessionURL else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        let pb = NSPasteboard.general
+        if isPrivate {
+            pb.prepareForNewContents(with: .currentHostOnly)
+            let item = NSPasteboardItem()
+            item.setString(url.absoluteString, forType: .string)
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            pb.writeObjects([item])
+        } else {
+            pb.clearContents()
+            pb.setString(url.absoluteString, forType: .string)
+        }
         presentToast(AegisStrings.current.toastCopiedPageURL)
     }
 
     func reopenClosedTab() {
-        guard let url = closedURLs.popLast() else { return }
+        guard !isPrivate, let url = closedURLs.popLast() else { return }
         openTab(url: url, userInitiated: false)
     }
 
@@ -482,6 +500,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         tabs.removeAll()
         closedURLs.removeAll()
         cancellables.removeAll()
+        privateProcessPool = nil
         if let store = privateDataStore {
             privateDataStore = nil
             store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}

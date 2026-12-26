@@ -113,6 +113,7 @@ async fn connect(host: &str, port: u16, route: &Route) -> Result<tokio::net::Tcp
             .map_err(|_| UNAVAILABLE)?;
         if let Ok(stream) = socket.connect(addr).await {
             if *route != crate::gate_net_watch::snapshot_utun_ipv4() {
+                crate::gate_policy::abort_tcp_stream(stream);
                 return Err(UNAVAILABLE.into());
             }
             let _ = stream.set_nodelay(true);

@@ -93,6 +93,15 @@ async fn reload_and_audit(home_dir: &std::path::Path, auto_kill: bool) -> (Shiel
 }
 
 pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool) -> PatrolReport {
+    let lock_path = cfg.config_dir.join("patrol.lock");
+    let _patrol_lock = tokio::task::spawn_blocking(move || {
+        let f = crate::platform::open_private_lock(&lock_path).ok()?;
+        f.lock().ok()?;
+        Some(f)
+    })
+    .await
+    .ok()
+    .flatten();
     let (mut cur_cfg, mut report) = reload_and_audit(&cfg.home_dir, auto_kill).await;
     for _ in 0..OFFLINE_RETRIES {
         if report.status != "offline" {
@@ -216,7 +225,10 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
         .unwrap_or_else(|_| audit_current(cfg.home_dir.clone()));
     let offline = network_unmeasured(&purity);
     if !offline {
-        alerts.extend(network_alerts(&purity, &cfg.expected_ip));
+        alerts.extend(network_alerts(&purity, &route_current.expected_ip));
+    }
+    if route_current.gate_enabled && !defenses.gate_running {
+        alerts.push("0ms 本地保护闸门当前未运行，进程断流保护处于未就绪状态".to_string());
     }
     if !defenses.oauth_locked {
         alerts.push("登录弹窗拦截没有就绪".to_string());
@@ -228,6 +240,10 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
         alerts.push("Claude Code 的去遥测设置没有完全生效".to_string());
     }
 
+    let switch_active = crate::space_switch::load_inflight(&route_current).is_some()
+        || crate::node_switch_exec::load_inflight(&route_current).is_some()
+        || crate::space_exit::probe_in_progress(&route_current);
+
     let desktop_unprotected = !defenses.desktop_pids.is_empty()
         && (!defenses.desktop_proxy_bound
             || !defenses.desktop_bypass_locked
@@ -237,7 +253,7 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
 
     if desktop_unprotected {
         alerts.push("发现未绑定硬代理或未封闭 Bypass/QUIC/WebRTC 的 Claude 桌面版进程！".to_string());
-        if auto_kill && stop_audited_desktop(&defenses.desktop_pids).await {
+        if auto_kill && !switch_active && stop_audited_desktop(&defenses.desktop_pids).await {
             desktop_killed = true;
             auto_healed.push("已自动急停未受保护的 Claude 桌面版进程".to_string());
         }
@@ -252,7 +268,7 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
             "发现未受代理保护的 Claude Code 终端进程: {}",
             summary
         ));
-        if auto_kill {
+        if auto_kill && !switch_active {
             let pids = defenses.unprotected_cli_pids.clone();
             let killed = tokio::task::spawn_blocking(move || crate::proc_audit::kill_live_claude_pids(&pids))
                 .await
@@ -269,7 +285,7 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
     alerts.extend(defenses.usage.findings.iter().map(|f| f.title.to_owned()));
     let ai_driven = defenses.usage.orchestrated_pids();
     if auto_kill && defenses.usage.strict && !ai_driven.is_empty() {
-        let cfg_blk = cfg.clone();
+        let cfg_blk = route_current.clone();
         let killed = tokio::task::spawn_blocking(move || crate::usage_guard::block_orchestrated(&cfg_blk, &ai_driven))
             .await
             .unwrap_or(0);
@@ -278,23 +294,27 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
         }
     }
 
-    let gate_closed = patrol_gate_was_closed(cfg.gate_enabled, &pre_defenses, &defenses);
+    let gate_closed = patrol_gate_was_closed(route_current.gate_enabled, &pre_defenses, &defenses);
+    let direct_leak_bypass = !offline
+        && !defenses.pf_guard_configured
+        && (purity.dns_leak || purity.dns_ecs_leak || purity.ipv6_leak);
     let critical_network_breach = !offline
-        && !gate_closed
-        && (has_confirmed_exit_mismatch(&purity)
-            || (!purity.region_supported && purity.country_code.len() == 2 && purity.country_code != "??")
-            || purity.dns_leak
-            || purity.dns_ecs_leak
-            || purity.ipv6_leak
-            || purity.is_tor
-            || purity.is_blacklisted);
+        && ((!gate_closed
+            && (has_confirmed_exit_mismatch(&purity)
+                || (!purity.region_supported && purity.country_code.len() == 2 && purity.country_code != "??")
+                || purity.dns_leak
+                || purity.dns_ecs_leak
+                || purity.ipv6_leak
+                || purity.is_tor
+                || purity.is_blacklisted))
+            || direct_leak_bypass);
 
-    if auto_kill && critical_network_breach && same_patrol_route(cfg, &route_current) {
+    if auto_kill && critical_network_breach && !switch_active && same_patrol_route(cfg, &route_current) {
         // Recheck after local enforcement: different proxies can share the same exit IP.
         let home_dir = cfg.home_dir.clone();
         let fresh = tokio::task::spawn_blocking(move || ShieldConfig::from_home(home_dir)).await;
         if fresh.is_ok_and(|current| same_patrol_route(cfg, &current))
-            && !crate::exit_lease::is_timestamp_revoked(cfg, observed_at) {
+            && !crate::exit_lease::is_timestamp_revoked(&route_current, observed_at) {
             if !desktop_killed && !defenses.desktop_pids.is_empty() && stop_audited_desktop(&defenses.desktop_pids).await {
                 auto_healed.push("巡检发现出口/防泄露高危异常，已自动急停 Claude 桌面版防裸连".to_string());
             }

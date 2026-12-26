@@ -102,11 +102,6 @@ final class PhoneCheckModel: ObservableObject {
         guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 12, y: 12)) else { return nil }
         return qrContext.createCGImage(output, from: output.extent)
     }
-
-    static func qrCode(for text: String) -> NSImage? {
-        guard let cg = qrCGImage(for: text) else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-    }
 }
 
 struct PhoneCheckSheet: View {

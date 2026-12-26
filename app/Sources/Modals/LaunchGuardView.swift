@@ -611,30 +611,22 @@ struct LaunchGuardView: View {
             Spacer(minLength: 8)
 
             let ready = !state.isRechecking && !state.passedAndLaunching
-            ShieldGhostButton(
-                title: "忽略风险启动",
-                icon: "exclamationmark.triangle",
-                tone: ctx.isCritical ? .danger : .warn,
-                isEnabled: ready,
-                palette: palette,
-                action: { onRecheck(true) }
-            )
-            .help("忽略本次评分和历史 IP 提示，重新核验出口。保护闸门放行后才会启动。")
-
+            if !ctx.isCritical {
+                ShieldGhostButton(
+                    title: "忽略风险启动", icon: "exclamationmark.triangle", tone: .warn,
+                    isEnabled: ready, palette: palette, action: { onRecheck(true) }
+                )
+                .help("忽略本次评分和历史 IP 提示，重新核验出口。保护闸门放行且无高危风险后才会启动。")
+            }
             if let onAdoptExit, ctx.canAdoptExit, state.revision != nil {
                 ShieldSecondaryButton(title: "采用当前出口并启动", isEnabled: ready, palette: palette, action: onAdoptExit)
                     .help("重新核验并更新当前空间绑定的出口 IP")
             } else if !ctx.gateOK || state.failure != nil {
                 ShieldSecondaryButton(title: "修改出口方式", isEnabled: ready, palette: palette, action: onEditPort)
             }
-
             ShieldPrimaryButton(
-                title: state.isRechecking ? "正在检测…" : "重新检测并启动",
-                icon: "arrow.clockwise",
-                isLoading: state.isRechecking,
-                isEnabled: ready,
-                palette: palette,
-                action: { onRecheck(false) }
+                title: state.isRechecking ? "正在检测…" : "重新检测并启动", icon: "arrow.clockwise",
+                isLoading: state.isRechecking, isEnabled: ready, palette: palette, action: { onRecheck(false) }
             )
             .help("切回已绑定节点后点击重新检测")
         }
@@ -645,9 +637,7 @@ final class LaunchGuardPanel: NSPanel {
     var onEscape: (() -> Void)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
-    override func cancelOperation(_ sender: Any?) {
-        onEscape?()
-    }
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
 }
 
 @MainActor
@@ -662,10 +652,7 @@ final class LaunchGuardWindowController {
         resizeAndCenter()
     }
 
-    func show(
-        context: LaunchGuardContext,
-        viewModel: ShieldViewModel, editPort: @escaping () -> Void
-    ) {
+    func show(context: LaunchGuardContext, viewModel: ShieldViewModel, editPort: @escaping () -> Void) {
         dismiss()
         let guardState = LaunchGuardState(context: context, revision: viewModel.launchCheckRevision)
         self.state = guardState
@@ -692,15 +679,12 @@ final class LaunchGuardWindowController {
                     st.revision = revision
                     st.context = fresh
                     st.failure = nil
-                    if let p = fresh.purity {
-                        vm.purity = p
-                        vm.onStatusChange?(vm.snapshot, p)
-                    }
+                    if let p = fresh.purity { vm.purity = p; vm.onStatusChange?(vm.snapshot, p) }
                     if fresh.allowsLaunch(ignoringWarnings: ignore) {
                         self.launch(vm, st, fresh.currentIP)
                     } else {
                         if ignore {
-                            st.failure = fresh.canAdoptExit ? "出口已变更。请选「采用当前出口并启动」或切回已绑定节点。" : "出口复核未通过：\(fresh.subtitle)"
+                            st.failure = fresh.canAdoptExit ? "出口已变更。请选「采用当前出口并启动」或切回已绑定节点。" : "高危风险无法忽略：\(fresh.subtitle)"
                         }
                         self.resizeAndCenter()
                     }
@@ -721,17 +705,34 @@ final class LaunchGuardWindowController {
                 st.isRechecking = true
                 vm.adoptCurrentExitNow { [weak self, weak vm, weak st] ok, message in
                     guard let self, let vm, let st, self.state === st else { return }
-                    st.isRechecking = false
-                    guard vm.desktopLaunchReady, vm.launchCheckRevision == (ok ? adopted : revision) else {
-                        self.invalidate(st); return
-                    }
                     guard ok else {
+                        st.isRechecking = false
                         st.failure = message ?? "暂时无法采用当前出口，请稍后重试。"
                         self.resizeAndCenter()
                         return
                     }
-                    st.revision = nil
-                    self.launch(vm, st, adopted.expectedIP)
+                    guard vm.desktopLaunchReady, vm.launchCheckRevision == adopted else {
+                        st.isRechecking = false; self.invalidate(st); return
+                    }
+                    self.recheckTask?.cancel()
+                    self.recheckTask = Task { @MainActor [weak self, weak vm, weak st] in
+                        guard let self, let vm, let st else { return }
+                        let fresh = await vm.evaluateLaunchGuardContext(ignoringWarnings: false)
+                        guard !Task.isCancelled, self.state === st else { return }
+                        st.isRechecking = false
+                        guard vm.desktopLaunchReady, vm.launchCheckRevision == adopted else { self.invalidate(st); return }
+                        st.revision = adopted
+                        st.context = fresh
+                        st.failure = nil
+                        if let p = fresh.purity { vm.purity = p; vm.onStatusChange?(vm.snapshot, p) }
+                        if fresh.allowsLaunch(ignoringWarnings: false) {
+                            st.revision = nil
+                            self.launch(vm, st, fresh.currentIP)
+                        } else {
+                            st.failure = "已采用当前出口，但安全复核未通过：\(fresh.subtitle)"
+                            self.resizeAndCenter()
+                        }
+                    }
                 }
             }
         )

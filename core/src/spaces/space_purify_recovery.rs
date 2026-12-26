@@ -13,7 +13,7 @@ pub(super) fn try_lock(cfg: &ShieldConfig) -> io::Result<Option<fs::File>> {
 
 fn read_marker(cfg: &ShieldConfig) -> io::Result<Option<PurifyInflightMarker>> {
     let path = cfg.config_dir.join(PURIFY_INFLIGHT_FILE);
-    match fs::read(path) {
+    match crate::fs_atomic::read_bounded_regular_file_io(&path, 256 * 1024) {
         Ok(raw) => Ok(Some(serde_json::from_slice(&raw)?)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -102,8 +102,18 @@ fn identical(a: &Path, b: &Path) -> io::Result<bool> {
 }
 
 fn is_cross_device_link_err(e: &io::Error) -> bool {
-    matches!(e.kind(), io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported)
-        || matches!(e.raw_os_error(), Some(18 | 17))
+    if matches!(e.kind(), io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported) {
+        return true;
+    }
+    #[cfg(windows)]
+    if e.raw_os_error() == Some(17) {
+        return true;
+    }
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(libc::EXDEV) {
+        return true;
+    }
+    false
 }
 
 fn copy_asset(src: &Path, dst: &Path, restore: bool, stats: &mut AssetStats) -> io::Result<()> {
@@ -140,8 +150,12 @@ fn copy_asset(src: &Path, dst: &Path, restore: bool, stats: &mut AssetStats) -> 
                 Err(e) => return Err(e),
             }
         } else {
-            fs::copy(src, dst)?;
-            fs::File::options().write(true).open(dst)?.sync_all()?;
+            // Copy through explicit FDs so read-only source files (0444) can be synced before restoring permissions.
+            let mut src_f = fs::File::open(src)?;
+            let mut dst_f = fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
+            io::copy(&mut src_f, &mut dst_f)?;
+            dst_f.sync_all()?;
+            let _ = dst_f.set_permissions(meta.permissions());
         }
         stats.bytes = stats.bytes.saturating_add(meta.len());
     } else if restore {

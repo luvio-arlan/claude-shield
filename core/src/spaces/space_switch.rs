@@ -221,7 +221,7 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
     };
     let from = profile(&store, &store.active_profile_id).unwrap_or_else(|| target.clone());
     let names = (from.name.as_str(), target.name.as_str());
-    if crate::space_exit::probe_in_progress(cfg) || load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
+    if crate::space_exit::probe_in_progress_locked(cfg) || load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
         return outcome(cfg, false, "failed", "上一次切换还没完成，请稍等几秒再试".into(), names, (None, None));
     }
     let path = cfg.config_dir.join(INFLIGHT_FILE);
@@ -355,7 +355,10 @@ pub fn verify(cfg: &ShieldConfig) -> SpaceSwitchOutcome {
     let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
     if fresh.gate_enabled {
         if let Err(e) = send_gate_control(&fresh, "open_switch", Some(PAUSE_REASON)) {
-            return outcome(cfg, false, "failed", format!("出口核验通过，但恢复 0ms 闸门失败：{}", e), names, (Some(target.expected_ip.clone()), observed));
+            let st = crate::gate_ipc::query_gate_status_brief(&fresh);
+            if !(st.running && st.mode == "open") {
+                return outcome(cfg, false, "failed", format!("出口核验通过，但恢复 0ms 闸门失败：{}", e), names, (Some(target.expected_ip.clone()), observed));
+            }
         }
     }
     clear_inflight(cfg);

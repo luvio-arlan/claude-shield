@@ -1,5 +1,7 @@
 import Cocoa
+import Darwin
 
+signal(SIGPIPE, SIG_IGN)
 unsetenv("TZ")
 NSTimeZone.resetSystemTimeZone()
 

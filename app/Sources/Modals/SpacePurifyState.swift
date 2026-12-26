@@ -144,13 +144,17 @@ final class SpacePurifyState: ObservableObject {
         }
     }
 
+    private static var isGlobalPurifyInFlight = false
+
     func executePurify(vm: ShieldViewModel, reduceMotion: Bool, autoAdvanceToNextStage: Bool = false) {
-        guard !isExecuting else { return }
+        guard !isExecuting, !Self.isGlobalPurifyInFlight, !vm.isMutatingProfile else { return }
         let pid = targetProfile?.id ?? scanReport?.profile_id
         let keepCLI = preserveCLIAssets
         let keepBookmarks = preserveAegisBookmarks
 
         choreographyTask?.cancel()
+        Self.isGlobalPurifyInFlight = true
+        vm.isMutatingProfile = true
         isExecuting = true
         errorMessage = nil
         executionReport = nil
@@ -167,6 +171,8 @@ final class SpacePurifyState: ObservableObject {
                 )
             }.value
 
+            Self.isGlobalPurifyInFlight = false
+            vm.isMutatingProfile = false
             SpaceTransition.shared.endExternalQuietTransition()
             if let report {
                 // Always refresh profiles/radar immediately after Core rotated store_uuid, even if the sheet closes mid-animation.
@@ -274,12 +280,14 @@ final class SpacePurifyState: ObservableObject {
     }
 
     func applyRotatedExit(vm: ShieldViewModel) {
-        guard !exitApplied, !isApplyingExit else { return }
+        guard !exitApplied, !isApplyingExit, !vm.isMutatingProfile, !vm.spaceTransitionActive else { return }
         let prof = targetProfile ?? vm.profileStore?.activeProfile
         guard let prof, let m = measuredExit, m.ok, !m.exit_ip.isEmpty,
               let measuredTarget, measuredTarget.group == selectedGroup, measuredTarget.node == selectedNode,
               SpaceExitMeasurementModel.verifiedPort(measuredTarget.port, vpn: prof.proxy_port == 0, excluding: vm.gateStatus?.gate_port) == m.proxy_port else { return }
         isApplyingExit = true
+        vm.isMutatingProfile = true
+        SpaceTransition.shared.beginExternalQuietTransition()
         let tz = m.detected_tz.isEmpty ? prof.target_tz : m.detected_tz
         let binding: (group: String, node: String)? = {
             if let g = selectedGroup, let n = selectedNode, !g.isEmpty, !n.isEmpty {
@@ -337,6 +345,8 @@ final class SpacePurifyState: ObservableObject {
             let switchedOK = nodeSwitchOK
             await MainActor.run {
                 self.isApplyingExit = false
+                vm.isMutatingProfile = false
+                SpaceTransition.shared.endExternalQuietTransition()
                 if let outcome, outcome.ok {
                     vm.profileStore = outcome.store
                     if let updated = outcome.store.profiles.first(where: { $0.id == id }) {

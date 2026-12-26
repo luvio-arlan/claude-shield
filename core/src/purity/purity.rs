@@ -179,25 +179,44 @@ async fn probe_ipv6_ipify(client: &Client) -> Option<String> {
     }
 }
 
+async fn probe_ipv6_with_client(client: &Client) -> Option<String> {
+    let (cf_ip, ipify_ip) = tokio::join!(probe_ipv6_cf(client), probe_ipv6_ipify(client));
+    cf_ip.or(ipify_ip)
+}
+
 async fn probe_ipv6_leak(vpn: bool) -> (bool, Option<String>) {
-    let built = if vpn {
-        let Ok(name) = crate::vpn::interface() else { return (false, None) };
+    // Always test the system default IPv6 path (physical NIC / en0): an IPv4-only utun can hide an active ISP IPv6 leak.
+    let direct_fut = async {
+        match build_direct_v6_client(2) {
+            Ok(c) => probe_ipv6_with_client(&c).await,
+            Err(_) => None,
+        }
+    };
+    if !vpn {
+        return match direct_fut.await {
+            Some(ip) => (true, Some(ip)),
+            None => (false, None),
+        };
+    }
+    let utun_fut = async {
+        let Ok(name) = crate::vpn::interface() else { return None };
         #[cfg(target_os = "macos")]
         let builder = Client::builder().no_proxy().interface(&name);
         #[cfg(not(target_os = "macos"))]
         let builder = { let _ = name; Client::builder().no_proxy() };
-        builder.local_address(std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED))
-            .redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(2)).build()
-    } else { build_direct_v6_client(2) };
-    let client = match built {
-        Ok(c) => c,
-        Err(_) => return (false, None),
+        let Ok(c) = builder
+            .local_address(std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED))
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(2))
+            .build()
+        else { return None };
+        probe_ipv6_with_client(&c).await
     };
-    let (cf_ip, ipify_ip) = tokio::join!(probe_ipv6_cf(&client), probe_ipv6_ipify(&client));
-    if let Some(ip) = cf_ip.or(ipify_ip) {
-        return (true, Some(ip));
+    let (direct_ip, utun_ip) = tokio::join!(direct_fut, utun_fut);
+    match direct_ip.or(utun_ip) {
+        Some(ip) => (true, Some(ip)),
+        None => (false, None),
     }
-    (false, None)
 }
 
 /// 6-source Threat Intelligence & Environment Leak Audit:

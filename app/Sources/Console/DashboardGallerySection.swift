@@ -581,7 +581,7 @@ private final class GalleryArrowKeyMonitor: ObservableObject {
 
     func start(onStep: @escaping (Int) -> Void) {
         self.onStep = onStep
-        guard token == nil, !ShieldSnapshot.isRendering else { return }
+        guard token == nil else { return }
         token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, !self.isBlocked else { return event }
             guard let win = event.window, win is ShieldDashboardWindow, win.isKeyWindow else { return event }

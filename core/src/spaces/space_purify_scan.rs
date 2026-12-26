@@ -77,6 +77,7 @@ pub fn keychain_services_for_profile(cfg: &ShieldConfig, profile: &IdentityProfi
             ("Claude Code-credentials".to_string(), "Claude Code 终端登录凭据".to_string()),
             ("Claude Code-write-check".to_string(), "Claude Code 钥匙串写入探针".to_string()),
             ("Claude Safe Storage".to_string(), "Claude 桌面版加密存储密钥".to_string()),
+            ("Claude-3p Safe Storage".to_string(), "Claude-3p 历史桌面加密密钥".to_string()),
         ]
     } else {
         let cli_dir = cli_dir_for_profile(cfg, profile);
@@ -102,11 +103,7 @@ pub fn scan_space_traces(cfg: &ShieldConfig, profile_id: Option<&str>) -> Purify
     let keychain_cat = scan_keychain_category(cfg, &profile);
 
     let categories = vec![aegis_cat, desktop_cat, cli_cat, keychain_cat];
-    let env_warnings = if profile.is_primary {
-        scan_shell_env_warnings(&cfg.home_dir)
-    } else {
-        Vec::new()
-    };
+    let env_warnings = scan_shell_env_warnings(&cfg.home_dir);
 
     let tier1_items: u32 = categories.iter().map(|c| c.tier1_count).sum();
     let tier2_items: u32 = categories.iter().map(|c| c.tier2_count).sum();
@@ -235,6 +232,29 @@ fn scan_aegis_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (Purify
         }
     }
 
+    if profile.is_primary {
+        let mut aux_bytes = 0u64;
+        let mut aux_count = 0u32;
+        #[cfg(unix)]
+        for p in aegis_aux_paths(&cfg.home_dir) {
+            let (b, c) = measure_path_stats(&p);
+            if c > 0 {
+                aux_bytes = aux_bytes.saturating_add(b);
+                aux_count = aux_count.saturating_add(1);
+            }
+        }
+        if aux_count > 0 {
+            items.push(PurifyItem {
+                id: "aegis_aux_caches".to_string(),
+                label: format!("Aegis 系统级缓存与状态目录（{} 处）", aux_count),
+                tier: 2,
+                bytes: aux_bytes,
+                count: aux_count,
+                kind: "aegis".to_string(),
+            });
+        }
+    }
+
     let summary = if items.is_empty() {
         format!("当前容器 {} 未发现持久化登录痕迹", short_uuid(&profile.store_uuid))
     } else {
@@ -243,10 +263,22 @@ fn scan_aegis_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (Purify
     (build_category("aegis", "Aegis 浏览器容器", summary, items), bookmark_count)
 }
 
+#[cfg(unix)] pub fn aegis_aux_paths(home: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for rel in [
+        "Library/Caches/com.local.claude.shield.aegis",
+        "Library/HTTPStorages/com.local.claude.shield.aegis",
+        "Library/Saved Application State/com.local.claude.shield.aegis.savedState",
+        "Library/Preferences/com.local.claude.shield.aegis.plist",
+    ] {
+        let p = home.join(rel);
+        if fs::symlink_metadata(&p).is_ok() { found.push(p); }
+    }
+    found
+}
+
 #[cfg(unix)] pub fn find_aegis_webkit_store_dir(home: &Path, store_uuid: &str) -> Option<PathBuf> {
     let webkit_root = home.join("Library/WebKit").join(AEGIS_BUNDLE_ID);
-    // macOS 14+/15+ WebKit stores custom WKWebsiteDataStore(forIdentifier:) under `WebsiteDataStore/<uuid>`,
-    // while older builds used `WebsiteData/DataStores/<uuid>`. Check both.
     for rel in ["WebsiteDataStore", "WebsiteData/DataStores"] {
         let Ok(rd) = fs::read_dir(webkit_root.join(rel)) else { continue };
         for entry in rd.flatten() {
@@ -317,18 +349,14 @@ fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Purif
         }
     }
 
-    // Primary space also owns Claude-3p, macOS system caches, ByHost plists & HTTPStorages
     if profile.is_primary {
         let mut sys_bytes = 0u64;
         let mut sys_count = 0u32;
         for path in primary_desktop_aux_paths(&cfg.home_dir) {
             let (b, c) = measure_path_stats(&path);
-            if c == 0 {
-                continue;
-            }
+            if c == 0 { continue; }
             if path.file_name().and_then(|n| n.to_str()) == Some("Claude-3p")
-                && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
-                    == Some("Application Support")
+                && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("Application Support")
             {
                 items.push(PurifyItem {
                     id: "desktop_claude_3p".to_string(),
@@ -365,23 +393,30 @@ fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Purif
 
 #[cfg(unix)] pub fn primary_desktop_aux_paths(home: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let parents = [
+    for dir in [
         home.join("Library/Caches"),
         home.join("Library/HTTPStorages"),
         home.join("Library/Preferences"),
         home.join("Library/Preferences/ByHost"),
         home.join("Library/Saved Application State"),
-    ];
-    for dir in parents {
+        home.join("Library/Cookies"),
+        home.join("Library/Containers"),
+    ] {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with(CLAUDE_DESKTOP_BUNDLE_PREFIX) {
+            if name.to_ascii_lowercase().starts_with(CLAUDE_DESKTOP_BUNDLE_PREFIX) {
                 let p = entry.path();
                 if !crate::desktop_locale::is_shield_locale_pin_only_plist(&p) {
                     found.push(p);
                 }
             }
+        }
+    }
+    if let Ok(rd) = fs::read_dir(home.join("Library/Group Containers")) {
+        for entry in rd.flatten() {
+            let low = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if low.contains(CLAUDE_DESKTOP_BUNDLE_PREFIX) { found.push(entry.path()); }
         }
     }
     for rel in [
@@ -392,14 +427,17 @@ fn scan_desktop_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> Purif
         "Library/Caches/claude-hostloop-plugins",
     ] {
         let p = home.join(rel);
-        if fs::symlink_metadata(&p).is_ok() {
-            found.push(p);
-        }
+        if fs::symlink_metadata(&p).is_ok() { found.push(p); }
     }
-    if let Ok(rd) = fs::read_dir(home.join("Library/Application Support/CrashReporter")) {
+    for (dir, require_plist) in [
+        (home.join("Library/Application Support/CrashReporter"), true),
+        (home.join("Library/Logs/DiagnosticReports"), false),
+    ] {
+        let Ok(rd) = fs::read_dir(dir) else { continue };
         for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("claude_") && name.ends_with(".plist") {
+            let low = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let is_claude = (low.starts_with("claude_") || low.starts_with("claude-")) && !low.starts_with("claudeshield");
+            if is_claude && (!require_plist || low.ends_with(".plist")) {
                 found.push(entry.path());
             }
         }
@@ -638,55 +676,37 @@ fn scan_cli_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (PurifyCa
 }
 
 fn inspect_settings_json_secret_keys(path: &Path) -> Option<u32> {
-    let raw = fs::read_to_string(path).ok()?;
+    let raw = crate::fs_atomic::read_bounded_string(path, 1024 * 1024)?;
     let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let mut hits = 0u32;
     if let Some(env_obj) = val.get("env").and_then(|v| v.as_object()) {
         for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
-            if env_obj
-                .get(key)
-                .and_then(|v| v.as_str())
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false)
-            {
+            if env_obj.get(key).and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
                 hits += 1;
             }
         }
     }
-    if val.get("apiKeyHelper").map(|v| !v.is_null()).unwrap_or(false) {
-        hits += 1;
-    }
+    if val.get("apiKeyHelper").is_some_and(|v| !v.is_null()) { hits += 1; }
     (hits > 0).then_some(hits)
 }
 
 fn inspect_claude_json_identity_keys(path: &Path) -> Option<u32> {
-    let raw = fs::read_to_string(path).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let obj = val.as_object()?;
-    let hits = CLI_JSON_IDENTITY_KEYS
-        .iter()
-        .filter(|k| obj.get(**k).map(|v| !v.is_null()).unwrap_or(false))
-        .count() as u32;
-    if hits > 0 {
-        Some(hits)
-    } else {
-        None
-    }
+    if fs::symlink_metadata(path).is_err() { return None; }
+    let Some(raw) = crate::fs_atomic::read_bounded_string(path, 2 * 1024 * 1024) else { return Some(1); };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else { return Some(1); };
+    let Some(obj) = val.as_object() else { return Some(1); };
+    let hits = CLI_JSON_IDENTITY_KEYS.iter().filter(|k| obj.get(**k).is_some_and(|v| !v.is_null())).count() as u32;
+    (hits > 0).then_some(hits)
 }
 
 #[cfg(unix)] fn scan_keychain_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> PurifyCategoryReport {
     let mut items = Vec::new();
-    // Hermetic guard: never query real macOS Keychain when tests use a synthetic temp HOME.
     if is_real_home(cfg) {
         for (service, label) in keychain_services_for_profile(cfg, profile) {
             if keychain_service_exists(&service) {
                 items.push(PurifyItem {
                     id: format!("keychain_{}", sha256_hex_prefix8(&service)),
-                    label,
-                    tier: 1,
-                    bytes: 0,
-                    count: 1,
-                    kind: "keychain".to_string(),
+                    label, tier: 1, bytes: 0, count: 1, kind: "keychain".to_string(),
                 });
             }
         }
@@ -703,58 +723,37 @@ fn inspect_claude_json_identity_keys(path: &Path) -> Option<u32> {
 #[cfg(unix)] pub(crate) fn keychain_service_exists(service: &str) -> bool {
     Command::new("/usr/bin/security")
         .args(["find-generic-password", "-s", service])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .status().map(|s| s.success()).unwrap_or(false)
 }
 
-/// Read-only static audit of shell rc files. Strictly captures ONLY (file_label, var_name, line_number)
-/// and NEVER extracts, stores, or returns the value after `=`.
+/// Read-only static audit of shell rc files. Captures ONLY (file_label, var_name, line_number) — never values.
 pub fn scan_shell_env_warnings(home: &Path) -> Vec<EnvSecretWarning> {
     #[cfg(unix)] let files = [".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".zshenv", ".config/fish/config.fish"];
     #[cfg(windows)] let files=[".zshrc",".bashrc","Documents/PowerShell/Microsoft.PowerShell_profile.ps1","Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1","Documents/PowerShell/profile.ps1","Documents/WindowsPowerShell/profile.ps1"];
     let mut warnings = Vec::new();
     for name in files {
-        let path = home.join(name);
-        let Ok(content) = fs::read_to_string(&path) else { continue };
+        let Some(content) = crate::fs_atomic::read_bounded_string(&home.join(name), 512 * 1024) else { continue };
         let is_fish = name.ends_with(".fish");
         for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
+            if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
             if is_fish {
                 let mut toks = trimmed.split_whitespace();
                 if toks.next() == Some("set") {
                     if let Some(var) = toks.find(|t| !t.starts_with('-')) {
                         if AUDITED_ENV_VARS.contains(&var) {
-                            warnings.push(EnvSecretWarning {
-                                file_label: format!("~/{}", name),
-                                var_name: var.to_string(),
-                                line_number: (idx + 1) as u32,
-                            });
+                            warnings.push(EnvSecretWarning { file_label: format!("~/{}", name), var_name: var.to_string(), line_number: (idx + 1) as u32 });
                         }
                     }
                 }
                 continue;
             }
-            let stripped = trimmed
-                .strip_prefix("export ")
-                .map(str::trim_start)
-                .unwrap_or(trimmed);
-            let Some(var_part) = stripped.split('=').next().map(str::trim) else {
-                continue;
-            };
-            #[cfg(windows)] let var_part=var_part.strip_prefix("$env:").unwrap_or(var_part);
+            let stripped = trimmed.strip_prefix("export ").map(str::trim_start).unwrap_or(trimmed);
+            let Some(var_part) = stripped.split('=').next().map(str::trim) else { continue };
+            #[cfg(windows)] let var_part = var_part.strip_prefix("$env:").unwrap_or(var_part);
             if AUDITED_ENV_VARS.contains(&var_part) && stripped.contains('=') {
-                warnings.push(EnvSecretWarning {
-                    file_label: format!("~/{}", name),
-                    var_name: var_part.to_string(),
-                    line_number: (idx + 1) as u32,
-                });
+                warnings.push(EnvSecretWarning { file_label: format!("~/{}", name), var_name: var_part.to_string(), line_number: (idx + 1) as u32 });
             }
         }
     }
@@ -765,20 +764,10 @@ fn build_category(id: &str, title: &str, summary: String, items: Vec<PurifyItem>
     let tier1_count = items.iter().filter(|i| i.tier == 1).count() as u32;
     let tier2_count = items.iter().filter(|i| i.tier == 2).count() as u32;
     let bytes = items.iter().map(|i| i.bytes).fold(0u64, u64::saturating_add);
-    PurifyCategoryReport {
-        id: id.to_string(),
-        title: title.to_string(),
-        summary,
-        tier1_count,
-        tier2_count,
-        bytes,
-        items,
-    }
+    PurifyCategoryReport { id: id.to_string(), title: title.to_string(), summary, tier1_count, tier2_count, bytes, items }
 }
 
-pub fn short_uuid(uuid: &str) -> String {
-    uuid.chars().take(8).collect()
-}
+pub fn short_uuid(uuid: &str) -> String { uuid.chars().take(8).collect() }
 
 #[cfg(test)]
 #[path = "space_purify_tests.rs"]

@@ -10,6 +10,8 @@ pub(crate) fn rows<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> impl Iterato
         .filter_map(|l| serde_json::from_slice(l).ok())
 }
 
+const MAX_JSONL_BYTES: u64 = 4 * 1024 * 1024;
+
 pub(crate) fn append<T: serde::Serialize>(
     dir: &Path,
     lock_name: &str,
@@ -21,7 +23,6 @@ pub(crate) fn append<T: serde::Serialize>(
         return Ok(());
     }
     let batch = &batch[batch.len().saturating_sub(limit)..];
-    // Serialize once, before taking the cross-process lock. Reserve a separator for torn tails.
     let mut payload = vec![b'\n'];
     for item in batch {
         serde_json::to_writer(&mut payload, item)?;
@@ -32,24 +33,29 @@ pub(crate) fn append<T: serde::Serialize>(
     lock.lock()?;
     let path = dir.join(name);
     let room = limit - batch.len();
-    let mut existing = Vec::new();
-    match fs::File::open(&path) {
-        Ok(mut file) => {
-            let len = file.metadata()?.len();
-            // Both record schemas exceed 32 bytes. For small logs only inspect the separator.
-            if len > 0 && len < room as u64 * 32 {
-                file.seek(SeekFrom::End(-1))?;
+    let mut existing = match crate::fs_atomic::read_bounded_regular_file_io(&path, MAX_JSONL_BYTES) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            // Oversized log: fall back to tail of last MAX_JSONL_BYTES while still rejecting symlinks.
+            let mut f = fs::File::open(&path)?;
+            let len = f.metadata()?.len();
+            if len > MAX_JSONL_BYTES {
+                let _ = f.seek(SeekFrom::End(-(MAX_JSONL_BYTES as i64)));
             }
-            file.read_to_end(&mut existing)?;
+            let mut tail = Vec::new();
+            f.take(MAX_JSONL_BYTES).read_to_end(&mut tail)?;
+            if let Some(nl) = tail.iter().position(|&b| b == b'\n') {
+                tail.drain(..=nl);
+            }
+            tail
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
-    }
+    };
     let separator = usize::from(existing.is_empty() || existing.ends_with(b"\n"));
     let mut start = existing.len();
     for (index, line) in existing.split_inclusive(|b| *b == b'\n').rev().enumerate() {
         if index == room {
-            // Keep the newest suffix in the same buffer, then atomically replace the full log.
             existing.drain(..start);
             existing.extend_from_slice(&payload[if room == 0 { 1 } else { separator }..]);
             return crate::fs_atomic::write_atomic(&path, &existing, 0o600);

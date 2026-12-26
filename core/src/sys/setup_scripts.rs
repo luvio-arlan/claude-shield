@@ -15,7 +15,7 @@ is_claude_oauth_arg() {
   if [[ "${u}" =~ ^https?://([^/?#]*\.)?(claude\.ai|anthropic\.com|claude\.com)(:|/|\?|#|$) ]]; then
     return 0
   fi
-  if [[ "${u}" =~ ^https?://([^/?#]*\.)?(accounts\.google\.com|accounts\.youtube\.com|appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|workos\.com)(:|/|\?) ]]; then
+  if [[ "${u}" =~ ^https?://([^/?#]*\.)?(accounts\.google\.com|appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com)(:|/|\?) ]]; then
     if [[ "${u}" == *"claude.ai"* || "${u}" == *"anthropic.com"* || "${u}" == *"claude.com"* ]]; then
       return 0
     fi
@@ -48,9 +48,7 @@ exec /usr/bin/open "$@"
 
 #[cfg(unix)] pub(crate) fn render_guard_sh(clean_ip: &str, proxy_port: u16, gate_port: u16, clean_tz: &str) -> String {
     format!(
-        r#"#!/usr/bin/env bash
-# Claude Shield Managed Wrapper
-set -euo pipefail
+        r#"# Claude Shield Managed Wrapper (safe to source in interactive shells)
 EXPECTED_IP="${{EXPECTED_IP:-$(tr -d '[:space:]' < "$HOME/.config/claude-guard/expected_ip" 2>/dev/null || echo "{ip}")}}"
 PROXY_PORT="${{PROXY_PORT:-$(tr -d '[:space:]' < "$HOME/.config/claude-guard/proxy_port" 2>/dev/null || echo "{port}")}}"
 GATE_ENABLED="$(tr -d '[:space:]' < "$HOME/.config/claude-guard/gate_enabled" 2>/dev/null || echo "1")"

@@ -33,14 +33,17 @@ struct WorkerResponse<T: Serialize> {
 
 pub(crate) fn telemetry_cache_signature(t: &TelemetryJson) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         t.expected_ip,
         t.proxy_port,
         t.target_tz,
         t.proxy.reachable,
         t.proxy.ip,
+        t.proxy.loc.as_deref().unwrap_or(""),
         t.tun.reachable,
         t.tun.ip,
+        t.claude_edge.reachable,
+        t.claude_edge.ip,
         t.claude_edge.colo.as_deref().unwrap_or(""),
         t.claude_edge.loc.as_deref().unwrap_or(""),
         t.tun.loc.as_deref().unwrap_or(""),
@@ -49,7 +52,12 @@ pub(crate) fn telemetry_cache_signature(t: &TelemetryJson) -> String {
         t.defenses.original_app_exposed,
         t.defenses.sandbox_enabled,
         t.defenses.telemetry_disabled,
+        t.defenses.cli_ready,
+        t.defenses.gate_running,
+        t.defenses.gate_mode,
+        t.defenses.pf_guard_configured,
         t.defenses.desktop_pid.as_deref().unwrap_or(""),
+        t.defenses.desktop_pids.join(","),
         t.defenses.desktop_proxy_bound,
         t.defenses.desktop_bypass_locked,
         t.defenses.desktop_quic_disabled,
@@ -94,7 +102,11 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result
     let mut buf = Vec::with_capacity(256);
     let mut oversized = false;
     loop {
-        let avail = reader.fill_buf()?;
+        let avail = match reader.fill_buf() {
+            Ok(a) => a,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
         if avail.is_empty() {
             if buf.is_empty() && !oversized {
                 return Ok(None);

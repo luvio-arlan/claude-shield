@@ -89,6 +89,7 @@ extension ShieldDashboardView {
                                     .overlay(Capsule().strokeBorder(titaniumAccent.opacity(0.32), lineWidth: 0.7))
                                 }
                                 .buttonStyle(ShieldTonalPressStyle())
+                                .disabled(vm.isReconnectingNode)
                             }
                         }
                     }
@@ -232,9 +233,9 @@ extension ShieldDashboardView {
                 }
 
                 let d = vm.snapshot.defenses
-                // Unknown exit time zone (never audited / lookup failed) is grey, never a green tick.
-                let tzKnown = vm.purity?.ip_timezone != nil
-                let tzOK = tzKnown && (vm.purity?.timezone_aligned ?? false)
+                let fp = vm.freshPurity
+                let tzKnown = fp?.ip_timezone != nil
+                let tzOK = tzKnown && (fp?.timezone_aligned ?? false)
                 LazyVGrid(columns: matrixCols, spacing: 14) {
                     DashboardDefenseTile(
                         icon: "globe.americas.fill",

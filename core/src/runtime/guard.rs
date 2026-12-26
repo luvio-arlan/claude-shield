@@ -16,26 +16,36 @@ struct CachedSettingsFlags {
     path: PathBuf,
     mtime: Option<SystemTime>,
     len: u64,
+    #[cfg(unix)]
+    ino: u64,
     sandbox_enabled: bool,
     telemetry_disabled: bool,
 }
 
 pub(crate) fn read_settings_flags_cached(settings_path: &Path) -> (bool, bool) {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     static CACHE: OnceLock<Mutex<Option<CachedSettingsFlags>>> = OnceLock::new();
-    let meta = fs::metadata(settings_path).ok();
+    let meta = fs::symlink_metadata(settings_path).ok().filter(|m| m.is_file());
     let mtime = meta.as_ref().and_then(|m| m.modified().ok());
     let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    #[cfg(unix)]
+    let ino = meta.as_ref().map(|m| m.ino()).unwrap_or(0);
 
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(guard) = cache.lock() {
         if let Some(ref entry) = *guard {
-            if entry.path == settings_path && entry.mtime == mtime && entry.len == len {
+            #[cfg(unix)]
+            let same = entry.path == settings_path && entry.mtime == mtime && entry.len == len && entry.ino == ino;
+            #[cfg(not(unix))]
+            let same = entry.path == settings_path && entry.mtime == mtime && entry.len == len;
+            if same {
                 return (entry.sandbox_enabled, entry.telemetry_disabled);
             }
         }
     }
 
-    let settings_text = fs::read_to_string(settings_path).unwrap_or_default();
+    let settings_text = crate::fs_atomic::read_bounded_string(settings_path, 512 * 1024).unwrap_or_default();
     let settings_json = serde_json::from_str::<serde_json::Value>(&settings_text).ok();
     let sandbox_enabled = settings_json
         .as_ref()
@@ -63,6 +73,8 @@ pub(crate) fn read_settings_flags_cached(settings_path: &Path) -> (bool, bool) {
             path: settings_path.to_path_buf(),
             mtime,
             len,
+            #[cfg(unix)]
+            ino,
             sandbox_enabled,
             telemetry_disabled,
         });
@@ -139,7 +151,8 @@ pub fn escape_applescript(s: &str) -> String {
 }
 
 fn is_native_versioned_claude_path(comm: &str) -> bool {
-    comm.contains("/.local/share/claude/versions/") || comm.contains("/claude/versions/")
+    let low = comm.replace('\\', "/").to_ascii_lowercase();
+    low.contains("/.local/share/claude/versions/") || low.contains("/claude/versions/")
 }
 
 fn is_npm_native_claude_binary(comm: &str) -> bool {
@@ -152,15 +165,18 @@ fn is_npm_native_claude_binary(comm: &str) -> bool {
 }
 
 fn is_shield_wrapper_token(token: &str) -> bool {
-    token.contains("claude-shield")
-        || token.contains("ClaudeShield")
-        || token.contains("claude-guard")
-        || token.contains("claude-desktop-safe")
-        || token.contains("Claude.app/")
+    let norm = token.replace('\\', "/").to_ascii_lowercase();
+    let base = norm.rsplit('/').next().unwrap_or(&norm);
+    matches!(
+        base,
+        "claude-shield-core" | "claude-shield-core.exe" | "claudeshield" | "claude-desktop-safe"
+    ) || norm.contains("/claude shield.app/")
+        || norm.contains("/claude-guard-bin/")
+        || norm.ends_with("/claude-guard.sh")
 }
 
 fn matches_claude_code_js_path(path: &str) -> bool {
-    let normalized = path.replace('\\', "/");
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
     normalized.ends_with("/@anthropic-ai/claude-code/cli.js")
         || normalized.ends_with("/@anthropic-ai/claude-code/cli.mjs")
         || normalized.ends_with("/@anthropic-ai/claude-code/cli.cjs")
@@ -180,15 +196,25 @@ fn is_claude_code_js_entrypoint(script: &str) -> bool {
     if matches_claude_code_js_path(script) {
         return true;
     }
-    // Resolve npm / Homebrew symlinks (e.g., `/opt/homebrew/bin/claude` -> `.../claude-code/cli.js`) via bounded cache.
     let base = script.rsplit(['/', '\\']).next().unwrap_or(script);
-    if base == "claude" && !is_shield_wrapper_token(script) {
+    if base.eq_ignore_ascii_case("claude") && !is_shield_wrapper_token(script) {
         use std::collections::HashMap;
-        static CANON_CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        type CacheVal = (Option<SystemTime>, u64, bool);
+        static CANON_CACHE: OnceLock<Mutex<HashMap<String, CacheVal>>> = OnceLock::new();
+        let meta = fs::symlink_metadata(script).ok();
+        let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+        #[cfg(unix)]
+        let tag = meta.as_ref().map(|m| m.ino()).unwrap_or(0);
+        #[cfg(not(unix))]
+        let tag = meta.as_ref().map(|m| m.len()).unwrap_or(0);
         let cache = CANON_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         if let Ok(g) = cache.lock() {
-            if let Some(&hit) = g.get(script) {
-                return hit;
+            if let Some(&(cmtime, ctag, hit)) = g.get(script) {
+                if cmtime == mtime && ctag == tag {
+                    return hit;
+                }
             }
         }
         let resolved = fs::canonicalize(script)
@@ -196,10 +222,8 @@ fn is_claude_code_js_entrypoint(script: &str) -> bool {
             .and_then(|p| p.to_str().map(matches_claude_code_js_path))
             .unwrap_or(false);
         if let Ok(mut g) = cache.lock() {
-            if g.len() > 32 {
-                g.clear();
-            }
-            g.insert(script.to_string(), resolved);
+            if g.len() > 32 { g.clear(); }
+            g.insert(script.to_string(), (mtime, tag, resolved));
         }
         return resolved;
     }
@@ -210,10 +234,7 @@ fn extract_js_runtime_entrypoint(args: &[String]) -> Option<(usize, &str)> {
     let mut i = 1usize;
     while i < args.len() {
         let arg = args[i].as_str();
-        if arg.is_empty() {
-            i += 1;
-            continue;
-        }
+        if arg.is_empty() { i += 1; continue; }
         if arg == "--" {
             let next = i + 1;
             return args.get(next).map(|s| (next, s.as_str()));
@@ -226,141 +247,85 @@ fn extract_js_runtime_entrypoint(args: &[String]) -> Option<(usize, &str)> {
         }
         if matches!(
             arg,
-            "-r" | "--require"
-                | "--import"
-                | "--loader"
-                | "--experimental-loader"
-                | "-C"
-                | "--conditions"
-                | "--env-file"
-                | "--env-file-if-exists"
-                | "--title"
-                | "--redirect-warnings"
-                | "--diagnostic-dir"
-                | "--heapsnapshot-signal"
-                | "--cpu-prof-dir"
-                | "--cpu-prof-name"
-                | "--heap-prof-dir"
-                | "--heap-prof-name"
-                | "--max-old-space-size"
-                | "--cwd"
-                | "--config"
-                | "-b"
-                | "--preload"
+            "-r" | "--require" | "--import" | "--loader" | "--experimental-loader" | "-C" | "--conditions"
+                | "--env-file" | "--env-file-if-exists" | "--title" | "--redirect-warnings" | "--diagnostic-dir"
+                | "--heapsnapshot-signal" | "--cpu-prof-dir" | "--cpu-prof-name" | "--heap-prof-dir"
+                | "--heap-prof-name" | "--max-old-space-size" | "--max-http-header-size" | "--inspect-port"
+                | "--openssl-config" | "--icu-data-dir" | "--tls-cipher-list" | "--cwd" | "--config" | "-b" | "--preload"
         ) {
             i += 2;
             continue;
         }
-        if arg.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        if arg == "run" && i + 1 < args.len() {
-            i += 1;
-            continue;
-        }
+        if arg.starts_with('-') { i += 1; continue; }
+        if arg == "run" && i + 1 < args.len() { i += 1; continue; }
         return Some((i, arg));
     }
     None
 }
 
+fn is_embedded_claude_binary(comm: &str) -> bool {
+    let low = comm.replace('\\', "/").to_ascii_lowercase();
+    is_native_versioned_claude_path(&low)
+        || low.contains("/claude-code/")
+        || low.contains("/claude.app/contents/")
+}
+
 pub(crate) fn is_embedded_multicall_applet_argv0(args: &[String]) -> bool {
-    let Some(raw) = args.first() else {
-        return false;
-    };
+    let Some(raw) = args.first() else { return false };
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let base = trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(trimmed)
-        .to_ascii_lowercase();
+    if trimmed.is_empty() { return false; }
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).to_ascii_lowercase();
     matches!(
         base.as_str(),
-        "rg" | "ripgrep"
-            | "ugrep"
-            | "ug"
-            | "grep"
-            | "egrep"
-            | "fgrep"
-            | "zgrep"
-            | "zegrep"
-            | "zfgrep"
-            | "bfs"
-            | "find"
-            | "fd"
+        "rg" | "ripgrep" | "ugrep" | "ug" | "grep" | "egrep" | "fgrep" | "zgrep" | "zegrep" | "zfgrep" | "bfs" | "find" | "fd"
     )
 }
 
 pub(crate) fn is_offline_claude_cli_args(cli_args: &[String]) -> bool {
-    let non_empty: Vec<&str> = cli_args
-        .iter()
-        .map(String::as_str)
-        .filter(|s| !s.is_empty())
-        .collect();
+    let non_empty: Vec<&str> = cli_args.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
     if let Some(first) = non_empty.first().copied() {
         if matches!(
             first,
-            "--ripgrep"
-                | "--chrome-native-host"
-                | "--claude-in-chrome-mcp"
-                | "--computer-use-mcp"
-                | "--bg-pty-host"
-                | "--check-against-schema"
+            "--ripgrep" | "--chrome-native-host" | "--claude-in-chrome-mcp" | "--computer-use-mcp"
+                | "--bg-pty-host" | "--check-against-schema"
         ) {
             return true;
         }
     }
     matches!(
         non_empty.as_slice(),
-        ["--version"]
-            | ["-v"]
-            | ["-V"]
-            | ["--help"]
-            | ["-h"]
-            | ["help"]
-            | [_, "--help"]
-            | [_, "-h"]
-            | ["help", _]
+        ["--version"] | ["-v"] | ["-V"] | ["--help"] | ["-h"] | ["help"] | [_, "--help"] | [_, "-h"] | ["help", _]
     )
 }
 
 pub(crate) fn is_candidate_cli_comm(comm: &str) -> bool {
-    if is_shield_wrapper_token(comm) {
-        return false;
-    }
-    let base = comm.rsplit('/').next().unwrap_or(comm);
-    matches!(base, "claude" | "node" | "bun")
+    if is_shield_wrapper_token(comm) { return false; }
+    let base = comm.rsplit('/').next().unwrap_or(comm).to_ascii_lowercase();
+    matches!(base.as_str(), "claude" | "node" | "bun")
         || is_native_versioned_claude_path(comm)
         || is_npm_native_claude_binary(comm)
 }
 
 pub(crate) fn is_genuine_claude_cli_args(comm: &str, args: &[String]) -> bool {
     if is_shield_wrapper_token(comm)
-        || args.first().map(|a| is_shield_wrapper_token(a)).unwrap_or(false)
+        || args.first().is_some_and(|a| is_shield_wrapper_token(a))
     {
         return false;
     }
-    let base = comm.rsplit('/').next().unwrap_or(comm);
+    let base = comm.rsplit('/').next().unwrap_or(comm).to_ascii_lowercase();
     let is_claude_bin = base == "claude"
         || is_native_versioned_claude_path(comm)
         || is_npm_native_claude_binary(comm);
     if is_claude_bin {
-        if is_embedded_multicall_applet_argv0(args) {
+        if is_embedded_claude_binary(comm) && is_embedded_multicall_applet_argv0(args) {
             return false;
         }
         let cli_args = args.get(1..).unwrap_or(&[]);
         return !is_offline_claude_cli_args(cli_args);
     }
-    if matches!(base, "node" | "bun") {
-        let Some((script_idx, script)) = extract_js_runtime_entrypoint(args) else {
-            return false;
-        };
-        if !is_claude_code_js_entrypoint(script) || is_shield_wrapper_token(script) {
-            return false;
-        }
+    if matches!(base.as_str(), "node" | "bun") {
+        let Some((script_idx, script)) = extract_js_runtime_entrypoint(args) else { return false };
+        if !is_claude_code_js_entrypoint(script) || is_shield_wrapper_token(script) { return false; }
         let cli_args = args.get(script_idx + 1..).unwrap_or(&[]);
         return !is_offline_claude_cli_args(cli_args);
     }
@@ -382,15 +347,31 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
         format!("{guard_bin_str}{sep}{orig_path}")
     };
 
+    // Strip all mixed-case proxy / locale variants from inherited environment before pinning canonical keys.
+    for (k, _) in std::env::vars_os() {
+        let low = k.to_string_lossy().to_ascii_lowercase();
+        if matches!(low.as_str(), "http_proxy" | "https_proxy" | "all_proxy" | "no_proxy" | "language")
+            || low.starts_with("lc_")
+        {
+            cmd.env_remove(&k);
+        }
+    }
+
     let existing_node_opts = std::env::var("NODE_OPTIONS").unwrap_or_default();
     let stripped_node_opts: Vec<&str> = existing_node_opts
         .split_whitespace()
-        .filter(|tok| !tok.starts_with("--dns-result-order="))
+        .filter(|tok| {
+            !tok.starts_with("--dns-result-order=")
+                && !tok.starts_with("--network-family-autoselection")
+                && *tok != "--no-network-family-autoselection"
+                && *tok != "--no-use-env-proxy"
+        })
         .collect();
+    let pinned_opts = "--dns-result-order=ipv4first --no-network-family-autoselection";
     let node_opts = if stripped_node_opts.is_empty() {
-        "--dns-result-order=ipv4first".to_string()
+        pinned_opts.to_string()
     } else {
-        format!("{} --dns-result-order=ipv4first", stripped_node_opts.join(" "))
+        format!("{} {pinned_opts}", stripped_node_opts.join(" "))
     };
 
     cmd.env("TZ", &cfg.target_tz)
@@ -423,7 +404,6 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
         let _ = fs::create_dir_all(cli_dir);
         cmd.env("CLAUDE_CONFIG_DIR", cli_dir);
     } else {
-        // Prevent inheriting another space's CLAUDE_CONFIG_DIR from the parent shell into primary space.
         cmd.env_remove("CLAUDE_CONFIG_DIR");
     }
 }
@@ -458,15 +438,16 @@ fn browser_env_path(cfg: &ShieldConfig, guard_bin: &Path) -> PathBuf {
     let (sandbox_enabled, telemetry_disabled) = read_settings_flags_cached(&settings_path);
 
     let gate_st = query_gate_status_brief(cfg);
-    // When the 0ms gate is enabled & running, processes bypassing it directly to upstream proxy_port
-    // MUST NOT be marked protected (otherwise they survive fail-closed drift/sleep cuts).
+    // Fail-closed: when the 0ms gate is enabled, never widen allowed_ports to upstream proxy_port (even if gate crashed).
     let allowed_ports: Vec<u16> = if cfg.gate_enabled && gate_st.running {
         let live_gate_port = if gate_st.gate_port > 0 { gate_st.gate_port } else { cfg.gate_port };
         vec![live_gate_port]
-    } else if cfg.client_proxy_port() != cfg.proxy_port {
-        vec![cfg.client_proxy_port(), cfg.proxy_port]
-    } else {
+    } else if cfg.gate_enabled {
+        if cfg.gate_port > 0 { vec![cfg.gate_port] } else { Vec::new() }
+    } else if cfg.proxy_port > 0 {
         vec![cfg.proxy_port]
+    } else {
+        Vec::new()
     };
     let procs = inspect_claude_processes_ports(&allowed_ports);
     let usage = crate::usage_guard::evaluate(cfg, &procs);
@@ -512,12 +493,8 @@ fn browser_env_path(cfg: &ShieldConfig, guard_bin: &Path) -> PathBuf {
 #[cfg(unix)] pub use crate::app_vault::hide_original_claude_app;
 
 #[cfg(unix)] fn posix_sigkill(pid: i32) -> bool {
-    if pid <= 1 || pid == std::process::id() as i32 {
-        return false;
-    }
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
+    if pid <= 1 || pid == std::process::id() as i32 { return false; }
+    extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
     const SIGKILL: i32 = 9;
     unsafe { kill(pid, SIGKILL) == 0 }
 }
@@ -526,9 +503,7 @@ fn browser_env_path(cfg: &ShieldConfig, guard_bin: &Path) -> PathBuf {
     let mut killed = 0usize;
     for pid_str in pids {
         if let Ok(pid) = pid_str.trim().parse::<i32>() {
-            if posix_sigkill(pid) {
-                killed += 1;
-            }
+            if posix_sigkill(pid) { killed += 1; }
         }
     }
     killed
@@ -536,30 +511,23 @@ fn browser_env_path(cfg: &ShieldConfig, guard_bin: &Path) -> PathBuf {
 
 pub fn kill_claude_desktop() -> usize {
     let mut pids = crate::proc_audit::find_all_claude_desktop_bundle_pids();
-    if pids.is_empty() {
-        pids = inspect_claude_processes(0).desktop_pids;
-    }
+    if pids.is_empty() { pids = inspect_claude_processes(0).desktop_pids; }
     let mut killed = kill_pids(&pids);
-    // Native sysctl follow-up sweep for any transient Electron helper spawned mid-kill (zero pkill).
     let stragglers = crate::proc_audit::find_all_claude_desktop_bundle_pids();
-    if !stragglers.is_empty() {
-        killed += kill_pids(&stragglers);
-    }
+    if !stragglers.is_empty() { killed += kill_pids(&stragglers); }
     killed
 }
 
 pub fn kill_claude_sessions(cfg: &ShieldConfig, include_cli: bool) -> KillOutcome {
-    let procs = inspect_claude_processes(cfg.client_proxy_port());
+    // Terminate Desktop first so it cannot spawn fresh CLI child processes while we sweep CLIs.
     let killed_desktop = kill_claude_desktop();
     let killed_cli = if include_cli {
+        let procs = inspect_claude_processes(cfg.client_proxy_port());
         crate::proc_audit::kill_live_claude_pids(&procs.active_cli_pids)
     } else {
         0
     };
-    KillOutcome {
-        killed_desktop,
-        killed_cli,
-    }
+    KillOutcome { killed_desktop, killed_cli }
 }
 
 #[cfg(unix)]
@@ -577,11 +545,14 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
 }
 
 /// Spawn or focus hardened Claude Desktop in-process (zero CLI subprocess fork).
-/// Caller is responsible for running gate verification unless `verified_ip` is already approved.
 #[cfg(unix)] pub fn spawn_hardened_claude_desktop(
     cfg: &ShieldConfig,
     verified_ip: Option<&str>,
 ) -> LaunchDesktopOutcome {
+    let _launch_lock = crate::platform::open_private_lock(&cfg.config_dir.join("desktop_launch.lock"))
+        .ok()
+        .and_then(|f| f.lock().ok().map(|()| f));
+
     if cfg.hide_original && !crate::app_vault::exposed_claude_app_paths(cfg).is_empty() {
         hide_original_claude_app(cfg);
     }
@@ -594,7 +565,6 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
 
     let active_prof = active_profile(cfg);
     let expected_data_dir = crate::profiles::desktop_user_data_dir(cfg, &active_prof);
-    // Validate the new space before terminating a running Desktop instance.
     if let Some(dir) = &expected_data_dir {
         let writable = fs::create_dir_all(dir).and_then(|_| {
             let probe = dir.join(format!(".launch-check-{}-{}", std::process::id(), crate::exit_lease::current_unix_ms()));
@@ -609,14 +579,7 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
     if cfg.gate_enabled {
         match ensure_gate_daemon_started(cfg).and_then(|st| st.desktop_launch_port(cfg)) {
             Ok(port) => effective_cfg.gate_port = port,
-            Err(err) => {
-                return LaunchDesktopOutcome {
-                    ok: false,
-                    already_running: false,
-                    pid: None,
-                    message: format!("启动已中止：{err}"),
-                };
-            }
+            Err(err) => return failed(format!("启动已中止：{err}")),
         }
     }
 
@@ -632,9 +595,6 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
             && defenses.desktop_quic_disabled
             && defenses.desktop_webrtc_locked
         {
-            // Never call `/usr/bin/open -a ~/.local/apps/Claude.app`: LaunchServices fails on
-            // hidden/unregistered vault bundles ("应用程序“Claude”已不能再打开。") and can
-            // cold-launch an unprotected instance without `--proxy-server`. Callers focus the PID.
             return LaunchDesktopOutcome {
                 ok: true,
                 already_running: true,
@@ -643,27 +603,44 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
             };
         }
         kill_claude_desktop();
-        std::thread::sleep(std::time::Duration::from_millis(320));
+        for _ in 0..30 {
+            if crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
-    // `--lang` does not reach Chromium's Cocoa language list (navigator.languages,
-    // window.desktopPreferredLanguages): re-verify uncached right before Desktop starts.
     let _ = ensure_desktop_locale_pin_fresh(&effective_cfg);
 
     let mut cmd = Command::new(&bin);
     cmd.args([
         &format!("--proxy-server=http://127.0.0.1:{}", effective_cfg.client_proxy_port()),
         "--proxy-bypass-list=<-loopback>",
+        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
         "--disable-quic",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-        "--disable-features=DnsOverHttps",
+        "--enforce-webrtc-ip-permission-check",
+        "--disable-features=DnsOverHttps,UseDnsHttpsSvcb,UseDnsHttpsSvcbAlpn,AsyncDns,MediaRouter,DialMediaRouteProvider,NetworkErrorLogging,Reporting,OptimizationHints",
+        "--disable-background-networking",
+        "--disable-domain-reliability",
+        "--disable-component-update",
+        "--disable-breakpad",
+        "--disable-crash-reporter",
+        "--no-pings",
+        "--dns-prefetch-disable",
         "--lang=en-US",
     ]);
-    // Every non-primary 身份空间 gets its own Desktop data folder = its own Claude login.
     if let Some(dir) = expected_data_dir {
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }
     apply_hardened_env(&mut cmd, &effective_cfg);
+    // Scrub Electron / DYLD / TLS override environment variables for Desktop isolation.
+    for key in [
+        "ELECTRON_RUN_AS_NODE", "ELECTRON_NO_ASAR", "NODE_TLS_REJECT_UNAUTHORIZED",
+        "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
+        "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+    ] {
+        cmd.env_remove(key);
+    }
 
     #[cfg(target_os = "macos")]
     let spawn_result = crate::macos_spawn::spawn_disclaimed(&cmd);
@@ -684,22 +661,14 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
                 let code = status;
                 #[cfg(not(target_os = "macos"))]
                 let code = status.code();
-                return LaunchDesktopOutcome {
-                    ok: false,
-                    already_running: false,
-                    pid: None,
-                    message: format!("Claude 桌面版异常退出 (code: {:?})", code),
-                };
+                return failed(format!("Claude 桌面版异常退出 (code: {:?})", code));
             }
             if let Some(ip) = verified_ip.filter(|ip| ip.parse::<std::net::IpAddr>().is_ok()) {
                 let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join("last_launch_ip"), format!("{ip}\n").as_bytes(), 0o600);
             }
-            // Reap the child process asynchronously on exit so ClaudeShield never leaks zombie PIDs.
             let _ = std::thread::Builder::new()
                 .name("cs-desktop-reaper".to_string())
-                .spawn(move || {
-                    let _ = child.wait();
-                });
+                .spawn(move || { let _ = child.wait(); });
             LaunchDesktopOutcome {
                 ok: true,
                 already_running: false,
@@ -707,12 +676,7 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
                 message: "已安全启动 Claude 桌面版".to_string(),
             }
         }
-        Err(e) => LaunchDesktopOutcome {
-            ok: false,
-            already_running: false,
-            pid: None,
-            message: format!("Claude 桌面版启动失败: {}", e),
-        },
+        Err(e) => failed(format!("Claude 桌面版启动失败: {}", e)),
     }
 }
 

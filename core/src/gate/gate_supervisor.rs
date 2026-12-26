@@ -103,7 +103,8 @@ pub struct MihomoBaseline {
 }
 
 fn is_direct_token(s: &str) -> bool {
-    s.trim().eq_ignore_ascii_case("direct")
+    let t = s.trim();
+    t.eq_ignore_ascii_case("direct") || t.eq_ignore_ascii_case("pass") || t.eq_ignore_ascii_case("compatible")
 }
 
 /// Selector group names that typically steer Claude / main proxy traffic in rule mode when no
@@ -115,10 +116,11 @@ fn is_primary_proxy_group(name: &str) -> bool {
         return false;
     }
     let included = [
-        "claude", "anthropic", "openai", "proxy", "proxies",
-        "节点选择", "手动切换", "选择节点", "默认代理", "代理",
+        "claude", "anthropic", "openai", "chatgpt", "aigc", "proxy", "proxies",
+        "节点选择", "手动切换", "选择节点", "默认代理", "代理", "国外", "境外", "漏网之鱼", "自动选择",
     ];
-    included.iter().any(|k| lower.contains(k))
+    let exact = ["ai", "final", "match", "fallback"];
+    exact.contains(&lower.as_str()) || included.iter().any(|k| lower.contains(k))
 }
 
 fn resolve_leaf_chain(selections: &BTreeMap<String, String>, start: &str) -> Vec<String> {

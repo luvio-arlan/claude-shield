@@ -7,87 +7,19 @@ final class AppUpdateOverlayState: ObservableObject {
     static let shared = AppUpdateOverlayState()
 
     @Published var isPresented: Bool = false
-    @Published var previewPhase: AppUpdatePhase? = nil
-
-    private var previewTask: Task<Void, Never>?
 
     private init() {}
 
     func present() {
-        stopPreview()
         withAnimation(ShieldMotion.modalEase) {
             isPresented = true
         }
     }
 
     func dismiss() {
-        stopPreview()
         withAnimation(ShieldMotion.modalEase) {
             isPresented = false
         }
-    }
-
-    func startPreview() {
-        stopPreview()
-        let nextTag = Self.previewNextTag()
-        let fallbackURL = URL(string: "https://github.com/\(AppReleaseConfig.githubRepo)/releases/latest")
-            ?? URL(fileURLWithPath: "/")
-        let previewInfo = AppUpdateInfo(
-            version: AppReleaseConfig.normalizedVersion(nextTag),
-            tagName: nextTag,
-            title: "Claude Shield \(nextTag)",
-            notesSummary: "包含最新安全防护优化与流光体验升级",
-            highlights: [
-                AppUpdateHighlight(title: "优化本地防护网关与唤醒恢复速度", detail: "缩短休眠唤醒后的网络校准等待时间"),
-                AppUpdateHighlight(title: "改进应用内自动更新与更新说明排版", detail: "分条展示核心改动，检查状态实时同步")
-            ],
-            htmlURL: fallbackURL,
-            zipDownloadURL: nil,
-            zipAssetName: nil,
-            zipSize: 0,
-            checksumURL: nil
-        )
-        previewPhase = .downloading(previewInfo, 0.12)
-        withAnimation(ShieldMotion.modalEase) {
-            isPresented = true
-        }
-
-        previewTask = Task { @MainActor [weak self] in
-            var progress = 0.12
-            while !Task.isCancelled {
-                while !Task.isCancelled && progress < 1.0 {
-                    self?.previewPhase = .downloading(previewInfo, min(1.0, progress))
-                    let step = progress < 0.55 ? 0.024 : (progress < 0.85 ? 0.018 : 0.022)
-                    progress += step
-                    try? await Task.sleep(nanoseconds: 90_000_000)
-                }
-                guard !Task.isCancelled else { break }
-                self?.previewPhase = .downloading(previewInfo, 1.0)
-                try? await Task.sleep(nanoseconds: 380_000_000)
-                guard !Task.isCancelled else { break }
-                self?.previewPhase = .installing(previewInfo, "正在校验安装包完整性...")
-                try? await Task.sleep(nanoseconds: 2_100_000_000)
-                guard !Task.isCancelled else { break }
-                self?.previewPhase = .installing(previewInfo, "正在解压新版本...")
-                try? await Task.sleep(nanoseconds: 1_400_000_000)
-                guard !Task.isCancelled else { break }
-                progress = 0.12
-            }
-        }
-    }
-
-    func stopPreview() {
-        previewTask?.cancel()
-        previewTask = nil
-        previewPhase = nil
-    }
-
-    private static func previewNextTag() -> String {
-        let parts = AppReleaseConfig.normalizedVersion(AppReleaseConfig.currentVersion)
-            .split(separator: ".")
-            .compactMap { Int($0) }
-        guard parts.count >= 3 else { return "v5.0.9" }
-        return "v\(parts[0]).\(parts[1]).\(parts[2] + 1)"
     }
 }
 
@@ -102,11 +34,7 @@ struct AppUpdateView: View {
     @StateObject private var linkHover = ShieldLocal(false)
     @StateObject private var bgBtnHover = ShieldLocal(false)
 
-    private var effectivePhase: AppUpdatePhase {
-        overlay.previewPhase ?? vm.updatePhase
-    }
-
-    private var isPreview: Bool { overlay.previewPhase != nil }
+    private var effectivePhase: AppUpdatePhase { vm.updatePhase }
 
     private var isBusyFlow: Bool {
         switch effectivePhase {
@@ -194,10 +122,7 @@ struct AppUpdateView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { entered.value = true }
-        .onDisappear {
-            entered.value = false
-            if isPreview { overlay.stopPreview() }
-        }
+        .onDisappear { entered.value = false }
     }
 
     private var ambientGlowLayer: some View {
@@ -241,11 +166,8 @@ struct AppUpdateView: View {
 
     private var topActionBar: some View {
         HStack {
-            if isPreview {
-                ShieldChip(text: "更新页预览", icon: "sparkles", tone: .info, palette: palette)
-            }
             Spacer(minLength: 12)
-            if isBusyFlow && !isPreview {
+            if isBusyFlow {
                 Button(action: onDismiss) {
                     HStack(spacing: 5.5) {
                         Image(systemName: "arrow.down.right.and.arrow.up.left")
@@ -265,7 +187,7 @@ struct AppUpdateView: View {
                 .onHover { h in withAnimation(ShieldMotion.hoverEase) { bgBtnHover.value = h } }
                 .help("收起更新页面，下载与安装将在后台继续")
             } else {
-                ShieldCloseButton(size: 30, helpText: isPreview ? "退出预览" : "关闭", palette: palette, action: onDismiss)
+                ShieldCloseButton(size: 30, helpText: "关闭", palette: palette, action: onDismiss)
                     .keyboardShortcut(.cancelAction)
             }
         }

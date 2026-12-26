@@ -32,14 +32,6 @@ enum AegisSearchEngine: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    var subtitle: String {
-        switch self {
-        case .google: return "通用网页搜索 · 默认推荐"
-        case .bing: return "微软必应网页搜索"
-        case .perplexity: return "AI 联网问答与引用检索"
-        }
-    }
-
     var icon: String {
         switch self {
         case .google: return "magnifyingglass"

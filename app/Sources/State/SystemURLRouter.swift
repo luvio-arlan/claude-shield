@@ -25,25 +25,30 @@ enum SystemURLRouter {
         "com.microsoft.edgemac",
         "org.mozilla.firefox",
         "com.brave.Browser",
-    ]
-
-    private static let knownWebBrowserBundleIDs: Set<String> = Set(fallbackBrowserBundleIDs).union([
         "com.operasoftware.Opera",
         "com.vivaldi.Vivaldi",
         "app.zen-browser.zen",
         "org.chromium.Chromium",
         "com.kagi.kagimacOS",
-    ])
+    ]
+
+    private static let knownWebBrowserBundleIDs: Set<String> = Set(fallbackBrowserBundleIDs)
+
+    private static let oauthRedirectQueryKeys: Set<String> = [
+        "redirect_uri", "redirect", "redir", "continue", "return_to", "returnurl",
+        "next", "url", "callback", "target", "goto", "service", "surl", "state",
+    ]
 
     private static var previousBrowserFile: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/claude-guard/previous_default_browser")
     }
 
-    private static let embeddedURLHostRegex = try? NSRegularExpression(
-        pattern: #"https?://([a-zA-Z0-9.-]+)"#,
-        options: [.caseInsensitive]
-    )
+    private static func normalizedHost(_ raw: String?) -> String {
+        var h = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while h.hasSuffix(".") { h.removeLast() }
+        return h
+    }
 
     static func isClaudeURL(_ url: URL) -> Bool {
         isClaudeURL(url, depth: 0)
@@ -51,26 +56,27 @@ enum SystemURLRouter {
 
     private static func isClaudeURL(_ url: URL, depth: Int) -> Bool {
         guard depth <= 3,
-              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.user == nil, url.password == nil else {
             return false
         }
-        let host = (url.host ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        let host = normalizedHost(url.host)
+        guard !host.isEmpty else { return false }
         if isClaudeHost(host) {
             return true
         }
         guard isKnownOAuthIdPHost(host) else {
             return false
         }
-        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            if let items = components.queryItems {
-                for item in items {
-                    guard let rawVal = item.value, !rawVal.isEmpty else { continue }
-                    if valueTargetsClaude(rawVal, depth: depth) {
-                        return true
-                    }
-                }
-            }
-            if let frag = components.fragment, !frag.isEmpty, valueTargetsClaude(frag, depth: depth) {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.queryItems else {
+            return false
+        }
+        for item in items {
+            let key = item.name.lowercased()
+            guard oauthRedirectQueryKeys.contains(key),
+                  let rawVal = item.value, !rawVal.isEmpty else { continue }
+            if valueTargetsClaude(rawVal, depth: depth) {
                 return true
             }
         }
@@ -86,17 +92,18 @@ enum SystemURLRouter {
             }
         }
         for candidate in variants {
-            if containsEmbeddedClaudeHost(in: candidate) {
+            guard let nested = parseNestedURL(candidate),
+                  let comps = URLComponents(url: nested, resolvingAgainstBaseURL: false),
+                  let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  comps.user == nil, comps.password == nil else {
+                continue
+            }
+            let targetHost = normalizedHost(comps.host)
+            if !targetHost.isEmpty && isClaudeHost(targetHost) {
                 return true
             }
-            if let nested = parseNestedURL(candidate) {
-                if let targetHost = nested.host?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(),
-                   isClaudeHost(targetHost) {
-                    return true
-                }
-                if depth < 3 && isClaudeURL(nested, depth: depth + 1) {
-                    return true
-                }
+            if depth < 3 && isClaudeURL(nested, depth: depth + 1) {
+                return true
             }
         }
         return false
@@ -105,22 +112,7 @@ enum SystemURLRouter {
     private static func parseNestedURL(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let direct = URL(string: trimmed) { return direct }
-        let escaped = trimmed.replacingOccurrences(of: " ", with: "%20")
-        return URL(string: escaped)
-    }
-
-    private static func containsEmbeddedClaudeHost(in text: String) -> Bool {
-        guard let regex = embeddedURLHostRegex else { return false }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        for match in regex.matches(in: text, options: [], range: range) {
-            guard match.numberOfRanges > 1,
-                  let r = Range(match.range(at: 1), in: text) else { continue }
-            let host = String(text[r]).trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-            if isClaudeHost(host) {
-                return true
-            }
-        }
-        return false
+        return URL(string: trimmed.replacingOccurrences(of: " ", with: "%20"))
     }
 
     static func isClaudeHost(_ host: String) -> Bool {
@@ -132,13 +124,10 @@ enum SystemURLRouter {
 
     static func isKnownOAuthIdPHost(_ host: String) -> Bool {
         host == "accounts.google.com"
-            || host == "accounts.youtube.com"
             || host == "appleid.apple.com"
             || host == "login.microsoftonline.com"
             || host == "login.live.com"
-            || host == "auth0.com" || host.hasSuffix(".auth0.com")
-            || host == "okta.com" || host.hasSuffix(".okta.com")
-            || host == "workos.com" || host.hasSuffix(".workos.com")
+            || host == "auth.anthropic.com"
     }
 
     static func isDefaultForHTTPS() -> Bool {
@@ -163,8 +152,9 @@ enum SystemURLRouter {
             return
         }
         let dir = previousBrowserFile.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? content.write(to: previousBrowserFile, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: previousBrowserFile.path)
     }
 
     static func openDefaultBrowserSettings() {
@@ -219,6 +209,7 @@ enum SystemURLRouter {
 
     static func isHTTPURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.user == nil, url.password == nil,
               let host = url.host, !host.isEmpty else {
             return false
         }
@@ -278,8 +269,11 @@ enum SystemURLRouter {
            !systemEventBrokerBundleIDs.contains(bid) {
             return bid
         }
-        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        return front.flatMap { systemEventBrokerBundleIDs.contains($0) ? nil : $0 }
+        // Only fall back to frontmost app for Claude Desktop; never escalate arbitrary background links to Aegis.
+        if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, isClaudeDesktop(bundleID: front) {
+            return front
+        }
+        return nil
     }
 
     static func extractHTTPURLs(from pasteboard: NSPasteboard, limit: Int = 5) -> [URL] {
@@ -407,11 +401,21 @@ enum SystemURLRouter {
 
         if !claudeURLs.isEmpty {
             Task.detached(priority: .userInitiated) {
+                var anyOK = false
+                var firstErr: String?
                 for url in claudeURLs {
-                    _ = RustCoreBridge.handleOAuthURL(url.absoluteString)
+                    let outcome = RustCoreBridge.handleOAuthURL(url.absoluteString)
+                    if outcome?.ok == true {
+                        anyOK = true
+                    } else if firstErr == nil {
+                        firstErr = outcome?.message ?? "无法通过 Aegis 打开 Claude 登录链接"
+                    }
                 }
-                if let onClaudeRouted {
-                    await MainActor.run { onClaudeRouted() }
+                let routed = anyOK
+                let errMsg = firstErr
+                await MainActor.run {
+                    if routed { onClaudeRouted?() }
+                    if let errMsg, !routed { onAegisBlocked?(errMsg) }
                 }
             }
         }
@@ -421,13 +425,29 @@ enum SystemURLRouter {
         resolveDailyBrowser()?.url
     }
 
+    private static func isValidBrowserApp(_ appURL: URL, bundleID: String) -> Bool {
+        guard bundleID != shieldBundleID, bundleID != aegisBundleID,
+              bundleID.range(of: #"^[A-Za-z0-9._-]{3,128}$"#, options: .regularExpression) != nil,
+              let bundle = Bundle(url: appURL),
+              bundle.bundleIdentifier == bundleID else {
+            return false
+        }
+        if knownWebBrowserBundleIDs.contains(bundleID) { return true }
+        guard let urlTypes = bundle.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] else {
+            return false
+        }
+        return urlTypes.contains { dict in
+            let schemes = (dict["CFBundleURLSchemes"] as? [String] ?? []).map { $0.lowercased() }
+            return schemes.contains("https")
+        }
+    }
+
     private static func resolveDailyBrowser() -> (bundleID: String, url: URL)? {
         if let saved = try? String(contentsOf: previousBrowserFile, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !saved.isEmpty,
-           saved != shieldBundleID,
-           saved != aegisBundleID,
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: saved) {
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: saved),
+           isValidBrowserApp(url, bundleID: saved) {
             return (saved, url)
         }
         for bid in fallbackBrowserBundleIDs {
