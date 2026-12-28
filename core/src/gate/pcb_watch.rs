@@ -120,7 +120,7 @@ mod macos {
         None
     }
 
-    fn parse_client_from_pcblist_n(data: &[u8], client_port: u16, server_port: u16) -> Option<u32> {
+    pub(super) fn parse_client_from_pcblist_n(data: &[u8], client_port: u16, server_port: u16) -> Option<u32> {
         if client_port == 0 || server_port == 0 || data.len() < 24 {
             return None;
         }
@@ -130,6 +130,7 @@ mod macos {
         }
         let mut off = xig_len;
         let mut cur_pid: Option<u32> = None;
+        let mut ports_match = false;
         while off + 8 <= data.len() {
             let rlen = read_u32_ne(data, off)? as usize;
             let rkind = read_u32_ne(data, off + 4)?;
@@ -148,14 +149,15 @@ mod macos {
                 XSO_INPCB if rec.len() >= MIN_XINPCB_N_LEN => {
                     let fport = read_u16_be(rec, OFF_INP_FPORT).unwrap_or(0);
                     let lport = read_u16_be(rec, OFF_INP_LPORT).unwrap_or(0);
-                    if lport == client_port && fport == server_port {
-                        if let Some(pid) = cur_pid {
-                            return Some(pid);
-                        }
-                    }
+                    ports_match = lport == client_port && fport == server_port;
                 }
+                // Darwin can emit INPCB before SOCKET. Pair only within a complete TCP record.
                 XSO_TCPCB => {
+                    if ports_match && rec.len() >= MIN_XTCPCB_N_LEN {
+                        if let Some(pid) = cur_pid { return Some(pid); }
+                    }
                     cur_pid = None;
+                    ports_match = false;
                 }
                 _ => {}
             }
@@ -312,6 +314,31 @@ mod tests {
         assert_ne!(id2.socket_id, id1.socket_id, "distinct listeners must yield distinct kernel generations");
         drop(l1);
         drop(l2);
+    }
+
+    #[test]
+    fn client_pid_pairs_ports_and_owner_in_both_darwin_orders() {
+        let record = |kind: u32| {
+            let mut bytes = vec![0; 104];
+            bytes[..4].copy_from_slice(&104u32.to_ne_bytes());
+            bytes[4..8].copy_from_slice(&kind.to_ne_bytes());
+            bytes
+        };
+        let mut socket = record(1);
+        socket[68..72].copy_from_slice(&987i32.to_ne_bytes());
+        let mut ports = record(16);
+        ports[16..18].copy_from_slice(&17897u16.to_be_bytes());
+        ports[18..20].copy_from_slice(&48201u16.to_be_bytes());
+        let tcp = record(32);
+        for pair in [[&ports, &socket], [&socket, &ports]] {
+            let mut data = vec![0; 24];
+            data[..4].copy_from_slice(&24u32.to_ne_bytes());
+            for item in pair { data.extend_from_slice(item); }
+            assert_eq!(macos::parse_client_from_pcblist_n(&data, 48201, 17897), None);
+            data.extend_from_slice(&tcp);
+            assert_eq!(macos::parse_client_from_pcblist_n(&data, 48201, 17897), Some(987));
+            assert_eq!(macos::parse_client_from_pcblist_n(&data, 17897, 48201), None);
+        }
     }
 
     #[test]

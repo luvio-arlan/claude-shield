@@ -49,7 +49,6 @@ extension ShieldViewModel {
     @discardableResult
     func focusClaudeDesktop() -> Bool {
         guard let runningApp = findRunningClaudeApp() else { return false }
-
         // Yield activation and send `aevt/rapp` BEFORE closing popovers while NSApp is
         // still frontmost, so macOS 14+ cooperative activation transfers cleanly and any
         // Dock-minimized or closed Claude window deminiaturizes / reopens to the front.
@@ -233,25 +232,36 @@ extension ShieldViewModel {
             let outcome = await Task.detached(priority: .userInitiated) {
                 RustCoreBridge.launchDesktop(verifiedIP: context.currentIP, profileID: id, proxyPort: port)
             }.value
-            self.isCheckingLaunch = false
-            guard let outcome, outcome.ok else {
+            defer { self.isCheckingLaunch = false }
+            guard let outcome, outcome.ok, let pid = outcome.pid.flatMap(Int32.init(exactly:)) else {
                 failed(outcome?.message ?? "未收到启动结果，请检查桌面版状态后重试。")
                 self.refresh(force: true)
                 return
             }
-            completion?(nil)
-            self.onRequestClosePopover?()
-            guard revision == self.launchCheckRevision, self.desktopLaunchReady else { return }
-            if outcome.already_running, let app = self.findRunningClaudeApp(), Int(app.processIdentifier) == outcome.pid {
-                self.focusClaudeDesktop()
+            for _ in 0..<80 {
+                guard revision == self.launchCheckRevision, self.desktopLaunchReady else {
+                    failed("启动期间空间或网络已变化，请重新检测。")
+                    return
+                }
+                if let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+                   app.bundleIdentifier == "com.anthropic.claudefordesktop", app.isFinishedLaunching {
+                    let confirmed = await Task.detached(priority: .userInitiated) {
+                        RustCoreBridge.confirmDesktopReady(pid: pid, ip: context.currentIP, profileID: id, proxyPort: port)
+                    }.value
+                    guard confirmed, !app.isTerminated, revision == self.launchCheckRevision, self.desktopLaunchReady else {
+                        failed("无法确认桌面版的空间或防护状态，请重新检测。")
+                        return
+                    }
+                    completion?(nil)
+                    self.onRequestClosePopover?()
+                    if self.findRunningClaudeApp()?.processIdentifier == pid { self.focusClaudeDesktop() }
+                    self.showToast(outcome.message)
+                    self.refresh(force: true)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 125_000_000)
             }
-            self.showToast(outcome.message)
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard revision == self.launchCheckRevision, self.desktopLaunchReady else { return }
-            if let app = self.findRunningClaudeApp(), Int(app.processIdentifier) == outcome.pid,
-               !outcome.already_running || !app.isActive {
-                self.focusClaudeDesktop()
-            }
+            failed("未能确认 Claude 桌面版已就绪，请检查应用状态后重试。")
             self.refresh(force: true)
         }
     }

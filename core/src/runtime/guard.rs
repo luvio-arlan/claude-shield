@@ -342,8 +342,22 @@ pub(crate) fn is_genuine_claude_cli_args(comm: &str, args: &[String]) -> bool {
 
 const PINNED_NODE_OPTIONS: &str = "--dns-result-order=ipv4first --no-network-family-autoselection";
 
+#[cfg(windows)]
 pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
     apply_profile_env(cmd, cfg, &active_profile(cfg));
+}
+
+#[cfg(unix)]
+pub fn apply_cli_env(cmd: &mut Command, cfg: &ShieldConfig, expected_id: &str, local_only: bool) -> Result<(), String> {
+    let profile = if local_only {
+        let store = crate::profiles::load_profiles_strict(cfg)?;
+        store.profiles.into_iter().find(|p| p.id == store.active_profile_id).ok_or("当前空间不存在。")?
+    } else {
+        crate::profiles::verified_launch_profile(cfg, Some(&cfg.expected_ip))?.1
+    };
+    if profile.id != expected_id { return Err("核验期间身份空间已变化，请重新启动。".into()); }
+    apply_profile_env(cmd, cfg, &profile);
+    Ok(())
 }
 
 fn apply_profile_env(cmd: &mut Command, cfg: &ShieldConfig, prof: &crate::profiles::IdentityProfile) {
@@ -642,6 +656,17 @@ pub fn launch_desktop_for_space(
             return LaunchDesktopOutcome::failed(format!("无法写入当前身份空间的桌面版数据目录：{err}"));
         }
     }
+    let existing = crate::proc_audit::inspect_desktop(cfg.client_proxy_port());
+    let existing_pid = existing.desktop_pid.as_deref().and_then(|s| s.parse::<i32>().ok());
+    let matches_space = |pid| desktop_pid_matches_space(pid, expected_data_dir.as_deref(), &cfg.target_tz);
+    if !existing.desktop_pids.is_empty() && (existing.desktop_pids.len() != 1
+        || !existing_pid.is_some_and(matches_space) || !existing.desktop_proxy_bound
+        || !existing.desktop_bypass_locked || !existing.desktop_quic_disabled || !existing.desktop_webrtc_locked)
+    {
+        return LaunchDesktopOutcome::failed("已有实例不属于当前空间或未通过进程核验。请保存工作并退出 Claude 后重试。");
+    }
+    if existing_pid.is_none() { let _ = ensure_desktop_locale_pin_fresh(cfg); }
+    if !still_requested() { return LaunchDesktopOutcome::failed("启动请求已超时，请重新检测。"); }
     let mut effective_cfg = cfg.clone();
     if cfg.gate_enabled {
         match ensure_gate_open_after_verified_exit(cfg, "launch_verified").and_then(|st| st.desktop_launch_port(cfg)) {
@@ -649,31 +674,6 @@ pub fn launch_desktop_for_space(
             Err(err) => return LaunchDesktopOutcome::failed(format!("启动已中止：{err}")),
         }
     }
-
-    let defenses = crate::proc_audit::inspect_desktop(effective_cfg.client_proxy_port());
-    if let Some(ref pid_str) = defenses.desktop_pid {
-        let space_matches = pid_str
-            .parse::<i32>()
-            .map(|pid| desktop_pid_matches_space(pid, expected_data_dir.as_deref(), &cfg.target_tz))
-            .unwrap_or(false);
-        if defenses.desktop_proxy_bound && defenses.desktop_bypass_locked
-            && defenses.desktop_quic_disabled && defenses.desktop_webrtc_locked
-        {
-            if !space_matches || defenses.desktop_pids.len() != 1 {
-                return LaunchDesktopOutcome::failed("检测到其他空间或多个桌面实例。请保存工作并退出 Claude 后重试。");
-            }
-            return LaunchDesktopOutcome {
-                ok: true,
-                already_running: true,
-                pid: pid_str.parse::<u32>().ok(),
-                message: "已将受保护的 Claude 桌面版拉至前台".to_string(),
-            };
-        }
-        return LaunchDesktopOutcome::failed("已运行的 Claude 未通过进程核验。请完全退出桌面版后重新检测。");
-    }
-
-    let _ = ensure_desktop_locale_pin_fresh(&effective_cfg);
-    let cmd = desktop_command(&bin, &effective_cfg, &active_prof);
     let _profile_lock = match crate::profiles::verified_launch_profile(&effective_cfg, verified_ip) {
         Ok((lock, current)) if current == active_prof => lock,
         _ => return LaunchDesktopOutcome::failed("启动期间空间或线路已变更，请重新检测。"),
@@ -688,6 +688,17 @@ pub fn launch_desktop_for_space(
     if !still_requested() {
         return LaunchDesktopOutcome::failed("启动请求已超时，请重新检测。");
     }
+    if let Some(pid) = existing_pid {
+        if cfg.client_proxy_port() != effective_cfg.client_proxy_port() || !matches_space(pid) {
+            return LaunchDesktopOutcome::failed("运行中的桌面版或端口已变化，请重新检测。");
+        }
+        return LaunchDesktopOutcome {
+            ok: true, already_running: true, pid: Some(pid as u32),
+            message: "已确认当前空间的桌面版正在运行".into(),
+        };
+    }
+    let cmd = desktop_command(&bin, &effective_cfg, &active_prof);
+    if !still_requested() { return LaunchDesktopOutcome::failed("启动请求已超时，请重新检测。"); }
     #[cfg(target_os = "macos")]
     let spawn_result = crate::macos_spawn::spawn_disclaimed(&cmd);
     #[cfg(not(target_os = "macos"))]
@@ -716,9 +727,6 @@ pub fn launch_desktop_for_space(
                 }
                 Err(err) => return LaunchDesktopOutcome::failed(format!("无法确认 Claude 桌面版启动状态：{err}")),
                 Ok(None) => {}
-            }
-            if let Some(ip) = verified_ip.filter(|ip| ip.parse::<std::net::IpAddr>().is_ok()) {
-                let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join("last_launch_ip"), format!("{ip}\n").as_bytes(), 0o600);
             }
             let _ = std::thread::Builder::new()
                 .name("cs-desktop-reaper".to_string())

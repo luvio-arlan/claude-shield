@@ -429,10 +429,19 @@ fn validate_profile_port(cfg: &ShieldConfig, port: u16) -> Result<(), String> {
 }
 
 pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileActionOutcome {
+    upsert_if_current(cfg, input, None)
+}
+
+pub(crate) fn upsert_if_current(cfg: &ShieldConfig, input: ProfileUpsertInput, reviewed: Option<&IdentityProfile>) -> ProfileActionOutcome {
     let (_lock, mut store) = match locked_profiles(cfg) {
         Ok(locked) => locked,
         Err(message) => return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) },
     };
+    if let Some(before) = reviewed {
+        if store.active_profile_id != before.id || !store.profiles.contains(before) {
+            return ProfileActionOutcome { ok: false, message: "核验期间空间配置已变化，请重新检测。".into(), store };
+        }
+    }
     let name = input.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 40 {
         return ProfileActionOutcome {

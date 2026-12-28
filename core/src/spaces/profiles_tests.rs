@@ -38,6 +38,22 @@ mod tests {
     }
 
     #[test]
+    fn adoption_cannot_overwrite_a_different_binding_after_a_probe() {
+        let home = crate::TestTempPath(temp_home("changed-binding"));
+        let cfg = ShieldConfig::from_home(home.0.clone());
+        let mut before = active_profile(&cfg);
+        before.proxy_port = 7898;
+        let input = ProfileUpsertInput {
+            id: Some(before.id.clone()), name: before.name.clone(), color: before.color.clone(),
+            expected_ip: "192.0.2.5".into(), proxy_port: before.proxy_port, target_tz: before.target_tz.clone(),
+            mihomo_group: None, mihomo_node: None,
+        };
+        let out = upsert_if_current(&cfg, input, Some(&before));
+        assert!(!out.ok && out.message.contains("已变化"));
+        assert!(!cfg.config_dir.join("profiles.json").exists());
+    }
+
+    #[test]
     fn upgrades_existing_single_config_preserving_legacy_aegis_uuid() {
         let home = temp_home("legacy");
         let cfg_dir = home.join(".config/claude-guard");

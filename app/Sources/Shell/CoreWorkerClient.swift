@@ -258,8 +258,8 @@ final class CoreWorkerClient: @unchecked Sendable {
         return decodeFFI(space("measure", [String(port), group, node, editingID]), as: SpaceExitMeasurementModel.self)
     }
 
-    func adoptCurrentExit(profileID: String?, exit: String?) -> ProfileActionOutcomeModel? {
-        decodeFFI(space("adopt_current", [profileID, exit]), as: ProfileActionOutcomeModel.self)
+    func adoptCurrentExit(profileID: String, exit: String, port: Int) -> ProfileActionOutcomeModel? {
+        decodeFFI(space("adopt_current", [profileID, exit, String(port)]), as: ProfileActionOutcomeModel.self)
     }
 
     func fetchEvents(since ts: Int64) -> [ShieldEventModel]? {

@@ -642,7 +642,9 @@ mod macos {
             None => actual_dir.is_none(),
         };
         let tz_ok = crate::usage_guard::env_value(&envp, "TZ") == Some(expected_tz);
-        dir_ok && tz_ok
+        let expected_cli = expected_data_dir.and_then(std::path::Path::parent).map(|dir| dir.join("claude-home"));
+        let actual_cli = crate::usage_guard::env_value(&envp, "CLAUDE_CONFIG_DIR").map(std::path::Path::new);
+        dir_ok && tz_ok && actual_cli == expected_cli.as_deref()
     }
 
     /// Return all running PIDs belonging to `/Claude.app/Contents/` (case-insensitive for APFS).
@@ -661,6 +663,16 @@ mod macos {
         out
     }
 
+    pub(crate) fn has_embedded_cli_in(data_dir: &std::path::Path) -> bool {
+        let root = data_dir.join("claude-code");
+        let mut buf = [0; PROC_PIDPATHINFO_MAXSIZE];
+        list_all_pids().into_iter().any(|pid| {
+            pid > 1 && read_pid_path(pid, &mut buf).is_some_and(|path| {
+                is_embedded_cli_bundle(path) && std::path::Path::new(path).starts_with(&root)
+            })
+        })
+    }
+
     pub fn is_named_process_running(exact_name: &str) -> bool {
         let mut path_buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
         list_all_pids().into_iter().any(|pid| {
@@ -673,7 +685,7 @@ mod macos {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{inspect_desktop, is_named_process_running, read_raw_procargs2};
+pub(crate) use macos::{has_embedded_cli_in, inspect_desktop, is_named_process_running, read_raw_procargs2};
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn inspect_desktop(port: u16) -> ClaudeProcessInspection { inspect_claude_processes(port) }
 #[cfg(target_os = "macos")]

@@ -145,6 +145,13 @@ enum RustCoreBridge {
         return CoreWorkerClient.shared.launchDesktop(verifiedIP: verifiedIP, profileID: profileID, proxyPort: upstream)
     }
 
+    static func confirmDesktopReady(pid: Int32, ip: String, profileID: String, proxyPort: Int) -> Bool {
+        guard let port = UInt16(exactly: proxyPort) else { return false }
+        return ip.withCString { address in
+            profileID.withCString { id in claude_shield_desktop_ready(pid, address, id, port) }
+        }
+    }
+
     static func killClaude(includeCLI: Bool) -> KillOutcomeModel? {
         CoreWorkerClient.shared.killClaude(includeCLI: includeCLI)
     }
@@ -366,8 +373,8 @@ enum RustCoreBridge {
         CoreWorkerClient.shared.fetchProfiles()
     }
 
-    static func adoptCurrentExit(profileID: String?, exit: String?) -> ProfileActionOutcomeModel? {
-        CoreWorkerClient.shared.adoptCurrentExit(profileID: profileID, exit: exit)
+    static func adoptCurrentExit(profileID: String, exit: String, port: Int) -> ProfileActionOutcomeModel? {
+        CoreWorkerClient.shared.adoptCurrentExit(profileID: profileID, exit: exit, port: port)
     }
 
     static func upsertProfile(

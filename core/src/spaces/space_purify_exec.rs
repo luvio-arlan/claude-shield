@@ -145,6 +145,12 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
     } else {
         0
     };
+    #[cfg(target_os = "macos")]
+    if is_real_home(cfg) && crate::proc_audit::has_embedded_cli_in(&crate::space_purify_scan::desktop_dir_for_profile(cfg, &profile)) {
+        if gate_paused { let _ = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON)); }
+        let _ = clear_inflight(cfg);
+        return preflight_failure(&profile.id, &profile.name, "processes", "空间内仍有后台任务，请退出后重试。".into(), steps);
+    }
     steps.push(PurifyStepResult {
         id: "processes".to_string(),
         title: "请出旧会话进程".to_string(),

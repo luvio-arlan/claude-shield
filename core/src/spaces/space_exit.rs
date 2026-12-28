@@ -566,18 +566,18 @@ fn adopt_checked(cfg: &ShieldConfig, expected_id: Option<&str>, expected_exit: O
     };
     let target_tz = tz_opt.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| current.target_tz.clone());
     remember_measured(&new_ip);
-    let mut out = crate::profiles::upsert_profile(
+    let mut out = crate::profiles::upsert_if_current(
         cfg,
         crate::profiles::ProfileUpsertInput {
-            id: Some(current.id),
-            name: current.name,
-            color: current.color,
+            id: Some(current.id.clone()),
+            name: current.name.clone(),
+            color: current.color.clone(),
             expected_ip: new_ip.clone(),
             proxy_port: effective_port,
             target_tz,
             mihomo_group,
             mihomo_node,
-        },
+        }, Some(&current),
     );
     if out.ok {
         let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
@@ -612,6 +612,11 @@ pub fn dispatch(cfg: &ShieldConfig, action: &str, args: [Option<&str>; 4]) -> Op
                 },
             };
             serde_json::to_string(&measure(cfg, args[3], port, args[1], args[2])).ok()
+        }
+        "adopt_current" if args[2].is_some_and(|p| crate::config::parse_upstream_port(p) != Some(cfg.proxy_port)) => {
+            serde_json::to_string(&crate::profiles::ProfileActionOutcome {
+                ok: false, message: "端口已变更，请重新检测。".into(), store: load_profiles(cfg),
+            }).ok()
         }
         "adopt_current" => serde_json::to_string(&adopt_checked(cfg, args[0], args[1])).ok(),
         _ => None,

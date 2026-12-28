@@ -186,6 +186,10 @@ fn launch_rejects_unknown_or_changed_space_and_never_falls_back_to_primary() {
     assert!(launch(ip, "primary").message.contains("重复"));
     fs::write(dir.join("profiles.json"), "{").unwrap();
     assert!(launch(ip, "primary").message.contains("损坏"));
+    let mut cmd = Command::new("/usr/bin/true");
+    for local_only in [false, true] {
+        assert!(apply_cli_env(&mut cmd, &cfg, "primary", local_only).is_err());
+    }
     assert!(!dir.join("last_launch_ip").exists());
 }
 

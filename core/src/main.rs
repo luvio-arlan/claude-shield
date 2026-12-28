@@ -19,7 +19,7 @@ use claude_shield_core::gate_ipc::{
 #[cfg(target_os = "macos")]
 use claude_shield_core::guard::escape_applescript;
 use claude_shield_core::guard::{
-    apply_hardened_env, audit_local_defenses, hide_original_claude_app,
+    audit_local_defenses, hide_original_claude_app,
 };
 use claude_shield_core::patrol::{self, run_daily_patrol};
 use claude_shield_core::pf_guard::{
@@ -664,10 +664,22 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
     let is_local_meta = is_claude_cli
         && pass_args.len() == 1
         && matches!(pass_args[0].as_str(), "--version" | "-v" | "-V" | "--help" | "-h");
+    #[cfg(unix)]
+    let profile_id = claude_shield_core::profiles::load_profiles_strict(cfg)
+        .unwrap_or_else(|e| { eprintln!("[Claude Shield] {e}"); std::process::exit(1) }).active_profile_id;
+    let apply_env = |cmd: &mut Command, config: &ShieldConfig| {
+        #[cfg(unix)]
+        if let Err(e) = claude_shield_core::guard::apply_cli_env(cmd, config, &profile_id, is_local_meta) {
+            eprintln!("[Claude Shield] {e}");
+            std::process::exit(1);
+        }
+        #[cfg(windows)]
+        claude_shield_core::guard::apply_hardened_env(cmd, config);
+    };
     if is_local_meta {
         let mut cmd = Command::new(&resolved_bin);
         cmd.args(pass_args);
-        apply_hardened_env(&mut cmd, cfg);
+        apply_env(&mut cmd, cfg);
         let err = exec_cli(&mut cmd);
         eprintln!("\x1b[1;31m[Claude Shield]\x1b[0m 无法执行 {}: {}", resolved_bin, err);
         std::process::exit(127);
@@ -729,7 +741,7 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
 
     let mut cmd = Command::new(&resolved_bin);
     cmd.args(pass_args);
-    apply_hardened_env(&mut cmd, &effective_cfg);
+    apply_env(&mut cmd, &effective_cfg);
 
     let err = exec_cli(&mut cmd);
     eprintln!("\x1b[1;31m[Claude Shield]\x1b[0m 无法执行 {}: {}", resolved_bin, err);

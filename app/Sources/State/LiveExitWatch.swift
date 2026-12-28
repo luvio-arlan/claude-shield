@@ -184,7 +184,7 @@ extension ShieldViewModel {
         }
         let profileID = profileStore?.active_profile_id
         let expectedExit = exit ?? adoptableNewExitIP
-        guard profileID != nil, expectedExit != nil else {
+        guard let profileID, let expectedExit, let port = profileStore?.activeProfile?.proxy_port else {
             let message = "请先重新检测当前空间和出口。"
             if let onAdopted { onAdopted(false, message) } else { showToast(message) }
             return
@@ -193,7 +193,7 @@ extension ShieldViewModel {
         isMutatingProfile = true
         SpaceTransition.shared.beginExternalQuietTransition()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let outcome = RustCoreBridge.adoptCurrentExit(profileID: profileID, exit: expectedExit)
+            let outcome = RustCoreBridge.adoptCurrentExit(profileID: profileID, exit: expectedExit, port: port)
             let freshGate = RustCoreBridge.fetchGateDaemonStatus()
             Task { @MainActor in
                 guard let self else {

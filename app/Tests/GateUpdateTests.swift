@@ -48,7 +48,12 @@ import Foundation
             return try JSONDecoder().decode(PurityReport.self, from: JSONSerialization.data(withJSONObject: d))
         }
         let knownRisk = try purityWith(["dns_leak": true])
-        let resolved = try purityWith(["purity_score": 90])
+        let inconclusive = try purityWith(["purity_score": 90])
+        let resolved = try purityWith(["purity_score": 90, "dns_proxy": ["geo": "US", "leaked": false],
+                                       "dns_tun": ["geo": "US", "leaked": false]])
+        let retained = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: knownRisk,
+            ignoringWarnings: false, recheck: true) { inconclusive }
+        precondition(retained?.dns_leak == true, "An incomplete check must not clear known DNS leakage")
         let other = try purityWith(["exit_ip": "192.0.2.99"])
         let stale = try purityWith(["checked_at": "2001-01-01 00:00:00", "purity_score": 95])
         let updated = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: stale,

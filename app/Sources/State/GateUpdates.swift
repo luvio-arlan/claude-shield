@@ -40,6 +40,7 @@ extension LaunchGuardContext {
         }
         // A failed refresh cannot erase a known hazard on this exit.
         guard let fresh = fetch(), fresh.exit_ip == currentIP else { return matching }
+        if let matching, matching.dnsStatus == .leaked, !fresh.dnsVerified { return matching }
         return fresh
     }
 }

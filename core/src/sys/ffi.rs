@@ -406,6 +406,35 @@ pub unsafe extern "C" fn claude_shield_launch_desktop_json(
     })
 }
 
+/// Record a launch only after AppKit has confirmed readiness for this PID and bundle.
+/// # Safety
+/// The strings must be null or valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn claude_shield_desktop_ready(pid: i32, ip: *const c_char, id: *const c_char, port: u16) -> bool {
+    ffi_catch_bool(|| {
+        #[cfg(unix)]
+        {
+            let (Some(ip), Some(id)) = (unsafe { c_str_opt(ip) }, unsafe { c_str_opt(id) }) else { return false };
+            let cfg = ShieldConfig::load();
+            if pid <= 1 || port != cfg.proxy_port { return false; }
+            let Ok(_route) = crate::space_switch::acquire_route_op_lock(&cfg) else { return false };
+            let Ok((_lock, profile)) = crate::profiles::verified_launch_profile(&cfg, Some(ip)) else { return false };
+            if profile.id != id || (cfg.gate_enabled && crate::gate_ipc::query_gate_status_brief(&cfg).desktop_launch_port(&cfg) != Ok(cfg.gate_port)) {
+                return false;
+            }
+            let dir = crate::profiles::desktop_user_data_dir(&cfg, &profile);
+            let audit = crate::proc_audit::inspect_desktop(cfg.client_proxy_port());
+            if audit.desktop_pids != [pid.to_string()] || !audit.desktop_proxy_bound || !audit.desktop_bypass_locked
+                || !audit.desktop_quic_disabled || !audit.desktop_webrtc_locked
+                || !crate::proc_audit::desktop_pid_matches_space(pid, dir.as_deref(), &cfg.target_tz) { return false; }
+            let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join("last_launch_ip"), format!("{ip}\n").as_bytes(), 0o600);
+            true
+        }
+        #[cfg(windows)]
+        { let _ = (pid, ip, id, port); false }
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn claude_shield_kill_claude_json(include_cli: bool) -> *mut c_char {
     ffi_catch_ptr(|| {
