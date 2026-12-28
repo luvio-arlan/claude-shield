@@ -128,7 +128,10 @@ fn is_expected_local_proxy_url_ports(raw: &str, allowed_ports: &[u16]) -> bool {
         return false;
     }
     if !matches!(url.path(), "" | "/") { return false; }
-    let Some(port) = url.port().filter(|&p| p > 0) else { return false };
+    let Some(authority) = raw.trim().split_once("://").map(|(_, rest)| rest.trim_end_matches('/')) else { return false };
+    let Some((_, explicit)) = authority.rsplit_once(':') else { return false };
+    let Some(port) = explicit.parse::<u16>().ok().filter(|&p| p > 0) else { return false };
+    if url.port_or_known_default() != Some(port) { return false; }
     let Some(host) = url.host_str() else { return false };
     let host_ok = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
     host_ok && allowed_ports.contains(&port)
@@ -698,10 +701,18 @@ pub fn kill_live_claude_pids(pids: &[String]) -> usize {
         .map(|p| p.trim().to_string())
         .filter(|p| live.desktop_pids.contains(p) || live.active_cli_pids.contains(p) || live.desktop_pid.as_deref() == Some(p.as_str()))
         .collect();
-    let targets_desktop = still_claude.iter().any(|p| live.desktop_pids.contains(p) || live.desktop_pid.as_deref() == Some(p.as_str()));
-    if targets_desktop {
-        for helper in find_all_claude_desktop_bundle_pids() {
-            if !still_claude.contains(&helper) { still_claude.push(helper); }
+    #[cfg(target_os = "macos")]
+    {
+        let roots: Vec<_> = live.desktop_pids.iter().filter(|p| still_claude.contains(p))
+            .filter_map(|p| p.parse::<i32>().ok()).collect();
+        if !roots.is_empty() {
+            for helper in find_all_claude_desktop_bundle_pids() {
+                if live.desktop_pids.contains(&helper) || still_claude.contains(&helper) { continue; }
+                let Some(pid) = helper.parse::<i32>().ok() else { continue };
+                if crate::proc_ancestry::parent_pid(pid).is_some_and(|ppid| roots.contains(&ppid)) {
+                    still_claude.push(helper);
+                }
+            }
         }
     }
     #[cfg(target_os = "macos")]

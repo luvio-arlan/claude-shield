@@ -50,6 +50,10 @@ import Foundation
         let knownRisk = try purityWith(["dns_leak": true])
         let resolved = try purityWith(["purity_score": 90])
         let other = try purityWith(["exit_ip": "192.0.2.99"])
+        let stale = try purityWith(["checked_at": "2001-01-01 00:00:00", "purity_score": 95])
+        let updated = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: stale,
+            ignoringWarnings: false) { knownRisk }
+        precondition(updated?.dns_leak == true, "Expired scores must not hide new critical findings")
         for fresh in [nil, other, resolved] as [PurityReport?] {
             let result = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: knownRisk,
                 ignoringWarnings: false, recheck: true) { fresh }
@@ -96,6 +100,11 @@ import Foundation
         }
         let unknown = try decoder.decode(TelemetrySnapshot.self, from: JSONSerialization.data(withJSONObject: fixture))
         precondition(!unknown.exitRegionKnown && !unknown.isSafe, "A malformed region cannot authorize reopen")
+        fixture["tun"] = ["ip": "192.0.2.1", "reachable": true, "loc": "US"] as [String: Any]
+        fixture["claude_edge"] = ["ip": "无法连通", "reachable": false] as [String: Any]
+        let fallback = try decoder.decode(TelemetrySnapshot.self, from: JSONSerialization.data(withJSONObject: fixture))
+        precondition(fallback.proxyOK && fallback.tunOK && fallback.exitRegionKnown && !fallback.isSafe)
+        precondition(!fallback.isConfirmedIPDrift, "An unavailable service edge is not confirmed drift")
         func gate(_ pid: Int, _ revision: Int, _ mode: String) throws -> ProxyGateStatusModel {
             let values: [String: Any] = [
                 "running": true, "daemon_pid": pid, "status_revision": revision, "mode": mode,

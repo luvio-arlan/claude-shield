@@ -132,7 +132,8 @@ extension ShieldViewModel {
         if result.desktopUnprotected {
             emergencyKillClaude(
                 includeCLI: false,
-                reason: "检测到未绑定硬代理或未禁 Bypass/QUIC/WebRTC 的 Claude 桌面版进程（#\(result.defenses.desktop_pid ?? "?")），已自动急停防裸连！"
+                reason: "已关闭未通过代理或网络保护核验的 Claude 桌面版进程。",
+                auditedDesktop: result.defenses.desktop_pid
             )
         }
         if result.hasUnprotectedCLI {
@@ -197,7 +198,7 @@ extension ShieldViewModel {
         }
 
         // Unreachable proxy or TUN channel (offline / proxy reconnecting / captive portal).
-        if !result.proxyOK || !result.tunOK {
+        if !result.proxyOK || !result.tunOK || !result.edgeOK || !result.exitRegionKnown {
             if !isPathSatisfied {
                 // Ensure the 0ms gate is closed even if offline began before NWPathMonitor fired.
                 if gateActive && !gateAlreadyClosed {

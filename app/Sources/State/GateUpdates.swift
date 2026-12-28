@@ -29,7 +29,15 @@ extension LaunchGuardContext {
                              recheck: Bool = false, fetch: () -> PurityReport?) -> PurityReport? {
         guard !currentIP.isEmpty, currentIP != "无法连通" else { return nil }
         let matching = cached?.exit_ip == currentIP ? cached : nil
-        if ignoringWarnings || (!recheck && matching != nil) { return matching }
+        if ignoringWarnings { return matching }
+        if !recheck, let matching {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            if let date = formatter.date(from: matching.checked_at), (0..<14_400).contains(-date.timeIntervalSinceNow) {
+                return matching
+            }
+        }
         // A failed refresh cannot erase a known hazard on this exit.
         guard let fresh = fetch(), fresh.exit_ip == currentIP else { return matching }
         return fresh

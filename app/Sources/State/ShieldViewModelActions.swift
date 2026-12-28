@@ -117,6 +117,7 @@ extension ShieldViewModel {
 
     func evaluateLaunchGuardContext(ignoringWarnings: Bool, recheck: Bool = true) async -> LaunchGuardContext {
         let cachedPurity = self.purity
+        let needsFreshReport = recheck || purityRevision != launchCheckRevision
         let fallbackExpected = self.snapshot.expected_ip
 
         return await Task.detached(priority: .userInitiated) {
@@ -139,7 +140,7 @@ extension ShieldViewModel {
 
             let purityReport = LaunchGuardContext.launchPurity(
                 currentIP: currentIP, cached: cachedPurity?.exit_ip == currentIP ? cachedPurity : RustCoreBridge.loadCachedPurity(),
-                ignoringWarnings: ignoringWarnings, recheck: recheck, fetch: { RustCoreBridge.fetchPurity() }
+                ignoringWarnings: ignoringWarnings, recheck: needsFreshReport, fetch: { RustCoreBridge.fetchPurity() }
             )
 
             let threshold = LaunchGuardContext.safePurityThreshold
@@ -332,8 +333,17 @@ extension ShieldViewModel {
         }
     }
 
-    func emergencyKillClaude(includeCLI: Bool = true, reason: String? = nil) {
+    func emergencyKillClaude(includeCLI: Bool = true, reason: String? = nil, auditedDesktop: String? = nil) {
         Task.detached(priority: .userInitiated) {
+            if !includeCLI {
+                guard let pid = auditedDesktop, let fresh = RustCoreBridge.fetchLocalDefenses(),
+                      fresh.desktop_pid == pid, fresh.allDesktopPIDs.contains(pid),
+                      !fresh.desktop_proxy_bound || !fresh.isDesktopBypassLocked || !fresh.desktop_quic_disabled || !fresh.desktop_webrtc_locked,
+                      RustCoreBridge.killPIDs([pid]) > 0 else { return }
+                if let reason { Self.postSystemNotificationAsync(title: "Claude Shield 已紧急断开", body: reason) }
+                await MainActor.run { self.auditDefensesImmediately() }
+                return
+            }
             let outcome = RustCoreBridge.killClaude(includeCLI: includeCLI)
             let totalKilled = (outcome?.killed_desktop ?? 0) + (outcome?.killed_cli ?? 0)
             if let reason = reason, totalKilled > 0 {
@@ -395,6 +405,17 @@ extension ShieldViewModel {
             await MainActor.run { SpaceLaunchers.removeAllDockTiles() }
             SystemURLRouter.restorePreviousDefaultBrowser()
             let report = RustCoreBridge.runUninstall()
+            guard let report, report.ok else {
+                await MainActor.run {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "还原未完成，已保留 Claude Shield"
+                    alert.informativeText = report?.warnings.joined(separator: "\n") ?? "未收到还原结果，请检查本地配置和备份后重试。"
+                    NSApp.activate(ignoringOtherApps: true)
+                    alert.runModal()
+                }
+                return
+            }
             var trashedApp = false
             let bundleURL = Bundle.main.bundleURL
             if bundleURL.pathExtension == "app" && FileManager.default.fileExists(atPath: bundleURL.path) {
@@ -409,23 +430,13 @@ extension ShieldViewModel {
             let didTrashApp = trashedApp
             let pfNote = pfRestoredNote
             await MainActor.run {
-                var items = report?.restored ?? ["已清理 Claude Shield 本地防护配置"]
+                var items = report.restored
                 if let pfNote { items.append(pfNote) }
-                if didTrashApp {
-                    items.append("已将 Claude Shield.app 移至废纸篓")
-                }
-                let listText = items.map { "✅ \($0)" }.joined(separator: "\n")
-                let warnText: String
-                if let warns = report?.warnings, !warns.isEmpty {
-                    warnText = "\n\n注意：\n" + warns.map { "⚠️ \($0)" }.joined(separator: "\n")
-                } else {
-                    warnText = ""
-                }
-
+                if didTrashApp { items.append("已将 Claude Shield.app 移至废纸篓") }
                 let done = NSAlert()
-                done.alertStyle = .informational
-                done.messageText = "Claude Shield 已卸载并完全还原"
-                done.informativeText = "\(listText)\(warnText)\n\n您的原版 Claude 应用、终端命令与系统环境均已恢复至安装前状态。"
+                done.alertStyle = didTrashApp ? .informational : .warning
+                done.messageText = didTrashApp ? "Claude Shield 已卸载" : "配置已还原，请手动移除 Claude Shield.app"
+                done.informativeText = items.joined(separator: "\n")
                 done.addButton(withTitle: "知道了")
                 NSApp.activate(ignoringOtherApps: true)
                 done.runModal()

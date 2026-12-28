@@ -40,6 +40,10 @@ pub use crate::platform::windows::detect_win::find_real_claude_cli;
 pub fn find_real_claude_cli(home: &Path) -> Option<String> {
     let self_wrapper = home.join(".local/bin/claude");
     let guard_bin_dir = home.join(".local/lib/claude-guard-bin");
+    let original = home.join(".local/bin/shield-original-claude");
+    if fs::symlink_metadata(&original).is_ok_and(|m| m.is_file()) && is_exec_and_not_shield(&original) {
+        return Some(original.to_string_lossy().into_owned());
+    }
 
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in path_var.split(':') {

@@ -168,7 +168,8 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
             .contains { $0.utf8.count == 2 && $0.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) } }
     }
 
-    var isSafe: Bool { proxyOK && tunOK && exitRegionKnown && !regionBanned && !desktopUnprotected && !hasUnprotectedCLI }
+    var edgeOK: Bool { claude_edge.reachable && claude_edge.ip == expected_ip }
+    var isSafe: Bool { proxyOK && tunOK && edgeOK && exitRegionKnown && !regionBanned && !desktopUnprotected && !hasUnprotectedCLI }
 
     var defenseScore: Int {
         var s = 0

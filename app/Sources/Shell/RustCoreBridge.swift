@@ -281,18 +281,18 @@ enum RustCoreBridge {
         if enable, let p = proxyPort, (1...65535).contains(p) {
             argv.append(String(p))
         }
-        let appleScript = """
+        let appleScript = #"""
         on run argv
           set binPath to item 1 of argv
           set subCmd to item 2 of argv
-          set helperScript to "set -euo pipefail; STAGE=$(/usr/bin/mktemp -d /var/run/claude-shield-pf.XXXXXXXX); trap 'rm -rf \"$STAGE\"' EXIT; /bin/chmod 700 \"$STAGE\"; /bin/cp -p \"$1\" \"$STAGE/core\"; /usr/sbin/chown root:wheel \"$STAGE/core\"; /bin/chmod 700 \"$STAGE/core\"; /usr/bin/codesign --verify --strict \"$STAGE/core\" >/dev/null 2>&1; shift; exec \"$STAGE/core\" pf-guard \"$@\""
+          set helperScript to "set -euo pipefail; STAGE=$(/usr/bin/mktemp -d /var/run/claude-shield-pf.XXXXXXXX); trap '/bin/rm -rf \"$STAGE\"' EXIT; /bin/chmod 700 \"$STAGE\"; /bin/cp -p \"$1\" \"$STAGE/core\"; /usr/sbin/chown root:wheel \"$STAGE/core\"; /bin/chmod 700 \"$STAGE/core\"; /usr/bin/codesign --verify --strict \"$STAGE/core\" >/dev/null 2>&1; shift; \"$STAGE/core\" pf-guard \"$@\""
           set cmd to "/bin/bash -c " & quoted form of helperScript & " -- " & quoted form of binPath & " " & quoted form of subCmd
           if (count of argv) >= 3 then
             set cmd to cmd & " --port " & quoted form of (item 3 of argv)
           end if
           do shell script cmd with administrator privileges
         end run
-        """
+        """#
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         proc.arguments = argv

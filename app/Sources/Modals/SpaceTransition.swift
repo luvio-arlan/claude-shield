@@ -73,6 +73,10 @@ final class SpaceTransition: ObservableObject {
 
     func enter(id: String, then: Then = .none) {
         guard !isBusy, !isMeasuring, !isFetchingProfiles, !isAwaitingRecovery, let vm else { return }
+        if vm.isCheckingLaunch {
+            vm.showToast("正在核验并启动桌面版，请完成后再切换空间。")
+            return
+        }
         if let recovery = recoveryTask {
             isAwaitingRecovery = true
             Task { @MainActor in

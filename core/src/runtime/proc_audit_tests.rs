@@ -66,6 +66,12 @@ fn proxy_env_audit_requires_both_http_and_https_and_rejects_bypass_or_empty() {
     assert!(!has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "NO_PROXY=*"]), 7897));
     assert!(!has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897", "HTTPS_PROXY=http://127.0.0.1:7897", "no_proxy=localhost,api.anthropic.com"]), 7897));
     assert!(has_expected_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7897/", "HTTPS_PROXY=http://localhost:7897/"]), 7897));
+    for (scheme, port) in [("http", 80), ("https", 443)] {
+        let url = format!("{scheme}://localhost:{port}/");
+        assert!(is_expected_local_proxy_url_ports(&url, &[port]));
+        assert!(!is_expected_local_proxy_url_ports(&url, &[7897]));
+        assert!(!is_expected_local_proxy_url_ports(&format!("{scheme}://localhost"), &[port]));
+    }
     assert!(has_expected_proxy_env_entries(&envs(&["http_proxy=socks5h://127.0.0.1:7897", "https_proxy=socks5h://127.0.0.1:7897"]), 7897));
     assert_eq!(audit_proxy_env_entries(&envs(&["HTTP_PROXY=http://127.0.0.1:7890", "HTTPS_PROXY=http://127.0.0.1:7890"]), 7897), Err("代理端口或地址不匹配"));
     assert_eq!(audit_proxy_env_entries(&envs(&["PATH=/usr/bin"]), 7897), Err("缺少代理环境变量"));

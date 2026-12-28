@@ -602,13 +602,15 @@ impl LaunchDesktopOutcome {
 /// Desktop and CLI configuration must refer to the same verified space throughout launch.
 #[cfg(unix)]
 pub fn spawn_hardened_claude_desktop(cfg: &ShieldConfig, verified_ip: Option<&str>) -> LaunchDesktopOutcome {
-    launch_desktop_for_space(cfg, verified_ip, None)
+    launch_desktop_for_space(cfg, verified_ip, None, || true)
 }
 
 #[cfg(unix)]
-pub(crate) fn launch_desktop_for_space(
+pub fn launch_desktop_for_space(
     cfg: &ShieldConfig, verified_ip: Option<&str>, expected_profile: Option<&str>,
+    still_requested: impl Fn() -> bool,
 ) -> LaunchDesktopOutcome {
+    if !still_requested() { return LaunchDesktopOutcome::failed("启动请求已超时，请重新检测。"); }
     let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
         Ok(lock) => lock,
         Err(err) => return LaunchDesktopOutcome::failed(format!("启动或线路操作尚未完成，请稍后重试。{err}")),
@@ -683,6 +685,9 @@ pub(crate) fn launch_desktop_for_space(
         }
     }
 
+    if !still_requested() {
+        return LaunchDesktopOutcome::failed("启动请求已超时，请重新检测。");
+    }
     #[cfg(target_os = "macos")]
     let spawn_result = crate::macos_spawn::spawn_disclaimed(&cmd);
     #[cfg(not(target_os = "macos"))]

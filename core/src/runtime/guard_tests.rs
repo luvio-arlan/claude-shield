@@ -167,8 +167,9 @@ fn launch_rejects_unknown_or_changed_space_and_never_falls_back_to_primary() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("expected_ip"), "192.0.2.1").unwrap();
     let cfg = ShieldConfig::from_home(home.0.clone());
-    let launch = |ip, id| launch_desktop_for_space(&cfg, ip, Some(id));
+    let launch = |ip, id| launch_desktop_for_space(&cfg, ip, Some(id), || true);
     let ip = Some("192.0.2.1");
+    assert!(launch_desktop_for_space(&cfg, ip, Some("primary"), || false).message.contains("超时"));
     let route = crate::space_switch::acquire_route_op_lock(&cfg).unwrap();
     assert!(launch(ip, "primary").message.contains("线路操作"));
     drop(route);

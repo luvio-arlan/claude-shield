@@ -28,7 +28,10 @@ final class ShieldViewModel: ObservableObject {
     var usageAutoBlockAt: [String: Date] = [:]
     /// The cached snapshot arrives before any live audit: process its findings once.
     private var hasProcessedLiveUsage = false
-    @Published var purity: PurityReport?
+    @Published var purity: PurityReport? {
+        didSet { purityRevision = purity == nil ? nil : launchCheckRevision }
+    }
+    var purityRevision: LaunchCheckRevision?
     @Published var gateStatus: ProxyGateStatusModel?
     @Published var pfStatus: PfGuardStatusModel?
     @Published var aegisStatus: AegisStatusModel?
@@ -490,7 +493,8 @@ final class ShieldViewModel: ObservableObject {
                     if updated.desktopUnprotected {
                         self.emergencyKillClaude(
                             includeCLI: false,
-                            reason: "发现未经保护启动的 Claude 桌面版（进程 #\(defenses.desktop_pid ?? "?")），它可能绕过代理直连，已立即关闭以防真实 IP 泄露"
+                            reason: "已关闭未通过代理或网络保护核验的 Claude 桌面版进程。",
+                            auditedDesktop: defenses.desktop_pid
                         )
                     }
                     if updated.hasUnprotectedCLI {

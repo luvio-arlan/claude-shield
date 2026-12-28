@@ -256,11 +256,9 @@ fn pinned_languages() -> Vec<String> {
 /// Converge `store` to the pin. The pre-pin state is recorded in `meta_path` before the first write
 /// (and never overwritten afterwards). Returns `Ok(true)` when something was changed now.
 pub(crate) fn pin_desktop_locale(store: &mut dyn PrefStore, meta_path: &Path) -> Result<bool, String> {
-    let _lock = meta_path
-        .parent()
-        .map(|p| p.join("meta.lock"))
-        .and_then(|lp| crate::platform::open_private_lock(&lp).ok())
-        .and_then(|f| f.lock().ok().map(|()| f));
+    let lock = meta_path.parent().ok_or("缺少备份目录")?.join("meta.lock");
+    let _lock = crate::platform::open_private_lock(&lock).map_err(|e| e.to_string())?;
+    _lock.try_lock().map_err(|_| "语言设置正在更新，请稍后重试。")?;
     let want = pinned_languages();
     let languages = store.read_array(KEY_LANGUAGES)?;
     let locale = store.read_string(KEY_LOCALE)?;

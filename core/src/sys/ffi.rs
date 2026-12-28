@@ -130,7 +130,10 @@ async fn handle_launch_desktop_job(
     tokio::task::spawn_blocking(move || {
         if request.queued.elapsed() >= ENGINE_REPLY_TIMEOUT { return; }
         #[cfg(unix)]
-        let out = crate::guard::launch_desktop_for_space(&cfg, Some(&request.verified_ip), Some(&request.profile_id));
+        let out = crate::guard::launch_desktop_for_space(&cfg, Some(&request.verified_ip), Some(&request.profile_id), || {
+            request.queued.elapsed() + Duration::from_secs(1) < ENGINE_REPLY_TIMEOUT
+                && !FfiEngine::global().stopping.load(std::sync::atomic::Ordering::Acquire)
+        });
         #[cfg(windows)]
         let out = crate::guard::spawn_hardened_claude_desktop(&cfg, Some(&request.verified_ip));
         let _ = reply.send(serde_json::to_string(&out).ok());
@@ -140,6 +143,7 @@ async fn handle_launch_desktop_job(
 struct FfiEngine {
     tx: Mutex<Option<(tokio::sync::mpsc::Sender<EngineJob>, std::thread::JoinHandle<()>)>>,
     preempt: Arc<ProbePreempt>,
+    stopping: std::sync::atomic::AtomicBool,
 }
 
 impl FfiEngine {
@@ -148,11 +152,13 @@ impl FfiEngine {
         ENGINE.get_or_init(|| Self {
             tx: Mutex::new(None),
             preempt: Arc::new(ProbePreempt::default()),
+            stopping: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     fn ensure_sender(&self) -> Option<tokio::sync::mpsc::Sender<EngineJob>> {
         let mut guard = self.tx.lock().ok()?;
+        if self.stopping.load(std::sync::atomic::Ordering::Acquire) { return None; }
         if let Some((ref sender, _)) = *guard {
             if !sender.is_closed() {
                 return Some(sender.clone());
@@ -230,11 +236,18 @@ impl FfiEngine {
     }
 
     fn shutdown(&self) {
+        self.stopping.store(true, std::sync::atomic::Ordering::Release);
+        self.preempt.fire();
         let taken = self.tx.lock().ok().and_then(|mut g| g.take());
         if let Some((tx, handle)) = taken {
             let _ = tx.try_send(EngineJob::Shutdown);
             drop(tx);
-            let _ = handle.join();
+            // AppKit calls this while terminating. A stalled network probe must not block quit.
+            let deadline = Instant::now() + Duration::from_millis(750);
+            while !handle.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if handle.is_finished() { let _ = handle.join(); }
         }
     }
 }

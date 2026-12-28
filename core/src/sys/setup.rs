@@ -340,9 +340,11 @@ pub(crate) fn ensure_shell_path_block(rc_path: &Path) -> Option<String> {
                 }
             } else if lmeta.is_file() {
                 let bak = local_bin.join("shield-original-claude");
-                if !bak.exists() && fs::rename(&claude_bin_path, &bak).is_ok() {
-                    preserved_symlink_target = Some(bak.to_string_lossy().to_string());
+                if fs::symlink_metadata(&bak).is_ok() || fs::rename(&claude_bin_path, &bak).is_err() {
+                    warnings.push("无法安全备份原有 CLI，已保留原文件。请检查 ~/.local/bin。".into());
+                    return SetupReport { ok: false, actions, warnings, expected_ip: clean_ip, proxy_port: opts.proxy_port, target_tz: clean_tz };
                 }
+                preserved_symlink_target = Some(bak.to_string_lossy().to_string());
             }
         }
     }
@@ -722,6 +724,24 @@ mod tests {
         .expect("parse secondary");
         assert_eq!(second_after.pointer("/env/TZ").and_then(|v| v.as_str()), Some("Asia/Tokyo"));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn repeated_setup_preserves_the_only_original_cli() {
+        let home = crate::TestTempPath(temp_home("repeat-cli"));
+        let cfg = ShieldConfig::from_home(home.0.clone());
+        let bin = home.join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let cli = bin.join("claude");
+        fs::write(&cli, b"ORIGINAL_CLI").unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..2 {
+            assert!(run_setup(&cfg, &test_options()).ok);
+            assert!(fs::read_to_string(&cli).unwrap().contains("shield-original-claude"));
+            assert_eq!(fs::read(bin.join("shield-original-claude")).unwrap(), b"ORIGINAL_CLI");
+        }
+        assert!(run_uninstall(&cfg, false).ok);
+        assert_eq!(fs::read(&cli).unwrap(), b"ORIGINAL_CLI");
     }
 
     #[test]

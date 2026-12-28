@@ -20,7 +20,6 @@ use claude_shield_core::gate_ipc::{
 use claude_shield_core::guard::escape_applescript;
 use claude_shield_core::guard::{
     apply_hardened_env, audit_local_defenses, hide_original_claude_app,
-    spawn_hardened_claude_desktop,
 };
 use claude_shield_core::patrol::{self, run_daily_patrol};
 use claude_shield_core::pf_guard::{
@@ -739,9 +738,17 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
 
 async fn cmd_launch_desktop(cfg: &ShieldConfig, json_mode: bool) {
     // Even legacy wrappers passing --force must verify the current route.
+    #[cfg(unix)]
+    let profile = claude_shield_core::profiles::load_profiles_strict(cfg).map(|s| s.active_profile_id);
     let gate = evaluate_gate(cfg).await;
     let outcome = if gate.ok {
-        spawn_hardened_claude_desktop(cfg, Some(&gate.proxy_ip))
+        #[cfg(unix)]
+        match profile {
+            Ok(id) => claude_shield_core::guard::launch_desktop_for_space(cfg, Some(&gate.proxy_ip), Some(&id), || true),
+            Err(message) => claude_shield_core::guard::LaunchDesktopOutcome { ok: false, already_running: false, pid: None, message },
+        }
+        #[cfg(windows)]
+        claude_shield_core::guard::spawn_hardened_claude_desktop(cfg, Some(&gate.proxy_ip))
     } else {
         claude_shield_core::guard::LaunchDesktopOutcome {
             ok: false, already_running: false, pid: None,
