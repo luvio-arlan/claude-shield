@@ -119,6 +119,17 @@ fn parse_procargs2_rejects_malformed_or_truncated_buffers() {
 }
 
 #[test]
+fn fixed_path_claude_code_is_a_cli_not_a_desktop_or_helper() {
+    let cli = "/profiles/id-test/desktop-data/claude-code-fixed/a/claude.app/Contents/MacOS/claude";
+    assert_eq!(embedded_cli_data_dir(cli), Some("/profiles/id-test/desktop-data"));
+    assert!(!is_claude_desktop_exec(cli));
+    assert!(!is_desktop_bundle_process(cli));
+    assert!(crate::guard::is_candidate_cli_comm(cli));
+    assert!(crate::guard::is_genuine_claude_cli_args(cli, &envs(&[cli, "--resume"])));
+    assert!(is_claude_desktop_exec("/claude-code-fixed/a/Claude.app/Contents/MacOS/Claude"));
+}
+
+#[test]
 fn desktop_exec_matcher_distinguishes_claude_from_shield() {
     assert!(is_claude_desktop_exec("/Applications/Claude.app/Contents/MacOS/Claude"));
     assert!(is_claude_desktop_exec("/Users/u/.local/apps/Claude.app/Contents/MacOS/Claude"));

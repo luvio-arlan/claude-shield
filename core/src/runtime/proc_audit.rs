@@ -35,9 +35,11 @@ impl Default for ClaudeProcessInspection {
 }
 
 #[cfg(any(unix, test))]
-fn is_embedded_cli_bundle(path: &str) -> bool {
-    // Claude Code ships a separate lowercase claude.app inside the desktop data directory.
-    path.contains("/claude-code/") && path.contains("/claude.app/Contents/")
+fn embedded_cli_data_dir(path: &str) -> Option<&str> {
+    // Desktop can run the lowercase CLI bundle from a versioned build or a fixed slot.
+    let (parent, _) = path.rsplit_once("/claude.app/Contents/")?;
+    parent.rsplit_once("/claude-code/").or_else(|| parent.rsplit_once("/claude-code-fixed/"))
+        .map(|(data_dir, _)| data_dir)
 }
 
 #[cfg(any(unix, test))]
@@ -46,12 +48,12 @@ pub(crate) fn is_claude_desktop_exec(exec_path: &str) -> bool {
     let bytes = exec_path.as_bytes();
     exec_path == "Claude" || (bytes.len() >= SUFFIX.len()
         && bytes[bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
-        && !is_embedded_cli_bundle(exec_path))
+        && embedded_cli_data_dir(exec_path).is_none())
 }
 
 #[cfg(any(unix, test))]
 fn is_desktop_bundle_process(path: &str) -> bool {
-    !is_embedded_cli_bundle(path) && path.to_ascii_lowercase().contains("/claude.app/contents/")
+    embedded_cli_data_dir(path).is_none() && path.to_ascii_lowercase().contains("/claude.app/contents/")
 }
 
 fn is_safe_local_ipv4(ip: std::net::Ipv4Addr) -> bool {
@@ -664,11 +666,10 @@ mod macos {
     }
 
     pub(crate) fn has_embedded_cli_in(data_dir: &std::path::Path) -> bool {
-        let root = data_dir.join("claude-code");
         let mut buf = [0; PROC_PIDPATHINFO_MAXSIZE];
         list_all_pids().into_iter().any(|pid| {
             pid > 1 && read_pid_path(pid, &mut buf).is_some_and(|path| {
-                is_embedded_cli_bundle(path) && std::path::Path::new(path).starts_with(&root)
+                embedded_cli_data_dir(path).is_some_and(|dir| std::path::Path::new(dir) == data_dir)
             })
         })
     }

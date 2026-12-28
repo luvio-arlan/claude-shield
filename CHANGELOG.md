@@ -2,6 +2,10 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v11.5.2] - 2026-12-28
+
+- **修复 Claude Code 意外退出**。Claude Desktop 从 `claude-code-fixed/` 启动内置 Claude Code 时，Shield 曾将其误认成桌面主进程，导致会话中断并弹出“已紧急断开”通知。现在会按 CLI 规则核验代理，桌面版的网络保护检查保持不变。
+
 ## [v11.5.1] - 2026-12-28
 
 - **修复桌面版启动**：移除 Claude Desktop 拒绝的 DNS 覆盖参数，保留本机代理绑定和 DNS 预取限制。启动失败时显示原因，可直接重试。
