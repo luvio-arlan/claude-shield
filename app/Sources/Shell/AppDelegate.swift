@@ -86,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
 
+        dashboardController.onQuit = { [weak self] in self?.requestQuit() }
         ShieldEventsStore.shared.start()
         PatrolPermissionMonitor.installNotificationDelegateIfSupported()
         ShieldHapticSound.play = { ShieldSoundEngine.shared.playHook($0) }
@@ -222,6 +223,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    private func requestQuit() {
+        if !RustCoreBridge.isGateKeepAliveEnabled() {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "退出 Claude Shield 并停止防护？"
+            alert.informativeText = "后台常驻已关闭。若要继续防护，可以按 ⌘W 将控制台隐藏到菜单栏。"
+            alert.addButton(withTitle: "取消").keyEquivalent = "\r"
+            alert.addButton(withTitle: "退出并停止防护").keyEquivalent = ""
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        NSApp.terminate(nil)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         guard hasCompletedInitialLaunch else { return }
         if !RustCoreBridge.isGateKeepAliveEnabled() {
@@ -256,9 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             onClose: { [weak self] in
                 self?.closeContextMenuPopover(nil)
             },
-            onQuit: {
-                NSApp.terminate(nil)
-            }
+            onQuit: { [weak self] in self?.requestQuit() }
         )
         let hc = NSHostingController(rootView: view)
         hc.sizingOptions = .preferredContentSize

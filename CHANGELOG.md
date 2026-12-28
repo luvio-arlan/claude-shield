@@ -2,6 +2,11 @@
 
 All notable changes to Claude Shield are documented in this file.
 
+## [v11.5.3] - 2026-12-28
+
+- **控制台快捷键**。按 ⌘Q 可正常退出 Claude Shield，按 ⌘W 可将控制台隐藏到菜单栏。开启后台常驻时，退出应用后防护服务继续运行。关闭常驻时，使用 ⌘Q 或菜单栏退出前会提示确认。
+- **窗口右键菜单**。移除控制台左上角无用的工具栏显示选项。
+
 ## [v11.5.2] - 2026-12-28
 
 - **修复 Claude Code 意外退出**。Claude Desktop 从 `claude-code-fixed/` 启动内置 Claude Code 时，Shield 曾将其误认成桌面主进程，导致会话中断并弹出“已紧急断开”通知。现在会按 CLI 规则核验代理，桌面版的网络保护检查保持不变。

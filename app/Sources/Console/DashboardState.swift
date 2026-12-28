@@ -276,6 +276,7 @@ final class ShieldDashboardWindow: NSWindow {
     var suppressAutoFocusUntil: Date?
     var onZoomStep: ((Int) -> Void)?
     var onResetDefaultSize: (() -> Void)?
+    var onQuit: (() -> Void)?
     var onCloseToMenuBar: (() -> Void)?
     var onSelectSection: ((ShieldDashboardSection) -> Void)?
     var onRefreshActive: (() -> Void)?
@@ -303,6 +304,7 @@ final class ShieldDashboardWindow: NSWindow {
                 return true
             }
             switch chars {
+            case "q": onQuit?(); return true
             case "w": onCloseToMenuBar?(); return true
             case "r": onRefreshActive?(); return true
             case "=", "+": onZoomStep?(1); return true
@@ -320,6 +322,7 @@ final class ShieldDashboardWindow: NSWindow {
 
 @MainActor
 final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
+    var onQuit: (() -> Void)?
     private var window: ShieldDashboardWindow?
     private var navState = ShieldDashboardNavState()
     private var wizardState: SetupWizardState?
@@ -435,9 +438,6 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         win.title = "Claude Shield"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
-        let toolbar = NSToolbar(identifier: "ShieldConsoleToolbar")
-        win.toolbar = toolbar
-        win.toolbarStyle = .unified
         win.titlebarSeparatorStyle = .none
         win.isOpaque = false
         win.backgroundColor = .clear
@@ -449,6 +449,7 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         win.delegate = self
         win.onZoomStep = { [weak self] in self?.stepWindowScale(delta: $0) }
         win.onResetDefaultSize = { [weak self] in self?.resetWindowToDefaultSize() }
+        win.onQuit = onQuit
         win.onCloseToMenuBar = { [weak self] in self?.hideToMenuBar(animated: true) }
         win.onSelectSection = { [weak self] sec in
             guard let self, self.wizardState?.showOnboarding != true else { return }
@@ -477,19 +478,9 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         presentSmoothly(win)
     }
 
-    private func applyExactMinSize(_ target: NSSize, to win: NSWindow) {
-        win.minSize = target
-        // Unified toolbars add titlebar height on top of assigned minSize; compensate once so the floor is exact.
-        let deltaW = win.minSize.width - target.width
-        let deltaH = win.minSize.height - target.height
-        if deltaW > 0.5 || deltaH > 0.5 {
-            win.minSize = NSSize(width: max(1, target.width - deltaW), height: max(1, target.height - deltaH))
-        }
-    }
-
     private func applyProportionalConstraints(to win: NSWindow, visibleFrame: NSRect?) {
         let minS = ConsoleWindowGeometry.effectiveMinSize(for: visibleFrame)
-        applyExactMinSize(minS, to: win)
+        win.minSize = minS
         if !win.styleMask.contains(.fullScreen) {
             win.aspectRatio = ConsoleWindowGeometry.aspectSize
         }
