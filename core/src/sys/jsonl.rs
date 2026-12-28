@@ -1,5 +1,4 @@
 //! Private, bounded event logs. Call only from the background or manual flush paths.
-use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -23,44 +22,69 @@ pub(crate) fn append<T: serde::Serialize>(
         return Ok(());
     }
     let batch = &batch[batch.len().saturating_sub(limit)..];
-    let mut payload = vec![b'\n'];
+    let mut payload = Vec::new();
     for item in batch {
         serde_json::to_writer(&mut payload, item)?;
         payload.push(b'\n');
+    }
+    let cap = MAX_JSONL_BYTES as usize;
+    if payload.len() > cap {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "log batch exceeds size limit"));
     }
     crate::fs_atomic::ensure_dir_private(dir)?;
     let lock = crate::platform::open_private_lock(&dir.join(lock_name))?;
     lock.lock()?;
     let path = dir.join(name);
-    let room = limit - batch.len();
-    let mut existing = match crate::fs_atomic::read_bounded_regular_file_io(&path, MAX_JSONL_BYTES) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            // Oversized log: fall back to tail of last MAX_JSONL_BYTES while still rejecting symlinks.
-            let mut f = fs::File::open(&path)?;
-            let len = f.metadata()?.len();
+    let mut existing = Vec::new();
+    let mut rotate = false;
+    match crate::fs_atomic::open_regular_file(&path) {
+        Ok((mut file, len)) => {
             if len > MAX_JSONL_BYTES {
-                let _ = f.seek(SeekFrom::End(-(MAX_JSONL_BYTES as i64)));
+                file.seek(SeekFrom::End(-(MAX_JSONL_BYTES as i64)))?;
+                rotate = true;
             }
-            let mut tail = Vec::new();
-            f.take(MAX_JSONL_BYTES).read_to_end(&mut tail)?;
-            if let Some(nl) = tail.iter().position(|&b| b == b'\n') {
-                tail.drain(..=nl);
-            }
-            tail
+            existing.reserve((len.min(MAX_JSONL_BYTES) as usize).saturating_add(1));
+            file.take(MAX_JSONL_BYTES).read_to_end(&mut existing)?;
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
-    };
-    let separator = usize::from(existing.is_empty() || existing.ends_with(b"\n"));
+    }
+    // Rotate on either limit, even if the old log was one oversized, unterminated line.
     let mut start = existing.len();
-    for (index, line) in existing.split_inclusive(|b| *b == b'\n').rev().enumerate() {
-        if index == room {
-            existing.drain(..start);
-            existing.extend_from_slice(&payload[if room == 0 { 1 } else { separator }..]);
-            return crate::fs_atomic::write_atomic(&path, &existing, 0o600);
-        }
+    let sep = usize::from(!existing.is_empty() && !existing.ends_with(b"\n"));
+    let room = cap.saturating_sub(payload.len() + sep);
+    for line in existing.split_inclusive(|b| *b == b'\n').rev().take(limit - batch.len()) {
+        if existing.len() - start + line.len() > room { break; }
         start -= line.len();
     }
-    crate::platform::open_private_append(&path)?.write_all(&payload[separator..])
+    if rotate || start > 0 {
+        existing.drain(..start);
+        if !existing.is_empty() && sep != 0 { existing.push(b'\n'); }
+        existing.extend_from_slice(&payload);
+        return crate::fs_atomic::write_atomic(&path, &existing, 0o600);
+    }
+    if sep != 0 { payload.insert(0, b'\n'); }
+    crate::platform::open_private_append(&path)?.write_all(&payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn byte_limit_recovers_oversized_logs_and_keeps_complete_recent_rows() {
+        let dir = crate::TestTempPath(std::env::temp_dir().join(format!("cs-log-limit-{}", std::process::id())));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl");
+        let mut file = fs::File::create(&path).unwrap();
+        file.set_len(MAX_JSONL_BYTES + 80).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        file.write_all(b"\n1\n2").unwrap();
+        drop(file);
+        append(&dir, ".events.lock", "events.jsonl", &[3, 4], 2000).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"1\n2\n3\n4\n");
+        append(&dir, ".events.lock", "events.jsonl", &[5, 6], 1).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"6\n");
+    }
 }

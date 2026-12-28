@@ -109,7 +109,12 @@ impl DisclaimedChild {
             return Ok(Some(self.exit_code));
         }
         let mut status: c_int = 0;
-        let rc = unsafe { waitpid(self.pid, &mut status, WNOHANG) };
+        let rc = loop {
+            let rc = unsafe { waitpid(self.pid, &mut status, WNOHANG) };
+            if rc >= 0 || io::Error::last_os_error().raw_os_error() != Some(EINTR) {
+                break rc;
+            }
+        };
         if rc == 0 {
             Ok(None)
         } else if rc == self.pid {

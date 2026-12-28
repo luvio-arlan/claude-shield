@@ -177,16 +177,23 @@ extension ShieldViewModel {
         }
     }
 
-    func adoptCurrentExitNow(onAdopted: (@MainActor (_ ok: Bool, _ message: String?) -> Void)? = nil) {
+    func adoptCurrentExitNow(exit: String? = nil, onAdopted: (@MainActor (_ ok: Bool, _ message: String?) -> Void)? = nil) {
         guard !liveExit.adoptPending, !liveExit.manualCheckPending, !isMutatingProfile, !isSystemAsleep, !spaceTransitionActive else {
             onAdopted?(false, nil)
+            return
+        }
+        let profileID = profileStore?.active_profile_id
+        let expectedExit = exit ?? adoptableNewExitIP
+        guard profileID != nil, expectedExit != nil else {
+            let message = "请先重新检测当前空间和出口。"
+            if let onAdopted { onAdopted(false, message) } else { showToast(message) }
             return
         }
         liveExit.adoptPending = true
         isMutatingProfile = true
         SpaceTransition.shared.beginExternalQuietTransition()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let outcome = RustCoreBridge.adoptCurrentExit()
+            let outcome = RustCoreBridge.adoptCurrentExit(profileID: profileID, exit: expectedExit)
             let freshGate = RustCoreBridge.fetchGateDaemonStatus()
             Task { @MainActor in
                 guard let self else {
@@ -210,11 +217,12 @@ extension ShieldViewModel {
                         self.handleGatePush(freshGate)
                     }
                     self.showToast(outcome.message)
+                    let needsBackgroundAudit = onAdopted == nil
                     self.mihomoMonitor.adoptCurrentRoute { [weak self] in
                         Task { @MainActor in
                             guard let self else { return }
                             self.refresh(force: true, mode: .full, resetPool: true)
-                            self.refreshPurity(silent: true)
+                            if needsBackgroundAudit { self.refreshPurity(silent: true) }
                         }
                     }
                     onAdopted?(true, outcome.message)
@@ -317,7 +325,7 @@ extension ShieldViewModel {
             snapshot = snapshot.replacingGate(running: status.running, mode: status.mode)
         }
         guard !isSystemAsleep else { return }
-        if status.signalsRouteChange(after: prev) { scheduleRouteAudit() }
+        if status.signalsRouteChange(after: prev, adopting: liveExit.adoptPending) { scheduleRouteAudit() }
         if modeChanged || observedChanged {
             if status.isClosedByGate {
                 if prev?.isOpen == true { gateClosedAt = Date() }

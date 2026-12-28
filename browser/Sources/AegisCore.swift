@@ -23,6 +23,7 @@ struct AegisIdentityModel: Codable, Sendable, Equatable {
 struct AegisRuntimeModel: Codable, Sendable {
     let ok: Bool
     let configured: Bool
+    let gate_enabled: Bool
     let proxy_port: Int
     let expected_ip: String
     let identity: AegisIdentityModel
@@ -51,6 +52,7 @@ struct AegisGateStateModel: Codable, Sendable {
     let mode: String
     let reason: String?
     let gate_port: Int
+    let upstream_port: Int
     let cooldown_remaining_secs: UInt32?
 
     var isOpen: Bool { running && mode == "open" }
@@ -64,6 +66,7 @@ struct AegisProfileSummaryModel: Codable, Sendable, Identifiable, Equatable {
     let name: String
     let color: String
     let expected_ip: String
+    let proxy_port: Int
     let target_tz: String
     let store_uuid: String
     let is_primary: Bool

@@ -1,6 +1,12 @@
 #![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 use crate::config::ShieldConfig;
-#[cfg(unix)] use crate::{desktop_locale::ensure_desktop_locale_pin_fresh, gate_ipc::{ensure_gate_daemon_started, query_gate_status_brief}, pf_guard::is_pf_kernel_verified, proc_audit::{desktop_pid_matches_space, inspect_claude_processes_ports}};
+#[cfg(unix)]
+use crate::{
+    desktop_locale::ensure_desktop_locale_pin_fresh,
+    gate_ipc::{ensure_gate_open_after_verified_exit, query_gate_status_brief},
+    pf_guard::is_pf_kernel_verified,
+    proc_audit::{desktop_pid_matches_space, inspect_claude_processes_ports},
+};
 use crate::proc_audit::inspect_claude_processes;
 #[cfg(windows)] pub use crate::platform::windows::{guard_win::{audit_local_defenses,spawn_hardened_claude_desktop,hide_original_claude_app},proc_win::kill_pids};
 use crate::profiles::active_profile;
@@ -299,11 +305,13 @@ pub(crate) fn is_offline_claude_cli_args(cli_args: &[String]) -> bool {
 }
 
 pub(crate) fn is_candidate_cli_comm(comm: &str) -> bool {
-    if is_shield_wrapper_token(comm) { return false; }
-    let base = comm.rsplit('/').next().unwrap_or(comm).to_ascii_lowercase();
-    matches!(base.as_str(), "claude" | "node" | "bun")
-        || is_native_versioned_claude_path(comm)
-        || is_npm_native_claude_binary(comm)
+    // Most processes are unrelated. Avoid normalizing and allocating their full paths on every tick.
+    let base = comm.rsplit(['/', '\\']).next().unwrap_or(comm);
+    let candidate = ["claude", "node", "bun"].iter().any(|name| base.eq_ignore_ascii_case(name))
+        || (base.eq_ignore_ascii_case("claude.exe") && is_npm_native_claude_binary(comm))
+        || (comm.split(['/', '\\']).any(|p| p.eq_ignore_ascii_case("versions"))
+            && is_native_versioned_claude_path(comm));
+    candidate && !is_shield_wrapper_token(comm)
 }
 
 pub(crate) fn is_genuine_claude_cli_args(comm: &str, args: &[String]) -> bool {
@@ -332,7 +340,13 @@ pub(crate) fn is_genuine_claude_cli_args(comm: &str, args: &[String]) -> bool {
     false
 }
 
+const PINNED_NODE_OPTIONS: &str = "--dns-result-order=ipv4first --no-network-family-autoselection";
+
 pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
+    apply_profile_env(cmd, cfg, &active_profile(cfg));
+}
+
+fn apply_profile_env(cmd: &mut Command, cfg: &ShieldConfig, prof: &crate::profiles::IdentityProfile) {
     let http = cfg.client_proxy_http_url();
     let socks = cfg.client_proxy_socks_url();
     let guard_bin = cfg.home_dir.join(".local/lib/claude-guard-bin");
@@ -367,7 +381,7 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
                 && *tok != "--no-use-env-proxy"
         })
         .collect();
-    let pinned_opts = "--dns-result-order=ipv4first --no-network-family-autoselection";
+    let pinned_opts = PINNED_NODE_OPTIONS;
     let node_opts = if stripped_node_opts.is_empty() {
         pinned_opts.to_string()
     } else {
@@ -399,7 +413,6 @@ pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
         .env("PATH", new_path)
         .env("BROWSER", browser_env_path(cfg, &guard_bin));
 
-    let prof = active_profile(cfg);
     if let Some(ref cli_dir) = prof.cli_config_dir {
         let _ = fs::create_dir_all(cli_dir);
         cmd.env("CLAUDE_CONFIG_DIR", cli_dir);
@@ -544,78 +557,13 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
         .ok_or_else(|| "Claude.app 缺少可执行文件，请等待安装完成或重新安装 Claude Desktop。".into())
 }
 
-/// Spawn or focus hardened Claude Desktop in-process (zero CLI subprocess fork).
-#[cfg(unix)] pub fn spawn_hardened_claude_desktop(
-    cfg: &ShieldConfig,
-    verified_ip: Option<&str>,
-) -> LaunchDesktopOutcome {
-    let _launch_lock = crate::platform::open_private_lock(&cfg.config_dir.join("desktop_launch.lock"))
-        .ok()
-        .and_then(|f| f.lock().ok().map(|()| f));
-
-    if cfg.hide_original && !crate::app_vault::exposed_claude_app_paths(cfg).is_empty() {
-        hide_original_claude_app(cfg);
-    }
-
-    let failed = |message| LaunchDesktopOutcome { ok: false, already_running: false, pid: None, message };
-    let bin = match desktop_binary(cfg) {
-        Ok(bin) => bin,
-        Err(message) => return failed(message),
-    };
-
-    let active_prof = active_profile(cfg);
-    let expected_data_dir = crate::profiles::desktop_user_data_dir(cfg, &active_prof);
-    if let Some(dir) = &expected_data_dir {
-        let writable = fs::create_dir_all(dir).and_then(|_| {
-            let probe = dir.join(format!(".launch-check-{}-{}", std::process::id(), crate::exit_lease::current_unix_ms()));
-            let _file = fs::File::create_new(&probe)?;
-            fs::remove_file(probe)
-        });
-        if let Err(err) = writable {
-            return failed(format!("无法写入当前身份空间的桌面版数据目录：{err}"));
-        }
-    }
-    let mut effective_cfg = cfg.clone();
-    if cfg.gate_enabled {
-        match ensure_gate_daemon_started(cfg).and_then(|st| st.desktop_launch_port(cfg)) {
-            Ok(port) => effective_cfg.gate_port = port,
-            Err(err) => return failed(format!("启动已中止：{err}")),
-        }
-    }
-
-    let defenses = audit_local_defenses(cfg);
-    if let Some(ref pid_str) = defenses.desktop_pid {
-        let space_matches = pid_str
-            .parse::<i32>()
-            .map(|pid| desktop_pid_matches_space(pid, expected_data_dir.as_deref(), &cfg.target_tz))
-            .unwrap_or(false);
-        if space_matches
-            && defenses.desktop_proxy_bound
-            && defenses.desktop_bypass_locked
-            && defenses.desktop_quic_disabled
-            && defenses.desktop_webrtc_locked
-        {
-            return LaunchDesktopOutcome {
-                ok: true,
-                already_running: true,
-                pid: pid_str.parse::<u32>().ok(),
-                message: "已将受保护的 Claude 桌面版拉至前台".to_string(),
-            };
-        }
-        kill_claude_desktop();
-        for _ in 0..30 {
-            if crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty() { break; }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    }
-
-    let _ = ensure_desktop_locale_pin_fresh(&effective_cfg);
-
-    let mut cmd = Command::new(&bin);
+#[cfg(unix)]
+fn desktop_command(bin: &Path, cfg: &ShieldConfig, profile: &crate::profiles::IdentityProfile) -> Command {
+    let mut cmd = Command::new(bin);
+    // Desktop rejects Chromium resolver overrides before it creates a window. Use the local proxy.
     cmd.args([
-        &format!("--proxy-server=http://127.0.0.1:{}", effective_cfg.client_proxy_port()),
+        &format!("--proxy-server={}", cfg.client_proxy_http_url()),
         "--proxy-bypass-list=<-loopback>",
-        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
         "--disable-quic",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--enforce-webrtc-ip-permission-check",
@@ -629,11 +577,12 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
         "--dns-prefetch-disable",
         "--lang=en-US",
     ]);
-    if let Some(dir) = expected_data_dir {
+    if let Some(dir) = crate::profiles::desktop_user_data_dir(cfg, profile) {
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }
-    apply_hardened_env(&mut cmd, &effective_cfg);
-    // Scrub Electron / DYLD / TLS override environment variables for Desktop isolation.
+    apply_profile_env(&mut cmd, cfg, profile);
+    // Never pass shell-supplied Node flags to Electron or its helper processes.
+    cmd.env("NODE_OPTIONS", PINNED_NODE_OPTIONS);
     for key in [
         "ELECTRON_RUN_AS_NODE", "ELECTRON_NO_ASAR", "NODE_TLS_REJECT_UNAUTHORIZED",
         "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
@@ -641,11 +590,104 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
     ] {
         cmd.env_remove(key);
     }
+    cmd
+}
+
+impl LaunchDesktopOutcome {
+    pub(crate) fn failed(message: impl Into<String>) -> Self {
+        Self { ok: false, already_running: false, pid: None, message: message.into() }
+    }
+}
+
+/// Desktop and CLI configuration must refer to the same verified space throughout launch.
+#[cfg(unix)]
+pub fn spawn_hardened_claude_desktop(cfg: &ShieldConfig, verified_ip: Option<&str>) -> LaunchDesktopOutcome {
+    launch_desktop_for_space(cfg, verified_ip, None)
+}
+
+#[cfg(unix)]
+pub(crate) fn launch_desktop_for_space(
+    cfg: &ShieldConfig, verified_ip: Option<&str>, expected_profile: Option<&str>,
+) -> LaunchDesktopOutcome {
+    let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(err) => return LaunchDesktopOutcome::failed(format!("启动或线路操作尚未完成，请稍后重试。{err}")),
+    };
+    if crate::space_switch::load_inflight(cfg).is_some() || crate::node_switch_exec::load_inflight(cfg).is_some() {
+        return LaunchDesktopOutcome::failed("正在切换空间或线路，请完成切换后重新检测。");
+    }
+    let active_prof = match crate::profiles::verified_launch_profile(cfg, verified_ip) {
+        Ok((_, p)) if expected_profile.is_none_or(|id| id == p.id) => p,
+        Ok(_) => return LaunchDesktopOutcome::failed("当前身份空间已变更，请重新检测。"),
+        Err(message) => return LaunchDesktopOutcome::failed(message),
+    };
+    if cfg.hide_original && !crate::app_vault::exposed_claude_app_paths(cfg).is_empty() {
+        hide_original_claude_app(cfg);
+    }
+
+    let bin = match desktop_binary(cfg) {
+        Ok(bin) => bin,
+        Err(message) => return LaunchDesktopOutcome::failed(message),
+    };
+    let expected_data_dir = crate::profiles::desktop_user_data_dir(cfg, &active_prof);
+    if let Some(dir) = &expected_data_dir {
+        let writable = fs::create_dir_all(dir).and_then(|_| {
+            let probe = dir.join(format!(".launch-check-{}-{}", std::process::id(), crate::exit_lease::current_unix_ms()));
+            let _file = fs::File::create_new(&probe)?;
+            fs::remove_file(probe)
+        });
+        if let Err(err) = writable {
+            return LaunchDesktopOutcome::failed(format!("无法写入当前身份空间的桌面版数据目录：{err}"));
+        }
+    }
+    let mut effective_cfg = cfg.clone();
+    if cfg.gate_enabled {
+        match ensure_gate_open_after_verified_exit(cfg, "launch_verified").and_then(|st| st.desktop_launch_port(cfg)) {
+            Ok(port) => effective_cfg.gate_port = port,
+            Err(err) => return LaunchDesktopOutcome::failed(format!("启动已中止：{err}")),
+        }
+    }
+
+    let defenses = crate::proc_audit::inspect_desktop(effective_cfg.client_proxy_port());
+    if let Some(ref pid_str) = defenses.desktop_pid {
+        let space_matches = pid_str
+            .parse::<i32>()
+            .map(|pid| desktop_pid_matches_space(pid, expected_data_dir.as_deref(), &cfg.target_tz))
+            .unwrap_or(false);
+        if defenses.desktop_proxy_bound && defenses.desktop_bypass_locked
+            && defenses.desktop_quic_disabled && defenses.desktop_webrtc_locked
+        {
+            if !space_matches || defenses.desktop_pids.len() != 1 {
+                return LaunchDesktopOutcome::failed("检测到其他空间或多个桌面实例。请保存工作并退出 Claude 后重试。");
+            }
+            return LaunchDesktopOutcome {
+                ok: true,
+                already_running: true,
+                pid: pid_str.parse::<u32>().ok(),
+                message: "已将受保护的 Claude 桌面版拉至前台".to_string(),
+            };
+        }
+        return LaunchDesktopOutcome::failed("已运行的 Claude 未通过进程核验。请完全退出桌面版后重新检测。");
+    }
+
+    let _ = ensure_desktop_locale_pin_fresh(&effective_cfg);
+    let cmd = desktop_command(&bin, &effective_cfg, &active_prof);
+    let _profile_lock = match crate::profiles::verified_launch_profile(&effective_cfg, verified_ip) {
+        Ok((lock, current)) if current == active_prof => lock,
+        _ => return LaunchDesktopOutcome::failed("启动期间空间或线路已变更，请重新检测。"),
+    };
+    if effective_cfg.gate_enabled {
+        let status = query_gate_status_brief(&effective_cfg);
+        if status.desktop_launch_port(&effective_cfg) != Ok(effective_cfg.gate_port) {
+            return LaunchDesktopOutcome::failed("启动期间保护闸门状态已改变，请重新检测。");
+        }
+    }
 
     #[cfg(target_os = "macos")]
     let spawn_result = crate::macos_spawn::spawn_disclaimed(&cmd);
     #[cfg(not(target_os = "macos"))]
     let spawn_result = {
+        let mut cmd = cmd;
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -656,12 +698,19 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
         Ok(mut child) => {
             let pid = child.id();
             std::thread::sleep(std::time::Duration::from_millis(450));
-            if let Ok(Some(status)) = child.try_wait() {
-                #[cfg(target_os = "macos")]
-                let code = status;
-                #[cfg(not(target_os = "macos"))]
-                let code = status.code();
-                return failed(format!("Claude 桌面版异常退出 (code: {:?})", code));
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    #[cfg(target_os = "macos")]
+                    let code = status;
+                    #[cfg(not(target_os = "macos"))]
+                    let code = status.code();
+                    let reason = code.map_or_else(|| "进程被终止".to_string(), |n| format!("退出码 {n}"));
+                    return LaunchDesktopOutcome::failed(format!(
+                        "Claude 桌面版在启动时退出（{reason}）。请确认桌面版已更新并完全退出，然后重新检测。"
+                    ));
+                }
+                Err(err) => return LaunchDesktopOutcome::failed(format!("无法确认 Claude 桌面版启动状态：{err}")),
+                Ok(None) => {}
             }
             if let Some(ip) = verified_ip.filter(|ip| ip.parse::<std::net::IpAddr>().is_ok()) {
                 let _ = crate::fs_atomic::write_atomic(&cfg.config_dir.join("last_launch_ip"), format!("{ip}\n").as_bytes(), 0o600);
@@ -676,7 +725,7 @@ fn desktop_binary(cfg: &ShieldConfig) -> Result<PathBuf, String> {
                 message: "已安全启动 Claude 桌面版".to_string(),
             }
         }
-        Err(e) => failed(format!("Claude 桌面版启动失败: {}", e)),
+        Err(e) => LaunchDesktopOutcome::failed(format!("Claude 桌面版启动失败：{e}")),
     }
 }
 

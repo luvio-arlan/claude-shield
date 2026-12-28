@@ -147,10 +147,7 @@ async fn main() {
             let pass_args: Vec<String> = rest.cloned().collect();
             cmd_exec_guarded(&cfg, &bin, &pass_args, false).await;
         }
-        "launch-desktop" => {
-            let force = args.iter().any(|a| a == "--force");
-            cmd_launch_desktop(&cfg, force).await;
-        }
+        "launch-desktop" => cmd_launch_desktop(&cfg, json_mode).await,
         "detect" => {
             let preferred_port = upstream_arg(&args);
             let res = detect_environment(&cfg, preferred_port).await;
@@ -740,41 +737,23 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
     std::process::exit(127);
 }
 
-async fn cmd_launch_desktop(cfg: &ShieldConfig, force: bool) {
-    let mut effective_cfg = cfg.clone();
-    let mut verified_ip: Option<String> = None;
-    if !force {
-        let gate = evaluate_gate(cfg).await;
-        if !gate.ok {
-            let msg = gate.error.unwrap_or_else(|| "出口 IP 校验未通过".into());
-            show_launch_alert(&format!("Claude Shield 熔断拦截\\n\\n{msg}"), true);
-            std::process::exit(1);
+async fn cmd_launch_desktop(cfg: &ShieldConfig, json_mode: bool) {
+    // Even legacy wrappers passing --force must verify the current route.
+    let gate = evaluate_gate(cfg).await;
+    let outcome = if gate.ok {
+        spawn_hardened_claude_desktop(cfg, Some(&gate.proxy_ip))
+    } else {
+        claude_shield_core::guard::LaunchDesktopOutcome {
+            ok: false, already_running: false, pid: None,
+            message: gate.error.unwrap_or_else(|| "出口 IP 校验未通过".into()),
         }
-        if !gate.proxy_ip.is_empty() && gate.proxy_ip != "无法连通" {
-            verified_ip = Some(gate.proxy_ip);
-        }
-        if cfg.gate_enabled {
-            match ensure_gate_open_after_verified_exit(cfg, "launch_verified") {
-                Ok(st) if st.running && st.mode == "open" && st.upstream_port == cfg.proxy_port => {
-                    if st.gate_port > 0 { effective_cfg.gate_port = st.gate_port; }
-                }
-                Ok(_) => {
-                    show_launch_alert("Claude Shield 熔断拦截\\n\\n0ms 保护闸门未处于放行状态，已中止启动。", true);
-                    std::process::exit(1);
-                }
-                Err(why) => {
-                    show_launch_alert(&format!("Claude Shield 熔断拦截\\n\\n{why}"), true);
-                    std::process::exit(1);
-                }
-            }
-        }
+    };
+    if json_mode {
+        println!("{}", serde_json::to_string(&outcome).unwrap_or_default());
+    } else if !outcome.ok {
+        show_launch_alert(&outcome.message, !outcome.message.contains("未检测到 Claude 桌面版"));
     }
-    let outcome = spawn_hardened_claude_desktop(&effective_cfg, verified_ip.as_deref());
-    if !outcome.ok {
-        let is_stop = !outcome.message.contains("未检测到 Claude 桌面版");
-        show_launch_alert(&outcome.message, is_stop);
-        if is_stop { std::process::exit(1); }
-    }
+    if !outcome.ok { std::process::exit(1); }
 }
 
 fn show_launch_alert(message: &str, is_stop: bool) {

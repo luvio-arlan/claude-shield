@@ -426,24 +426,11 @@ struct LaunchGuardContext: Sendable {
     }
 
     var isCritical: Bool {
-        if !gateOK { return true }
-        if let p = purity {
-            if !p.region_supported
-                || p.dns_leak
-                || (p.dns_ecs_leak ?? false)
-                || p.ipv6_leak
-                || p.is_tor
-                || (p.is_blacklisted ?? false)
-                || p.purity_score < 60 {
-                return true
-            }
-        }
-        if currentIP == "无法连通" || currentIP.isEmpty { return true }
-        return false
+        !gateOK || currentIP == "无法连通" || currentIP.isEmpty || criticalReason != nil
     }
 
     var badgeText: String {
-        if !gateOK && purityBelowThreshold { return "多重高危拦截" }
+        if gateOK && isCritical { return "发现高危项" }
         if !gateOK { return "出口通道异常" }
         if ipChangedFromLast && purityBelowThreshold { return "IP 变更 · 低纯净度" }
         if ipChangedFromLast { return "出口 IP 变更" }
@@ -458,6 +445,7 @@ struct LaunchGuardContext: Sendable {
         if !gateOK {
             return gateError ?? "出口 IP 与白名单或双通道不一致，直接启动可能触发风控。"
         }
+        if let criticalReason { return "\(criticalReason)。请检查网络设置后重新检测。" }
         if ipChangedFromLast && purityBelowThreshold {
             return "检测到出口 IP 与上次启动不一致，且当前纯净度低于 \(threshold) 分安全线。"
         }

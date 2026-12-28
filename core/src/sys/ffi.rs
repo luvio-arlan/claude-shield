@@ -9,10 +9,7 @@ use crate::aegis_install::mark_aegis_running;
 use crate::autopilot::ensure_protection;
 use crate::config::ShieldConfig;
 use crate::detect::detect_environment;
-use crate::guard::{
-    audit_local_defenses, hide_original_claude_app, kill_claude_sessions,
-    spawn_hardened_claude_desktop, LaunchDesktopOutcome,
-};
+use crate::guard::{audit_local_defenses, hide_original_claude_app, kill_claude_sessions, LaunchDesktopOutcome};
 use crate::patrol::run_daily_patrol;
 use crate::pf_guard::pf_guard_status;
 use crate::probe::{ProbePool, ProbePreempt};
@@ -39,8 +36,7 @@ enum EngineJob {
         reply: mpsc::SyncSender<Option<String>>,
     },
     LaunchDesktop {
-        skip_gate: bool,
-        verified_ip: Option<String>,
+        request: DesktopRequest,
         reply: mpsc::SyncSender<Option<String>>,
     },
     Purity {
@@ -100,43 +96,43 @@ async fn handle_telemetry_job(
     });
 }
 
+struct DesktopRequest {
+    verified_ip: String,
+    profile_id: String,
+    proxy_port: u16,
+    queued: Instant,
+}
+
 async fn handle_launch_desktop_job(
-    pool: &mut ProbePool, skip_gate: bool, verified_ip: Option<String>,
-    reply: mpsc::SyncSender<Option<String>>,
+    pool: &mut ProbePool, request: DesktopRequest, reply: mpsc::SyncSender<Option<String>>,
 ) {
-    let mut cfg = ShieldConfig::load();
-    let mut approved_ip = verified_ip;
-    let lease_ok = skip_gate
-        && cfg.is_ip_configured()
-        && approved_ip.as_deref() == Some(cfg.expected_ip.as_str())
-        && crate::exit_lease::check_verified_exit_lease(&cfg).is_some();
-    if !lease_ok {
+    let cfg = ShieldConfig::load();
+    let fail = |message: &str| {
+        let _ = reply.send(serde_json::to_string(&LaunchDesktopOutcome::failed(message)).ok());
+    };
+    if request.queued.elapsed() >= ENGINE_REPLY_TIMEOUT || !cfg.is_ip_configured()
+        || cfg.expected_ip != request.verified_ip || cfg.proxy_port != request.proxy_port
+    {
+        return fail("启动请求已过期或出口已改变，请重新检测。");
+    }
+    if !cfg.gate_enabled || crate::exit_lease::check_verified_exit_lease(&cfg).is_none() {
         let (observed_ms, lease_epoch, t0) = (current_unix_ms(), current_lease_epoch(), Instant::now());
         let (proxy, tun, edge) = pool.probe_gate(&cfg, true).await;
         let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, t0.elapsed().as_millis() as u64);
-        let (cfg_lease, gate_ok, gate_proxy_ip, gate_err) = (cfg.clone(), gate.ok, gate.proxy_ip.clone(), gate.error.clone());
+        let ok = gate.ok && gate.proxy_ip == request.verified_ip;
+        let error = gate.error.clone();
+        let cfg_lease = cfg.clone();
         tokio::task::spawn_blocking(move || {
             sync_verified_exit_lease_from_gate_at(&cfg_lease, &gate, observed_ms, Some(lease_epoch));
         });
-        if !gate_ok {
-            let out = LaunchDesktopOutcome { ok: false, already_running: false, pid: None, message: gate_err.unwrap_or_else(|| "出口 IP 校验未通过".into()) };
-            let _ = reply.send(serde_json::to_string(&out).ok());
-            return;
-        }
-        if !gate_proxy_ip.is_empty() && gate_proxy_ip != "无法连通" { approved_ip = Some(gate_proxy_ip); }
+        if !ok { return fail(error.as_deref().unwrap_or("出口 IP 校验未通过")); }
     }
     tokio::task::spawn_blocking(move || {
-        if cfg.gate_enabled {
-            match crate::gate_ipc::ensure_gate_open_after_verified_exit(&cfg, "launch_verified")
-                .and_then(|st| st.desktop_launch_port(&cfg)) {
-                Ok(port) => cfg.gate_port = port,
-                Err(message) => {
-                    let _ = reply.send(serde_json::to_string(&LaunchDesktopOutcome { ok: false, already_running: false, pid: None, message }).ok());
-                    return;
-                }
-            }
-        }
-        let out = spawn_hardened_claude_desktop(&cfg, approved_ip.as_deref());
+        if request.queued.elapsed() >= ENGINE_REPLY_TIMEOUT { return; }
+        #[cfg(unix)]
+        let out = crate::guard::launch_desktop_for_space(&cfg, Some(&request.verified_ip), Some(&request.profile_id));
+        #[cfg(windows)]
+        let out = crate::guard::spawn_hardened_claude_desktop(&cfg, Some(&request.verified_ip));
         let _ = reply.send(serde_json::to_string(&out).ok());
     });
 }
@@ -198,8 +194,8 @@ impl FfiEngine {
                                     sync_verified_exit_lease_from_gate_at(&cfg, &gate, observed_ms, Some(lease_epoch));
                                 });
                             }
-                            EngineJob::LaunchDesktop { skip_gate, verified_ip, reply } => {
-                                handle_launch_desktop_job(&mut pool, skip_gate, verified_ip, reply).await;
+                            EngineJob::LaunchDesktop { request, reply } => {
+                                handle_launch_desktop_job(&mut pool, request, reply).await;
                             }
                             EngineJob::Purity { reply } => {
                                 tokio::spawn(async move {
@@ -380,15 +376,20 @@ pub extern "C" fn claude_shield_hide_original_json() -> *mut c_char {
 /// Launch or focus hardened Claude Desktop in-process.
 ///
 /// # Safety
-/// `verified_ip` must either be null or a valid NUL-terminated UTF-8 C string.
+/// Both pointers must be null or point to valid NUL-terminated UTF-8 C strings.
 #[no_mangle]
 pub unsafe extern "C" fn claude_shield_launch_desktop_json(
-    skip_gate: bool,
-    verified_ip: *const c_char,
+    verified_ip: *const c_char, profile_id: *const c_char, proxy_port: u16,
 ) -> *mut c_char {
     ffi_catch_ptr(|| {
-        let ip_opt = unsafe { c_str_opt(verified_ip) }.map(String::from);
-        send_engine_job_json(|reply| EngineJob::LaunchDesktop { skip_gate, verified_ip: ip_opt, reply })
+        let (Some(ip), Some(id)) = (unsafe { c_str_opt(verified_ip) }, unsafe { c_str_opt(profile_id) }) else {
+            return into_raw_c_string(serde_json::to_string(&LaunchDesktopOutcome::failed("请先核验当前空间和出口。")).ok());
+        };
+        let request = DesktopRequest {
+            verified_ip: ip.to_owned(), profile_id: id.to_owned(), proxy_port, queued: Instant::now(),
+        };
+        FfiEngine::global().preempt.fire();
+        send_engine_job_json(|reply| EngineJob::LaunchDesktop { request, reply })
     })
 }
 
@@ -494,7 +495,10 @@ pub unsafe extern "C" fn claude_shield_ensure_protection_json(app_bundle: *const
 
 #[no_mangle]
 pub extern "C" fn claude_shield_profiles_json() -> *mut c_char {
-    ffi_catch_ptr(|| into_raw_c_string(serde_json::to_string(&load_profiles(&ShieldConfig::load_cached())).ok()))
+    ffi_catch_ptr(|| {
+        let profiles = crate::profiles::load_profiles_strict(&ShieldConfig::load_cached()).ok();
+        into_raw_c_string(profiles.and_then(|p| serde_json::to_string(&p).ok()))
+    })
 }
 
 /// # Safety
@@ -691,6 +695,19 @@ pub unsafe extern "C" fn claude_shield_free_string(ptr: *mut c_char) {
 mod tests {
     use super::*;
     use std::ffi::CStr;
+
+    #[test]
+    fn ffi_launch_needs_the_verified_identity() {
+        let ip = c"192.0.2.1";
+        let profile = c"primary";
+        for (ip, id) in [(ip.as_ptr(), ptr::null()), (ptr::null(), profile.as_ptr())] {
+            let raw = unsafe { claude_shield_launch_desktop_json(ip, id, 0) };
+            assert!(!raw.is_null());
+            let out: LaunchDesktopOutcome = serde_json::from_slice(unsafe { CStr::from_ptr(raw) }.to_bytes()).unwrap();
+            unsafe { claude_shield_free_string(raw) };
+            assert!(!out.ok && out.pid.is_none());
+        }
+    }
 
     #[test]
     fn ffi_defenses_roundtrip_returns_valid_json_and_frees_cleanly() {

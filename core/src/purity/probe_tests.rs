@@ -41,6 +41,32 @@ mod tests {
         assert!(!trace.reachable && !primary);
     }
 
+    #[tokio::test]
+    async fn failed_primary_does_not_wait_for_stalled_system_probe() {
+        use tokio::net::TcpListener;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let proxy = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let system = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let local = |listener: &TcpListener| crate::vpn::client(listener.local_addr().unwrap().port())
+            .unwrap().timeout(Duration::from_secs(10)).build().unwrap();
+        let pc = local(&proxy);
+        let dc = local(&system);
+        let reject_both = async {
+            let (stalled, _) = system.accept().await.unwrap();
+            for _ in 0..2 {
+                let (mut socket, _) = proxy.accept().await.unwrap();
+                let mut buf = [0; 2048];
+                assert!(socket.read(&mut buf).await.unwrap() > 0);
+                socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+            }
+            stalled
+        };
+        let (_, (p, t, edge)) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(reject_both, crate::probe::gate_probe_with_clients(&pc, &dc))
+        }).await.expect("a failed proxy should not wait for the system channel");
+        assert!(!p.reachable && !t.reachable && !edge.reachable);
+    }
+
     #[test]
     fn connection_freshness_expires_after_warm_ttl() {
         let t0 = Instant::now();

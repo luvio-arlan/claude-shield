@@ -195,7 +195,7 @@ fn notify_profile_change(
         let _ = send_gate_control(&updated_cfg, "trip", Some("profile_switch"));
         crate::space_switch::close_space_apps(cfg);
     } else if ip_changed && cfg.gate_enabled {
-        let _ = send_gate_control(&updated_cfg, "trip_if_open", Some("route_changed"));
+        let _ = send_gate_control(&updated_cfg, "trip_if_open", Some("binding_changed"));
     }
 }
 
@@ -297,15 +297,20 @@ pub fn load_profiles(cfg: &ShieldConfig) -> ProfileStoreSnapshot {
 }
 
 pub fn load_profiles_strict(cfg: &ShieldConfig) -> Result<ProfileStoreSnapshot, String> {
-    let bytes = match fs::read(profiles_path(cfg)) {
+    let bytes = match crate::fs_atomic::read_bounded_regular_file_io(&profiles_path(cfg), 4 * 1024 * 1024) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(initial_store(cfg)),
         Err(e) => return Err(format!("读取身份空间失败：{e}")),
     };
     let mut store: ProfileStoreSnapshot = serde_json::from_slice(&bytes).map_err(|e| format!("身份空间配置损坏：{e}"))?;
     if store.profiles.is_empty() { return Err("身份空间列表为空".into()); }
-    if !store.profiles.iter().any(|p| p.id == store.active_profile_id) {
-        store.active_profile_id = store.profiles[0].id.clone();
+    let mut ids = std::collections::HashSet::new();
+    if store.profiles.iter().any(|p| !is_safe_profile_id(&p.id) || !ids.insert(&p.id)
+        || (p.id == PRIMARY_PROFILE_ID) != p.is_primary) {
+        return Err("身份空间编号重复或无效，请检查空间配置。".into());
+    }
+    if !ids.contains(&store.active_profile_id) {
+        return Err("找不到当前身份空间，请检查空间配置。".into());
     }
     // Keep active profile consistent if flat files were updated via CLI setup
     if let Some(active) = store
@@ -341,6 +346,32 @@ fn initial_store(cfg: &ShieldConfig) -> ProfileStoreSnapshot {
         active_profile_id: primary.id.clone(),
         profiles: vec![primary],
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn verified_launch_profile(cfg: &ShieldConfig, verified_ip: Option<&str>) -> Result<(fs::File, IdentityProfile), String> {
+    let lock = crate::platform::open_private_lock(&cfg.config_dir.join("profiles.lock"))
+        .map_err(|e| format!("无法读取身份空间：{e}"))?;
+    lock.try_lock().map_err(|_| "身份空间正在更新，请稍后重试。")?;
+    // Do not attempt journal recovery under this lock: the loader would lock it again.
+    if cfg.config_dir.join(commit::JOURNAL).try_exists().unwrap_or(true) {
+        return Err("身份空间配置尚未恢复，请重新检测。".into());
+    }
+    let current = ShieldConfig::from_home(cfg.home_dir.clone());
+    if !current.is_ip_configured() || verified_ip != Some(cfg.expected_ip.as_str())
+        || current.expected_ip != cfg.expected_ip || current.proxy_port != cfg.proxy_port
+        || current.target_tz != cfg.target_tz || current.gate_enabled != cfg.gate_enabled
+        || (cfg.gate_enabled && current.gate_port != cfg.gate_port)
+    {
+        return Err("出口或端口已变更，请重新检测。".into());
+    }
+    let store = load_profiles_strict(&current)?;
+    let profile = store.profiles.into_iter().find(|p| p.id == store.active_profile_id).ok_or("当前空间不存在。")?;
+    let cli = (!profile.is_primary).then(|| cfg.config_dir.join("profiles").join(&profile.id).join("claude-home"));
+    if profile.cli_config_dir.as_deref().map(Path::new) != cli.as_deref() {
+        return Err("身份空间目录与配置不一致，已停止启动。".into());
+    }
+    Ok((lock, profile))
 }
 
 pub fn active_profile(cfg: &ShieldConfig) -> IdentityProfile {

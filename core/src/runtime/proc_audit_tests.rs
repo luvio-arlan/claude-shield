@@ -118,6 +118,12 @@ fn desktop_exec_matcher_distinguishes_claude_from_shield() {
     assert!(is_claude_desktop_exec("/Users/u/.local/apps/Claude.app/Contents/MacOS/Claude"));
     assert!(!is_claude_desktop_exec("/Applications/Claude Shield.app/Contents/MacOS/ClaudeShield"));
     assert!(!is_claude_desktop_exec("/usr/local/bin/claude"));
+    let cli = "/Users/test/Library/Application Support/Claude/claude-code/2.1.358/build/claude.app/Contents/MacOS/claude";
+    assert!(!is_claude_desktop_exec(cli));
+    assert!(!is_desktop_bundle_process(cli));
+    assert!(crate::guard::is_candidate_cli_comm(cli));
+    assert!(crate::guard::is_genuine_claude_cli_args(cli, &envs(&[cli, "--resume"])));
+    assert!(is_desktop_bundle_process("/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper"));
 }
 
 #[test]

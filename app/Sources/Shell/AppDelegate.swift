@@ -144,9 +144,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.closeAllPopovers(nil)
         }
 
-        viewModel.onShowLaunchGuard = { [weak self] context in
+        viewModel.onShowLaunchGuard = { [weak self] context, failure in
             guard let self = self else { return }
-            self.launchGuardController.show(context: context, viewModel: self.viewModel) { [weak self] in
+            self.launchGuardController.show(context: context, failure: failure, viewModel: self.viewModel) { [weak self] in
                 guard let self else { return }
                 self.dashboardController.editProxyPort(viewModel: self.viewModel)
             }

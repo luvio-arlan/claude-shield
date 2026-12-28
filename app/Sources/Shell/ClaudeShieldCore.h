@@ -12,7 +12,7 @@ char *claude_shield_purity_json(void);
 char *claude_shield_patrol_json(bool notify, bool auto_kill);
 char *claude_shield_detect_json(int32_t preferred_port);
 char *claude_shield_hide_original_json(void);
-char *claude_shield_launch_desktop_json(bool skip_gate, const char *verified_ip);
+char *claude_shield_launch_desktop_json(const char *verified_ip, const char *profile_id, uint16_t proxy_port);
 char *claude_shield_kill_claude_json(bool include_cli);
 char *claude_shield_kill_pids_json(const char *csv_pids);
 char *claude_shield_usage_guard_json(const char *action, const char *arg);

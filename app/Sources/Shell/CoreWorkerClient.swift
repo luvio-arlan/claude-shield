@@ -84,13 +84,13 @@ final class CoreWorkerClient: @unchecked Sendable {
         decodeFFI(claude_shield_hide_original_json(), as: [String].self)
     }
 
-    func launchDesktop(skipGate: Bool, verifiedIP: String?) -> LaunchDesktopOutcomeModel? {
-        if let ip = verifiedIP, !ip.isEmpty {
-            return ip.withCString { cStr in
-                decodeFFI(claude_shield_launch_desktop_json(skipGate, cStr), as: LaunchDesktopOutcomeModel.self)
+    func launchDesktop(verifiedIP: String, profileID: String, proxyPort: UInt16) -> LaunchDesktopOutcomeModel? {
+        guard isSafeCStr(verifiedIP), isSafeCStr(profileID) else { return nil }
+        return verifiedIP.withCString { ip in
+            profileID.withCString { id in
+                decodeFFI(claude_shield_launch_desktop_json(ip, id, proxyPort), as: LaunchDesktopOutcomeModel.self)
             }
         }
-        return decodeFFI(claude_shield_launch_desktop_json(skipGate, nil), as: LaunchDesktopOutcomeModel.self)
     }
 
     func killClaude(includeCLI: Bool) -> KillOutcomeModel? {
@@ -258,8 +258,8 @@ final class CoreWorkerClient: @unchecked Sendable {
         return decodeFFI(space("measure", [String(port), group, node, editingID]), as: SpaceExitMeasurementModel.self)
     }
 
-    func adoptCurrentExit() -> ProfileActionOutcomeModel? {
-        decodeFFI(space("adopt_current", []), as: ProfileActionOutcomeModel.self)
+    func adoptCurrentExit(profileID: String?, exit: String?) -> ProfileActionOutcomeModel? {
+        decodeFFI(space("adopt_current", [profileID, exit]), as: ProfileActionOutcomeModel.self)
     }
 
     func fetchEvents(since ts: Int64) -> [ShieldEventModel]? {

@@ -71,9 +71,11 @@ fn revoked_path(cfg: &ShieldConfig) -> PathBuf {
 }
 
 pub fn revoked_at_unix_ms(cfg: &ShieldConfig) -> Option<u64> {
-    fs::read_to_string(revoked_path(cfg))
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
+    match crate::fs_atomic::read_bounded_regular_file_io(&revoked_path(cfg), 64) {
+        Ok(bytes) => Some(std::str::from_utf8(&bytes).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(u64::MAX)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(u64::MAX),
+    }
 }
 
 pub fn is_timestamp_revoked(cfg: &ShieldConfig, unix_ms: u64) -> bool {
@@ -121,7 +123,8 @@ pub fn record_verified_exit_lease_checked(
         return;
     }
     if let Some((ref k, at)) = state.last_write {
-        let fresh = lease.verified_at_unix_ms.saturating_sub(at) < LEASE_REWRITE_MIN_INTERVAL_MS;
+        if lease.verified_at_unix_ms < at && at <= now_unix_ms() { return; }
+        let fresh = lease.verified_at_unix_ms.checked_sub(at).is_some_and(|age| age < LEASE_REWRITE_MIN_INTERVAL_MS);
         if *k == key && fresh && dest.exists() {
             return;
         }
@@ -234,8 +237,8 @@ pub fn sync_verified_exit_lease_from_gate_at(
 }
 
 pub fn check_verified_exit_lease(cfg: &ShieldConfig) -> Option<(Option<String>, Option<String>)> {
-    let raw = fs::read_to_string(verified_lease_path(cfg)).ok()?;
-    let lease: VerifiedExitLease = serde_json::from_str(&raw).ok()?;
+    let raw = crate::fs_atomic::read_bounded_regular_file(&verified_lease_path(cfg), 4096)?;
+    let lease: VerifiedExitLease = serde_json::from_slice(&raw).ok()?;
     if lease.expected_ip != cfg.expected_ip || lease.proxy_port != cfg.proxy_port {
         return None;
     }
@@ -289,6 +292,23 @@ mod tests {
         invalidate_verified_exit_lease(&other);
         record_verified_exit_lease_checked(&cfg, Some("US"), None, start, Some(epoch));
         assert!(check_verified_exit_lease(&cfg).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn malformed_revocation_or_non_regular_lease_cannot_authorize_fast_path() {
+        let home = crate::TestTempPath(temp_home("bad-lease"));
+        let mut cfg = ShieldConfig::from_home(home.0.clone());
+        cfg.expected_ip = "192.0.2.10".into();
+        record_verified_exit_lease(&cfg, Some("US"), None);
+        assert!(check_verified_exit_lease(&cfg).is_some());
+        fs::write(revoked_path(&cfg), "corrupt").unwrap();
+        assert!(check_verified_exit_lease(&cfg).is_none());
+        fs::remove_file(revoked_path(&cfg)).unwrap();
+        let saved = home.join("prior-lease");
+        fs::rename(verified_lease_path(&cfg), &saved).unwrap();
+        std::os::unix::fs::symlink(saved, verified_lease_path(&cfg)).unwrap();
+        assert!(check_verified_exit_lease(&cfg).is_none());
     }
 
     #[test]

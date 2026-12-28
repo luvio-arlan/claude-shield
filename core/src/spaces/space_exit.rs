@@ -488,6 +488,10 @@ fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&st
 /// the active space's `expected_ip` + timezone (and live Mihomo selector node if bound), and opens
 /// the 0ms gate immediately in one RTT.
 pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionOutcome {
+    adopt_checked(cfg, None, None)
+}
+
+fn adopt_checked(cfg: &ShieldConfig, expected_id: Option<&str>, expected_exit: Option<&str>) -> crate::profiles::ProfileActionOutcome {
     let fail_out = |msg: String| crate::profiles::ProfileActionOutcome { ok: false, message: msg, store: load_profiles(cfg) };
     let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
         Ok(lock) => lock,
@@ -497,6 +501,9 @@ pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionO
         return fail_out("正在切换空间或节点，请稍候完成后再试".into());
     }
     let current = crate::profiles::active_profile(cfg);
+    if expected_id.is_some_and(|id| id != current.id) {
+        return fail_out("当前空间已切换，请重新检测。".into());
+    }
     let port = current.proxy_port;
     if let Err(e) = check_upstream(cfg, port) { return fail_out(e.into()); }
     let runtime = (port != 0).then(|| crate::mihomo_ctl::runtime_config(cfg)).flatten();
@@ -532,6 +539,9 @@ pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionO
             return fail_out(why);
         }
     };
+    if expected_exit.is_some_and(|ip| ip != new_ip || effective_port != port) {
+        return fail_out("出口或端口已变化，未修改空间，请重新检测。".into());
+    }
     let burned_subnet_note = if let Some(burned) = crate::purify_history::check_burned_exit(cfg, &new_ip) {
         if burned.kind == "exact" {
             if cfg.gate_enabled {
@@ -603,7 +613,7 @@ pub fn dispatch(cfg: &ShieldConfig, action: &str, args: [Option<&str>; 4]) -> Op
             };
             serde_json::to_string(&measure(cfg, args[3], port, args[1], args[2])).ok()
         }
-        "adopt_current" => serde_json::to_string(&adopt_current_exit(cfg)).ok(),
+        "adopt_current" => serde_json::to_string(&adopt_checked(cfg, args[0], args[1])).ok(),
         _ => None,
     }
 }
@@ -612,6 +622,15 @@ pub fn dispatch(cfg: &ShieldConfig, action: &str, args: [Option<&str>; 4]) -> Op
 mod tests {
     use super::*;
     use crate::profiles::{upsert_profile, ProfileUpsertInput};
+
+    #[test]
+    fn adoption_rejects_a_stale_space_before_probing_or_writing() {
+        let (cfg, home) = cfg("adopt-stale");
+        let _cleanup = crate::TestTempPath(home);
+        let out = adopt_checked(&cfg, Some("id-other"), Some("192.0.2.5"));
+        assert!(!out.ok && out.message.contains("空间已切换"));
+        assert!(!cfg.config_dir.join("profiles.json").exists());
+    }
 
     fn probe(ip: &str, loc: &str) -> ChannelProbe {
         let mut p = ChannelProbe::unreachable();

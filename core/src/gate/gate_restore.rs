@@ -112,7 +112,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
 
     // When a client reloads, rule/global can alternate while GLOBAL is still DIRECT.
     // Wait out the short safe interval before sending service probes, then re-snapshot.
-    if upstream_port != 0 && matches!(previous_reason, Some("direct_mode" | "route_changed")) {
+    if upstream_port != 0 && matches!(previous_reason, Some("direct_mode" | "route_changed" | "binding_changed")) {
         tokio::time::sleep(Duration::from_millis(2250)).await;
         let settled = restore_snapshot(verifier, upstream_port).await?;
         if let Some(reason) = settled.control.as_ref().and_then(|s| check_mihomo_violation(s, bound_group, None)) {

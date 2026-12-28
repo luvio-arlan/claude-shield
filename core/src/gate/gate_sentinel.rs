@@ -84,7 +84,7 @@ impl UpstreamAnomalyTracker {
             return true;
         }
         let last = self.last_verified_ms.load(Ordering::Acquire);
-        last == 0 || now_ms().saturating_sub(last) > PRE_CONNECT_FRESH_WINDOW_MS
+        last == 0 || now_ms().checked_sub(last).is_none_or(|age| age > PRE_CONNECT_FRESH_WINDOW_MS)
     }
 
     #[inline]
@@ -143,7 +143,7 @@ pub fn is_protective_flap_reason(raw: Option<&str>) -> bool {
         "drift"
             | "ip_drift"
             | "region_banned"
-            | "route_changed"
+            | "route_changed" | "binding_changed"
             | "transit_hop"
             | "tun_region_leak"
             | "network_changed"
@@ -761,6 +761,10 @@ mod tests {
     #[test]
     fn anomaly_tracker_cuts_on_abrupt_reset_or_synchronized_wave_only() {
         let tracker = UpstreamAnomalyTracker::new();
+        tracker.last_verified_ms.store(u64::MAX, Ordering::Release);
+        assert!(tracker.needs_pre_connect_fence(), "clock rollback must require fresh verification");
+        tracker.mark_exit_verified();
+        assert!(!tracker.needs_pre_connect_fence());
         assert!(!tracker.record_upstream_anomaly(false), "single clean EOF must not false-trip");
         assert!(tracker.take_reverify_requested(), "single EOF still requests immediate exit reverify");
         assert!(tracker.record_upstream_anomaly(false), "second drop inside 1.5s wave must cut");

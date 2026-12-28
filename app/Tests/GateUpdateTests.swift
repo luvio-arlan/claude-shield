@@ -18,9 +18,15 @@ import Foundation
             }
             precondition(auditCalls == (ignore ? 0 : 1), "Only normal checks wait for a missing advisory score")
         }
-        let checked = LaunchCheckRevision(profile: 1, route: 2, expectedIP: warning.currentIP, proxyPort: 7890)
-        precondition(checked != LaunchCheckRevision(profile: 1, route: 3, expectedIP: warning.currentIP, proxyPort: 7890))
-        precondition(checked != LaunchCheckRevision(profile: 1, route: 2, expectedIP: warning.currentIP, proxyPort: 7891))
+        let checked = LaunchCheckRevision(profile: 1, route: 2, expectedIP: warning.currentIP, proxyPort: 7890, profileID: "primary")
+        func adopted(profile: UInt64 = 2, route: UInt64 = 2, port: Int = 7890, id: String = "primary") -> LaunchCheckRevision {
+            LaunchCheckRevision(profile: profile, route: route, expectedIP: "192.0.2.3", proxyPort: port, profileID: id)
+        }
+        precondition(adopted().matchesAdoption(from: checked, exit: "192.0.2.3"))
+        for invalid in [adopted(profile: 1), adopted(profile: 3), adopted(route: 3), adopted(port: 7891), adopted(id: "id-abcd")] {
+            precondition(!invalid.matchesAdoption(from: checked, exit: "192.0.2.3"))
+        }
+        precondition(!adopted().matchesAdoption(from: checked, exit: "192.0.2.4"))
         precondition(!launch(false, region: "").canAdoptExit && !launch(false, edge: nil).canAdoptExit)
         let drift = launch(false)
         precondition(!drift.allowsLaunch(ignoringWarnings: true) && drift.canAdoptExit)
@@ -40,6 +46,14 @@ import Foundation
             var d = basePurityJSON
             for (k, v) in patch { d[k] = v }
             return try JSONDecoder().decode(PurityReport.self, from: JSONSerialization.data(withJSONObject: d))
+        }
+        let knownRisk = try purityWith(["dns_leak": true])
+        let resolved = try purityWith(["purity_score": 90])
+        let other = try purityWith(["exit_ip": "192.0.2.99"])
+        for fresh in [nil, other, resolved] as [PurityReport?] {
+            let result = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: knownRisk,
+                ignoringWarnings: false, recheck: true) { fresh }
+            precondition(result?.dns_leak == (fresh?.exit_ip != warning.currentIP))
         }
         let gradeB = LaunchGuardContext(
             currentIP: "192.0.2.2", lastLaunchIP: nil, expectedIP: "192.0.2.2", tunIP: "192.0.2.2", edgeIP: "192.0.2.2",
@@ -109,10 +123,11 @@ import Foundation
         let cooled = try decoder.decode(ProxyGateStatusModel.self, from: JSONSerialization.data(withJSONObject: cooldownRaw))
         precondition(cooled.cooldown_remaining_secs == 18 && cooled.isClosedByGate)
         precondition(!cooled.signalsRouteChange(after: current))
-        for reason in ["route_changed", "network_changed", "utun_changed", "tun_lost", "ip_drift"] {
+        for reason in ["route_changed", "binding_changed", "network_changed", "utun_changed", "tun_lost", "ip_drift"] {
             cooldownRaw["reason"] = reason
             let changed = try decoder.decode(ProxyGateStatusModel.self, from: JSONSerialization.data(withJSONObject: cooldownRaw))
             precondition(changed.signalsRouteChange(after: current) && !changed.signalsRouteChange(after: changed))
+            precondition(changed.signalsRouteChange(after: current, adopting: true) == (reason != "binding_changed"))
         }
         print("Live gate state checks passed (500 transitions, stale replies, daemon restart, cooldown DTO).")
     }

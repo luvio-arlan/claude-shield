@@ -140,8 +140,9 @@ enum RustCoreBridge {
         return try? JSONDecoder().decode(GateResultModel.self, from: data)
     }
 
-    static func launchDesktop(skipGate: Bool, verifiedIP: String?) -> LaunchDesktopOutcomeModel? {
-        CoreWorkerClient.shared.launchDesktop(skipGate: skipGate, verifiedIP: verifiedIP)
+    static func launchDesktop(verifiedIP: String, profileID: String, proxyPort: Int) -> LaunchDesktopOutcomeModel? {
+        guard let upstream = UInt16(exactly: proxyPort) else { return nil }
+        return CoreWorkerClient.shared.launchDesktop(verifiedIP: verifiedIP, profileID: profileID, proxyPort: upstream)
     }
 
     static func killClaude(includeCLI: Bool) -> KillOutcomeModel? {
@@ -365,8 +366,8 @@ enum RustCoreBridge {
         CoreWorkerClient.shared.fetchProfiles()
     }
 
-    static func adoptCurrentExit() -> ProfileActionOutcomeModel? {
-        CoreWorkerClient.shared.adoptCurrentExit()
+    static func adoptCurrentExit(profileID: String?, exit: String?) -> ProfileActionOutcomeModel? {
+        CoreWorkerClient.shared.adoptCurrentExit(profileID: profileID, exit: exit)
     }
 
     static func upsertProfile(

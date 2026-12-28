@@ -5,23 +5,43 @@ struct LaunchCheckRevision: Equatable, Sendable {
     let route: UInt64
     let expectedIP: String?
     let proxyPort: Int?
+    let profileID: String?
+
+    func matchesAdoption(from previous: Self, exit: String) -> Bool {
+        profileID != nil && profileID == previous.profileID && profile == (previous.profile &+ 1)
+            && route == previous.route && proxyPort == previous.proxyPort && expectedIP == exit
+            && previous.expectedIP != exit
+    }
 }
 
 extension LaunchGuardContext {
+    var criticalReason: String? {
+        guard let p = purity else { return nil }
+        if !p.region_supported { return "当前出口地区不受支持" }
+        if p.dns_leak || p.dns_ecs_leak == true { return "DNS 或 ECS 检测发现泄露" }
+        if p.ipv6_leak { return "IPv6 检测发现泄露" }
+        if p.is_tor || p.is_blacklisted == true { return "当前出口被标记为高风险" }
+        if p.purity_score < 60 { return "当前评分低于 60 分" }
+        return nil
+    }
+
     static func launchPurity(currentIP: String, cached: PurityReport?, ignoringWarnings: Bool,
-                             fetch: () -> PurityReport?) -> PurityReport? {
+                             recheck: Bool = false, fetch: () -> PurityReport?) -> PurityReport? {
         guard !currentIP.isEmpty, currentIP != "无法连通" else { return nil }
-        if let cached, cached.exit_ip == currentIP { return cached }
-        // A fresh gate is mandatory; an advisory audit must not delay an explicit override.
-        guard !ignoringWarnings, let fresh = fetch(), fresh.exit_ip == currentIP else { return nil }
+        let matching = cached?.exit_ip == currentIP ? cached : nil
+        if ignoringWarnings || (!recheck && matching != nil) { return matching }
+        // A failed refresh cannot erase a known hazard on this exit.
+        guard let fresh = fetch(), fresh.exit_ip == currentIP else { return matching }
         return fresh
     }
 }
 
 extension ProxyGateStatusModel {
-    func signalsRouteChange(after previous: ProxyGateStatusModel?) -> Bool {
+    func signalsRouteChange(after previous: ProxyGateStatusModel?, adopting: Bool = false) -> Bool {
         guard isClosedByGate, let reason,
-              ["network_changed", "utun_changed", "tun_lost", "route_changed", "ip_drift"].contains(reason) else { return false }
+              ["network_changed", "utun_changed", "tun_lost", "route_changed", "binding_changed", "ip_drift"].contains(reason) else { return false }
+        // Adoption verifies this exact binding again. Unrelated route changes still cancel it.
+        if adopting && reason == "binding_changed" { return false }
         return previous?.reason != reason || previous?.mode != mode || previous?.displayObservedIP != displayObservedIP
     }
 

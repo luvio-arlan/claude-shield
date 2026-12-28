@@ -448,7 +448,7 @@ impl ProbePool {
         }
         self.ensure_clients(cfg, reset_pool, false);
         match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
-            (Some(pc), Some(dc)) => gate_probe_with_clients(cfg, pc, dc).await,
+            (Some(pc), Some(dc)) => gate_probe_with_clients(pc, dc).await,
             _ => {
                 let err = ChannelProbe::unreachable();
                 (err.clone(), err.clone(), err)

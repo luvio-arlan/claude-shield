@@ -81,6 +81,7 @@ pub struct AegisLaunchOutcome {
 pub struct AegisRuntime {
     pub ok: bool,
     pub configured: bool,
+    pub gate_enabled: bool,
     pub proxy_port: u16,
     pub expected_ip: String,
     pub identity: AegisIdentity,
@@ -320,6 +321,7 @@ pub fn aegis_runtime(cfg: &ShieldConfig) -> AegisRuntime {
             AegisRuntime {
                 ok: true,
                 configured,
+                gate_enabled: cfg.gate_enabled,
                 proxy_port: port,
                 expected_ip: cfg.expected_ip.clone(),
                 identity,
@@ -333,6 +335,7 @@ pub fn aegis_runtime(cfg: &ShieldConfig) -> AegisRuntime {
         Err(message) => AegisRuntime {
             ok: false,
             configured,
+            gate_enabled: cfg.gate_enabled,
             proxy_port: cfg.client_proxy_port(),
             expected_ip: if configured { cfg.expected_ip.clone() } else { String::new() },
             identity,

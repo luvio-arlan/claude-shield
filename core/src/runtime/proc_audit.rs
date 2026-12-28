@@ -35,11 +35,23 @@ impl Default for ClaudeProcessInspection {
 }
 
 #[cfg(any(unix, test))]
+fn is_embedded_cli_bundle(path: &str) -> bool {
+    // Claude Code ships a separate lowercase claude.app inside the desktop data directory.
+    path.contains("/claude-code/") && path.contains("/claude.app/Contents/")
+}
+
+#[cfg(any(unix, test))]
 pub(crate) fn is_claude_desktop_exec(exec_path: &str) -> bool {
-    let base = exec_path.rsplit('/').next().unwrap_or(exec_path);
-    base.eq_ignore_ascii_case("claude")
-        && (exec_path.eq_ignore_ascii_case("claude")
-            || exec_path.to_ascii_lowercase().ends_with("/contents/macos/claude"))
+    const SUFFIX: &[u8] = b"/Contents/MacOS/Claude";
+    let bytes = exec_path.as_bytes();
+    exec_path == "Claude" || (bytes.len() >= SUFFIX.len()
+        && bytes[bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+        && !is_embedded_cli_bundle(exec_path))
+}
+
+#[cfg(any(unix, test))]
+fn is_desktop_bundle_process(path: &str) -> bool {
+    !is_embedded_cli_bundle(path) && path.to_ascii_lowercase().contains("/claude.app/contents/")
 }
 
 fn is_safe_local_ipv4(ip: std::net::Ipv4Addr) -> bool {
@@ -454,6 +466,14 @@ mod macos {
     }
 
     pub fn inspect_claude_processes_ports(allowed_ports: &[u16]) -> ClaudeProcessInspection {
+        inspect_processes(allowed_ports, true)
+    }
+
+    pub(crate) fn inspect_desktop(port: u16) -> ClaudeProcessInspection {
+        inspect_processes(&[port], false)
+    }
+
+    fn inspect_processes(allowed_ports: &[u16], include_cli: bool) -> ClaudeProcessInspection {
         let mut out = ClaudeProcessInspection::default();
         let self_pid = std::process::id() as i32;
         let expected_flags: Vec<String> = allowed_ports
@@ -474,7 +494,7 @@ mod macos {
                 audit_desktop_pid(pid, raw_args_buf, &expected_flags, allowed_ports, &mut out);
                 continue;
             }
-            if !is_candidate_cli_comm(exec_path) { continue; }
+            if !include_cli || !is_candidate_cli_comm(exec_path) { continue; }
             audit_cli_pid(pid, exec_path, raw_args_buf, allowed_ports, &mut out);
         }
         out
@@ -630,7 +650,7 @@ mod macos {
         for pid in list_all_pids() {
             if pid <= 0 || pid == self_pid { continue; }
             if let Some(exec_path) = read_pid_path(pid, &mut path_buf) {
-                if exec_path.to_ascii_lowercase().contains("/claude.app/contents/") {
+                if is_desktop_bundle_process(exec_path) {
                     out.push(pid.to_string());
                 }
             }
@@ -650,7 +670,9 @@ mod macos {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{is_named_process_running, read_raw_procargs2};
+pub(crate) use macos::{inspect_desktop, is_named_process_running, read_raw_procargs2};
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn inspect_desktop(port: u16) -> ClaudeProcessInspection { inspect_claude_processes(port) }
 #[cfg(target_os = "macos")]
 pub use macos::{
     desktop_pid_matches_space, find_all_claude_desktop_bundle_pids, inspect_claude_processes,

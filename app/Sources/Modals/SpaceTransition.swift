@@ -104,7 +104,7 @@ final class SpaceTransition: ObservableObject {
             return
         }
         if space.id == store.active_profile_id {
-            launch(then, verified: false)
+            launch(then)
             return
         }
         hideTask?.cancel()
@@ -144,7 +144,7 @@ final class SpaceTransition: ObservableObject {
         }
         vm?.profileStore = r.store
         if r.stage == "verified" { // already active
-            finish(ok: true, message: r.message, store: r.store, thenLaunch: (then, false))
+            finish(ok: true, message: r.message, store: r.store, thenLaunch: then)
             return
         }
         phase = .verifying
@@ -164,7 +164,7 @@ final class SpaceTransition: ObservableObject {
 
     private func afterVerify(_ v: SpaceSwitchOutcomeModel?, then: Then) {
         if let v, v.ok, v.stage == "verified", v.store.active_profile_id == target?.id {
-            finish(ok: true, message: v.message, store: v.store, thenLaunch: (then, true))
+            finish(ok: true, message: v.message, store: v.store, thenLaunch: then)
             return
         }
         let expected = v?.expected_ip ?? target?.expected_ip ?? ""
@@ -186,7 +186,7 @@ final class SpaceTransition: ObservableObject {
         }
     }
 
-    private func finish(ok: Bool, message: String, store: ProfileStoreModel?, thenLaunch: (Then, Bool)? = nil) {
+    private func finish(ok: Bool, message: String, store: ProfileStoreModel?, thenLaunch: Then? = nil) {
         if let store { vm?.profileStore = store }
         let gen = transitionGeneration
         phase = ok ? .succeeded : .failed
@@ -200,11 +200,9 @@ final class SpaceTransition: ObservableObject {
             finished = true
             self.endQuietTransition()
             guard self.transitionGeneration == gen else { return }
-            if let (thenAction, verified) = thenLaunch {
-                self.launch(thenAction, verified: verified)
-            }
+            if let thenLaunch { self.launch(thenLaunch) }
             self.vm?.refresh(force: true, mode: .full, resetPool: true)
-            if ok { self.vm?.refreshPurity(silent: true) }
+            if ok && thenLaunch != .desktop { self.vm?.refreshPurity(silent: true) }
             self.reloadVerifiedTimes()
             if ok {
                 self.hideTask = Task { @MainActor in
@@ -279,13 +277,10 @@ final class SpaceTransition: ObservableObject {
         if !isBusy { phase = .idle }
     }
 
-    /// `verified`: the transaction itself just passed the three-point check; otherwise Desktop
-    /// goes through the normal launch guard (never skip the gate on a stale verification).
-    private func launch(_ then: Then, verified: Bool) {
+    private func launch(_ then: Then) {
         switch then {
         case .none: break
-        case .desktop where !verified: vm?.launchClaudeSafe()
-        case .desktop: vm?.executeDesktopLaunch(verifiedIP: vm?.profileStore?.activeProfile?.expected_ip)
+        case .desktop: vm?.launchClaudeSafe()
         case .aegis: vm?.openAegis()
         }
     }

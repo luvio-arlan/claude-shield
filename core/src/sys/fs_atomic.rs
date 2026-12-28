@@ -18,8 +18,8 @@ pub(crate) fn ensure_dir_private(dir: &Path) -> std::io::Result<()> {
     crate::platform::ensure_dir_private(dir)
 }
 
-/// Read a regular file (never following symlinks on Unix) up to `max_bytes`, preserving `io::Error` kinds.
-pub(crate) fn read_bounded_regular_file_io(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+/// Open a regular file once, without following Unix symlinks or waiting on FIFOs.
+pub(crate) fn open_regular_file(path: &Path) -> std::io::Result<(fs::File, u64)> {
     #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
@@ -36,10 +36,15 @@ pub(crate) fn read_bounded_regular_file_io(path: &Path, max_bytes: u64) -> std::
     if !meta.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
     }
-    if meta.len() > max_bytes {
+    Ok((file, meta.len()))
+}
+
+pub(crate) fn read_bounded_regular_file_io(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let (file, len) = open_regular_file(path)?;
+    if len > max_bytes {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file exceeds size limit"));
     }
-    let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes as usize));
+    let mut buf = Vec::with_capacity((len as usize).min(max_bytes as usize));
     file.take(max_bytes.saturating_add(1)).read_to_end(&mut buf)?;
     if buf.len() as u64 > max_bytes {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file exceeds size limit"));

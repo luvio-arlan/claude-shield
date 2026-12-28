@@ -37,6 +37,7 @@ final class ShieldViewModel: ObservableObject {
             if oldValue?.active_profile_id != profileStore?.active_profile_id
                 || oldValue?.activeProfile != profileStore?.activeProfile {
                 profileRevision &+= 1
+                lastRefreshAt = nil
             }
         }
     }
@@ -96,7 +97,7 @@ final class ShieldViewModel: ObservableObject {
 
     var onStatusChange: ((TelemetrySnapshot, PurityReport?) -> Void)?
     var onRequestClosePopover: (() -> Void)?
-    var onShowLaunchGuard: ((LaunchGuardContext) -> Void)?
+    var onShowLaunchGuard: ((LaunchGuardContext, String?) -> Void)?
     var onShowUsageAdvice: ((UsageFindingModel, Bool) -> Void)?
     var onShowDashboard: ((ShieldDashboardSection, Bool) -> Void)?
 

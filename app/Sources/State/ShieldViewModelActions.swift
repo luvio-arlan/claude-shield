@@ -39,23 +39,11 @@ extension ShieldViewModel {
     }
 
     func findRunningClaudeApp() -> NSRunningApplication? {
-        if let pidStr = snapshot.defenses.desktop_pid, let pid = Int32(pidStr),
-           let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
-            return app
-        }
-        let byBundle = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
             .filter { !$0.isTerminated }
-        if let regular = byBundle.first(where: { $0.activationPolicy == .regular }) ?? byBundle.first {
-            return regular
-        }
-        let all = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
-        let matches: (NSRunningApplication) -> Bool = { app in
-            if app.bundleURL?.lastPathComponent == "Claude.app" { return true }
-            if app.executableURL?.lastPathComponent == "Claude" { return true }
-            return app.localizedName == "Claude"
-        }
-        return all.first(where: { $0.activationPolicy == .regular && matches($0) })
-            ?? all.first(where: matches)
+        if let pid = snapshot.defenses.desktop_pid.flatMap(Int32.init),
+           let current = apps.first(where: { $0.processIdentifier == pid }) { return current }
+        return apps.first(where: { $0.activationPolicy == .regular }) ?? apps.first
     }
 
     @discardableResult
@@ -74,7 +62,7 @@ extension ShieldViewModel {
         let targetPid = runningApp.processIdentifier
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
             guard let app = NSRunningApplication(processIdentifier: targetPid),
-                  !app.isTerminated,
+                  app.bundleIdentifier == "com.anthropic.claudefordesktop", !app.isTerminated,
                   !app.isActive else { return }
             self?.activateRunningApplication(app)
         }
@@ -120,14 +108,14 @@ extension ShieldViewModel {
     var launchCheckRevision: LaunchCheckRevision {
         let active = profileStore?.activeProfile
         return LaunchCheckRevision(profile: profileRevision, route: routeRevision,
-                                   expectedIP: active?.expected_ip, proxyPort: active?.proxy_port)
+                                   expectedIP: active?.expected_ip, proxyPort: active?.proxy_port, profileID: active?.id)
     }
 
     func evaluateLaunchGuardContext() async -> LaunchGuardContext {
-        await evaluateLaunchGuardContext(ignoringWarnings: false)
+        await evaluateLaunchGuardContext(ignoringWarnings: false, recheck: false)
     }
 
-    func evaluateLaunchGuardContext(ignoringWarnings: Bool) async -> LaunchGuardContext {
+    func evaluateLaunchGuardContext(ignoringWarnings: Bool, recheck: Bool = true) async -> LaunchGuardContext {
         let cachedPurity = self.purity
         let fallbackExpected = self.snapshot.expected_ip
 
@@ -150,8 +138,8 @@ extension ShieldViewModel {
             let gateError = gate?.error ?? (gate == nil ? "无法调用 Rust 安全内核进行门禁校验。" : nil)
 
             let purityReport = LaunchGuardContext.launchPurity(
-                currentIP: currentIP, cached: cachedPurity ?? RustCoreBridge.loadCachedPurity(),
-                ignoringWarnings: ignoringWarnings, fetch: { RustCoreBridge.fetchPurity() }
+                currentIP: currentIP, cached: cachedPurity?.exit_ip == currentIP ? cachedPurity : RustCoreBridge.loadCachedPurity(),
+                ignoringWarnings: ignoringWarnings, recheck: recheck, fetch: { RustCoreBridge.fetchPurity() }
             )
 
             let threshold = LaunchGuardContext.safePurityThreshold
@@ -188,27 +176,17 @@ extension ShieldViewModel {
     }
 
     func launchClaudeSafe() {
-        guard desktopLaunchReady else { showToast("空间或网络正在变化，请稍后重新检测并启动"); return }
-        // Only short-circuit to focusing an existing Desktop window when telemetry is fresh (<10s) and safe.
-        let telemetryFresh = lastRefreshAt.map { Date().timeIntervalSince($0) < 10.0 } ?? false
-        if telemetryFresh,
-           !isProbeInFlight,
-           findRunningClaudeApp() != nil,
-           snapshot.expected_ip != "检测中...",
-           showsSafe,
-           !snapshot.desktopUnprotected {
-            if focusClaudeDesktop() {
-                showToast("已将 Claude 桌面版拉至前台")
-                return
-            }
-        }
-
         guard !isCheckingLaunch else { return }
+        guard desktopLaunchReady else { showToast("空间或网络正在变化，请稍后重新检测并启动"); return }
         isCheckingLaunch = true
         showToast("正在检测出口与纯净度…")
 
-        let revision = launchCheckRevision
         Task { @MainActor in
+            if self.profileStore == nil {
+                let profiles = await Task.detached(priority: .userInitiated) { RustCoreBridge.fetchProfiles() }.value
+                if self.profileStore == nil { self.profileStore = profiles }
+            }
+            let revision = self.launchCheckRevision
             let ctx = await evaluateLaunchGuardContext()
             self.isCheckingLaunch = false
             guard self.desktopLaunchReady, revision == self.launchCheckRevision else {
@@ -223,50 +201,57 @@ extension ShieldViewModel {
 
             if !ctx.allowsLaunch() {
                 self.onRequestClosePopover?()
-                self.onShowLaunchGuard?(ctx)
+                self.onShowLaunchGuard?(ctx, nil)
             } else {
-                // Gate just passed on warm pool -> skip redundant cold gate re-probe
-                self.executeDesktopLaunch(verifiedIP: ctx.currentIP)
+                self.executeDesktopLaunch(context: ctx)
             }
         }
     }
 
-    func executeDesktopLaunch(verifiedIP: String?, completion: (@MainActor (String?) -> Void)? = nil) {
-        func rejectLaunch() {
-            let message = "空间或网络正在变化，请稍后重新检测并启动"
-            if let completion { completion(message) } else { showToast(message) }
+    func executeDesktopLaunch(context: LaunchGuardContext, completion: (@MainActor (String?) -> Void)? = nil) {
+        func failed(_ message: String) {
+            if let completion { completion(message) } else { onShowLaunchGuard?(context, message) }
         }
-        guard desktopLaunchReady else { rejectLaunch(); return }
         let revision = launchCheckRevision
+        guard !isCheckingLaunch, desktopLaunchReady, !context.isCritical,
+              let id = revision.profileID, let port = revision.proxyPort,
+              context.currentIP == revision.expectedIP else {
+            failed("无法确认当前空间和出口，请重新检测。")
+            return
+        }
+        isCheckingLaunch = true
         if findRunningClaudeApp() == nil { onRequestClosePopover?() }
         maybePromptSystemURLRouterBeforeDesktopLaunch()
-        guard desktopLaunchReady, revision == launchCheckRevision else { rejectLaunch(); return }
+        guard desktopLaunchReady, revision == launchCheckRevision else {
+            isCheckingLaunch = false
+            failed("空间或网络正在变化，请稍后重新检测并启动。")
+            return
+        }
         if completion == nil { showToast("正在准备 Claude 桌面版…") }
-
-        Task.detached(priority: .userInitiated) {
-            let outcome = RustCoreBridge.launchDesktop(skipGate: verifiedIP != nil, verifiedIP: verifiedIP)
+        Task { @MainActor in
+            let outcome = await Task.detached(priority: .userInitiated) {
+                RustCoreBridge.launchDesktop(verifiedIP: context.currentIP, profileID: id, proxyPort: port)
+            }.value
+            self.isCheckingLaunch = false
             guard let outcome, outcome.ok else {
-                await MainActor.run {
-                    self.onRequestClosePopover?()
-                    let message = outcome?.message ?? "未收到启动结果，请检查桌面版状态后重试"
-                    if let completion { completion(message) } else { self.showToast(message) }
-                    self.refresh(force: true)
-                }
+                failed(outcome?.message ?? "未收到启动结果，请检查桌面版状态后重试。")
+                self.refresh(force: true)
                 return
             }
-            await MainActor.run {
-                completion?(nil)
-                self.onRequestClosePopover?()
-                if outcome.already_running { self.focusClaudeDesktop() }
-                self.showToast(outcome.message)
+            completion?(nil)
+            self.onRequestClosePopover?()
+            guard revision == self.launchCheckRevision, self.desktopLaunchReady else { return }
+            if outcome.already_running, let app = self.findRunningClaudeApp(), Int(app.processIdentifier) == outcome.pid {
+                self.focusClaudeDesktop()
             }
+            self.showToast(outcome.message)
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            await MainActor.run {
-                if !outcome.already_running || self.findRunningClaudeApp()?.isActive != true {
-                    self.focusClaudeDesktop()
-                }
-                self.refresh(force: true)
+            guard revision == self.launchCheckRevision, self.desktopLaunchReady else { return }
+            if let app = self.findRunningClaudeApp(), Int(app.processIdentifier) == outcome.pid,
+               !outcome.already_running || !app.isActive {
+                self.focusClaudeDesktop()
             }
+            self.refresh(force: true)
         }
     }
 

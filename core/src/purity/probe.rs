@@ -675,17 +675,26 @@ pub(crate) async fn probe_primary_claude_trace(client: &Client) -> ChannelProbe 
 }
 
 pub(crate) async fn gate_probe_with_clients(
-    cfg: &ShieldConfig,
     pc: &Client,
     dc: &Client,
 ) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
-    let ((proxy, matched_edge), mut tun) = tokio::join!(
-        probe_trace_channel_with_provenance(pc, "https://claude.ai/cdn-cgi/trace", false),
-        probe_trace_channel(dc, "https://1.1.1.1/cdn-cgi/trace", false)
-    );
+    // Both channels are mandatory. A failed primary must not wait for a slow system
+    // path or initiate split-route confirmation. Keep the full telemetry path independent.
+    let system = probe_trace_channel(dc, "https://1.1.1.1/cdn-cgi/trace", false);
+    tokio::pin!(system);
+    let primary = probe_trace_channel_with_provenance(pc, "https://claude.ai/cdn-cgi/trace", false);
+    tokio::pin!(primary);
+    let ((proxy, matched_edge), observed) = tokio::select! {
+        biased;
+        result = &mut primary => (result, None),
+        tun = &mut system => (primary.await, Some(tun)),
+    };
     let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
-    let target_ip = claude_edge.reachable.then_some(claude_edge.ip.as_str())
-        .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
+    if !claude_edge.reachable {
+        return (proxy, observed.unwrap_or_else(ChannelProbe::unreachable), claude_edge);
+    }
+    let mut tun = match observed { Some(tun) => tun, None => system.await };
+    let target_ip = Some(claude_edge.ip.as_str());
     let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
     if should_confirm_split_egress_claude_on_route(&tun, target_ip, has_tun) {
         tun = probe_primary_claude_trace(dc).await;
@@ -702,7 +711,7 @@ pub async fn quick_gate_probe(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe
     let direct_client = build_system_v4_client(cfg, 5);
 
     match (proxy_client, direct_client) {
-        (Ok(pc), Ok(dc)) => gate_probe_with_clients(cfg, &pc, &dc).await,
+        (Ok(pc), Ok(dc)) => gate_probe_with_clients(&pc, &dc).await,
         _ => {
             let err = ChannelProbe::unreachable();
             (err.clone(), err.clone(), err)
