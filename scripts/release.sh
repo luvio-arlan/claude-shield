@@ -84,7 +84,6 @@ python3 "${SCRIPT_DIR}/gen-changelog.py" "${VERSION}" --extract > "${NOTES_FILE}
 git tag -a "${TAG}" -F "${NOTES_FILE}"
 
 echo "🚀 [5/5] Pushing ${BRANCH} and tag ${TAG} to origin..."
-git push origin "${BRANCH}"
-git push origin "${TAG}"
+git push --atomic origin "refs/heads/${BRANCH}" "refs/tags/${TAG}"
 
-echo "✅ Released ${TAG}. Monitor GitHub Actions macOS release with: gh run watch"
+echo "✅ Pushed ${TAG}. Verify publication with: gh release view ${TAG}"

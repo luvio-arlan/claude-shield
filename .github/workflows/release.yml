@@ -13,7 +13,7 @@ on:
       macos_image:
         description: "Apple Silicon image for manual recovery when the default queue is full"
         type: choice
-        default: macos-latest
+        default: macos-15
         options:
           - macos-latest
           - macos-15
@@ -21,68 +21,37 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
-  create-draft-release:
-    name: Create Draft Release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      tag: ${{ steps.resolve.outputs.tag }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.release_tag || github.ref }}
-          fetch-depth: 0
-
-      - name: Resolve tag & prepare draft release
-        id: resolve
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ inputs.release_tag }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          TAG="${INPUT_TAG:-${REF_NAME}}"
-          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid release tag: ${TAG}" >&2
-            exit 1
-          fi
-          REPO_VERSION="$(tr -d '[:space:]' < VERSION)"
-          if [[ "${TAG#v}" != "${REPO_VERSION}" ]]; then
-            echo "Tag ${TAG} does not match VERSION (${REPO_VERSION})." >&2
-            exit 1
-          fi
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
-
-          python3 scripts/gen-changelog.py "${TAG#v}" --extract > release-notes.md
-
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            echo "Release ${TAG} already exists; updating release notes."
-            gh release edit "${TAG}" --notes-file release-notes.md
-          else
-            gh release create "${TAG}" \
-              --draft \
-              --target "${GITHUB_SHA}" \
-              --title "Claude Shield ${TAG}" \
-              --notes-file release-notes.md
-          fi
-
   build-macos:
-    name: macOS arm64 Gate, Package & Smoke Test
-    needs: create-draft-release
-    runs-on: ${{ inputs.macos_image == 'macos-15' && 'macos-15' || 'macos-latest' }}
+    name: macOS arm64 Gate, Package, Smoke Test & Publish
+    runs-on: ${{ inputs.macos_image || 'macos-15' }}
     permissions:
       contents: write
     timeout-minutes: 35
+    env:
+      TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
-      - name: Checkout
+      - name: Validate release tag
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+
+      - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.create-draft-release.outputs.tag }}
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
 
-      - name: Select the macOS 26 SDK on the fallback image
-        if: inputs.macos_image == 'macos-15'
+      - name: Verify version and extract release notes
+        run: |
+          test "v$(tr -d '[:space:]' < VERSION)" = "$TAG"
+          python3 scripts/gen-changelog.py "${TAG#v}" --extract > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
+
+      - name: Select the macOS 26 SDK on macOS 15
+        if: inputs.macos_image != 'macos-latest'
         run: |
           set -euo pipefail
           export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
@@ -157,8 +126,6 @@ jobs:
         run: ./scripts/build-release.sh
 
       - name: Smoke Test macOS Release Artifacts
-        env:
-          TAG: ${{ needs.create-draft-release.outputs.tag }}
         run: |
           set -euo pipefail
           (cd dist && shasum -a 256 -c SHA256SUMS.txt)
@@ -173,7 +140,7 @@ jobs:
           VER_OUT="$("${APP_BUNDLE}/Contents/MacOS/claude-shield-core" --version)"
           echo "Packaged core version: ${VER_OUT}"
           EXPECTED="${TAG#v}"
-          echo "${VER_OUT}" | grep -Fq "${EXPECTED}"
+          test "${VER_OUT}" = "claude-shield-core ${EXPECTED}"
 
       - name: Clean Up Ephemeral Signing Keychain
         if: always()
@@ -183,45 +150,32 @@ jobs:
             security delete-keychain "${RUNNER_TEMP}/shield-signing.keychain-db" 2>/dev/null || true
           fi
 
-      - name: Upload macOS Workflow Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: claude-shield-macos-arm64
-          path: |
-            dist/Claude-Shield-v*-macOS-*.dmg
-            dist/Claude-Shield-v*-macOS-*.zip
-            dist/SHA256SUMS.txt
-          if-no-files-found: error
-
-      - name: Upload macOS Assets to Draft Release
+      - name: Publish verified release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.create-draft-release.outputs.tag }}
-        run: |
-          gh release upload "${TAG}" \
-            dist/Claude-Shield-v*-macOS-*.dmg \
-            dist/Claude-Shield-v*-macOS-*.zip \
-            dist/SHA256SUMS.txt \
-            --clobber
-
-  publish-release:
-    name: Verify Assets & Publish Release
-    needs: [create-draft-release, build-macos]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Verify macOS Assets & Publish Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.create-draft-release.outputs.tag }}
         run: |
           set -euo pipefail
+          notes="$RUNNER_TEMP/release-notes.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+            gh release edit "$TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" --verify-tag --draft --title "Claude Shield $TAG" --notes-file "$notes"
+          fi
+          gh release upload "$TAG" "dist/Claude-Shield-$TAG-macOS-arm64.dmg" \
+            "dist/Claude-Shield-$TAG-macOS-arm64.zip" dist/SHA256SUMS.txt --clobber
           ASSETS="$(gh release view "${TAG}" --json assets --jq '.assets[] | select(.state == "uploaded" and .size > 0) | .name')"
           echo "${ASSETS}"
           for file in "Claude-Shield-${TAG}-macOS-arm64.dmg" "Claude-Shield-${TAG}-macOS-arm64.zip" SHA256SUMS.txt; do
             grep -Fxq "${file}" <<< "${ASSETS}" || { echo "Missing ${file}" >&2; exit 1; }
           done
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          python3 - "$TAG" "$latest" <<'PYTHON'
+          import sys
+          def version(tag):
+              return tuple(map(int, tag.removeprefix("v").split(".")))
+          if version(sys.argv[1]) <= version(sys.argv[2]):
+              sys.exit("Refusing to replace a newer or equal release")
+          PYTHON
           gh release edit "${TAG}" --draft=false --latest
           echo "Published Claude Shield ${TAG} successfully."

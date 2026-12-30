@@ -27,10 +27,10 @@ cargo test --manifest-path core/Cargo.toml --lib -- shield_events gate_audit
 ## 正式发布
 
 1. 在 macOS 上切到 `main`，确认工作区干净，核对远程提交和标签，按 [CHANGELOG](../CHANGELOG.md) 现有格式写好本版说明并提交。
-2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本、补齐更新日志、运行检查、提交版本并推送分支和带注释的标签。预演可加 `--dry-run`，会在工作区留下版本改动。
-3. [跟踪发布任务](https://github.com/luvio-arlan/claude-shield/actions/workflows/release.yml)。macOS 打包和冒烟测试通过，且 DMG、ZIP 和 `SHA256SUMS.txt` 均上传成功后，草稿才会发布为最新正式版。
+2. 运行 `./scripts/shield.sh release X.Y.Z`。脚本同步版本、补齐更新日志、并行运行 Rust 与 Swift 检查、提交版本并原子推送分支和带注释的标签。预演可加 `--dry-run`，会在工作区留下版本改动。
+3. [跟踪发布任务](https://github.com/luvio-arlan/claude-shield/actions/workflows/release.yml)。macOS 15（Xcode 26.3）打包和冒烟测试通过后才创建草稿。 DMG、ZIP 和 `SHA256SUMS.txt` 均上传成功且版本高于当前正式版时才发布。
 
-若默认 macOS 构建机反复排队超时，在确认原任务已结束且版本仍为草稿后，使用 `gh workflow run release.yml --ref main -f release_tag=vX.Y.Z -f macos_image=macos-15`。备用环境使用 Apple Silicon 和 Xcode 26.3，按原标签重新构建。
+若构建机排队超时，确认原任务已结束、标签尚未正式发布，再执行 `gh workflow run release.yml --ref main -f release_tag=vX.Y.Z -f macos_image=macos-latest`。沿用原标签和全部检查。
 
 ## 签名与公证
 
