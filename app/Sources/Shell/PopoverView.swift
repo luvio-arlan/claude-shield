@@ -206,7 +206,7 @@ struct ShieldPopoverView: View {
 
                     if let obs = vm.effectiveObservedDriftIP, !vm.showsSafe {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: "设定  \(vm.snapshot.expected_ip)")
+                            Text(verbatim: "绑定  \(vm.snapshot.expected_ip)")
                                 .foregroundColor(labelColor)
                             Text(verbatim: "观测  \(obs)")
                                 .foregroundColor(accentColor)
@@ -575,7 +575,7 @@ struct ShieldPopoverView: View {
                     Text("防火墙已验证")
                         .font(ShieldType.caption2Medium)
                 }
-                .foregroundColor(safeGreen)
+                .foregroundColor(vm.showsSafe ? safeGreen : labelColor)
             }
 
             Spacer(minLength: 4)

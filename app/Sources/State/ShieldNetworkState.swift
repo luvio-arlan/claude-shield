@@ -508,7 +508,8 @@ extension ShieldViewModel {
                         self.showToast("全面体检完成：\(report.purity_score) 分（\(report.grade) 级）")
                     }
                 } else if !silent {
-                    self.showToast("全面体检失败，请检查代理连通性")
+                    self.purityRevision = nil
+                    self.showToast("体检未完成，请检查网络连接")
                 }
             }
         }
@@ -528,7 +529,9 @@ extension ShieldViewModel {
                     let updatedSnap = self.snapshot.replacingDefenses(report.defenses).withLiveGate(self.gateStatus)
                     self.snapshot = updatedSnap
                     self.loginAutoStart = report.defenses.login_item_enabled
-                    if report.status != "offline" {
+                    if report.status == "offline" {
+                        self.purityRevision = nil
+                    } else {
                         self.purity = report.purity
                     }
                     self.onStatusChange?(updatedSnap, self.purity)
@@ -548,7 +551,8 @@ extension ShieldViewModel {
                         }
                     }
                 } else if !silent {
-                    self.showToast("全面体检失败，请检查代理连通性")
+                    self.purityRevision = nil
+                    self.showToast("体检未完成，请检查网络连接")
                 }
             }
         }

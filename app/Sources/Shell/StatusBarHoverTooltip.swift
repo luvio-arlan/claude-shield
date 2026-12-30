@@ -259,11 +259,11 @@ struct StatusBarHoverCardView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.88)
             } else {
-                Text("测速中")
+                Text(model.isSafe ? "测速中" : "暂无数据")
                     .font(ShieldType.body2Semibold)
                     .foregroundColor(palette.labelColor)
                     .padding(.vertical, 2)
-                Text("等待采样")
+                Text(model.isSafe ? "等待采样" : "等待核验")
                     .font(ShieldType.caption2Medium)
                     .foregroundColor(palette.subtleLabelColor)
             }

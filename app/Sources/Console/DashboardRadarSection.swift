@@ -42,23 +42,9 @@ extension ShieldDashboardView {
                         )
                     }
 
-                    HStack(spacing: 8.5) {
-                        Text(vm.snapshot.expected_ip)
-                            .font(ShieldType.monoBody)
-                            .foregroundColor(inkPrimary.opacity(0.88))
-                            .textSelection(.enabled)
-
-                        if let obs = vm.effectiveObservedDriftIP, !vm.showsSafe {
-                            Text(verbatim: "→ 观测 \(obs)")
-                                .font(ShieldType.monoCaption)
-                                .foregroundColor(accentColor)
-                                .textSelection(.enabled)
-                        } else if let colo = (vm.snapshot.claude_edge.colo ?? vm.snapshot.proxy.colo), !colo.isEmpty {
-                            let locPart = (vm.snapshot.claude_edge.loc ?? vm.snapshot.proxy.loc).flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
-                            Text("Cloudflare \(colo)\(locPart)")
-                                .font(ShieldType.monoCaption)
-                                .foregroundColor(labelColor)
-                        }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 9) { exitAddresses }
+                        VStack(alignment: .leading, spacing: 4) { exitAddresses }
                     }
 
                     ShieldLastNodeSwitchLine(store: events, palette: palette)
@@ -196,8 +182,9 @@ extension ShieldDashboardView {
 
             ServiceRouteDetails(snapshot: vm.snapshot, palette: palette, showsSafe: vm.showsSafe)
 
-            // BoardUI Area Chart Card: Claude API Real-Time Latency & 24-Point Sparkline
-            ShieldLatencyAreaCard(metrics: vm.snapshot.api_latency, palette: palette)
+            if vm.snapshot.apiOK && vm.snapshot.tunOK && vm.snapshot.edgeOK {
+                ShieldLatencyAreaCard(metrics: vm.snapshot.api_latency, palette: palette)
+            }
 
             // Clickable Local Defense Matrix
             VStack(alignment: .leading, spacing: 11) {
@@ -344,6 +331,18 @@ extension ShieldDashboardView {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var exitAddresses: some View {
+        let observed = vm.showsSafe ? nil : vm.effectiveObservedDriftIP
+        Text(verbatim: (observed == nil ? "" : "绑定  ") + vm.snapshot.expected_ip)
+            .font(ShieldType.monoBody).foregroundColor(inkPrimary).textSelection(.enabled)
+        if let observed {
+            Text(verbatim: "观测  " + observed)
+                .font(ShieldType.monoBody).foregroundColor(accentColor).textSelection(.enabled)
+        } else if let location = vm.snapshot.claude_edge.locationLabel {
+            Text(location).font(ShieldType.monoCaption).foregroundColor(labelColor)
         }
     }
 

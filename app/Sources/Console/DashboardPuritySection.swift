@@ -12,7 +12,7 @@ extension ShieldDashboardView {
                         Image(systemName: "clock.arrow.circlepath")
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundColor(warnAmber)
-                        Text("\(note)。点击「重新体检」更新当前线路的数据。")
+                        Text(note)
                             .font(ShieldType.captionMedium)
                             .foregroundColor(inkPrimary)
                             .lineLimit(2)
@@ -61,6 +61,10 @@ extension ShieldDashboardView {
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                         purityIdentityTags(p)
+                        if vm.purityHistoryNote == nil {
+                            Text("体检时间  " + p.checked_at)
+                                .font(ShieldType.caption2Medium).foregroundColor(subtleLabelColor)
+                        }
                         Text([p.exit_ip, p.asn, p.isp].filter { !$0.isEmpty && $0 != "-" }.joined(separator: "  ·  "))
                             .font(ShieldType.monoCaption)
                             .foregroundColor(subtleLabelColor)
@@ -92,7 +96,7 @@ extension ShieldDashboardView {
                 .shieldGlassCard(radius: ShieldRadius.card, palette: palette)
 
                 LazyVGrid(columns: fourCols, spacing: 12) {
-                    dashboardLeakCard(title: "Claude 网页和 API", value: p.serviceCheck.label, tone: p.serviceCheck.tone)
+                    dashboardLeakCard(title: "Claude 出口", value: p.serviceCheck.label, tone: p.serviceCheck.tone)
                     dashboardLeakCard(title: "DNS 通道", value: p.dnsStatus.dashboardLabel, tone: p.dnsStatus.tone)
                     dashboardLeakCard(title: "IPv6 隔离", value: p.ipv6_leak ? "检测到泄露" : "已封闭", tone: p.ipv6_leak ? .danger : .safe)
                     dashboardLeakCard(title: "时区对齐", value: p.ip_timezone == nil ? "待确认" : (p.timezone_aligned ? "一致" : "存在偏移"), tone: p.ip_timezone == nil ? .warn : (p.timezone_aligned ? .safe : .warn))

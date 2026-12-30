@@ -107,10 +107,18 @@ extension ChannelProbeModel {
 
 extension PurityReport {
     var hasExitMeasurement: Bool { !exit_ip.isEmpty && exit_ip != "无法连通" && exit_ip != "—" }
+    // A completed audit can document a blocked route. Freshness and safety are independent.
+    func historyNote(revision: LaunchCheckRevision?, current: LaunchCheckRevision) -> String? {
+        guard hasExitMeasurement else { return nil }
+        if let bound = current.expectedIP, expected_ip != bound { return "历史报告 · 身份绑定已变更" }
+        return revision == current ? nil : "历史报告 · " + checked_at
+    }
+
     var apiVerified: Bool { api_edge?.verified(for: exit_ip) == true }
     var serviceCheck: (label: String, tone: LeakTileTone) {
         if !claude_edge_match { return claude_edge_ip == "无法连通" ? ("待复测", .warn) : ("网页偏离", .danger) }
-        guard let api = api_edge, api.reachable else { return ("待复测", .warn) }
+        if !dual_channel_match { return tun_ip == "无法连通" ? ("系统待核验", .warn) : ("系统偏离", .danger) }
+        guard let api = api_edge, api.reachable else { return ("API 待核验", .warn) }
         if api.ip != exit_ip { return ("API 偏离", .danger) }
         return apiVerified ? ("一致", .safe) : ("待复测", .warn)
     }

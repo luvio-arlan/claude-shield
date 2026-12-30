@@ -52,6 +52,12 @@ import Foundation
         }
         let unavailable = try purityWith(["exit_ip": "无法连通"])
         precondition(!unavailable.hasExitMeasurement)
+        let auditRevision = LaunchCheckRevision(profile: 1, route: 1, expectedIP: "192.0.2.2", proxyPort: 7897, profileID: "current")
+        let blockedReport = try purityWith(["tun_ip": "198.51.100.2", "dual_channel_match": false])
+        precondition(blockedReport.historyNote(revision: auditRevision, current: auditRevision) == nil)
+        precondition(blockedReport.historyNote(revision: nil, current: auditRevision) != nil)
+        precondition(blockedReport.serviceCheck.label == "系统偏离" && blockedReport.serviceCheck.tone == .danger)
+        precondition(!blockedReport.apiVerified)
         let knownRisk = try purityWith(["dns_leak": true])
         let inconclusive = try purityWith(["purity_score": 90])
         let resolved = try purityWith(["purity_score": 90, "dns_proxy": ["geo": "US", "leaked": false],

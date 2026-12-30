@@ -203,6 +203,11 @@ struct ShieldDashboardView: View {
         }
     }
 
+    // The full-size hosting view has no safe-area inset. Keep the glass rim
+    // below the native controls while aligning the brand and page heading.
+    private let titleBarClearance: CGFloat = 36
+    private let headingTop: CGFloat = 50
+
     // MARK: - Sidebar
 
     private var sidebarColumn: some View {
@@ -215,7 +220,6 @@ struct ShieldDashboardView: View {
             }
 
             VStack(alignment: .leading, spacing: 16) {
-                // Brand Identity — aligned on H1 baseline (y: 34..78, height 44) with right topBarHeader
                 HStack(spacing: 11) {
                     let sidebarTone: ShieldTone = vm.showsSafe ? .good : (state.isFirstRun ? .info : vm.statusPresentation.tone)
                     ShieldStatusBadge(
@@ -239,26 +243,13 @@ struct ShieldDashboardView: View {
                     Spacer(minLength: 0)
                 }
                 .frame(height: 44)
-                .padding(.top, isFloatingGlass ? 42 : 52)
+                .padding(.top, isFloatingGlass ? headingTop - titleBarClearance : headingTop)
                 .padding(.horizontal, 16)
 
-                // Navigation Items — starts on H2 baseline matching right content top
-                VStack(spacing: 5) {
-                    ForEach(ShieldDashboardSection.primarySections) { section in
-                        sidebarNavButton(section)
-                    }
-
-                    Rectangle()
-                        .fill(dividerColor)
-                        .frame(height: 1)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-
-                    ForEach(ShieldDashboardSection.utilitySections) { section in
-                        sidebarNavButton(section)
-                    }
+                ViewThatFits(in: .vertical) {
+                    sidebarLinks.fixedSize(horizontal: false, vertical: true)
+                    ScrollView(.vertical) { sidebarLinks }
                 }
-                .padding(.horizontal, 12)
 
                 Spacer(minLength: 10)
 
@@ -331,12 +322,31 @@ struct ShieldDashboardView: View {
             .overlay(
                 Group {
                     if isFloatingGlass {
-                        sidebarShape.strokeBorder(palette.cardGlassRim, lineWidth: 0.95)
+                        sidebarShape.strokeBorder(palette.cardGlassRim, lineWidth: 0.7)
                     }
                 }
             )
-            .padding(isFloatingGlass ? EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 4) : EdgeInsets())
+            .padding(isFloatingGlass ? EdgeInsets(top: titleBarClearance, leading: 10, bottom: 10, trailing: 4) : EdgeInsets())
         }
+    }
+
+    private var sidebarLinks: some View {
+        VStack(spacing: 5) {
+            ForEach(ShieldDashboardSection.primarySections) { section in
+                sidebarNavButton(section)
+            }
+
+            Rectangle()
+                .fill(dividerColor)
+                .frame(height: 1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+
+            ForEach(ShieldDashboardSection.utilitySections) { section in
+                sidebarNavButton(section)
+            }
+        }
+        .padding(.horizontal, 12)
     }
 
     @ViewBuilder
@@ -495,9 +505,10 @@ struct ShieldDashboardView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(state.isFirstRun && nav.selectedSection == .settings ? "欢迎使用 Claude Shield" : nav.selectedSection.title)
                     .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
                     .foregroundColor(inkPrimary)
 
-                if !vm.showsSafe {
+                if nav.selectedSection != .radar && !vm.showsSafe {
                     let status = vm.statusPresentation
                     ShieldTitleBadge(
                         text: status.badge,
@@ -552,18 +563,19 @@ struct ShieldDashboardView: View {
                 )
 
                 ShieldSecondaryButton(
-                    title: "收至状态栏",
+                    title: "收起",
                     icon: "menubar.arrow.up.rectangle",
                     height: 32,
                     palette: palette,
                     action: onHideToMenuBar
                 )
-                .help("隐藏控制台至顶部状态栏继续后台守护（⌘W）")
+                .help("收至菜单栏，继续后台防护（⌘W）")
+                .accessibilityLabel("收至菜单栏")
             }
         }
         .frame(height: 44)
         .padding(.horizontal, 24)
-        .padding(.top, 52)
+        .padding(.top, headingTop)
         .padding(.bottom, 16)
         .frame(maxWidth: 1040, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
@@ -643,13 +655,13 @@ private struct DashboardSidebarNavButton: View {
 
                 Image(systemName: section.icon)
                     .font(.system(size: 14.5, weight: active ? .semibold : .medium))
-                    .foregroundColor(active ? palette.inkPrimary : palette.labelColor)
+                    .foregroundColor(active ? palette.claudeSpark : palette.labelColor)
                     .frame(width: 20, alignment: .center)
                     .padding(.trailing, 9)
 
                 Text(section.title)
                     .font(.system(size: 13.5, weight: active ? .semibold : .medium))
-                    .foregroundColor(active ? palette.inkPrimary : palette.inkPrimary.opacity(hover.value ? 0.94 : 0.78))
+                    .foregroundColor(active || hover.value ? palette.inkPrimary : palette.labelColor)
                     .lineLimit(1)
                     .layoutPriority(1)
 
