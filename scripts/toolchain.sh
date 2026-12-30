@@ -22,10 +22,10 @@ AEGIS_FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework WebKit -framewo
 AEGIS_SHARED_SOURCES=("app/Sources/Design/ShieldPalette.swift" "app/Sources/Design/ShieldPrimitives.swift" "app/Sources/Design/ShieldButtons.swift" "app/Sources/Design/AegisEmblem.swift")
 AEGIS_BUNDLE_ID="com.local.claude.shield.aegis"
 
-# shield_swiftc -typecheck | shield_swiftc -O -o <out>   (links the Rust staticlib when -o is given)
+# shield_swiftc -typecheck | shield_swiftc -Osize -o <out>   (links the Rust staticlib when -o is given)
 shield_swiftc() {
   local link=() extra=() sources=() src
-  [[ " $* " == *" -O "* ]] && extra+=(-whole-module-optimization)
+  [[ " $* " == *" -O "* || " $* " == *" -Osize "* ]] && extra+=(-whole-module-optimization)
   if [[ " $* " == *" -o "* ]]; then
     link=("${CORE_STATICLIB}")
     extra+=(-Xlinker -dead_strip)
@@ -50,10 +50,10 @@ shield_gate_tests() (
   "${tmp_gate}/gate-tests"
 )
 
-# aegis_swiftc -typecheck | aegis_swiftc -O -o <out>
+# aegis_swiftc -typecheck | aegis_swiftc -Osize -o <out>
 aegis_swiftc() {
   local link=() shared=() extra=() f
-  [[ " $* " == *" -O "* ]] && extra+=(-whole-module-optimization)
+  [[ " $* " == *" -O "* || " $* " == *" -Osize "* ]] && extra+=(-whole-module-optimization)
   if [[ " $* " == *" -o "* ]]; then
     link=("${CORE_STATICLIB}")
     extra+=(-Xlinker -dead_strip)
@@ -154,7 +154,7 @@ assemble_aegis_bundle() {
   local app_dir="$1" version="$2"
   rm -rf "${app_dir}"
   mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources"
-  aegis_swiftc -O -o "${app_dir}/Contents/MacOS/Aegis"
+  aegis_swiftc -Osize -o "${app_dir}/Contents/MacOS/Aegis"
   strip -x "${app_dir}/Contents/MacOS/Aegis" 2>/dev/null || true
   chmod +x "${app_dir}/Contents/MacOS/Aegis"
   build_icns "${TOOLCHAIN_ROOT}/assets/aegis-icon.png" "${app_dir}/Contents/Resources/aegis.icns"
@@ -197,7 +197,7 @@ assemble_shield_bundle() {
   mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources" "${app_dir}/Contents/Helpers"
   cp "${TOOLCHAIN_ROOT}/core/target/release/claude-shield-core" "${app_dir}/Contents/MacOS/claude-shield-core"
   chmod +x "${app_dir}/Contents/MacOS/claude-shield-core"
-  shield_swiftc -O -o "${app_dir}/Contents/MacOS/ClaudeShield"
+  shield_swiftc -Osize -o "${app_dir}/Contents/MacOS/ClaudeShield"
   strip -x "${app_dir}/Contents/MacOS/ClaudeShield" 2>/dev/null || true
   chmod +x "${app_dir}/Contents/MacOS/ClaudeShield"
   assemble_aegis_bundle "${app_dir}/Contents/Helpers/Aegis.app" "${version}"

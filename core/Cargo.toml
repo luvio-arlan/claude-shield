@@ -41,7 +41,7 @@ windows-sys = { version = "0.61", features = [
 tokio = { version = "1", features = ["rt", "macros", "time", "test-util"] }
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true

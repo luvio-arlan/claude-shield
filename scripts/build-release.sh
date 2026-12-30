@@ -83,8 +83,7 @@ ln -s /Applications "${DMG_STAGING}/Applications"
 hdiutil create \
   -volname "Claude Shield v${VERSION}" \
   -srcfolder "${DMG_STAGING}" \
-  -ov -format UDZO \
-  -imagekey zlib-level=9 \
+  -ov -format ULFO \
   "${DMG_OUT}" >/dev/null
 
 if [[ -n "${SHIELD_SIGN_IDENTITY:-}" ]]; then
