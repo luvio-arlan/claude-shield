@@ -79,9 +79,15 @@ pub(crate) fn is_phase2_cacheable(intel: &CachedPhase2Intel) -> bool {
     if geo_hits < min_geo {
         return false;
     }
+    let pc_valid = intel.proxycheck.as_ref().is_some_and(|v| {
+        v.get("status").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("ok"))
+    });
+    let iq_valid = intel.ipquery.as_ref().is_some_and(|v| {
+        v.pointer("/risk/risk_score").and_then(Value::as_u64).is_some()
+    });
     let fraud_hits = usize::from(intel.scamalytics.as_ref().is_some_and(|s| s.score.is_some()))
-        + usize::from(intel.proxycheck.is_some())
-        + usize::from(intel.ipquery.is_some());
+        + usize::from(pc_valid)
+        + usize::from(iq_valid);
     let open_breakers = usize::from(is_provider_circuit_open("scamalytics"))
         + usize::from(is_provider_circuit_open("proxycheck"))
         + usize::from(is_provider_circuit_open("ipquery"));
@@ -635,13 +641,25 @@ mod tests {
         let healthy = CachedPhase2Intel {
             scamalytics: None,
             proxycheck: ok_pc,
-            ipapi: ok_geo,
+            ipapi: ok_geo.clone(),
             ipinfo: None,
-            ipwho: ok_who,
+            ipwho: ok_who.clone(),
             ipapi_is: None,
             ipquery: ok_iq,
             cached_at: now,
         };
         assert!(is_phase2_cacheable(&healthy));
+
+        let poisoned = CachedPhase2Intel {
+            scamalytics: None,
+            proxycheck: Some(serde_json::json!({ "status": "denied", "message": "rate limit" })),
+            ipapi: ok_geo,
+            ipinfo: None,
+            ipwho: ok_who,
+            ipapi_is: None,
+            ipquery: Some(serde_json::json!({ "error": "too many requests" })),
+            cached_at: now,
+        };
+        assert!(!is_phase2_cacheable(&poisoned), "rate-limit error JSON must not poison 15m cache");
     }
 }

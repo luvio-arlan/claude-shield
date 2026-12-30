@@ -468,15 +468,15 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
     }
     #[cfg(windows)] let launched = crate::platform::windows::aegis_win::launch(cfg,&app,url.as_deref());
     #[cfg(unix)] let launched = {
-    if let Some(ref u) = url {
-        if let Err(e) = enqueue_url(cfg, u) {
-            return blocked(&shown, e);
+    let enqueued_path = if let Some(ref u) = url {
+        match enqueue_url(cfg, u) {
+            Ok(p) => Some(p),
+            Err(e) => return blocked(&shown, e),
         }
-    }
-    let aegis_prefs_plist = cfg
-        .home_dir
-        .join(format!("Library/Preferences/{}.plist", crate::aegis_install::AEGIS_BUNDLE_ID));
-    if crate::aegis_install::is_real_home(cfg) && !aegis_prefs_plist.exists() {
+    } else {
+        None
+    };
+    if crate::aegis_install::is_real_home(cfg) {
         let _ = Command::new("/usr/bin/defaults")
             .args(["write", crate::aegis_install::AEGIS_BUNDLE_ID, "AppleLanguages", "-array", "en-US"])
             .stdout(Stdio::null())
@@ -488,7 +488,7 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
             .stderr(Stdio::null())
             .status();
     }
-    Command::new("/usr/bin/open")
+    let ok = Command::new("/usr/bin/open")
         .arg("-a")
         .arg(&app)
         .stdin(Stdio::null())
@@ -496,7 +496,13 @@ pub fn open_in_aegis(cfg: &ShieldConfig, raw_url: Option<&str>) -> AegisLaunchOu
         .stderr(Stdio::null())
         .status()
         .map(|s| s.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !ok {
+        if let Some(p) = enqueued_path {
+            let _ = fs::remove_file(p);
+        }
+    }
+    ok
     };
     if !launched {
         return blocked(&shown, "无法启动 Aegis 浏览器");

@@ -40,6 +40,10 @@ use std::process::Command;
 async fn main() {
     let args: Vec<String> = env::args().collect();
     let subcmd = args.get(1).map(|s| s.as_str()).unwrap_or("help");
+    if matches!(subcmd, "--version" | "-V" | "version") {
+        println!("claude-shield-core {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let json_mode = args.iter().any(|a| a == "--json");
     let cfg = ShieldConfig::load();
 
@@ -289,7 +293,7 @@ async fn main() {
         }
         _ => {
             println!("Claude Shield Core v{} (Native Rust Engine)", env!("CARGO_PKG_VERSION"));
-            println!("Usage: claude-shield-core <worker|telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|purify|profile|patrol|usage-guard|hide-original|detect|setup|uninstall|exec-cli|run|launch-desktop|--version> [--json]");
+            println!("Usage: claude-shield-core <telemetry|defenses|pf-guard|gate-daemon|gate-control|aegis|gate|purity|purify|profile|align-tz|patrol|usage-guard|hide-original|detect|setup|uninstall|exec-cli|run|launch-desktop|--version> [--json]");
         }
     }
 }
@@ -638,19 +642,15 @@ fn resolve_cli_target_bin(cfg: &ShieldConfig, real_bin: &str) -> String {
     #[cfg(windows)] if real_bin=="--discover" {return claude_shield_core::platform::windows::setup_win::original_cli(cfg).or_else(||find_real_claude_cli(&cfg.home_dir)).unwrap_or_else(||{eprintln!("找不到原始 Claude 命令");std::process::exit(127)});}
     let wrapper_self = cfg.home_dir.join(".local/bin/claude");
     let target_path = Path::new(real_bin);
-    let points_to_self = is_shield_managed_wrapper(target_path)
+    let missing_or_stale = real_bin.trim().is_empty() || !target_path.is_file();
+    let points_to_self = !missing_or_stale && (is_shield_managed_wrapper(target_path)
         || (std::fs::canonicalize(target_path).ok() == std::fs::canonicalize(&wrapper_self).ok()
-            && wrapper_self.exists());
-    if points_to_self {
-        match find_real_claude_cli(&cfg.home_dir) {
-            Some(found) => found,
-            None => {
-                eprintln!(
-                    "\x1b[1;31m[Claude Shield]\x1b[0m 检测到 CLI 包装器指向自身且未找到真实 claude 二进制，已中止防死循环。"
-                );
-                std::process::exit(127);
-            }
-        }
+            && wrapper_self.exists()));
+    if missing_or_stale || points_to_self {
+        find_real_claude_cli(&cfg.home_dir).unwrap_or_else(|| {
+            eprintln!("\x1b[1;31m[Claude Shield]\x1b[0m 未检测到有效的 Claude Code CLI，请先安装或重新部署 @anthropic-ai/claude-code。");
+            std::process::exit(127);
+        })
     } else {
         real_bin.to_string()
     }

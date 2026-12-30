@@ -174,6 +174,7 @@ pub fn build_direct_v4_client(timeout_secs: u64) -> Result<Client, reqwest::Erro
 pub fn build_direct_v6_client(timeout_secs: u64) -> Result<Client, reqwest::Error> {
     Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
         .user_agent(UA)
         .timeout(Duration::from_secs(timeout_secs))

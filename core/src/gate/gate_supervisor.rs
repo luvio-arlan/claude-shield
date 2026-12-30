@@ -422,7 +422,7 @@ pub fn spawn_gate_supervisor(
             }
             reverify_attempt = 0;
 
-            let active_tunnels = rt.status_brief().active_tunnels;
+            let active_tunnels = rt.active_tunnels();
             let sample = sample_supervisor_state(&verifier, upstream_port, active_tunnels).await;
             if rt.current_mode_seq() != open_seq {
                 baseline = None;
@@ -508,7 +508,7 @@ pub fn spawn_gate_supervisor(
                         let probe_verdict = tokio::select! {
                             biased;
                             _ = shutdown_rx.changed() => { if *shutdown_rx.borrow() { break; } None }
-                            _ = signal_rx.changed() => None,
+                            _ = cuts.changed() => None,
                             _ = wake.notified() => { rt.anomaly().request_reverify(); None }
                             v = sentinel.verify_live(&verifier, upstream_port, exp_ip, has_tun, prev.exit.as_ref()) => Some(v),
                         };
@@ -554,11 +554,14 @@ pub fn spawn_gate_supervisor(
                 });
             }
 
+            let idle_kqueue = pump.is_some() && poll_interval >= Duration::from_secs(1)
+                && active_tunnels == 0 && !rt.anomaly().has_recent_claude_activity();
+            let sleep_for = if idle_kqueue { poll_interval.max(Duration::from_secs(4)) } else { poll_interval };
             tokio::select! {
                 _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
-                _ = signal_rx.changed() => {}
+                _ = cuts.changed() => {}
                 _ = wake.notified() => { rt.anomaly().request_reverify(); }
-                _ = tokio::time::sleep(poll_interval) => {}
+                _ = tokio::time::sleep(sleep_for) => {}
             }
         }
     })
@@ -594,15 +597,10 @@ pub fn is_local_backend_connect_error(err: &str) -> bool {
 
 /// Immediate 0ms fail-closed trip triggered from the data plane when local `proxy_port` refuses/drops TCP.
 pub async fn trip_on_backend_connect_loss(rt: &Arc<GateRuntime>, upstream_port: u16) {
-    let Some(v) = rt.verifier() else {
-        return;
-    };
+    let Some(v) = rt.verifier() else { return };
     let open_seq = rt.current_mode_seq();
-    if !rt.fast_control().0.is_open() {
-        return;
-    }
-    let backend = port_only_backend(upstream_port, None);
-    trip_from_supervisor(rt, &v, Some(open_seq), "backend_restart", upstream_port, backend, None).await;
+    if !rt.fast_control().0.is_open() { return; }
+    trip_from_supervisor(rt, &v, Some(open_seq), "backend_restart", upstream_port, port_only_backend(upstream_port, None), None).await;
 }
 
 /// Enforce mandatory proxy-port exit IP verification and execute `"open"` / `"resume"` / `"open_auto"`.
@@ -693,7 +691,7 @@ pub async fn verify_before_ipc_open(
     let reason = rt.current_reason();
     let verify = verify_exit_for_restore_with_client(&verifier, target_port, None, reason.as_deref());
     // Bound the entire recovery inside the IPC deadline. A late result must not reopen the gate.
-    match tokio::time::timeout(Duration::from_secs(6), verify).await
+    match tokio::time::timeout(Duration::from_secs(8), verify).await
         .unwrap_or_else(|_| Err(Box::new(ExitVerifyFailure {
             reason: "network_unverified", observed_exit_ip: None, expected_ip: None,
             backend: port_only_backend(target_port, None), message: "出口核验超时，未恢复放行".into(),

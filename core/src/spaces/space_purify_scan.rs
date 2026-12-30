@@ -193,7 +193,7 @@ fn scan_aegis_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (Purify
 
     // 3. Per-profile downloads.json: inspect download history count
     let downloads_path = prof_dir.join("downloads.json");
-    if let Ok(raw) = fs::read_to_string(&downloads_path) {
+    if let Some(raw) = crate::fs_atomic::read_bounded_string(&downloads_path, 4 * 1024 * 1024) {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
             if let Some(arr) = val.as_array() {
                 if !arr.is_empty() {
@@ -212,7 +212,7 @@ fn scan_aegis_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (Purify
 
     // 4. Per-profile store.json: inspect history count & bookmark count
     let store_path = prof_dir.join("store.json");
-    if let Ok(raw) = fs::read_to_string(&store_path) {
+    if let Some(raw) = crate::fs_atomic::read_bounded_string(&store_path, 4 * 1024 * 1024) {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
             if let Some(bms) = val.get("bookmarks").and_then(|v| v.as_array()) {
                 bookmark_count = bms.len() as u32;
@@ -268,6 +268,7 @@ fn scan_aegis_category(cfg: &ShieldConfig, profile: &IdentityProfile) -> (Purify
     for rel in [
         "Library/Caches/com.local.claude.shield.aegis",
         "Library/HTTPStorages/com.local.claude.shield.aegis",
+        "Library/HTTPStorages/com.local.claude.shield.aegis.binarycookies",
         "Library/Saved Application State/com.local.claude.shield.aegis.savedState",
         "Library/Preferences/com.local.claude.shield.aegis.plist",
     ] {

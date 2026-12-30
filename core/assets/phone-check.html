@@ -285,7 +285,7 @@ async function run() {
     dnsProbe()
   ]);
   const v6Found = (ip6Only && ip6Only.includes(":")) ? ip6Only : (ip64 && ip64.includes(":") ? ip64 : null);
-  const ipv6Status = v6Found ? "ok" : (ip || ip64 ? "ok" : "failed");
+  const ipv6Status = v6Found ? "ok" : (ip64 ? "ok" : "failed");
   let tz = null;
   try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) {}
   const report = {

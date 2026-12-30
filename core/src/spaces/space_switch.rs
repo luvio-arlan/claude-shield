@@ -201,6 +201,12 @@ fn bound_selection(p: &IdentityProfile) -> Option<(String, String)> {
                 let _ = crate::proc_audit::kill_live_claude_pids(&still_alive);
             }
         }
+        for _ in 0..10 {
+            if crate::proc_audit::find_all_claude_desktop_bundle_pids().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 

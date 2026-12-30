@@ -449,9 +449,30 @@ pub async fn run_gate_daemon_with_listeners(
     }
 }
 
+#[cfg(unix)]
+fn try_acquire_daemon_lock(config_dir: &Path) -> Result<fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let lock_path = config_dir.join(".gate-daemon.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(&lock_path)
+        .map_err(|e| format!("无法打开断线保护进程锁: {}", e))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("已有运行中的断线保护守护进程".to_string());
+    }
+    Ok(file)
+}
+
 pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
     let _ = fs::create_dir_all(&cfg.config_dir);
     crate::platform::set_file_private_mode(&cfg.config_dir, 0o700);
+    #[cfg(unix)]
+    let _daemon_lock = try_acquire_daemon_lock(&cfg.config_dir)?;
     trim_gate_log_in_place(&cfg.config_dir.join("gate.log"), GATE_LOG_MAX_BYTES, GATE_LOG_KEEP_BYTES);
     let (tcp_listener, cfg) = match bind_gate_tcp_with_retry(cfg.gate_port).await {
         Ok(l) => (l, cfg.clone()),
@@ -471,9 +492,11 @@ pub async fn run_gate_daemon(cfg: &ShieldConfig) -> Result<(), String> {
     let _sig_guard = install_term_signal_bridge(Arc::clone(&rt));
     let verifier = Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg.clone()));
     rt.set_verifier(Arc::clone(&verifier));
-    crate::gate_supervisor::spawn_gate_supervisor(Arc::clone(&rt), verifier, Duration::from_secs(1));
-    crate::shield_events::spawn_gate_flusher(cfg.clone(), Arc::clone(&rt));
-    run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_path, rt).await;
+    let _supervisor = crate::gate_supervisor::spawn_gate_supervisor(Arc::clone(&rt), verifier, Duration::from_secs(1));
+    let flusher = crate::shield_events::spawn_gate_flusher(cfg.clone(), Arc::clone(&rt));
+    run_gate_daemon_with_listeners(tcp_listener, ipc_listener, &sock_path, Arc::clone(&rt)).await;
+    let _ = tokio::time::timeout(Duration::from_millis(500), flusher).await;
+    rt.drain_persist_worker();
     Ok(())
 }
 

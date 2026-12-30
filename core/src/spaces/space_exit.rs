@@ -44,19 +44,23 @@ pub fn probe_in_progress_locked(cfg: &ShieldConfig) -> bool {
 
 fn probe_in_progress_inner(cfg: &ShieldConfig, holds_route_lock: bool) -> bool {
     let marker_path = cfg.config_dir.join(PROBE_MARKER);
-    let fresh = std::fs::symlink_metadata(&marker_path)
-        .and_then(|m| m.modified())
+    let Ok(meta) = std::fs::symlink_metadata(&marker_path) else { return false };
+    let fresh = meta
+        .modified()
         .ok()
         .and_then(|t| t.elapsed().ok())
         .is_some_and(|age| age < PROBE_MARKER_MAX_AGE);
+    let parsed = crate::fs_atomic::read_bounded_regular_file(&marker_path, 64 * 1024)
+        .and_then(|b| serde_json::from_slice::<ProbeInflight>(&b).ok());
     if !fresh {
+        if let Some(info) = parsed {
+            restore_node_selection(cfg, info.group.as_deref(), info.prev_node.as_deref(), info.prev_global.as_deref());
+        }
         let _ = std::fs::remove_file(&marker_path);
         return false;
     }
-    let parsed = crate::fs_atomic::read_bounded_regular_file(&marker_path, 64 * 1024)
-        .and_then(|b| serde_json::from_slice::<ProbeInflight>(&b).ok());
     if let Some(info) = parsed {
-        if info.pid == std::process::id() {
+        if !holds_route_lock && info.pid == std::process::id() {
             return true;
         }
         let writer_dead = holds_route_lock
@@ -489,10 +493,6 @@ fn restore_after_probe(cfg: &ShieldConfig, group: Option<&str>, prev: Option<&st
 /// proxy, system route, and Claude edge on fresh sockets, rejects burned/unsupported exits, updates
 /// the active space's `expected_ip` + timezone (and live Mihomo selector node if bound), and opens
 /// the 0ms gate immediately in one RTT.
-pub fn adopt_current_exit(cfg: &ShieldConfig) -> crate::profiles::ProfileActionOutcome {
-    adopt_checked(cfg, None, None)
-}
-
 fn adopt_checked(cfg: &ShieldConfig, expected_id: Option<&str>, expected_exit: Option<&str>) -> crate::profiles::ProfileActionOutcome {
     let fail_out = |msg: String| crate::profiles::ProfileActionOutcome { ok: false, message: msg, store: load_profiles(cfg) };
     let _route = match crate::space_switch::acquire_route_op_lock(cfg) {

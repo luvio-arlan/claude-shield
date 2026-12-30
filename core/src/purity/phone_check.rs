@@ -323,6 +323,24 @@ fn spawn_phone_conn(
     }
 }
 
+fn wait_for_listener_event(listener: &TcpListener) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let mut pfd = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let _ = unsafe { libc::poll(&mut pfd, 1, 250) };
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = listener;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn serve(listener: TcpListener, generation: u64, deadline: Instant, cfg: &ShieldConfig) {
     let active = Arc::new(AtomicUsize::new(0));
     let mut consecutive_errs = 0u32;
@@ -336,7 +354,7 @@ fn serve(listener: TcpListener, generation: u64, deadline: Instant, cfg: &Shield
                 }
                 spawn_phone_conn(stream, generation, cfg, &active);
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => wait_for_listener_event(&listener),
             Err(_) => {
                 consecutive_errs = consecutive_errs.saturating_add(1);
                 if consecutive_errs >= 20 {

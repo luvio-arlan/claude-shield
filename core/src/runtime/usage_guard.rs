@@ -246,18 +246,19 @@ pub fn classify_ancestor(exec_path: &str, argv: Option<&[String]>) -> Ancestor {
     let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
     match stem {
         "zsh" | "bash" | "sh" | "dash" | "fish" | "ksh" | "tcsh" | "csh" | "nu" | "login" | "sudo" | "su"
-        | "env" | "nohup" | "timeout" | "gtimeout" | "time" | "tmux" | "screen" | "script" | "caffeinate"
+        | "env" | "nohup" | "timeout" | "gtimeout" | "time" | "script" | "caffeinate"
         | "make" | "gmake" | "just" | "xargs" | "watch" | "claude-shield-core" | "claudeshield"
         | "cmd" | "powershell" | "pwsh" | "conhost" | "openconsole" | "wsl" | "wslhost" => {
             return Ancestor::Transparent
         }
-        "terminal" | "iterm2" | "warp" | "ghostty" | "kitty" | "wezterm-gui" | "alacritty" | "hyper"
+        "terminal" | "iterm2" | "tmux" | "screen" | "warp" | "ghostty" | "kitty" | "wezterm-gui" | "alacritty" | "hyper"
         | "tabby" | "rio" | "sshd" | "sshd-session" | "mosh-server" | "zed" | "nova" | "emacs" | "nvim"
         | "vim" | "windowsterminal" | "wt" | "mintty" | "explorer" | "code" | "cursor" | "windsurf" => return Ancestor::Human,
         "stable" if path.contains("/warp.app/") => return Ancestor::Human,
         _ => {}
     }
-    if lower.starts_with("code helper") || lower.starts_with("cursor helper") || lower.starts_with("windsurf helper")
+    if lower.starts_with("itermserver") || path.contains("/iterm.app/")
+        || lower.starts_with("code helper") || lower.starts_with("cursor helper") || lower.starts_with("windsurf helper")
         || matches!(stem, "idea" | "pycharm" | "webstorm" | "goland" | "clion" | "rustrover" | "fleet")
     {
         return Ancestor::Human;
@@ -676,28 +677,32 @@ fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsa
         if f.seek(SeekFrom::Start(start)).is_err() {
             continue;
         }
-        let mut buf = Vec::with_capacity(want as usize);
-        if f.take(want).read_to_end(&mut buf).is_err() {
-            continue;
-        }
-        budget = budget.saturating_sub(buf.len() as u64);
-        // Only consume complete lines; if a single line exceeds MAX_READ_PER_PASS, advance past it to prevent starvation.
-        let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
-            if buf.len() as u64 >= MAX_READ_PER_PASS {
-                st.cursors.insert(path.to_path_buf(), start.saturating_add(buf.len() as u64));
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, f.take(want));
+        let mut line_buf = Vec::with_capacity(4096);
+        let mut consumed: u64 = 0;
+        let mut skipped_partial = !(start > 0 && fresh_read);
+        let mut advanced_to = start;
+        loop {
+            line_buf.clear();
+            let Ok(n) = reader.read_until(b'\n', &mut line_buf) else { break };
+            if n == 0 {
+                break;
             }
-            continue;
-        };
-        let mut body = &buf[..=last_nl];
-        if start > 0 && fresh_read {
-            // Tail read (or truncated file) began mid-line: drop the fragment.
-            match body.iter().position(|&b| b == b'\n') {
-                Some(i) => body = &body[i + 1..],
-                None => continue,
+            consumed = consumed.saturating_add(n as u64);
+            let ended_with_nl = line_buf.last() == Some(&b'\n');
+            if !ended_with_nl {
+                if consumed >= MAX_READ_PER_PASS {
+                    advanced_to = start.saturating_add(consumed);
+                }
+                break;
             }
-        }
-        for line in body.split(|&b| b == b'\n') {
-            if let Some((id, ts, tokens, cache_tokens)) = parse_usage_line(line) {
+            advanced_to = start.saturating_add(consumed);
+            if !skipped_partial {
+                skipped_partial = true;
+                continue;
+            }
+            if let Some((id, ts, tokens, cache_tokens)) = parse_usage_line(&line_buf) {
                 if ts <= now + 60 && now - ts <= BURST_WINDOW_SECS {
                     let e = st.messages.entry(id).or_insert((ts, 0, 0));
                     e.1 = e.1.max(tokens);
@@ -705,7 +710,11 @@ fn scan_projects(st: &mut BurstState, root: &Path, now: i64) -> Option<HourlyUsa
                 }
             }
         }
-        let next_pos = start + last_nl as u64 + 1;
+        budget = budget.saturating_sub(consumed);
+        let next_pos = advanced_to;
+        if next_pos == start {
+            continue;
+        }
         if let Some(cur) = st.cursors.get_mut(path.as_path()) {
             *cur = next_pos;
         } else {

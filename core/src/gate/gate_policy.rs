@@ -481,6 +481,31 @@ pub fn is_valid_proxy_host(raw_host: &str) -> bool {
     inner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_') && !inner.starts_with('-')
 }
 
+fn parse_legacy_ipv4_octets(h: &str) -> Option<Ipv4Addr> {
+    let parts: Vec<&str> = h.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 { return None; }
+    let mut vals = Vec::with_capacity(parts.len());
+    for part in &parts {
+        if part.is_empty() { return None; }
+        let v = if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            u32::from_str_radix(hex, 16).ok()?
+        } else if part.len() > 1 && part.starts_with('0') {
+            u32::from_str_radix(part, 8).ok()?
+        } else {
+            part.parse::<u32>().ok()?
+        };
+        vals.push(v);
+    }
+    let ip_u32 = match vals.as_slice() {
+        [a] => *a,
+        [a, b] if *a <= 0xff && *b <= 0xff_ffff => (a << 24) | b,
+        [a, b, c] if *a <= 0xff && *b <= 0xff && *c <= 0xffff => (a << 24) | (b << 16) | c,
+        [a, b, c, d] if *a <= 0xff && *b <= 0xff && *c <= 0xff && *d <= 0xff => (a << 24) | (b << 16) | (c << 8) | d,
+        _ => return None,
+    };
+    Some(Ipv4Addr::from(ip_u32))
+}
+
 fn is_loopback_or_unspecified_host(raw_host: &str) -> bool {
     let h = raw_host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
     if h == "localhost" || h.ends_with(".localhost") { return true; }
@@ -488,19 +513,15 @@ fn is_loopback_or_unspecified_host(raw_host: &str) -> bool {
         return match ip {
             IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
             IpAddr::V6(v6) => {
+                let seg = v6.segments();
+                let compat_v4 = (seg[0..6] == [0; 6]).then(|| Ipv4Addr::from(((seg[6] as u32) << 16) | (seg[7] as u32)));
                 v6.is_loopback() || v6.is_unspecified()
                     || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+                    || compat_v4.is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
             }
         };
     }
-    if h == "0" || h.starts_with("127.") || h.starts_with("0x7f") || h.starts_with("0177.") { return true; }
-    if h.chars().all(|c| c.is_ascii_digit()) {
-        if let Ok(n) = h.parse::<u32>() {
-            let v4 = Ipv4Addr::from(n);
-            return v4.is_loopback() || v4.is_unspecified();
-        }
-    }
-    false
+    parse_legacy_ipv4_octets(&h).is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
 }
 
 /// Reject self-loop connections back into the local 0ms gate port.
@@ -513,7 +534,7 @@ pub fn is_forbidden_local_target(raw_host: &str, port: u16, gate_port: u16, upst
     if port == 0 { return true; }
     if !is_loopback_or_unspecified_host(raw_host) { return false; }
     if port == gate_port || (upstream_port > 0 && port == upstream_port) { return true; }
-    crate::mihomo_ctl::cached_tcp_controller_port().is_some_and(|mp| mp == port)
+    crate::mihomo_ctl::is_known_tcp_controller_port(port)
 }
 
 /// Sanitize a single-line HTTP header value (strips CR/LF and control characters).
@@ -563,12 +584,18 @@ pub fn extract_http_target_host_port(method: &str, target: &str, headers: &str) 
         }
     }
     if let Some((scheme, rest)) = target.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return (String::new(), 0);
+        }
         let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or(rest);
-        if authority.contains('@') && rest.contains('\\') { return (String::new(), 0); }
+        if authority.matches('@').count() > 1 || (authority.contains('@') && rest.contains('\\')) {
+            return (String::new(), 0);
+        }
         let default_port = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
         let (u_host, u_port) = parse_host_port(authority, default_port);
         if u_host.is_empty() || u_port == 0 { return (String::new(), 0); }
         if let Some(hdr) = host_header {
+            if hdr.contains('@') { return (String::new(), 0); }
             let (h_host, h_port) = parse_host_port(hdr, default_port);
             if !h_host.eq_ignore_ascii_case(&u_host) || h_port != u_port {
                 return (String::new(), 80);
@@ -576,7 +603,10 @@ pub fn extract_http_target_host_port(method: &str, target: &str, headers: &str) 
         }
         return (u_host, u_port);
     }
-    host_header.map(|h| parse_host_port(h, 80)).unwrap_or_else(|| (String::new(), 80))
+    host_header
+        .filter(|h| !h.contains('@'))
+        .map(|h| parse_host_port(h, 80))
+        .unwrap_or_else(|| (String::new(), 80))
 }
 
 /// Byte-safe rewrite of a plain HTTP proxy request's header block to force `Connection: close`
@@ -750,6 +780,13 @@ mod tests {
         assert!(is_forbidden_local_target("127.0.0.1", 7897, 17897, 7897));
         assert!(is_forbidden_local_target("localhost.", 17897, 17897, 7897));
         assert!(is_forbidden_local_target("::ffff:127.0.0.1", 7897, 17897, 7897));
+        assert!(is_forbidden_local_target("0.0", 7897, 17897, 7897));
+        assert!(is_forbidden_local_target("0x007f000001", 7897, 17897, 7897));
+        assert!(is_forbidden_local_target("00177.0.0.1", 7897, 17897, 7897));
+        assert!(is_forbidden_local_target("::127.0.0.1", 7897, 17897, 7897));
+        assert_eq!(extract_http_target_host_port("GET", "http://a@evil.com@claude.ai/", "").0, "");
+        assert_eq!(extract_http_target_host_port("GET", "ftp://claude.ai/", "").0, "");
+        assert_eq!(extract_http_target_host_port("GET", "/", "GET / HTTP/1.1\r\nHost: evil@claude.ai\r\n\r\n").0, "");
         assert!(!is_forbidden_local_target("claude.ai", 443, 17897, 7897));
         let raw = b"GET http://claude.ai/ HTTP/1.1\r\nHost: claude.ai\r\nUpgrade: websocket\r\nTE: trailers\r\n\r\n";
         let out = String::from_utf8_lossy(&rewrite_http_head_connection_close(raw, raw.len())).to_ascii_lowercase();

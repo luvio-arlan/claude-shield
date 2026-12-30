@@ -45,7 +45,7 @@ fn is_allowed_pf_exit_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 fn discover_utun_interfaces() -> Vec<String> {
-    let mut indices: BTreeSet<u32> = (0..=15).collect();
+    let mut indices: BTreeSet<u32> = (0..=31).collect();
     indices.insert(1024);
 
     #[cfg(target_os = "macos")]
@@ -61,18 +61,35 @@ fn discover_utun_interfaces() -> Vec<String> {
 }
 
 /// Load explicitly allowlisted upstream proxy IPv6 addresses (`pf_ipv6_upstreams`).
-/// Strictly accepts valid unicast non-loopback/non-link-local IPv6 literals only.
-fn load_ipv6_upstreams(config_dir: &Path) -> Vec<Ipv6Addr> {
-    let Ok(raw) = fs::read_to_string(config_dir.join("pf_ipv6_upstreams")) else {
+/// Strictly accepts valid global unicast IPv6 literals via symlink-safe bounded read (never ULA/mapped).
+pub(crate) fn load_ipv6_upstreams(config_dir: &Path) -> Vec<Ipv6Addr> {
+    let Some(raw) = crate::fs_atomic::read_bounded_string(&config_dir.join("pf_ipv6_upstreams"), 64 * 1024) else {
         return Vec::new();
     };
     let mut set = BTreeSet::new();
     for line in raw.lines() {
         let trimmed = line.split('#').next().unwrap_or("").trim();
         if let Ok(ip) = trimmed.parse::<Ipv6Addr>() {
-            let is_link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
-            if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast() && !is_link_local {
+            if crate::fs_atomic::is_public_global_ip(std::net::IpAddr::V6(ip)) {
                 set.insert(ip);
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Extract global IPv6 upstream allowlist literals already persisted in a root-owned PF anchor file.
+pub(crate) fn extract_anchor_ipv6_upstreams(anchor: &str) -> Vec<Ipv6Addr> {
+    let mut set = BTreeSet::new();
+    for line in anchor.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("pass out quick inet6 proto tcp from any to ") {
+            if let Some(ip_str) = rest.split_whitespace().next() {
+                if let Ok(ip) = ip_str.parse::<Ipv6Addr>() {
+                    if crate::fs_atomic::is_public_global_ip(std::net::IpAddr::V6(ip)) {
+                        set.insert(ip);
+                    }
+                }
             }
         }
     }
@@ -81,6 +98,11 @@ fn load_ipv6_upstreams(config_dir: &Path) -> Vec<Ipv6Addr> {
 
 /// Order matters: block public IPv6 and user-space UDP leaks before allowing utun.
 pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
+    let upstreams = load_ipv6_upstreams(&cfg.config_dir);
+    generate_anchor_rules_with_v6(cfg, &upstreams)
+}
+
+pub(crate) fn generate_anchor_rules_with_v6(cfg: &ShieldConfig, ipv6_upstreams: &[Ipv6Addr]) -> String {
     let utuns = discover_utun_interfaces();
     let mut rules = format!(
         "# Claude Shield Kernel-Level Anti-Leak PF Anchor ({anchor})\n\
@@ -101,7 +123,7 @@ pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
          pass out quick inet6 from any to fe80::/10\n\
          pass out quick inet6 from any to ff02::/16\n",
     );
-    for ip in load_ipv6_upstreams(&cfg.config_dir) {
+    for ip in ipv6_upstreams {
         rules.push_str(&format!(
             "pass out quick inet6 proto tcp from any to {} port {{ 443, 8443 }} user root\n",
             ip
@@ -119,7 +141,7 @@ pub fn generate_anchor_rules(cfg: &ShieldConfig) -> String {
     if let Ok(ip) = cfg.expected_ip.trim().parse::<Ipv4Addr>() {
         if is_allowed_pf_exit_ipv4(ip) {
             rules.push_str(&format!(
-                "pass out quick inet proto udp from any to {} port 443\n",
+                "pass out quick inet proto udp from any to {} port 443 user root\n",
                 ip
             ));
         }
@@ -250,7 +272,8 @@ pub(crate) fn pf_token_release_should_delete(success: bool, stderr: &str) -> boo
         || low.contains("invalid")
 }
 
-pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) {
+/// Returns `true` only when a brand-new `-E` token was acquired during this call.
+pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) -> bool {
     // Only reuse an existing token if pf is actually enabled and the kernel still holds it.
     if pf_currently_enabled {
         if let Ok(existing) = fs::read_to_string(PF_TOKEN_PATH) {
@@ -261,7 +284,7 @@ pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) {
                     .output()
                     .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains(tok))
             {
-                return;
+                return false;
             }
         }
     }
@@ -272,11 +295,13 @@ pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) {
             String::from_utf8_lossy(&out.stderr)
         );
         if let Some(tok) = parse_pf_enable_token(&combined) {
-            if write_atomic_root_file(PF_TOKEN_PATH, format!("{}\n", tok).as_bytes(), 0o600).is_err() {
-                let _ = Command::new("/sbin/pfctl").args(["-X", &tok]).output();
+            if write_atomic_root_file(PF_TOKEN_PATH, format!("{}\n", tok).as_bytes(), 0o600).is_ok() {
+                return true;
             }
+            let _ = Command::new("/sbin/pfctl").args(["-X", &tok]).output();
         }
     }
+    false
 }
 
 pub(crate) fn release_pf_enable_token() {
@@ -368,20 +393,20 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("pf_ipv6_upstreams"),
-            "# proxy node\n2001:db8::10 # docs v6\n::1\nfe80::1\nff02::1\nnot-an-ip\n2001:db8::10\n",
+            "# proxy node\n2606:4700:4700::1111 # global v6\n2001:db8::10\nfd00::1\n::ffff:127.0.0.1\n::1\nfe80::1\nff02::1\nnot-an-ip\n2606:4700:4700::1111\n",
         )
         .unwrap();
         let mut cfg = super::ShieldConfig::from_home(dir.clone());
         cfg.config_dir = dir.clone();
         let rules = super::generate_anchor_rules(&cfg);
         let _ = std::fs::remove_dir_all(&dir);
-        let expected = "pass out quick inet6 proto tcp from any to 2001:db8::10 port { 443, 8443 } user root";
+        let expected = "pass out quick inet6 proto tcp from any to 2606:4700:4700::1111 port { 443, 8443 } user root";
         assert_eq!(rules.matches(expected).count(), 1);
         let allow_idx = rules.find(expected).unwrap();
         let block_idx = rules.find("block drop out quick inet6 from any to any").unwrap();
         assert!(allow_idx < block_idx);
-        assert!(!rules.contains("to ::1 "));
-        assert!(!rules.contains("to fe80::1 "));
-        assert!(!rules.contains("not-an-ip"));
+        for banned in ["2001:db8::10", "fd00::1", "::ffff:127.0.0.1", "to ::1 ", "to fe80::1 ", "not-an-ip"] {
+            assert!(!rules.contains(banned), "must reject non-global {banned}");
+        }
     }
 }

@@ -134,14 +134,19 @@ impl<'a> ResolvedIntel<'a> {
         (!self.vote.is_outlier(provider)).then_some(val).flatten()
     }
 
+    fn clean_threat(&self, provider: GeoProvider, val: Option<&'a Value>) -> Option<&'a Value> {
+        (!self.vote.is_country_outlier(provider)).then_some(val).flatten()
+    }
+
     pub fn classification(&self) -> IpClassificationInput<'a> {
         let api = self.clean(GeoProvider::IpApiCom, self.view.ipapi);
         let pure = self.clean(GeoProvider::IpPure, self.view.ippure);
-        let pc = self.clean(GeoProvider::ProxyCheck, self.view.pc);
-        let info = self.clean(GeoProvider::IpInfo, self.view.info).map(ipinfo_data_node);
-        let who = self.clean(GeoProvider::IpWho, self.view.ipwho);
-        let api_is = self.clean(GeoProvider::IpApiIs, self.view.ipapi_is);
-        let q = self.clean(GeoProvider::IpQuery, self.view.ipquery);
+        let pc = self.clean_threat(GeoProvider::ProxyCheck, self.view.pc);
+        let info = self.clean_threat(GeoProvider::IpInfo, self.view.info).map(ipinfo_data_node);
+        let info_raw = self.view.info.map(ipinfo_data_node);
+        let who = self.clean_threat(GeoProvider::IpWho, self.view.ipwho);
+        let api_is = self.clean_threat(GeoProvider::IpApiIs, self.view.ipapi_is);
+        let q = self.clean_threat(GeoProvider::IpQuery, self.view.ipquery);
         let scam = self.view.scam;
         IpClassificationInput {
             ippure_res: b(pure, "/isResidential"),
@@ -155,7 +160,7 @@ impl<'a> ResolvedIntel<'a> {
             info_vpn: b(info, "/privacy/vpn"),
             info_proxy: b(info, "/privacy/proxy"),
             info_relay: b(info, "/privacy/relay"),
-            info_tor: b(info, "/privacy/tor"),
+            info_tor: b(info_raw, "/privacy/tor"),
             info_hosting: b(info, "/privacy/hosting"),
             ipwho_conn_type: s(who, "/connection/type").unwrap_or(""),
             ipapi_is_asn_type: s(api_is, "/asn/type").unwrap_or(""),
@@ -163,10 +168,10 @@ impl<'a> ResolvedIntel<'a> {
             ipapi_is_datacenter: b(api_is, "/is_datacenter"),
             ipapi_is_vpn: b(api_is, "/is_vpn"),
             ipapi_is_proxy: b(api_is, "/is_proxy"),
-            ipapi_is_tor: b(api_is, "/is_tor"),
+            ipapi_is_tor: b(self.view.ipapi_is, "/is_tor"),
             ipquery_vpn: b(q, "/risk/is_vpn"),
             ipquery_proxy: b(q, "/risk/is_proxy"),
-            ipquery_tor: b(q, "/risk/is_tor"),
+            ipquery_tor: b(self.view.ipquery, "/risk/is_tor"),
             ipquery_datacenter: b(q, "/risk/is_datacenter"),
             ipquery_mobile: b(q, "/risk/is_mobile"),
             scamalytics_vpn: scam.map(|s| s.is_vpn).unwrap_or(false),
@@ -186,19 +191,16 @@ impl<'a> ResolvedIntel<'a> {
         u(self.clean(GeoProvider::IpPure, self.view.ippure), "/fraudScore")
     }
     pub fn proxycheck_risk(&self) -> Option<u64> {
-        u(self.clean(GeoProvider::ProxyCheck, self.view.pc), "/risk")
+        u(self.clean_threat(GeoProvider::ProxyCheck, self.view.pc), "/risk")
     }
     pub fn ipquery_risk(&self) -> Option<u64> {
-        u(self.clean(GeoProvider::IpQuery, self.view.ipquery), "/risk/risk_score")
+        u(self.clean_threat(GeoProvider::IpQuery, self.view.ipquery), "/risk/risk_score")
     }
     pub fn is_broadcast(&self) -> bool {
         b(self.clean(GeoProvider::IpPure, self.view.ippure), "/isBroadcast")
     }
     pub fn is_anycast(&self) -> bool {
-        b(
-            self.clean(GeoProvider::IpInfo, self.view.info).map(ipinfo_data_node),
-            "/is_anycast",
-        )
+        b(self.view.info.map(ipinfo_data_node), "/is_anycast")
     }
 }
 
@@ -268,5 +270,30 @@ mod tests {
 
         let missing_ip = json!({"fraudScore": 52});
         assert!(filter_ippure_for_exit(Some(missing_ip), "192.220.61.94").is_none());
+    }
+
+    #[test]
+    fn within_country_timezone_lag_preserves_authoritative_tor_vpn_anycast_and_risk() {
+        let info = json!({"data": {"country": "US", "city": "New York", "timezone": "America/New_York", "is_anycast": true, "privacy": {"tor": true}}});
+        let who = json!({"success": true, "country_code": "US", "city": "Los Angeles", "timezone": {"id": "America/Los_Angeles"}});
+        let api_is = json!({"country": "United States", "city": "Los Angeles", "timezone": "America/Los_Angeles"});
+        let q = json!({"location": {"country_code": "US", "city": "New York", "timezone": "America/New_York"}, "risk": {"is_vpn": true, "risk_score": 88}});
+        let pc = json!({"isocode": "US", "timezone": "America/New_York", "proxy": "yes", "risk": 91});
+        let resolved = IntelView {
+            trace_loc: Some("US"),
+            claude_colo: Some("LAX"),
+            info: Some(&info),
+            ipwho: Some(&who),
+            ipapi_is: Some(&api_is),
+            ipquery: Some(&q),
+            pc: Some(&pc),
+            ..Default::default()
+        }
+        .resolve();
+        assert!(resolved.is_anycast());
+        assert_eq!(resolved.ipquery_risk(), Some(88));
+        assert_eq!(resolved.proxycheck_risk(), Some(91));
+        let cls = resolved.classification();
+        assert!(cls.info_tor && cls.ipquery_vpn && cls.pc_proxy);
     }
 }

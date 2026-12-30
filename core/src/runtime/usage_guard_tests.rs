@@ -35,6 +35,9 @@ fn ancestors_split_into_people_desktop_and_drivers() {
     assert_eq!(classify_ancestor("/bin/zsh", None), Ancestor::Transparent);
     assert_eq!(classify_ancestor("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", None), Ancestor::Human);
     assert_eq!(classify_ancestor("/Applications/iTerm.app/Contents/MacOS/iTerm2", None), Ancestor::Human);
+    assert_eq!(classify_ancestor("/Applications/iTerm.app/Contents/MacOS/iTermServer-3.5.0", None), Ancestor::Human);
+    assert_eq!(classify_ancestor("/opt/homebrew/bin/tmux", None), Ancestor::Human);
+    assert_eq!(classify_ancestor("/usr/bin/screen", None), Ancestor::Human);
     assert_eq!(
         classify_ancestor("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)", None),
         Ancestor::Human

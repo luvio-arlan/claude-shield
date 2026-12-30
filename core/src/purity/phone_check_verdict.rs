@@ -214,21 +214,25 @@ pub fn evaluate(report: &PhoneReport, mac: &MacExit, intel: &IpIntel, now: i64) 
         None => item("purity", "IP 纯净度", STATUS_UNKNOWN, "无法检测：风控数据源暂时没有返回结果"),
     });
 
-    let leaked: Vec<&String> = match phone_ip.as_ref() {
-        Some(pip) => report
-            .webrtc_ips
+    let parsed_phone_ip = phone_ip.as_deref().and_then(|s| s.parse::<std::net::IpAddr>().ok());
+    let valid_webrtc: Vec<(&str, std::net::IpAddr)> = report
+        .webrtc_ips
+        .iter()
+        .filter_map(|ip| ip.trim().parse::<std::net::IpAddr>().ok().map(|parsed| (ip.trim(), parsed)))
+        .collect();
+    let leaked: Vec<&str> = match parsed_phone_ip {
+        Some(pip) => valid_webrtc
             .iter()
-            .filter(|ip| valid_ip(ip))
-            .filter(|ip| *ip != pip)
+            .filter(|(_, parsed)| *parsed != pip)
+            .map(|(raw, _)| *raw)
             .collect(),
         None => Vec::new(),
     };
     items.push(if !leaked.is_empty() {
-        let list: Vec<&str> = leaked.iter().map(|s| s.as_str()).collect();
-        item("webrtc", "WebRTC 泄露", STATUS_FAIL, format!("浏览器通过 WebRTC 暴露了另一个地址 {}，请在代理软件里开启 UDP 代理或关闭 WebRTC", list.join("、")))
-    } else if !report.webrtc_ips.is_empty() && phone_ip.is_none() {
+        item("webrtc", "WebRTC 泄露", STATUS_FAIL, format!("浏览器通过 WebRTC 暴露了另一个地址 {}，请在代理软件里开启 UDP 代理或关闭 WebRTC", leaked.join("、")))
+    } else if !valid_webrtc.is_empty() && parsed_phone_ip.is_none() {
         item("webrtc", "WebRTC 泄露", STATUS_UNKNOWN, "无法检测：缺少手机出口 IP，无法比对 WebRTC 地址")
-    } else if !report.webrtc_ips.is_empty() && phone_ip.is_some() {
+    } else if !valid_webrtc.is_empty() && parsed_phone_ip.is_some() {
         item("webrtc", "WebRTC 泄露", STATUS_PASS, "WebRTC 暴露的地址与出口一致，没有泄露")
     } else {
         match report.webrtc_status.as_str() {
@@ -477,5 +481,11 @@ mod tests {
         assert_eq!(status_of(&r, "region"), STATUS_FAIL);
         assert_eq!(status_of(&r, "webrtc"), STATUS_UNKNOWN);
         assert_eq!((r.score, r.level.grade.as_str()), (Some(20), "F"));
+
+        let mut garbage_rtc = clean_report();
+        garbage_rtc.webrtc_ips = vec!["not-an-ip".into()];
+        garbage_rtc.webrtc_status = "timeout".into();
+        let r2 = evaluate(&garbage_rtc, &mac(), &intel(Some(5), "US"), 1);
+        assert_eq!(status_of(&r2, "webrtc"), STATUS_UNKNOWN);
     }
 }

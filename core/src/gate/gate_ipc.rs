@@ -125,7 +125,7 @@ pub struct GateControlResponse {
 #[cfg(unix)]
 fn exchange(mut stream: UnixStream, req: &GateControlRequest) -> Result<GateControlResponse, String> {
     let read_timeout = if matches!(req.cmd.as_str(), "open" | "resume" | "open_auto" | "open_switch" | "verify_now") {
-        Duration::from_millis(6500)
+        Duration::from_millis(9000)
     } else {
         Duration::from_millis(800)
     };
@@ -336,13 +336,14 @@ impl PersistModeJob {
 /// Single FIFO background persistence worker so APFS `fsync()` never stalls the single-threaded
 /// Tokio gate reactor while preserving strict disk-order == memory-CAS-order.
 pub(crate) struct ModePersistWorker {
-    tx: std::sync::mpsc::Sender<PersistModeJob>,
+    tx: Option<std::sync::mpsc::Sender<PersistModeJob>>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ModePersistWorker {
     pub(crate) fn spawn() -> Option<Self> {
         let (tx, rx) = std::sync::mpsc::channel::<PersistModeJob>();
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("shield-gate-persist".to_string())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
@@ -350,7 +351,17 @@ impl ModePersistWorker {
                 }
             })
             .ok()?;
-        Some(Self { tx })
+        Some(Self { tx: Some(tx), handle: Some(handle) })
+    }
+
+    pub(crate) fn drain_slot(slot: &std::sync::Mutex<Option<Self>>) {
+        let worker = slot.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut w) = worker {
+            drop(w.tx.take());
+            if let Some(h) = w.handle.take() {
+                let _ = h.join();
+            }
+        }
     }
 
     pub(crate) fn enqueue_or_sync(
@@ -365,8 +376,8 @@ impl ModePersistWorker {
         if w.is_none() {
             *w = Self::spawn();
         }
-        if let Some(worker) = w.as_ref() {
-            if let Err(e) = worker.tx.send(job) {
+        if let Some(tx) = w.as_ref().and_then(|worker| worker.tx.as_ref()) {
+            if let Err(e) = tx.send(job) {
                 *w = None;
                 e.0.finish();
             }

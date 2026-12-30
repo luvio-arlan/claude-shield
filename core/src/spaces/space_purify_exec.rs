@@ -146,10 +146,24 @@ pub fn execute_space_purify(cfg: &ShieldConfig, opts: &PurifyOptions) -> PurifyE
         0
     };
     #[cfg(target_os = "macos")]
-    if is_real_home(cfg) && crate::proc_audit::has_embedded_cli_in(&crate::space_purify_scan::desktop_dir_for_profile(cfg, &profile)) {
-        if gate_paused { let _ = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON)); }
-        let _ = clear_inflight(cfg);
-        return preflight_failure(&profile.id, &profile.name, "processes", "空间内仍有后台任务，请退出后重试。".into(), steps);
+    if is_real_home(cfg) {
+        let target_desk = crate::space_purify_scan::desktop_dir_for_profile(cfg, &profile);
+        let embedded_busy = crate::proc_audit::has_embedded_cli_in(&target_desk);
+        let non_primary_busy = !needs_quiescence && {
+            let live = crate::proc_audit::inspect_claude_processes(cfg.client_proxy_port());
+            let desk_busy = live.desktop_pids.iter().filter_map(|p| p.parse::<i32>().ok())
+                .any(|pid| crate::proc_audit::desktop_pid_matches_space(pid, Some(&target_desk), &profile.target_tz));
+            let cli_busy = profile.cli_config_dir.as_deref().is_some_and(|dir| {
+                live.active_cli_pids.iter().filter_map(|p| p.parse::<i32>().ok())
+                    .any(|pid| crate::proc_ancestry::env_lookup_first(pid, &["CLAUDE_CONFIG_DIR"]).flatten().is_some_and(|(_, v)| v == dir))
+            });
+            desk_busy || cli_busy
+        };
+        if embedded_busy || non_primary_busy {
+            if gate_paused { let _ = send_gate_control(cfg, "trip_switch", Some(PAUSE_REASON)); }
+            let _ = clear_inflight(cfg);
+            return preflight_failure(&profile.id, &profile.name, "processes", "目标空间仍有运行中的 Claude 会话，请先退出后重试。".into(), steps);
+        }
     }
     steps.push(PurifyStepResult {
         id: "processes".to_string(),
@@ -672,6 +686,11 @@ fn purify_aegis_container(
     #[cfg(unix)] let prof_dir = cfg.home_dir.join("Library/Application Support/Aegis/profiles").join(&profile.id);
     let mut session_files = vec![prof_dir.join("session.json"), prof_dir.join("downloads.json")];
     if profile.is_primary {
+        #[cfg(target_os = "macos")]
+        if is_real_home(cfg) {
+            let _ = std::process::Command::new("/usr/bin/defaults").args(["delete", crate::aegis_install::AEGIS_BUNDLE_ID])
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        }
         session_files.push(cfg.home_dir.join("Library/Application Support/Aegis/session.json"));
         #[cfg(unix)]
         session_files.extend(crate::space_purify_scan::aegis_aux_paths(&cfg.home_dir));

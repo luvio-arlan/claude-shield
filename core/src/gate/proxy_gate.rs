@@ -205,12 +205,8 @@ impl GateRuntime {
             self.cut_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         }
         let stored_reason = if mode.is_open() { None } else { reason };
-        if let Ok(mut g) = self.reason.write() {
-            g.clone_from(&stored_reason);
-        }
-        if mode.is_open() {
-            if let Ok(mut g) = self.observed_exit_ip.write() { *g = None; }
-        }
+        if let Ok(mut g) = self.reason.write() { g.clone_from(&stored_reason); }
+        if mode.is_open() { if let Ok(mut g) = self.observed_exit_ip.write() { *g = None; } }
         if let Some(ref path) = self.mode_state_path {
             let line = format_mode_state_line(&crate::pf_guard::current_boot_session_uuid(), mode, stored_reason.as_deref());
             let _ = persist_mode_atomic(path, line.as_bytes());
@@ -295,9 +291,7 @@ impl GateRuntime {
 
     #[inline]
     fn note_upstream_ok(&self) {
-        if self.upstream_failing.swap(false, Ordering::Relaxed) {
-            self.bump_signal();
-        }
+        if self.upstream_failing.swap(false, Ordering::Relaxed) { self.bump_signal(); }
     }
 
     #[inline]
@@ -362,6 +356,8 @@ impl GateRuntime {
         }
     }
 
+    pub(crate) fn active_tunnels(&self) -> usize { self.active_tunnels.load(Ordering::Relaxed) }
+    pub(crate) fn drain_persist_worker(&self) { crate::gate_ipc::ModePersistWorker::drain_slot(&self.persist_worker); }
     pub(crate) fn subscribe_cut(&self) -> watch::Receiver<u64> { self.cut_tx.subscribe() }
 
     fn finish_write_err(&self, cut: bool, client: TcpStream, upstream: TcpStream) {
@@ -389,9 +385,15 @@ async fn relay_with_zero_ms_cut(
         let _probe_guard = crate::http_single::ActiveTunnelGuard::enter(&rt.active_tunnels);
         match await_first_reply(&mut client, &mut upstream, &mut cut_rx).await {
             FirstReply::Answered => { rt.note_upstream_ok(); if claude { rt.anomaly.mark_claude_activity(); } }
-            FirstReply::DiedSilent => {
+            FirstReply::DiedReset => {
                 rt.note_upstream_error();
                 if claude && rt.anomaly.record_upstream_anomaly(true) { crate::gate_sentinel::trip_on_upstream_wave(&rt, upstream_port).await; }
+                return;
+            }
+            FirstReply::DiedSilentEof => {
+                rt.note_upstream_error();
+                if claude && rt.anomaly.record_upstream_anomaly(false) { crate::gate_sentinel::trip_on_upstream_wave(&rt, upstream_port).await; }
+                else if claude { rt.supervisor_wake.notify_one(); }
                 return;
             }
             FirstReply::Cut => { abort_tcp_stream(client); abort_tcp_stream(upstream); return; }

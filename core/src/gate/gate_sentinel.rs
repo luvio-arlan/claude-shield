@@ -1,4 +1,4 @@
-//! v8.0 Proxy-Agnostic Zero-Trust Network Sentinel & Anti-Flap Circuit Breaker.
+//! Proxy-Agnostic Zero-Trust Network Sentinel & Anti-Flap Circuit Breaker.
 //!
 //! Runs autonomously inside `gate-daemon` with zero dependency on any specific proxy client:
 //! - Tracks data-plane upstream reset/disconnect waves across Claude tunnels (catches in-process
@@ -237,12 +237,10 @@ impl FlapGuard {
     }
 }
 
-/// Fresh-connection continuous exit-IP, split-egress transit-hop, and TUN-leak sentinel.
+/// Fresh-connection continuous exit-IP and TUN-leak sentinel fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExitFingerprint {
     pub claude_ip: String,
-    pub transit_ip: Option<String>,
-    pub tun_verified: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,14 +291,14 @@ impl SentinelProbePool {
         self.direct_client.as_ref()
     }
 
-    /// Execute one live exit-IP + transit-hop + TUN-leak check while the gate is open.
+    /// Execute one live exit-IP + TUN-leak check while the gate is open.
     pub async fn verify_live(
         &mut self,
         verifier: &GateVerifierConfig,
         upstream_port: u16,
         expected_ip: &str,
         has_active_tun: bool,
-        baseline: Option<&ExitFingerprint>,
+        _baseline: Option<&ExitFingerprint>,
     ) -> SentinelVerdict {
         let override_url = verifier.trace_url_override.as_deref();
         let deadline = Instant::now() + SENTINEL_PROBE_TIMEOUT;
@@ -312,7 +310,6 @@ impl SentinelProbePool {
         let probed = match first {
             Some(hit) => Some(hit),
             None => {
-                self.proxy_client = None;
                 let retry_deadline = Instant::now() + SENTINEL_PROBE_TIMEOUT;
                 match self.proxy_client(upstream_port) {
                     Some(fresh) => fetch_trace(fresh, override_url, CLAUDE_TRACE_URLS, retry_deadline).await,
@@ -331,11 +328,8 @@ impl SentinelProbePool {
             return SentinelVerdict::Trip { reason, observed_ip: Some(exit_ip) };
         }
 
-        // Two-stage safe-SNI system-route check runs on both macOS and Windows whenever live
-        // probing is active (`override_url.is_none()`), gating Stage 2 strictly on active TUN so
-        // physical NICs never emit `SNI=claude.ai` while HK/overseas split-egress TUN confirms cleanly.
-        let transit_ip = baseline.and_then(|b| b.transit_ip.clone());
-        let mut tun_verified = upstream_port == 0;
+        // Two-stage safe-SNI system-route check runs whenever live probing is active, gating
+        // Stage 2 strictly on active TUN so physical NICs never emit `SNI=claude.ai`.
         if upstream_port != 0 && override_url.is_none() {
             let deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
             let mut system = match self.direct_client() {
@@ -343,7 +337,6 @@ impl SentinelProbePool {
                 None => None,
             };
             if system.is_none() {
-                self.direct_client = None;
                 let retry_deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
                 if let Some(fresh) = self.direct_client() {
                     system = fetch_direct_system_trace(fresh, expected_ip, has_active_tun, retry_deadline).await;
@@ -358,20 +351,30 @@ impl SentinelProbePool {
             if dip != expected_ip {
                 return SentinelVerdict::Trip { reason: "ip_drift", observed_ip: Some(dip) };
             }
-            tun_verified = true;
         }
 
         SentinelVerdict::Ok {
             exit_ip: exit_ip.clone(),
             loc,
             colo,
-            fingerprint: ExitFingerprint { claude_ip: exit_ip, transit_ip, tun_verified },
+            fingerprint: ExitFingerprint { claude_ip: exit_ip },
         }
     }
 }
 
+/// Cached fresh-connection proxy client (`pool_max_idle_per_host(0)` forces a fresh TCP+TLS handshake
+/// per request while avoiding repeated `rustls::ClientConfig` / root-store initialization).
 pub(crate) fn build_warm_proxy_client(upstream_port: u16, timeout: Duration) -> Result<Client, String> {
-    crate::vpn::client(upstream_port)?
+    static CACHE: std::sync::OnceLock<Mutex<Option<(u16, Duration, Client)>>> = std::sync::OnceLock::new();
+    let slot = CACHE.get_or_init(|| Mutex::new(None));
+    if upstream_port > 0 {
+        if let Ok(g) = slot.lock() {
+            if let Some((p, t, ref c)) = *g {
+                if p == upstream_port && t == timeout { return Ok(c.clone()); }
+            }
+        }
+    }
+    let client = crate::vpn::client(upstream_port)?
         .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
         .user_agent("curl/8.7.1")
         .timeout(timeout)
@@ -379,20 +382,25 @@ pub(crate) fn build_warm_proxy_client(upstream_port: u16, timeout: Duration) -> 
         .redirect(reqwest::redirect::Policy::none())
         .pool_max_idle_per_host(0)
         .tcp_nodelay(true)
-        .build().map_err(|e| e.to_string())
+        .build().map_err(|e| e.to_string())?;
+    if upstream_port > 0 {
+        if let Ok(mut g) = slot.lock() { *g = Some((upstream_port, timeout, client.clone())); }
+    }
+    Ok(client)
 }
 
 pub(crate) fn build_warm_direct_client(timeout: Duration) -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .no_proxy()
-        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-        .user_agent("curl/8.7.1")
-        .timeout(timeout)
-        .connect_timeout(timeout.min(Duration::from_secs(2)))
-        .redirect(reqwest::redirect::Policy::none())
-        .pool_max_idle_per_host(0)
-        .tcp_nodelay(true)
-        .build()
+    static CACHE: std::sync::OnceLock<Mutex<Option<(Duration, Client)>>> = std::sync::OnceLock::new();
+    let slot = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = slot.lock() {
+        if let Some((t, ref c)) = *g { if t == timeout { return Ok(c.clone()); } }
+    }
+    let client = Client::builder().no_proxy()
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)).user_agent("curl/8.7.1")
+        .timeout(timeout).connect_timeout(timeout.min(Duration::from_secs(2)))
+        .redirect(reqwest::redirect::Policy::none()).pool_max_idle_per_host(0).tcp_nodelay(true).build()?;
+    if let Ok(mut g) = slot.lock() { *g = Some((timeout, client.clone())); }
+    Ok(client)
 }
 
 pub(crate) async fn fetch_trace(
@@ -562,47 +570,32 @@ pub(crate) fn heartbeat_interval(poll_interval: Duration, active_tunnels: usize,
 }
 
 pub(crate) fn proxy_config_watch_paths(cfg: &crate::config::ShieldConfig) -> Vec<std::path::PathBuf> {
-    if !crate::aegis_install::is_real_home(cfg) {
-        return Vec::new();
-    }
+    if !crate::aegis_install::is_real_home(cfg) { return Vec::new(); }
     let home = &cfg.home_dir;
-    let verge = home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev");
-    let app_sup = home.join("Library/Application Support");
-    let roaming = home.join("AppData/Roaming");
-    let win_verge = roaming.join("io.github.clash-verge-rev.clash-verge-rev");
-    [
-        verge.clone(),
-        verge.join("clash-verge.yaml"),
-        verge.join("verge.yaml"),
-        verge.join("cache.db"),
-        verge.join("config.yaml"),
-        app_sup.join("mihomo-party"),
-        app_sup.join("mihomo-party/config.yaml"),
-        app_sup.join("flclash"),
-        app_sup.join("flclash/config.yaml"),
-        app_sup.join("com.metacubex.ClashX.Meta"),
-        win_verge.clone(),
-        win_verge.join("clash-verge.yaml"),
-        win_verge.join("verge.yaml"),
-        win_verge.join("config.yaml"),
-        roaming.join("mihomo-party/config.yaml"),
-        roaming.join("com.follow.clash/config.yaml"),
-        roaming.join("io.github.libnyanpasu.clash-nyanpasu/config.yaml"),
-        home.join(".config/mihomo"),
-        home.join(".config/mihomo/config.yaml"),
-        home.join(".config/mihomo/cache.db"),
-        home.join(".config/clash"),
-        home.join(".config/clash/config.yaml"),
-        home.join(".config/clearpath"),
-        home.join(".config/clearpath/settings.json"),
-        home.join(".config/clearpath/nodes.json"),
-        home.join(".config/clearpath/ai_bridge.json"),
-        home.join(".config/clearpath/custom_config.json"),
-        home.join(".config/clearpath/profiles"),
-    ]
-    .into_iter()
-    .filter(|p| p.exists())
-    .collect()
+    #[cfg(not(windows))]
+    let raw = {
+        let app_sup = home.join("Library/Application Support");
+        let verge = app_sup.join("io.github.clash-verge-rev.clash-verge-rev");
+        [
+            verge.join("clash-verge.yaml"), verge.join("verge.yaml"), verge.join("config.yaml"),
+            app_sup.join("mihomo-party/config.yaml"), app_sup.join("flclash/config.yaml"),
+            app_sup.join("com.metacubex.ClashX.Meta/config.yaml"),
+            home.join(".config/mihomo/config.yaml"), home.join(".config/clash/config.yaml"),
+            home.join(".config/clearpath/settings.json"), home.join(".config/clearpath/nodes.json"),
+            home.join(".config/clearpath/ai_bridge.json"), home.join(".config/clearpath/custom_config.json"),
+        ]
+    };
+    #[cfg(windows)]
+    let raw = {
+        let roaming = home.join("AppData/Roaming");
+        let win_verge = roaming.join("io.github.clash-verge-rev.clash-verge-rev");
+        [
+            win_verge.join("clash-verge.yaml"), win_verge.join("verge.yaml"), win_verge.join("config.yaml"),
+            roaming.join("mihomo-party/config.yaml"), roaming.join("com.follow.clash/config.yaml"),
+            roaming.join("io.github.libnyanpasu.clash-nyanpasu/config.yaml"),
+        ]
+    };
+    raw.into_iter().filter(|p| p.exists()).collect()
 }
 
 pub(crate) async fn refresh_lease_async(
@@ -690,7 +683,11 @@ pub(crate) async fn wait_and_auto_reverify(
     let verdict = tokio::select! {
         biased;
         _ = shutdown_rx.changed() => return *shutdown_rx.borrow(),
-        _ = signal_rx.changed() => return false,
+        _ = async {
+            loop {
+                if signal_rx.changed().await.is_err() || rt.current_mode_seq() != closed_seq { break; }
+            }
+        } => return false,
         _ = wake.notified() => { *attempt = 0; return false; }
         result = crate::gate_supervisor::verify_exit_for_restore_with_client(verifier, target_port, warm.as_ref(), reason.as_deref()) => result,
     };

@@ -94,14 +94,37 @@ async fn reload_and_audit(home_dir: &std::path::Path, auto_kill: bool) -> (Shiel
 
 pub async fn run_scheduled_patrol(cfg: &ShieldConfig, notify: bool, auto_kill: bool) -> PatrolReport {
     let lock_path = cfg.config_dir.join("patrol.lock");
-    let _patrol_lock = tokio::task::spawn_blocking(move || {
-        let f = crate::platform::open_private_lock(&lock_path).ok()?;
-        f.lock().ok()?;
-        Some(f)
+    let lock_result = tokio::task::spawn_blocking(move || {
+        let Ok(f) = crate::platform::open_private_lock(&lock_path) else {
+            return Ok(None);
+        };
+        match f.try_lock() {
+            Ok(()) => Ok(Some(f)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(()),
+            Err(_) => Ok(None),
+        }
     })
-    .await
-    .ok()
-    .flatten();
+    .await;
+    let _patrol_lock = match lock_result {
+        Ok(Ok(guard)) => guard,
+        Ok(Err(())) => {
+            let now = Local::now();
+            let ts = now.format("%Y-%m-%d %H:%M:%S").to_string();
+            return PatrolReport {
+                timestamp: ts.clone(),
+                passed: true,
+                status: "offline".to_string(),
+                purity_score: 0,
+                grade: "?".to_string(),
+                alerts: Vec::new(),
+                auto_healed: Vec::new(),
+                purity: crate::purity::fallback_error_report(cfg, ts),
+                defenses: audit_local_defenses(cfg),
+                unix_ts: now.timestamp(),
+            };
+        }
+        Err(_) => None,
+    };
     let (mut cur_cfg, mut report) = reload_and_audit(&cfg.home_dir, auto_kill).await;
     for _ in 0..OFFLINE_RETRIES {
         if report.status != "offline" {
@@ -141,7 +164,7 @@ pub fn network_alerts(purity: &PurityReport, expected_ip: &str) -> Vec<String> {
         ExitChannelState::ConfirmedMismatch => {
             alerts.push(format!(
                 "出口 IP 和绑定的不一致（Claude 看到 {} / 系统全局 {} / 应该是 {}）",
-                purity.claude_edge_ip, purity.tun_ip, expected_ip
+                purity.claude_edge_ip, purity.tun_ip, effective_expected
             ));
         }
         ExitChannelState::TunUnreachable => {
@@ -242,7 +265,8 @@ async fn audit_once(cfg: &ShieldConfig, auto_kill: bool) -> PatrolReport {
 
     let switch_active = crate::space_switch::load_inflight(&route_current).is_some()
         || crate::node_switch_exec::load_inflight(&route_current).is_some()
-        || crate::space_exit::probe_in_progress(&route_current);
+        || crate::space_exit::probe_in_progress(&route_current)
+        || crate::space_purify_exec::load_inflight(&route_current).is_some();
 
     let desktop_unprotected = !defenses.desktop_pids.is_empty()
         && (!defenses.desktop_proxy_bound

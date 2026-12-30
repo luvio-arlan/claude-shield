@@ -231,14 +231,22 @@ fn cache() -> &'static Mutex<Option<(PathBuf, DiscoveryCache)>> {
     C.get_or_init(|| Mutex::new(None))
 }
 
-/// Loopback TCP controller port discovered for the current process, so the 0ms gate never forwards into it.
-pub(crate) fn cached_tcp_controller_port() -> Option<u16> {
-    let g = cache().lock().ok()?;
-    match g.as_ref() {
-        Some((_, DiscoveryCache::Found(Controller { transport: Transport::Tcp(addr), .. }, at, _)))
-            if at.elapsed() < POSITIVE_CACHE_TTL => Some(addr.port()),
-        _ => None,
+fn known_tcp_ports() -> &'static Mutex<std::collections::BTreeSet<u16>> {
+    static P: OnceLock<Mutex<std::collections::BTreeSet<u16>>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(std::collections::BTreeSet::new()))
+}
+
+fn record_tcp_controller_ports(list: &[Controller]) {
+    let Ok(mut set) = known_tcp_ports().lock() else { return };
+    for c in list {
+        if let Transport::Tcp(addr) = c.transport {
+            if addr.port() > 0 && addr.ip().is_loopback() { set.insert(addr.port()); }
+        }
     }
+}
+
+pub(crate) fn is_known_tcp_controller_port(port: u16) -> bool {
+    known_tcp_ports().lock().map(|set| set.contains(&port)).unwrap_or(false)
 }
 
 /// First controller that answers `GET /version` (cached per home; TTL + Unix socket inode verified).
@@ -256,7 +264,9 @@ pub fn discover(cfg: &ShieldConfig) -> Option<Controller> {
             _ => {}
         }
     }
-    let found = candidates(cfg).into_iter().find(|c| send(c, "GET", "/version", None, PROBE_TIMEOUT).map(|(s, _)| s == 200).unwrap_or(false));
+    let cands = candidates(cfg);
+    record_tcp_controller_ports(&cands);
+    let found = cands.into_iter().find(|c| send(c, "GET", "/version", None, PROBE_TIMEOUT).map(|(s, _)| s == 200).unwrap_or(false));
     if let Ok(mut g) = cache().lock() {
         let entry = match found.as_ref() {
             Some(c) => {
@@ -273,15 +283,35 @@ pub fn discover(cfg: &ShieldConfig) -> Option<Controller> {
     found
 }
 
+fn percent_decode(raw: &str) -> Option<String> {
+    let (bytes, mut out, mut i) = (raw.as_bytes(), Vec::with_capacity(raw.len()), 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let (hi, lo) = ((*bytes.get(i + 1)? as char).to_digit(16)?, (*bytes.get(i + 2)? as char).to_digit(16)?);
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 fn delay_query_safe(query: &str) -> bool {
     for pair in query.split('&') {
         let Some((k, v)) = pair.split_once('=') else { return false };
         match k {
             "timeout" => if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) { return false; },
             "url" => {
-                let low = v.to_ascii_lowercase();
-                if low.contains("127.0.0.1") || low.contains("localhost") || low.contains("169.254.") || low.contains("%3a%3a1") || low.contains("[::1]") || low.contains("0.0.0.0") || low.contains("10.") && low.contains("://10.") {
-                    return false;
+                let Some(decoded) = percent_decode(v) else { return false };
+                let Ok(parsed) = reqwest::Url::parse(&decoded) else { return false };
+                if !matches!(parsed.scheme(), "http" | "https") { return false; }
+                let Some(host) = parsed.host_str() else { return false };
+                let low = host.trim_end_matches('.').to_ascii_lowercase();
+                if low.is_empty() || low == "localhost" || low.ends_with(".localhost") || low.ends_with(".local") || low.ends_with(".internal") { return false; }
+                if let Ok(ip) = low.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>() {
+                    if !crate::fs_atomic::is_public_global_ip(ip) { return false; }
                 }
             }
             _ => return false,
@@ -522,31 +552,37 @@ pub struct MihomoControlState {
     pub direct_claude_connection: bool,
 }
 
+#[derive(Deserialize)]
+struct ConnectionsPayload<'a> { #[serde(borrow, default)] connections: Vec<ConnItem<'a>> }
+#[derive(Deserialize)]
+struct ConnItem<'a> {
+    #[serde(borrow, default)] metadata: ConnMeta<'a>,
+    #[serde(borrow, default)] chains: Vec<std::borrow::Cow<'a, str>>,
+}
+#[derive(Deserialize, Default)]
+struct ConnMeta<'a> {
+    #[serde(borrow, default)] host: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow, rename = "sniffHost", default)] sniff_host: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow, rename = "destinationIP", default)] dest_ip: Option<std::borrow::Cow<'a, str>>,
+}
+
 /// Detect whether any active mihomo connection to a Claude host/SNI/IP is routed via DIRECT/PASS/COMPATIBLE.
+fn parse_direct_claude_connection(body: &str) -> Result<bool, serde_json::Error> {
+    let payload: ConnectionsPayload<'_> = serde_json::from_str(body)?;
+    Ok(payload.connections.iter().any(|c| {
+        [c.metadata.host.as_deref(), c.metadata.sniff_host.as_deref(), c.metadata.dest_ip.as_deref()]
+            .into_iter().flatten().any(crate::gate_policy::is_claude_service_host)
+            && c.chains.iter().any(|hop| matches!(hop.trim().to_ascii_uppercase().as_str(), "DIRECT" | "PASS" | "COMPATIBLE"))
+    }))
+}
+
 pub fn has_direct_claude_connection(body: &str) -> bool {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else { return false; };
-    let Some(conns) = val.get("connections").and_then(|v| v.as_array()) else { return false; };
-    for conn in conns {
-        let is_claude = ["/metadata/host", "/metadata/sniffHost", "/metadata/destinationIP"].iter().any(|ptr| {
-            conn.pointer(ptr).and_then(|v| v.as_str()).is_some_and(crate::gate_policy::is_claude_service_host)
-        });
-        if !is_claude { continue; }
-        let Some(chains) = conn.get("chains").and_then(|v| v.as_array()) else { continue; };
-        if chains.iter().filter_map(|v| v.as_str()).any(|hop| {
-            matches!(hop.trim().to_ascii_uppercase().as_str(), "DIRECT" | "PASS" | "COMPATIBLE")
-        }) {
-            return true;
-        }
-    }
-    false
+    parse_direct_claude_connection(body).unwrap_or(false)
 }
 
 fn check_direct_connections(ctl: &Controller) -> bool {
     match send(ctl, "GET", "/connections", None, PROBE_TIMEOUT) {
-        Ok((s, b)) if (200..300).contains(&s) => {
-            if serde_json::from_str::<serde_json::Value>(&b).is_err() { return true; }
-            has_direct_claude_connection(&b)
-        }
+        Ok((s, b)) if (200..300).contains(&s) => parse_direct_claude_connection(&b).unwrap_or(true),
         Err(ref e) if e.contains("过大") => true,
         _ => false,
     }
@@ -652,7 +688,7 @@ mod tests {
 
     #[test]
     fn whitelist_blocks_everything_but_read_and_select() {
-        assert!(allowed("GET", "/proxies/%F0%9F%87%BA%F0%9F%87%B8/delay?url=x&timeout=3000"));
+        assert!(allowed("GET", "/proxies/%F0%9F%87%BA%F0%9F%87%B8/delay?url=https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204&timeout=3000"));
         let sel: BTreeMap<String, String> = [("PROXY", "Auto"), ("Auto", "LA-1"), ("Netflix", "HK"), ("GLOBAL", "PROXY")]
             .into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         assert_eq!(route_chain(&sel, Some("PROXY"), false), ["PROXY=Auto", "Auto=LA-1"]);
@@ -747,6 +783,10 @@ mod tests {
         assert_eq!(parse_response(b"HTTP/1.1 204 No Content\r\n\r\n"), Some((204, Vec::new())));
         assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n"), None);
         assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F127.0.0.1%3A9090&timeout=3000"));
+        assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F10.0.0.1&timeout=3000"));
+        assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F192.168.1.1&timeout=3000"));
+        assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F127%2E0%2E0%2E1&timeout=3000"));
+        assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F%5B::ffff:127.0.0.1%5D&timeout=3000"));
         assert!(allowed("GET", "/proxies/US/delay?url=https%3A%2F%2Fapi.anthropic.com&timeout=3000"));
     }
 }

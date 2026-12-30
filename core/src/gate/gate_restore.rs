@@ -112,7 +112,8 @@ pub(crate) async fn verify_exit_for_restore_with_client(
 
     // When a client reloads, rule/global can alternate while GLOBAL is still DIRECT.
     // Wait out the short safe interval before sending service probes, then re-snapshot.
-    if upstream_port != 0 && matches!(previous_reason, Some("direct_mode" | "route_changed" | "binding_changed")) {
+    let settled_delay = upstream_port != 0 && matches!(previous_reason, Some("direct_mode" | "route_changed" | "binding_changed"));
+    if settled_delay {
         tokio::time::sleep(Duration::from_millis(2250)).await;
         let settled = restore_snapshot(verifier, upstream_port).await?;
         if let Some(reason) = settled.control.as_ref().and_then(|s| check_mihomo_violation(s, bound_group, None)) {
@@ -126,11 +127,12 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         }
     }
     let observed_at = crate::exit_lease::current_unix_ms();
-    let deadline = Instant::now() + RESTORE_VERIFY_TIMEOUT;
+    let verify_budget = if settled_delay { Duration::from_millis(3200) } else { RESTORE_VERIFY_TIMEOUT };
+    let deadline = Instant::now() + verify_budget;
     let built;
     let client = match warm_client.filter(|_| upstream_port != 0) {
         Some(c) => c,
-        None => match build_warm_proxy_client(upstream_port, RESTORE_VERIFY_TIMEOUT) {
+        None => match build_warm_proxy_client(upstream_port, verify_budget) {
             Ok(c) => {
                 built = c;
                 &built
@@ -295,8 +297,23 @@ pub(crate) async fn block_service_probe(cfg: &ShieldConfig) -> bool {
 pub(crate) async fn check_connect_policy(
     rt: &Arc<GateRuntime>, verifier: &Arc<GateVerifierConfig>, port: u16,
 ) -> bool {
+    const POLICY_CACHE_TTL: Duration = Duration::from_millis(500);
+    type PolicyCacheSlot = std::sync::Mutex<Option<(usize, u64, u16, Instant)>>;
+    static POLICY_OK_CACHE: std::sync::OnceLock<PolicyCacheSlot> = std::sync::OnceLock::new();
+
     let seq = rt.current_mode_seq();
     if !rt.fast_control().0.is_open() { return false; }
+    let rt_id = Arc::as_ptr(rt) as usize;
+    let cache = POLICY_OK_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if !rt.anomaly().needs_pre_connect_fence() {
+        if let Ok(g) = cache.lock() {
+            if let Some((id, cached_seq, cached_port, at)) = *g {
+                if id == rt_id && cached_seq == seq && cached_port == port && at.elapsed() < POLICY_CACHE_TTL {
+                    return true;
+                }
+            }
+        }
+    }
     let mut cut = rt.subscribe_cut();
     let v_cfg = Arc::clone(verifier);
     let cfg_res = tokio::select! {
@@ -305,7 +322,10 @@ pub(crate) async fn check_connect_policy(
         res = tokio::task::spawn_blocking(move || v_cfg.fresh_config()) => res,
     };
     let Ok(cfg) = cfg_res else { return false };
-    if cfg.proxy_port != port { return false; }
+    if !rt.anomaly().needs_pre_connect_fence() && (!cfg.is_ip_configured() || cfg.proxy_port != port) {
+        trip_from_supervisor_observed(rt, verifier, Some(seq), "route_changed", port, port_only_backend(port, None), None).await;
+        return false;
+    }
     let reason = tokio::select! {
         biased;
         _ = cut.changed() => return false,
@@ -315,5 +335,9 @@ pub(crate) async fn check_connect_policy(
         trip_from_supervisor(rt, verifier, Some(seq), reason, port, port_only_backend(port, None), None).await;
         return false;
     }
-    rt.current_mode_seq() == seq && rt.fast_control().0.is_open()
+    let ok = rt.current_mode_seq() == seq && rt.fast_control().0.is_open();
+    if ok {
+        if let Ok(mut g) = cache.lock() { *g = Some((rt_id, seq, port, Instant::now())); }
+    }
+    ok
 }

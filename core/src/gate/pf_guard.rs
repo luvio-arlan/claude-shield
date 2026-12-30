@@ -1,8 +1,9 @@
 use crate::config::ShieldConfig;
 pub use crate::pf_rules::generate_anchor_rules;
 use crate::pf_rules::{
-    acquire_pf_enable_token, anchor_content_hash, has_pf_conf_anchor_block,
-    insert_pf_conf_anchor_block, release_pf_enable_token, remove_pf_conf_anchor_block,
+    acquire_pf_enable_token, anchor_content_hash, extract_anchor_ipv6_upstreams,
+    generate_anchor_rules_with_v6, has_pf_conf_anchor_block, insert_pf_conf_anchor_block,
+    load_ipv6_upstreams, release_pf_enable_token, remove_pf_conf_anchor_block,
     syntax_check_anchor_rules, write_atomic_root_file, BEGIN_MARKER,
 };
 use crate::setup::xml_escape;
@@ -351,27 +352,29 @@ fn make_status(
     }
 }
 
-fn anchor_is_v8_current(content: &str) -> bool {
+fn anchor_is_current(content: &str) -> bool {
     let Some((before, after)) = content.split_once("pass quick on utun inet all") else { return false };
+    let has_catchall_pass = before.lines().any(|l| {
+        let t = l.trim();
+        t == "pass out quick all" || t == "pass quick all" || t == "pass out quick inet all"
+    });
+    if has_catchall_pass {
+        return false;
+    }
     let has_v6 = before.lines().any(|l| l.trim() == "block drop out quick inet6 from any to any");
     let has_udp = before.lines().any(|l| {
-        matches!(
-            l.trim(),
-            "block drop out quick inet proto udp from any to any port { 443, 784, 8443, 8853, 3478, 3479, 5349, 5350, 19302:19309 }"
-                | "block drop out quick inet proto udp from any to any port { 443, 8443, 3478, 3479, 5349, 5350, 19302:19309 }"
-                | "block drop out quick inet proto udp from any to any port { 443, 3478, 5349, 19302:19309 }"
-        )
+        l.trim() == "block drop out quick inet proto udp from any to any port { 443, 784, 8443, 8853, 3478, 3479, 5349, 5350, 19302:19309 }"
     });
     let has_tcp = before.lines().any(|l| {
-        matches!(
-            l.trim(),
-            "block drop out quick inet proto tcp from any to any port { 3478, 3479, 5349, 5350 }"
-                | "block drop out quick inet proto tcp from any to any port { 3478, 5349 }"
-        )
+        l.trim() == "block drop out quick inet proto tcp from any to any port { 3478, 3479, 5349, 5350 }"
+    });
+    let has_anthropic = after.lines().any(|l| {
+        l.trim() == "block drop out quick inet proto tcp from any to 160.79.104.0/23 port { 80, 443, 8443 }"
     });
     has_v6
         && has_udp
         && has_tcp
+        && has_anthropic
         && after.lines().any(|l| l.trim() == "block drop out quick inet proto { udp, tcp } from any to any port { 53, 853 }")
         && after.lines().any(|l| l.starts_with("block drop out quick inet proto tcp from any to { 223.5.5.5,") && l.ends_with(" port 443"))
 }
@@ -382,6 +385,9 @@ fn kernel_rules_complete(loaded: &str, count: usize) -> bool {
     if lines.len() != count { return false; }
     let Some(tun) = lines.iter().position(|l| l.starts_with("pass quick on utun ")) else { return false };
     let (before, after) = lines.split_at(tun);
+    if before.iter().any(|l| matches!(*l, "pass out quick all" | "pass quick all" | "pass out quick inet all")) {
+        return false;
+    }
     let covers = |rules: &[&str], proto: &str, ports: &[&str]| {
         ports.iter().all(|port| {
             let rule = format!("block drop out quick inet proto {proto} from any to any port {port}");
@@ -389,17 +395,18 @@ fn kernel_rules_complete(loaded: &str, count: usize) -> bool {
         })
     };
     before.contains(&"block drop out quick inet6 all")
-        && covers(before, "udp", &["= 443", "= 3478", "= 5349", "19302:19309"])
-        && covers(before, "tcp", &["= 3478", "= 5349"])
+        && covers(before, "udp", &["= 443", "= 784", "= 8443", "= 8853", "= 3478", "= 3479", "= 5349", "= 5350", "19302:19309"])
+        && covers(before, "tcp", &["= 3478", "= 3479", "= 5349", "= 5350"])
         && covers(after, "tcp", &["= 53", "= 853"])
         && covers(after, "udp", &["= 53", "= 853"])
         && after.iter().any(|l| l.starts_with("block drop out quick inet proto tcp from any to <") && l.ends_with("> port = 443"))
+        && after.iter().any(|l| l.starts_with("block drop out quick inet proto tcp from any to 160.79.104.0/23 port = 443"))
 }
 
 fn compute_pf_guard_status() -> PfGuardStatus {
     let anchor_content = fs::read_to_string(PF_ANCHOR_PATH).ok();
     let anchor_file_exists = anchor_content.is_some();
-    let rules_current = anchor_content.as_deref().is_some_and(anchor_is_v8_current);
+    let rules_current = anchor_content.as_deref().is_some_and(anchor_is_current);
     let pf_conf_hooked = fs::read_to_string(PF_CONF_PATH)
         .map(|s| has_pf_conf_anchor_block(&s))
         .unwrap_or(false);
@@ -437,7 +444,13 @@ fn compute_pf_guard_status() -> PfGuardStatus {
         if let Some(ref content) = anchor_content {
             let expected_hash = anchor_content_hash(content);
             if let Some(receipt) = read_verified_receipt(&expected_hash).filter(|_| rules_current) {
-                let note = format!("本次开机已校验 {} 条防火墙规则，当前显示最近一次校验记录", receipt.active_rules_count);
+                let desired_v6 = load_ipv6_upstreams(&ShieldConfig::load_cached().config_dir);
+                let active_v6 = extract_anchor_ipv6_upstreams(content);
+                let note = if desired_v6 != active_v6 {
+                    format!("本次开机已校验 {} 条规则，但 pf_ipv6_upstreams 列表已变更，请重新启用以同步白名单", receipt.active_rules_count)
+                } else {
+                    format!("本次开机已校验 {} 条防火墙规则，当前显示最近一次校验记录", receipt.active_rules_count)
+                };
                 return make_status(anchor_file_exists, pf_conf_hooked, launch_daemon_installed, true, receipt.active_rules_count, receipt.loaded_rules, Some(receipt.verified_at), note);
             }
         }
@@ -447,45 +460,46 @@ fn compute_pf_guard_status() -> PfGuardStatus {
     make_status(anchor_file_exists, pf_conf_hooked, launch_daemon_installed, false, 0, String::new(), None, "尚未开启系统级防泄露（建议开启，从系统底层阻断 IPv6、DNS 与 QUIC 旁路）".to_string())
 }
 
-fn enable_and_verify_kernel_pf(anchor_content: &str, reload_main_conf: bool, pre_enabled: Option<bool>) -> Result<(usize, String), String> {
+fn enable_and_verify_kernel_pf(anchor_content: &str, reload_main_conf: bool, pre_enabled: Option<bool>) -> Result<(usize, String), (String, bool)> {
     if reload_main_conf {
         let load = Command::new("/sbin/pfctl")
             .args(["-f", PF_CONF_PATH])
             .output()
-            .map_err(|e| format!("调用 pfctl 失败: {}", e))?;
+            .map_err(|e| (format!("调用 pfctl 失败: {}", e), false))?;
         if !load.status.success() {
-            return Err(format!(
+            return Err((format!(
                 "pfctl 加载配置失败: {}",
                 String::from_utf8_lossy(&load.stderr).trim()
-            ));
+            ), false));
         }
     } else {
         let load = Command::new("/sbin/pfctl")
             .args(["-a", PF_ANCHOR_NAME, "-f", PF_ANCHOR_PATH])
             .output()
-            .map_err(|e| format!("调用 pfctl 加载锚点失败: {}", e))?;
+            .map_err(|e| (format!("调用 pfctl 加载锚点失败: {}", e), false))?;
         if !load.status.success() {
-            return Err(format!(
+            return Err((format!(
                 "pfctl 加载专属锚点失败: {}",
                 String::from_utf8_lossy(&load.stderr).trim()
-            ));
+            ), false));
         }
     }
 
     // Use Apple's reference-counted `-E` enable model; re-acquire if pf was disabled externally.
     let currently_enabled = pre_enabled.unwrap_or_else(|| query_live_kernel_pf().map(|(e, _, _, _)| e).unwrap_or(false));
-    acquire_pf_enable_token(currently_enabled);
+    let acquired_new_token = acquire_pf_enable_token(currently_enabled);
 
     let Some((pf_enabled, anchor_mounted, count, loaded_rules)) = query_live_kernel_pf() else {
-        return Err("无法读取 macOS 系统防火墙实时状态（需要管理员权限）".to_string());
+        return Err(("无法读取 macOS 系统防火墙实时状态（需要管理员权限）".to_string(), acquired_new_token));
     };
-    if !pf_enabled || !anchor_mounted || !anchor_is_v8_current(anchor_content) || !kernel_rules_complete(&loaded_rules, count) {
-        return Err(format!(
+    if !pf_enabled || !anchor_mounted || !anchor_is_current(anchor_content) || !kernel_rules_complete(&loaded_rules, count) {
+        return Err((format!(
             "防火墙生效校验未通过（pf_enabled={}, mounted={}, active_rules={}），已中止并回滚",
             pf_enabled, anchor_mounted, count
-        ));
+        ), acquired_new_token));
     }
-    write_kernel_receipt(anchor_content, pf_enabled, count, &loaded_rules)?;
+    write_kernel_receipt(anchor_content, pf_enabled, count, &loaded_rules)
+        .map_err(|e| (e, acquired_new_token))?;
     invalidate_pf_cache();
     Ok((count, loaded_rules))
 }
@@ -517,7 +531,7 @@ pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
     let pre_enabled = live_pre.as_ref().map(|(e, _, _, _)| *e);
     let (count, _) = match enable_and_verify_kernel_pf(&rules, !already_hooked || !anchor_mounted, pre_enabled) {
         Ok(ok) => ok,
-        Err(err) => {
+        Err((err, acquired_new_token)) => {
             let _ = write_atomic_root_file(PF_CONF_PATH, original_pf_conf.as_bytes(), 0o644);
             if let Some(old) = prev_anchor {
                 let _ = write_atomic_root_file(PF_ANCHOR_PATH, old.as_bytes(), 0o644);
@@ -526,7 +540,9 @@ pub fn enable_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
             }
             let _ = Command::new("/sbin/pfctl").args(["-f", PF_CONF_PATH]).output();
             let _ = fs::remove_file(PF_RECEIPT_PATH);
-            release_pf_enable_token();
+            if acquired_new_token {
+                release_pf_enable_token();
+            }
             invalidate_pf_cache();
             return Err(err);
         }
@@ -552,12 +568,18 @@ pub fn boot_reload_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
     let existing = fs::read_to_string(PF_ANCHOR_PATH)
         .map_err(|_| "未找到防火墙锚点文件，跳过开机加载".to_string())?;
     let rules = if !existing.trim().is_empty()
-        && anchor_is_v8_current(&existing)
+        && anchor_is_current(&existing)
         && syntax_check_anchor_rules(&existing, is_root()).is_ok()
     {
         existing
     } else {
-        let generated = generate_anchor_rules(cfg);
+        // Preserve root-owned IPv6 upstream allowlist literals across schema upgrades under HOME=/var/root.
+        let preserved_v6 = extract_anchor_ipv6_upstreams(&existing);
+        let generated = if preserved_v6.is_empty() {
+            generate_anchor_rules(cfg)
+        } else {
+            generate_anchor_rules_with_v6(cfg, &preserved_v6)
+        };
         syntax_check_anchor_rules(&generated, is_root())?;
         write_atomic_root_file(PF_ANCHOR_PATH, generated.as_bytes(), 0o644)
             .map_err(|e| format!("开机刷新锚点失败: {}", e))?;
@@ -575,7 +597,8 @@ pub fn boot_reload_pf_guard(cfg: &ShieldConfig) -> Result<String, String> {
     let live_pre = query_live_kernel_pf();
     let anchor_mounted = live_pre.as_ref().map(|(_, m, c, _)| *m && *c > 0).unwrap_or(false);
     let pre_enabled = live_pre.as_ref().map(|(e, _, _, _)| *e);
-    let (count, _) = enable_and_verify_kernel_pf(&rules, need_main_reload || !anchor_mounted, pre_enabled)?;
+    let (count, _) = enable_and_verify_kernel_pf(&rules, need_main_reload || !anchor_mounted, pre_enabled)
+        .map_err(|(e, _)| e)?;
     Ok(format!("开机已恢复系统级防泄露（{} 条规则生效）", count))
 }
 
@@ -627,31 +650,47 @@ mod tests {
     fn pf_proof_requires_the_complete_ordered_kernel_blocks() {
         let rules = "block drop out quick inet6 all
 block drop out quick inet proto udp from any to any port = 443
+block drop out quick inet proto udp from any to any port = 784
+block drop out quick inet proto udp from any to any port = 8443
+block drop out quick inet proto udp from any to any port = 8853
 block drop out quick inet proto udp from any to any port = 3478
+block drop out quick inet proto udp from any to any port = 3479
 block drop out quick inet proto udp from any to any port = 5349
+block drop out quick inet proto udp from any to any port = 5350
 block drop out quick inet proto udp from any to any port 19302:19309
 block drop out quick inet proto tcp from any to any port = 3478
+block drop out quick inet proto tcp from any to any port = 3479
 block drop out quick inet proto tcp from any to any port = 5349
+block drop out quick inet proto tcp from any to any port = 5350
 pass quick on utun inet all flags S/SA keep state
 block drop out quick inet proto tcp from any to any port = 53
 block drop out quick inet proto tcp from any to any port = 853
 block drop out quick inet proto tcp from any to <__automatic_1> port = 443
+block drop out quick inet proto tcp from any to 160.79.104.0/23 port = 443
 block drop out quick inet proto udp from any to any port = 53
 block drop out quick inet proto udp from any to any port = 853";
-        assert!(kernel_rules_complete(rules, 13));
-        assert!(!kernel_rules_complete(rules, 14));
+        assert!(kernel_rules_complete(rules, 21));
+        assert!(!kernel_rules_complete(rules, 22));
         for rule in rules.lines() {
-            assert!(!kernel_rules_complete(&rules.replace(rule, "pass all"), 13));
+            assert!(!kernel_rules_complete(&rules.replace(rule, "pass all"), 21));
         }
+        assert!(!kernel_rules_complete(&format!("pass out quick all\n{}", rules), 22));
     }
 
     #[test]
     fn incomplete_anchor_is_never_current_even_if_dns_strings_remain() {
         let rules = generate_anchor_rules(&ShieldConfig::from_home(std::env::temp_dir()));
-        assert!(anchor_is_v8_current(&rules));
-        for marker in ["block drop out quick inet6", "proto udp from any to any port { 443", "block drop out quick inet proto { udp, tcp }", "block drop out quick inet proto tcp from any to {"] {
+        assert!(anchor_is_current(&rules));
+        assert!(!anchor_is_current(&format!("pass out quick all\n{}", rules)));
+        for marker in [
+            "block drop out quick inet6",
+            "proto udp from any to any port { 443",
+            "block drop out quick inet proto { udp, tcp }",
+            "block drop out quick inet proto tcp from any to {",
+            "160.79.104.0/23",
+        ] {
             let damaged = rules.lines().filter(|l| !l.contains(marker)).collect::<Vec<_>>().join("\n");
-            assert!(!anchor_is_v8_current(&damaged), "missing {marker}");
+            assert!(!anchor_is_current(&damaged), "missing {marker}");
         }
     }
 
@@ -670,7 +709,7 @@ block drop out quick inet proto udp from any to any port = 853";
         assert!(rules.contains("block drop out quick inet6 from any to any"));
         assert!(rules.contains("port { 53, 853 } user root"));
         assert!(rules.contains("port 443 user root"));
-        assert!(rules.contains("203.0.113.10 port 443"));
+        assert!(rules.contains("203.0.113.10 port 443 user root"));
         assert!(rules.contains("443, 784, 8443, 8853, 3478, 3479, 5349, 5350, 19302:19309"));
         assert!(rules.contains("proto tcp from any to any port { 3478, 3479, 5349, 5350 }"));
         assert!(rules.contains("block drop out quick inet proto tcp from any to 160.79.104.0/23 port { 80, 443, 8443 }"));

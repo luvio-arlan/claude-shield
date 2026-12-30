@@ -36,9 +36,11 @@ impl Default for ClaudeProcessInspection {
 
 #[cfg(any(unix, test))]
 fn embedded_cli_data_dir(path: &str) -> Option<&str> {
-    // Desktop can run the lowercase CLI bundle from a versioned build or a fixed slot.
+    // Desktop runs its embedded CLI from lowercase `claude.app` under `claude-code/` or `claude-code-fixed/`.
     let (parent, _) = path.rsplit_once("/claude.app/Contents/")?;
-    parent.rsplit_once("/claude-code/").or_else(|| parent.rsplit_once("/claude-code-fixed/"))
+    parent
+        .rsplit_once("/claude-code/")
+        .or_else(|| parent.rsplit_once("/claude-code-fixed/"))
         .map(|(data_dir, _)| data_dir)
 }
 
@@ -302,11 +304,11 @@ pub(crate) fn is_custom_gateway_cli_env(envp: &[String]) -> bool {
         };
         if effective.is_some_and(|s| !s.trim().is_empty()) { return true; }
     }
-    let has_helper = [local.as_ref(), base.as_ref()]
-        .into_iter()
-        .flatten()
-        .any(|v| v.get("apiKeyHelper").and_then(serde_json::Value::as_str).is_some_and(|s| !s.trim().is_empty()));
-    has_helper
+    let helper = local
+        .as_ref()
+        .and_then(|v| v.get("apiKeyHelper").and_then(serde_json::Value::as_str))
+        .or_else(|| base.as_ref().and_then(|v| v.get("apiKeyHelper").and_then(serde_json::Value::as_str)));
+    helper.is_some_and(|s| !s.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -721,26 +723,18 @@ pub fn kill_live_claude_pids(pids: &[String]) -> usize {
         if !roots.is_empty() {
             for helper in find_all_claude_desktop_bundle_pids() {
                 if live.desktop_pids.contains(&helper) || still_claude.contains(&helper) { continue; }
-                let Some(pid) = helper.parse::<i32>().ok() else { continue };
-                if crate::proc_ancestry::parent_pid(pid).is_some_and(|ppid| roots.contains(&ppid)) {
-                    still_claude.push(helper);
+                let Some(mut cur) = helper.parse::<i32>().ok() else { continue };
+                let mut belongs = false;
+                for _ in 0..4 {
+                    let Some(ppid) = crate::proc_ancestry::parent_pid(cur) else { break };
+                    if roots.contains(&ppid) { belongs = true; break; }
+                    if ppid <= 1 { break; }
+                    cur = ppid;
                 }
+                if belongs { still_claude.push(helper); }
             }
         }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let pinned: Vec<(i32, Option<(u64, u64)>)> = still_claude
-            .iter()
-            .filter_map(|p| p.parse::<i32>().ok())
-            .map(|pid| (pid, crate::proc_ancestry::process_start_time(pid)))
-            .collect();
-        let verified: Vec<String> = pinned
-            .into_iter()
-            .filter(|&(pid, ts)| ts.is_some() && crate::proc_ancestry::process_start_time(pid) == ts)
-            .map(|(pid, _)| pid.to_string())
-            .collect();
-        crate::guard::kill_pids(&verified)
+        crate::guard::kill_pids(&still_claude)
     }
     #[cfg(not(target_os = "macos"))]
     {

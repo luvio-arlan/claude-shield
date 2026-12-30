@@ -1,4 +1,4 @@
-//! Concurrent multi-source GeoIP voting & outlier exclusion (inspired by Clearpath v11.1.1).
+//! Concurrent multi-source GeoIP voting & outlier exclusion.
 //!
 //! Single GeoIP databases routinely carry stale records after IP block reallocations (e.g. an
 //! AS2914 Los Angeles residential exit still listed as New York in one legacy database). All
@@ -109,6 +109,15 @@ pub(crate) struct GeoVoteOutcome {
 impl GeoVoteOutcome {
     pub(crate) fn is_outlier(&self, provider: GeoProvider) -> bool {
         self.outliers.iter().any(|o| o.provider == provider)
+    }
+
+    /// True only when a provider's reported country conflicts with the voted country (not merely
+    /// within-country city/timezone lag, so authoritative Tor/VPN/Proxy/risk signals stay intact).
+    pub(crate) fn is_country_outlier(&self, provider: GeoProvider) -> bool {
+        self.outliers.iter().any(|o| {
+            o.provider == provider
+                && o.country_code.as_deref().is_some_and(|cc| cc != self.country_code)
+        })
     }
 
     pub(crate) fn log_diagnostics(&self, ip: &str) {

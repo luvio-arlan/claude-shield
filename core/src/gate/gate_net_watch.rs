@@ -85,7 +85,10 @@ mod macos {
     const NOTE_ATTRIB: u32 = 8;
     const NOTE_RENAME: u32 = 32;
     const O_EVTONLY: i32 = 0x8000;
+    const O_CLOEXEC: i32 = 0x0100_0000;
     const O_NONBLOCK: i32 = 0x0004;
+    const F_SETFD: i32 = 2;
+    const FD_CLOEXEC: i32 = 1;
     const F_GETFL: i32 = 3;
     const F_SETFL: i32 = 4;
 
@@ -408,6 +411,10 @@ mod macos {
         }
     }
 
+    fn set_cloexec(fd: i32) {
+        let _ = unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) };
+    }
+
     pub struct KernelEventPump {
         ctrl_write_fd: i32,
         target_pid: Arc<AtomicI32>,
@@ -421,17 +428,21 @@ mod macos {
             if kq < 0 {
                 return None;
             }
+            set_cloexec(kq);
             let mut pipe_fds = [-1i32; 2];
             if unsafe { pipe(pipe_fds.as_mut_ptr()) } != 0 {
                 unsafe { close(kq) };
                 return None;
             }
             let (ctrl_read, ctrl_write) = (pipe_fds[0], pipe_fds[1]);
+            set_cloexec(ctrl_read);
+            set_cloexec(ctrl_write);
             set_nonblocking(ctrl_read);
             set_nonblocking(ctrl_write);
 
             let route_fd = unsafe { socket(PF_ROUTE, SOCK_RAW, 0) };
             if route_fd >= 0 {
+                set_cloexec(route_fd);
                 set_nonblocking(route_fd);
             }
 
@@ -444,6 +455,7 @@ mod macos {
                 .name("shield-gate-kqueue".to_string())
                 .spawn(move || {
                     let mut vnode_fds: Vec<(PathBuf, i32)> = Vec::new();
+                    let mut pending_reopen: Vec<(PathBuf, u8)> = Vec::new();
                     let mut initial = vec![KEvent {
                         ident: ctrl_read as usize,
                         filter: EVFILT_READ,
@@ -461,7 +473,7 @@ mod macos {
                     let vnode_mask = NOTE_WRITE | NOTE_DELETE | NOTE_RENAME | NOTE_EXTEND | NOTE_ATTRIB;
                     for path in vnode_paths {
                         if let Ok(cstr) = CString::new(path.as_os_str().as_bytes()) {
-                            let fd = unsafe { open(cstr.as_ptr(), O_EVTONLY) };
+                            let fd = unsafe { open(cstr.as_ptr(), O_EVTONLY | O_CLOEXEC) };
                             if fd >= 0 {
                                 vnode_fds.push((path, fd));
                                 initial.push(KEvent {
@@ -481,12 +493,14 @@ mod macos {
                     let mut watched_pid: i32 = 0;
                     let mut events = [KEvent::default(); 16];
                     let mut drain = [0u8; 4096];
+                    let retry_ts = Timespec { tv_sec: 0, tv_nsec: 150_000_000 };
 
                     while !st_clone.load(Ordering::Acquire) {
+                        let ts_ptr = if pending_reopen.is_empty() { ptr::null() } else { &retry_ts };
                         let n = unsafe {
-                            kevent(kq, ptr::null(), 0, events.as_mut_ptr(), events.len() as i32, ptr::null())
+                            kevent(kq, ptr::null(), 0, events.as_mut_ptr(), events.len() as i32, ts_ptr)
                         };
-                        if n <= 0 {
+                        if n < 0 {
                             let err = std::io::Error::last_os_error();
                             if err.kind() == std::io::ErrorKind::Interrupted {
                                 continue;
@@ -494,6 +508,33 @@ mod macos {
                             break;
                         }
                         let mut should_wake = false;
+                        if !pending_reopen.is_empty() {
+                            let mut still_pending = Vec::new();
+                            for (path, attempts) in pending_reopen.drain(..) {
+                                let opened = CString::new(path.as_os_str().as_bytes())
+                                    .ok()
+                                    .map(|c| unsafe { open(c.as_ptr(), O_EVTONLY | O_CLOEXEC) })
+                                    .unwrap_or(-1);
+                                if opened >= 0 {
+                                    let add = KEvent {
+                                        ident: opened as usize,
+                                        filter: EVFILT_VNODE,
+                                        flags: EV_ADD | EV_CLEAR,
+                                        fflags: vnode_mask,
+                                        ..Default::default()
+                                    };
+                                    if unsafe { kevent(kq, &add, 1, ptr::null_mut(), 0, ptr::null()) } == 0 {
+                                        vnode_fds.push((path, opened));
+                                        should_wake = true;
+                                    } else {
+                                        unsafe { close(opened) };
+                                    }
+                                } else if attempts < 20 {
+                                    still_pending.push((path, attempts + 1));
+                                }
+                            }
+                            pending_reopen = still_pending;
+                        }
                         for ev in &events[..(n as usize).min(events.len())] {
                             if ev.filter == EVFILT_READ && ev.ident == ctrl_read as usize {
                                 while unsafe { read(ctrl_read, drain.as_mut_ptr().cast(), drain.len()) } > 0 {}
@@ -520,7 +561,6 @@ mod macos {
                                         if unsafe { kevent(kq, &add, 1, ptr::null_mut(), 0, ptr::null()) } == 0 {
                                             watched_pid = next_pid;
                                         } else {
-                                            // ESRCH: target backend PID already exited before watch registered.
                                             should_wake = true;
                                         }
                                     }
@@ -537,26 +577,26 @@ mod macos {
                                     if let Some(pos) = vnode_fds.iter().position(|(_, fd)| *fd as usize == ev.ident) {
                                         let (path, old_fd) = vnode_fds.swap_remove(pos);
                                         unsafe { close(old_fd) };
-                                        if let Ok(cstr) = CString::new(path.as_os_str().as_bytes()) {
-                                            let mut new_fd = unsafe { open(cstr.as_ptr(), O_EVTONLY) };
-                                            if new_fd < 0 {
-                                                std::thread::sleep(std::time::Duration::from_millis(40));
-                                                new_fd = unsafe { open(cstr.as_ptr(), O_EVTONLY) };
+                                        let new_fd = CString::new(path.as_os_str().as_bytes())
+                                            .ok()
+                                            .map(|c| unsafe { open(c.as_ptr(), O_EVTONLY | O_CLOEXEC) })
+                                            .unwrap_or(-1);
+                                        if new_fd >= 0 {
+                                            let add = KEvent {
+                                                ident: new_fd as usize,
+                                                filter: EVFILT_VNODE,
+                                                flags: EV_ADD | EV_CLEAR,
+                                                fflags: vnode_mask,
+                                                ..Default::default()
+                                            };
+                                            if unsafe { kevent(kq, &add, 1, ptr::null_mut(), 0, ptr::null()) } == 0 {
+                                                vnode_fds.push((path, new_fd));
+                                            } else {
+                                                unsafe { close(new_fd) };
+                                                pending_reopen.push((path, 0));
                                             }
-                                            if new_fd >= 0 {
-                                                let add = KEvent {
-                                                    ident: new_fd as usize,
-                                                    filter: EVFILT_VNODE,
-                                                    flags: EV_ADD | EV_CLEAR,
-                                                    fflags: vnode_mask,
-                                                    ..Default::default()
-                                                };
-                                                if unsafe { kevent(kq, &add, 1, ptr::null_mut(), 0, ptr::null()) } == 0 {
-                                                    vnode_fds.push((path, new_fd));
-                                                } else {
-                                                    unsafe { close(new_fd) };
-                                                }
-                                            }
+                                        } else {
+                                            pending_reopen.push((path, 0));
                                         }
                                     }
                                 }

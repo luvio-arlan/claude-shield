@@ -1,4 +1,4 @@
-//! Proxy-agnostic kernel TCP listener & network topology fingerprinting (v8.0).
+//! Proxy-agnostic kernel TCP listener & network topology fingerprinting.
 //!
 //! Uses unprivileged macOS `sysctl("net.inet.tcp.pcblist_n")` so root-owned proxy
 //! daemons (Clearpath, Clash Verge Service, Surge, sing-box, etc.) expose their exact
@@ -76,6 +76,7 @@ mod macos {
         let mut off = xig_len;
         let mut cur_so: Option<(u32, u64)> = None;
         let mut cur_inp: Option<(u16, u16)> = None;
+        let mut best: Option<(u32, u64)> = None;
 
         while off + 8 <= data.len() {
             let rlen = read_u32_ne(data, off)? as usize;
@@ -100,12 +101,11 @@ mod macos {
                     let lport = read_u16_be(rec, OFF_INP_LPORT).unwrap_or(0);
                     cur_inp = Some((fport, lport));
                 }
-                XSO_TCPCB if rec.len() >= MIN_XTCPCB_N_LEN => {
-                    let t_state = read_i32_ne(rec, OFF_TCP_T_STATE).unwrap_or(-1);
-                    if t_state == TCPS_LISTEN {
-                        if let (Some((pid, sock_id)), Some((0, lport))) = (cur_so, cur_inp) {
-                            if lport == port {
-                                return Some((pid, sock_id));
+                XSO_TCPCB => {
+                    if rec.len() >= MIN_XTCPCB_N_LEN && read_i32_ne(rec, OFF_TCP_T_STATE).unwrap_or(-1) == TCPS_LISTEN {
+                        if let (Some(cand), Some((0, lport))) = (cur_so, cur_inp) {
+                            if lport == port && best.is_none_or(|b| cand < b) {
+                                best = Some(cand);
                             }
                         }
                     }
@@ -117,7 +117,7 @@ mod macos {
             let aligned = (rlen.checked_add(7)?) & !7;
             off = off.checked_add(aligned)?;
         }
-        None
+        best
     }
 
     pub(super) fn parse_client_from_pcblist_n(data: &[u8], client_port: u16, server_port: u16) -> Option<u32> {
@@ -167,50 +167,45 @@ mod macos {
         None
     }
 
-    fn read_pcblist_n_buffer() -> Option<Vec<u8>> {
+    fn with_pcblist_n_buffer<R>(f: impl FnOnce(&[u8]) -> Option<R>) -> Option<R> {
+        static SCRATCH: std::sync::OnceLock<std::sync::Mutex<Vec<u8>>> = std::sync::OnceLock::new();
         let mut needed: usize = 0;
         let rc = unsafe {
-            sysctlbyname(
-                c"net.inet.tcp.pcblist_n".as_ptr(),
-                ptr::null_mut(),
-                &mut needed,
-                ptr::null_mut(),
-                0,
-            )
+            sysctlbyname(c"net.inet.tcp.pcblist_n".as_ptr(), ptr::null_mut(), &mut needed, ptr::null_mut(), 0)
         };
         if rc != 0 || needed == 0 || needed > MAX_PCBLIST_BYTES {
             return None;
         }
         let cap = needed.saturating_add(64 * 1024).min(MAX_PCBLIST_BYTES);
-        let mut buf = vec![0u8; cap];
+        let mut buf = SCRATCH.get_or_init(|| std::sync::Mutex::new(Vec::new())).lock().ok()?;
+        if buf.len() < cap {
+            buf.resize(cap, 0);
+        }
         let mut actual = buf.len();
         let rc2 = unsafe {
-            sysctlbyname(
-                c"net.inet.tcp.pcblist_n".as_ptr(),
-                buf.as_mut_ptr().cast(),
-                &mut actual,
-                ptr::null_mut(),
-                0,
-            )
+            sysctlbyname(c"net.inet.tcp.pcblist_n".as_ptr(), buf.as_mut_ptr().cast(), &mut actual, ptr::null_mut(), 0)
         };
         if rc2 != 0 || actual == 0 {
             return None;
         }
-        buf.truncate(actual.min(buf.len()));
-        Some(buf)
+        let len = actual.min(buf.len());
+        let res = f(&buf[..len]);
+        if buf.capacity() > 4 * 1024 * 1024 && len < 1024 * 1024 {
+            buf.truncate(len);
+            buf.shrink_to(1024 * 1024);
+        }
+        res
     }
 
     pub fn lookup_tcp_client_via_pcblist_n(client_port: u16, server_port: u16) -> Option<u32> {
-        let buf = read_pcblist_n_buffer()?;
-        parse_client_from_pcblist_n(&buf, client_port, server_port)
+        with_pcblist_n_buffer(|buf| parse_client_from_pcblist_n(buf, client_port, server_port))
     }
 
     pub fn find_tcp_listener_via_pcblist_n(port: u16) -> Option<BackendListenerIdentity> {
         if port == 0 {
             return None;
         }
-        let buf = read_pcblist_n_buffer()?;
-        let (pid, socket_id) = parse_listener_from_pcblist_n(&buf, port)?;
+        let (pid, socket_id) = with_pcblist_n_buffer(|buf| parse_listener_from_pcblist_n(buf, port))?;
         let (sec, usec, process) = crate::gate_net_watch::pid_identity(pid)
             .unwrap_or_else(|| (0, 0, crate::gate_net_watch::process_basename_for_pid(pid as i32)));
         Some(BackendListenerIdentity {

@@ -490,7 +490,7 @@ pub fn purity_change_detail(prev: Option<(i32, &str)>, score: u8, grade: &str) -
 
 /// Gate-daemon worker: sleeps with 0 wakeups while idle; on events or counter increments, batches
 /// disk flushes every 5s and aggregates leak/telemetry deltas every 60s (or on cause change).
-pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRuntime>) {
+pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRuntime>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let notify = rt.event_notify();
         let mut shutdown_rx = rt.subscribe_shutdown();
@@ -533,7 +533,7 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
             if shutting_down
                 || cause_changed
                 || last_sample_at.elapsed() >= sample_window
-                || (st.mode == crate::gate_policy::GateMode::Open.as_str() && (leak > last_leak || tel > last_tel))
+                || (st.mode == crate::gate_policy::GateMode::Open.as_str() && leak > last_leak)
             {
                 if leak > last_leak {
                     let tag = if cause_changed { last_cause } else if !cur_cause.is_empty() { cur_cause } else { last_cause };
@@ -560,7 +560,7 @@ pub fn spawn_gate_flusher(cfg: ShieldConfig, rt: Arc<crate::proxy_gate::GateRunt
                 break;
             }
         }
-    });
+    })
 }
 
 async fn flush_pending_events(cfg: &ShieldConfig, audit_ring: &Arc<crate::gate_audit::GateAuditRing>) {

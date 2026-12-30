@@ -201,7 +201,20 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
-    } else {
+    } else if matches!(
+        file_name,
+        "expected_ip"
+            | "proxy_port"
+            | "target_tz"
+            | "hide_original"
+            | "gate_port"
+            | "gate_enabled"
+            | "gate_keep_alive"
+            | "gate_block_telemetry"
+            | "oauth_browser_mode"
+            | "profiles.json"
+            | "profile-rollback.json"
+    ) {
         crate::config::ShieldConfig::invalidate_cache();
     }
     result

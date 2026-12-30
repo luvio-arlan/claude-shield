@@ -236,9 +236,11 @@ const SILENT_CLOSE_WINDOW: Duration = Duration::from_secs(20);
 pub(crate) enum FirstReply {
     /// The node sent its first byte: the exit carries traffic right now.
     Answered,
-    /// The tunnel closed with zero bytes back, soon after opening: the node is dead.
-    DiedSilent,
-    /// The client hung up first, or the result says nothing about the node.
+    /// Upstream aborted with a hard TCP RST before replying: dead node / abrupt cut.
+    DiedReset,
+    /// Upstream closed with a clean EOF after the client sent bytes, before replying.
+    DiedSilentEof,
+    /// The client hung up first or never wrote bytes (e.g. speculative preconnect socket).
     Unknown,
     /// The 0ms gate fired while waiting.
     Cut,
@@ -256,27 +258,34 @@ pub(crate) async fn await_first_reply(
     let (mut cr, _) = client.split();
     let (mut ur, mut uw) = upstream.split();
     let (mut peek, mut buf) = ([0u8; 1], [0u8; 4096]);
+    let mut client_wrote = false;
     loop {
         tokio::select! {
             biased;
             _ = cut_rx.changed() => return FirstReply::Cut,
             r = ur.peek(&mut peek) => return match r {
                 Ok(n) if n > 0 => FirstReply::Answered,
-                _ if started.elapsed() < SILENT_CLOSE_WINDOW => FirstReply::DiedSilent,
+                Err(ref e) if is_reset_err(e) && started.elapsed() < SILENT_CLOSE_WINDOW => FirstReply::DiedReset,
+                _ if client_wrote && started.elapsed() < SILENT_CLOSE_WINDOW => FirstReply::DiedSilentEof,
                 _ => FirstReply::Unknown,
             },
             r = cr.read(&mut buf) => match r {
-                Ok(n) if n > 0 => tokio::select! {
-                    biased;
-                    _ = cut_rx.changed() => return FirstReply::Cut,
-                    w = uw.write_all(&buf[..n]) => if let Err(e) = w {
-                        return if is_reset_err(&e) && started.elapsed() < SILENT_CLOSE_WINDOW {
-                            FirstReply::DiedSilent
-                        } else {
-                            FirstReply::Unknown
-                        };
-                    },
-                },
+                Ok(n) if n > 0 => {
+                    client_wrote = true;
+                    tokio::select! {
+                        biased;
+                        _ = cut_rx.changed() => return FirstReply::Cut,
+                        w = uw.write_all(&buf[..n]) => if let Err(e) = w {
+                            return if is_reset_err(&e) && started.elapsed() < SILENT_CLOSE_WINDOW {
+                                FirstReply::DiedReset
+                            } else if started.elapsed() < SILENT_CLOSE_WINDOW {
+                                FirstReply::DiedSilentEof
+                            } else {
+                                FirstReply::Unknown
+                            };
+                        },
+                    }
+                }
                 // Client half-closed or failed: the full relay takes over (it re-reads the EOF).
                 _ => return FirstReply::Unknown,
             },
@@ -351,7 +360,7 @@ pub(crate) async fn relay_single_http_request(
         let _ = tokio::io::copy_buf(&mut tokio::io::BufReader::with_capacity(buf_size, &mut ur), &mut cw).await;
     };
     // The response ending (upstream closes after `Connection: close`) ends the exchange even if
-    // the client never finished its body; skip allocating the 64KB upload buffer for GET/HEAD.
+    // the client never finished its body; skip allocating the upload buffer for GET/HEAD.
     let exchange = async {
         if body_remaining == 0 {
             down.await;

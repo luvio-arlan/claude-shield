@@ -270,9 +270,10 @@ fn gate_daemon_handles_sigterm_cleanly_and_timestamps_port_conflict() {
     assert!(!conflict.status.success(), "conflicting daemon must exit non-zero");
     let stderr = String::from_utf8_lossy(&conflict.stderr);
     assert!(
-        stderr.starts_with("[20") && stderr.contains("] ❌ 无法绑定本地保护端口"),
-        "port conflict must log a timestamped error: {stderr:?}"
+        stderr.starts_with("[20") && stderr.contains("] ❌ 已有运行中的断线保护守护进程"),
+        "duplicate daemon must log a timestamped error: {stderr:?}"
     );
+    assert!(query_gate_status_brief(&cfg).running, "duplicate daemon must not disrupt running gate.sock");
 
     assert_eq!(unsafe { kill(daemon.0.id() as i32, 15) }, 0);
     let wait_deadline = Instant::now() + Duration::from_secs(3);

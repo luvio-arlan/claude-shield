@@ -132,6 +132,7 @@ impl GateRuntime {
     ) -> io::Result<bool> {
         let (seq, rx) = {
             let _serial = self.mode_write.lock().unwrap_or_else(|p| p.into_inner());
+            if upstream_port.is_some_and(|p| !crate::vpn::valid_upstream(p, self.gate_port)) { return Ok(false); }
             if upstream_port.unwrap_or(self.fast_control().1) == 0 && vpn_route.is_none() { return Ok(false); }
             if *self.shutdown_tx.borrow() || expected_seq.is_some_and(|s| self.mode_seq.load(Ordering::Acquire) != s)
                 || (refuse_paused && self.fast_control().0 == GateMode::Paused)

@@ -75,7 +75,7 @@ export_claude_env() {{
   export HTTP_PROXY="${{PROXY_HTTP}}" HTTPS_PROXY="${{PROXY_HTTP}}" ALL_PROXY="${{PROXY_SOCKS}}"
   export http_proxy="${{PROXY_HTTP}}" https_proxy="${{PROXY_HTTP}}" all_proxy="${{PROXY_SOCKS}}"
   export NO_PROXY="localhost,127.0.0.1,::1" no_proxy="localhost,127.0.0.1,::1"
-  export NODE_OPTIONS="${{NODE_OPTIONS:+${{NODE_OPTIONS}} }}--dns-result-order=ipv4first"
+  export NODE_OPTIONS="${{NODE_OPTIONS:+${{NODE_OPTIONS}} }}--dns-result-order=ipv4first --no-network-family-autoselection"
   export NODE_USE_ENV_PROXY="1"
   export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1"
   export CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY="1"
@@ -110,10 +110,6 @@ set -euo pipefail
 REAL_CLAUDE='{real}'
 if [[ ! -x "${{REAL_CLAUDE}}" ]]; then
   REAL_CLAUDE="$(which -a claude 2>/dev/null | grep -Fxv "$HOME/.local/bin/claude" | head -n 1 || true)"
-fi
-if [[ -z "${{REAL_CLAUDE}}" || ! -x "${{REAL_CLAUDE}}" ]]; then
-  printf '\033[1;31m[Claude Shield]\033[0m 未检测到 Claude Code CLI，请先安装 @anthropic-ai/claude-code。\n' >&2
-  exit 127
 fi
 exec "$HOME/.local/bin/claude-shield-core" exec-cli "${{REAL_CLAUDE}}" "$@"
 "#,

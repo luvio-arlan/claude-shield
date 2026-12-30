@@ -244,7 +244,7 @@ pub(crate) fn profile_settings_bytes(mut val: serde_json::Value, cfg: &ShieldCon
             env_obj.insert("all_proxy".to_string(), serde_json::json!(&proxy_socks));
             env_obj.insert("NO_PROXY".to_string(), serde_json::json!("localhost,127.0.0.1,::1"));
             env_obj.insert("no_proxy".to_string(), serde_json::json!("localhost,127.0.0.1,::1"));
-            env_obj.insert("NODE_OPTIONS".to_string(), serde_json::json!("--dns-result-order=ipv4first"));
+            env_obj.insert("NODE_OPTIONS".to_string(), serde_json::json!(crate::guard::PINNED_NODE_OPTIONS));
             env_obj.insert("NODE_USE_ENV_PROXY".to_string(), serde_json::json!("1"));
             env_obj.insert("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(), serde_json::json!("1"));
             env_obj.insert("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), serde_json::json!("1"));
@@ -429,6 +429,27 @@ fn validate_profile_port(cfg: &ShieldConfig, port: u16) -> Result<(), String> {
 }
 
 pub fn upsert_profile(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileActionOutcome {
+    upsert_if_current(cfg, input, None)
+}
+
+/// FFI entry for external profile edits: serializes on `route-op.lock` and refuses edits
+/// while a space switch, node switch, exit probe, or space purify transaction is in flight.
+pub fn upsert_profile_guarded(cfg: &ShieldConfig, input: ProfileUpsertInput) -> ProfileActionOutcome {
+    let _route = match crate::space_switch::acquire_route_op_lock(cfg) {
+        Ok(lock) => lock,
+        Err(message) => return ProfileActionOutcome { ok: false, message, store: load_profiles(cfg) },
+    };
+    if crate::space_switch::load_inflight(cfg).is_some()
+        || crate::node_switch_exec::load_inflight(cfg).is_some()
+        || crate::space_exit::probe_in_progress_locked(cfg)
+        || crate::space_purify_exec::load_inflight(cfg).is_some()
+    {
+        return ProfileActionOutcome {
+            ok: false,
+            message: "当前正在切换空间或净尘中，请稍候再保存配置".to_string(),
+            store: load_profiles(cfg),
+        };
+    }
     upsert_if_current(cfg, input, None)
 }
 
@@ -715,6 +736,16 @@ pub fn delete_profile(cfg: &ShieldConfig, profile_id: &str) -> ProfileActionOutc
         for cache_entry in crate::space_purify::scoped_cli_cache_entries(&cfg.home_dir, &removed.id) {
             if let Ok(t) = crate::space_purify::SafePurifyTarget::resolve(&allowed, cache_entry) {
                 let _ = t.remove_safely();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if crate::aegis_install::is_real_home(cfg) {
+            for (service, _) in crate::space_purify_scan::keychain_services_for_profile(cfg, &removed) {
+                let _ = std::process::Command::new("/usr/bin/security")
+                    .args(["delete-generic-password", "-s", &service])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
             }
         }
     }

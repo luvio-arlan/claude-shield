@@ -90,11 +90,43 @@ fn pid_executable_path(_pid: i32) -> Option<String> {
     None
 }
 
+#[cfg(target_os = "macos")]
+fn find_live_aegis_process_fallback() -> Option<(i32, String)> {
+    extern "C" {
+        fn proc_listallpids(buffer: *mut std::ffi::c_void, buffersize: i32) -> i32;
+    }
+    let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 { return None; }
+    let mut pids = vec![0i32; (count as usize).saturating_add(64)];
+    let bytes = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * std::mem::size_of::<i32>()) as i32) };
+    if bytes <= 0 { return None; }
+    let n = (bytes as usize) / std::mem::size_of::<i32>();
+    let suffix = format!("/{}/{}", AEGIS_APP_DIR_NAME, AEGIS_EXEC_REL).to_ascii_lowercase();
+    for &pid in &pids[..n.min(pids.len())] {
+        if pid <= 0 { continue; }
+        if let Some(exe) = pid_executable_path(pid) {
+            if exe.to_ascii_lowercase().ends_with(&suffix) {
+                return Some((pid, exe));
+            }
+        }
+    }
+    None
+}
+
 fn running_aegis_process(cfg: &ShieldConfig) -> Option<(i32, String)> {
-    let pid = fs::read_to_string(pid_file(cfg)).ok()?.trim().parse::<i32>().ok()?;
-    let exe = pid_executable_path(pid)?;
-    let suffix = format!("/{}/{}", AEGIS_APP_DIR_NAME, AEGIS_EXEC_REL);
-    exe.to_ascii_lowercase().ends_with(&suffix.to_ascii_lowercase()).then_some((pid, exe))
+    let suffix = format!("/{}/{}", AEGIS_APP_DIR_NAME, AEGIS_EXEC_REL).to_ascii_lowercase();
+    if let Some(pid) = fs::read_to_string(pid_file(cfg)).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+        if let Some(exe) = pid_executable_path(pid) {
+            if exe.to_ascii_lowercase().ends_with(&suffix) {
+                return Some((pid, exe));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if is_real_home(cfg) {
+        return find_live_aegis_process_fallback();
+    }
+    None
 }
 
 /// Running = pid file names a live process whose executable really is an Aegis bundle
@@ -179,6 +211,7 @@ pub fn stop_running_aegis(cfg: &ShieldConfig) {
         if pid_executable_path(pid).is_some_and(|e| e.to_ascii_lowercase().ends_with(&expected_suffix)) {
             let _ = unsafe { kill(pid, SIGKILL) };
             std::thread::sleep(std::time::Duration::from_millis(100));
+            let _ = fs::remove_file(pid_file(cfg));
         }
     }
 }

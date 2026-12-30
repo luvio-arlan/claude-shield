@@ -49,15 +49,29 @@ pub(crate) fn append<T: serde::Serialize>(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    // Rotate on either limit, even if the old log was one oversized, unterminated line.
-    let mut start = existing.len();
-    let sep = usize::from(!existing.is_empty() && !existing.ends_with(b"\n"));
-    let room = cap.saturating_sub(payload.len() + sep);
-    for line in existing.split_inclusive(|b| *b == b'\n').rev().take(limit - batch.len()) {
-        if existing.len() - start + line.len() > room { break; }
-        start -= line.len();
+    // Seeking to End(-MAX_JSONL_BYTES) can land mid-line; discard the leading fragment before rotating.
+    if rotate {
+        if let Some(first_nl) = existing.iter().position(|&b| b == b'\n') {
+            existing.drain(..=first_nl);
+        } else {
+            existing.clear();
+        }
     }
-    if rotate || start > 0 {
+    // Rotate on byte cap or high-water mark (limit + limit/4) to avoid rewriting the whole file on every append.
+    let line_count = existing.iter().filter(|&&b| b == b'\n').count()
+        + usize::from(!existing.is_empty() && !existing.ends_with(b"\n"));
+    let high_water = if limit >= 500 { limit.saturating_add(limit / 4) } else { limit };
+    let sep = usize::from(!existing.is_empty() && !existing.ends_with(b"\n"));
+    let needs_compact = rotate
+        || existing.len().saturating_add(sep).saturating_add(payload.len()) > cap
+        || line_count.saturating_add(batch.len()) > high_water;
+    if needs_compact {
+        let mut start = existing.len();
+        let room = cap.saturating_sub(payload.len() + sep);
+        for line in existing.split_inclusive(|b| *b == b'\n').rev().take(limit - batch.len()) {
+            if existing.len() - start + line.len() > room { break; }
+            start -= line.len();
+        }
         existing.drain(..start);
         if !existing.is_empty() && sep != 0 { existing.push(b'\n'); }
         existing.extend_from_slice(&payload);

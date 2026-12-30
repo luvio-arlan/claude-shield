@@ -38,7 +38,7 @@ pub(crate) fn fresh_edns_url() -> String {
     let pid = u64::from(std::process::id());
     let hi = splitmix64((nanos as u64) ^ seq.wrapping_mul(0x9e3779b97f4a7c15));
     let lo = splitmix64(((nanos >> 64) as u64) ^ pid.rotate_left(17) ^ hi.wrapping_add(seq));
-    format!("http://{hi:016x}{lo:016x}.edns.ip-api.com/json")
+    format!("https://{hi:016x}{lo:016x}.edns.ip-api.com/json")
 }
 
 /// Classify resolver IP, resolver geography, and optional EDNS Client Subnet (ECS) geography
@@ -88,7 +88,10 @@ fn unverified() -> (DnsProbeInfo, bool) {
 
 async fn edns_once(client: &Client) -> Option<(DnsProbeInfo, bool)> {
     let url = fresh_edns_url();
-    fetch_json(client, &url).await.and_then(|v| parse_edns_response(&v))
+    fetch_json(client, &url)
+        .await
+        .and_then(|v| parse_edns_response(&v))
+        .filter(|(info, ecs)| info.geo.is_some() || info.leaked || *ecs)
 }
 
 /// Hedged DNS-leak probe: first valid answer wins; both legs failing or the budget expiring
@@ -142,7 +145,7 @@ mod tests {
         assert_ne!(u1, u2);
         for url in [&u1, &u2] {
             let rest = url
-                .strip_prefix("http://")
+                .strip_prefix("https://")
                 .and_then(|s| s.strip_suffix(".edns.ip-api.com/json"))
                 .expect("expected edns.ip-api.com URL format");
             assert_eq!(rest.len(), 32, "edns.ip-api.com requires a 32-char nonce");

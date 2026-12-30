@@ -13,7 +13,7 @@ use crate::guard::{audit_local_defenses, hide_original_claude_app, kill_claude_s
 use crate::patrol::run_daily_patrol;
 use crate::pf_guard::pf_guard_status;
 use crate::probe::{ProbePool, ProbePreempt};
-use crate::profiles::{delete_profile, load_profiles, upsert_profile, ProfileUpsertInput};
+use crate::profiles::{delete_profile, load_profiles, upsert_profile_guarded, ProfileUpsertInput};
 use crate::purity::run_purity_audit;
 use crate::worker::{should_flush_telemetry_cache, telemetry_cache_signature};
 use crate::{build_telemetry_payload, evaluate_gate_with_probes};
@@ -330,8 +330,8 @@ pub extern "C" fn claude_shield_telemetry_json(
     })
 }
 
-/// Supersede the routine light tick in flight (returns NULL to its caller) so the urgent check the
-/// app is about to queue starts immediately. Never cancels reset/full probes or gate checks.
+/// Supersede the routine light tick in flight (returns `{"superseded":true}`) so the urgent check
+/// the app is about to queue starts immediately. Never cancels reset/full probes or gate checks.
 #[no_mangle]
 pub extern "C" fn claude_shield_preempt_probes() {
     ffi_catch_unit(|| FfiEngine::global().preempt.fire());
@@ -572,7 +572,7 @@ pub unsafe extern "C" fn claude_shield_profile_upsert_json(
             let out = crate::profiles::ProfileActionOutcome { ok: false, message, store: load_profiles(&cfg) };
             return into_raw_c_string(serde_json::to_string(&out).ok());
         }
-        into_raw_c_string(serde_json::to_string(&upsert_profile(&cfg, input)).ok())
+        into_raw_c_string(serde_json::to_string(&upsert_profile_guarded(&cfg, input)).ok())
     })
 }
 

@@ -340,7 +340,7 @@ pub(crate) fn is_genuine_claude_cli_args(comm: &str, args: &[String]) -> bool {
     false
 }
 
-const PINNED_NODE_OPTIONS: &str = "--dns-result-order=ipv4first --no-network-family-autoselection";
+pub(crate) const PINNED_NODE_OPTIONS: &str = "--dns-result-order=ipv4first --no-network-family-autoselection";
 
 #[cfg(windows)]
 pub fn apply_hardened_env(cmd: &mut Command, cfg: &ShieldConfig) {
@@ -378,7 +378,7 @@ fn apply_profile_env(cmd: &mut Command, cfg: &ShieldConfig, prof: &crate::profil
     // Strip all mixed-case proxy / locale variants from inherited environment before pinning canonical keys.
     for (k, _) in std::env::vars_os() {
         let low = k.to_string_lossy().to_ascii_lowercase();
-        if matches!(low.as_str(), "http_proxy" | "https_proxy" | "all_proxy" | "no_proxy" | "language")
+        if matches!(low.as_str(), "http_proxy" | "https_proxy" | "all_proxy" | "socks_proxy" | "no_proxy" | "language")
             || low.starts_with("lc_")
         {
             cmd.env_remove(&k);

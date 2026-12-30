@@ -230,6 +230,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let (pc_bg, pc_edns, dc_bg1, dc_bg2) = (pc.clone(), pc.clone(), dc.clone(), dc.clone());
     let mut tun_fut = Some(tokio::spawn(async move { probe_trace_channel(&dc_bg1, "https://1.1.1.1/cdn-cgi/trace", false).await }));
     let mut ippure_fut = Some(tokio::spawn(async move { fetch_json_with_breaker(&pc_bg, "https://my.ippure.com/v1/info", Some("ippure")).await }));
+    let edns_started_at = std::time::Instant::now();
     let edns_proxy_fut = tokio::spawn(async move { probe_edns(&pc_edns, 0).await });
     let edns_tun_fut = tokio::spawn(async move { probe_edns(&dc_bg2, 120).await });
     let ipv6_fut = tokio::spawn(probe_ipv6_leak(cfg.proxy_port == 0));
@@ -266,10 +267,18 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
 
     // Strictly Claude-aligned exit IP: never fall back to `my.ippure.com`, whose traffic exits
     // the transit VPS on split-egress residential nodes and causes false datacenter/drift alerts.
+    // Only use `tun_trace` as fallback when operating in VPN mode or when TUN already confirmed
+    // a supported overseas exit (avoiding direct physical-NIC leaks from non-VPN utun interfaces).
     let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
+    let tun_safe_fallback = has_tun
+        && tun_trace_opt.as_ref().is_some_and(|t| {
+            t.reachable
+                && (cfg.proxy_port == 0
+                    || t.loc.as_deref().is_some_and(is_region_supported))
+        });
     let exit_ip_ref = if claude_trace.reachable {
         claude_trace.ip.as_str()
-    } else if has_tun {
+    } else if tun_safe_fallback {
         tun_trace_opt
             .as_ref()
             .map(|t| t.ip.as_str())
@@ -324,16 +333,20 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     // Half-awake / route-handoff recovery: when proxy succeeded (`exit_ip` valid) but any
     // parallel leg (TUN, Cloudflare colo metadata, EDNS, IPPure) failed early at t=0, perform one
     // bounded confirmation retry with a fresh direct client so wake-settling never fakes a drop.
+    // Skip re-running a second 7.5s hedged EDNS probe if the first probe already spent >= 6s
+    // exhausting its full budget (endpoint unreachable rather than transient t=0 wake failure).
     let claude_colo_ok = claude_trace.colo.is_some() || claude_early_retried;
     let ippure_missing_for_retry = ippure_val.is_none() && !ippure_split_egress;
+    let edns_budget_exhausted = edns_started_at.elapsed() >= std::time::Duration::from_secs(6);
     if needs_partial_recovery(tun_trace.reachable, claude_colo_ok, &dns_proxy, &dns_tun, ippure_missing_for_retry) {
-        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-        let dc_retry = build_system_v4_client(cfg, 6).unwrap_or_else(|_| dc.clone());
         let retry_tun_needed = !tun_trace.reachable;
         let retry_claude_needed = !claude_colo_ok;
-        let retry_dns_p_needed = !dns_proxy.leaked && dns_proxy.geo.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
-        let retry_dns_t_needed = !dns_tun.leaked && dns_tun.geo.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
+        let retry_dns_p_needed = !edns_budget_exhausted && !dns_proxy.leaked && dns_proxy.geo.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
+        let retry_dns_t_needed = !edns_budget_exhausted && !dns_tun.leaked && dns_tun.geo.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
         let retry_ippure_needed = ippure_missing_for_retry && !is_provider_circuit_open("ippure");
+        if retry_tun_needed || retry_claude_needed || retry_dns_p_needed || retry_dns_t_needed || retry_ippure_needed {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let dc_retry = build_system_v4_client(cfg, 6).unwrap_or_else(|_| dc.clone());
 
         let (r_tun, r_claude, r_dns_p, r_dns_t, r_ippure) = tokio::join!(
             async { if retry_tun_needed { Some(probe_trace_channel(&dc_retry, "https://1.1.1.1/cdn-cgi/trace", false).await) } else { None } },
@@ -358,6 +371,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         }
         if ippure_val.is_none() {
             ippure_val = filter_ippure_for_exit(r_ippure, &exit_ip);
+        }
         }
     }
     if crate::probe::should_confirm_split_egress_claude_on_route(
@@ -417,7 +431,18 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         profile.is_proxy_or_vpn || profile.is_tor,
     );
 
-    let region_supported = is_region_supported(&country_code);
+    let blocked_edge_loc = claude_trace
+        .loc
+        .as_deref()
+        .filter(|loc| !is_region_supported(loc))
+        .or_else(|| tun_trace.loc.as_deref().filter(|loc| !is_region_supported(loc)))
+        .map(|s| s.trim().to_ascii_uppercase());
+    let region_supported = is_region_supported(&country_code) && blocked_edge_loc.is_none();
+    let effective_country_code = if let Some(ref edge_loc) = blocked_edge_loc {
+        edge_loc.clone()
+    } else {
+        country_code.clone()
+    };
     let dual_channel_match = claude_trace.reachable
         && tun_trace.reachable
         && tun_trace.ip == exit_ip
@@ -435,7 +460,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         expected_ip: &cfg.expected_ip,
         claude_edge_ip: &claude_trace.ip,
         tun_ip: &tun_trace.ip,
-        country_code: &country_code,
+        country_code: &effective_country_code,
         country: &country,
         city: &city,
         isp: &isp,
@@ -477,7 +502,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         tun_ip: tun_trace.ip,
         dual_channel_match,
         claude_edge_match,
-        country_code,
+        country_code: effective_country_code,
         country,
         region,
         city,
@@ -537,7 +562,7 @@ pub(crate) fn needs_partial_recovery(
         || (ippure_missing && !is_provider_circuit_open("ippure"))
 }
 
-fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> PurityReport {
+pub(crate) fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> PurityReport {
     PurityReport {
         checked_at,
         exit_ip: "无法连通".to_string(),
