@@ -8,6 +8,9 @@ import Foundation
                                purity: nil, ipChangedFromLast: false, purityBelowThreshold: warning, threshold: 78)
         }
         precondition(launch(true).allowsLaunch())
+        var blocked = launch(false, tun: "192.0.2.1")
+        precondition(blocked.apiSkipped && blocked.routeAnomalyCount == 1)
+        precondition(!blocked.allowsLaunch(ignoringWarnings: true))
         let warning = launch(true, warning: true)
         precondition(!warning.allowsLaunch() && warning.allowsLaunch(ignoringWarnings: true))
         var auditCalls = 0
@@ -47,6 +50,8 @@ import Foundation
             for (k, v) in patch { d[k] = v }
             return try JSONDecoder().decode(PurityReport.self, from: JSONSerialization.data(withJSONObject: d))
         }
+        let unavailable = try purityWith(["exit_ip": "无法连通"])
+        precondition(!unavailable.hasExitMeasurement)
         let knownRisk = try purityWith(["dns_leak": true])
         let inconclusive = try purityWith(["purity_score": 90])
         let resolved = try purityWith(["purity_score": 90, "dns_proxy": ["geo": "US", "leaked": false],
@@ -166,7 +171,10 @@ import Foundation
                                      "tun": ["ip": "198.51.100.2", "reachable": true, "loc": "SG"]])
         precondition(systemSplit.hasSplitRoute && !systemSplit.isSafe && systemSplit.isConfirmedNetworkBreach)
         precondition(systemSplit.driftIP == "198.51.100.2" && !systemSplit.canAdoptRoute)
-        precondition(systemSplit.apiLabel == "等待系统核验")
+        precondition(systemSplit.apiLabel == "出口异常，已跳过")
+        precondition(systemSplit.routeStatus(systemSplit.tun).failed && systemSplit.routeStatus(systemSplit.claude_edge).verified)
+        blocked.apiProbe = unknownAPI.api_edge
+        precondition(!blocked.apiSkipped && blocked.routeAnomalyCount == 2)
         precondition(!safe.replacingIdentity(expectedIP: "192.0.2.1", proxyPort: 1234, targetTZ: "UTC").isSafe)
         let rawFailure = try route(["api_edge": bound, "system_canary": otherExit, "tun": ["reachable": false, "ip": "无法连通"]])
         precondition(!rawFailure.isSafe && !rawFailure.isConfirmedIPDrift, "A transit sample cannot stand in for a failed confirmation")

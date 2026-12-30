@@ -5,73 +5,7 @@ import SwiftUI
 
 extension ShieldPopoverView {
     var networkTelemetryRow: some View {
-        let snap = vm.snapshot
-        return VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                tunnelCard(
-                    title: snap.proxy_port == 0 ? "Claude 网页 · VPN" : "Claude 网页 · \(snap.proxy_port)",
-                    ip: snap.claude_edge.reachable ? snap.claude_edge.ip : "—",
-                    subtitle: snap.claude_edge.locationLabel ?? snap.claude_edge.statusHint("未核验"),
-                    latency: snap.proxy.latency_ms,
-                    ok: snap.edgeOK,
-                    icon: "globe"
-                )
-                tunnelCard(
-                    title: "Claude API",
-                    ip: snap.api_edge.flatMap { $0.reachable ? $0.ip : nil } ?? "—",
-                    subtitle: snap.apiLabel,
-                    latency: snap.api_latency.warm_rtt_ms,
-                    ok: snap.apiOK,
-                    icon: "terminal"
-                )
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            ServiceRouteDetails(snapshot: snap, palette: palette).padding(.horizontal, 4)
-        }
-    }
-
-    private func tunnelCard(title: String, ip: String, subtitle: String?, latency: Int?, ok: Bool, icon: String) -> some View {
-        let dotColor: Color = ip == "—" ? labelColor : (!ok ? dangerRed : (vm.showsSafe ? safeGreen : warnAmber))
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
-                Circle().fill(dotColor).frame(width: 7, height: 7)
-                Text(title)
-                    .font(ShieldType.captionSemibold)
-                    .foregroundColor(labelColor)
-                    .lineLimit(1)
-            }
-
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(ShieldType.captionSemibold)
-                    .foregroundColor(dotColor)
-                Text(ip)
-                    .font(ShieldType.monoBody)
-                    .foregroundColor(inkPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .help(ip)
-            }
-
-            HStack(spacing: 4) {
-                Text(subtitle ?? "机房未知")
-                Spacer(minLength: 0)
-                if let ms = latency {
-                    Text(verbatim: "\(ms) ms")
-                        .monospacedDigit()
-                        .foregroundColor(ok && vm.exitReady ? latencyColor(ms) : labelColor)
-                        .contentTransition(.numericText())
-                        .layoutPriority(1)
-                }
-            }
-            .font(ShieldType.captionMedium)
-            .foregroundColor(labelColor)
-            .lineLimit(1)
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .shieldGlassCard(radius: 12, fill: cardSurface, shadowRadius: 5, shadowY: 1.5, palette: palette)
+        ServiceRouteDetails(snapshot: vm.snapshot, palette: palette, showsSafe: vm.showsSafe, compact: true)
     }
 
     var defenseMatrixGrid: some View {
@@ -237,7 +171,7 @@ extension ShieldPopoverView {
 
     var purityPanel: some View {
         VStack(spacing: 8) {
-            if let p = vm.purity {
+            if let p = vm.measuredPurity {
                 let pc = purityColor(p.purity_score)
                 if let note = vm.purityHistoryNote {
                     HStack(spacing: 6) {
@@ -368,29 +302,30 @@ extension ShieldPopoverView {
                     .allowsHitTesting(false)
                 }
             } else {
-                VStack(spacing: 8) {
-                    if vm.isAuditing {
-                        ProgressView().controlSize(.small)
-                        Text("正在执行多源 IP 纯净度与防泄露体检…")
-                            .font(ShieldType.body2Medium)
-                            .foregroundColor(labelColor)
-                    } else {
-                        Image(systemName: "sparkle.magnifyingglass")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(labelColor)
-                        Text("暂未获取体检报告，点击下方按钮立即检测")
-                            .font(ShieldType.body2Medium)
-                            .foregroundColor(labelColor)
+                let failed = vm.purity != nil && !vm.isAuditing
+                let tint = failed ? warnAmber : titaniumAccent
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: failed ? "network.slash" : "sparkle.magnifyingglass")
+                        .font(ShieldType.monoHeadline)
+                        .foregroundColor(tint)
+                        .frame(width: 36, height: 36)
+                        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(vm.isAuditing ? "正在检查当前线路" : (failed ? "未能获取出口地址" : "网络体检"))
+                            .font(ShieldType.body2Semibold).foregroundColor(inkPrimary)
+                        Text(failed ? "请检查代理或 VPN 连接后重试。" : "核验出口 IP、DNS、IPv6 和时区设置。")
+                            .font(ShieldType.captionMedium).foregroundColor(labelColor)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.75))
+                .padding(16)
+                .shieldGlassCard(radius: 12, fill: cardSurface, shadowRadius: 4, shadowY: 1, palette: palette)
             }
 
             HStack(spacing: 8) {
                 ShieldSecondaryButton(
-                    title: vm.isAuditing ? "全面体检中…" : "重新全面体检",
+                    title: vm.isAuditing ? "正在体检…" : (vm.purity == nil ? "开始体检" : "重新体检"),
                     icon: "sparkle.magnifyingglass",
                     isLoading: vm.isAuditing,
                     fullWidth: true,

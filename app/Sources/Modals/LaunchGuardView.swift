@@ -182,8 +182,10 @@ struct LaunchGuardView: View {
         let expectedValid = !ctx.expectedIP.isEmpty && ctx.expectedIP != "未配置" && ctx.expectedIP != "检测中..."
         let proxyOK = expectedValid && ctx.currentIP == ctx.expectedIP
         let tunOK = expectedValid && ctx.tunIP == ctx.expectedIP
-        let apiOK = expectedValid && ctx.apiIP == ctx.expectedIP
-        let anomalyCount = [expectedValid, proxyOK, tunOK, apiOK].filter { !$0 }.count
+        let apiOK = expectedValid && ctx.apiProbe?.verified(for: ctx.expectedIP) == true
+        let apiDrift = ctx.apiProbe?.reachable == true && ctx.apiProbe?.ip != ctx.expectedIP
+        let apiBadge = ctx.apiSkipped ? "已跳过" : (apiOK ? "一致" : (apiDrift ? "偏离" : "未核验"))
+        let anomalyCount = ctx.routeAnomalyCount
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
@@ -238,16 +240,19 @@ struct LaunchGuardView: View {
                 )
                 Rectangle().fill(palette.dividerColor).frame(height: 1)
                 channelLedgerRow(
-                    label: "Claude API", ip: ctx.apiIP ?? "—",
-                    badge: apiOK ? "一致" : (ctx.apiIP == nil || ctx.apiIP == "无法连通" ? "未核验" : "偏离"),
-                    tone: apiOK ? .good : .warn, highlightAnomaly: !apiOK)
-                Rectangle().fill(palette.dividerColor).frame(height: 1)
-                channelLedgerRow(
                     label: "系统核验",
                     ip: ctx.tunIP,
                     badge: tunOK ? "一致" : "偏离",
                     tone: tunOK ? .good : .danger,
                     highlightAnomaly: !tunOK
+                )
+                Rectangle().fill(palette.dividerColor).frame(height: 1)
+                channelLedgerRow(
+                    label: "Claude API",
+                    ip: ctx.apiSkipped ? "前置出口核验未通过" : (ctx.apiProbe?.ip ?? "—"),
+                    badge: apiBadge,
+                    tone: ctx.apiSkipped ? .neutral : (apiOK ? .good : (apiDrift ? .danger : .warn)),
+                    highlightAnomaly: apiDrift, skipped: ctx.apiSkipped
                 )
             }
             .background(
@@ -338,9 +343,8 @@ struct LaunchGuardView: View {
         ip: String,
         badge: String,
         tone: ShieldTone,
-        highlightAnomaly: Bool
+        highlightAnomaly: Bool, skipped: Bool = false
     ) -> some View {
-        let badgeColor = palette.color(for: tone)
         return VStack(alignment: .leading, spacing: 3.5) {
             HStack(spacing: 6) {
                 Text(label)
@@ -348,38 +352,12 @@ struct LaunchGuardView: View {
                     .foregroundColor(highlightAnomaly ? palette.inkPrimary : palette.labelColor)
                     .lineLimit(1)
                 Spacer(minLength: 6)
-                HStack(spacing: 4) {
-                    if tone != .neutral {
-                        Circle()
-                            .fill(badgeColor)
-                            .frame(width: 5, height: 5)
-                    }
-                    Text(badge)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(tone == .neutral ? palette.subtleLabelColor : badgeColor)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule().fill(
-                        tone == .neutral
-                            ? palette.dialogCardSurface
-                            : badgeColor.opacity(isDark ? 0.18 : 0.11)
-                    )
-                )
-                .overlay(
-                    Capsule().strokeBorder(
-                        tone == .neutral
-                            ? palette.cardBorder
-                            : badgeColor.opacity(isDark ? 0.30 : 0.22),
-                        lineWidth: 0.6
-                    )
-                )
+                ShieldTitleBadge(text: badge, tone: tone, dot: tone != .neutral, palette: palette)
             }
 
             Text(ip)
-                .font(.system(size: 13.5, weight: highlightAnomaly ? .bold : .semibold, design: .monospaced))
-                .foregroundColor(highlightAnomaly ? palette.dangerRed : palette.inkPrimary)
+                .font(skipped ? ShieldType.captionMedium : .system(size: 13.5, weight: highlightAnomaly ? .bold : .semibold, design: .monospaced))
+                .foregroundColor(highlightAnomaly ? palette.dangerRed : (skipped ? palette.labelColor : palette.inkPrimary))
                 .lineLimit(1)
                 .textSelection(.enabled)
         }

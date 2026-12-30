@@ -194,28 +194,7 @@ extension ShieldDashboardView {
                     .strokeBorder(accentColor.opacity(isDark ? 0.28 : 0.22), lineWidth: 0.9)
             )
 
-            let snap = vm.snapshot
-            VStack(spacing: 10) {
-                LazyVGrid(columns: twoEqualCols, spacing: 14) {
-                    dashboardTunnelCard(
-                        title: snap.proxy_port == 0 ? "Claude 网页 · VPN" : "Claude 网页 · 代理 :\(snap.proxy_port)",
-                        ip: snap.claude_edge.reachable ? snap.claude_edge.ip : "—",
-                        subtitle: snap.claude_edge.locationLabel ?? snap.claude_edge.statusHint("未核验"),
-                        latency: snap.proxy.latency_ms,
-                        ok: snap.edgeOK,
-                        icon: "globe"
-                    )
-                    dashboardTunnelCard(
-                        title: "Claude API",
-                        ip: snap.api_edge.flatMap { $0.reachable ? $0.ip : nil } ?? "—",
-                        subtitle: snap.apiLabel,
-                        latency: snap.api_latency.warm_rtt_ms,
-                        ok: snap.apiOK,
-                        icon: "terminal"
-                    )
-                }
-                ServiceRouteDetails(snapshot: snap, palette: palette).padding(.horizontal, 6)
-            }
+            ServiceRouteDetails(snapshot: vm.snapshot, palette: palette, showsSafe: vm.showsSafe)
 
             // BoardUI Area Chart Card: Claude API Real-Time Latency & 24-Point Sparkline
             ShieldLatencyAreaCard(metrics: vm.snapshot.api_latency, palette: palette)
@@ -366,51 +345,6 @@ extension ShieldDashboardView {
                 }
             }
         }
-    }
-
-    private func dashboardTunnelCard(title: String, ip: String, subtitle: String, latency: Int?, ok: Bool, icon: String) -> some View {
-        let dotColor: Color = ip == "—" ? labelColor : (!ok ? dangerRed : (vm.showsSafe ? safeGreen : warnAmber))
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6.5) {
-                Circle().fill(dotColor).frame(width: 7.5, height: 7.5)
-                Text(title)
-                    .font(ShieldType.body2Medium)
-                    .foregroundColor(labelColor)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if let ms = latency {
-                    let lc = (ok && vm.exitReady) ? latencyColor(ms) : labelColor
-                    Text(verbatim: "\(ms) ms")
-                        .font(ShieldType.monoCaption)
-                        .foregroundColor(lc)
-                        .monospacedDigit()
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(lc.opacity(isDark ? 0.16 : 0.09)))
-                }
-            }
-
-            HStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(dotColor)
-                Text(ip)
-                    .font(.system(size: 16.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(inkPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .textSelection(.enabled)
-            }
-
-            Text(subtitle)
-                .font(ShieldType.monoCaption)
-                .foregroundColor(subtleLabelColor)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .shieldGlassCard(radius: 14, shadowRadius: 6, shadowY: 2, palette: palette)
     }
 
     private func dashboardToggleCard(icon: String, title: String, subtitle: String, isOn: Bool, action: @escaping () -> Void) -> some View {

@@ -119,8 +119,10 @@ extension ShieldViewModel {
         return snapshot.proxy.ip
     }
 
+    var measuredPurity: PurityReport? { purity.flatMap { $0.hasExitMeasurement ? $0 : nil } }
+
     var purityHistoryNote: String? {
-        guard let p = purity else { return nil }
+        guard let p = measuredPurity else { return nil }
         if p.exit_ip != snapshot.expected_ip { return "历史报告 · 出口 \(p.exit_ip) 与当前绑定不同" }
         if p.api_edge == nil || !exitReady || purityRevision != launchCheckRevision {
             return "上次体检记录，不代表当前网页和 API 出口"

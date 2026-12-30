@@ -1,73 +1,121 @@
 import SwiftUI
 
-/// Keep neutral probes visible even when a second, service-specific measurement succeeds.
+/// Compare the service routes first. Neutral probes are diagnostic only.
 struct ServiceRouteDetails: View {
     let snapshot: TelemetrySnapshot
     let palette: ShieldPalette
+    let showsSafe: Bool
+    var compact = false
+    @StateObject private var expanded = LocalState(false)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            if snapshot.system_canary != nil { systemWeb }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if snapshot.proxy_port != 0 {
-                    observation("代理通用", snapshot.proxy_canary)
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                route(snapshot.proxy_port == 0 ? "VPN 网页" : "代理网页 · \(snapshot.proxy_port)",
+                      icon: "globe", probe: snapshot.claude_edge, latency: snapshot.proxy.latency_ms)
+                if snapshot.system_canary != nil {
+                    route("系统网页", icon: "network", probe: snapshot.tun, latency: nil)
+                } else {
+                    route("Claude API", icon: "terminal", probe: snapshot.api_edge, latency: snapshot.api_latency.warm_rtt_ms)
                 }
-                observation(snapshot.proxy_port == 0 ? "VPN 通用" : "系统通用", snapshot.rawSystem)
+            }
+            .padding(5)
+            Divider().padding(.horizontal, 12)
+            HStack(spacing: 7) {
+                if snapshot.system_canary != nil {
+                    apiSummary
+                }
+                Spacer(minLength: 0)
+                Button { expanded.value.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Text("通用探测")
+                        Image(systemName: expanded.value ? "chevron.up" : "chevron.down")
+                    }
+                    .font(ShieldType.caption2Medium)
+                    .foregroundColor(palette.labelColor)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(ShieldLiquidPressStyle())
+                .accessibilityValue(expanded.value ? "已展开" : "已折叠")
+            }
+            .padding(.horizontal, 14)
+            if expanded.value {
+                VStack(spacing: 6) {
+                    observation("身份绑定", snapshot.expected_ip)
+                    if snapshot.proxy_port != 0 { observation("代理通用", address(snapshot.proxy_canary)) }
+                    observation(snapshot.proxy_port == 0 ? "VPN 通用" : "系统通用", address(snapshot.rawSystem))
+                }
+                .padding(.horizontal, 14).padding(.bottom, 10)
             }
         }
-        .help("系统网页按 Claude 域名核验。通用地址来自独立探测，不能代替业务出口核验。")
+        .fixedSize(horizontal: false, vertical: true)
+        .shieldGlassCard(radius: 14, fill: compact ? palette.popoverCardSurface : palette.cardSurface,
+                         shadowRadius: 5, shadowY: 1.5, palette: palette)
     }
 
-    private var systemWeb: some View {
-        let probe = snapshot.tun
-        let confirmed = probe.verified(for: snapshot.expected_ip)
-        let mismatch = probe.reachable && probe.ip != snapshot.expected_ip
-        let tint = mismatch || (probe.reachable && probe.regionCode != nil && !confirmed) ? palette.dangerRed : palette.warnAmber
-        let passed = confirmed && snapshot.tunOK
-        let status: String
-        if mismatch {
-            status = (probe.regionCode.map { $0 + " · " } ?? "") + "与绑定不符"
-        } else if passed {
-            status = probe.locationLabel ?? "一致"
-        } else {
-            status = probe.regionCode == nil ? "未核验" : "地区受限"
+    private func address(_ probe: ChannelProbeModel?) -> String {
+        probe.flatMap { $0.reachable ? $0.ip : nil } ?? "—"
+    }
+
+    private func route(_ title: String, icon: String, probe: ChannelProbeModel?, latency: Int?) -> some View {
+        let state = snapshot.routeStatus(probe)
+        let color = state.failed ? palette.dangerRed : (showsSafe && state.verified ? palette.safeGreen : palette.titaniumAccent)
+        return VStack(alignment: .leading, spacing: compact ? 5 : 8) {
+            HStack(spacing: 5) {
+                Image(systemName: state.failed ? "exclamationmark.triangle.fill" : icon)
+                    .foregroundColor(color)
+                Text(title).foregroundColor(state.failed ? color : palette.labelColor)
+            }
+            .font(ShieldType.captionSemibold)
+            Text(verbatim: address(probe))
+                .font(compact ? ShieldType.monoBody : ShieldType.monoHeadline)
+                .foregroundColor(state.failed ? color : palette.inkPrimary)
+                .textSelection(.enabled)
+            HStack(spacing: 4) {
+                Text(probe?.locationLabel ?? "—")
+                Spacer(minLength: 0)
+                if let label = state.label {
+                    Text(label).foregroundColor(color)
+                } else if let latency {
+                    Text(verbatim: "\(latency) ms").monospacedDigit()
+                } else {
+                    Text("一致").foregroundColor(color)
+                }
+            }
+            .font(ShieldType.caption2Medium)
+            .foregroundColor(palette.labelColor)
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .padding(compact ? 9 : 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(state.failed ? palette.dangerBannerBg : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+        .help("\(title) · 身份绑定 \(snapshot.expected_ip)")
+    }
+
+    private var apiSummary: some View {
+        let state = snapshot.routeStatus(snapshot.api_edge)
+        let color = state.failed ? palette.dangerRed : palette.labelColor
         return HStack(spacing: 6) {
-            Image(systemName: passed ? "globe" : "exclamationmark.triangle.fill")
-            Text("系统网页").font(ShieldType.captionSemibold)
-            Text(verbatim: probe.reachable ? probe.ip : "—")
-                .font(ShieldType.monoCaption).textSelection(.enabled)
-            Spacer(minLength: 0)
-            Text(status)
-                .font(ShieldType.captionSemibold)
+            Image(systemName: "terminal")
+            Text("Claude API").font(ShieldType.captionSemibold)
+            if snapshot.api_edge?.reachable == true {
+                Text(verbatim: address(snapshot.api_edge)).font(ShieldType.monoCaption).textSelection(.enabled)
+            }
+            Text(state.failed ? (state.label ?? snapshot.apiLabel) : snapshot.apiLabel)
         }
         .font(ShieldType.caption2Medium)
+        .foregroundColor(color)
         .lineLimit(1)
-        .minimumScaleFactor(0.85)
-        .foregroundColor(passed ? palette.labelColor : tint)
-        .padding(.horizontal, 9).padding(.vertical, 6)
-        .background((passed ? palette.labelColor : tint).opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
-        .accessibilityElement(children: .combine)
-        .help("系统访问 claude.ai 的出口，当前身份绑定 " + snapshot.expected_ip)
+        .minimumScaleFactor(0.8)
     }
 
-    private func observation(_ name: String, _ probe: ChannelProbeModel?) -> some View {
-        let differs = probe?.reachable == true && snapshot.claude_edge.reachable && probe?.ip != snapshot.claude_edge.ip
-        let ip = probe.flatMap { $0.reachable ? $0.ip : nil } ?? "未核验"
-        return HStack(alignment: .firstTextBaseline, spacing: 4) {
-            if differs {
-                Image(systemName: "arrow.triangle.branch").foregroundColor(palette.warnAmber)
-            }
-            Text(name).font(ShieldType.caption2Medium).foregroundColor(palette.labelColor)
-            Text(verbatim: ip)
-                .font(ShieldType.monoCaption).foregroundColor(palette.inkPrimary)
-                .textSelection(.enabled)
+    private func observation(_ title: String, _ ip: String) -> some View {
+        HStack {
+            Text(title).font(ShieldType.caption2Medium).foregroundColor(palette.labelColor)
+            Spacer()
+            Text(verbatim: ip).font(ShieldType.monoCaption).foregroundColor(palette.inkPrimary).textSelection(.enabled)
         }
-        .lineLimit(1)
-        .minimumScaleFactor(0.85)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(name)：\(ip)\(differs ? "，与网页出口不同" : "")")
-        .help("\(name)：\(ip)")
     }
 }

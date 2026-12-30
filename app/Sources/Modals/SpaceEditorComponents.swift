@@ -130,40 +130,32 @@ struct SpacePortInputField: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: ShieldRadius.control, style: .continuous)
         HStack(spacing: 9) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isFocused ? palette.titaniumAccent.opacity(palette.isDark ? 0.20 : 0.12) : palette.recessedTray)
-                    .frame(width: 24, height: 24)
-                Image(systemName: "number")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(isFocused ? palette.titaniumAccent : palette.subtleLabelColor)
-            }
-
+            Image(systemName: "cable.connector.horizontal")
+                .font(ShieldType.body2Semibold)
+                .foregroundColor(palette.titaniumAccent)
+                .frame(width: 25, height: 25)
+                .background(palette.titaniumAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+                .accessibilityHidden(true)
             Text("端口")
                 .font(ShieldType.captionSemibold)
                 .foregroundColor(palette.labelColor)
-                .fixedSize(horizontal: true, vertical: false)
-
-            Rectangle()
-                .fill(palette.dividerColor)
-                .frame(width: 1, height: 15)
+            Spacer(minLength: 2)
+            Text(verbatim: "127.0.0.1")
+                .font(ShieldType.monoCaption)
+                .foregroundColor(palette.subtleLabelColor)
+                .fixedSize()
+            Text(verbatim: ":")
+                .font(ShieldType.monoBody)
+                .foregroundColor(palette.subtleLabelColor)
+                .padding(.horizontal, -6)
 
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
                 .focused($isFocused)
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                .font(ShieldType.monoBody)
                 .foregroundColor(palette.inkPrimary)
-                .frame(maxWidth: .infinity)
+                .frame(width: 56)
                 .accessibilityLabel("本地代理端口")
-
-            Text("127.0.0.1")
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundColor(palette.subtleLabelColor)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(Capsule().fill(palette.recessedTray))
         }
         .padding(.leading, 8)
         .padding(.trailing, 9)
@@ -319,9 +311,9 @@ struct SpaceExitVerificationStrip: View {
 
         case .saved(let ip, let city):
             HStack(spacing: 8) {
-                Circle()
-                    .fill(palette.safeGreen)
-                    .frame(width: 7, height: 7)
+                Image(systemName: "bookmark.fill")
+                    .font(ShieldType.captionMedium)
+                    .foregroundColor(palette.titaniumAccent)
                 Text(ip)
                     .font(ShieldType.monoCaption)
                     .foregroundColor(palette.inkPrimary)
@@ -330,7 +322,7 @@ struct SpaceExitVerificationStrip: View {
                     .foregroundColor(palette.labelColor)
                     .lineLimit(1)
                 Spacer(minLength: 6)
-                Text("已保存出口")
+                Text("已保存")
                     .font(ShieldType.caption2Medium)
                     .foregroundColor(palette.subtleLabelColor)
             }
@@ -357,21 +349,16 @@ struct SpaceExitVerificationStrip: View {
 
         case .idle:
             HStack(spacing: 7) {
-                Image(systemName: "info.circle")
+                Image(systemName: "globe.americas")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(palette.titaniumAccent.opacity(0.85))
-                Text("点击「检测出口」核验真实 IP 并自动匹配时区，支持共用干净节点")
+                Text("检测出口后，自动匹配 IP 和时区。")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7.5)
-            .background(
-                RoundedRectangle(cornerRadius: ShieldRadius.small, style: .continuous)
-                    .fill(palette.cardSurface.opacity(palette.isDark ? 0.36 : 0.68))
-            )
+            .padding(.horizontal, 3)
         }
     }
 }

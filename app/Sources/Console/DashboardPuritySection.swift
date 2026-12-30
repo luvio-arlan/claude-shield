@@ -6,7 +6,7 @@ extension ShieldDashboardView {
     func puritySectionContent(wide: Bool) -> some View {
         let fourCols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 4 : 2)
         return VStack(alignment: .leading, spacing: 16) {
-            if let p = vm.purity {
+            if let p = vm.measuredPurity {
                 if let note = vm.purityHistoryNote {
                     HStack(spacing: 10) {
                         Image(systemName: "clock.arrow.circlepath")
@@ -212,8 +212,8 @@ extension ShieldDashboardView {
                 ShieldCard(palette: palette, padding: 24, radius: ShieldRadius.card) {
                     ShieldEmptyState(
                         icon: "sparkle.magnifyingglass",
-                        title: "暂未获取网络体检报告",
-                        detail: "请确认本地代理已开启，点击下方按钮立即检测多源 IP 纯净度、DNS 与 IPv6 防泄露状态。",
+                        title: vm.purity == nil ? "尚未体检" : "体检未完成",
+                        detail: "请先确认代理或 VPN 可用，再检测出口、DNS 和 IPv6。",
                         actionTitle: "立即开始体检",
                         actionIcon: "sparkle.magnifyingglass",
                         palette: palette

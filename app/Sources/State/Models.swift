@@ -389,7 +389,7 @@ struct LaunchGuardContext: Sendable {
     let expectedIP: String
     let tunIP: String
     let edgeIP: String?
-    var apiIP: String? = nil
+    var apiProbe: ChannelProbeModel? = nil
     let gateOK: Bool
     let gateError: String?
     let claudeLoc: String?

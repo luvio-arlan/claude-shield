@@ -154,7 +154,7 @@ extension ShieldViewModel {
                 currentIP: currentIP,
                 lastLaunchIP: lastIP,
                 expectedIP: expectedIP,
-                tunIP: tunIP, edgeIP: gate?.claude_edge_ip, apiIP: gate?.api_edge?.ip,
+                tunIP: tunIP, edgeIP: gate?.claude_edge_ip, apiProbe: gate?.api_edge,
                 gateOK: gateOK,
                 gateError: gateError,
                 claudeLoc: gate?.claude_loc ?? purityReport?.country_code,

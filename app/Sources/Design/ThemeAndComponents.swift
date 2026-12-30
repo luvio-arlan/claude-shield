@@ -90,6 +90,11 @@ extension ShieldViewModel {
             )
         }
         let currentGateMode = gateStatus?.mode ?? snapshot.defenses.gateModeValue
+        if currentGateMode != "paused", isGateClosedByStatus, snapshot.isConfirmedIPDrift,
+           !snapshot.regionBanned, networkPhase == .steady, !spaceTransitionActive {
+            return ShieldStatusPresentation(tone: .danger, title: "出口与绑定不符",
+                heroTitle: "出口与身份绑定不符", badge: "已拦截", dot: true)
+        }
         if isShowingCalmNetworkTransition && !snapshot.regionBanned && currentGateMode != "paused" {
             if isRetryingTransientProbe && networkPhase == .steady && !liveExit.verifying {
                 return ShieldStatusPresentation(
@@ -128,6 +133,10 @@ extension ShieldViewModel {
                     badge: "冷却中",
                     dot: true
                 )
+            }
+            if !isPaused && gateStatus?.reason == "exit_verifying" {
+                return ShieldStatusPresentation(tone: .warn, title: "出口待核验",
+                    heroTitle: "出口待核验", badge: "未放行", dot: true)
             }
             let copy = ShieldStatusPresentation.gateReasonCopy(gateStatus?.reason)
             let urgent = copy.isDrift || (snapshot.anyClaudeRunning && !isPaused)
@@ -586,12 +595,12 @@ struct ShieldStatusBadge: View {
     }
 }
 
-/// Locks tab deck height strictly to the primary (Radar) tab so scrollable secondary tabs
-/// never stretch the primary view with dead whitespace and tab switches never jump in height.
+/// Full reports scroll within radar height. An empty report uses its intrinsic height.
 struct MatchedHeightTabStack: Layout {
+    let compactReport: Bool
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? 400
-        guard let primary = subviews.first else {
+        guard let primary = compactReport ? subviews.last : subviews.first else {
             return CGSize(width: width, height: 0)
         }
         let primaryHeight = primary.sizeThatFits(ProposedViewSize(width: width, height: nil)).height

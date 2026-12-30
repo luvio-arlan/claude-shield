@@ -15,6 +15,14 @@ struct LaunchCheckRevision: Equatable, Sendable {
 }
 
 extension LaunchGuardContext {
+    var apiSkipped: Bool { apiProbe == nil && !gateOK && edgeIP != nil }
+    var routeAnomalyCount: Int {
+        let valid = !["", "未配置", "检测中..."].contains(expectedIP)
+        let apiOK = apiProbe?.verified(for: expectedIP) == true
+        return [valid, valid && currentIP == expectedIP, valid && tunIP == expectedIP,
+                apiSkipped || (valid && apiOK)].filter { !$0 }.count
+    }
+
     var criticalReason: String? {
         guard let p = purity else { return nil }
         if let api = p.api_edge, api.reachable && api.ip != currentIP { return "Claude API 出口与当前网页出口不一致" }
@@ -98,6 +106,7 @@ extension ChannelProbeModel {
 }
 
 extension PurityReport {
+    var hasExitMeasurement: Bool { !exit_ip.isEmpty && exit_ip != "无法连通" && exit_ip != "—" }
     var apiVerified: Bool { api_edge?.verified(for: exit_ip) == true }
     var serviceCheck: (label: String, tone: LeakTileTone) {
         if !claude_edge_match { return claude_edge_ip == "无法连通" ? ("待复测", .warn) : ("网页偏离", .danger) }
@@ -136,7 +145,17 @@ extension TelemetrySnapshot {
         guard claude_edge.reachable else { return false }
         return [proxy_canary, rawSystem, tun, api_edge].compactMap { $0 }.contains { $0.reachable && $0.ip != claude_edge.ip }
     }
+    func routeStatus(_ probe: ChannelProbeModel?) -> (label: String?, failed: Bool, verified: Bool) {
+        guard let probe, probe.reachable else { return ("未核验", false, false) }
+        guard bound else { return ("未绑定", false, false) }
+        if probe.ip != expected_ip { return ("与绑定不符", true, false) }
+        if probe.regionCode == nil { return ("地区待核验", false, false) }
+        if !probe.verified(for: expected_ip) { return ("地区受限", true, false) }
+        return (nil, false, true)
+    }
+
     var apiLabel: String {
+        if api_edge == nil && isConfirmedNetworkBreach { return "出口异常，已跳过" }
         if api_edge == nil && system_canary != nil && !tunOK { return "等待系统核验" }
         guard let api = api_edge, api.reachable else { return "未核验" }
         if apiDrift { return "与绑定不符" }

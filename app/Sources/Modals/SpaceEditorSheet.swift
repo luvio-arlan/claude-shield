@@ -178,11 +178,11 @@ struct SpaceEditorSheet: View {
     private var exitModeHint: String {
         if useVPN.value { return "仅使用当前 IPv4 隧道" }
         if hasMihomo, let g = resolvedGroup { return "策略组 · \(g) · \(availableNodes.count) 个可用节点" }
-        return "HTTP 或混合代理端口"
+        return "HTTP / 混合代理"
     }
 
     private var advancedSummary: String {
-        let endpoint = useVPN.value ? "系统 VPN" : ":\(draftPort.value.isEmpty ? "—" : draftPort.value)"
+        let endpoint = useVPN.value ? "系统 VPN" : "端口 \(draftPort.value.isEmpty ? "—" : draftPort.value)"
         return "\(endpoint) · \(currentCityLabel) · en-US"
     }
 
@@ -255,8 +255,9 @@ struct SpaceEditorSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             headerRow
                 .padding(.horizontal, 24)
-                .padding(.top, 20)
-                .padding(.bottom, 16)
+                .padding(.vertical, 18)
+                .background(LinearGradient(colors: [palette.profileColor(draftColor.value).opacity(0.09), .clear],
+                                           startPoint: .leading, endPoint: .trailing))
 
             Rectangle()
                 .fill(palette.dividerColor.opacity(0.85))
@@ -361,7 +362,7 @@ struct SpaceEditorSheet: View {
                 Text(isCreating ? "新建身份空间" : "编辑身份空间")
                     .font(ShieldType.title3)
                     .foregroundColor(palette.inkPrimary)
-                Text(isCreating ? "独立保存登录与容器，支持独立或共用干净出口" : "修改名称、颜色或重新绑定出口节点")
+                Text(isCreating ? "每个空间独立保存登录状态和出口设置" : "管理空间标识和网络出口")
                     .font(ShieldType.captionRegular)
                     .foregroundColor(palette.labelColor)
                     .lineLimit(1)
@@ -429,7 +430,7 @@ struct SpaceEditorSheet: View {
                 SpaceExitModeToggle(
                     useVPN: useVPN.value,
                     isEnabled: !isDetecting.value,
-                    height: 32,
+                    height: 34,
                     palette: palette
                 ) { vpn in
                     guard vpn != useVPN.value else { return }
@@ -475,8 +476,8 @@ struct SpaceEditorSheet: View {
 
                     ShieldSecondaryButton(
                         title: isDetecting.value ? "核验中…" : "检测出口",
-                        icon: "antenna.radiowaves.left.and.right",
-                        tone: needsMeasure && (!hasMihomo || draftNode.value != nil) ? .good : .neutral,
+                        icon: "scope",
+                        tone: needsMeasure ? .info : .neutral,
                         isLoading: isDetecting.value,
                         isEnabled: canProbe,
                         height: 40,
@@ -491,7 +492,7 @@ struct SpaceEditorSheet: View {
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous)
-                    .fill(palette.recessedTray.opacity(palette.isDark ? 0.44 : 0.52))
+                    .fill(palette.dialogCardSurface)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous)
@@ -557,14 +558,7 @@ struct SpaceEditorSheet: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     if hasMihomo {
-                        HStack(spacing: 12) {
-                            Text("本地代理端口")
-                                .font(ShieldType.captionSemibold)
-                                .foregroundColor(palette.labelColor)
-                            Spacer()
-                            ShieldTextField(placeholder: "7897", text: portBinding, height: 34, palette: palette)
-                                .frame(width: 110)
-                        }
+                        SpacePortInputField(text: portBinding, height: 38, palette: palette)
                     }
 
                     VStack(alignment: .leading, spacing: 7) {
@@ -573,7 +567,7 @@ struct SpaceEditorSheet: View {
                                 .font(ShieldType.captionSemibold)
                                 .foregroundColor(palette.labelColor)
                             Spacer()
-                            Text("语言自动锁定 en-US")
+                            Text("语言 · en-US")
                                 .font(ShieldType.caption2Medium)
                                 .foregroundColor(palette.subtleLabelColor)
                         }

@@ -135,7 +135,7 @@ struct ShieldPopoverView: View {
     @ViewBuilder
     private var tabContentDeck: some View {
         let isRadar = vm.selectedTab == .radar
-        MatchedHeightTabStack {
+        MatchedHeightTabStack(compactReport: !isRadar && vm.measuredPurity == nil) {
             radarTabContent
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
@@ -548,7 +548,7 @@ struct ShieldPopoverView: View {
                     id: tab,
                     title: tab.rawValue,
                     icon: tab == .radar ? "shield.checkered" : "sparkle.magnifyingglass",
-                    badge: tab == .purity ? (vm.isAuditing ? "检测中" : vm.freshPurity.map { "\($0.purity_score)分" }) : nil,
+                    badge: tab == .purity ? (vm.isAuditing ? nil : vm.freshPurity.map { "\($0.purity_score)分" }) : nil,
                     badgeColor: vm.isAuditing ? titaniumAccent : vm.freshPurity.map { purityColor($0.purity_score) }
                 )
             },
