@@ -17,6 +17,8 @@ struct OnboardingWizardView: View {
     @StateObject private var appeared = LocalState(false)
     @StateObject private var purify = SpacePurifyState()
     @StateObject private var confirmingPurify = LocalState(false)
+    @StateObject private var canReturnToConsole = LocalState(false)
+    @StateObject private var desktopInstalled = LocalState(false)
 
     private var isDark: Bool { colorScheme == .dark }
     private var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
@@ -39,8 +41,13 @@ struct OnboardingWizardView: View {
                             .foregroundColor(palette.inkPrimary)
                     }
                     Spacer()
-                    if !RustCoreBridge.needsInitialSetup {
-                        ShieldGhostButton(title: "返回控制台", palette: palette, action: onFinishToConsole)
+                    if canReturnToConsole.value {
+                        ShieldGhostButton(
+                            title: "返回控制台",
+                            isEnabled: !state.isApplying && !purify.isExecuting,
+                            palette: palette,
+                            action: onFinishToConsole
+                        )
                     }
                 }
                 .padding(.top, 56)
@@ -86,6 +93,8 @@ struct OnboardingWizardView: View {
         .animation(ShieldMotion.modalEase, value: state.onboardingStep)
         .onAppear {
             appeared.value = true
+            canReturnToConsole.value = !RustCoreBridge.needsInitialSetup
+            desktopInstalled.value = RustCoreBridge.claudeDesktopAppURL() != nil
             if purify.scanReport == nil {
                 purify.runScan(profileID: nil)
             }
@@ -647,7 +656,9 @@ struct OnboardingWizardView: View {
         let pfActive = vm.pfStatus?.active ?? state.pfActivatedOK
         let ruleCount = vm.pfStatus?.active_rules_count ?? 0
         let port = Int(state.proxyPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 7897
-        let hasDesktop = RustCoreBridge.claudeDesktopAppURL() != nil
+        let hasDesktop = desktopInstalled.value
+        let gateRunning = vm.gateStatus?.running ?? (state.setupReport?.ok == true)
+        let aegisReady = vm.aegisStatus?.installed ?? (state.setupReport?.ok == true)
 
         return VStack(alignment: .leading, spacing: 18) {
             DeploymentCompletionView(
@@ -662,6 +673,8 @@ struct OnboardingWizardView: View {
                 pfActive: pfActive,
                 pfRuleCount: ruleCount,
                 pfMessage: state.pfActivationMessage,
+                gateRunning: gateRunning,
+                aegisReady: aegisReady,
                 desktopInstalled: hasDesktop,
                 urlRouterActive: (vm.aegisStatus?.oauth_takeover ?? true) ? vm.isSystemURLRouterActive : true,
                 onAuthorizeURLRouter: { vm.enableSystemURLRouter() },

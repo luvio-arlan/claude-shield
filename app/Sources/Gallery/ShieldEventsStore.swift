@@ -16,6 +16,7 @@ final class ShieldEventsStore: ObservableObject {
     @Published private(set) var summary: ShieldEventsWeeklySummaryModel?
     @Published private(set) var boardSnapshot: GuardianBoardSnapshot = GuardianBoardSnapshot.build(events: [], summary: nil)
     @Published private(set) var hasLoaded = false
+    @Published private(set) var loadFailed = false
     /// What each `patrol_result` row found, keyed by the event's timestamp (local patrol-history.jsonl).
     @Published private(set) var patrolDetails: [Int64: PatrolDigest] = [:]
     @Published private(set) var patrolHistory: [PatrolDigest] = []
@@ -47,6 +48,7 @@ final class ShieldEventsStore: ObservableObject {
     }
 
     func refreshSummary(checkDigest: Bool = false) {
+        let shouldRebuildBoard = hasLoaded || !events.isEmpty
         let currentEvents = events
         let currentDetails = patrolDetails
         let currentHistory = patrolHistory
@@ -54,9 +56,9 @@ final class ShieldEventsStore: ObservableObject {
         Task.detached(priority: .utility) {
             let s = CoreWorkerClient.shared.fetchWeeklyEventSummary()
             let now = Date()
-            let rebuilt: GuardianBoardSnapshot? = s.map {
+            let rebuilt: GuardianBoardSnapshot? = shouldRebuildBoard ? s.map {
                 GuardianBoardSnapshot.build(events: PatrolDigest.normalize(currentEvents, details: currentDetails), summary: $0, patrolHistory: currentHistory, now: now)
-            }
+            } : nil
             await MainActor.run {
                 let store = ShieldEventsStore.shared
                 if let s, s != store.summary {
@@ -66,7 +68,7 @@ final class ShieldEventsStore: ObservableObject {
                         if rebuilt != store.boardSnapshot {
                             store.boardSnapshot = rebuilt
                         }
-                    } else if !store.isRefreshing {
+                    } else if shouldRebuildBoard && !store.isRefreshing {
                         store.rebuildSnapshotAsync(force: true)
                     }
                 }
@@ -117,7 +119,16 @@ final class ShieldEventsStore: ObservableObject {
                 } else if changed || !hadLoaded || curHour != prevHour || store.snapshotGeneration != gen {
                     store.rebuildSnapshotAsync(force: true)
                 }
-                if !store.hasLoaded && (list != nil || s != nil) { store.hasLoaded = true }
+                if !store.hasLoaded {
+                    if list != nil || s != nil {
+                        store.hasLoaded = true
+                        store.loadFailed = false
+                    } else {
+                        store.loadFailed = true
+                    }
+                } else if list != nil || s != nil, store.loadFailed {
+                    store.loadFailed = false
+                }
                 store.isRefreshing = false
             }
         }
@@ -177,11 +188,6 @@ struct ShieldTimelineRow: Identifiable, Equatable {
     let pausedSeconds: Int64?
     /// Connections refused while THIS pause was in effect (folded in instead of one row per minute).
     var blockedDuringPause: UInt64 = 0
-
-    var restoreLabel: String? {
-        guard let s = pausedSeconds else { return nil }
-        return "已恢复 · 暂停 \(Self.durationText(s))"
-    }
 
     static func durationText(_ seconds: Int64) -> String {
         let s = max(seconds, 1)
@@ -390,6 +396,7 @@ struct PatrolDigest: Equatable, Sendable {
         }
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let decoder = JSONDecoder()

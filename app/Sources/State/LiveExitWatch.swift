@@ -251,7 +251,7 @@ extension ShieldViewModel {
 
     func beginExitVerification() {
         scheduleRouteAudit()
-        guard autoKillOnBreach, !isSystemAsleep, isPathSatisfied, !spaceTransitionActive,
+        guard !isSystemAsleep, isPathSatisfied, !spaceTransitionActive,
               !MihomoNodeSwitcher.shared.isSwitching else { return }
         let mode = gateStatus?.mode ?? snapshot.defenses.gateModeValue
         let gateOpen = mode == "open"

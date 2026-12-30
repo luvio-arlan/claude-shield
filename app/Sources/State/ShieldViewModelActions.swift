@@ -148,12 +148,7 @@ extension ShieldViewModel {
                 guard currentIP != "无法连通", !currentIP.isEmpty else { return true }
                 return currentIP != last
             }()
-            let purityLow: Bool = {
-                if let p = purityReport {
-                    return p.purity_score < threshold
-                }
-                return currentIP == "无法连通"
-            }()
+            let purityLow = purityReport.map { $0.purity_score < threshold } ?? true
 
             return LaunchGuardContext(
                 currentIP: currentIP,
@@ -413,7 +408,7 @@ extension ShieldViewModel {
                 pfRestoredNote = pfRes.message
             }
             await MainActor.run { SpaceLaunchers.removeAllDockTiles() }
-            SystemURLRouter.restorePreviousDefaultBrowser()
+            await SystemURLRouter.restorePreviousDefaultBrowser()
             let report = RustCoreBridge.runUninstall()
             guard let report, report.ok else {
                 await MainActor.run {
@@ -771,7 +766,7 @@ extension ShieldViewModel {
         Task.detached(priority: .userInitiated) {
             let shouldRestore = !enabled && SystemURLRouter.isDefaultForHTTPS()
             if shouldRestore {
-                SystemURLRouter.restorePreviousDefaultBrowser()
+                await SystemURLRouter.restorePreviousDefaultBrowser()
             }
             let updated = RustCoreBridge.setOAuthTakeover(enabled)
             await MainActor.run {

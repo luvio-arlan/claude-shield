@@ -25,9 +25,17 @@ final class AppUpdateOverlayState: ObservableObject {
 
 struct AppUpdateView: View {
     @ObservedObject var vm: ShieldViewModel
+    @ObservedObject var progressState: UpdateProgressState
     @ObservedObject var overlay = AppUpdateOverlayState.shared
     let palette: ShieldPalette
     let onDismiss: () -> Void
+
+    init(vm: ShieldViewModel, palette: ShieldPalette, onDismiss: @escaping () -> Void) {
+        self.vm = vm
+        self.progressState = vm.updateProgress
+        self.palette = palette
+        self.onDismiss = onDismiss
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var entered = ShieldLocal(false)
@@ -82,7 +90,7 @@ struct AppUpdateView: View {
 
     private var progressValue: Double {
         switch effectivePhase {
-        case .downloading(_, let progress): return max(0.0, min(1.0, progress))
+        case .downloading: return max(0.0, min(1.0, progressState.fraction))
         case .installing, .upToDate: return 1.0
         default: return 0.0
         }
@@ -96,7 +104,7 @@ struct AppUpdateView: View {
     private var progressCaption: String {
         switch effectivePhase {
         case .checking: return "检查版本中…"
-        case .downloading(_, let progress): return "\(Int((max(0.0, min(1.0, progress)) * 100).rounded()))%"
+        case .downloading: return "\(Int((max(0.0, min(1.0, progressState.fraction)) * 100).rounded()))%"
         case .installing, .upToDate: return "100%"
         case .failed: return "已暂停"
         case .available, .idle: return "0%"

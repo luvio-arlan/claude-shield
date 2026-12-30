@@ -41,7 +41,19 @@ enum GuardianArtworkCache {
 
     private static var inFlight: [RequestKey: [(NSImage?) -> Void]] = [:]
     private static var purgeGeneration: UInt64 = 0
-    private nonisolated static let blurContext = CIContext(options: [.useSoftwareRenderer: false])
+    private nonisolated static let blurContextLock = NSLock()
+    private nonisolated(unsafe) static var blurContext: CIContext?
+
+    private nonisolated static func renderBlur(_ image: CIImage, extent: CGRect) -> CGImage? {
+        blurContextLock.lock()
+        let ctx = blurContext ?? {
+            let created = CIContext(options: [.useSoftwareRenderer: true])
+            blurContext = created
+            return created
+        }()
+        blurContextLock.unlock()
+        return ctx.createCGImage(image, from: extent)
+    }
 
     private static func cache(for tier: Tier) -> NSCache<NSNumber, NSImage> {
         switch tier {
@@ -61,17 +73,6 @@ enum GuardianArtworkCache {
 
     static func cachedImage(forLevel level: Int, tier: Tier = .full) -> NSImage? {
         cache(for: tier).object(forKey: NSNumber(value: level))
-    }
-
-    static func image(forLevel level: Int, tier: Tier = .full) -> NSImage? {
-        let key = NSNumber(value: level)
-        if let hit = cache(for: tier).object(forKey: key) { return hit }
-        guard let url = Bundle.main.url(forResource: "scene-\(level)", withExtension: "jpg"),
-              let img = Self.decodeSynchronously(url: url, tier: tier) else {
-            return nil
-        }
-        cache(for: tier).setObject(img, forKey: key, cost: cost(for: tier))
-        return img
     }
 
     static func loadAsync(level: Int, tier: Tier = .full, completion: @escaping @MainActor (NSImage?) -> Void) {
@@ -139,7 +140,7 @@ enum GuardianArtworkCache {
             filter.setValue(clamped, forKey: kCIInputImageKey)
             filter.setValue(10.0, forKey: kCIInputRadiusKey)
             guard let out = filter.outputImage?.cropped(to: ci.extent),
-                  let rendered = blurContext.createCGImage(out, from: ci.extent) else {
+                  let rendered = renderBlur(out, extent: ci.extent) else {
                 return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             }
             return NSImage(cgImage: rendered, size: NSSize(width: rendered.width, height: rendered.height))
@@ -151,6 +152,9 @@ enum GuardianArtworkCache {
         fullCache.removeAllObjects()
         thumbCache.removeAllObjects()
         blurredCache.removeAllObjects()
+        blurContextLock.lock()
+        blurContext = nil
+        blurContextLock.unlock()
     }
 }
 

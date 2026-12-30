@@ -270,6 +270,7 @@ final class ShieldDashboardNavState: ObservableObject {
     @Published var editorMode: SpaceEditorMode?
     @Published var selectedSection: ShieldDashboardSection = .radar
     @Published var isWindowExpanded: Bool = false
+    var isAnyModalOpen: Bool = false
 }
 
 final class ShieldDashboardWindow: NSWindow {
@@ -450,13 +451,16 @@ final class ShieldDashboardWindowController: NSObject, NSWindowDelegate {
         win.onZoomStep = { [weak self] in self?.stepWindowScale(delta: $0) }
         win.onResetDefaultSize = { [weak self] in self?.resetWindowToDefaultSize() }
         win.onQuit = onQuit
-        win.onCloseToMenuBar = { [weak self] in self?.hideToMenuBar(animated: true) }
+        win.onCloseToMenuBar = { [weak self] in
+            guard let self, !self.navState.isAnyModalOpen else { return }
+            self.hideToMenuBar(animated: true)
+        }
         win.onSelectSection = { [weak self] sec in
-            guard let self, self.wizardState?.showOnboarding != true else { return }
+            guard let self, self.wizardState?.showOnboarding != true, !self.navState.isAnyModalOpen else { return }
             withAnimation(ShieldMotion.snappySpring) { self.navState.selectedSection = sec }
         }
         win.onRefreshActive = { [weak self] in
-            guard let self, let vm = self.boundViewModel, self.wizardState?.showOnboarding != true else { return }
+            guard let self, let vm = self.boundViewModel, self.wizardState?.showOnboarding != true, !self.navState.isAnyModalOpen else { return }
             switch self.navState.selectedSection {
             case .radar: vm.refresh(force: true, mode: .full, userInitiated: true)
             case .purity: vm.runFullCheckup()

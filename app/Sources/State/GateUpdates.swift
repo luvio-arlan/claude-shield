@@ -29,14 +29,24 @@ extension LaunchGuardContext {
                              recheck: Bool = false, fetch: () -> PurityReport?) -> PurityReport? {
         guard !currentIP.isEmpty, currentIP != "无法连通" else { return nil }
         let matching = cached?.exit_ip == currentIP ? cached : nil
-        if ignoringWarnings { return matching }
-        if !recheck, let matching {
+        let isFresh: (PurityReport) -> Bool = { report in
             let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-            if let date = formatter.date(from: matching.checked_at), (0..<14_400).contains(-date.timeIntervalSinceNow) {
-                return matching
-            }
+            guard let date = formatter.date(from: report.checked_at) else { return false }
+            return (0..<14_400).contains(-date.timeIntervalSinceNow)
+        }
+        if ignoringWarnings {
+            guard let matching else { return nil }
+            if isFresh(matching) { return matching }
+            // Never let an expired cached report mask newly emerged critical hazards on override launch.
+            guard let fresh = fetch(), fresh.exit_ip == currentIP else { return matching }
+            if matching.dnsStatus == .leaked, !fresh.dnsVerified { return matching }
+            return fresh
+        }
+        if !recheck, let matching, isFresh(matching) {
+            return matching
         }
         // A failed refresh cannot erase a known hazard on this exit.
         guard let fresh = fetch(), fresh.exit_ip == currentIP else { return matching }

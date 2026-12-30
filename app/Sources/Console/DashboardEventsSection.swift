@@ -24,7 +24,22 @@ struct DashboardEventsSection: View {
 
         VStack(alignment: .leading, spacing: 16) {
             if !store.hasLoaded {
-                loadingSkeleton
+                if store.loadFailed {
+                    ShieldCard(palette: palette, padding: 28, radius: 18) {
+                        ShieldEmptyState(
+                            icon: "clock.badge.exclamationmark",
+                            title: "暂时无法读取防护记录",
+                            detail: "读取本地安全核心事件失败，点击重新加载即可重试。",
+                            actionTitle: "重新加载",
+                            actionIcon: "arrow.clockwise",
+                            palette: palette
+                        ) {
+                            store.refreshTimeline()
+                        }
+                    }
+                } else {
+                    loadingSkeleton
+                }
             } else {
                 GuardianHeroBanner(
                     snapshot: snapshot,

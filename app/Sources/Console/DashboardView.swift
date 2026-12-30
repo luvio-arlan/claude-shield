@@ -30,6 +30,14 @@ struct ShieldDashboardView: View {
     @ObservedObject var spaceTransition = SpaceTransition.shared
     @ObservedObject var updateOverlay = AppUpdateOverlayState.shared
 
+    func syncModalShortcutBlock() {
+        nav.isAnyModalOpen = phoneCheckOpen.value
+            || nav.editorMode != nil
+            || purifyingProfile.value != nil
+            || updateOverlay.isPresented
+            || state.showOnboarding
+    }
+
     var isDark: Bool { colorScheme == .dark }
     var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
 
@@ -146,7 +154,13 @@ struct ShieldDashboardView: View {
             .ignoresSafeArea()
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: phoneCheckOpen.value) { _ in syncModalShortcutBlock() }
+        .onChange(of: nav.editorMode != nil) { _ in syncModalShortcutBlock() }
+        .onChange(of: purifyingProfile.value != nil) { _ in syncModalShortcutBlock() }
+        .onChange(of: updateOverlay.isPresented) { _ in syncModalShortcutBlock() }
+        .onChange(of: state.showOnboarding) { _ in syncModalShortcutBlock() }
         .onAppear {
+            syncModalShortcutBlock()
             if state.isFirstRun || state.expectedIP.isEmpty {
                 state.runAutoDetect()
             }

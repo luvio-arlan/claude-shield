@@ -340,8 +340,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 apiWarmMs: isSafe ? snap.api_latency.warm_rtt_ms : nil,
                 apiP95Ms: isSafe ? snap.api_latency.p95_rtt_ms : nil,
                 apiJitterMs: isSafe ? snap.api_latency.jitter_ms : nil,
-                purityScore: isSafe ? purity?.purity_score : nil,
-                purityGrade: isSafe ? purity?.grade : nil,
+                purityScore: isSafe ? viewModel.freshPurity?.purity_score : nil,
+                purityGrade: isSafe ? viewModel.freshPurity?.grade : nil,
                 statusDetail: detail,
                 usageAlertTitle: isSafe ? usageAlertTitle : nil,
                 accessibilitySummary: summary
@@ -418,12 +418,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 ? "已静默暂停 Claude 访问；确认节点后即可恢复"
                 : "\(copy.title)\(observed)，通道已关闭，出口核验通过后恢复"
             let urgent = copy.isDrift || (snap.anyClaudeRunning && !isPaused)
+            let badgeText = viewModel.statusPresentation.badge
             updateStatusButton(
                 state: urgent ? .alert : .loading,
                 text: isPaused ? "已暂停保护" : copy.menuText,
                 baseKey: isPaused ? "paused-gate" : "cut-\(viewModel.gateStatus?.reason ?? "gate")",
                 latencyMs: nil,
-                hover: hoverModel(tone: urgent ? .danger : .warn, badge: isPaused ? "已暂停" : "已断开", showDot: !isPaused, detail: msg, summary: msg)
+                hover: hoverModel(tone: urgent ? .danger : .warn, badge: badgeText, showDot: !isPaused, detail: msg, summary: msg)
             )
             return
         }

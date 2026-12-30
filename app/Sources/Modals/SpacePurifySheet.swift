@@ -365,9 +365,14 @@ struct SpacePurifySheet: View {
                 let vpn = profile.proxy_port == 0
                 let port = vpn ? 0 : SpaceExitMeasurementModel.proxyPort(purify.proxyPortText, excluding: vm.gateStatus?.gate_port)
                 HStack(spacing: 12) {
-                    if vpn { Text("系统 VPN") } else {
-                    Text("本地代理端口")
-                        .font(ShieldType.captionSemibold)
+                    if vpn {
+                        Text("系统 VPN")
+                            .font(ShieldType.captionSemibold)
+                            .foregroundColor(palette.inkPrimary)
+                    } else {
+                        Text("本地代理端口")
+                            .font(ShieldType.captionSemibold)
+                            .foregroundColor(palette.inkPrimary)
                     ShieldTextField(placeholder: "7897", text: $purify.proxyPortText, height: 34, palette: palette)
                         .frame(width: 90)
                         .accessibilityLabel("本地代理端口")

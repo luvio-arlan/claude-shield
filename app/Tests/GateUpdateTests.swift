@@ -32,7 +32,7 @@ import Foundation
         precondition(!drift.allowsLaunch(ignoringWarnings: true) && drift.canAdoptExit)
         precondition(!launch(false, tun: "无法连通").canAdoptExit && !launch(false, region: "XX").canAdoptExit)
         let basePurityJSON: [String: Any] = [
-            "checked_at": "2026-12-26T00:00:00Z", "exit_ip": "192.0.2.2", "expected_ip": "192.0.2.2",
+            "checked_at": "2026-12-26 00:00:00", "exit_ip": "192.0.2.2", "expected_ip": "192.0.2.2",
             "claude_edge_ip": "192.0.2.2", "tun_ip": "192.0.2.2", "dual_channel_match": true, "claude_edge_match": true,
             "country_code": "US", "country": "United States", "region": "CA", "city": "LA", "isp": "ISP", "asn": "AS1",
             "ip_type": "Residential", "is_residential": true, "is_hosting": false, "is_proxy_or_vpn": false,
@@ -59,6 +59,19 @@ import Foundation
         let updated = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: stale,
             ignoringWarnings: false) { knownRisk }
         precondition(updated?.dns_leak == true, "Expired scores must not hide new critical findings")
+        let overrideUpdated = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: stale,
+            ignoringWarnings: true) { knownRisk }
+        precondition(overrideUpdated?.dns_leak == true, "Ignoring advisory warnings must still refresh expired scores to catch new critical findings")
+        let nowFmt = DateFormatter()
+        nowFmt.calendar = Calendar(identifier: .gregorian)
+        nowFmt.locale = Locale(identifier: "en_US_POSIX")
+        nowFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let freshCached = try purityWith(["checked_at": nowFmt.string(from: Date()), "purity_score": 92])
+        var freshFetches = 0
+        let reused = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: freshCached,
+            ignoringWarnings: false, recheck: false) { freshFetches += 1; return nil }
+        precondition(reused?.purity_score == 92 && freshFetches == 0, "Fresh matching cached purity must be reused without refetch")
+        precondition(warning.badgeText == "纯净度未完成校验", "Missing purity report must surface unverified warning copy")
         for fresh in [nil, other, resolved] as [PurityReport?] {
             let result = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: knownRisk,
                 ignoringWarnings: false, recheck: true) { fresh }

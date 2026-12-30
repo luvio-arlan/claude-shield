@@ -1,4 +1,5 @@
 import Cocoa
+import os
 
 enum SystemURLRouter {
     static let shieldBundleID = "com.local.claude.shield"
@@ -196,15 +197,30 @@ enum SystemURLRouter {
         }
     }
 
-    static func restorePreviousDefaultBrowser() {
+    static func restorePreviousDefaultBrowser() async {
         guard let target = resolveDailyBrowserURL() else { return }
-        let sem = DispatchSemaphore(value: 0)
-        NSWorkspace.shared.setDefaultApplication(at: target, toOpenURLsWithScheme: "http") { _ in
-            NSWorkspace.shared.setDefaultApplication(at: target, toOpenURLsWithScheme: "https") { _ in
-                sem.signal()
+        guard isDefaultForHTTPS() else { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let done = OSAllocatedUnfairLock(initialState: false)
+            let finish: @Sendable () -> Void = {
+                let first = done.withLock { flag -> Bool in
+                    if flag { return false }
+                    flag = true
+                    return true
+                }
+                if first { cont.resume() }
+            }
+            DispatchQueue.main.async {
+                NSApp.activate(ignoringOtherApps: true)
+                // macOS 13+ updates both http and https from a single "http" confirmation sheet.
+                NSWorkspace.shared.setDefaultApplication(at: target, toOpenURLsWithScheme: "http") { _ in
+                    finish()
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15.0) {
+                finish()
             }
         }
-        _ = sem.wait(timeout: .now() + 2.0)
     }
 
     static func isHTTPURL(_ url: URL) -> Bool {

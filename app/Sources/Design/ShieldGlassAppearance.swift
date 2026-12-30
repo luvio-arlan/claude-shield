@@ -445,7 +445,7 @@ struct ShieldGlassSettingsCard: View {
                     .fill(palette.dividerColor)
                     .frame(width: 1, height: 16)
 
-                Text("192.220.61.94 · Los Angeles")
+                Text("192.0.2.1 · Los Angeles")
                     .font(ShieldType.monoCaption)
                     .foregroundColor(palette.labelColor)
                     .lineLimit(1)

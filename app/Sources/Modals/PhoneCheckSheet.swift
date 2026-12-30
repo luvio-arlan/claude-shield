@@ -14,7 +14,7 @@ final class PhoneCheckModel: ObservableObject {
     private var generation: UInt64 = 0
     private var isClosed = false
     private var isPolling = false
-    private nonisolated static let qrContext = CIContext(options: [.useSoftwareRenderer: false])
+    private nonisolated static let qrContext = CIContext(options: [.useSoftwareRenderer: true])
 
     func start() {
         isClosed = false
@@ -67,12 +67,6 @@ final class PhoneCheckModel: ObservableObject {
         isStarting = false
         isPolling = false
         CoreWorkerClient.shared.stopPhoneCheck()
-    }
-
-    /// Show a given state without starting a server (visual checks of each phase).
-    func seed(_ s: PhoneCheckSessionModel, now: Date = Date()) {
-        self.now = now
-        apply(s, prebuiltQR: nil)
     }
 
     /// Seconds left, from the absolute expiry so the countdown stays smooth between polls.

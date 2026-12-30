@@ -128,19 +128,21 @@ extension ShieldViewModel {
             onStatusChange?(result, purity)
         }
 
-        // Always neutralize unprotected processes immediately (they bypass the 0ms gate).
-        if result.desktopUnprotected {
-            emergencyKillClaude(
-                includeCLI: false,
-                reason: "已关闭未通过代理或网络保护核验的 Claude 桌面版进程。",
-                auditedDesktop: result.defenses.desktop_pid
-            )
-        }
-        if result.hasUnprotectedCLI {
-            killUnprotectedCLI(
-                pids: result.defenses.unprotected_cli_pids,
-                details: result.defenses.unprotectedCLIDetails
-            )
+        // Always neutralize unprotected processes immediately when auto-kill is enabled.
+        if autoKillOnBreach {
+            if result.desktopUnprotected {
+                emergencyKillClaude(
+                    includeCLI: false,
+                    reason: "已关闭未通过代理或网络保护核验的 Claude 桌面版进程。",
+                    auditedDesktop: result.defenses.desktop_pid
+                )
+            }
+            if result.hasUnprotectedCLI {
+                killUnprotectedCLI(
+                    pids: result.defenses.unprotected_cli_pids,
+                    details: result.defenses.unprotectedCLIDetails
+                )
+            }
         }
 
         let gateActive = result.defenses.isGateRunning
@@ -182,7 +184,7 @@ extension ShieldViewModel {
                 return
             }
 
-            if result.anyClaudeRunning {
+            if autoKillOnBreach && result.anyClaudeRunning {
                 let key = "breach:\(result.regionBanned ? "region" : "drift"):\(result.proxy.ip):\(result.tun.ip)"
                 let notifyReason = shouldEmitBreachNotification(key: key)
                     ? (gateActive
@@ -226,7 +228,7 @@ extension ShieldViewModel {
                         hasNotifiedCurrentOutageToast = true
                         controlGateDaemon(action: "trip_if_open", reason: "upstream_down", toast: toastText)
                     }
-                } else if result.anyClaudeRunning {
+                } else if autoKillOnBreach && result.anyClaudeRunning {
                     let key = "offline:nogate"
                     let notifyReason = shouldEmitBreachNotification(key: key)
                         ? "代理或全局通道连续中断，已自动关闭所有 Claude 桌面版与终端进程，防止真实 IP 泄露"
@@ -311,13 +313,14 @@ extension ShieldViewModel {
     /// Adaptive local IPC monitor cadence: 1.5s only while paused and actively waiting to recover
     /// (near-0% CPU local Unix socket digest check), immediately dropping back to 6s / 20s once safe or idle.
     func syncMihomoMonitorCadence() {
+        let isVPNMode = snapshot.proxy_port == 0
         mihomoMonitor.setRouteContext(
-            boundGroup: profileStore?.activeProfile?.mihomo_group,
-            activeTraffic: snapshot.anyClaudeRunning || isUIVisible
+            boundGroup: isVPNMode ? nil : profileStore?.activeProfile?.mihomo_group,
+            activeTraffic: !isVPNMode && (snapshot.anyClaudeRunning || isUIVisible)
         )
-        let idle = !isUIVisible && !snapshot.anyClaudeRunning && snapshot.isSafe
+        let idle = isVPNMode || (!isUIVisible && !snapshot.anyClaudeRunning && snapshot.isSafe)
         let lowPower = isLowPowerMode || isScreenOff || idle
-        let waitingRecovery = !snapshot.isSafe && isPathSatisfied && !isSystemAsleep && !lowPower && (isUIVisible || persistentUnsafeTicks < 3)
+        let waitingRecovery = !isVPNMode && !snapshot.isSafe && isPathSatisfied && !isSystemAsleep && !lowPower && (isUIVisible || persistentUnsafeTicks < 3)
         mihomoMonitor.setLowPowerMode(lowPower)
         mihomoMonitor.setWaitingForRecovery(waitingRecovery)
     }

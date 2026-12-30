@@ -284,7 +284,8 @@ enum RustCoreBridge {
             return (false, "未找到应用内置的防护组件，请从「应用程序」文件夹重新打开 Claude Shield")
         }
         let sub = enable ? "enable" : "reset"
-        var argv = ["-", bin, sub]
+        let teamID = GitHubUpdater.currentAppTeamID() ?? ""
+        var argv = ["-", bin, sub, teamID]
         if enable, let p = proxyPort, (1...65535).contains(p) {
             argv.append(String(p))
         }
@@ -292,10 +293,11 @@ enum RustCoreBridge {
         on run argv
           set binPath to item 1 of argv
           set subCmd to item 2 of argv
-          set helperScript to "set -euo pipefail; STAGE=$(/usr/bin/mktemp -d /var/run/claude-shield-pf.XXXXXXXX); trap '/bin/rm -rf \"$STAGE\"' EXIT; /bin/chmod 700 \"$STAGE\"; /bin/cp -p \"$1\" \"$STAGE/core\"; /usr/sbin/chown root:wheel \"$STAGE/core\"; /bin/chmod 700 \"$STAGE/core\"; /usr/bin/codesign --verify --strict \"$STAGE/core\" >/dev/null 2>&1; shift; \"$STAGE/core\" pf-guard \"$@\""
-          set cmd to "/bin/bash -c " & quoted form of helperScript & " -- " & quoted form of binPath & " " & quoted form of subCmd
-          if (count of argv) >= 3 then
-            set cmd to cmd & " --port " & quoted form of (item 3 of argv)
+          set teamID to item 3 of argv
+          set helperScript to "set -euo pipefail; STAGE=$(/usr/bin/mktemp -d /var/run/claude-shield-pf.XXXXXXXX); trap '/bin/rm -rf \"$STAGE\"' EXIT; /bin/chmod 700 \"$STAGE\"; /bin/cp -p \"$1\" \"$STAGE/core\"; /usr/sbin/chown root:wheel \"$STAGE/core\"; /bin/chmod 700 \"$STAGE/core\"; TEAM=\"$2\"; if [ -n \"$TEAM\" ]; then /usr/bin/codesign --verify --strict -R \"anchor apple generic and identifier \\\"com.local.claude.shield.core\\\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \\\"$TEAM\\\"\" \"$STAGE/core\" >/dev/null 2>&1; else /usr/bin/codesign --verify --strict \"$STAGE/core\" >/dev/null 2>&1; fi; shift 2; \"$STAGE/core\" pf-guard \"$@\""
+          set cmd to "/bin/bash -c " & quoted form of helperScript & " -- " & quoted form of binPath & " " & quoted form of teamID & " " & quoted form of subCmd
+          if (count of argv) >= 4 then
+            set cmd to cmd & " --port " & quoted form of (item 4 of argv)
           end if
           do shell script cmd with administrator privileges
         end run

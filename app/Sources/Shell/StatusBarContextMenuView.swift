@@ -30,7 +30,7 @@ struct StatusBarContextMenuView: View {
     }
 
     private var bestLatencyMs: Int? {
-        vm.snapshot.api_latency.warm_rtt_ms
+        vm.showsSafe ? vm.snapshot.api_latency.warm_rtt_ms : nil
     }
 
     private var activeSpace: IdentityProfileModel? {
@@ -38,13 +38,7 @@ struct StatusBarContextMenuView: View {
         return store.activeProfile
     }
 
-    private var displayPurity: PurityReport? {
-        guard let p = vm.purity,
-              !vm.snapshot.expected_ip.isEmpty,
-              vm.snapshot.expected_ip != "检测中...",
-              p.exit_ip == vm.snapshot.expected_ip else { return nil }
-        return p
-    }
+    private var displayPurity: PurityReport? { vm.freshPurity }
 
     private func purityTint(_ score: Int) -> Color {
         ShieldMetricsStyle.purityColor(score, safe: palette.safeGreen, warn: palette.warnAmber, danger: palette.dangerRed)
@@ -169,31 +163,42 @@ struct StatusBarContextMenuView: View {
         )
     }
 
+    @ViewBuilder
     private var updateMenuRow: some View {
+        switch vm.updatePhase {
+        case .downloading:
+            StatusBarDownloadMenuRow(progressState: vm.updateProgress, palette: palette)
+        default:
+            updateNonDownloadingRow
+        }
+    }
+
+    private var updateNonDownloadingRow: some View {
         let icon: String
         let title: String
         let tint: Color
         var badge: StatusBarMenuBadge? = nil
         var isLoading = false
-        var downloadProgress: Double? = nil
         let action: () -> Void
 
         switch vm.updatePhase {
         case .checking:
             icon = "arrow.down.circle"; title = "正在检查更新…"; tint = palette.titaniumAccent; isLoading = true; action = {}
-        case .downloading(_, let progress):
-            icon = "arrow.down.circle"; title = "正在下载更新… \(Int(progress * 100))%"; tint = palette.titaniumAccent
-            isLoading = true; downloadProgress = progress; action = {}
         case .installing(_, let stage):
             icon = "arrow.down.circle"; title = stage; tint = palette.titaniumAccent; isLoading = true; action = {}
         default:
             if let info = vm.availableUpdate {
-                icon = "arrow.down.circle.fill"; title = "立即更新"; tint = palette.safeGreen
+                let canInApp = info.zipDownloadURL != nil
+                icon = "arrow.down.circle.fill"; title = canInApp ? "立即更新" : "前往下载更新"; tint = palette.safeGreen
                 badge = StatusBarMenuBadge(text: info.tagName, color: palette.safeGreen, showDot: true)
                 action = {
                     runAfterClose {
-                        vm.openDashboard(section: .settings, isFirstRun: false)
-                        vm.performUpdate(info)
+                        if canInApp {
+                            vm.openDashboard(section: .settings, isFirstRun: false)
+                            vm.performUpdate(info)
+                        } else {
+                            vm.openReleasePage(info.htmlURL)
+                        }
                     }
                 }
             } else if case .upToDate = vm.updatePhase {
@@ -210,15 +215,8 @@ struct StatusBarContextMenuView: View {
             }
         }
 
-        return VStack(spacing: 4) {
-            StatusBarMenuRow(icon: icon, title: title, tint: tint, badge: badge, isLoading: isLoading, isDisabled: isLoading, palette: palette, action: action)
-            if let progress = downloadProgress {
-                ShieldMeterBar(value: progress, tint: palette.titaniumAccent, palette: palette, height: 3.5)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 3)
-            }
-        }
-        .animation(reduceMotion ? nil : ShieldMotion.decelEase, value: vm.updatePhase)
+        return StatusBarMenuRow(icon: icon, title: title, tint: tint, badge: badge, isLoading: isLoading, isDisabled: isLoading, palette: palette, action: action)
+            .animation(reduceMotion ? nil : ShieldMotion.decelEase, value: vm.updatePhase)
     }
 
     private var statusHeaderCard: some View {
@@ -374,6 +372,28 @@ struct StatusBarContextMenuView: View {
         .background(Capsule().fill(color.opacity(isDark ? 0.16 : 0.10)))
         .lineLimit(1)
         .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+private struct StatusBarDownloadMenuRow: View {
+    @ObservedObject var progressState: UpdateProgressState
+    let palette: ShieldPalette
+
+    var body: some View {
+        VStack(spacing: 4) {
+            StatusBarMenuRow(
+                icon: "arrow.down.circle",
+                title: "正在下载更新… \(Int((progressState.fraction * 100).rounded()))%",
+                tint: palette.titaniumAccent,
+                isLoading: true,
+                isDisabled: true,
+                palette: palette,
+                action: {}
+            )
+            ShieldMeterBar(value: progressState.fraction, tint: palette.titaniumAccent, palette: palette, height: 3.5)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 3)
+        }
     }
 }
 

@@ -12,7 +12,7 @@ extension ShieldPopoverView {
             tunnelCard(
                 title: vm.snapshot.proxy_port == 0 ? "系统 VPN 出口" : "代理出口 · \(String(vm.snapshot.proxy_port))",
                 ip: vm.snapshot.proxy.ip,
-                subtitle: proxyColo.map { "机房 \($0)\(proxyLoc)" },
+                subtitle: proxyColo.map { "机房 \($0)\(proxyLoc)" } ?? vm.snapshot.proxy.statusHint("检查端口"),
                 latency: vm.snapshot.proxy.latency_ms,
                 ok: vm.snapshot.proxyOK,
                 icon: "arrow.triangle.branch"
@@ -20,7 +20,7 @@ extension ShieldPopoverView {
             tunnelCard(
                 title: "系统全局出口",
                 ip: vm.snapshot.tun.ip,
-                subtitle: vm.snapshot.tun.colo.flatMap { $0.isEmpty ? nil : "机房 \($0)\(tunLoc)" },
+                subtitle: vm.snapshot.tun.colo.flatMap { $0.isEmpty ? nil : "机房 \($0)\(tunLoc)" } ?? vm.snapshot.tun.statusHint("检查全局通道"),
                 latency: vm.snapshot.tun.latency_ms,
                 ok: vm.snapshot.tunOK,
                 icon: "shield.lefthalf.filled"
@@ -237,6 +237,22 @@ extension ShieldPopoverView {
         VStack(spacing: 8) {
             if let p = vm.purity {
                 let pc = purityColor(p.purity_score)
+                if !vm.snapshot.expected_ip.isEmpty, vm.snapshot.expected_ip != "检测中...", p.exit_ip != vm.snapshot.expected_ip {
+                    HStack(spacing: 6) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(warnAmber)
+                        Text("此报告对应旧出口 \(p.exit_ip)，与当前绑定出口不一致")
+                            .font(ShieldType.caption2Medium)
+                            .foregroundColor(warnAmber)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.amberBannerBg))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.7))
+                }
                 HStack(spacing: 12) {
                     ZStack {
                         Circle()

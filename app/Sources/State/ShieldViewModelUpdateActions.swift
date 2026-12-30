@@ -3,19 +3,24 @@ import SwiftUI
 
 // MARK: - ShieldViewModel Update Actions & Mainstream Auto-Check Cadence
 
+@MainActor
+final class UpdateProgressState: ObservableObject {
+    @Published var fraction: Double = 0
+}
+
 final class UpdateScheduleState {
     var upToDateResetTask: Task<Void, Never>?
     var deferredCheckTask: Task<Void, Never>?
+    var activeUpdateTask: Task<Void, Never>?
     var lastAttemptAt: Date = .distantPast
     var isSilentCheckInFlight: Bool = false
     var updateOpID: UInt64 = 0
     var lastAttemptedUpdate: AppUpdateInfo?
 
     func cancelAll() {
-        upToDateResetTask?.cancel()
-        upToDateResetTask = nil
-        deferredCheckTask?.cancel()
-        deferredCheckTask = nil
+        upToDateResetTask?.cancel(); upToDateResetTask = nil
+        deferredCheckTask?.cancel(); deferredCheckTask = nil
+        activeUpdateTask?.cancel(); activeUpdateTask = nil
     }
 }
 
@@ -161,13 +166,15 @@ extension ShieldViewModel {
     func performUpdate(_ info: AppUpdateInfo) {
         guard !updatePhase.isBusy else { return }
         updateScheduler.upToDateResetTask?.cancel()
+        updateScheduler.activeUpdateTask?.cancel()
         updateScheduler.lastAttemptedUpdate = info
         updateScheduler.updateOpID &+= 1
         let opID = updateScheduler.updateOpID
         let proxyPort = snapshot.proxy_port
+        updateProgress.fraction = 0.0
         updatePhase = .downloading(info, 0.0)
         AppUpdateOverlayState.shared.present()
-        Task.detached(priority: .userInitiated) {
+        updateScheduler.activeUpdateTask = Task.detached(priority: .userInitiated) {
             let resolved: AppUpdateInfo
             do {
                 guard let latest = try await GitHubUpdater.checkLatestRelease(proxyPort: proxyPort) else {
@@ -189,6 +196,7 @@ extension ShieldViewModel {
                     if latest.version != info.version {
                         self.dismissedUpdateVersion = nil
                     }
+                    self.updateProgress.fraction = 0.0
                     self.updatePhase = .downloading(latest, 0.0)
                 }
             } catch {
@@ -213,19 +221,16 @@ extension ShieldViewModel {
                     onProgress: { progress in
                         Task { @MainActor in
                             guard opID == self.updateScheduler.updateOpID else { return }
-                            switch self.updatePhase {
-                            case .downloading:
-                                self.updatePhase = .downloading(resolved, progress)
-                            case .installing where progress == 0:
+                            self.updateProgress.fraction = progress
+                            if case .installing = self.updatePhase, progress == 0 {
                                 self.updatePhase = .downloading(resolved, 0)
-                            default:
-                                break
                             }
                         }
                     },
                     onStage: { stage in
                         Task { @MainActor in
                             guard opID == self.updateScheduler.updateOpID else { return }
+                            self.updateProgress.fraction = 1.0
                             self.updatePhase = .installing(resolved, stage)
                         }
                     }
@@ -233,6 +238,11 @@ extension ShieldViewModel {
                 await MainActor.run {
                     guard opID == self.updateScheduler.updateOpID else { return }
                     NSApp.terminate(nil)
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    guard opID == self.updateScheduler.updateOpID else { return }
+                    self.updatePhase = .available(resolved)
                 }
             } catch {
                 await MainActor.run {

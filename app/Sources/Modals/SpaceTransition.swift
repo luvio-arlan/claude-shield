@@ -73,8 +73,8 @@ final class SpaceTransition: ObservableObject {
 
     func enter(id: String, then: Then = .none) {
         guard !isBusy, !isMeasuring, !isFetchingProfiles, !isAwaitingRecovery, let vm else { return }
-        if vm.isCheckingLaunch {
-            vm.showToast("正在核验并启动桌面版，请完成后再切换空间。")
+        if vm.isCheckingLaunch || vm.isMutatingProfile || vm.spaceTransitionActive {
+            vm.showToast("当前空间或网络操作尚未完成，请稍后再切换空间。")
             return
         }
         if let recovery = recoveryTask {
@@ -320,6 +320,7 @@ final class SpaceTransition: ObservableObject {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
+        panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let useNativeGlass = ShieldGlassPanelHost.supportsNativePanelGlass
@@ -425,6 +426,7 @@ struct SpaceTransitionHUD: View {
                         transition.openSettings()
                     }
                     ShieldPrimaryButton(title: "知道了", icon: nil, isLoading: false, height: 30, palette: palette) { transition.dismiss() }
+                        .keyboardShortcut(.cancelAction)
                 }
             }
         }

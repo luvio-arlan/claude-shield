@@ -13,12 +13,20 @@ enum SpaceLaunchers {
             .appendingPathComponent("Claude Shield 空间", isDirectory: true)
     }
 
+    private static let legacyCleanupDoneKey = "didCleanupLegacySpaceLaunchers_v11"
+
     static func cleanupLegacyLaunchers() {
         let dir = folder
+        if UserDefaults.standard.bool(forKey: legacyCleanupDoneKey), !FileManager.default.fileExists(atPath: dir.path) {
+            return
+        }
         cleanupQueue.async {
             removeDockTilesSync(under: dir)
             let fm = FileManager.default
-            guard fm.fileExists(atPath: dir.path) else { return }
+            if !fm.fileExists(atPath: dir.path) {
+                UserDefaults.standard.set(true, forKey: legacyCleanupDoneKey)
+                return
+            }
             let entries = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
             for url in entries where url.pathExtension == "app" {
                 let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))
@@ -39,6 +47,9 @@ enum SpaceLaunchers {
                 if (try? fm.removeItem(at: dir)) != nil {
                     NSWorkspace.shared.noteFileSystemChanged(dir.path)
                 }
+            }
+            if !fm.fileExists(atPath: dir.path) {
+                UserDefaults.standard.set(true, forKey: legacyCleanupDoneKey)
             }
         }
     }

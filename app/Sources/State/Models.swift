@@ -433,9 +433,9 @@ struct LaunchGuardContext: Sendable {
     var badgeText: String {
         if gateOK && isCritical { return "发现高危项" }
         if !gateOK { return "出口通道异常" }
-        if ipChangedFromLast && purityBelowThreshold { return "IP 变更 · 低纯净度" }
+        if ipChangedFromLast && purityBelowThreshold { return purity == nil ? "IP 变更 · 未检纯净度" : "IP 变更 · 低纯净度" }
         if ipChangedFromLast { return "出口 IP 变更" }
-        return "纯净度低于安全线"
+        return purity == nil ? "纯净度未完成校验" : "纯净度低于安全线"
     }
 
     var headline: String {
@@ -447,6 +447,11 @@ struct LaunchGuardContext: Sendable {
             return gateError ?? "出口 IP 与白名单或双通道不一致，直接启动可能触发风控。"
         }
         if let criticalReason { return "\(criticalReason)。请检查网络设置后重新检测。" }
+        if purity == nil && purityBelowThreshold {
+            return ipChangedFromLast
+                ? "检测到出口 IP 与上次启动不一致，且未能完成纯净度检测，建议重新检测确认无泄露后再启动。"
+                : "未能完成当前出口 IP 纯净度检测，建议重新检测确认无 DNS / IPv6 泄露后再启动。"
+        }
         if ipChangedFromLast && purityBelowThreshold {
             return "检测到出口 IP 与上次启动不一致，且当前纯净度低于 \(threshold) 分安全线。"
         }

@@ -305,7 +305,8 @@ struct ShieldSwitch: View {
             .contentShape(Capsule())
         }
         .buttonStyle(ShieldTonalPressStyle(pressedBrightness: -0.03))
-        .accessibilityLabel(isOn ? "已开启" : "已关闭")
+        .accessibilityValue(isOn ? "已开启" : "已关闭")
+        .accessibilityAddTraits(.isButton)
     }
 }
 

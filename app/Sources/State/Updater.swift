@@ -219,7 +219,7 @@ enum GitHubUpdater {
             || host == "github-releases.githubusercontent.com"
     }
 
-    private static func currentAppTeamID() -> String? {
+    static func currentAppTeamID() -> String? {
         var code: SecCode?
         guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess, let code else { return nil }
         var staticCode: SecStaticCode?
@@ -233,15 +233,25 @@ enum GitHubUpdater {
     }
 
     private static func hasEscapingSymlink(in root: URL) -> Bool {
+        let fm = FileManager.default
         let rootResolved = root.resolvingSymlinksInPath().standardizedFileURL.path
         let prefix = rootResolved.hasSuffix("/") ? rootResolved : rootResolved + "/"
-        guard let enumerator = FileManager.default.enumerator(
+        guard let enumerator = fm.enumerator(
             at: root, includingPropertiesForKeys: [.isSymbolicLinkKey], options: []
         ) else { return true }
         for case let entry as URL in enumerator {
             guard (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true else { continue }
             let target = entry.resolvingSymlinksInPath().standardizedFileURL.path
             if target != rootResolved && !target.hasPrefix(prefix) { return true }
+            guard let rawDest = try? fm.destinationOfSymbolicLink(atPath: entry.path) else { return true }
+            let lexical: String
+            if rawDest.hasPrefix("/") {
+                lexical = URL(fileURLWithPath: rawDest).standardizedFileURL.path
+            } else {
+                let parentResolved = entry.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+                lexical = parentResolved.appendingPathComponent(rawDest).standardizedFileURL.path
+            }
+            if lexical != rootResolved && !lexical.hasPrefix(prefix) { return true }
         }
         return false
     }

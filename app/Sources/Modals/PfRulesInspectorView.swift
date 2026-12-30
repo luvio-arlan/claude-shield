@@ -41,7 +41,9 @@ struct PfRulesInspectorView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(palette.cardBorder, lineWidth: 0.75)
         )
-        .onAppear { cachedSnap.value = PfRulesParser.parse(status) }
+        .onAppear {
+            if cachedSnap.value == nil { cachedSnap.value = PfRulesParser.parse(status) }
+        }
         .onChange(of: status.loaded_rules) { _ in
             cachedSnap.value = PfRulesParser.parse(status)
         }

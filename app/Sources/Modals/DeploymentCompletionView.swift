@@ -12,6 +12,8 @@ struct DeploymentCompletionView: View {
     let pfActive: Bool?
     let pfRuleCount: Int
     let pfMessage: String?
+    var gateRunning: Bool = true
+    var aegisReady: Bool = true
     var desktopInstalled: Bool = true
     var urlRouterActive: Bool? = nil
     var onAuthorizeURLRouter: (() -> Void)? = nil
@@ -85,11 +87,11 @@ struct DeploymentCompletionView: View {
                     .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(palette.recessedTray))
                     .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
 
-                    // Live Verification Strip
+                    // Live Verification Strip (rounded pill grid — never clips narrow viewports)
                     if let pfActive {
-                        HStack(spacing: 16) {
-                            ShieldStatusLine(tone: .good, text: "断线自动保护", palette: palette)
-                            ShieldStatusLine(tone: .good, text: "Aegis 浏览器就绪", palette: palette)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 10)], alignment: .leading, spacing: 8) {
+                            ShieldStatusLine(tone: gateRunning ? .good : .warn, text: gateRunning ? "断线自动保护" : "保护闸门待启动", palette: palette)
+                            ShieldStatusLine(tone: aegisReady ? .good : .warn, text: aegisReady ? "Aegis 浏览器就绪" : "Aegis 待同步", palette: palette)
                             if let urlRouterActive {
                                 ShieldStatusLine(
                                     tone: urlRouterActive ? .good : .warn,
@@ -103,10 +105,10 @@ struct DeploymentCompletionView: View {
                                 palette: palette
                             )
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(Capsule().fill(palette.recessedTray))
-                        .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 0.75))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.recessedTray))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardBorder, lineWidth: 0.75))
 
                         if urlRouterActive == false, let onAuthorizeURLRouter {
                             HStack(alignment: .center, spacing: 12) {

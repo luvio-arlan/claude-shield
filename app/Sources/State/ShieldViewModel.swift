@@ -60,7 +60,7 @@ final class ShieldViewModel: ObservableObject {
     @Published var networkPhase: NetworkTransitionPhase = .steady
     @Published var isRetryingTransientProbe: Bool = false
     @Published var mihomoProxyState: MihomoProxyState = .unknown
-    @Published var isSystemURLRouterActive: Bool = SystemURLRouter.isDefaultForHTTPS()
+    @Published var isSystemURLRouterActive: Bool = false
     @Published var patrolPermission: PatrolPermissionStatus = .checking
     @Published var isCheckingPatrolPermission: Bool = false
     @Published var isRequestingPatrolNotification: Bool = false
@@ -82,6 +82,7 @@ final class ShieldViewModel: ObservableObject {
     @Published var toastMessage: String?
     @Published var updatePhase: AppUpdatePhase = .idle
     @Published var lastUpdateCheckAt: Date?
+    let updateProgress = UpdateProgressState()
     let updateScheduler = UpdateScheduleState()
     @Published private(set) var isPopoverVisible: Bool = false
     @Published private(set) var isDashboardVisible: Bool = false
@@ -112,7 +113,9 @@ final class ShieldViewModel: ObservableObject {
     private var lastHadUtun: Bool = false
     private var workspaceObservers: [NSObjectProtocol] = []
     private var powerObserver: NSObjectProtocol?
-    private var vnodeWatchers: [VnodeWatcher] = []
+    private var appsWatcher: VnodeWatcher?
+    private var configWatcher: VnodeWatcher?
+    private var claudeDirWatcher: VnodeWatcher?
     let mihomoMonitor = MihomoEventMonitor()
     private var lastPathSignature: String?
     private var lastConfigFilesStamp: String?
@@ -174,7 +177,7 @@ final class ShieldViewModel: ObservableObject {
         deferredPurityCheckTask?.cancel(); routeAuditTask?.cancel(); hideOriginalRetryTask?.cancel()
         toastDismissTask?.cancel(); pathMonitor?.cancel()
         routeWatcher.stop(); mihomoMonitor.stop()
-        for w in vnodeWatchers { w.stop() }
+        appsWatcher?.stop(); configWatcher?.stop(); claudeDirWatcher?.stop()
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         if let pObs = powerObserver { NotificationCenter.default.removeObserver(pObs) }
     }
@@ -409,10 +412,11 @@ final class ShieldViewModel: ObservableObject {
         }
 
         // Kernel kqueue VNODE watchers (0% idle CPU, Apple Silicon E-Core queue)
-        for w in vnodeWatchers { w.stop() }
-        vnodeWatchers.removeAll()
+        appsWatcher?.stop(); appsWatcher = nil
+        configWatcher?.stop(); configWatcher = nil
+        claudeDirWatcher?.stop(); claudeDirWatcher = nil
         configWatcherArmed = false; claudeDirWatcherArmed = false
-        let appsWatcher = VnodeWatcher(path: "/Applications", debounceInterval: 2.0) { [weak self] in
+        let aw = VnodeWatcher(path: "/Applications", debounceInterval: 2.0) { [weak self] in
             Task { @MainActor in
                 guard let self = self, !self.isSystemAsleep else { return }
                 if FileManager.default.fileExists(atPath: "/Applications/Claude.app") {
@@ -421,8 +425,9 @@ final class ShieldViewModel: ObservableObject {
                 }
             }
         }
-        if appsWatcher.start() { vnodeWatchers.append(appsWatcher) }
+        if aw.start() { appsWatcher = aw }
         ensureConfigWatchers()
+        refreshSystemURLRouterStatus()
 
         mihomoMonitor.start(
             onInfoUpdated: { [weak self] state in Task { @MainActor in self?.updateMihomoProxyState(state) } },
@@ -437,9 +442,14 @@ final class ShieldViewModel: ObservableObject {
         let homePath = FileManager.default.homeDirectoryForCurrentUser.path
         let configDir = "\(homePath)/.config/claude-guard"
         if !configWatcherArmed && FileManager.default.fileExists(atPath: configDir) {
+            configWatcher?.stop(); configWatcher = nil
             self.lastConfigFilesStamp = Self.captureConfigFilesStamp(configDir: configDir)
             let cfgWatcher = VnodeWatcher(path: configDir, debounceInterval: 0.50, onExhausted: { [weak self] in
-                Task { @MainActor in self?.configWatcherArmed = false }
+                Task { @MainActor in
+                    self?.configWatcher?.stop()
+                    self?.configWatcher = nil
+                    self?.configWatcherArmed = false
+                }
             }) { [weak self] in
                 let newStamp = Self.captureConfigFilesStamp(configDir: configDir)
                 let deliveredPatrol = PatrolPermissionMonitor.deliverPendingPatrolNotificationIfAny()
@@ -451,19 +461,24 @@ final class ShieldViewModel: ObservableObject {
                     self.refresh(force: true, mode: .light, resetPool: true)
                 }
             }
-            if cfgWatcher.start() { vnodeWatchers.append(cfgWatcher); configWatcherArmed = true }
+            if cfgWatcher.start() { configWatcher = cfgWatcher; configWatcherArmed = true }
         }
         let claudeDir = "\(homePath)/.claude"
         if !claudeDirWatcherArmed && FileManager.default.fileExists(atPath: claudeDir) {
+            claudeDirWatcher?.stop(); claudeDirWatcher = nil
             let settingsWatcher = VnodeWatcher(path: claudeDir, debounceInterval: 0.50, onExhausted: { [weak self] in
-                Task { @MainActor in self?.claudeDirWatcherArmed = false }
+                Task { @MainActor in
+                    self?.claudeDirWatcher?.stop()
+                    self?.claudeDirWatcher = nil
+                    self?.claudeDirWatcherArmed = false
+                }
             }) { [weak self] in
                 Task { @MainActor in
                     guard let self = self, !self.isSystemAsleep else { return }
                     self.auditDefensesImmediately()
                 }
             }
-            if settingsWatcher.start() { vnodeWatchers.append(settingsWatcher); claudeDirWatcherArmed = true }
+            if settingsWatcher.start() { claudeDirWatcher = settingsWatcher; claudeDirWatcherArmed = true }
         }
     }
 
@@ -595,11 +610,7 @@ final class ShieldViewModel: ObservableObject {
         if spaceTransitionActive { return }
         if MihomoNodeSwitcher.shared.isSwitching { return }
 
-        if self.autoKillOnBreach {
-            self.handleUnsafeTelemetry(result)
-        } else if self.isRetryingTransientProbe {
-            self.isRetryingTransientProbe = false
-        }
+        self.handleUnsafeTelemetry(result)
         self.onStatusChange?(result, self.purity)
         self.rescheduleTimer()
     }

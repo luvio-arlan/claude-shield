@@ -69,8 +69,8 @@ extension ShieldDashboardView {
                             if vm.updatePhase.isBusy {
                                 Group {
                                     switch vm.updatePhase {
-                                    case .downloading(_, let p):
-                                        Text("正在下载安装包… \(Int(p * 100))%")
+                                    case .downloading:
+                                        DashboardDownloadPercentText(progressState: vm.updateProgress, prefix: "正在下载安装包… ")
                                     case .installing(_, let stage):
                                         Text(stage)
                                     default:
@@ -152,16 +152,11 @@ extension ShieldDashboardView {
                         )
                     }
 
-                    if case .downloading(_, let progress) = vm.updatePhase {
-                        ShieldMeterBar(
-                            value: progress,
-                            tint: palette.updateProgressStart,
-                            palette: palette,
-                            height: 6,
-                            trailingTint: palette.updateProgressEnd,
-                            shimmer: true,
-                            glowLeadingEdge: true,
-                            isActive: vm.isDashboardVisible
+                    if case .downloading = vm.updatePhase {
+                        DashboardDownloadProgressBar(
+                            progressState: vm.updateProgress,
+                            isActive: vm.isDashboardVisible,
+                            palette: palette
                         )
                     } else if case .installing = vm.updatePhase {
                         ShieldMeterBar(
@@ -200,7 +195,10 @@ extension ShieldDashboardView {
                 tone: .warn,
                 actionTitle: "重试",
                 palette: palette,
-                onAction: { vm.checkForUpdates(manual: true) },
+                onAction: {
+                    if let retry = vm.retryableUpdate { vm.performUpdate(retry) }
+                    else { vm.checkForUpdates(manual: true) }
+                },
                 onDismiss: { vm.dismissUpdateError() }
             )
         }
@@ -211,7 +209,7 @@ extension ShieldDashboardView {
         case .checking: return "检查中"
         case .upToDate: return "已是最新"
         case .available(let info): return "升级 \(info.tagName)"
-        case .downloading(_, let p): return "下载 \(Int(p * 100))%"
+        case .downloading: return "下载中"
         case .installing: return "安装中"
         case .idle, .failed: return "检查更新"
         }
@@ -483,9 +481,12 @@ extension ShieldDashboardView {
 
                 Rectangle().fill(dividerColor).frame(height: 1)
 
+                let builtinReady = (vm.gateStatus?.running ?? vm.snapshot.defenses.isGateRunning)
+                    && vm.snapshot.defenses.oauth_locked
+                    && vm.snapshot.defenses.cli_ready
                 HStack(spacing: 10) {
-                    Circle().fill(safeGreen).frame(width: 7, height: 7)
-                    Text("默认防线自动开启")
+                    Circle().fill(builtinReady ? safeGreen : warnAmber).frame(width: 7, height: 7)
+                    Text(builtinReady ? "默认防线已生效" : "部分默认防线待就绪")
                         .font(ShieldType.captionSemibold)
                         .foregroundColor(inkPrimary)
                     Spacer(minLength: 12)
@@ -647,5 +648,31 @@ extension ShieldDashboardView {
                 )
             }
         }
+    }
+}
+
+private struct DashboardDownloadPercentText: View {
+    @ObservedObject var progressState: UpdateProgressState
+    let prefix: String
+    var body: some View {
+        Text("\(prefix)\(Int((progressState.fraction * 100).rounded()))%")
+    }
+}
+
+private struct DashboardDownloadProgressBar: View {
+    @ObservedObject var progressState: UpdateProgressState
+    let isActive: Bool
+    let palette: ShieldPalette
+    var body: some View {
+        ShieldMeterBar(
+            value: progressState.fraction,
+            tint: palette.updateProgressStart,
+            palette: palette,
+            height: 6,
+            trailingTint: palette.updateProgressEnd,
+            shimmer: true,
+            glowLeadingEdge: true,
+            isActive: isActive
+        )
     }
 }
