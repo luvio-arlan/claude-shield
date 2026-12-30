@@ -2,10 +2,10 @@ use super::*;
 use crate::space_purify::{is_valid_uuid, PurifyPhase};
 use std::io::{self, Read};
 
-pub(super) fn try_lock(cfg: &ShieldConfig) -> io::Result<Option<fs::File>> {
+pub(super) fn try_lock(cfg: &ShieldConfig) -> io::Result<Option<crate::platform::OperationLock>> {
     let lock = crate::platform::open_private_lock(&cfg.config_dir.join("purify.lock"))?;
-    match lock.try_lock() {
-        Ok(()) => Ok(Some(lock)),
+    match crate::platform::OperationLock::try_acquire(lock) {
+        Ok(guard) => Ok(Some(guard)),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(e)) => Err(e),
     }

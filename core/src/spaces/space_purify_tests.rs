@@ -459,13 +459,18 @@ fn live_purify_is_not_recovered_and_newer_edits_are_never_overwritten() {
     let (cli, staging) = staged_for_recovery(&cfg, "restoring");
     let lock = crate::platform::open_private_lock(&cfg.config_dir.join("purify.lock"))
         .expect("open purify lock");
-    lock.lock().expect("acquire purify lock");
+    // Model the descriptor inherited during concurrent process creation.
+    #[cfg(unix)]
+    let inherited = lock.try_clone().expect("duplicate purify descriptor");
+    let lock = crate::platform::OperationLock::try_acquire(lock).expect("acquire purify lock");
     assert!(!recover_interrupted(&cfg, false).expect("live lock skips recovery"));
     assert!(!execute_space_purify(&cfg, &Default::default()).ok);
     assert!(load_inflight(&cfg).is_some() && staging.exists());
     drop(lock);
     must_write(&cli.join("CLAUDE.md"), "newer");
     assert!(recover_interrupted(&cfg, false).is_err());
+    #[cfg(unix)]
+    drop(inherited);
     assert!(load_inflight(&cfg).is_some());
     assert_eq!(must_read(&cli.join("CLAUDE.md")), b"newer");
     assert_eq!(must_read(&staging.join("CLAUDE.md")), b"original");
