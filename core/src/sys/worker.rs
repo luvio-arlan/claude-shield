@@ -71,7 +71,6 @@ pub(crate) fn telemetry_cache_signature(t: &TelemetryJson) -> String {
     for channel in [&t.api_edge, &t.proxy_canary, &t.system_canary] {
         let _ = write!(sig, "|{:?}", channel.as_ref().map(|c| (c.reachable, &c.ip, &c.loc, &c.colo)));
     }
-    let _ = write!(sig, "|{:?}", t.other_bridge_port);
     sig
 }
 

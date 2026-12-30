@@ -217,7 +217,7 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
     } else { None };
 
     let api_edge = if crate::probe_pool::is_safe_to_probe_anthropic_api(&probe_cfg, &proxy_probe, &tun_probe) {
-        Some(crate::service_route::probe_api_exit(chosen_port).await)
+        Some(crate::service_route::probe_api_exit(chosen_port, &probe_cfg.expected_ip).await)
     } else { None };
     let exit_ip = if proxy_probe.reachable {
         proxy_probe.ip.clone()

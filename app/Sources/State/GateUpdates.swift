@@ -134,15 +134,13 @@ extension TelemetrySnapshot {
     var rawSystem: ChannelProbeModel { system_canary ?? tun }
     var hasSplitRoute: Bool {
         guard claude_edge.reachable else { return false }
-        return [proxy_canary, rawSystem, api_edge].compactMap { $0 }.contains { $0.reachable && $0.ip != claude_edge.ip }
+        return [proxy_canary, rawSystem, tun, api_edge].compactMap { $0 }.contains { $0.reachable && $0.ip != claude_edge.ip }
     }
     var apiLabel: String {
+        if api_edge == nil && system_canary != nil && !tunOK { return "等待系统核验" }
         guard let api = api_edge, api.reachable else { return "未核验" }
         if apiDrift { return "与绑定不符" }
         return apiOK ? (api.locationLabel ?? "已核验") : "地区待核验"
-    }
-    var bridgeHint: String? {
-        other_bridge_port.map { "另有 AI 桥接端口 \($0)，不在本次核验范围内" }
     }
     var canAdoptRoute: Bool {
         bound && proxy.ip != expected_ip && proxy.verified(for: proxy.ip) && tun.verified(for: proxy.ip)
@@ -176,7 +174,7 @@ extension TelemetrySnapshot {
             expected_ip: expectedIP, proxy_port: proxyPort, target_tz: targetTZ,
             region_short: region_short, region_full: region_full,
             proxy: proxy, tun: tun, claude_edge: claude_edge, api_edge: nil,
-            proxy_canary: nil, system_canary: nil, other_bridge_port: nil,
+            proxy_canary: nil, system_canary: nil,
             api_latency: Self.initial.api_latency,
             defenses: defenses, checked_at: checked_at
         )

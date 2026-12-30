@@ -9,17 +9,6 @@ pub(crate) const WEB_TRACE: &str = "https://claude.ai/cdn-cgi/trace";
 const API_TRACE: &str = "https://api.anthropic.com/cdn-cgi/trace";
 const SERVICE_TIMEOUT: Duration = Duration::from_millis(3200);
 
-/// Only a configuration hint. Never send a request, credential, or proxy change
-/// to an unselected local bridge, or assume the bridge actually carries traffic.
-pub(crate) fn other_bridge_port(cfg: &crate::config::ShieldConfig) -> Option<u16> {
-    #[derive(serde::Deserialize)]
-    struct Bridge { enabled: bool, port: u16 }
-    let path = cfg.home_dir.join(".config/clearpath/ai_bridge.json");
-    let data = crate::fs_atomic::read_bounded_regular_file(&path, 16 * 1024)?;
-    let bridge: Bridge = serde_json::from_slice(&data).ok()?;
-    (bridge.enabled && ![0, cfg.gate_port, cfg.proxy_port].contains(&bridge.port)).then_some(bridge.port)
-}
-
 impl ChannelProbe {
     pub(crate) fn verified_for(&self, expected: &str) -> bool {
         self.reachable && self.ip == expected && self.loc.as_deref().is_some_and(is_region_supported)
@@ -75,21 +64,35 @@ pub(crate) async fn probe_proxy_canary(port: u16) -> Option<ChannelProbe> {
 }
 
 /// Called only after the primary web and effective system paths are verified.
-pub(crate) async fn probe_api_exit(port: u16) -> ChannelProbe {
-    fresh_service_trace(port, API_TRACE).await
+pub(crate) async fn probe_api_exit(port: u16, expected: &str) -> ChannelProbe {
+    let primary = fresh_service_trace(port, API_TRACE);
+    if port == 0 || crate::gate_net_watch::snapshot_utun_ipv4().is_empty() {
+        return primary.await;
+    }
+    let (proxy, system) = tokio::join!(primary, confirm_system_service(port, API_TRACE));
+    api_verdict(proxy, system, expected)
+}
+
+// Preserve a confirmed mismatch even when the other path timed out.
+fn api_verdict(proxy: ChannelProbe, system: ChannelProbe, expected: &str) -> ChannelProbe {
+    if system.reachable && system.ip != expected || proxy.verified_for(expected) { system } else { proxy }
 }
 
 /// A system IP-only canary may represent transit. Confirm on an explicitly bound
 /// tunnel, not just a no-proxy socket while some unrelated utun happens to exist.
 pub(crate) async fn confirm_system_web(upstream: u16) -> ChannelProbe {
+    confirm_system_service(upstream, WEB_TRACE).await
+}
+
+async fn confirm_system_service(upstream: u16, url: &str) -> ChannelProbe {
     let before = crate::gate_net_watch::snapshot_utun_ipv4();
-    if before.len() != 1 { return ChannelProbe::unreachable(); }
+    if before.is_empty() { return ChannelProbe::unreachable(); }
     let web = if upstream == 0 {
-        fresh_service_trace(0, WEB_TRACE).await
+        fresh_service_trace(0, url).await
     } else {
         #[cfg(target_os = "macos")]
         let confirmation = tokio::time::timeout(SERVICE_TIMEOUT,
-            crate::vpn::confirm_default_web(&before, WEB_TRACE, SERVICE_TIMEOUT)).await.ok().flatten();
+            crate::vpn::confirm_default_service(&before, url, SERVICE_TIMEOUT)).await.ok().flatten();
         #[cfg(not(target_os = "macos"))]
         let confirmation = None;
         confirmation.unwrap_or_else(ChannelProbe::unreachable)
@@ -126,7 +129,10 @@ pub(crate) fn check_api(api: &ChannelProbe, expected: &str) -> Result<(), ApiFai
 /// The daemon uses the same fresh-transport API check for connect, heartbeat
 /// and restore. A local test endpoint substitutes both URLs, not the verdict.
 pub(crate) async fn verify_api(port: u16, expected: &str, override_url: Option<&str>) -> Result<(), ApiFailure> {
-    let api = fresh_service_trace(port, override_url.unwrap_or(API_TRACE)).await;
+    let api = match override_url {
+        Some(url) => fresh_service_trace(port, url).await,
+        None => probe_api_exit(port, expected).await,
+    };
     check_api(&api, expected)
 }
 
@@ -164,18 +170,24 @@ mod tests {
     }
 
     #[test]
-    fn other_bridge_is_only_a_hint_for_distinct_enabled_ports() {
+    fn system_service_drift_blocks_even_when_both_canaries_and_proxy_match() {
+        let mut good = ChannelProbe::unreachable();
+        good.reachable = true;
+        good.ip = BOUND.into();
+        good.loc = Some("US".into());
+        assert!(crate::probe::should_confirm_split_egress_claude_on_route(&good, Some(BOUND), true));
+        let mut split = good.clone();
+        split.ip = "198.51.100.2".into();
+        split.loc = Some("SG".into());
         let home = temp_home();
-        let cfg = ShieldConfig::from_home(home.to_path_buf());
-        let dir = home.join(".config/clearpath");
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("ai_bridge.json");
-        assert_eq!(other_bridge_port(&cfg), None);
-        for (enabled, port, expected) in [(false, 1234, None), (true, 0, None), (true, 7897, None),
-            (true, 17897, None), (true, 65536, None), (true, 1234, Some(1234))] {
-            fs::write(&file, format!(r#"{{"enabled":{enabled},"port":{port}}}"#)).unwrap();
-            assert_eq!(other_bridge_port(&cfg), expected);
+        let mut cfg = ShieldConfig::from_home(home.to_path_buf());
+        cfg.expected_ip = BOUND.into();
+        assert!(!crate::evaluate_gate_with_probes(&cfg, good.clone(), split.clone(), good.clone(), 0).ok);
+        for (proxy, system) in [(good.clone(), split.clone()), (split.clone(), good.clone()), (ChannelProbe::unreachable(), split)] {
+            assert_eq!(check_api(&api_verdict(proxy, system, BOUND), BOUND).unwrap_err().reason, "api_drift");
         }
+        assert!(!api_verdict(good.clone(), ChannelProbe::unreachable(), BOUND).reachable);
+        assert!(api_verdict(good.clone(), good, BOUND).verified_for(BOUND));
     }
 
     /// Each accepted connection is a separate, fresh trace through the mock upstream.

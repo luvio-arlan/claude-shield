@@ -128,7 +128,6 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
     let api_edge: ChannelProbeModel?
     let proxy_canary: ChannelProbeModel?
     let system_canary: ChannelProbeModel?
-    let other_bridge_port: Int?
     let api_latency: ApiLatencyModel
     let defenses: LocalDefenseModel
     let checked_at: String
@@ -170,7 +169,7 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
             proxy: proxy,
             tun: tun,
             claude_edge: claude_edge, api_edge: api_edge,
-            proxy_canary: proxy_canary, system_canary: system_canary, other_bridge_port: other_bridge_port,
+            proxy_canary: proxy_canary, system_canary: system_canary,
             api_latency: api_latency,
             defenses: newDefenses,
             checked_at: checked_at
@@ -183,7 +182,7 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
         proxy: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
         tun: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
         claude_edge: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
-        api_edge: nil, proxy_canary: nil, system_canary: nil, other_bridge_port: nil,
+        api_edge: nil, proxy_canary: nil, system_canary: nil,
         api_latency: ApiLatencyModel(warm_rtt_ms: nil, cold_connect_ms: nil, jitter_ms: nil, status_code: nil, p95_rtt_ms: nil, sample_age_secs: nil, recent_rtts: nil, grade: nil),
         defenses: LocalDefenseModel(
             oauth_locked: false, original_hidden: false, original_app_exposed: false, hide_original_enabled: true,

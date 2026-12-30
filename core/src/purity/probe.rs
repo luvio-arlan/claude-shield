@@ -275,10 +275,8 @@ pub fn should_confirm_split_egress_claude_on_route(
     if !has_active_tun || !stage1.reachable {
         return false;
     }
-    let Some(target) = target_claude_ip.filter(|ip| is_valid_ip_str(ip)) else {
-        return false;
-    };
-    stage1.ip != target
+    // A matching neutral IP cannot attest to a domain-specific route.
+    target_claude_ip.is_some_and(is_valid_ip_str)
         && crate::gate_sentinel::is_split_egress_transit_eligible(stage1.loc.as_deref(), true)
 }
 

@@ -39,8 +39,8 @@ static LEASE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct VerifiedExitLease {
-    // Legacy leases were issued without checking the independent API hostname.
-    api_verified: bool,
+    // Legacy leases were issued without checking domain-specific system routes.
+    service_routes_verified: bool,
     verified_at_unix_ms: u64,
     expected_ip: String,
     proxy_port: u16,
@@ -100,7 +100,7 @@ pub fn record_verified_exit_lease_checked(
         return;
     }
     let lease = VerifiedExitLease {
-        api_verified: true,
+        service_routes_verified: true,
         verified_at_unix_ms: observed_at_unix_ms,
         expected_ip: cfg.expected_ip.clone(),
         proxy_port: cfg.proxy_port,
@@ -230,7 +230,7 @@ pub fn sync_verified_exit_lease_from_gate_at(
 pub fn check_verified_exit_lease(cfg: &ShieldConfig) -> Option<(Option<String>, Option<String>)> {
     let raw = crate::fs_atomic::read_bounded_regular_file(&verified_lease_path(cfg), 4096)?;
     let lease: VerifiedExitLease = serde_json::from_slice(&raw).ok()?;
-    if !lease.api_verified || lease.expected_ip != cfg.expected_ip || lease.proxy_port != cfg.proxy_port {
+    if !lease.service_routes_verified || lease.expected_ip != cfg.expected_ip || lease.proxy_port != cfg.proxy_port {
         return None;
     }
     let boot = crate::pf_guard::current_boot_session_uuid();
@@ -278,7 +278,7 @@ mod tests {
         record_verified_exit_lease(&cfg, Some("US"), None);
         let path = verified_lease_path(&cfg);
         let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        old.as_object_mut().unwrap().remove("api_verified");
+        old.as_object_mut().unwrap().remove("service_routes_verified");
         fs::write(&path, old.to_string()).unwrap();
         assert!(check_verified_exit_lease(&cfg).is_none());
         let web = crate::probe::ChannelProbe { ip: cfg.expected_ip.clone(), reachable: true, loc: Some("US".into()), ..crate::probe::ChannelProbe::unreachable() };

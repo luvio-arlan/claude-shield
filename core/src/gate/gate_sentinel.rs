@@ -458,7 +458,6 @@ pub(crate) async fn fetch_direct_system_trace(
     )
     .await?;
     if !expected_ip.is_empty()
-        && stage1.0 != expected_ip
         && is_split_egress_transit_eligible(stage1.1.as_deref(), has_active_tun)
     {
         let web = crate::service_route::confirm_system_web(upstream).await;

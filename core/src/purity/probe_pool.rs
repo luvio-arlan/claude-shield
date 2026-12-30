@@ -300,7 +300,7 @@ impl ProbePool {
         // A separate neutral canary shows what non-service requests through this port see.
         let eligible = is_safe_to_probe_anthropic_api(cfg, &claude_edge, &tun);
         let (api_edge, proxy_canary) = tokio::join!(
-            async { if eligible { Some(probe_api_exit(cfg.proxy_port).await) } else { None } },
+            async { if eligible { Some(probe_api_exit(cfg.proxy_port, &cfg.expected_ip).await) } else { None } },
             probe_proxy_canary(cfg.proxy_port),
         );
         let api_latency = if api_edge.as_ref().is_some_and(|api| api.verified_for(&cfg.expected_ip)) {

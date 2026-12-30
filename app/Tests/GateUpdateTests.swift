@@ -155,13 +155,18 @@ import Foundation
         precondition(apiBanned.regionBanned && !apiBanned.isSafe)
         let safe = try route(["api_edge": bound, "proxy_canary": bound])
         precondition(safe.isSafe && !safe.hasSplitRoute && safe.apiOK)
-        let rawSplit = try route(["api_edge": bound, "system_canary": otherExit, "other_bridge_port": 1234])
+        let rawSplit = try route(["api_edge": bound, "system_canary": otherExit])
         let proxySplit = try route(["api_edge": bound, "proxy_canary": otherExit])
         for split in [rawSplit, proxySplit] {
             precondition(split.hasSplitRoute && split.isSafe && !split.isConfirmedNetworkBreach)
             precondition(split.replacingDefenses(split.defenses).hasSplitRoute)
         }
-        precondition(rawSplit.rawSystem.ip == "198.51.100.2" && rawSplit.tun.ip == "192.0.2.1" && rawSplit.bridgeHint != nil)
+        precondition(rawSplit.rawSystem.ip == "198.51.100.2" && rawSplit.tun.ip == "192.0.2.1")
+        let systemSplit = try route(["system_canary": bound, "proxy_canary": bound,
+                                     "tun": ["ip": "198.51.100.2", "reachable": true, "loc": "SG"]])
+        precondition(systemSplit.hasSplitRoute && !systemSplit.isSafe && systemSplit.isConfirmedNetworkBreach)
+        precondition(systemSplit.driftIP == "198.51.100.2" && !systemSplit.canAdoptRoute)
+        precondition(systemSplit.apiLabel == "等待系统核验")
         precondition(!safe.replacingIdentity(expectedIP: "192.0.2.1", proxyPort: 1234, targetTZ: "UTC").isSafe)
         let rawFailure = try route(["api_edge": bound, "system_canary": otherExit, "tun": ["reachable": false, "ip": "无法连通"]])
         precondition(!rawFailure.isSafe && !rawFailure.isConfirmedIPDrift, "A transit sample cannot stand in for a failed confirmation")

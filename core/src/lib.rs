@@ -159,7 +159,6 @@ pub struct TelemetryJson {
     pub api_edge: Option<ChannelProbe>,
     pub proxy_canary: Option<ChannelProbe>,
     pub system_canary: Option<ChannelProbe>,
-    pub other_bridge_port: Option<u16>,
     pub api_latency: ApiLatencyMetrics,
     pub defenses: LocalDefenseAudit,
     pub checked_at: String,
@@ -199,7 +198,6 @@ pub fn build_telemetry_payload(
         api_edge: net.api_edge,
         proxy_canary: net.proxy_canary,
         system_canary: net.system_canary,
-        other_bridge_port: service_route::other_bridge_port(cfg),
         api_latency: net.api_latency,
         defenses,
         checked_at,
@@ -213,7 +211,7 @@ pub async fn verify_gate(cfg: &ShieldConfig) -> GateJson {
     let (proxy, tun, web) = probe::quick_gate_probe(cfg).await;
     let mut gate = evaluate_gate_with_probes(cfg, proxy, tun, web, 0);
     if gate.ok && cfg.is_ip_configured() {
-        let api = service_route::probe_api_exit(cfg.proxy_port).await;
+        let api = service_route::probe_api_exit(cfg.proxy_port, &cfg.expected_ip).await;
         gate.error = service_route::check_api(&api, &cfg.expected_ip).err().map(|e| e.message);
         gate.api_edge = Some(api);
     }
@@ -256,10 +254,10 @@ pub(crate) fn evaluate_gate_borrowed(
             proxy.ip, exp
         ));
     } else if !tun.reachable {
-        error = Some("默认路由（TUN）无法连通外网。".to_string());
+        error = Some("无法核验系统出口，已暂停放行。".to_string());
     } else if tun.ip != exp {
         error = Some(format!(
-            "默认路由（TUN）出口 IP 异常（当前: {}，期望: {}）。",
+            "系统出口 {} 与身份绑定地址 {} 不一致，已拦截。",
             tun.ip, exp
         ));
     } else if !edge.reachable || edge.ip != exp {

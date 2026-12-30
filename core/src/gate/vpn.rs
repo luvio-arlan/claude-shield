@@ -82,27 +82,28 @@ fn route_source(addr: std::net::SocketAddr) -> Option<std::net::Ipv4Addr> {
 }
 
 #[cfg(target_os = "macos")]
-fn default_uses_tunnel(route: &Route, source: Option<std::net::Ipv4Addr>) -> bool {
-    route.len() == 1 && source.is_some_and(|ip| route.values().any(|ips| ips.contains(&ip)))
+fn selected_tunnel(route: &Route, source: Option<std::net::Ipv4Addr>) -> Option<String> {
+    let ip = source?;
+    select_interface(route.iter().filter(|(_, ips)| ips.contains(&ip)).map(|(name, _)| name.clone())).ok()
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) async fn confirm_default_web(route: &Route, url: &str, timeout: std::time::Duration) -> Option<crate::probe::ChannelProbe> {
-    let iface = select_interface(route.keys().cloned()).ok()?;
+pub(crate) async fn confirm_default_service(route: &Route, url: &str, timeout: std::time::Duration) -> Option<crate::probe::ChannelProbe> {
     let url = reqwest::Url::parse(url).ok()?;
     let host = url.host_str()?;
     let answers = tokio::net::lookup_host((host, 443)).await.ok()?;
     let mut checked = None;
     for addr in answers.filter(|a| a.is_ipv4()) {
-        if !public_v4(&addr) || !default_uses_tunnel(route, route_source(addr)) { return None; }
-        checked.get_or_insert(addr);
+        if !public_v4(&addr) { return None; }
+        let iface = selected_tunnel(route, route_source(addr))?;
+        if checked.get_or_insert((addr, iface.clone())).1 != iface { return None; }
     }
-    let addr = checked?;
+    let (addr, iface) = checked?;
     if *route != crate::gate_net_watch::snapshot_utun_ipv4() { return None; }
     let client = reqwest::Client::builder().no_proxy().interface(&iface).resolve(host, addr)
         .redirect(reqwest::redirect::Policy::none()).timeout(timeout).build().ok()?;
     let web = crate::service_route::read_service_trace(&client, url.as_str()).await;
-    default_uses_tunnel(route, route_source(addr)).then_some(web)
+    (selected_tunnel(route, route_source(addr))? == iface).then_some(web)
 }
 
 pub async fn dial(
@@ -186,11 +187,14 @@ mod tests {
     fn system_confirmation_requires_the_default_route_to_select_the_tunnel() {
         let source = std::net::Ipv4Addr::new(10, 0, 0, 1);
         let mut route = Route::from([("utun4".into(), vec![source])]);
-        assert!(default_uses_tunnel(&route, Some(source)));
-        assert!(!default_uses_tunnel(&route, None));
-        assert!(!default_uses_tunnel(&route, Some(std::net::Ipv4Addr::new(192, 168, 1, 3))));
+        assert_eq!(selected_tunnel(&route, Some(source)).as_deref(), Some("utun4"));
+        assert!(selected_tunnel(&route, None).is_none());
+        let second = std::net::Ipv4Addr::new(192, 168, 1, 3);
+        assert!(selected_tunnel(&route, Some(second)).is_none());
+        route.insert("utun5".into(), vec![second]);
+        assert_eq!(selected_tunnel(&route, Some(second)).as_deref(), Some("utun5"));
         route.insert("utun5".into(), vec![source]);
-        assert!(!default_uses_tunnel(&route, Some(source)));
+        assert!(selected_tunnel(&route, Some(source)).is_none());
     }
 
     #[test]

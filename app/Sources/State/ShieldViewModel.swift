@@ -666,7 +666,6 @@ extension TelemetrySnapshot {
             || api_edge != other.api_edge
             || proxy_canary != other.proxy_canary
             || system_canary != other.system_canary
-            || other_bridge_port != other.other_bridge_port
             || api_latency.warm_rtt_ms != other.api_latency.warm_rtt_ms
             || api_latency.cold_connect_ms != other.api_latency.cold_connect_ms
             || api_latency.jitter_ms != other.api_latency.jitter_ms

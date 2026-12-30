@@ -390,7 +390,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let api_edge = if crate::probe_pool::is_safe_to_probe_anthropic_api(cfg, &claude_trace, &tun_trace)
         && !crate::gate_supervisor::block_service_probe(cfg).await
     {
-        Some(crate::service_route::probe_api_exit(cfg.proxy_port).await)
+        Some(crate::service_route::probe_api_exit(cfg.proxy_port, &cfg.expected_ip).await)
     } else { None };
     let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipwho_val, ipapi_is_val, ipquery_val) = (
         phase2.scamalytics,

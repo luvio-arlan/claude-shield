@@ -7,23 +7,48 @@ struct ServiceRouteDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
+            if snapshot.system_canary != nil { systemWeb }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if snapshot.proxy_port != 0 {
                     observation("代理通用", snapshot.proxy_canary)
                 }
                 observation(snapshot.proxy_port == 0 ? "VPN 通用" : "系统通用", snapshot.rawSystem)
             }
-            if snapshot.system_canary != nil {
-                observation("系统复核 · Claude 网页", snapshot.tun)
-            }
-            if let hint = snapshot.bridgeHint {
-                Label(hint, systemImage: "info.circle")
-                    .font(ShieldType.caption2Medium)
-                    .foregroundColor(palette.labelColor)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
-        .help("通用地址来自独立的 IP 探测。分流时另用隧道复核网页出口；通用地址不同本身不表示泄露。仅核验当前选定线路，不代表其他端口或应用。")
+        .help("系统网页按 Claude 域名核验。通用地址来自独立探测，不能代替业务出口核验。")
+    }
+
+    private var systemWeb: some View {
+        let probe = snapshot.tun
+        let confirmed = probe.verified(for: snapshot.expected_ip)
+        let mismatch = probe.reachable && probe.ip != snapshot.expected_ip
+        let tint = mismatch || (probe.reachable && probe.regionCode != nil && !confirmed) ? palette.dangerRed : palette.warnAmber
+        let passed = confirmed && snapshot.tunOK
+        let status: String
+        if mismatch {
+            status = (probe.regionCode.map { $0 + " · " } ?? "") + "与绑定不符"
+        } else if passed {
+            status = probe.locationLabel ?? "一致"
+        } else {
+            status = probe.regionCode == nil ? "未核验" : "地区受限"
+        }
+        return HStack(spacing: 6) {
+            Image(systemName: passed ? "globe" : "exclamationmark.triangle.fill")
+            Text("系统网页").font(ShieldType.captionSemibold)
+            Text(verbatim: probe.reachable ? probe.ip : "—")
+                .font(ShieldType.monoCaption).textSelection(.enabled)
+            Spacer(minLength: 0)
+            Text(status)
+                .font(ShieldType.captionSemibold)
+        }
+        .font(ShieldType.caption2Medium)
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .foregroundColor(passed ? palette.labelColor : tint)
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .background((passed ? palette.labelColor : tint).opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
+        .accessibilityElement(children: .combine)
+        .help("系统访问 claude.ai 的出口，当前身份绑定 " + snapshot.expected_ip)
     }
 
     private func observation(_ name: String, _ probe: ChannelProbeModel?) -> some View {
