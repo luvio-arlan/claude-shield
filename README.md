@@ -24,11 +24,11 @@ Windows 已停止维护，最后版本为 [v10.0.1](https://github.com/luvio-arl
 
 ## Claude 无法启动时
 
-- **点击后立即退出**：如果使用的是 v11.0.0，请更新至 v11.5.1 或更高版本。该版本修复了桌面版拒绝旧启动参数的问题。
+- **点击后立即退出**：请先完全退出残留的 Claude Desktop 进程并确认 `/Applications/Claude.app` 或隔离仓内的应用完整未损坏，再重新点击「安全启动」。
 - **出口未通过**：确认代理正在监听配置的端口，或系统 VPN 已连接。更换网络客户端后，在「编辑身份空间」中重新选择出口方式，再点「重新检测并启动」。
 - **已暂停或提示空间冲突**：先恢复保护，或保存工作并退出原空间的桌面版，再重试。不要删除空间数据。
 
-「忽略风险启动」只适用于一般评分和历史 IP 提示，不能跳过高危项、出口核验或手动暂停。
+「忽略风险启动」只适用于一般评分、未完成纯净度复测和历史 IP 提示，不能跳过高危项、出口核验或手动暂停，且不会用过期记录掩盖新风险。
 
 ## 切换期间会发生什么
 
@@ -86,6 +86,7 @@ Windows 已停止维护，最后版本为 [v10.0.1](https://github.com/luvio-arl
 # macOS 完成命令行安装后可运行以下诊断命令
 claude-shield detect              # 检查本机上游端口与出口
 claude-shield purity              # 检查出口质量、DNS 和 IPv6
+claude-shield align-tz            # 将当前空间时区对齐到出口实测时区
 claude-shield pf-guard status     # 检查系统级防护状态
 claude-shield profile             # 查看工作区
 claude-shield usage-guard         # 查看本机进程与调用频次

@@ -90,6 +90,6 @@ SETUP_ARGS=(
 
 echo ""
 echo "🎉 Claude Shield v${VERSION} installed successfully!"
-echo "👉 Run 'claude-shield purity' for a 4-source fusion purity & DNS/IPv6 leak audit in terminal."
+echo "👉 Run 'claude-shield purity' for a multi-source IP purity & DNS/IPv6 leak audit in terminal."
 echo "👉 Open /Applications/Claude Shield.app from Spotlight/Launchpad to launch Claude & radar."
 echo "👉 Open /Applications/Aegis.app for the isolated, identity-pinned browser."

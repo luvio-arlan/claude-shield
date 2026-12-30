@@ -74,7 +74,10 @@ else
 fi
 
 echo "📦 [4/4] Creating DMG & ZIP release artifacts (from the stapled app when notarized)..."
-/usr/bin/ditto "${APP_DIR}" "${DMG_STAGING}/${APP_NAME}"
+if [[ -z "${NOTARY_PROFILE}" ]]; then
+  /usr/bin/xattr -cr "${APP_DIR}" 2>/dev/null || true
+fi
+/usr/bin/ditto --norsrc "${APP_DIR}" "${DMG_STAGING}/${APP_NAME}"
 ln -s /Applications "${DMG_STAGING}/Applications"
 
 hdiutil create \
@@ -92,7 +95,7 @@ if [[ -n "${NOTARY_PROFILE}" ]]; then
   spctl -a -vv --type open --context context:primary-signature "${DMG_OUT}"
 fi
 
-(cd "${WORK_DIR}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${ZIP_OUT}")
+(cd "${WORK_DIR}" && ditto -c -k --norsrc --keepParent "${APP_NAME}" "${ZIP_OUT}")
 python3 "${REPO_ROOT}/scripts/check-perf-budget.py" --artifact "${DMG_OUT}" macos_dmg_max_mib --artifact "${ZIP_OUT}" macos_zip_max_mib
 (cd "${DIST_DIR}" && shasum -a 256 "$(basename "${DMG_OUT}")" "$(basename "${ZIP_OUT}")" > SHA256SUMS.txt)
 

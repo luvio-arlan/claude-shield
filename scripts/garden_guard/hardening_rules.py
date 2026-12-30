@@ -322,6 +322,31 @@ def _check_v11_security_invariants(errors: list[str]) -> None:
         ))
 
 
+def _check_v12_security_invariants(errors: list[str]) -> None:
+    bridge_sw = read_text(app_file("RustCoreBridge.swift"))
+    vm_act_sw = read_text(app_file("ShieldViewModelActions.swift"))
+    purity_rs = read_prod(core_file("purity.rs"))
+    mihomo_rs = read_prod(core_file("mihomo_ctl.rs"))
+    aegis_eng = read_text(BROWSER_SOURCES_DIR / "AegisEngine.swift")
+    aegis_grd = read_text(BROWSER_SOURCES_DIR / "AegisGuard.swift")
+    check_sh = read_text(ROOT / "scripts/check.sh")
+    missing = (
+        missing_tokens(bridge_sw, ("GitHubUpdater.currentAppTeamID()", "com.local.claude.shield.core"))
+        + missing_tokens(vm_act_sw, ("purityReport.map { $0.purity_score < threshold } ?? true",))
+        + missing_tokens(purity_rs, ("blocked_edge_loc",))
+        + missing_tokens(mihomo_rs, ("reqwest::Url::parse", "is_public_global_ip"))
+        + missing_tokens(aegis_eng, ("func retrySelfTestIfNeeded()", "func setNetworkCut("))
+        + missing_tokens(aegis_grd, ("retrySelfTestIfNeeded()",))
+        + missing_tokens(check_sh, ("test-aegis-security.sh",))
+    )
+    if missing:
+        errors.append(fail(
+            "V12_SECURITY_INVARIANTS",
+            f"v12.0 security hardening invariants regressed: {missing}.",
+            "Keep privileged PF Team ID verification, fail-closed LaunchGuard on nil purity, Cloudflare loc redline, SSRF-safe Mihomo delay URL parsing, Aegis self-test recovery & cut, and test-aegis-security.sh in check.sh.",
+        ))
+
+
 def check_hardening_and_hygiene(errors: list[str]) -> None:
     _check_gate_and_preempt_hardening(errors)
     _check_purify_and_updater_hardening(errors)
@@ -329,4 +354,5 @@ def check_hardening_and_hygiene(errors: list[str]) -> None:
     _check_probe_budget_and_transient_ui_resilience(errors)
     _check_v52_security_invariants(errors)
     _check_v11_security_invariants(errors)
+    _check_v12_security_invariants(errors)
     _check_active_comment_hygiene(errors)

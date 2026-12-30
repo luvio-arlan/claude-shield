@@ -251,9 +251,9 @@ def check_space_transition(errors: list[str]) -> None:
             errors.append(fail("SPACE_SINGLE_TRANSITION", f"browser/Sources/{p.name} switches identities directly.", "Aegis asks Claude Shield (`--enter-space <id> --then aegis`) so the switch verifies and can return automatically."))
     vm = read_text(app_file("ShieldViewModel.swift"))
     apply = vm[vm.find("func applyTelemetryResult("):]
-    quiet, breach = apply.find("if spaceTransitionActive { return }"), apply.find("if self.autoKillOnBreach {")
+    quiet, breach = apply.find("if spaceTransitionActive { return }"), apply.find("self.handleUnsafeTelemetry(")
     if not (0 <= quiet < breach and "guard !spaceTransitionActive else { return }" in vm):
-        errors.append(fail("SPACE_QUIET_TRANSITION", "Breach handling / toasts can fire while a space is being entered.", "Return before `autoKillOnBreach` and drop toasts while `spaceTransitionActive` (the gate is paused on purpose)."))
+        errors.append(fail("SPACE_QUIET_TRANSITION", "Breach handling / toasts can fire while a space is being entered.", "Return before `handleUnsafeTelemetry` and drop toasts while `spaceTransitionActive` (the gate is paused on purpose)."))
     ffi = read_text(core_file("ffi.rs"))
     upsert = ffi[ffi.find("fn claude_shield_profile_upsert_json"):ffi.find("fn claude_shield_space_json")]
     if "space_exit::guard_upsert" not in upsert:
