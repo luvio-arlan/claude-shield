@@ -438,6 +438,15 @@ fn send_with_peer_pid(c: &Controller, method: &str, path: &str, body: Option<&st
         .unwrap_or_default();
     let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let response = |status, bytes: &[u8]| {
+        // Never replace corrupt bytes in a host or hop before deciding if a flow was direct.
+        let text = if path == "/connections" {
+            std::str::from_utf8(bytes).map_err(|_| "控制器响应编码无效".to_string())?.to_owned()
+        } else {
+            String::from_utf8_lossy(bytes).into_owned()
+        };
+        Ok((status, text, peer_pid))
+    };
     let (mut raw, mut buf, mut parsed_head, mut scan_from) = (Vec::new(), [0u8; 16 * 1024], None::<ParsedHead>, 0usize);
     let deadline = Instant::now() + timeout;
     loop {
@@ -458,11 +467,11 @@ fn send_with_peer_pid(c: &Controller, method: &str, path: &str, body: Option<&st
                     let body_slice = &raw[h.header_end..];
                     if let Some(cl) = h.content_length {
                         if body_slice.len() >= cl {
-                            return Ok((h.status, String::from_utf8_lossy(&body_slice[..cl]).into_owned(), peer_pid));
+                            return response(h.status, &body_slice[..cl]);
                         }
                     } else if h.chunked && body_slice.ends_with(b"\r\n\r\n") {
                         if let Some(decoded) = decode_chunked_complete(body_slice) {
-                            return Ok((h.status, String::from_utf8_lossy(&decoded).into_owned(), peer_pid));
+                            return response(h.status, &decoded);
                         }
                     }
                 }
@@ -471,13 +480,9 @@ fn send_with_peer_pid(c: &Controller, method: &str, path: &str, body: Option<&st
             Err(e) => return Err(e.to_string()),
         }
     }
-    parse_response(&raw)
-        .map(|(st, b)| (st, String::from_utf8_lossy(&b).into_owned(), peer_pid))
-        .ok_or_else(|| "控制器响应不完整".into())
+    let (status, bytes) = parse_response(&raw).ok_or_else(|| "控制器响应不完整".to_string())?;
+    response(status, &bytes)
 }
-
-#[cfg(test)]
-fn complete_enough(raw: &[u8]) -> bool { parse_response(raw).is_some() }
 
 /// Mode, TUN state, and active local proxy port parsed from mihomo's `GET /configs`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -552,40 +557,70 @@ pub struct MihomoControlState {
     pub direct_claude_connection: bool,
 }
 
+// Derived serde structs also accept positional arrays. A controller snapshot must
+// use named fields, including on individual connections and their metadata.
+struct JsonObject<T>(T);
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonObject<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = JsonObject<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(JsonObject)
+            }
+        }
+        d.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
 #[derive(Deserialize)]
-struct ConnectionsPayload<'a> { #[serde(borrow, default)] connections: Vec<ConnItem<'a>> }
+struct ConnectionsPayload<'a> {
+    // Go can encode an empty slice as [] or null. Require the key in either case.
+    #[serde(borrow, deserialize_with = "Option::deserialize")]
+    connections: Option<Vec<JsonObject<ConnItem<'a>>>>,
+}
 #[derive(Deserialize)]
 struct ConnItem<'a> {
-    #[serde(borrow, default)] metadata: ConnMeta<'a>,
-    #[serde(borrow, default)] chains: Vec<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)] metadata: JsonObject<ConnMeta<'a>>,
+    #[serde(borrow)] chains: Vec<std::borrow::Cow<'a, str>>,
 }
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 struct ConnMeta<'a> {
-    #[serde(borrow, default)] host: Option<std::borrow::Cow<'a, str>>,
-    #[serde(borrow, rename = "sniffHost", default)] sniff_host: Option<std::borrow::Cow<'a, str>>,
-    #[serde(borrow, rename = "destinationIP", default)] dest_ip: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)] host: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow, rename = "sniffHost")] sniff_host: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow, rename = "destinationIP")] dest_ip: Option<std::borrow::Cow<'a, str>>,
 }
 
-/// Detect whether any active mihomo connection to a Claude host/SNI/IP is routed via DIRECT/PASS/COMPATIBLE.
-fn parse_direct_claude_connection(body: &str) -> Result<bool, serde_json::Error> {
-    let payload: ConnectionsPayload<'_> = serde_json::from_str(body)?;
-    Ok(payload.connections.iter().any(|c| {
-        [c.metadata.host.as_deref(), c.metadata.sniff_host.as_deref(), c.metadata.dest_ip.as_deref()]
-            .into_iter().flatten().any(crate::gate_policy::is_claude_service_host)
-            && c.chains.iter().any(|hop| matches!(hop.trim().to_ascii_uppercase().as_str(), "DIRECT" | "PASS" | "COMPATIBLE"))
-    }))
-}
-
-pub fn has_direct_claude_connection(body: &str) -> bool {
-    parse_direct_claude_connection(body).unwrap_or(false)
-}
-
-fn check_direct_connections(ctl: &Controller) -> bool {
-    match send(ctl, "GET", "/connections", None, PROBE_TIMEOUT) {
-        Ok((s, b)) if (200..300).contains(&s) => parse_direct_claude_connection(&b).unwrap_or(true),
-        Err(ref e) if e.contains("过大") => true,
-        _ => false,
+/// Only a complete snapshot can establish either a direct route or its absence.
+fn parse_direct_claude_connection(body: &str) -> Option<bool> {
+    if body.len() > MAX_RESPONSE { return None; }
+    let JsonObject(payload): JsonObject<ConnectionsPayload<'_>> = serde_json::from_str(body).ok()?;
+    let mut direct = false;
+    for JsonObject(conn) in payload.connections.unwrap_or_default() {
+        let JsonObject(meta) = conn.metadata;
+        let targets = [meta.host.as_deref(), meta.sniff_host.as_deref(), meta.dest_ip.as_deref()];
+        if !targets.into_iter().flatten().any(|s| !s.trim().is_empty())
+            || conn.chains.is_empty() || conn.chains.iter().any(|hop| hop.trim().is_empty())
+        {
+            return None;
+        }
+        direct |= targets.into_iter().flatten().any(crate::gate_policy::is_claude_service_host)
+            && conn.chains.iter().any(|hop| matches!(hop.trim().to_ascii_uppercase().as_str(), "DIRECT" | "PASS" | "COMPATIBLE"));
     }
+    Some(direct)
+}
+
+/// Positive detector only. A false result is not clearance to open the gate.
+pub fn has_direct_claude_connection(body: &str) -> bool {
+    parse_direct_claude_connection(body) == Some(true)
+}
+
+fn check_direct_connections(ctl: &Controller) -> Option<bool> {
+    let (200, body) = send(ctl, "GET", "/connections", None, PROBE_TIMEOUT).ok()? else { return None; };
+    parse_direct_claude_connection(&body)
 }
 
 pub fn fetch_control_state(cfg: &ShieldConfig, controller_override: Option<&Controller>, check_connections: bool) -> Option<MihomoControlState> {
@@ -594,31 +629,24 @@ pub fn fetch_control_state(cfg: &ShieldConfig, controller_override: Option<&Cont
         Some(c) => c,
         None => { discovered = discover(cfg)?; &discovered }
     };
-    let (cfg_body, peer_pid) = match send_with_peer_pid(ctl, "GET", "/configs", None, PROBE_TIMEOUT) {
-        Ok((st, body, pid)) if (200..300).contains(&st) => (body, pid),
-        _ => {
-            if controller_override.is_none() {
-                if let Ok(mut g) = cache().lock() { *g = None; }
-                let fresh = discover(cfg)?;
-                let (st, body, fresh_pid) = send_with_peer_pid(&fresh, "GET", "/configs", None, PROBE_TIMEOUT).ok()?;
-                if !(200..300).contains(&st) { return None; }
-                let selections = send(&fresh, "GET", "/proxies", None, PROBE_TIMEOUT).ok()
-                    .filter(|(s, _)| (200..300).contains(s)).and_then(|(_, b)| parse_selected_nodes(&b))?;
-                return Some(MihomoControlState {
-                    mode: parse_mode_from_configs(&body)?, selections, peer_pid: fresh_pid,
-                    direct_claude_connection: check_connections && check_direct_connections(&fresh),
-                });
-            }
-            return None;
+    let fresh;
+    let (ctl, cfg_body, peer_pid) = match send_with_peer_pid(ctl, "GET", "/configs", None, PROBE_TIMEOUT) {
+        Ok((st, body, pid)) if (200..300).contains(&st) => (ctl, body, pid),
+        _ if controller_override.is_none() => {
+            if let Ok(mut g) = cache().lock() { *g = None; }
+            fresh = discover(cfg)?;
+            let (st, body, pid) = send_with_peer_pid(&fresh, "GET", "/configs", None, PROBE_TIMEOUT).ok()?;
+            if !(200..300).contains(&st) { return None; }
+            (&fresh, body, pid)
         }
+        _ => return None,
     };
     let mode = parse_mode_from_configs(&cfg_body)?;
     let selections = send(ctl, "GET", "/proxies", None, PROBE_TIMEOUT).ok()
         .filter(|(s, _)| (200..300).contains(s)).and_then(|(_, b)| parse_selected_nodes(&b))?;
-    Some(MihomoControlState {
-        mode, selections, peer_pid,
-        direct_claude_connection: check_connections && check_direct_connections(ctl),
-    })
+    // A requested but unreadable snapshot invalidates the whole state for this controller.
+    let direct_claude_connection = check_connections && check_direct_connections(ctl)?;
+    Some(MihomoControlState { mode, selections, peer_pid, direct_claude_connection })
 }
 
 /// FFI entry: one whitelisted request to the user's own mihomo controller.
@@ -653,140 +681,5 @@ pub fn request(cfg: &ShieldConfig, method: &str, path: &str, body: Option<&str>)
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn monitor_only_exports_group_selections() {
-        let body = r#"{"proxies":{"GLOBAL":{"now":"DIRECT","all":["DIRECT"]},"地区":{"now":"香港"},"node":{"history":[{"delay":42}]}}}"#;
-        let nodes = super::parse_selected_nodes(body).unwrap();
-        assert_eq!(nodes.len(), 2);
-        assert_eq!(nodes["GLOBAL"], "DIRECT");
-        assert_eq!(nodes["地区"], "香港");
-        assert!(super::parse_selected_nodes("{}").is_none());
-    }
-    use super::*;
-    #[cfg(unix)] use std::os::unix::net::UnixListener;
-
-    #[test]
-    fn windows_controller_pipe_is_distinct_from_unix_socket() {
-        assert_eq!(parse_transport_yaml("external-controller-unix: /tmp/test\nexternal-controller-pipe: '\\\\.\\pipe\\mihomo'\nsecret: token", "external-controller-pipe:"), (None,Some(r"\\.\pipe\mihomo".into()),Some("token".into())));
-    }
-
-    #[test]
-    fn yaml_parsing_reads_top_level_keys_and_skips_disabled_tcp() {
-        let y = "mode: rule\nexternal-controller: ''\nexternal-controller-unix: /tmp/x.sock\nsecret: \"abc\" # c\n  secret: nested\n";
-        assert_eq!(parse_controller_yaml(y), (None, Some("/tmp/x.sock".into()), Some("abc".into())));
-    }
-
-    #[test]
-    fn only_loopback_tcp_is_accepted() {
-        assert!(loopback_addr(":9097").is_some());
-        assert!(loopback_addr("0.0.0.0:9097").is_some());
-        assert!(loopback_addr("127.0.0.1:9097").is_some());
-        assert!(loopback_addr("192.168.1.5:9097").is_none());
-        assert!(loopback_addr("10.0.0.1:9090").is_none());
-    }
-
-    #[test]
-    fn whitelist_blocks_everything_but_read_and_select() {
-        assert!(allowed("GET", "/proxies/%F0%9F%87%BA%F0%9F%87%B8/delay?url=https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204&timeout=3000"));
-        let sel: BTreeMap<String, String> = [("PROXY", "Auto"), ("Auto", "LA-1"), ("Netflix", "HK"), ("GLOBAL", "PROXY")]
-            .into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-        assert_eq!(route_chain(&sel, Some("PROXY"), false), ["PROXY=Auto", "Auto=LA-1"]);
-        assert_eq!(route_chain(&sel, None, true), ["GLOBAL=PROXY", "PROXY=Auto", "Auto=LA-1"]);
-        assert!(route_chain(&sel, None, false).is_empty(), "unknown binding must ignore unrelated groups");
-        assert!(allowed("GET", "/proxies/AI%20%2F%20Claude"));
-        assert!(allowed("PUT", "/proxies/AI%20%2F%20Claude"));
-        assert!(!allowed("GET", "/configs%2f.."));
-        assert!(allowed("PUT", "/proxies/Proxy"));
-        assert!(allowed("GET", "/configs"));
-        assert!(!allowed("PUT", "/configs"));
-        assert!(!allowed("DELETE", "/connections"));
-        assert!(!allowed("PATCH", "/configs"));
-        assert!(!allowed("GET", "/configs\r\nX: y"));
-        assert!(!allowed("PUT", "/proxies/a/b"));
-        assert!(!allowed("GET", "/proxies/../configs"));
-        assert!(!allowed("GET", "/proxies/%2e%2e/logs"));
-        assert!(!allowed("PUT", "/proxies/.."));
-        assert!(!allowed("PUT", "/proxies/"));
-        assert!(!allowed("PUT", "/proxies/Proxy?x=1"));
-        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc").is_none());
-    }
-
-    #[test]
-    fn chunked_and_sized_responses_decode() {
-        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-        assert_eq!(parse_response(chunked), Some((200, b"hello world".to_vec())));
-        assert!(complete_enough(chunked));
-        let sized = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
-        assert_eq!(parse_response(sized), Some((204, Vec::new())));
-        assert!(complete_enough(sized));
-        let overflow = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nabc\r\n0\r\n\r\n";
-        assert_eq!(parse_response(overflow), None);
-        let overflow2 = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffffe\r\nabc\r\n0\r\n\r\n";
-        assert_eq!(parse_response(overflow2), None);
-    }
-
-    #[test]
-    #[cfg(unix)] fn talks_http_over_an_owned_unix_socket() {
-        let path = std::env::temp_dir().join(format!("cs-mihomo-{}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).expect("bind");
-        let srv = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().expect("accept");
-            let mut buf = [0u8; 1024];
-            let n = s.read(&mut buf).expect("read");
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nf\r\n{\"version\":\"x\"}\r\n0\r\n\r\n");
-            req
-        });
-        assert!(owned_socket(&path));
-        let c = Controller { transport: Transport::Unix(path.clone()), secret: Some("s3".into()) };
-        let (st, body) = send(&c, "GET", "/version", None, IO_TIMEOUT).expect("send");
-        assert_eq!((st, body.as_str()), (200, "{\"version\":\"x\"}"));
-        let req = srv.join().expect("join");
-        assert!(req.starts_with("GET /version HTTP/1.1") && req.contains("Authorization: Bearer s3"));
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn configs_mode_parser_normalizes_known_modes_and_rejects_unknown() {
-        assert_eq!(parse_mode_from_configs(r#"{"mode":"Global"}"#).as_deref(), Some("global"));
-        assert_eq!(parse_mode_from_configs(r#"{"mode":" rule "}"#).as_deref(), Some("rule"));
-        assert_eq!(parse_mode_from_configs(r#"{"mode":"DIRECT"}"#).as_deref(), Some("direct"));
-        assert_eq!(parse_mode_from_configs(r#"{"mode":"script"}"#).as_deref(), Some("script"));
-        assert_eq!(parse_mode_from_configs(r#"{"mode":"custom"}"#), None);
-        assert_eq!(parse_mode_from_configs(r#"{"port":7897}"#), None);
-        assert_eq!(parse_mode_from_configs("not json"), None);
-        assert_eq!(
-            parse_runtime_config(r#"{"mode":"rule","mixed-port":7900,"port":0,"tun":{"enable":true}}"#),
-            MihomoRuntimeConfig { mode: Some("rule".into()), tun_enabled: Some(true), listen_port: Some(7900) }
-        );
-        assert_eq!(
-            parse_runtime_config(r#"{"mode":"global","mixed-port":0,"port":7890,"tun":{"enable":false}}"#),
-            MihomoRuntimeConfig { mode: Some("global".into()), tun_enabled: Some(false), listen_port: Some(7890) }
-        );
-        assert_eq!(parse_runtime_config(r#"{"mixed-port":0,"socks-port":70000}"#).listen_port, None);
-    }
-
-    #[test]
-    fn direct_claude_connection_detector_flags_only_claude_direct_chains() {
-        let leaked = r#"{"connections":[{"metadata":{"host":"api.anthropic.com"},"chains":["DIRECT"]}]}"#;
-        let proxied = r#"{"connections":[{"metadata":{"host":"api.anthropic.com"},"chains":["PROXY","US-LA-01"]}]}"#;
-        let unrelated = r#"{"connections":[{"metadata":{"host":"example.com"},"chains":["DIRECT"]}]}"#;
-        assert!(has_direct_claude_connection(leaked));
-        assert!(!has_direct_claude_connection(proxied));
-        assert!(!has_direct_claude_connection(unrelated));
-        assert!(!has_direct_claude_connection("not json"));
-        assert!(has_direct_claude_connection(r#"{"connections":[{"metadata":{"host":"","sniffHost":"claude.ai"},"chains":["DIRECT"]}]}"#));
-        assert!(has_direct_claude_connection(r#"{"connections":[{"metadata":{"host":"","destinationIP":"160.79.104.12"},"chains":["DIRECT"]}]}"#));
-        assert!(has_direct_claude_connection(r#"{"connections":[{"metadata":{"host":"","destinationIP":"2607:6bc0::1"},"chains":["DIRECT"]}]}"#));
-        assert_eq!(parse_response(b"HTTP/1.1 204 No Content\r\n\r\n"), Some((204, Vec::new())));
-        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n"), None);
-        assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F127.0.0.1%3A9090&timeout=3000"));
-        assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F10.0.0.1&timeout=3000"));
-        assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F192.168.1.1&timeout=3000"));
-        assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F127%2E0%2E0%2E1&timeout=3000"));
-        assert!(!allowed("GET", "/proxies/US/delay?url=http%3A%2F%2F%5B::ffff:127.0.0.1%5D&timeout=3000"));
-        assert!(allowed("GET", "/proxies/US/delay?url=https%3A%2F%2Fapi.anthropic.com&timeout=3000"));
-    }
-}
+#[path = "mihomo_ctl_tests.rs"]
+mod tests;

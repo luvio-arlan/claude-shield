@@ -84,23 +84,25 @@ extension ShieldViewModel {
     }
 
     var gateUnavailable: Bool { gateStatus?.running != true }
-    var showsSafe: Bool { exitReady && pfStatus?.needsReactivation != true }
-    var exitReady: Bool { snapshot.isSafe && !liveExit.verifying && networkPhase == .steady && gateStatus?.isOpen == true }
+    var needsLiveCheck: Bool {
+        !hasLiveRoute || gateStatus?.upstream_port != snapshot.proxy_port
+            || gateStatus?.core_version != AppReleaseConfig.currentVersion
+    }
+    var showsSafe: Bool { exitReady && pfStatus?.needsReactivation != true && !snapshot.hasSplitRoute }
+    var exitReady: Bool {
+        snapshot.isSafe && !needsLiveCheck && isPathSatisfied && !isSystemAsleep
+            && !liveExit.verifying && networkPhase == .steady && gateStatus?.isOpen == true
+    }
 
     var isCalmSettling: Bool { networkPhase == .settling || liveExit.verifying || isRetryingTransientProbe }
 
     var effectiveObservedDriftIP: String? {
         let exp = snapshot.expected_ip
+        if snapshot.apiDrift { return snapshot.api_edge?.ip }
         if let obs = gateStatus?.displayObservedIP, obs != exp {
             return obs
         }
-        if snapshot.proxy.reachable, !snapshot.proxy.ip.isEmpty, snapshot.proxy.ip != "无法连通", snapshot.proxy.ip != exp {
-            return snapshot.proxy.ip
-        }
-        if snapshot.tun.reachable, !snapshot.tun.ip.isEmpty, snapshot.tun.ip != "无法连通", snapshot.tun.ip != exp {
-            return snapshot.tun.ip
-        }
-        return nil
+        return snapshot.driftIP
     }
 
     var canManualVerifyGate: Bool {
@@ -113,25 +115,24 @@ extension ShieldViewModel {
         let mode = gateStatus?.mode ?? snapshot.defenses.gateModeValue
         guard !exitReady, !spaceTransitionActive, !isSystemAsleep,
               !MihomoNodeSwitcher.shared.isSwitching, mode != "paused" else { return nil }
-        let exp = snapshot.expected_ip
-        guard !exp.isEmpty, exp != "未配置", exp != "检测中..." else { return nil }
-        guard snapshot.proxy.reachable, snapshot.tun.reachable,
-              !snapshot.proxy.ip.isEmpty, snapshot.proxy.ip != "无法连通",
-              snapshot.proxy.ip == snapshot.tun.ip,
-              snapshot.proxy.ip != exp,
-              snapshot.exitRegionKnown,
-              !snapshot.regionBanned,
-              snapshot.claude_edge.reachable,
-              snapshot.claude_edge.ip == snapshot.proxy.ip else {
-            return nil
-        }
+        guard hasLiveRoute, isPathSatisfied, !needsLiveCheck, snapshot.canAdoptRoute else { return nil }
         return snapshot.proxy.ip
+    }
+
+    var purityHistoryNote: String? {
+        guard let p = purity else { return nil }
+        if p.exit_ip != snapshot.expected_ip { return "历史报告 · 出口 \(p.exit_ip) 与当前绑定不同" }
+        if p.api_edge == nil || !exitReady || purityRevision != launchCheckRevision {
+            return "上次体检记录，不代表当前网页和 API 出口"
+        }
+        return nil
     }
 
     var freshPurity: PurityReport? {
         guard exitReady, let p = purity,
               p.exit_ip == snapshot.expected_ip,
-              p.dual_channel_match else { return nil }
+              p.dual_channel_match, p.claude_edge_match, p.apiVerified, p.region_supported,
+              purityRevision == launchCheckRevision, !snapshot.hasSplitRoute else { return nil }
         return p
     }
 
@@ -305,7 +306,10 @@ extension ShieldViewModel {
         let modeChanged = prev?.mode != status.mode || prev?.running != status.running
             || prev?.daemon_pid != status.daemon_pid || prev?.upstream_port != status.upstream_port
             || prev?.reason != status.reason
-        if modeChanged { gateEpoch &+= 1 }
+        if modeChanged {
+            gateEpoch &+= 1
+            lastRefreshAt = nil
+        }
         let observedChanged = prev?.observed_exit_ip != status.observed_exit_ip
         let cooldownChanged = prev?.cooldown_remaining_secs != status.cooldown_remaining_secs
         let upstreamFlagChanged = prev?.isUpstreamFailing != status.isUpstreamFailing

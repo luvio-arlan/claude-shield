@@ -270,18 +270,12 @@ pub fn judge_with_context(
     if edge.ip != proxy.ip {
         return Err(format!("Claude 边缘看到的出口是 {}，和检测出口 {} 不一致，说明这个节点出口不稳定，请换一个节点再试。", edge.ip, proxy.ip));
     }
-    let country = edge
-        .loc
-        .clone()
-        .or(proxy.loc.clone())
-        .or(tun.loc.clone())
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    if country.is_empty() {
-        return Err("无法确认这个节点的所属国家/地区，安全起见暂不保存，请重试或更换节点。".into());
+    let country = edge.loc.as_deref().unwrap_or_default().trim().to_ascii_uppercase();
+    if country.is_empty() || tun.loc.is_none() || proxy.loc.is_none() {
+        return Err("网页或系统通道缺少地区信息，暂不保存，请重新检测。".into());
     }
-    if !is_region_supported(&country) {
-        return Err(format!("这个节点归属地区为 {}，Claude 不支持该地区，请更换其他地区的节点。", country));
+    if !is_region_supported(&country) || !tun.verified_for(&proxy.ip) || !proxy.verified_for(&proxy.ip) {
+        return Err("网页或系统通道返回不支持的地区，暂不保存。".into());
     }
     Ok((proxy.ip, country))
 }
@@ -664,6 +658,8 @@ mod tests {
         assert!(judge(7897, (ChannelProbe::unreachable(), probe("1.1.1.1", "US"), probe("1.1.1.1", "US"))).is_err());
         assert!(judge(7897, (probe("198.51.100.9", "JP"), probe("198.51.100.10", "JP"), probe("198.51.100.9", "JP"))).unwrap_err().contains("不一致"));
         assert!(judge(7897, (probe("198.51.100.9", "HK"), probe("198.51.100.9", "HK"), probe("198.51.100.9", "HK"))).unwrap_err().contains("不支持"));
+        assert!(judge(7897, (probe("198.51.100.9", "US"), probe("198.51.100.9", "XX"), probe("198.51.100.9", "US"))).is_err());
+        assert!(judge(7897, (probe("198.51.100.9", "US"), probe("198.51.100.9", "US"), probe("198.51.100.9", ""))).is_err());
         // Sharing another space's clean exit is allowed and identified cleanly by `shared_exit_owners`.
         let shared = judge(7897, (probe("203.0.113.20", "JP"), probe("203.0.113.20", "JP"), probe("203.0.113.20", "JP")));
         assert_eq!(shared, Ok(("203.0.113.20".into(), "JP".into())));

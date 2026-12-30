@@ -194,27 +194,27 @@ extension ShieldDashboardView {
                     .strokeBorder(accentColor.opacity(isDark ? 0.28 : 0.22), lineWidth: 0.9)
             )
 
-            // Dual-Channel Exit Cards
-            LazyVGrid(columns: twoEqualCols, spacing: 14) {
-                let proxyLoc = (vm.snapshot.claude_edge.loc ?? vm.snapshot.proxy.loc).flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
-                let proxyColo = (vm.snapshot.claude_edge.colo ?? vm.snapshot.proxy.colo).flatMap { $0.isEmpty ? nil : $0 }
-                let tunLoc = vm.snapshot.tun.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
-                dashboardTunnelCard(
-                    title: vm.snapshot.proxy_port == 0 ? "系统 VPN 出口" : "代理出口 :\(String(vm.snapshot.proxy_port))",
-                    ip: vm.snapshot.proxy.ip,
-                    subtitle: proxyColo.map { "Cloudflare \($0)\(proxyLoc)" } ?? vm.snapshot.proxy.statusHint("请检查本地 HTTP 或混合端口"),
-                    latency: vm.snapshot.proxy.latency_ms,
-                    ok: vm.snapshot.proxyOK,
-                    icon: "arrow.triangle.branch"
-                )
-                dashboardTunnelCard(
-                    title: "系统全局出口",
-                    ip: vm.snapshot.tun.ip,
-                    subtitle: vm.snapshot.tun.colo.flatMap { $0.isEmpty ? nil : "Cloudflare \($0)\(tunLoc)" } ?? vm.snapshot.tun.statusHint("请检查系统路由或 VPN"),
-                    latency: vm.snapshot.tun.latency_ms,
-                    ok: vm.snapshot.tunOK,
-                    icon: "shield.lefthalf.filled"
-                )
+            let snap = vm.snapshot
+            VStack(spacing: 10) {
+                LazyVGrid(columns: twoEqualCols, spacing: 14) {
+                    dashboardTunnelCard(
+                        title: snap.proxy_port == 0 ? "Claude 网页 · VPN" : "Claude 网页 · 代理 :\(snap.proxy_port)",
+                        ip: snap.claude_edge.reachable ? snap.claude_edge.ip : "—",
+                        subtitle: snap.claude_edge.locationLabel ?? snap.claude_edge.statusHint("未核验"),
+                        latency: snap.proxy.latency_ms,
+                        ok: snap.edgeOK,
+                        icon: "globe"
+                    )
+                    dashboardTunnelCard(
+                        title: "Claude API",
+                        ip: snap.api_edge.flatMap { $0.reachable ? $0.ip : nil } ?? "—",
+                        subtitle: snap.apiLabel,
+                        latency: snap.api_latency.warm_rtt_ms,
+                        ok: snap.apiOK,
+                        icon: "terminal"
+                    )
+                }
+                ServiceRouteDetails(snapshot: snap, palette: palette).padding(.horizontal, 6)
             }
 
             // BoardUI Area Chart Card: Claude API Real-Time Latency & 24-Point Sparkline
@@ -369,7 +369,7 @@ extension ShieldDashboardView {
     }
 
     private func dashboardTunnelCard(title: String, ip: String, subtitle: String, latency: Int?, ok: Bool, icon: String) -> some View {
-        let dotColor: Color = !ok ? dangerRed : (vm.exitReady ? safeGreen : warnAmber)
+        let dotColor: Color = ip == "—" ? labelColor : (!ok ? dangerRed : (vm.showsSafe ? safeGreen : warnAmber))
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6.5) {
                 Circle().fill(dotColor).frame(width: 7.5, height: 7.5)

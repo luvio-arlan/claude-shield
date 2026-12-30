@@ -4,7 +4,7 @@ use crate::guard::{
     send_macos_notification, LocalDefenseAudit,
 };
 use crate::purity::{run_purity_audit, PurityReport};
-use crate::purity_score::{classify_exit_channels, ExitChannelState};
+use crate::purity_score::{classify_exit_channels, ApiExit, ExitChannelState};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +55,7 @@ fn exit_state(p: &PurityReport, expected_ip: &str) -> ExitChannelState {
 /// channel matches the bound exit is unverified, never a confirmed IP drift.
 pub fn has_confirmed_exit_mismatch(p: &PurityReport) -> bool {
     exit_state(p, &p.expected_ip) == ExitChannelState::ConfirmedMismatch
+        || matches!(ApiExit::classify(p.api_edge.as_ref(), &p.exit_ip), ApiExit::Mismatch(_))
 }
 
 /// True when the 0ms gate was already closed either when the patrol began or when it ended
@@ -160,7 +161,12 @@ pub fn network_alerts(purity: &PurityReport, expected_ip: &str) -> Vec<String> {
         expected_ip
     };
     match exit_state(purity, effective_expected) {
-        ExitChannelState::VerifiedMatch | ExitChannelState::BothUnreachable => {}
+        ExitChannelState::VerifiedMatch => match ApiExit::classify(purity.api_edge.as_ref(), &purity.exit_ip) {
+            ApiExit::Verified => {}
+            ApiExit::Unverified => alerts.push("未能核验 Claude API 出口或地区，请稍后复测".into()),
+            ApiExit::Mismatch(ip) => alerts.push(format!("Claude API 出口 {ip} 与网页出口 {} 不一致", purity.exit_ip)),
+        },
+        ExitChannelState::BothUnreachable => {}
         ExitChannelState::ConfirmedMismatch => {
             alerts.push(format!(
                 "出口 IP 和绑定的不一致（Claude 看到 {} / 系统全局 {} / 应该是 {}）",
@@ -488,6 +494,26 @@ mod tests {
     fn offline_report() -> PurityReport {
         let raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/patrol-offline-purity.json")).expect("fixture");
         serde_json::from_str(&raw).expect("parse fixture")
+    }
+
+    #[test]
+    fn api_exit_drift_and_missing_evidence_have_distinct_patrol_outcomes() {
+        let mut p = offline_report();
+        p.expected_ip = "192.0.2.1".into();
+        p.exit_ip.clone_from(&p.expected_ip);
+        p.claude_edge_ip.clone_from(&p.expected_ip);
+        p.tun_ip.clone_from(&p.expected_ip);
+        p.claude_edge_match = true;
+        p.dual_channel_match = true;
+        p.api_edge = Some(crate::probe::ChannelProbe::unreachable());
+        assert!(!has_confirmed_exit_mismatch(&p));
+        assert!(network_alerts(&p, &p.expected_ip).iter().any(|a| a.contains("未能核验 Claude API")));
+        p.api_edge = Some(crate::probe::ChannelProbe {
+            reachable: true, ip: "192.0.2.2".into(), loc: Some("US".into()),
+            ..crate::probe::ChannelProbe::unreachable()
+        });
+        assert!(has_confirmed_exit_mismatch(&p));
+        assert!(network_alerts(&p, &p.expected_ip).iter().any(|a| a.contains("192.0.2.2")));
     }
 
     #[test]

@@ -17,6 +17,7 @@ struct LaunchCheckRevision: Equatable, Sendable {
 extension LaunchGuardContext {
     var criticalReason: String? {
         guard let p = purity else { return nil }
+        if let api = p.api_edge, api.reachable && api.ip != currentIP { return "Claude API 出口与当前网页出口不一致" }
         if !p.region_supported { return "当前出口地区不受支持" }
         if p.dns_leak || p.dns_ecs_leak == true { return "DNS 或 ECS 检测发现泄露" }
         if p.ipv6_leak { return "IPv6 检测发现泄露" }
@@ -45,7 +46,7 @@ extension LaunchGuardContext {
             if matching.dnsStatus == .leaked, !fresh.dnsVerified { return matching }
             return fresh
         }
-        if !recheck, let matching, isFresh(matching) {
+        if !recheck, let matching, isFresh(matching), matching.apiVerified {
             return matching
         }
         // A failed refresh cannot erase a known hazard on this exit.
@@ -58,7 +59,7 @@ extension LaunchGuardContext {
 extension ProxyGateStatusModel {
     func signalsRouteChange(after previous: ProxyGateStatusModel?, adopting: Bool = false) -> Bool {
         guard isClosedByGate, let reason,
-              ["network_changed", "utun_changed", "tun_lost", "route_changed", "binding_changed", "ip_drift"].contains(reason) else { return false }
+              ["network_changed", "utun_changed", "tun_lost", "route_changed", "binding_changed", "ip_drift", "api_drift"].contains(reason) else { return false }
         // Adoption verifies this exact binding again. Unrelated route changes still cancel it.
         if adopting && reason == "binding_changed" { return false }
         return previous?.reason != reason || previous?.mode != mode || previous?.displayObservedIP != displayObservedIP
@@ -77,7 +78,77 @@ extension ProxyGateStatusModel {
     }
 }
 
+extension ChannelProbeModel {
+    var regionCode: String? {
+        guard reachable, let value = loc?.trimmingCharacters(in: .whitespacesAndNewlines),
+              value.utf8.count == 2, value.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else { return nil }
+        return value.uppercased()
+    }
+
+    func verified(for ip: String) -> Bool {
+        guard let regionCode else { return false }
+        return reachable && self.ip == ip && !TelemetrySnapshot.blockedRegions.contains(regionCode)
+            && !TelemetrySnapshot.extraUnsupportedRegions.contains(regionCode)
+    }
+
+    var locationLabel: String? {
+        let codes = [colo, loc].compactMap { $0 }.filter { !$0.isEmpty }
+        return codes.isEmpty ? nil : codes.joined(separator: " · ")
+    }
+}
+
+extension PurityReport {
+    var apiVerified: Bool { api_edge?.verified(for: exit_ip) == true }
+    var serviceCheck: (label: String, tone: LeakTileTone) {
+        if !claude_edge_match { return claude_edge_ip == "无法连通" ? ("待复测", .warn) : ("网页偏离", .danger) }
+        guard let api = api_edge, api.reachable else { return ("待复测", .warn) }
+        if api.ip != exit_ip { return ("API 偏离", .danger) }
+        return apiVerified ? ("一致", .safe) : ("待复测", .warn)
+    }
+}
+
 extension TelemetrySnapshot {
+    private var bound: Bool { !expected_ip.isEmpty && expected_ip != "未配置" && expected_ip != "检测中..." }
+    var proxyOK: Bool { bound && proxy.reachable && proxy.ip == expected_ip }
+    var tunOK: Bool { bound && tun.reachable && tun.ip == expected_ip }
+    var edgeOK: Bool { bound && claude_edge.reachable && claude_edge.ip == expected_ip }
+    var apiOK: Bool { bound && api_edge?.verified(for: expected_ip) == true }
+    var exitRegionKnown: Bool { [claude_edge, tun].allSatisfy { $0.regionCode != nil } }
+    var bannedRegionCode: String? {
+        [claude_edge, tun, api_edge].compactMap { $0 }.filter(\.reachable)
+            .compactMap { $0.loc?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+            .first { Self.blockedRegions.contains($0) || Self.extraUnsupportedRegions.contains($0) }
+    }
+    var regionBanned: Bool { bannedRegionCode != nil }
+    var apiDrift: Bool { bound && api_edge?.reachable == true && api_edge?.ip != expected_ip }
+    var driftIP: String? {
+        guard bound else { return nil }
+        return [api_edge, claude_edge, proxy, tun].compactMap { $0 }
+            .first { $0.reachable && !$0.ip.isEmpty && $0.ip != "无法连通" && $0.ip != expected_ip }?.ip
+    }
+    var isConfirmedIPDrift: Bool { driftIP != nil }
+    var isConfirmedNetworkBreach: Bool { isConfirmedIPDrift || regionBanned }
+    var isSafe: Bool {
+        proxyOK && tunOK && edgeOK && apiOK && exitRegionKnown && !regionBanned && !desktopUnprotected && !hasUnprotectedCLI
+    }
+    var rawSystem: ChannelProbeModel { system_canary ?? tun }
+    var hasSplitRoute: Bool {
+        guard claude_edge.reachable else { return false }
+        return [proxy_canary, rawSystem, api_edge].compactMap { $0 }.contains { $0.reachable && $0.ip != claude_edge.ip }
+    }
+    var apiLabel: String {
+        guard let api = api_edge, api.reachable else { return "未核验" }
+        if apiDrift { return "与绑定不符" }
+        return apiOK ? (api.locationLabel ?? "已核验") : "地区待核验"
+    }
+    var bridgeHint: String? {
+        other_bridge_port.map { "另有 AI 桥接端口 \($0)，不在本次核验范围内" }
+    }
+    var canAdoptRoute: Bool {
+        bound && proxy.ip != expected_ip && proxy.verified(for: proxy.ip) && tun.verified(for: proxy.ip)
+            && claude_edge.verified(for: proxy.ip) && (api_edge?.verified(for: proxy.ip) ?? true)
+    }
+
     func withLiveGate(_ gate: ProxyGateStatusModel?) -> TelemetrySnapshot {
         guard let gate else { return self }
         if defenses.isGateRunning == gate.running && defenses.gateModeValue == gate.mode { return self }
@@ -104,7 +175,9 @@ extension TelemetrySnapshot {
         TelemetrySnapshot(
             expected_ip: expectedIP, proxy_port: proxyPort, target_tz: targetTZ,
             region_short: region_short, region_full: region_full,
-            proxy: proxy, tun: tun, claude_edge: claude_edge, api_latency: api_latency,
+            proxy: proxy, tun: tun, claude_edge: claude_edge, api_edge: nil,
+            proxy_canary: nil, system_canary: nil, other_bridge_port: nil,
+            api_latency: Self.initial.api_latency,
             defenses: defenses, checked_at: checked_at
         )
     }

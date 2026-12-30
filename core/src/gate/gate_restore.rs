@@ -147,17 +147,24 @@ pub(crate) async fn verify_exit_for_restore_with_client(
             }
         },
     };
-    // The VPN probe is itself the bound system path; never create an unbound second probe.
-    let check_tun = upstream_port != 0 && verifier.trace_url_override.is_none();
+    // A proxy-mode canary is independent; in VPN mode it must be bound to
+    // the same tunnel. A raw physical-interface probe is never a VPN fallback.
+    let check_tun = verifier.trace_url_override.is_none();
     let has_active_tun = !start.utun.is_empty();
     let expected_for_tun = cfg.expected_ip.clone();
     let direct = async {
         if !check_tun {
             return None;
         }
-        let client = build_warm_direct_client(TRANSIT_PROBE_TIMEOUT).ok()?;
+        let system_client = || if upstream_port == 0 {
+            build_warm_proxy_client(0, TRANSIT_PROBE_TIMEOUT).ok()
+        } else {
+            build_warm_direct_client(TRANSIT_PROBE_TIMEOUT).ok()
+        };
+        let client = system_client()?;
         let first = fetch_direct_system_trace(
             &client,
+            upstream_port,
             &expected_for_tun,
             has_active_tun,
             Instant::now() + TRANSIT_PROBE_TIMEOUT,
@@ -166,9 +173,10 @@ pub(crate) async fn verify_exit_for_restore_with_client(
         if first.is_some() {
             return first;
         }
-        let retry_client = build_warm_direct_client(TRANSIT_PROBE_TIMEOUT).ok()?;
+        let retry_client = system_client()?;
         fetch_direct_system_trace(
             &retry_client,
+            upstream_port,
             &expected_for_tun,
             has_active_tun,
             Instant::now() + TRANSIT_PROBE_TIMEOUT,
@@ -241,6 +249,10 @@ pub(crate) async fn verify_exit_for_restore_with_client(
             "系统通道与当前出口不一致，保持关闭".into(),
         );
     }
+    // A successful web trace does not verify a separately routed API hostname.
+    if let Err(api) = crate::service_route::verify_api(upstream_port, &cfg.expected_ip, verifier.trace_url_override.as_deref()).await {
+        return fail(api.reason, api.observed_ip, Some(cfg.expected_ip), api.message);
+    }
     let end = restore_snapshot(verifier, upstream_port).await?;
     if let Some(reason) = end.control.as_ref().and_then(|s| check_mihomo_violation(s, bound_group, None)) {
         return fail(reason, None, Some(cfg.expected_ip), "核验期间代理策略不安全，保持关闭".into());
@@ -280,7 +292,7 @@ pub(crate) async fn verify_exit_for_restore_with_client(
 /// path. Non-Mihomo proxies still require the normal two-path exit verification.
 async fn unsafe_route(cfg: ShieldConfig, ctl: Option<Controller>) -> Option<&'static str> {
     tokio::task::spawn_blocking(move || {
-        let state = bound_control_state(&cfg, ctl.as_ref(), false);
+        let state = bound_control_state(&cfg, ctl.as_ref(), true);
         match state {
             Ok(Some(state)) => check_mihomo_violation(&state, active_profile(&cfg).mihomo_group.as_deref(), None),
             Err(()) => Some("network_unverified"),
@@ -322,7 +334,7 @@ pub(crate) async fn check_connect_policy(
         res = tokio::task::spawn_blocking(move || v_cfg.fresh_config()) => res,
     };
     let Ok(cfg) = cfg_res else { return false };
-    if !rt.anomaly().needs_pre_connect_fence() && (!cfg.is_ip_configured() || cfg.proxy_port != port) {
+    if !cfg.is_ip_configured() || cfg.proxy_port != port {
         trip_from_supervisor_observed(rt, verifier, Some(seq), "route_changed", port, port_only_backend(port, None), None).await;
         return false;
     }

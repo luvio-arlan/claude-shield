@@ -258,7 +258,7 @@ struct ShieldPopoverView: View {
                             }
                             .buttonStyle(ShieldTonalPressStyle())
                             .disabled(vm.liveExit.adoptPending || vm.liveExit.manualCheckPending)
-                            .help("双通道新出口一致且可用，一键更新为当前空间出口并立即放行")
+                            .help("采用前重新检测网页与系统通道，绑定后还需核验 API 出口才能放行")
                         }
                         if vm.canManualVerifyGate {
                             Button {

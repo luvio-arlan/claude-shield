@@ -39,6 +39,8 @@ static LEASE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct VerifiedExitLease {
+    // Legacy leases were issued without checking the independent API hostname.
+    api_verified: bool,
     verified_at_unix_ms: u64,
     expected_ip: String,
     proxy_port: u16,
@@ -98,6 +100,7 @@ pub fn record_verified_exit_lease_checked(
         return;
     }
     let lease = VerifiedExitLease {
+        api_verified: true,
         verified_at_unix_ms: observed_at_unix_ms,
         expected_ip: cfg.expected_ip.clone(),
         proxy_port: cfg.proxy_port,
@@ -174,26 +177,12 @@ pub fn sync_verified_exit_lease_from_telemetry_at(
     observed_at_unix_ms: u64,
     expected_epoch: Option<u64>,
 ) {
-    let has_loc = t.claude_edge.loc.is_some() || t.tun.loc.is_some();
     let all_match = cfg.is_ip_configured()
-        && t.expected_ip == cfg.expected_ip
-        && t.proxy.reachable
-        && t.proxy.ip == cfg.expected_ip
-        && t.tun.reachable
-        && t.tun.ip == cfg.expected_ip
-        && t.claude_edge.reachable
-        && t.claude_edge.ip == cfg.expected_ip
-        && has_loc
-        && t.claude_edge
-            .loc
-            .as_deref()
-            .map(is_region_supported)
-            .unwrap_or(true)
-        && t.tun
-            .loc
-            .as_deref()
-            .map(is_region_supported)
-            .unwrap_or(true);
+        && t.expected_ip == cfg.expected_ip && t.proxy_port == cfg.proxy_port
+        && t.proxy.verified_for(&cfg.expected_ip)
+        && t.tun.verified_for(&cfg.expected_ip)
+        && t.claude_edge.verified_for(&cfg.expected_ip)
+        && t.api_edge.as_ref().is_some_and(|api| api.verified_for(&cfg.expected_ip));
     let gate_ok = !cfg.gate_enabled || (t.defenses.gate_running && t.defenses.gate_mode == "open");
     if all_match && gate_ok {
         record_verified_exit_lease_checked(
@@ -223,7 +212,9 @@ pub fn sync_verified_exit_lease_from_gate_at(
         .as_deref()
         .map(is_region_supported)
         .unwrap_or(false);
-    if g.ok && cfg.is_ip_configured() && g.expected_ip == cfg.expected_ip && region_ok {
+    if g.ok && cfg.is_ip_configured() && g.expected_ip == cfg.expected_ip && region_ok
+        && g.api_edge.as_ref().is_some_and(|api| api.verified_for(&cfg.expected_ip))
+    {
         record_verified_exit_lease_checked(
             cfg,
             g.claude_loc.as_deref(),
@@ -239,7 +230,7 @@ pub fn sync_verified_exit_lease_from_gate_at(
 pub fn check_verified_exit_lease(cfg: &ShieldConfig) -> Option<(Option<String>, Option<String>)> {
     let raw = crate::fs_atomic::read_bounded_regular_file(&verified_lease_path(cfg), 4096)?;
     let lease: VerifiedExitLease = serde_json::from_slice(&raw).ok()?;
-    if lease.expected_ip != cfg.expected_ip || lease.proxy_port != cfg.proxy_port {
+    if !lease.api_verified || lease.expected_ip != cfg.expected_ip || lease.proxy_port != cfg.proxy_port {
         return None;
     }
     let boot = crate::pf_guard::current_boot_session_uuid();
@@ -254,10 +245,7 @@ pub fn check_verified_exit_lease(cfg: &ShieldConfig) -> Option<(Option<String>, 
         return None;
     }
     let now = now_unix_ms();
-    if lease.verified_at_unix_ms > now.saturating_add(1_000) {
-        return None;
-    }
-    let age_ms = now.saturating_sub(lease.verified_at_unix_ms);
+    let age_ms = now.checked_sub(lease.verified_at_unix_ms)?;
     if age_ms > FAST_VERIFY_LEASE_TTL.as_millis() as u64 {
         return None;
     }
@@ -280,6 +268,27 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
         dir
+    }
+
+    #[test]
+    fn old_web_only_leases_and_preliminary_gate_checks_cannot_authorize_launch() {
+        let home = crate::TestTempPath(temp_home("web-only"));
+        let mut cfg = ShieldConfig::from_home(home.to_path_buf());
+        cfg.expected_ip = "192.0.2.61".into();
+        record_verified_exit_lease(&cfg, Some("US"), None);
+        let path = verified_lease_path(&cfg);
+        let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("api_verified");
+        fs::write(&path, old.to_string()).unwrap();
+        assert!(check_verified_exit_lease(&cfg).is_none());
+        let web = crate::probe::ChannelProbe { ip: cfg.expected_ip.clone(), reachable: true, loc: Some("US".into()), ..crate::probe::ChannelProbe::unreachable() };
+        let mut gate = crate::evaluate_gate_with_probes(&cfg, web.clone(), web.clone(), web.clone(), 1);
+        assert!(gate.ok && gate.api_edge.is_none());
+        sync_verified_exit_lease_from_gate(&cfg, &gate);
+        assert!(!path.exists());
+        gate.api_edge = Some(crate::probe::ChannelProbe { ip: "192.0.2.62".into(), ..web });
+        sync_verified_exit_lease_from_gate(&cfg, &gate);
+        assert!(!path.exists());
     }
 
     #[test]

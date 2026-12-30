@@ -76,6 +76,11 @@ pub struct NetworkProbeResult {
     pub proxy: ChannelProbe,
     pub tun: ChannelProbe,
     pub claude_edge: ChannelProbe,
+    /// None means the web/system precondition failed. A failed trace is Some(unreachable).
+    pub api_edge: Option<ChannelProbe>,
+    /// Neutral observations are diagnostic, never evidence authorizing a service route.
+    pub proxy_canary: Option<ChannelProbe>,
+    pub system_canary: Option<ChannelProbe>,
     pub api_latency: ApiLatencyMetrics,
 }
 
@@ -312,7 +317,7 @@ pub async fn probe_trace_channel(
     probe_trace_channel_with_provenance(client, primary_url, measure_rtt).await.0
 }
 
-async fn fetch_trace_body(
+pub(crate) async fn fetch_trace_body(
     client: &Client,
     url: &str,
     deadline: Instant,
@@ -347,8 +352,7 @@ pub(crate) async fn probe_trace_channel_with_provenance(
             if Instant::now() >= deadline { break; }
             continue;
         };
-        let trace = parse_cf_trace(&body);
-        if is_valid_ip_str(&trace.ip) {
+        if let Some(trace) = crate::service_route::trace_for_url(&body, trace_url) {
             let rtt = if measure_rtt {
                 let mut samples = Vec::with_capacity(2);
                 for idx in 0..2 {
@@ -497,8 +501,7 @@ pub(crate) async fn probe_trace_candidates_live(
             if Instant::now() >= deadline { break; }
             continue;
         };
-        let trace = parse_cf_trace(&body);
-        if is_valid_ip_str(&trace.ip) {
+        if let Some(trace) = crate::service_route::trace_for_url(&body, trace_url) {
             let identity = format!(
                 "{}|{}|{}",
                 trace.ip,
@@ -678,6 +681,7 @@ pub(crate) async fn probe_primary_claude_trace(client: &Client) -> ChannelProbe 
 pub(crate) async fn gate_probe_with_clients(
     pc: &Client,
     dc: &Client,
+    upstream: u16,
 ) -> (ChannelProbe, ChannelProbe, ChannelProbe) {
     // Both channels are mandatory. A failed primary must not wait for a slow system
     // path or initiate split-route confirmation. Keep the full telemetry path independent.
@@ -692,13 +696,13 @@ pub(crate) async fn gate_probe_with_clients(
     };
     let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
     if !claude_edge.reachable {
-        return (proxy, observed.unwrap_or_else(ChannelProbe::unreachable), claude_edge);
+        return (ChannelProbe::unreachable(), observed.unwrap_or_else(ChannelProbe::unreachable), claude_edge);
     }
     let mut tun = match observed { Some(tun) => tun, None => system.await };
     let target_ip = Some(claude_edge.ip.as_str());
     let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
     if should_confirm_split_egress_claude_on_route(&tun, target_ip, has_tun) {
-        tun = probe_primary_claude_trace(dc).await;
+        tun = crate::service_route::confirm_system_web(upstream).await;
     }
     (proxy, tun, claude_edge)
 }
@@ -712,7 +716,7 @@ pub async fn quick_gate_probe(cfg: &ShieldConfig) -> (ChannelProbe, ChannelProbe
     let direct_client = build_system_v4_client(cfg, 5);
 
     match (proxy_client, direct_client) {
-        (Ok(pc), Ok(dc)) => gate_probe_with_clients(&pc, &dc).await,
+        (Ok(pc), Ok(dc)) => gate_probe_with_clients(&pc, &dc, cfg.proxy_port).await,
         _ => {
             let err = ChannelProbe::unreachable();
             (err.clone(), err.clone(), err)

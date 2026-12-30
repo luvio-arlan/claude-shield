@@ -2,7 +2,6 @@
 
 use crate::config::ShieldConfig;
 use crate::gate_ipc::send_gate_control;
-use crate::probe::ChannelProbe;
 use crate::profiles::{load_profiles, switch_active_profile_paused, IdentityProfile, ProfileStoreSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -300,8 +299,7 @@ pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
     outcome(cfg, true, "begun", format!("正在进入「{}」", target.name), names, (Some(target.expected_ip.clone()), None))
 }
 
-/// Probe until the ACTIVE space's bound exit passes the three-point check or the budget ends.
-/// Hermetic (reloads from `base_cfg.home_dir`) and reuses one `ProbePool` across retry ticks.
+/// Re-read the active binding and verify fresh web, system and API paths on each attempt.
 /// Returns `(verified, last observed proxy exit)`.
 pub fn verify_active_exit(base_cfg: &ShieldConfig, budget: Duration) -> (bool, Option<String>) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
@@ -309,27 +307,18 @@ pub fn verify_active_exit(base_cfg: &ShieldConfig, budget: Duration) -> (bool, O
     };
     let deadline = Instant::now() + budget;
     let mut observed = None;
-    let fresh0 = ShieldConfig::from_home(base_cfg.home_dir.clone());
-    let mut pool = crate::probe_pool::ProbePool::new(&fresh0);
-    let mut first = true;
     loop {
         let cfg = ShieldConfig::from_home(base_cfg.home_dir.to_path_buf());
         let left = deadline.saturating_duration_since(Instant::now());
-        let reset = !first;
-        first = false;
-        let probes: Option<(ChannelProbe, ChannelProbe, ChannelProbe)> = rt.block_on(async {
-            tokio::time::timeout(left.max(Duration::from_secs(2)), pool.probe_gate(&cfg, reset))
-                .await
-                .ok()
-        });
-        if let Some((p, t, e)) = probes {
-            let p_reachable = p.reachable;
-            let gate = crate::evaluate_gate_with_probes(&cfg, p, t, e, 0);
-            if p_reachable {
+        let observed_at = crate::exit_lease::current_unix_ms();
+        let epoch = crate::exit_lease::current_lease_epoch();
+        let verdict = rt.block_on(async { tokio::time::timeout(left, crate::verify_gate(&cfg)).await });
+        if let Ok(gate) = verdict {
+            if crate::probe::is_valid_ip_str(&gate.proxy_ip) {
                 observed = Some(gate.proxy_ip.to_owned());
             }
             if gate.ok {
-                crate::exit_lease::sync_verified_exit_lease_from_gate(&cfg, &gate);
+                crate::exit_lease::sync_verified_exit_lease_from_gate_at(&cfg, &gate, observed_at, Some(epoch));
                 return (true, observed);
             }
         }

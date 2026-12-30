@@ -31,6 +31,12 @@ extension SetupWizardState {
                 errorMessage = "当前检测到的出口位于 Claude 不支持的地区（\(cc)），请先在代理软件中切换到美国、日本、新加坡或欧洲等支持地区的节点后再重新检测。"
                 return false
             }
+            if let api = info.api_edge, !api.verified(for: ip) {
+                errorMessage = api.reachable && api.ip != ip
+                    ? "网页出口 \(ip) 与 API 出口 \(api.ip) 不一致，请检查分流规则。"
+                    : "API 出口未通过核验，请重新检测。"
+                return false
+            }
             if !info.proxy_reachable {
                 errorMessage = "本地代理端口 :\(port) 当前不可连通，请先启动代理软件并点击「重新检测」。"
                 return false

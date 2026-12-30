@@ -125,23 +125,14 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
     let proxy: ChannelProbeModel
     let tun: ChannelProbeModel
     let claude_edge: ChannelProbeModel
+    let api_edge: ChannelProbeModel?
+    let proxy_canary: ChannelProbeModel?
+    let system_canary: ChannelProbeModel?
+    let other_bridge_port: Int?
     let api_latency: ApiLatencyModel
     let defenses: LocalDefenseModel
     let checked_at: String
 
-    var proxyOK: Bool { !expected_ip.isEmpty && expected_ip != "未配置" && proxy.reachable && proxy.ip == expected_ip }
-    var tunOK: Bool { !expected_ip.isEmpty && expected_ip != "未配置" && tun.reachable && tun.ip == expected_ip }
-    var bannedRegionCode: String? {
-        for raw in [claude_edge.loc, tun.loc] {
-            if let loc = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-               !loc.isEmpty,
-               Self.blockedRegions.contains(loc) || Self.extraUnsupportedRegions.contains(loc) {
-                return loc
-            }
-        }
-        return nil
-    }
-    var regionBanned: Bool { bannedRegionCode != nil }
     var desktopRunning: Bool { defenses.desktop_pid != nil || !defenses.allDesktopPIDs.isEmpty }
     var desktopUnprotected: Bool {
         desktopRunning
@@ -154,28 +145,11 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
     var hasUnprotectedCLI: Bool { !defenses.unprotected_cli_pids.isEmpty }
     var anyClaudeRunning: Bool { desktopRunning || hasActiveCLI }
 
-    var isConfirmedIPDrift: Bool {
-        guard !expected_ip.isEmpty && expected_ip != "未配置" else { return false }
-        let proxyDrifted = proxy.reachable && proxy.ip != expected_ip
-        let tunDrifted = tun.reachable && tun.ip != expected_ip
-        return proxyDrifted || tunDrifted
-    }
-
-    var isConfirmedNetworkBreach: Bool { isConfirmedIPDrift || regionBanned }
-    /// Mirrors the Rust gate: an exit whose country Cloudflare did not report is never re-opened.
-    var exitRegionKnown: Bool {
-        [claude_edge.loc, tun.loc].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .contains { $0.utf8.count == 2 && $0.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) } }
-    }
-
-    var edgeOK: Bool { claude_edge.reachable && claude_edge.ip == expected_ip }
-    var isSafe: Bool { proxyOK && tunOK && edgeOK && exitRegionKnown && !regionBanned && !desktopUnprotected && !hasUnprotectedCLI }
-
     static let defenseCount = 9
     func defenseScore(pf: PfGuardStatusModel?) -> Int {
         var s = 0
-        if proxyOK && !regionBanned { s += 1 }
-        if tunOK && !regionBanned { s += 1 }
+        if proxyOK && edgeOK && apiOK && claude_edge.regionCode != nil && !regionBanned { s += 1 }
+        if tunOK && tun.regionCode != nil && !regionBanned { s += 1 }
         if defenses.oauth_locked { s += 1 }
         if defenses.original_hidden { s += 1 }
         if defenses.sandbox_enabled && defenses.telemetry_disabled { s += 1 }
@@ -195,7 +169,8 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
             region_full: region_full,
             proxy: proxy,
             tun: tun,
-            claude_edge: claude_edge,
+            claude_edge: claude_edge, api_edge: api_edge,
+            proxy_canary: proxy_canary, system_canary: system_canary, other_bridge_port: other_bridge_port,
             api_latency: api_latency,
             defenses: newDefenses,
             checked_at: checked_at
@@ -208,6 +183,7 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
         proxy: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
         tun: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
         claude_edge: ChannelProbeModel(ip: "...", latency_ms: nil, colo: nil, loc: nil, tls: nil, http: nil, warp: nil, reachable: false),
+        api_edge: nil, proxy_canary: nil, system_canary: nil, other_bridge_port: nil,
         api_latency: ApiLatencyModel(warm_rtt_ms: nil, cold_connect_ms: nil, jitter_ms: nil, status_code: nil, p95_rtt_ms: nil, sample_age_secs: nil, recent_rtts: nil, grade: nil),
         defenses: LocalDefenseModel(
             oauth_locked: false, original_hidden: false, original_app_exposed: false, hide_original_enabled: true,
@@ -243,6 +219,8 @@ struct PurityReport: Codable, Sendable {
     let tun_ip: String
     let dual_channel_match: Bool
     let claude_edge_match: Bool
+    let api_edge: ChannelProbeModel?
+    let system_canary: ChannelProbeModel?
     let country_code: String
     let country: String
     let region: String
@@ -337,7 +315,7 @@ extension PurityReport {
     func needsRecoveryRefresh(against snap: TelemetrySnapshot) -> Bool {
         guard snap.isSafe else { return false }
         if exit_ip != snap.expected_ip { return true }
-        if !dual_channel_match || !claude_edge_match { return true }
+        if !dual_channel_match || !claude_edge_match || !apiVerified || !region_supported { return true }
         if combined_fraud_score == nil { return true }
         return false
     }
@@ -364,6 +342,8 @@ struct DetectResultModel: Codable, Sendable {
     let exit_ip: String
     let tun_ip: String
     let tun_matches: Bool
+    let api_edge: ChannelProbeModel?
+    let system_canary: ChannelProbeModel?
     let detected_tz: String
     let country_code: String
     let city: String
@@ -396,6 +376,7 @@ struct GateResultModel: Codable, Sendable {
     let proxy_ip: String
     let tun_ip: String
     let claude_edge_ip: String
+    let api_edge: ChannelProbeModel?
     let claude_loc: String?
     let claude_colo: String?
     let elapsed_ms: Int
@@ -409,6 +390,7 @@ struct LaunchGuardContext: Sendable {
     let expectedIP: String
     let tunIP: String
     let edgeIP: String?
+    var apiIP: String? = nil
     let gateOK: Bool
     let gateError: String?
     let claudeLoc: String?

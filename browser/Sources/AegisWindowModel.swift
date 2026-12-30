@@ -147,7 +147,12 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
                 guard let self else { return }
                 switch phase {
                 case .ready:
-                    self.tabs.forEach { $0.resumeAfterCut(); $0.activatePendingIfReady(); $0.retryAfterRecovery() }
+                    // @Published emits before storing .ready. Resume on the next actor
+                    // turn only if no intervening cut invalidated the transition.
+                    Task { @MainActor [weak self] in
+                        guard let self, self.guardian.isReady else { return }
+                        self.tabs.forEach { $0.resumeAfterCut(); $0.activatePendingIfReady(); $0.retryAfterRecovery() }
+                    }
                 case .profileChanged:
                     AegisDownloads.shared.cancelDownloads(for: self)
                     self.tabs.forEach { $0.tearDown() }

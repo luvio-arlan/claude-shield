@@ -135,7 +135,10 @@ final class ShieldViewModel: ObservableObject {
     var hasNotifiedCurrentOutageToast = false
     var lastBreachNotificationKey: String?
     var lastBreachNotificationAt: Date = .distantPast
-    private(set) var lastRefreshAt: Date?
+    var lastRefreshAt: Date? {
+        didSet { if hasLiveRoute != (lastRefreshAt != nil) { hasLiveRoute = lastRefreshAt != nil } }
+    }
+    @Published private(set) var hasLiveRoute = false
     private var lastProbeAttemptAt: Date?
     var gateClosedAt = Date.distantPast // auto-reopen only trusts probes STARTED after the last close
     var gateEpoch: UInt64 = 0
@@ -281,7 +284,7 @@ final class ShieldViewModel: ObservableObject {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             guard let self = self else { return }
-            if self.purity == nil { self.refreshPurity(silent: true) }
+            if self.purity == nil || self.purityRevision != self.launchCheckRevision { self.refreshPurity(silent: true) }
         }
         purityTimer?.invalidate()
         let pTimer = Timer.scheduledTimer(withTimeInterval: 14400.0, repeats: true) { [weak self] _ in
@@ -324,6 +327,7 @@ final class ShieldViewModel: ObservableObject {
                 guard let self else { return }
                 self.gateClosedAt = Date()
                 self.isSystemAsleep = true
+                self.lastRefreshAt = nil
                 self.gateEpoch &+= 1
                 self.isRetryingTransientProbe = false
                 self.graceRecheckTask?.cancel(); self.graceRecheckTask = nil
@@ -541,11 +545,11 @@ final class ShieldViewModel: ObservableObject {
             if force || userInitiated {
                 let mergedMode: TelemetryProbeMode = (pendingRefresh?.mode == .full || resolvedMode == .full) ? .full : .light
                 let alreadyReset = pendingRefresh?.resetPool ?? false
-                let mergedReset = alreadyReset || resetPool
+                let mergedReset = alreadyReset || resetPool || userInitiated
                 let mergedUser = (pendingRefresh?.userInitiated ?? false) || userInitiated
                 let mergedSkip: Bool? = (mergedMode == .full || mergedUser) ? nil : (skipApiOverride ?? pendingRefresh?.skipApiOverride)
                 pendingRefresh = (mergedMode, mergedReset, mergedUser, mergedSkip)
-                if resetPool && !alreadyReset { RustCoreBridge.preemptProbes() }
+                if mergedReset && !alreadyReset { RustCoreBridge.preemptProbes() }
                 if mergedUser { isRefreshing = true }
             }
             return
@@ -553,6 +557,7 @@ final class ShieldViewModel: ObservableObject {
         if !force, !userInitiated, let last = lastProbeAttemptAt, Date().timeIntervalSince(last) < 1.8 { return }
         let startedAt = Date()
         let epoch = gateEpoch
+        let route = routeRevision
         let profile = profileRevision
         lastProbeAttemptAt = startedAt
         isProbeInFlight = true
@@ -564,10 +569,11 @@ final class ShieldViewModel: ObservableObject {
         )
         let priority: TaskPriority = (isUIVisible || force || userInitiated) ? .userInitiated : .utility
         Task.detached(priority: priority) {
-            let result = RustCoreBridge.fetchTelemetry(mode: resolvedMode, resetPool: resetPool, skipApi: skipApi)
+            let result = RustCoreBridge.fetchTelemetry(mode: resolvedMode, resetPool: resetPool || userInitiated, skipApi: skipApi)
             await MainActor.run {
                 self.isProbeInFlight = false
-                let valid = epoch == self.gateEpoch && profile == self.profileRevision && !self.isSystemAsleep
+                let valid = epoch == self.gateEpoch && profile == self.profileRevision && route == self.routeRevision
+                    && self.isPathSatisfied && !self.isSystemAsleep
                 if let next = self.pendingRefresh {
                     self.pendingRefresh = nil
                     if !next.userInitiated { self.isRefreshing = false }
@@ -582,7 +588,11 @@ final class ShieldViewModel: ObservableObject {
     }
 
     private func applyTelemetryResult(_ result: TelemetrySnapshot?, startedAt: Date, skippedApi: Bool = false) {
-        guard let result = result?.withLiveGate(gateStatus) else { return }
+        guard let result = result?.withLiveGate(gateStatus) else {
+            lastRefreshAt = nil
+            onStatusChange?(snapshot, purity)
+            return
+        }
         lastRefreshAt = startedAt
         let ownsHold = ownsVerifyingHold(result: result, startedAt: startedAt)
         defer { finishExitVerification(startedAt: startedAt) }
@@ -653,6 +663,10 @@ extension TelemetrySnapshot {
             || proxy != other.proxy
             || tun != other.tun
             || claude_edge != other.claude_edge
+            || api_edge != other.api_edge
+            || proxy_canary != other.proxy_canary
+            || system_canary != other.system_canary
+            || other_bridge_port != other.other_bridge_port
             || api_latency.warm_rtt_ms != other.api_latency.warm_rtt_ms
             || api_latency.cold_connect_ms != other.api_latency.cold_connect_ms
             || api_latency.jitter_ms != other.api_latency.jitter_ms

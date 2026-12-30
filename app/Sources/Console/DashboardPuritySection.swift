@@ -7,16 +7,12 @@ extension ShieldDashboardView {
         let fourCols = Array(repeating: GridItem(.flexible(), spacing: 12), count: wide ? 4 : 2)
         return VStack(alignment: .leading, spacing: 16) {
             if let p = vm.purity {
-                let isStaleExit = !vm.snapshot.expected_ip.isEmpty
-                    && vm.snapshot.expected_ip != "检测中..."
-                    && vm.snapshot.expected_ip != "未配置"
-                    && p.exit_ip != vm.snapshot.expected_ip
-                if isStaleExit {
+                if let note = vm.purityHistoryNote {
                     HStack(spacing: 10) {
                         Image(systemName: "clock.arrow.circlepath")
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundColor(warnAmber)
-                        Text("当前展示的是旧出口 \(p.exit_ip) 的历史体检记录，点击「重新体检」即可更新当前出口数据。")
+                        Text("\(note)。点击「重新体检」更新当前线路的数据。")
                             .font(ShieldType.captionMedium)
                             .foregroundColor(inkPrimary)
                             .lineLimit(2)
@@ -96,7 +92,7 @@ extension ShieldDashboardView {
                 .shieldGlassCard(radius: ShieldRadius.card, palette: palette)
 
                 LazyVGrid(columns: fourCols, spacing: 12) {
-                    dashboardLeakCard(title: "Claude 连通", value: p.claude_edge_match ? (p.claude_colo ?? "一致") : "异常", tone: p.claude_edge_match ? .safe : .danger)
+                    dashboardLeakCard(title: "Claude 网页和 API", value: p.serviceCheck.label, tone: p.serviceCheck.tone)
                     dashboardLeakCard(title: "DNS 通道", value: p.dnsStatus.dashboardLabel, tone: p.dnsStatus.tone)
                     dashboardLeakCard(title: "IPv6 隔离", value: p.ipv6_leak ? "检测到泄露" : "已封闭", tone: p.ipv6_leak ? .danger : .safe)
                     dashboardLeakCard(title: "时区对齐", value: p.ip_timezone == nil ? "待确认" : (p.timezone_aligned ? "一致" : "存在偏移"), tone: p.ip_timezone == nil ? .warn : (p.timezone_aligned ? .safe : .warn))

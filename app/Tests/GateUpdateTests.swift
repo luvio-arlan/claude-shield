@@ -66,7 +66,8 @@ import Foundation
         nowFmt.calendar = Calendar(identifier: .gregorian)
         nowFmt.locale = Locale(identifier: "en_US_POSIX")
         nowFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let freshCached = try purityWith(["checked_at": nowFmt.string(from: Date()), "purity_score": 92])
+        let freshCached = try purityWith(["checked_at": nowFmt.string(from: Date()), "purity_score": 92,
+                                          "api_edge": ["ip": "192.0.2.2", "reachable": true, "loc": "US"]])
         var freshFetches = 0
         let reused = LaunchGuardContext.launchPurity(currentIP: warning.currentIP, cached: freshCached,
             ignoringWarnings: false, recheck: false) { freshFetches += 1; return nil }
@@ -135,8 +136,41 @@ import Foundation
         fixture["tun"] = ["ip": "192.0.2.1", "reachable": true, "loc": "US"] as [String: Any]
         fixture["claude_edge"] = ["ip": "无法连通", "reachable": false] as [String: Any]
         let fallback = try decoder.decode(TelemetrySnapshot.self, from: JSONSerialization.data(withJSONObject: fixture))
-        precondition(fallback.proxyOK && fallback.tunOK && fallback.exitRegionKnown && !fallback.isSafe)
+        precondition(fallback.proxyOK && fallback.tunOK && !fallback.exitRegionKnown && !fallback.isSafe)
         precondition(!fallback.isConfirmedIPDrift, "An unavailable service edge is not confirmed drift")
+        func route(_ patch: [String: Any]) throws -> TelemetrySnapshot {
+            let fields = fixture.merging(patch) { _, fresh in fresh }
+            return try decoder.decode(TelemetrySnapshot.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let bound: [String: Any] = ["ip": "192.0.2.1", "reachable": true, "loc": "US"]
+        let otherExit: [String: Any] = ["ip": "198.51.100.2", "reachable": true, "loc": "US"]
+        for key in ["proxy", "tun", "claude_edge"] { fixture[key] = bound }
+        let legacy = try route([:])
+        precondition(!legacy.isSafe && !legacy.isConfirmedIPDrift, "No API proof, even with healthy web/system channels")
+        let unknownAPI = try route(["api_edge": ["reachable": false, "ip": "无法连通"]])
+        precondition(!unknownAPI.isSafe && !unknownAPI.isConfirmedNetworkBreach)
+        let splitAPI = try route(["api_edge": otherExit])
+        precondition(splitAPI.apiDrift && splitAPI.driftIP == "198.51.100.2" && !splitAPI.isSafe && !splitAPI.canAdoptRoute)
+        let apiBanned = try route(["api_edge": ["ip": "192.0.2.1", "reachable": true, "loc": "HK"]])
+        precondition(apiBanned.regionBanned && !apiBanned.isSafe)
+        let safe = try route(["api_edge": bound, "proxy_canary": bound])
+        precondition(safe.isSafe && !safe.hasSplitRoute && safe.apiOK)
+        let rawSplit = try route(["api_edge": bound, "system_canary": otherExit, "other_bridge_port": 1234])
+        let proxySplit = try route(["api_edge": bound, "proxy_canary": otherExit])
+        for split in [rawSplit, proxySplit] {
+            precondition(split.hasSplitRoute && split.isSafe && !split.isConfirmedNetworkBreach)
+            precondition(split.replacingDefenses(split.defenses).hasSplitRoute)
+        }
+        precondition(rawSplit.rawSystem.ip == "198.51.100.2" && rawSplit.tun.ip == "192.0.2.1" && rawSplit.bridgeHint != nil)
+        precondition(!safe.replacingIdentity(expectedIP: "192.0.2.1", proxyPort: 1234, targetTZ: "UTC").isSafe)
+        let rawFailure = try route(["api_edge": bound, "system_canary": otherExit, "tun": ["reachable": false, "ip": "无法连通"]])
+        precondition(!rawFailure.isSafe && !rawFailure.isConfirmedIPDrift, "A transit sample cannot stand in for a failed confirmation")
+        let partial = try route(["api_edge": bound, "tun": ["reachable": true, "ip": "192.0.2.1"]])
+        precondition(!partial.isSafe && !partial.exitRegionKnown)
+        let candidate = try route(["proxy": otherExit, "claude_edge": otherExit, "tun": otherExit])
+        precondition(candidate.canAdoptRoute && !candidate.isSafe)
+        let splitReport = try purityWith(["api_edge": bound])
+        precondition(!splitReport.apiVerified && splitReport.serviceCheck.tone == .danger)
         func gate(_ pid: Int, _ revision: Int, _ mode: String) throws -> ProxyGateStatusModel {
             let values: [String: Any] = [
                 "running": true, "daemon_pid": pid, "status_revision": revision, "mode": mode,

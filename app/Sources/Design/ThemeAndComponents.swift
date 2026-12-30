@@ -36,6 +36,8 @@ struct ShieldStatusPresentation: Equatable {
     }
     static func gateReasonCopy(_ reason: String?) -> (title: String, menuText: String, isDrift: Bool) {
         switch reason {
+        case "api_drift": return ("Claude API 出口偏离", "API 出口偏离", true)
+        case "api_unverified": return ("API 出口未核验", "API 待核验", false)
         case "ip_drift", "drift": return ("出口已变化", "出口已变", true)
         case "transit_hop": return ("中转节点变化", "中转变化", true)
         case "region_banned", "tun_region_leak": return ("出口地区受限", "地区受限", true)
@@ -73,6 +75,13 @@ extension ShieldViewModel {
                 tone: .warn, title: "防火墙待验证", heroTitle: "出口正常，防火墙待验证",
                 badge: "待激活", dot: true
             )
+        }
+        if exitReady && snapshot.hasSplitRoute {
+            return ShieldStatusPresentation(tone: .warn, title: "Claude 走其他出口",
+                heroTitle: "Claude 与通用出口不同", badge: "已分流", dot: true)
+        }
+        if snapshot.isSafe && needsLiveCheck && gateStatus?.isOpen == true && networkPhase == .steady {
+            return ShieldStatusPresentation(tone: .info, title: "正在核验出口", heroTitle: "正在核验当前线路", badge: "核验中", dot: true)
         }
         if showsSafe {
             return ShieldStatusPresentation(

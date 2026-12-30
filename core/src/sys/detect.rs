@@ -16,6 +16,8 @@ pub struct DetectResult {
     pub exit_ip: String,
     pub tun_ip: String,
     pub tun_matches: bool,
+    pub system_canary: Option<crate::probe::ChannelProbe>,
+    pub api_edge: Option<crate::probe::ChannelProbe>,
     pub detected_tz: String,
     pub country_code: String,
     pub city: String,
@@ -204,16 +206,19 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
         }
     );
     let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
-    if crate::probe::should_confirm_split_egress_claude_on_route(
+    let system_canary = if crate::probe::should_confirm_split_egress_claude_on_route(
         &tun_probe,
         proxy_probe.reachable.then_some(proxy_probe.ip.as_str()),
         has_tun,
     ) {
-        if let Some(dc) = direct_client.as_ref() {
-            tun_probe = probe_primary_claude_trace(dc).await;
-        }
-    }
+        let raw = tun_probe;
+        tun_probe = crate::service_route::confirm_system_web(chosen_port).await;
+        Some(raw)
+    } else { None };
 
+    let api_edge = if crate::probe_pool::is_safe_to_probe_anthropic_api(&probe_cfg, &proxy_probe, &tun_probe) {
+        Some(crate::service_route::probe_api_exit(chosen_port).await)
+    } else { None };
     let exit_ip = if proxy_probe.reachable {
         proxy_probe.ip.clone()
     } else if !system_vpn && tun_probe.reachable {
@@ -273,9 +278,11 @@ pub async fn detect_environment(cfg: &ShieldConfig, preferred_port: Option<u16>)
         proxy_port: chosen_port,
         proxy_port_open: chosen_port != 0 && (!open_ports.is_empty() || proxy_probe.reachable),
         proxy_reachable: proxy_probe.reachable,
+        tun_matches: proxy_probe.verified_for(&exit_ip) && tun_probe.verified_for(&exit_ip),
         exit_ip,
-        tun_ip: tun_ip.clone(),
-        tun_matches: proxy_probe.reachable && tun_probe.reachable && proxy_probe.ip == tun_ip,
+        tun_ip,
+        system_canary,
+        api_edge,
         detected_tz,
         country_code,
         city,

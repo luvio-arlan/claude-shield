@@ -94,6 +94,8 @@ pub mod phone_check_verdict;
 pub mod probe;
 #[path = "purity/probe_pool.rs"]
 pub mod probe_pool;
+#[path = "purity/service_route.rs"]
+pub(crate) mod service_route;
 #[path = "runtime/proc_ancestry.rs"]
 pub mod proc_ancestry;
 #[path = "runtime/proc_audit.rs"]
@@ -154,6 +156,10 @@ pub struct TelemetryJson {
     pub proxy: ChannelProbe,
     pub tun: ChannelProbe,
     pub claude_edge: ChannelProbe,
+    pub api_edge: Option<ChannelProbe>,
+    pub proxy_canary: Option<ChannelProbe>,
+    pub system_canary: Option<ChannelProbe>,
+    pub other_bridge_port: Option<u16>,
     pub api_latency: ApiLatencyMetrics,
     pub defenses: LocalDefenseAudit,
     pub checked_at: String,
@@ -167,6 +173,7 @@ pub struct GateJson {
     pub proxy_ip: String,
     pub tun_ip: String,
     pub claude_edge_ip: String,
+    pub api_edge: Option<ChannelProbe>,
     pub claude_loc: Option<String>,
     pub claude_colo: Option<String>,
     pub elapsed_ms: u64,
@@ -189,13 +196,34 @@ pub fn build_telemetry_payload(
         proxy: net.proxy,
         tun: net.tun,
         claude_edge: net.claude_edge,
+        api_edge: net.api_edge,
+        proxy_canary: net.proxy_canary,
+        system_canary: net.system_canary,
+        other_bridge_port: service_route::other_bridge_port(cfg),
         api_latency: net.api_latency,
         defenses,
         checked_at,
     }
 }
 
-pub fn evaluate_gate_with_probes(
+/// Only this final verdict can authorize a launch. Candidate measurements (e.g.
+/// while editing a space) cannot contact the API through an unbound exit.
+pub async fn verify_gate(cfg: &ShieldConfig) -> GateJson {
+    let start = std::time::Instant::now();
+    let (proxy, tun, web) = probe::quick_gate_probe(cfg).await;
+    let mut gate = evaluate_gate_with_probes(cfg, proxy, tun, web, 0);
+    if gate.ok && cfg.is_ip_configured() {
+        let api = service_route::probe_api_exit(cfg.proxy_port).await;
+        gate.error = service_route::check_api(&api, &cfg.expected_ip).err().map(|e| e.message);
+        gate.api_edge = Some(api);
+    }
+    gate.ok = gate.error.is_none() && gate.api_edge.is_some();
+    gate.elapsed_ms = start.elapsed().as_millis() as u64;
+    gate
+}
+
+/// Phase 1 only. This result is not evidence for the API route.
+pub(crate) fn evaluate_gate_with_probes(
     cfg: &ShieldConfig,
     proxy: ChannelProbe,
     tun: ChannelProbe,
@@ -205,7 +233,7 @@ pub fn evaluate_gate_with_probes(
     evaluate_gate_borrowed(cfg, &cfg.expected_ip, &proxy, &tun, &edge, elapsed_ms)
 }
 
-pub fn evaluate_gate_borrowed(
+pub(crate) fn evaluate_gate_borrowed(
     cfg: &ShieldConfig,
     expected_ip_override: &str,
     proxy: &ChannelProbe,
@@ -251,8 +279,8 @@ pub fn evaluate_gate_borrowed(
             }
         }
     }
-    if error.is_none() && edge.loc.is_none() && tun.loc.is_none() {
-        error = Some("无法确认出口归属地区（Cloudflare 边缘未返回地区码），已按安全优先暂停放行。".to_string());
+    if error.is_none() && (edge.loc.is_none() || tun.loc.is_none()) {
+        error = Some("网页或系统通道缺少出口地区信息，暂不放行。".to_string());
     }
 
     GateJson {
@@ -262,6 +290,7 @@ pub fn evaluate_gate_borrowed(
         proxy_ip: proxy.ip.clone(),
         tun_ip: tun.ip.clone(),
         claude_edge_ip: edge.ip.clone(),
+        api_edge: None,
         claude_loc: edge.loc.clone(),
         claude_colo: edge.colo.clone(),
         elapsed_ms,

@@ -3,7 +3,7 @@ mod cli_args;
 use cli_args::{arg_value, upstream_arg};
 use claude_shield_core::aegis::{
     aegis_status, handle_oauth_url, is_direct_oauth_url_arg, open_in_aegis, set_oauth_takeover,
-    sync_verified_exit_lease_from_gate, AegisLaunchOutcome,
+    AegisLaunchOutcome,
 };
 use claude_shield_core::aegis_install::{find_embedded_aegis, sync_aegis_bundle};
 use claude_shield_core::autopilot::ensure_protection;
@@ -25,13 +25,13 @@ use claude_shield_core::patrol::{self, run_daily_patrol};
 use claude_shield_core::pf_guard::{
     boot_reload_pf_guard, disable_pf_guard, enable_pf_guard, generate_anchor_rules, pf_guard_status,
 };
-use claude_shield_core::probe::{full_telemetry_probe, light_telemetry_probe, quick_gate_probe};
+use claude_shield_core::probe::{full_telemetry_probe, light_telemetry_probe};
 use claude_shield_core::proxy_gate::run_gate_daemon;
 use claude_shield_core::purity::run_purity_audit;
 use claude_shield_core::setup::{run_setup, SetupOptions};
 use claude_shield_core::uninstall::run_uninstall;
 use claude_shield_core::worker;
-use claude_shield_core::{build_telemetry_payload, evaluate_gate_with_probes, GateJson};
+use claude_shield_core::{build_telemetry_payload, verify_gate as evaluate_gate};
 use std::env;
 use std::path::Path;
 use std::process::Command;
@@ -157,8 +157,11 @@ async fn main() {
             if json_mode {
                 println!("{}", serde_json::to_string(&res).unwrap_or_default());
             } else {
+                println!("Claude API: {} | System canary: {}",
+                    res.api_edge.as_ref().map_or("未核验", |c| &c.ip),
+                    res.system_canary.as_ref().map_or(res.tun_ip.as_str(), |c| &c.ip));
                 println!(
-                    "Proxy :{} ({}) | Exit IP: {} | TUN IP: {} | TZ: {} | City: {}, {}",
+                    "Proxy :{} ({}) | Web IP: {} | TUN check: {} | TZ: {} | City: {}, {}",
                     res.proxy_port,
                     if res.proxy_reachable { "OK" } else { "OFF" },
                     if res.exit_ip.is_empty() { "-" } else { &res.exit_ip },
@@ -532,13 +535,6 @@ async fn cmd_telemetry(cfg: &ShieldConfig, light: bool) {
     println!("{}", serde_json::to_string(&payload).unwrap_or_default());
 }
 
-async fn evaluate_gate(cfg: &ShieldConfig) -> GateJson {
-    let t0 = std::time::Instant::now();
-    let (proxy, tun, edge) = quick_gate_probe(cfg).await;
-    let elapsed_ms = t0.elapsed().as_millis() as u64;
-    evaluate_gate_with_probes(cfg, proxy, tun, edge, elapsed_ms)
-}
-
 async fn cmd_gate(cfg: &ShieldConfig, json_mode: bool) {
     let res = evaluate_gate(cfg).await;
     if json_mode {
@@ -592,6 +588,9 @@ async fn cmd_purity(cfg: &ShieldConfig, json_mode: bool) {
         report.claude_tls.as_deref().unwrap_or("-"),
         report.claude_warp.as_deref().unwrap_or("-")
     );
+    println!("Claude API: {}  |  系统通用出口: {}",
+        report.api_edge.as_ref().map_or("未核验", |c| &c.ip),
+        report.system_canary.as_ref().map_or(report.tun_ip.as_str(), |c| &c.ip));
     let dns_status_str = if report.dns_leak {
         "\x1b[31m存在泄露!\x1b[0m"
     } else if !report.dns_verified() {
@@ -701,7 +700,7 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
     let mut effective_cfg = cfg.clone();
     let fast_lease = if cfg.gate_enabled {
         let st = query_gate_status_brief(cfg);
-        if st.running && st.mode == "open" && st.upstream_port == cfg.proxy_port {
+        if st.running && st.mode == "open" && st.upstream_port == cfg.proxy_port && st.core_version.as_deref() == Some(env!("CARGO_PKG_VERSION")) {
             if st.gate_port > 0 { effective_cfg.gate_port = st.gate_port; }
             check_verified_exit_lease(cfg)
         } else {
@@ -716,6 +715,7 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
             effective_cfg.target_tz, effective_cfg.client_proxy_port(),
         );
     } else {
+        let (observed_at, epoch) = (claude_shield_core::exit_lease::current_unix_ms(), claude_shield_core::exit_lease::current_lease_epoch());
         let gate = evaluate_gate(cfg).await;
         if !gate.ok {
             eprintln!("\x1b[1;31m[Claude Shield 熔断拦截]\x1b[0m {}", gate.error.unwrap_or_else(|| "IP 校验失败".into()));
@@ -723,7 +723,7 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
         }
         if cfg.gate_enabled {
             match ensure_gate_open_after_verified_exit(cfg, "cli_verified") {
-                Ok(st) if st.running && st.mode == "open" && st.upstream_port == cfg.proxy_port => {
+                Ok(st) if st.running && st.mode == "open" && st.upstream_port == cfg.proxy_port && st.core_version.as_deref() == Some(env!("CARGO_PKG_VERSION")) => {
                     if st.gate_port > 0 { effective_cfg.gate_port = st.gate_port; }
                 }
                 Ok(st) => {
@@ -736,7 +736,7 @@ async fn cmd_exec_guarded(cfg: &ShieldConfig, real_bin: &str, pass_args: &[Strin
                 }
             }
         }
-        sync_verified_exit_lease_from_gate(&effective_cfg, &gate);
+        claude_shield_core::exit_lease::sync_verified_exit_lease_from_gate_at(&effective_cfg, &gate, observed_at, Some(epoch));
         eprintln!(
             "\x1b[0;32m[Claude Shield v{}]\x1b[0m ✅ IP={} ({}) | TZ={} | Proxy=127.0.0.1:{}{} | Gate={}ms | IPv4-Only",
             env!("CARGO_PKG_VERSION"), gate.proxy_ip, gate.claude_colo.as_deref().unwrap_or("CF"),

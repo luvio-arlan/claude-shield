@@ -11,7 +11,6 @@ use crate::aegis_install::{find_aegis_app, is_aegis_running};
 use crate::config::ShieldConfig;
 use crate::gate_ipc::{ensure_gate_daemon_started, query_gate_status_brief};
 use crate::profiles::active_profile;
-use crate::purity_score::is_region_supported;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -27,7 +26,6 @@ pub const AEGIS_ACCEPT_LANGUAGE: &str = "en-US,en;q=0.9";
 /// `WKWebsiteDataStore.proxyConfigurations` (the fail-closed path) requires macOS 14.
 pub const AEGIS_MIN_MACOS_MAJOR: u32 = 14;
 const INBOX_TTL: Duration = Duration::from_secs(15 * 60);
-const FAST_VERIFY_TTL: Duration = Duration::from_secs(5);
 const MAX_URL_LEN: usize = 8192;
 
 pub use crate::exit_lease::{
@@ -159,106 +157,23 @@ fn identity_for_profile(cfg: &ShieldConfig, profile: crate::profiles::IdentityPr
     }
 }
 
-/// Fail-closed fast-path check: only returns `(true, loc, colo)` when the live 0ms gate is open
-/// AND either a fresh boot-bound verified exit lease (<= 12s) or a fresh telemetry snapshot (<= 5s)
-/// proves Proxy + TUN + Claude-edge IPs all match `cfg.expected_ip` in supported regions.
+/// Only the boot-bound, revocable lease proves a recent API + web + system check.
+/// A telemetry file's mtime is the time of a write, not the time of the probe.
 fn check_fresh_verified_telemetry(
     cfg: &ShieldConfig,
     known_gate: Option<&crate::gate_ipc::ProxyGateStatus>,
 ) -> (bool, Option<String>, Option<String>) {
-    if !cfg.is_ip_configured() {
-        return (false, None, None);
-    }
-    if cfg.gate_enabled {
-        let owned;
-        let gate = match known_gate {
-            Some(g) => g,
-            None => {
-                owned = query_gate_status_brief(cfg);
-                &owned
-            }
-        };
-        if !gate.running || gate.mode != "open" || gate.gate_port == 0 || gate.upstream_port != cfg.proxy_port {
-            return (false, None, None);
+    let gate_ok = known_gate.is_some_and(|gate| {
+        gate.running && gate.mode == "open" && gate.gate_port != 0
+            && gate.upstream_port == cfg.proxy_port
+            && gate.core_version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+    });
+    if cfg.gate_enabled && cfg.is_ip_configured() && gate_ok {
+        if let Some((loc, colo)) = crate::exit_lease::check_verified_exit_lease(cfg) {
+            return (true, loc, colo);
         }
     }
-    if let Some((loc, colo)) = crate::exit_lease::check_verified_exit_lease(cfg) {
-        return (true, loc, colo);
-    }
-    let path = cfg.config_dir.join("last_telemetry.json");
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return (false, None, None);
-    };
-    if !meta.is_file() {
-        return (false, None, None);
-    }
-    let modified = meta.modified().ok();
-    let fresh = modified
-        .and_then(|m| SystemTime::now().duration_since(m).ok())
-        .map(|age| age <= FAST_VERIFY_TTL)
-        .unwrap_or(false);
-    if !fresh {
-        return (false, None, None);
-    }
-    if let Some(mtime_ms) = modified
-        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-    {
-        if crate::exit_lease::is_timestamp_revoked(cfg, mtime_ms) {
-            return (false, None, None);
-        }
-    }
-    let Some(raw) = crate::fs_atomic::read_bounded_string(&path, 512 * 1024) else {
-        return (false, None, None);
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (false, None, None);
-    };
-    let expected = val.pointer("/expected_ip").and_then(|v| v.as_str()).unwrap_or("");
-    let port = val.pointer("/proxy_port").and_then(|v| v.as_u64());
-    if expected != cfg.expected_ip || port != Some(u64::from(cfg.proxy_port)) {
-        return (false, None, None);
-    }
-    let check_chan = |ptr: &str| -> bool {
-        let reachable = val
-            .pointer(&format!("{}/reachable", ptr))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let ip = val
-            .pointer(&format!("{}/ip", ptr))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        reachable && ip == cfg.expected_ip
-    };
-    if !check_chan("/proxy") || !check_chan("/tun") || !check_chan("/claude_edge") {
-        return (false, None, None);
-    }
-    let edge_loc = val
-        .pointer("/claude_edge/loc")
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let tun_loc = val
-        .pointer("/tun/loc")
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    if edge_loc.is_none() && tun_loc.is_none() {
-        return (false, None, None);
-    }
-    if let Some(ref loc) = edge_loc {
-        if !is_region_supported(loc) {
-            return (false, None, None);
-        }
-    }
-    if let Some(ref loc) = tun_loc {
-        if !is_region_supported(loc) {
-            return (false, None, None);
-        }
-    }
-    let colo = val
-        .pointer("/claude_edge/colo")
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    (true, edge_loc.or(tun_loc), colo)
+    (false, None, None)
 }
 
 /// Fail-closed network path for Aegis: the 0ms gate must be listening on a valid port with matching upstream.
@@ -272,6 +187,9 @@ fn ensure_aegis_network_status(cfg: &ShieldConfig) -> Result<(u16, Option<crate:
     let st = ensure_gate_daemon_started(cfg).map_err(|e| format!("保护通道未就绪：{}", e))?;
     if !st.running || st.gate_port == 0 {
         return Err("保护通道未就绪：0ms 保护闸门未绑定有效监听端口".to_string());
+    }
+    if st.core_version.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
+        return Err("保护服务版本未同步，请重新打开 Claude Shield 后重试。".into());
     }
     if st.upstream_port != cfg.proxy_port {
         return Err(format!(
@@ -597,6 +515,30 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         std::env::temp_dir().join(format!("cs-aegis-{}-{}-{}", tag, std::process::id(), nanos))
+    }
+
+    #[test]
+    fn fast_path_requires_a_current_gate_and_api_verified_lease_not_file_mtime() {
+        let home = crate::TestTempPath(temp_home("api-lease"));
+        let mut cfg = ShieldConfig::from_home(home.to_path_buf());
+        cfg.expected_ip = "192.0.2.66".into();
+        let mut gate = crate::gate_ipc::ProxyGateStatus::stopped(&cfg);
+        gate.running = true;
+        gate.mode = "open".into();
+        gate.core_version = Some(env!("CARGO_PKG_VERSION").into());
+        let channel = serde_json::json!({"reachable":true, "ip":cfg.expected_ip, "loc":"US"});
+        cfg.write_config_json("last_telemetry.json", &serde_json::json!({
+            "expected_ip": cfg.expected_ip, "proxy_port": cfg.proxy_port,
+            "proxy":channel, "claude_edge":channel, "tun":channel
+        })).unwrap();
+        assert!(!check_fresh_verified_telemetry(&cfg, Some(&gate)).0);
+        record_verified_exit_lease(&cfg, Some("US"), None);
+        assert!(check_fresh_verified_telemetry(&cfg, Some(&gate)).0);
+        gate.core_version = None;
+        assert!(!check_fresh_verified_telemetry(&cfg, Some(&gate)).0);
+        gate.core_version = Some(env!("CARGO_PKG_VERSION").into());
+        gate.mode = "paused".into();
+        assert!(!check_fresh_verified_telemetry(&cfg, Some(&gate)).0);
     }
 
     #[test]

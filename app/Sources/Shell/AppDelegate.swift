@@ -436,6 +436,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             )
             return
         }
+        if viewModel.exitReady && snap.hasSplitRoute {
+            let msg = "Claude 网页与 API 均符合绑定，但通用出口不同。点击查看各路地址。"
+            updateStatusButton(state: .alert, text: "Claude 分流", baseKey: "split-route", latencyMs: nil,
+                hover: hoverModel(tone: .warn, badge: "已分流", detail: msg, summary: msg))
+            return
+        }
+        if snap.isSafe && viewModel.needsLiveCheck && viewModel.gateStatus?.isOpen == true {
+            let msg = "等待当前线路和保护服务完成核验"
+            updateStatusButton(state: .loading, text: "核验出口…", baseKey: "pending-route", latencyMs: nil,
+                hover: hoverModel(tone: .info, badge: "核验中", detail: msg, summary: msg))
+            return
+        }
         if viewModel.showsSafe {
             // Always keep the menu bar locked to calibrated Anthropic API RTT (refreshed every ~55s
             // even while idle) — never silently substitute Cloudflare edge `proxy.latency_ms`, which

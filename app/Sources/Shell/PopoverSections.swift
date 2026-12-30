@@ -5,32 +5,33 @@ import SwiftUI
 
 extension ShieldPopoverView {
     var networkTelemetryRow: some View {
-        let proxyLoc = (vm.snapshot.claude_edge.loc ?? vm.snapshot.proxy.loc).flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
-        let proxyColo = (vm.snapshot.claude_edge.colo ?? vm.snapshot.proxy.colo).flatMap { $0.isEmpty ? nil : $0 }
-        let tunLoc = vm.snapshot.tun.loc.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
-        return HStack(spacing: 8) {
-            tunnelCard(
-                title: vm.snapshot.proxy_port == 0 ? "系统 VPN 出口" : "代理出口 · \(String(vm.snapshot.proxy_port))",
-                ip: vm.snapshot.proxy.ip,
-                subtitle: proxyColo.map { "机房 \($0)\(proxyLoc)" } ?? vm.snapshot.proxy.statusHint("检查端口"),
-                latency: vm.snapshot.proxy.latency_ms,
-                ok: vm.snapshot.proxyOK,
-                icon: "arrow.triangle.branch"
-            )
-            tunnelCard(
-                title: "系统全局出口",
-                ip: vm.snapshot.tun.ip,
-                subtitle: vm.snapshot.tun.colo.flatMap { $0.isEmpty ? nil : "机房 \($0)\(tunLoc)" } ?? vm.snapshot.tun.statusHint("检查全局通道"),
-                latency: vm.snapshot.tun.latency_ms,
-                ok: vm.snapshot.tunOK,
-                icon: "shield.lefthalf.filled"
-            )
+        let snap = vm.snapshot
+        return VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                tunnelCard(
+                    title: snap.proxy_port == 0 ? "Claude 网页 · VPN" : "Claude 网页 · \(snap.proxy_port)",
+                    ip: snap.claude_edge.reachable ? snap.claude_edge.ip : "—",
+                    subtitle: snap.claude_edge.locationLabel ?? snap.claude_edge.statusHint("未核验"),
+                    latency: snap.proxy.latency_ms,
+                    ok: snap.edgeOK,
+                    icon: "globe"
+                )
+                tunnelCard(
+                    title: "Claude API",
+                    ip: snap.api_edge.flatMap { $0.reachable ? $0.ip : nil } ?? "—",
+                    subtitle: snap.apiLabel,
+                    latency: snap.api_latency.warm_rtt_ms,
+                    ok: snap.apiOK,
+                    icon: "terminal"
+                )
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            ServiceRouteDetails(snapshot: snap, palette: palette).padding(.horizontal, 4)
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func tunnelCard(title: String, ip: String, subtitle: String?, latency: Int?, ok: Bool, icon: String) -> some View {
-        let dotColor: Color = !ok ? dangerRed : (vm.exitReady ? safeGreen : warnAmber)
+        let dotColor: Color = ip == "—" ? labelColor : (!ok ? dangerRed : (vm.showsSafe ? safeGreen : warnAmber))
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Circle().fill(dotColor).frame(width: 7, height: 7)
@@ -49,6 +50,7 @@ extension ShieldPopoverView {
                     .foregroundColor(inkPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
+                    .help(ip)
             }
 
             HStack(spacing: 4) {
@@ -237,12 +239,12 @@ extension ShieldPopoverView {
         VStack(spacing: 8) {
             if let p = vm.purity {
                 let pc = purityColor(p.purity_score)
-                if !vm.snapshot.expected_ip.isEmpty, vm.snapshot.expected_ip != "检测中...", p.exit_ip != vm.snapshot.expected_ip {
+                if let note = vm.purityHistoryNote {
                     HStack(spacing: 6) {
                         Image(systemName: "clock.arrow.circlepath")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundColor(warnAmber)
-                        Text("此报告对应旧出口 \(p.exit_ip)，与当前绑定出口不一致")
+                        Text(note)
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(warnAmber)
                             .lineLimit(1)
@@ -310,7 +312,7 @@ extension ShieldPopoverView {
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(pc.opacity(0.32), lineWidth: 0.9))
 
                 HStack(spacing: 6.5) {
-                    leakPill(title: "Claude", value: p.claude_edge_match ? (p.claude_colo ?? "一致") : "异常", tone: p.claude_edge_match ? .safe : .danger)
+                    leakPill(title: "Claude", value: p.serviceCheck.label, tone: p.serviceCheck.tone)
                     leakPill(title: "DNS", value: p.dnsStatus.compactLabel, tone: p.dnsStatus.tone)
                     leakPill(title: "IPv6", value: p.ipv6_leak ? "泄露" : "已封闭", tone: p.ipv6_leak ? .danger : .safe)
                     leakPill(title: "时区", value: p.ip_timezone == nil ? "待确认" : (p.timezone_aligned ? "一致" : "偏移"), tone: p.ip_timezone == nil ? .warn : (p.timezone_aligned ? .safe : .warn))

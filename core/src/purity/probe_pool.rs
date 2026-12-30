@@ -6,7 +6,7 @@ use crate::probe::{
     split_primary_edge_probe, warmup_anthropic_api, ApiLatencyMetrics, ApiWarmupState,
     ChannelProbe, LiveTraceBudget, NetworkProbeResult,
 };
-use crate::purity_score::is_region_supported;
+use crate::service_route::{confirm_system_web, probe_api_exit, probe_proxy_canary};
 use reqwest::Client;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -45,34 +45,15 @@ impl ProbePreempt {
     }
 }
 
-/// Returns `true` strictly when proxy + TUN channels have both verified clean against the
-/// expected whitelist IP and neither edge reports a banned region.
-/// Prevents ever touching `api.anthropic.com` from a drifted, leaking, or banned exit IP.
+/// Only matching, independently located web and effective system routes permit
+/// an API trace. A missing region is not inherited from the other path.
 pub(crate) fn is_safe_to_probe_anthropic_api(
     cfg: &ShieldConfig,
     claude_edge: &ChannelProbe,
     tun: &ChannelProbe,
 ) -> bool {
-    if !claude_edge.reachable || !tun.reachable {
-        return false;
-    }
-    if !cfg.is_ip_configured() || claude_edge.ip != cfg.expected_ip || tun.ip != cfg.expected_ip {
-        return false;
-    }
-    if claude_edge.loc.is_none() && tun.loc.is_none() {
-        return false;
-    }
-    if let Some(ref loc) = claude_edge.loc {
-        if !is_region_supported(loc) {
-            return false;
-        }
-    }
-    if let Some(ref loc) = tun.loc {
-        if !is_region_supported(loc) {
-            return false;
-        }
-    }
-    true
+    if !cfg.is_ip_configured() { return false; }
+    claude_edge.verified_for(&cfg.expected_ip) && tun.verified_for(&cfg.expected_ip)
 }
 
 /// Persistent HTTP/2 + TLS 1.3 connection pool shared across probes in worker / FFI mode.
@@ -173,7 +154,8 @@ impl ProbePool {
             self.reset(cfg);
             return NetworkProbeResult {
                 proxy: ChannelProbe::unreachable(), tun: ChannelProbe::unreachable(),
-                claude_edge: ChannelProbe::unreachable(), api_latency: ApiLatencyMetrics::empty(),
+                claude_edge: ChannelProbe::unreachable(), api_edge: None, system_canary: None,
+                proxy_canary: None, api_latency: ApiLatencyMetrics::empty(),
             };
         }
         self.ensure_clients(cfg, reset_pool, full_burst);
@@ -276,27 +258,16 @@ impl ProbePool {
             }
         }
 
-        // Two-hop / split-egress residential confirmation: only after `1.1.1.1` proves a supported
-        // overseas tunnel (`is_region_supported`), confirm the system route's actual Claude exit IP.
-        let target_claude_ip = (matched_edge && proxy.reachable)
-            .then_some(proxy.ip.as_str())
-            .or_else(|| cfg.is_ip_configured().then_some(cfg.expected_ip.as_str()));
+        // Retain the original system sample for display; only the independently
+        // tunnel-bound confirmation can stand in for the service-facing route.
+        let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
+        let target = claude_edge.reachable.then_some(claude_edge.ip.as_str());
         let has_tun = !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
-        if crate::probe::should_confirm_split_egress_claude_on_route(&tun, target_claude_ip, has_tun) {
-            if let Some(dc) = self.direct_v4.as_ref() {
-                let (confirmed, primary) = probe_trace_channel_live(
-                    dc,
-                    "https://claude.ai/cdn-cgi/trace",
-                    tun_fresh,
-                    &mut self.tun_tracker,
-                    "tun",
-                    trace_burst,
-                    LiveTraceBudget::FRESH_RETRY,
-                )
-                .await;
-                tun = split_primary_edge_probe(&confirmed, primary);
-            }
-        }
+        let system_canary = if crate::probe::should_confirm_split_egress_claude_on_route(&tun, target, has_tun) {
+            let raw = tun;
+            tun = confirm_system_web(cfg.proxy_port).await;
+            Some(raw)
+        } else { None };
 
         let phase1_done = Instant::now();
         let api_fresh = self.last_api_warm.is_some() && is_connection_fresh(self.last_api_used, phase1_done);
@@ -312,8 +283,7 @@ impl ProbePool {
             self.last_cf_used = None;
             self.cf_tracker.clear();
         }
-        let claude_edge = split_primary_edge_probe(&proxy, matched_edge);
-        if tun.reachable {
+        if tun.reachable && system_canary.is_none() {
             self.last_tun_used = Some(phase1_done);
             let tun_id = format!("{}|{}|tun", tun.ip, tun.colo.as_deref().unwrap_or(""));
             if let Some(ms) = tun.latency_ms {
@@ -326,10 +296,14 @@ impl ProbePool {
             self.tun_tracker.clear();
         }
 
-        // Phase 2: strictly post-gate Anthropic API 1-RTT probe.
-        // In idle background mode (`skip_api = true`), reuse cached rolling metrics without
-        // sending extra requests to api.anthropic.com while still verifying IP/region in Phase 1.
-        let api_latency = if is_safe_to_probe_anthropic_api(cfg, &claude_edge, &tun) {
+        // Skip only the optional latency burst, never the independent API route check.
+        // A separate neutral canary shows what non-service requests through this port see.
+        let eligible = is_safe_to_probe_anthropic_api(cfg, &claude_edge, &tun);
+        let (api_edge, proxy_canary) = tokio::join!(
+            async { if eligible { Some(probe_api_exit(cfg.proxy_port).await) } else { None } },
+            probe_proxy_canary(cfg.proxy_port),
+        );
+        let api_latency = if api_edge.as_ref().is_some_and(|api| api.verified_for(&cfg.expected_ip)) {
             let api_identity = format!("{}|{}", claude_edge.ip, cfg.proxy_port);
             self.api_tracker.sync_identity(&api_identity);
 
@@ -380,18 +354,20 @@ impl ProbePool {
                 ApiLatencyMetrics::empty()
             }
         } else {
-            // Drifted/unreachable: drop warm socket handle and return empty API metrics honestly,
-            // while keeping `api_tracker` (keyed by `ip|port` + 180s expiry) so switching right
-            // back to the same bound IP recovers in 1 RTT without a redundant re-benchmark.
+            // A verified route is a prerequisite, not something an old RTT can stand in for.
+            self.api_tracker.clear();
             self.last_api_used = None;
             self.last_api_warm = None;
             ApiLatencyMetrics::empty()
         };
 
         NetworkProbeResult {
-            proxy,
+            proxy: if matched_edge { proxy } else { ChannelProbe::unreachable() },
             tun,
             claude_edge,
+            api_edge,
+            proxy_canary,
+            system_canary,
             api_latency,
         }
     }
@@ -448,7 +424,7 @@ impl ProbePool {
         }
         self.ensure_clients(cfg, reset_pool, false);
         match (self.proxy_client.as_ref(), self.direct_v4.as_ref()) {
-            (Some(pc), Some(dc)) => gate_probe_with_clients(pc, dc).await,
+            (Some(pc), Some(dc)) => gate_probe_with_clients(pc, dc, cfg.proxy_port).await,
             _ => {
                 let err = ChannelProbe::unreachable();
                 (err.clone(), err.clone(), err)
@@ -509,6 +485,8 @@ mod tests {
 
         assert!(is_safe_to_probe_anthropic_api(&cfg, &good, &good));
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &unknown_loc, &unknown_loc));
+        assert!(!is_safe_to_probe_anthropic_api(&cfg, &unknown_loc, &good));
+        assert!(!is_safe_to_probe_anthropic_api(&cfg, &good, &unknown_loc));
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &drifted, &good));
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &good, &drifted));
         assert!(!is_safe_to_probe_anthropic_api(&cfg, &hk, &good));

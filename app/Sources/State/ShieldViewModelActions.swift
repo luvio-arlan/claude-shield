@@ -134,13 +134,13 @@ extension ShieldViewModel {
             let lastIP = RustCoreBridge.loadLastLaunchIP()
             let expectedIP = gate?.expected_ip ?? fallbackExpected
             let tunIP = gate?.tun_ip ?? "无法连通"
-            let gateOK = gate?.ok ?? false
-            let gateError = gate?.error ?? (gate == nil ? "无法调用 Rust 安全内核进行门禁校验。" : nil)
+            let gateOK = gate?.ok == true && gate?.api_edge?.verified(for: expectedIP) == true
+            let gateError = gate?.error ?? (gateOK ? nil : "未能核验当前 API 出口，请重新检测。")
 
-            let purityReport = LaunchGuardContext.launchPurity(
+            let purityReport = gateOK ? LaunchGuardContext.launchPurity(
                 currentIP: currentIP, cached: cachedPurity?.exit_ip == currentIP ? cachedPurity : RustCoreBridge.loadCachedPurity(),
                 ignoringWarnings: ignoringWarnings, recheck: needsFreshReport, fetch: { RustCoreBridge.fetchPurity() }
-            )
+            ) : nil
 
             let threshold = LaunchGuardContext.safePurityThreshold
             let ipChanged: Bool = {
@@ -154,7 +154,7 @@ extension ShieldViewModel {
                 currentIP: currentIP,
                 lastLaunchIP: lastIP,
                 expectedIP: expectedIP,
-                tunIP: tunIP, edgeIP: gate?.claude_edge_ip,
+                tunIP: tunIP, edgeIP: gate?.claude_edge_ip, apiIP: gate?.api_edge?.ip,
                 gateOK: gateOK,
                 gateError: gateError,
                 claudeLoc: gate?.claude_loc ?? purityReport?.country_code,

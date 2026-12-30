@@ -26,14 +26,10 @@ final class AegisGuard: ObservableObject {
     static weak var active: AegisGuard?
 
     @Published private(set) var phase: Phase = .preparing {
-        didSet {
-            if runtime?.gate_enabled == false {
-                switch phase {
-                case .ready: AegisEngine.shared.setNetworkCut(false)
-                case .paused, .reconnecting, .profileChanged: AegisEngine.shared.setNetworkCut(true)
-                case .preparing, .verifying, .notConfigured: break
-                }
-            }
+        willSet {
+            // Publish the cut before observers can resume pending navigations.
+            if newValue != .ready { lastVerifiedAt = nil }
+            AegisEngine.shared.setNetworkCut(newValue != .ready)
         }
     }
     @Published private(set) var runtime: AegisRuntimeModel?
@@ -673,7 +669,7 @@ final class AegisGuard: ObservableObject {
                 let hadUtun = self.lastHadUtun
                 self.lastHadUtun = hasUtun
                 self.lastPathSatisfied = satisfied
-                let changed = self.lastPathSignature != nil && self.lastPathSignature != sig
+                let changed = self.lastPathSignature.map { $0 != sig } ?? !satisfied
                 self.lastPathSignature = sig
                 guard changed else { return }
                 self.networkSettlingUntil = Date().addingTimeInterval(6.0)

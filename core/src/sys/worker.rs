@@ -1,7 +1,7 @@
 use crate::config::ShieldConfig;
 use crate::guard::audit_local_defenses;
 use crate::probe::ProbePool;
-use crate::{build_telemetry_payload, evaluate_gate_with_probes, TelemetryJson};
+use crate::{build_telemetry_payload, verify_gate, TelemetryJson};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
@@ -32,7 +32,7 @@ struct WorkerResponse<T: Serialize> {
 }
 
 pub(crate) fn telemetry_cache_signature(t: &TelemetryJson) -> String {
-    format!(
+    let mut sig = format!(
         "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         t.expected_ip,
         t.proxy_port,
@@ -66,7 +66,13 @@ pub(crate) fn telemetry_cache_signature(t: &TelemetryJson) -> String {
         t.defenses.unprotected_cli_pids.join(","),
         t.defenses.usage.strict,
         t.defenses.usage.findings.iter().map(|f| format!("{}:{}", f.kind, f.pids.join("+"))).collect::<Vec<_>>().join(","),
-    )
+    );
+    use std::fmt::Write;
+    for channel in [&t.api_edge, &t.proxy_canary, &t.system_canary] {
+        let _ = write!(sig, "|{:?}", channel.as_ref().map(|c| (c.reachable, &c.ip, &c.loc, &c.colo)));
+    }
+    let _ = write!(sig, "|{:?}", t.other_bridge_port);
+    sig
 }
 
 pub(crate) fn should_flush_telemetry_cache(
@@ -261,10 +267,8 @@ pub async fn run_worker_loop() {
                 })
             }
             "gate" => {
-                let t0 = Instant::now();
-                let (proxy, tun, edge) = pool.probe_gate(&cfg, req.reset_pool).await;
-                let elapsed_ms = t0.elapsed().as_millis() as u64;
-                let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, elapsed_ms);
+                if req.reset_pool { pool.reset(&cfg); }
+                let gate = verify_gate(&cfg).await;
                 write_response_line(&WorkerResponse {
                     id: req.id,
                     ok: true,

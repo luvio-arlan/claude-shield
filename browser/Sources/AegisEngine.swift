@@ -394,7 +394,7 @@ final class AegisEngine {
         return [deadProxy]
     }
 
-    /// Actively cut or restore WebKit proxy configs when running without the 0ms gate daemon.
+    /// Keep both regular and private stores closed while a route is unverified.
     func setNetworkCut(_ cut: Bool) {
         guard networkCut != cut else { return }
         networkCut = cut

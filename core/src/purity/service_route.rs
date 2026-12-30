@@ -1,0 +1,222 @@
+//! Service-route evidence. A successful request to one hostname says nothing about
+//! another hostname under rule routing. Neither RTT nor a neutral IP echo is proof.
+use crate::gate_sentinel::build_warm_proxy_client;
+use crate::probe::{fetch_trace_body, is_valid_ip_str, parse_cf_trace, CfTrace, ChannelProbe};
+use crate::purity_score::is_region_supported;
+use std::time::{Duration, Instant};
+
+pub(crate) const WEB_TRACE: &str = "https://claude.ai/cdn-cgi/trace";
+const API_TRACE: &str = "https://api.anthropic.com/cdn-cgi/trace";
+const SERVICE_TIMEOUT: Duration = Duration::from_millis(3200);
+
+/// Only a configuration hint. Never send a request, credential, or proxy change
+/// to an unselected local bridge, or assume the bridge actually carries traffic.
+pub(crate) fn other_bridge_port(cfg: &crate::config::ShieldConfig) -> Option<u16> {
+    #[derive(serde::Deserialize)]
+    struct Bridge { enabled: bool, port: u16 }
+    let path = cfg.home_dir.join(".config/clearpath/ai_bridge.json");
+    let data = crate::fs_atomic::read_bounded_regular_file(&path, 16 * 1024)?;
+    let bridge: Bridge = serde_json::from_slice(&data).ok()?;
+    (bridge.enabled && ![0, cfg.gate_port, cfg.proxy_port].contains(&bridge.port)).then_some(bridge.port)
+}
+
+impl ChannelProbe {
+    pub(crate) fn verified_for(&self, expected: &str) -> bool {
+        self.reachable && self.ip == expected && self.loc.as_deref().is_some_and(is_region_supported)
+    }
+}
+
+/// Cloudflare includes the hostname in its trace. Reject ambiguous or misdirected
+/// responses, including an HTTP 200 page with unrelated trace fields embedded in it.
+pub(crate) fn trace_for_url(body: &str, url: &str) -> Option<CfTrace> {
+    let url = reqwest::Url::parse(url).ok()?;
+    let mut hosts = body.lines().filter_map(|l| l.strip_prefix("h="));
+    if let Some(host) = hosts.next() {
+        if !host.eq_ignore_ascii_case(url.host_str()?) || hosts.next().is_some() {
+            return None;
+        }
+    } else if url.scheme() == "https" {
+        return None;
+    }
+    for key in ["ip=", "loc="] {
+        if body.lines().filter(|line| line.starts_with(key)).nth(1).is_some() {
+            return None;
+        }
+    }
+    let trace = parse_cf_trace(body);
+    is_valid_ip_str(&trace.ip).then_some(trace)
+}
+
+async fn fresh_service_trace(port: u16, url: &str) -> ChannelProbe {
+    let Ok(client) = build_warm_proxy_client(port, SERVICE_TIMEOUT) else {
+        return ChannelProbe::unreachable();
+    };
+    read_service_trace(&client, url).await
+}
+
+pub(crate) async fn read_service_trace(client: &reqwest::Client, url: &str) -> ChannelProbe {
+    let deadline = Instant::now() + SERVICE_TIMEOUT;
+    let Some((body, _)) = fetch_trace_body(client, url, deadline, SERVICE_TIMEOUT).await else {
+        return ChannelProbe::unreachable();
+    };
+    let Some(t) = trace_for_url(&body, url) else { return ChannelProbe::unreachable() };
+    ChannelProbe {
+        ip: t.ip, loc: t.loc, colo: t.colo, tls: t.tls, http: t.http, warp: t.warp,
+        // Never mix a cold handshake into a calibrated RTT series.
+        latency_ms: None, reachable: true,
+    }
+}
+
+/// A neutral proxy sample exposes rule-based routing. It cannot substitute for
+/// the web or API trace, nor does a different transit IP alone imply a leak.
+pub(crate) async fn probe_proxy_canary(port: u16) -> Option<ChannelProbe> {
+    if port == 0 { return None; } // the VPN already has a bound system canary
+    Some(fresh_service_trace(port, crate::gate_sentinel::DIRECT_SAFE_TRACE_URL).await)
+}
+
+/// Called only after the primary web and effective system paths are verified.
+pub(crate) async fn probe_api_exit(port: u16) -> ChannelProbe {
+    fresh_service_trace(port, API_TRACE).await
+}
+
+/// A system IP-only canary may represent transit. Confirm on an explicitly bound
+/// tunnel, not just a no-proxy socket while some unrelated utun happens to exist.
+pub(crate) async fn confirm_system_web(upstream: u16) -> ChannelProbe {
+    let before = crate::gate_net_watch::snapshot_utun_ipv4();
+    if before.len() != 1 { return ChannelProbe::unreachable(); }
+    let web = if upstream == 0 {
+        fresh_service_trace(0, WEB_TRACE).await
+    } else {
+        #[cfg(target_os = "macos")]
+        let confirmation = tokio::time::timeout(SERVICE_TIMEOUT,
+            crate::vpn::confirm_default_web(&before, WEB_TRACE, SERVICE_TIMEOUT)).await.ok().flatten();
+        #[cfg(not(target_os = "macos"))]
+        let confirmation = None;
+        confirmation.unwrap_or_else(ChannelProbe::unreachable)
+    };
+    if before != crate::gate_net_watch::snapshot_utun_ipv4() {
+        return ChannelProbe::unreachable();
+    }
+    web
+}
+
+#[derive(Debug)]
+pub(crate) struct ApiFailure {
+    pub reason: &'static str,
+    pub observed_ip: Option<String>,
+    pub message: String,
+}
+
+pub(crate) fn check_api(api: &ChannelProbe, expected: &str) -> Result<(), ApiFailure> {
+    if !api.reachable {
+        return Err(ApiFailure { reason: "api_unverified", observed_ip: None,
+            message: "未能核验 Claude API 出口，请检查分流规则后重试。".into() });
+    }
+    if api.ip != expected {
+        return Err(ApiFailure { reason: "api_drift", observed_ip: Some(api.ip.clone()),
+            message: format!("Claude API 出口 {} 与绑定出口 {} 不一致，请检查分流规则。", api.ip, expected) });
+    }
+    if !api.verified_for(expected) {
+        return Err(ApiFailure { reason: "api_unverified", observed_ip: Some(api.ip.clone()),
+            message: "Claude API 出口地区未通过核验，请检查线路后重试。".into() });
+    }
+    Ok(())
+}
+
+/// The daemon uses the same fresh-transport API check for connect, heartbeat
+/// and restore. A local test endpoint substitutes both URLs, not the verdict.
+pub(crate) async fn verify_api(port: u16, expected: &str, override_url: Option<&str>) -> Result<(), ApiFailure> {
+    let api = fresh_service_trace(port, override_url.unwrap_or(API_TRACE)).await;
+    check_api(&api, expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ShieldConfig;
+    use crate::gate_sentinel::{SentinelProbePool, SentinelVerdict};
+    use crate::gate_supervisor::{verify_exit_for_restore, GateVerifierConfig};
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    const BOUND: &str = "192.0.2.1";
+    const WEB: &str = "ip=192.0.2.1\nloc=US\ncolo=LAX\n";
+    const SPLIT: &str = "ip=198.51.100.2\nloc=US\ncolo=LAX\n";
+
+    fn temp_home() -> crate::TestTempPath {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("cs-api-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir(&dir).unwrap();
+        crate::TestTempPath(dir)
+    }
+
+    #[test]
+    fn service_trace_requires_unambiguous_host_and_address() {
+        let good = format!("h=api.anthropic.com\n{WEB}");
+        assert!(trace_for_url(&good, API_TRACE).is_some());
+        assert!(trace_for_url(&good, WEB_TRACE).is_none());
+        for wrong in [WEB.into(), format!("{good}h=claude.ai\n"), format!("{good}ip=192.0.2.7\n"),
+            format!("{good}loc=CA\n"), "h=api.anthropic.com\nip=invalid\n".into()] {
+            assert!(trace_for_url(&wrong, API_TRACE).is_none());
+        }
+    }
+
+    #[test]
+    fn other_bridge_is_only_a_hint_for_distinct_enabled_ports() {
+        let home = temp_home();
+        let cfg = ShieldConfig::from_home(home.to_path_buf());
+        let dir = home.join(".config/clearpath");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ai_bridge.json");
+        assert_eq!(other_bridge_port(&cfg), None);
+        for (enabled, port, expected) in [(false, 1234, None), (true, 0, None), (true, 7897, None),
+            (true, 17897, None), (true, 65536, None), (true, 1234, Some(1234))] {
+            fs::write(&file, format!(r#"{{"enabled":{enabled},"port":{port}}}"#)).unwrap();
+            assert_eq!(other_bridge_port(&cfg), expected);
+        }
+    }
+
+    /// Each accepted connection is a separate, fresh trace through the mock upstream.
+    /// Give web the bound address on every test and vary only the API response.
+    #[tokio::test]
+    async fn same_web_different_api_blocks_restore_and_live_connect() {
+        let home = temp_home();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = home.join(".config/claude-guard");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("expected_ip"), BOUND).unwrap();
+        fs::write(dir.join("proxy_port"), port.to_string()).unwrap();
+        let cfg = ShieldConfig::from_home(home.to_path_buf());
+        let mut verifier = GateVerifierConfig::live(cfg);
+        verifier.trace_url_override = Some("http://probe.invalid/cdn-cgi/trace".into());
+        let mut pool = SentinelProbePool::new(port);
+        for (body, expected) in [(SPLIT, Some("api_drift")), ("ip=192.0.2.1\n", Some("api_unverified")),
+            ("ip=192.0.2.1\nloc=XX\n", Some("api_unverified")), ("no trace", Some("api_unverified")), (WEB, None)] {
+            let mock = async {
+                for response in [WEB, body, WEB, body] {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buf = [0; 2048];
+                    assert!(stream.read(&mut buf).await.unwrap() > 0);
+                    let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len());
+                    stream.write_all(reply.as_bytes()).await.unwrap();
+                }
+            };
+            let checks = async {
+                let restored = verify_exit_for_restore(&verifier, port).await;
+                assert_eq!(restored.as_ref().err().map(|e| e.reason), expected);
+                let live = pool.verify_live(&verifier, port, BOUND, false, None).await;
+                match live {
+                    SentinelVerdict::Trip { reason, observed_ip } => {
+                        assert_eq!(Some(reason), expected);
+                        if body == SPLIT { assert_eq!(observed_ip.as_deref(), Some("198.51.100.2")); }
+                    }
+                    SentinelVerdict::Ok { .. } => assert_eq!(expected, None),
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(mock, checks) }).await.unwrap();
+        }
+    }
+}

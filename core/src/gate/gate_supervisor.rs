@@ -505,6 +505,7 @@ pub fn spawn_gate_supervisor(
                     if let Some(ref exp_ip) = sample.expected_ip {
                         let has_tun = !sample.utun.is_empty();
                         let lease_epoch = crate::exit_lease::current_lease_epoch();
+                        let observed_at = crate::exit_lease::current_unix_ms();
                         let probe_verdict = tokio::select! {
                             biased;
                             _ = shutdown_rx.changed() => { if *shutdown_rx.borrow() { break; } None }
@@ -517,7 +518,7 @@ pub fn spawn_gate_supervisor(
                                 if !rt.mark_verified_if_open(open_seq) { continue; }
                                 prev.exit = Some(fingerprint);
                                 prev.last_sentinel_check = Instant::now();
-                                refresh_lease_async(&verifier, exp_ip, upstream_port, lease_epoch, loc, colo).await;
+                                refresh_lease_async(&verifier, exp_ip, upstream_port, lease_epoch, observed_at, loc, colo).await;
                             }
                             Some(SentinelVerdict::Trip { reason, observed_ip }) => {
                                 trip_from_supervisor(&rt, &verifier, Some(open_seq), reason, upstream_port, sample.backend, observed_ip).await;

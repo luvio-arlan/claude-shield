@@ -80,6 +80,7 @@ extension ShieldViewModel {
 
     func handleNetworkOffline() {
         routeRevision &+= 1
+        lastRefreshAt = nil
         routeAuditTask?.cancel()
         routeAuditTask = nil
         gateEpoch &+= 1
@@ -154,21 +155,15 @@ extension ShieldViewModel {
             if result.regionBanned {
                 let loc = result.bannedRegionCode ?? result.claude_edge.loc ?? result.tun.loc ?? "高危地区"
                 reason = "检测到封禁出口地区（\(loc)）"
+            } else if result.apiDrift, let api = result.api_edge {
+                reason = "Claude API 出口 \(api.ip) 与绑定地址 \(result.expected_ip) 不一致"
             } else {
-                reason = "检测到出口 IP 变化（代理出口 \(result.proxy.ip) / 全局出口 \(result.tun.ip)）"
+                reason = "检测到出口 IP 变化（网页 \(result.claude_edge.ip) / 系统核验 \(result.tun.ip)）"
             }
 
             if gateActive && !gateAlreadyClosed {
-                let baseReason = result.regionBanned ? "region_banned" : "ip_drift"
-                let driftedIP: String? = {
-                    if result.proxy.reachable, !result.proxy.ip.isEmpty, result.proxy.ip != "无法连通", result.proxy.ip != result.expected_ip {
-                        return result.proxy.ip
-                    }
-                    if result.tun.reachable, !result.tun.ip.isEmpty, result.tun.ip != "无法连通", result.tun.ip != result.expected_ip {
-                        return result.tun.ip
-                    }
-                    return nil
-                }()
+                let baseReason = result.regionBanned ? "region_banned" : (result.apiDrift ? "api_drift" : "ip_drift")
+                let driftedIP = result.driftIP
                 let reasonWithObserved = driftedIP.map { "\(baseReason)|\($0)" } ?? baseReason
                 controlGateDaemon(
                     action: "trip_if_open",
@@ -185,7 +180,7 @@ extension ShieldViewModel {
             }
 
             if autoKillOnBreach && result.anyClaudeRunning {
-                let key = "breach:\(result.regionBanned ? "region" : "drift"):\(result.proxy.ip):\(result.tun.ip)"
+                let key = "breach:\(result.regionBanned ? "region" : "drift"):\(result.driftIP ?? "")"
                 let notifyReason = shouldEmitBreachNotification(key: key)
                     ? (gateActive
                         ? "\(reason)，已瞬间断网并关闭所有 Claude 桌面版与终端进程。出口恢复后重新打开即可。"
@@ -199,8 +194,18 @@ extension ShieldViewModel {
             return
         }
 
+        // API trace failure is not drift. Hold the gate and retry without treating
+        // missing evidence like a proven address change (or terminating sessions).
+        if gateActive && result.edgeOK && result.tunOK && result.exitRegionKnown && !result.apiOK {
+            if !gateAlreadyClosed { controlGateDaemon(action: "trip_if_open", reason: "api_unverified") }
+            persistentUnsafeTicks = min(persistentUnsafeTicks + 1, 20)
+            if persistentUnsafeTicks == 1 { scheduleQuietGraceRecheck() }
+            rescheduleTimer()
+            return
+        }
+
         // Unreachable proxy or TUN channel (offline / proxy reconnecting / captive portal).
-        if !result.proxyOK || !result.tunOK || !result.edgeOK || !result.exitRegionKnown {
+        if !result.proxyOK || !result.tunOK || !result.edgeOK || !result.apiOK || !result.exitRegionKnown {
             if !isPathSatisfied {
                 // Ensure the 0ms gate is closed even if offline began before NWPathMonitor fired.
                 if gateActive && !gateAlreadyClosed {
@@ -270,6 +275,7 @@ extension ShieldViewModel {
     func scheduleRouteAudit() {
         guard !isSystemAsleep, isPathSatisfied else { return }
         routeRevision &+= 1
+        lastRefreshAt = nil
         routeAuditTask?.cancel()
         let delay = max(1.5, networkSettlingUntil.timeIntervalSinceNow + 0.25)
         routeAuditTask = Task { @MainActor [weak self] in

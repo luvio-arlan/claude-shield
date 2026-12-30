@@ -72,6 +72,9 @@ impl ProxyGateStatus {
         if !self.running || self.mode != "open" || self.gate_port == 0 {
             return Err("保护闸门尚未放行，请重新检测出口".into());
         }
+        if self.core_version.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
+            return Err("保护服务版本未同步，请重新打开 Claude Shield 后再启动".into());
+        }
         if self.upstream_port != cfg.proxy_port || !crate::vpn::valid_upstream(self.upstream_port, self.gate_port) {
             return Err("代理端口与当前空间不一致，请检查端口后重新检测".into());
         }
@@ -686,6 +689,8 @@ mod tests {
             assert!(st.desktop_launch_port(&cfg).is_err());
         }
         st.mode = "open".into();
+        assert!(st.desktop_launch_port(&cfg).is_err());
+        st.core_version = Some(env!("CARGO_PKG_VERSION").into());
         assert_eq!(st.desktop_launch_port(&cfg), Ok(cfg.gate_port));
         st.running = false;
         assert!(st.desktop_launch_port(&cfg).is_err());

@@ -182,7 +182,8 @@ struct LaunchGuardView: View {
         let expectedValid = !ctx.expectedIP.isEmpty && ctx.expectedIP != "未配置" && ctx.expectedIP != "检测中..."
         let proxyOK = expectedValid && ctx.currentIP == ctx.expectedIP
         let tunOK = expectedValid && ctx.tunIP == ctx.expectedIP
-        let anomalyCount = (expectedValid ? 0 : 1) + (proxyOK ? 0 : 1) + (tunOK ? 0 : 1)
+        let apiOK = expectedValid && ctx.apiIP == ctx.expectedIP
+        let anomalyCount = [expectedValid, proxyOK, tunOK, apiOK].filter { !$0 }.count
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
@@ -219,7 +220,6 @@ struct LaunchGuardView: View {
                 ipDriftComparisonStrip(lastIP: lastIP, currentIP: ctx.currentIP)
             }
 
-            // Full-width 3-row Tabular Channel Ledger (never truncates full 15-char IPv4)
             VStack(spacing: 0) {
                 channelLedgerRow(
                     label: "绑定节点",
@@ -228,21 +228,22 @@ struct LaunchGuardView: View {
                     tone: expectedValid ? .neutral : .danger,
                     highlightAnomaly: !expectedValid
                 )
-                Rectangle()
-                    .fill(palette.dividerColor)
-                    .frame(height: 1)
+                Rectangle().fill(palette.dividerColor).frame(height: 1)
                 channelLedgerRow(
-                    label: "代理出口",
+                    label: "Claude 网页",
                     ip: ctx.currentIP,
                     badge: proxyOK ? "一致" : "偏离",
                     tone: proxyOK ? .good : .danger,
                     highlightAnomaly: !proxyOK
                 )
-                Rectangle()
-                    .fill(palette.dividerColor)
-                    .frame(height: 1)
+                Rectangle().fill(palette.dividerColor).frame(height: 1)
                 channelLedgerRow(
-                    label: "全局出口",
+                    label: "Claude API", ip: ctx.apiIP ?? "—",
+                    badge: apiOK ? "一致" : (ctx.apiIP == nil || ctx.apiIP == "无法连通" ? "未核验" : "偏离"),
+                    tone: apiOK ? .good : .warn, highlightAnomaly: !apiOK)
+                Rectangle().fill(palette.dividerColor).frame(height: 1)
+                channelLedgerRow(
+                    label: "系统核验",
                     ip: ctx.tunIP,
                     badge: tunOK ? "一致" : "偏离",
                     tone: tunOK ? .good : .danger,
@@ -269,7 +270,7 @@ struct LaunchGuardView: View {
                         .foregroundColor(anomalyCount > 0 ? palette.subtleLabelColor : palette.safeGreen)
                         .padding(.top, 1)
                     Text(anomalyCount > 0
-                         ? "切回已绑定节点并确认全局路由一致后，点击重新检测"
+                         ? "请核对绑定地址和网页、API 分流规则，再重新检测"
                          : "出口通道一致。请根据上方提示处理后再试。")
                         .font(.system(size: 11.5, weight: .regular))
                         .foregroundColor(palette.subtleLabelColor)

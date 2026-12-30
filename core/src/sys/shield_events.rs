@@ -115,7 +115,7 @@ fn push_bounded(q: &mut VecDeque<ShieldEvent>, ev: ShieldEvent, cap: usize) {
 pub fn trip_detail(reason: Option<&str>) -> Option<&'static str> {
     match reason.unwrap_or("") {
         "wake" | "system_sleep" => Some("wake"),
-        "drift" | "ip_drift" | "region_banned" | "transit_hop"
+        "drift" | "ip_drift" | "api_drift" | "region_banned" | "transit_hop"
         | "tun_region_leak" | "aegis_exit_check" => Some("drift"),
         "direct_mode" => Some("direct_mode"),
         "upstream_wave_drop" => Some("upstream_wave_drop"),

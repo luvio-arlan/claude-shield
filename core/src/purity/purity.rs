@@ -11,7 +11,7 @@ use crate::purity_intel::{
 use crate::purity_fields::{filter_ippure_for_exit, ippure_matches_exit, IntelView, IpGeo};
 use crate::purity_score::{
     evaluate_purity_score, is_dns_verified, is_region_supported, timezones_match,
-    PuritySignals,
+    ApiExit, PuritySignals,
 };
 use crate::dns_leak::probe_edns;
 use chrono::Local;
@@ -41,6 +41,12 @@ pub struct PurityReport {
     pub expected_ip: String,
     pub claude_edge_ip: String,
     pub tun_ip: String,
+    /// None: not probed. Some(unreachable): attempted, but no usable API trace.
+    #[serde(default)]
+    pub api_edge: Option<crate::probe::ChannelProbe>,
+    /// Original system trace, only when a tunnel-bound web confirmation replaced it.
+    #[serde(default)]
+    pub system_canary: Option<crate::probe::ChannelProbe>,
     pub dual_channel_match: bool,
     pub claude_edge_match: bool,
     pub country_code: String,
@@ -374,14 +380,18 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         }
         }
     }
-    if crate::probe::should_confirm_split_egress_claude_on_route(
-        &tun_trace,
-        Some(exit_ip.as_str()),
-        has_tun,
+    let system_canary = if crate::probe::should_confirm_split_egress_claude_on_route(
+        &tun_trace, claude_trace.reachable.then_some(claude_trace.ip.as_str()), has_tun,
     ) {
-        let confirmed = probe_primary_claude_trace(&dc).await;
-        tun_trace = confirmed;
-    }
+        let raw = tun_trace;
+        tun_trace = crate::service_route::confirm_system_web(cfg.proxy_port).await;
+        Some(raw)
+    } else { None };
+    let api_edge = if crate::probe_pool::is_safe_to_probe_anthropic_api(cfg, &claude_trace, &tun_trace)
+        && !crate::gate_supervisor::block_service_probe(cfg).await
+    {
+        Some(crate::service_route::probe_api_exit(cfg.proxy_port).await)
+    } else { None };
     let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipwho_val, ipapi_is_val, ipquery_val) = (
         phase2.scamalytics,
         phase2.proxycheck,
@@ -460,6 +470,8 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         expected_ip: &cfg.expected_ip,
         claude_edge_ip: &claude_trace.ip,
         tun_ip: &tun_trace.ip,
+        api_exit: ApiExit::classify(api_edge.as_ref(), &exit_ip),
+        system_canary_ip: system_canary.as_ref().map(|p| p.ip.as_str()),
         country_code: &effective_country_code,
         country: &country,
         city: &city,
@@ -500,6 +512,8 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         expected_ip: cfg.expected_ip.clone(),
         claude_edge_ip: claude_trace.ip,
         tun_ip: tun_trace.ip,
+        api_edge,
+        system_canary,
         dual_channel_match,
         claude_edge_match,
         country_code: effective_country_code,
@@ -542,6 +556,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     };
 
     let complete_for_timeline = report.combined_fraud_score.is_some()
+        && report.api_edge.as_ref().is_some_and(|api| api.verified_for(&report.exit_ip))
         && report.tun_ip != "无法连通"
         && report.claude_edge_ip != "无法连通";
     crate::shield_events::record_purity(cfg, report.purity_score, &report.grade, complete_for_timeline);
@@ -569,6 +584,8 @@ pub(crate) fn fallback_error_report(cfg: &ShieldConfig, checked_at: String) -> P
         expected_ip: cfg.expected_ip.clone(),
         claude_edge_ip: "无法连通".to_string(),
         tun_ip: "无法连通".to_string(),
+        api_edge: None,
+        system_canary: None,
         dual_channel_match: false,
         claude_edge_match: false,
         country_code: "??".to_string(),

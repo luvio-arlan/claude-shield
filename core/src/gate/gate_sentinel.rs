@@ -7,7 +7,7 @@
 //! - Latches a 30s auto-reopen cooldown (`FlapGuard`) on rapid repeated protective trips (3+/120s).
 
 use crate::gate_supervisor::{port_only_backend, GateVerifierConfig};
-use crate::probe::{is_valid_ip_str, parse_cf_trace, read_bounded_text, MAX_TRACE_BODY_BYTES};
+use crate::probe::{fetch_trace_body, is_valid_ip_str};
 use crate::purity_score::is_region_supported;
 use reqwest::Client;
 use std::collections::VecDeque;
@@ -30,10 +30,8 @@ const FLAP_WINDOW: Duration = Duration::from_secs(120);
 const FLAP_TRIP_THRESHOLD: usize = 3;
 const FLAP_COOLDOWN: Duration = Duration::from_secs(30);
 
-pub(crate) const CLAUDE_TRACE_URLS: &[&str] = &[
-    "https://claude.ai/cdn-cgi/trace",
-    "https://claude.com/cdn-cgi/trace",
-];
+// A fallback hostname may be reachable via an entirely different rule. Never authorize it.
+pub(crate) const CLAUDE_TRACE_URLS: &[&str] = &[crate::service_route::WEB_TRACE];
 pub(crate) const DIRECT_SAFE_TRACE_URL: &str = "https://1.1.1.1/cdn-cgi/trace";
 
 fn now_ms() -> u64 {
@@ -142,6 +140,8 @@ pub fn is_protective_flap_reason(raw: Option<&str>) -> bool {
         raw.unwrap_or(""),
         "drift"
             | "ip_drift"
+            | "api_drift"
+            | "api_unverified"
             | "region_banned"
             | "route_changed" | "binding_changed"
             | "transit_hop"
@@ -277,6 +277,7 @@ impl SentinelProbePool {
         if self.proxy_port != upstream_port || upstream_port == 0 {
             self.proxy_port = upstream_port;
             self.proxy_client = None;
+            self.direct_client = None;
         }
         if self.proxy_client.is_none() {
             self.proxy_client = build_warm_proxy_client(upstream_port, SENTINEL_PROBE_TIMEOUT).ok();
@@ -285,7 +286,9 @@ impl SentinelProbePool {
     }
 
     fn direct_client(&mut self) -> Option<&Client> {
-        if self.direct_client.is_none() {
+        if self.proxy_port == 0 {
+            self.direct_client = build_warm_proxy_client(0, TRANSIT_PROBE_TIMEOUT).ok();
+        } else if self.direct_client.is_none() {
             self.direct_client = build_warm_direct_client(TRANSIT_PROBE_TIMEOUT).ok();
         }
         self.direct_client.as_ref()
@@ -330,16 +333,16 @@ impl SentinelProbePool {
 
         // Two-stage safe-SNI system-route check runs whenever live probing is active, gating
         // Stage 2 strictly on active TUN so physical NICs never emit `SNI=claude.ai`.
-        if upstream_port != 0 && override_url.is_none() {
+        if override_url.is_none() {
             let deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
             let mut system = match self.direct_client() {
-                Some(direct) => fetch_direct_system_trace(direct, expected_ip, has_active_tun, deadline).await,
+                Some(direct) => fetch_direct_system_trace(direct, upstream_port, expected_ip, has_active_tun, deadline).await,
                 None => None,
             };
             if system.is_none() {
                 let retry_deadline = Instant::now() + TRANSIT_PROBE_TIMEOUT;
                 if let Some(fresh) = self.direct_client() {
-                    system = fetch_direct_system_trace(fresh, expected_ip, has_active_tun, retry_deadline).await;
+                    system = fetch_direct_system_trace(fresh, upstream_port, expected_ip, has_active_tun, retry_deadline).await;
                 }
             }
             let Some((dip, dloc, _)) = system else {
@@ -353,6 +356,9 @@ impl SentinelProbePool {
             }
         }
 
+        if let Err(api) = crate::service_route::verify_api(upstream_port, expected_ip, override_url).await {
+            return SentinelVerdict::Trip { reason: api.reason, observed_ip: api.observed_ip };
+        }
         SentinelVerdict::Ok {
             exit_ip: exit_ip.clone(),
             loc,
@@ -416,27 +422,12 @@ pub(crate) async fn fetch_trace(
         if rem.is_zero() {
             break;
         }
-        let Ok(Ok(resp)) = tokio::time::timeout(rem, client.get(url).send()).await else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        let rem_body = deadline.saturating_duration_since(Instant::now());
-        let Ok(Some(body)) = tokio::time::timeout(
-            rem_body.max(Duration::from_millis(250)),
-            read_bounded_text(resp, MAX_TRACE_BODY_BYTES),
-        )
-        .await
-        else {
-            continue;
-        };
-        let trace = parse_cf_trace(&body);
-        if is_valid_ip_str(&trace.ip) {
+        let Some((body, _)) = fetch_trace_body(client, url, deadline, rem).await else { continue };
+        if let Some(trace) = crate::service_route::trace_for_url(&body, url) {
             return Some((trace.ip, trace.loc, trace.colo));
         }
         let plain = body.trim();
-        if is_valid_ip_str(plain) {
+        if override_url.is_some() && is_valid_ip_str(plain) {
             return Some((plain.to_string(), None, None));
         }
     }
@@ -454,6 +445,7 @@ pub(crate) fn is_split_egress_transit_eligible(loc: Option<&str>, has_active_tun
 
 pub(crate) async fn fetch_direct_system_trace(
     direct_client: &Client,
+    upstream: u16,
     expected_ip: &str,
     has_active_tun: bool,
     deadline: Instant,
@@ -469,9 +461,8 @@ pub(crate) async fn fetch_direct_system_trace(
         && stage1.0 != expected_ip
         && is_split_egress_transit_eligible(stage1.1.as_deref(), has_active_tun)
     {
-        let confirm_deadline = Instant::now() + SENTINEL_PROBE_TIMEOUT;
-        // A transit IP is not evidence of the service exit if confirmation failed.
-        return fetch_trace(direct_client, None, CLAUDE_TRACE_URLS, confirm_deadline).await;
+        let web = crate::service_route::confirm_system_web(upstream).await;
+        return web.reachable.then_some((web.ip, web.loc, web.colo));
     }
     Some(stage1)
 }
@@ -514,6 +505,7 @@ pub async fn fence_claude_pre_connect(
         return false;
     }
     let epoch = crate::exit_lease::current_lease_epoch();
+    let observed_at = crate::exit_lease::current_unix_ms();
     let mut pool = SentinelProbePool::new(upstream_port);
     let verdict = tokio::select! {
         biased;
@@ -523,7 +515,7 @@ pub async fn fence_claude_pre_connect(
     match verdict {
         SentinelVerdict::Ok { loc, colo, .. } => {
             if !rt.mark_verified_if_open(open_seq) { return false; }
-            refresh_lease_async(&v, &cfg.expected_ip, upstream_port, epoch, loc, colo).await;
+            refresh_lease_async(&v, &cfg.expected_ip, upstream_port, epoch, observed_at, loc, colo).await;
             rt.current_mode_seq() == open_seq && rt.fast_control().0.is_open()
         }
         SentinelVerdict::Trip { reason, observed_ip } => {
@@ -603,17 +595,17 @@ pub(crate) async fn refresh_lease_async(
     expected: &str,
     upstream_port: u16,
     epoch: u64,
+    observed_at: u64,
     loc: Option<String>,
     colo: Option<String>,
 ) {
     let expected = expected.to_owned();
-    let now = crate::exit_lease::current_unix_ms();
     let Some(cc) = loc.filter(|c| is_region_supported(c)) else { return };
     let v = std::sync::Arc::clone(verifier);
     let _ = tokio::task::spawn_blocking(move || {
         let cfg = v.fresh_config();
         if cfg.expected_ip == expected && cfg.proxy_port == upstream_port {
-            crate::exit_lease::record_verified_exit_lease_checked(&cfg, Some(&cc), colo.as_deref(), now, Some(epoch));
+            crate::exit_lease::record_verified_exit_lease_checked(&cfg, Some(&cc), colo.as_deref(), observed_at, Some(epoch));
         }
     })
     .await;

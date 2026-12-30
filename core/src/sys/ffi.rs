@@ -16,7 +16,7 @@ use crate::probe::{ProbePool, ProbePreempt};
 use crate::profiles::{delete_profile, load_profiles, upsert_profile_guarded, ProfileUpsertInput};
 use crate::purity::run_purity_audit;
 use crate::worker::{should_flush_telemetry_cache, telemetry_cache_signature};
-use crate::{build_telemetry_payload, evaluate_gate_with_probes};
+use crate::{build_telemetry_payload, verify_gate};
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -116,9 +116,9 @@ async fn handle_launch_desktop_job(
         return fail("启动请求已过期或出口已改变，请重新检测。");
     }
     if !cfg.gate_enabled || crate::exit_lease::check_verified_exit_lease(&cfg).is_none() {
-        let (observed_ms, lease_epoch, t0) = (current_unix_ms(), current_lease_epoch(), Instant::now());
-        let (proxy, tun, edge) = pool.probe_gate(&cfg, true).await;
-        let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, t0.elapsed().as_millis() as u64);
+        let (observed_ms, lease_epoch) = (current_unix_ms(), current_lease_epoch());
+        pool.reset(&cfg);
+        let gate = verify_gate(&cfg).await;
         let ok = gate.ok && gate.proxy_ip == request.verified_ip;
         let error = gate.error.clone();
         let cfg_lease = cfg.clone();
@@ -191,10 +191,8 @@ impl FfiEngine {
                                 let cfg = ShieldConfig::load_cached();
                                 let observed_ms = current_unix_ms();
                                 let lease_epoch = current_lease_epoch();
-                                let t0 = Instant::now();
-                                let (proxy, tun, edge) = pool.probe_gate(&cfg, reset_pool).await;
-                                let elapsed_ms = t0.elapsed().as_millis() as u64;
-                                let gate = evaluate_gate_with_probes(&cfg, proxy, tun, edge, elapsed_ms);
+                                if reset_pool { pool.reset(&cfg); }
+                                let gate = verify_gate(&cfg).await;
                                 let _ = reply.send(serde_json::to_string(&gate).ok());
                                 tokio::task::spawn_blocking(move || {
                                     sync_verified_exit_lease_from_gate_at(&cfg, &gate, observed_ms, Some(lease_epoch));
