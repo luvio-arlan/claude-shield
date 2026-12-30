@@ -175,7 +175,8 @@ fn launch_rejects_unknown_or_changed_space_and_never_falls_back_to_primary() {
     drop(route);
     assert!(launch(None, "primary").message.contains("重新检测"));
     assert!(launch(Some("192.0.2.2"), "primary").message.contains("重新检测"));
-    assert!(launch(ip, "id-other").message.contains("空间已变更"));
+    let changed = launch(ip, "id-other");
+    assert!(!changed.ok && changed.message.contains("空间已变更"), "{changed:?}");
     let mut store = crate::profiles::load_profiles_strict(&cfg).unwrap();
     store.active_profile_id = "missing".into();
     cfg.write_config_json("profiles.json", &store).unwrap();

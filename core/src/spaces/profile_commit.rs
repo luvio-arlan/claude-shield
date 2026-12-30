@@ -54,10 +54,9 @@ fn restore(path: &Path, value: &Option<String>) -> io::Result<()> {
     }
 }
 
-pub(super) fn lock(dir: &Path) -> io::Result<fs::File> {
+pub(super) fn lock(dir: &Path) -> io::Result<crate::platform::OperationLock> {
     let lock = crate::platform::open_private_lock(&dir.join("profiles.lock"))?;
-    lock.lock()?;
-    Ok(lock)
+    crate::platform::OperationLock::acquire(lock)
 }
 
 // A remaining journal always means roll back. Only its owner may retire it.

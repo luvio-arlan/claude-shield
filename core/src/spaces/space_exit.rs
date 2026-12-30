@@ -44,6 +44,13 @@ pub fn probe_in_progress_locked(cfg: &ShieldConfig) -> bool {
 
 fn probe_in_progress_inner(cfg: &ShieldConfig, holds_route_lock: bool) -> bool {
     let marker_path = cfg.config_dir.join(PROBE_MARKER);
+    if !marker_path.try_exists().unwrap_or(true) { return false; }
+    // Re-read the marker under the lock and hold it through any rollback.
+    // A timer expiring during a slow but live measurement cannot own its cleanup.
+    let _route = if holds_route_lock { None } else {
+        let Ok(lock) = crate::space_switch::acquire_route_op_lock(cfg) else { return true };
+        Some(lock)
+    };
     let Ok(meta) = std::fs::symlink_metadata(&marker_path) else { return false };
     let fresh = meta
         .modified()
@@ -52,28 +59,14 @@ fn probe_in_progress_inner(cfg: &ShieldConfig, holds_route_lock: bool) -> bool {
         .is_some_and(|age| age < PROBE_MARKER_MAX_AGE);
     let parsed = crate::fs_atomic::read_bounded_regular_file(&marker_path, 64 * 1024)
         .and_then(|b| serde_json::from_slice::<ProbeInflight>(&b).ok());
-    if !fresh {
-        if let Some(info) = parsed {
-            restore_node_selection(cfg, info.group.as_deref(), info.prev_node.as_deref(), info.prev_global.as_deref());
-        }
-        let _ = std::fs::remove_file(&marker_path);
-        return false;
+    if fresh && parsed.as_ref().is_none_or(|p| !holds_route_lock && p.pid == std::process::id()) {
+        return true;
     }
     if let Some(info) = parsed {
-        if !holds_route_lock && info.pid == std::process::id() {
-            return true;
-        }
-        let writer_dead = holds_route_lock
-            || crate::platform::open_private_lock(&cfg.config_dir.join("route-op.lock"))
-                .ok()
-                .is_some_and(|l| l.try_lock().is_ok());
-        if writer_dead {
-            restore_node_selection(cfg, info.group.as_deref(), info.prev_node.as_deref(), info.prev_global.as_deref());
-            let _ = std::fs::remove_file(&marker_path);
-            return false;
-        }
+        restore_node_selection(cfg, info.group.as_deref(), info.prev_node.as_deref(), info.prev_global.as_deref());
     }
-    true
+    let _ = std::fs::remove_file(&marker_path);
+    false
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

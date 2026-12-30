@@ -333,7 +333,7 @@ pub fn load_profiles_strict(cfg: &ShieldConfig) -> Result<ProfileStoreSnapshot, 
     Ok(store)
 }
 
-fn locked_profiles(cfg: &ShieldConfig) -> Result<(fs::File, ProfileStoreSnapshot), String> {
+fn locked_profiles(cfg: &ShieldConfig) -> Result<(crate::platform::OperationLock, ProfileStoreSnapshot), String> {
     let lock = commit::lock(&cfg.config_dir).map_err(|e| e.to_string())?;
     commit::recover_locked(&cfg.home_dir, &cfg.config_dir).map_err(|e| format!("无法恢复身份空间：{e}"))?;
     let fresh = ShieldConfig::from_home(cfg.home_dir.clone());
@@ -349,10 +349,10 @@ fn initial_store(cfg: &ShieldConfig) -> ProfileStoreSnapshot {
 }
 
 #[cfg(unix)]
-pub(crate) fn verified_launch_profile(cfg: &ShieldConfig, verified_ip: Option<&str>) -> Result<(fs::File, IdentityProfile), String> {
+pub(crate) fn verified_launch_profile(cfg: &ShieldConfig, verified_ip: Option<&str>) -> Result<(crate::platform::OperationLock, IdentityProfile), String> {
     let lock = crate::platform::open_private_lock(&cfg.config_dir.join("profiles.lock"))
         .map_err(|e| format!("无法读取身份空间：{e}"))?;
-    lock.try_lock().map_err(|_| "身份空间正在更新，请稍后重试。")?;
+    let lock = crate::platform::OperationLock::try_acquire(lock).map_err(|_| "身份空间正在更新，请稍后重试。")?;
     // Do not attempt journal recovery under this lock: the loader would lock it again.
     if cfg.config_dir.join(commit::JOURNAL).try_exists().unwrap_or(true) {
         return Err("身份空间配置尚未恢复，请重新检测。".into());

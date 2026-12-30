@@ -112,6 +112,29 @@ pub fn open_private_lock(path: &Path) -> io::Result<File> {
     private_open(path, false)
 }
 
+/// Release an operation's lock at scope exit, not on close of the last file
+/// description. Concurrent process creation can temporarily duplicate that
+/// description, even for descriptors marked close-on-exec.
+pub(crate) struct OperationLock(File);
+
+impl OperationLock {
+    pub(crate) fn acquire(file: File) -> io::Result<Self> {
+        file.lock()?;
+        Ok(Self(file))
+    }
+
+    pub(crate) fn try_acquire(file: File) -> Result<Self, fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for OperationLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn private_open(path: &Path, append: bool) -> io::Result<File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -281,6 +304,21 @@ mod tests {
         let with_slash = normalize_path_key(&PathBuf::from(format!("{}/", home.display())));
         assert_eq!(plain, with_slash);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn operation_guard_releases_even_with_another_descriptor_still_open() {
+        let home = crate::TestTempPath(temp_dir("op-lock"));
+        let path = home.join("route-op.lock");
+        let file = open_private_lock(&path).unwrap();
+        let duplicate = file.try_clone().unwrap();
+        let guard = OperationLock::try_acquire(file).unwrap();
+        let next = open_private_lock(&path).unwrap();
+        assert!(matches!(next.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        drop(guard);
+        let _next_guard = OperationLock::try_acquire(next).expect("scope exit must release the lock");
+        drop(duplicate);
     }
 
     #[test]

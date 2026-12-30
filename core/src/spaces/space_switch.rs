@@ -209,10 +209,9 @@ fn bound_selection(p: &IdentityProfile) -> Option<(String, String)> {
     }
 }
 
-pub(crate) fn acquire_route_op_lock(cfg: &ShieldConfig) -> Result<fs::File, String> {
+pub(crate) fn acquire_route_op_lock(cfg: &ShieldConfig) -> Result<crate::platform::OperationLock, String> {
     let lock = crate::platform::open_private_lock(&cfg.config_dir.join("route-op.lock")).map_err(|e| e.to_string())?;
-    lock.try_lock().map_err(|e| format!("无法锁定路由操作：{e}"))?;
-    Ok(lock)
+    crate::platform::OperationLock::try_acquire(lock).map_err(|e| format!("无法锁定路由操作：{e}"))
 }
 
 pub fn begin(cfg: &ShieldConfig, to_id: &str) -> SpaceSwitchOutcome {
