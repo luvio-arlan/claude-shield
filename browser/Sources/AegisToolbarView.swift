@@ -126,7 +126,7 @@ private struct AegisOmniboxField: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(showEnginePicker ? palette.subtleLabelColor : lockTint)
                     if showEnginePicker {
-                        Text(store.searchEngine.shortLabel)
+                        Text(store.searchEngine.title)
                             .font(ShieldType.captionSemibold)
                             .foregroundColor(palette.labelColor)
                             .lineLimit(1)
@@ -178,7 +178,7 @@ private struct AegisOmniboxField: View {
                 }
                 .disableAutocorrection(true)
 
-            if !addressState.text.isEmpty && dropdownVisible.value {
+            if !addressState.text.isEmpty && (addressFocused || dropdownVisible.value) {
                 Button(action: {
                     blurHideTask.value?.cancel()
                     addressState.text = ""
@@ -218,7 +218,9 @@ private struct AegisOmniboxField: View {
         .onChange(of: addressState.focusToken) { _, _ in
             addressFocused = true
             DispatchQueue.main.async {
-                NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                }
             }
         }
         .onChange(of: addressState.text) { _, next in
@@ -267,10 +269,10 @@ private struct AegisOmniboxField: View {
         }
         .animation(.easeOut(duration: ShieldMotion.hover), value: dropdownShowing)
         .onChange(of: dropdownShowing) { _, open in
-            if addressState.isDropdownOpen != open { addressState.isDropdownOpen = open }
+            if model.dropdownState.isOpen != open { model.dropdownState.isOpen = open }
         }
         .onDisappear {
-            if addressState.isDropdownOpen { addressState.isDropdownOpen = false }
+            if model.dropdownState.isOpen { model.dropdownState.isOpen = false }
         }
     }
 

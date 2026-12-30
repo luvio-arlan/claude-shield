@@ -3,7 +3,7 @@ import Darwin
 
 // MARK: - Aegis ⇄ Rust Core Bridge (in-process FFI, zero subprocess)
 //
-// Every network/identity decision lives in the Rust core (`core/src/aegis.rs`). These DTOs are
+// Every network/identity decision lives in the Rust core (`core/src/spaces/aegis.rs`). These DTOs are
 // strict SUBSETS of the Rust structs (Codable ignores extra keys) and garden-guard verifies that
 // every field below exists on the Rust side.
 
@@ -35,7 +35,7 @@ struct AegisRuntimeModel: Codable, Sendable {
 }
 
 /// Subset of Rust `GateJson` (exit verification: proxy + TUN + Claude edge vs whitelist).
-struct AegisExitCheckModel: Codable, Sendable {
+struct AegisExitCheckModel: Codable, Sendable, Equatable {
     let ok: Bool
     let error: String?
     let expected_ip: String

@@ -30,6 +30,7 @@ echo "🛡️  [5/5] Typechecking Aegis browser (browser/Sources, macOS ${AEGIS_
 aegis_swiftc -typecheck
 bash "${SCRIPT_DIR}/test-aegis-store.sh"
 bash "${SCRIPT_DIR}/test-aegis-purge.sh"
+bash "${SCRIPT_DIR}/test-aegis-security.sh"
 
 if [[ -f "${REPO_ROOT}/mobile/core-ffi/Cargo.toml" ]]; then
   echo "📱 [Mobile-FFI] Clippy (-D warnings) & tests for claude-shield-mobile-ffi..."

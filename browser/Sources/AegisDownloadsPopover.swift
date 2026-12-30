@@ -45,6 +45,7 @@ struct AegisDownloadsToolbarButton: View {
         let s = settings.strings
         let activeCount = downloads.activeCount(isPrivate: model.isPrivate)
         let progress = downloads.aggregateProgress(isPrivate: model.isPrivate)
+        let showUnread = !model.isPrivate && downloads.hasUnreadCompletion
         Button(action: {
             downloads.markRead()
             model.downloadsPanelVisible.toggle()
@@ -75,7 +76,7 @@ struct AegisDownloadsToolbarButton: View {
                     Image(systemName: "arrow.down.circle")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(
-                            downloads.hasUnreadCompletion
+                            showUnread
                                 ? palette.safeGreen
                                 : (hover.value || model.downloadsPanelVisible ? palette.inkPrimary : palette.inkPrimary.opacity(0.76))
                         )
@@ -91,7 +92,7 @@ struct AegisDownloadsToolbarButton: View {
                     )
             )
             .overlay(alignment: .topTrailing) {
-                if downloads.hasUnreadCompletion && activeCount == 0 {
+                if showUnread && activeCount == 0 {
                     Circle()
                         .fill(palette.safeGreen)
                         .frame(width: 7, height: 7)

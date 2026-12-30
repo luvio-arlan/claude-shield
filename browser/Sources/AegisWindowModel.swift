@@ -57,12 +57,17 @@ enum AegisAddress {
     }
 }
 
-/// Isolated omnibox state so keystrokes redraw ONLY the address bar & dropdown (never tabs or web content).
+/// Isolated omnibox text/focus state so keystrokes redraw ONLY the address bar & dropdown.
 @MainActor
 final class AegisAddressState: ObservableObject {
     @Published var text = ""
     @Published var focusToken = 0
-    @Published var isDropdownOpen = false
+}
+
+/// Separate hit-test state so typing in the omnibox never invalidates `AegisContentArea` / `AegisStartPage`.
+@MainActor
+final class AegisDropdownState: ObservableObject {
+    @Published var isOpen = false
 }
 
 /// Isolated find-in-page state so typing in ⌘F never invalidates the toolbar, tab strip, or web view.
@@ -82,11 +87,18 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
     @Published private(set) var tabs: [AegisTab] = []
     @Published var selectedID: UUID?
     @Published var toast: AegisToast?
-    @Published var identityPanelVisible = false
-    @Published var downloadsPanelVisible = false
-    @Published var settingsPanelVisible = false
+    @Published var identityPanelVisible = false {
+        didSet { if identityPanelVisible { downloadsPanelVisible = false; settingsPanelVisible = false } }
+    }
+    @Published var downloadsPanelVisible = false {
+        didSet { if downloadsPanelVisible { identityPanelVisible = false; settingsPanelVisible = false } }
+    }
+    @Published var settingsPanelVisible = false {
+        didSet { if settingsPanelVisible { identityPanelVisible = false; downloadsPanelVisible = false } }
+    }
 
     let addressState = AegisAddressState()
+    let dropdownState = AegisDropdownState()
     let findState = AegisFindState()
 
     var addressText: String {
@@ -300,6 +312,10 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         onChange?()
     }
 
+    func tabDidMaterializeWebView() {
+        ensureHibernationLoopIfNeeded()
+    }
+
     func pageLoadFailed(_ tab: AegisTab) {
         guardian.pageLoadFailed()
     }
@@ -494,7 +510,7 @@ final class AegisWindowModel: ObservableObject, AegisTabHost {
         hibernationTask?.cancel()
         hibernationTask = nil
         if isPrivate {
-            AegisDownloads.shared.cancelDownloads(for: self)
+            AegisDownloads.shared.purgePrivateRecords(for: self)
         }
         tabs.forEach { $0.tearDown() }
         tabs.removeAll()

@@ -18,7 +18,7 @@ struct AegisBrowserView: View {
             if let tab = model.selected {
                 AegisToolbarView(model: model, tab: tab, guardian: guardian, palette: palette)
                     .zIndex(20)
-                AegisContentArea(model: model, tab: tab, guardian: guardian, addressState: model.addressState, palette: palette)
+                AegisContentArea(model: model, tab: tab, guardian: guardian, dropdownState: model.dropdownState, palette: palette)
                     .zIndex(10)
             }
         }
@@ -374,7 +374,7 @@ private struct AegisContentArea: View {
     @ObservedObject var model: AegisWindowModel
     @ObservedObject var tab: AegisTab
     @ObservedObject var guardian: AegisGuard
-    @ObservedObject var addressState: AegisAddressState
+    @ObservedObject var dropdownState: AegisDropdownState
     @ObservedObject private var settings = AegisSettings.shared
     let palette: ShieldPalette
 
@@ -387,7 +387,7 @@ private struct AegisContentArea: View {
                 liveWebViews: model.tabs.compactMap(\.webView),
                 activeWebView: (tab.isStartPage || overlayBlocking) ? nil : tab.webView
             )
-            .allowsHitTesting(!tab.isStartPage && !overlayBlocking && !addressState.isDropdownOpen)
+            .allowsHitTesting(!tab.isStartPage && !overlayBlocking && !dropdownState.isOpen)
 
             if tab.isStartPage {
                 AegisStartPage(model: model, guardian: guardian, palette: palette)

@@ -22,14 +22,25 @@ final class AegisGuard: ObservableObject {
     }
 
     static var knownGatePort: Int = 17897
+    static var knownUpstreamPort: Int = 0
     static weak var active: AegisGuard?
 
-    @Published private(set) var phase: Phase = .preparing
+    @Published private(set) var phase: Phase = .preparing {
+        didSet {
+            if runtime?.gate_enabled == false {
+                switch phase {
+                case .ready: AegisEngine.shared.setNetworkCut(false)
+                case .paused, .reconnecting, .profileChanged: AegisEngine.shared.setNetworkCut(true)
+                case .preparing, .verifying, .notConfigured: break
+                }
+            }
+        }
+    }
     @Published private(set) var runtime: AegisRuntimeModel?
     @Published private(set) var exit: AegisExitCheckModel?
     @Published private(set) var integrity = AegisIntegrity()
     @Published private(set) var profiles: [AegisProfileSummaryModel] = []
-    @Published private(set) var lastVerifiedAt: Date?
+    private(set) var lastVerifiedAt: Date?
     @Published private(set) var isRefreshing = false
     @Published private(set) var proxyMode: String?
 
@@ -162,6 +173,7 @@ final class AegisGuard: ObservableObject {
             return nil
         }
         if profiles != store.profiles { profiles = store.profiles }
+        if active.proxy_port > 0 { Self.knownUpstreamPort = active.proxy_port }
         return active
     }
 
@@ -179,13 +191,10 @@ final class AegisGuard: ObservableObject {
     }
 
     func refreshProxyMode() {
-        Task.detached(priority: .utility) {
-            let mode = AegisCore.proxyMode()
-            await MainActor.run {
-                if self.proxyMode != mode {
-                    self.proxyMode = mode
-                }
-            }
+        Task { @MainActor [weak self] in
+            let mode = await Task.detached(priority: .utility) { AegisCore.proxyMode() }.value
+            guard let self, self.proxyMode != mode else { return }
+            self.proxyMode = mode
         }
     }
 
@@ -217,7 +226,8 @@ final class AegisGuard: ObservableObject {
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.createsNewApplicationInstance = true
         cfg.activates = true
-        NSWorkspace.shared.openApplication(at: selfURL, configuration: cfg) { _, _ in
+        NSWorkspace.shared.openApplication(at: selfURL, configuration: cfg) { _, error in
+            guard error == nil else { return }
             Task { @MainActor in NSApp.terminate(nil) }
         }
     }
@@ -369,6 +379,7 @@ final class AegisGuard: ObservableObject {
             recoveryAttempt = 0
             waitingForGate = false
             gateCooldownSecs = 0
+            AegisEngine.shared.retrySelfTestIfNeeded()
         }
         if let onComplete {
             verifyCompletions.append(onComplete)
@@ -419,7 +430,7 @@ final class AegisGuard: ObservableObject {
             drainVerifyCompletions(nil)
             return
         }
-        exit = result
+        if exit != result { exit = result }
         guard result.ok else {
             Task.detached(priority: .userInitiated) {
                 AegisCore.controlGate("trip_if_open", reason: "aegis_exit_check")
@@ -545,8 +556,8 @@ final class AegisGuard: ObservableObject {
     private func scheduleRecovery() {
         recoveryTask?.cancel()
         guard !isProfileChanged else { return }
-        // Don't burn CPU/network while completely offline or all windows are hidden.
-        guard lastPathSatisfied, !NSApp.windows.allSatisfy({ !$0.isVisible }) else {
+        // Don't burn CPU/network while completely offline or all browser windows are hidden.
+        guard lastPathSatisfied, AegisAppDelegate.hasVisibleBrowserWindows else {
             recoveryTask = nil
             return
         }
@@ -558,10 +569,13 @@ final class AegisGuard: ObservableObject {
             try? await Task.sleep(nanoseconds: backoffSecs * 1_000_000_000)
             guard let self, !Task.isCancelled, !self.isProfileChanged else { return }
             let startEpoch = self.phaseEpoch
-            guard self.lastPathSatisfied, !NSApp.windows.allSatisfy({ !$0.isVisible }) else {
+            guard self.lastPathSatisfied, AegisAppDelegate.hasVisibleBrowserWindows else {
                 self.recoveryTask = nil
                 self.drainVerifyCompletions(nil)
                 return
+            }
+            if AegisEngine.shared.selfTestTimedOut {
+                AegisEngine.shared.retrySelfTestIfNeeded()
             }
             if self.waitingForGate {
                 let gate = await Task.detached(priority: .utility) { AegisCore.gateState() }.value
@@ -689,10 +703,10 @@ final class AegisGuard: ObservableObject {
         guard gateWatchdogTask == nil, !isProfileChanged else { return }
         gateWatchdogTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                let anyVisible = NSApp.windows.contains(where: \.isVisible)
+                let anyVisible = AegisAppDelegate.hasVisibleBrowserWindows
                 try? await Task.sleep(nanoseconds: anyVisible ? 4_000_000_000 : 10_000_000_000)
                 guard let self, !Task.isCancelled else { return }
-                guard !NSApp.windows.isEmpty else {
+                guard AegisAppDelegate.hasOpenBrowserWindows else {
                     self.gateWatchdogTask = nil
                     return
                 }

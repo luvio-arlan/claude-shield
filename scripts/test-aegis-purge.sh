@@ -35,10 +35,14 @@ enum AegisCore {
             try Data().write(to: base)
             precondition(!absent())
             try fm.removeItem(at: base)
+            try fm.createSymbolicLink(atPath: base.path, withDestinationPath: "/tmp")
+            precondition(!absent())
+            try fm.removeItem(at: base)
         }
-        print("WebKit purge fallback verified for both layouts and unreadable paths")
+        print("WebKit purge fallback verified for both layouts, symlinks, and unreadable paths")
     }
 }
 SWIFT
-swiftc "$TOOLCHAIN_ROOT/browser/Sources/AegisPurge.swift" "$work/PurgeTest.swift" -o "$work/test"
+swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${AEGIS_MIN_MACOS}" \
+  "$TOOLCHAIN_ROOT/browser/Sources/AegisPurge.swift" "$work/PurgeTest.swift" -o "$work/test"
 "$work/test" "$work"

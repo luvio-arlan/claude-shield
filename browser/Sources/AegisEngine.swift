@@ -84,7 +84,6 @@ struct AegisSelfTest: Equatable, Sendable {
 
 struct AegisIntegrity: Equatable {
     var timezonePinned = false
-    var webrtcDisabled = false
     var proxyPinned = false
     var localPortScanBlocked = false
     var trackerBlockerActive = false
@@ -126,7 +125,7 @@ struct AegisIntegrity: Equatable {
 /// IMPORTANT: WebKit's WKContentRuleList DFA regex engine does NOT support `|` disjunctions
 /// OR `{n}` repetition quantifiers (`Arbitrary atom repetitions are not supported`).
 private enum AegisContentRules {
-    static let identifier = "com.local.claude.shield.aegis.rules.v10"
+    static let identifier = "com.local.claude.shield.aegis.rules.v11"
     static let obsoleteIdentifiers = [
         "com.local.claude.shield.aegis.rules.v1",
         "com.local.claude.shield.aegis.rules.v2",
@@ -136,7 +135,8 @@ private enum AegisContentRules {
         "com.local.claude.shield.aegis.rules.v6",
         "com.local.claude.shield.aegis.rules.v7",
         "com.local.claude.shield.aegis.rules.v8",
-        "com.local.claude.shield.aegis.rules.v9"
+        "com.local.claude.shield.aegis.rules.v9",
+        "com.local.claude.shield.aegis.rules.v10"
     ]
 
     private static let localPrefixes: [String] = [
@@ -157,6 +157,7 @@ private enum AegisContentRules {
         "^[^:]+://([^/@]+@)?\\[::1\\]",
         "^[^:]+://([^/@]+@)?\\[::\\]",
         "^[^:]+://([^/@]+@)?\\[::[0-9]+\\.",
+        "^[^:]+://([^/@]+@)?\\[::[0-9a-f]+:",
         "^[^:]+://([^/@]+@)?\\[::ffff:",
         "^[^:]+://([^/@]+@)?\\[64:ff9b:",
         "^[^:]+://([^/@]+@)?\\[fe[89ab][0-9a-f]:",
@@ -169,6 +170,7 @@ private enum AegisContentRules {
         "^[^:]+://([^/@]+@)?100\\.[7-9][0-9]\\.[0-9]+\\.[0-9]+",
         "^[^:]+://([^/@]+@)?100\\.1[0-1][0-9]\\.[0-9]+\\.[0-9]+",
         "^[^:]+://([^/@]+@)?100\\.12[0-7]\\.[0-9]+\\.[0-9]+",
+        "^[^:]+://([^/@]+@)?192\\.0\\.0\\.[0-9]+",
         "^[^:]+://([^/@]+@)?192\\.168\\.[0-9]+\\.[0-9]+",
         "^[^:]+://([^/@]+@)?169\\.254\\.[0-9]+\\.[0-9]+",
         "^[^:]+://([^/@]+@)?172\\.1[6-9]\\.[0-9]+\\.[0-9]+",
@@ -301,6 +303,11 @@ final class AegisEngine {
     private(set) var timezone = TimeZone.current.identifier
     private(set) var activeProxyPort: Int = 0
     private(set) var activeStoreUUID: UUID = AegisEngine.defaultStoreIdentifier
+    private(set) var selfTestTimedOut = false
+    private var selfTestInFlight = false
+    private var networkCut = false
+    private var liveProxyConfig: ProxyConfiguration?
+    private let trackedPrivateStores = NSHashTable<WKWebsiteDataStore>.weakObjects()
     private var processPool: NSObject?
     private var dataStore: WKWebsiteDataStore?
     private var compiledRules: WKContentRuleList?
@@ -336,15 +343,22 @@ final class AegisEngine {
     @discardableResult
     func configure(timezone tz: String, proxyPort: Int, storeUUIDString: String? = nil) -> Bool {
         if isConfigured {
-            let expectedUUID = storeUUIDString.flatMap(UUID.init(uuidString:)) ?? activeStoreUUID
+            let expectedUUID: UUID
+            if let raw = storeUUIDString {
+                guard let parsed = UUID(uuidString: raw) else { return false }
+                expectedUUID = parsed
+            } else {
+                expectedUUID = activeStoreUUID
+            }
             return tz == timezone && proxyPort == activeProxyPort && expectedUUID == activeStoreUUID
         }
         guard (1...65535).contains(proxyPort), let port = NWEndpoint.Port(rawValue: UInt16(proxyPort)) else { return false }
-        timezone = tz
-        activeProxyPort = proxyPort
-        if let raw = storeUUIDString, let parsed = UUID(uuidString: raw) {
+        if let raw = storeUUIDString {
+            guard let parsed = UUID(uuidString: raw) else { return false }
             activeStoreUUID = parsed
         }
+        timezone = tz
+        activeProxyPort = proxyPort
         let store = WKWebsiteDataStore(forIdentifier: activeStoreUUID)
         dataStore = store
         if let pool = Self.makeTimezonePinnedPool(tz) {
@@ -355,9 +369,9 @@ final class AegisEngine {
         proxy.allowFailover = false
         // OAuth callbacks stay on loopback; navigation policy controls access.
         proxy.excludedDomains = ["localhost", "127.0.0.1", "::1"]
-        store.proxyConfigurations = [proxy]
+        liveProxyConfig = proxy
+        store.proxyConfigurations = networkCut ? Self.closedProxyList : [proxy]
         integrity.proxyPinned = true
-        integrity.webrtcDisabled = WKPreferences.instancesRespond(to: NSSelectorFromString("_setPeerConnectionEnabled:"))
         integrity.httpsFirstEnabled = true
 
         // Fail-closed: never mark engine ready if proxy or engine-level timezone pinning failed.
@@ -369,9 +383,34 @@ final class AegisEngine {
         isConfigured = true
 
         installNativeContentBlocker()
-        prewarmStandbyWebView()
         runSelfTest()
         return true
+    }
+
+    private static var closedProxyList: [ProxyConfiguration] {
+        guard let deadPort = NWEndpoint.Port(rawValue: 1) else { return [] }
+        var deadProxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: deadPort), tlsOptions: nil)
+        deadProxy.allowFailover = false
+        return [deadProxy]
+    }
+
+    /// Actively cut or restore WebKit proxy configs when running without the 0ms gate daemon.
+    func setNetworkCut(_ cut: Bool) {
+        guard networkCut != cut else { return }
+        networkCut = cut
+        let activeList = liveProxyConfig.map { [$0] } ?? Self.closedProxyList
+        let target = cut ? Self.closedProxyList : activeList
+        dataStore?.proxyConfigurations = target
+        for store in trackedPrivateStores.allObjects {
+            store.proxyConfigurations = target
+        }
+    }
+
+    func retrySelfTestIfNeeded() {
+        guard isConfigured, selfTestTimedOut, !selfTestInFlight else { return }
+        selfTestTimedOut = false
+        integrity.selfTest = nil
+        runSelfTest()
     }
 
     private func installNativeContentBlocker() {
@@ -493,6 +532,7 @@ final class AegisEngine {
         }
         let ephemeral = WKWebsiteDataStore.nonPersistent()
         ephemeral.proxyConfigurations = proxies
+        trackedPrivateStores.add(ephemeral)
         return ephemeral
     }
 
@@ -586,11 +626,7 @@ final class AegisEngine {
 
     private static func makeClosedFallbackStore() -> WKWebsiteDataStore {
         let closed = WKWebsiteDataStore.nonPersistent()
-        if let deadPort = NWEndpoint.Port(rawValue: 1) {
-            var deadProxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: deadPort), tlsOptions: nil)
-            deadProxy.allowFailover = false
-            closed.proxyConfigurations = [deadProxy]
-        }
+        closed.proxyConfigurations = Self.closedProxyList
         return closed
     }
 
@@ -616,13 +652,18 @@ final class AegisEngine {
     /// Prove the pinned identity from inside the engine (main thread + Web Worker), offline,
     /// using an ephemeral dataStore + push WKScriptMessageHandler (zero 80ms polling, zero store pollution).
     private func runSelfTest() {
+        guard !selfTestInFlight else { return }
+        selfTestInFlight = true
+        selfTestTimedOut = false
         let cfg = makeConfiguration()
         let ephemeral = WKWebsiteDataStore.nonPersistent()
-        ephemeral.proxyConfigurations = dataStore?.proxyConfigurations ?? []
+        ephemeral.proxyConfigurations = Self.closedProxyList
         cfg.websiteDataStore = ephemeral
         let bridge = SelfTestScriptBridge { [weak self] obj in
             Task { @MainActor in
                 guard let self else { return }
+                self.selfTestInFlight = false
+                self.selfTestTimedOut = false
                 let langs = (obj["langs"] as? [String]) ?? []
                 let mainOff = (obj["tzOff"] as? NSNumber)?.intValue ?? Int.min
                 let workerOff = (obj["wtzOff"] as? NSNumber)?.intValue ?? Int.min
@@ -641,6 +682,9 @@ final class AegisEngine {
                 self.selfTestView = nil
                 self.selfTestHandler = nil
                 self.resumeSelfTestWaiters()
+                if !CommandLine.arguments.contains("--private") {
+                    self.prewarmStandbyWebView()
+                }
                 NotificationCenter.default.post(name: .aegisIntegrityChanged, object: nil)
             }
         }
@@ -672,8 +716,10 @@ final class AegisEngine {
         """
         view.loadHTMLString(html, baseURL: URL(string: "https://aegis.invalid/"))
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
             guard let self, self.selfTestView === view else { return }
+            self.selfTestInFlight = false
+            self.selfTestTimedOut = true
             view.stopLoading()
             view.configuration.userContentController.removeScriptMessageHandler(forName: "aegisSelfTest")
             self.selfTestView = nil

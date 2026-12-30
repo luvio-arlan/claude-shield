@@ -394,6 +394,18 @@ struct AegisStrings {
     var toastExitUnavailable: String {
         pick("暂时无法检测出口，请稍后再试", "Unable to check exit right now, please try again")
     }
+    var privateClaudeDeepLinkBlocked: String {
+        pick("无痕窗口已拦截桌面版授权回跳，避免关联主力空间", "Blocked desktop auth handoff from Private window to keep spaces isolated")
+    }
+    var claudeDeepLinkRequireDesktop: String {
+        pick("请先通过 Claude Shield 安全启动 Claude 桌面版，再完成登录授权", "Launch Claude Desktop via Claude Shield first to complete sign-in")
+    }
+    var claudeDeepLinkReturning: String {
+        pick("已完成授权，正在返回 Claude 桌面版…", "Authorization complete, returning to Claude Desktop…")
+    }
+    func externalAppPrompt(scheme: String) -> String {
+        pick("允许此网页打开外部应用（\(scheme):）？外部应用不受 Aegis 浏览器沙箱保护。", "Open external app (\(scheme):)? External apps run outside Aegis isolation.")
+    }
 
     // MARK: Downloads Popover
     var downloadsTitle: String { pick("下载记录", "Downloads") }

@@ -143,7 +143,7 @@ struct AegisStartPage: View {
 
             Button(action: { enginePickerOpen.value.toggle() }) {
                 HStack(spacing: 5) {
-                    Text(store.searchEngine.shortLabel)
+                    Text(store.searchEngine.title)
                         .font(ShieldType.captionSemibold)
                         .foregroundColor(palette.inkPrimary)
                         .lineLimit(1)

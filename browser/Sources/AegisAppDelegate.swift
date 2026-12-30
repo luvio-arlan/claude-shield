@@ -21,6 +21,16 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
 
     private var termSource: DispatchSourceSignal?
 
+    static var hasOpenBrowserWindows: Bool {
+        guard let delegate = NSApp.delegate as? AegisAppDelegate else { return false }
+        return !delegate.controllers.isEmpty
+    }
+
+    static var hasVisibleBrowserWindows: Bool {
+        guard let delegate = NSApp.delegate as? AegisAppDelegate else { return false }
+        return delegate.controllers.contains { $0.window?.isVisible == true && $0.window?.isMiniaturized == false }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let purgeUUID = AegisPurge.requestedHeadlessUUID {
             AegisPurge.runHeadlessPurge(uuid: purgeUUID)
@@ -79,6 +89,16 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
                     }
                 } else if !self.sessionRestoreStarted {
                     self.beginNormalSessionRestore(profileID: rt.identity.profile_id)
+                }
+            }
+            .store(in: &cancellables)
+        guardian.$phase
+            .removeDuplicates()
+            .sink { [weak self] phase in
+                guard let self else { return }
+                if case .profileChanged = phase {
+                    self.inboxSource?.cancel()
+                    self.inboxSource = nil
                 }
             }
             .store(in: &cancellables)
@@ -216,7 +236,7 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     // MARK: URL inbox (Claude Shield / OAuth handoff → new tabs)
 
     private func openInboxURLs() {
-        guard !AegisSmokeTest.isActive, inboxReady, (!sessionRestoreStarted || sessionRestored) else { return }
+        guard !AegisSmokeTest.isActive, !guardian.isProfileChanged, inboxReady, (!sessionRestoreStarted || sessionRestored) else { return }
         if inboxDrainInFlight {
             inboxDrainPending = true
             return
@@ -321,7 +341,13 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Menu actions (forwarded to the key window)
 
     @objc func newTab(_ sender: Any?) {
-        if let model = currentModel { model.openTab(url: nil) } else { openWindow(urls: [nil]) }
+        if let model = currentModel {
+            model.openTab(url: nil)
+            model.focusAddressBar()
+        } else {
+            let ctrl = openWindow(urls: [nil])
+            ctrl.model.focusAddressBar()
+        }
     }
     @objc func newWindow(_ sender: Any?) { openWindow(urls: [nil]) }
     @objc func newPrivateWindow(_ sender: Any?) { openWindow(urls: [nil], isPrivate: true) }
@@ -362,15 +388,15 @@ final class AegisAppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc func findNext(_ sender: Any?) {
         guard let m = currentModel else { return }
-        m.selected?.find(m.findText)
+        m.selected?.find(m.findText) { found in m.findState.matchFound = found }
     }
     @objc func findPrevious(_ sender: Any?) {
         guard let m = currentModel else { return }
-        m.selected?.find(m.findText, backwards: true)
+        m.selected?.find(m.findText, backwards: true) { found in m.findState.matchFound = found }
     }
     @objc func showIdentity(_ sender: Any?) {
         guardian.reloadProfiles()
-        currentModel?.identityPanelVisible = true
+        currentModel?.identityPanelVisible.toggle()
     }
     @objc func showSettings(_ sender: Any?) {
         if currentModel == nil { openWindow(urls: [nil]) }

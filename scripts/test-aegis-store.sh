@@ -101,5 +101,6 @@ struct AegisStrings {
 }
 SWIFT
 
-swiftc "$TOOLCHAIN_ROOT/browser/Sources/AegisStore.swift" "$work/StoreTest.swift" -o "$work/test"
+swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${AEGIS_MIN_MACOS}" \
+  "$TOOLCHAIN_ROOT/browser/Sources/AegisStore.swift" "$work/StoreTest.swift" -o "$work/test"
 "$work/test" "$work"

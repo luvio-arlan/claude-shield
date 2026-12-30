@@ -3,6 +3,10 @@ import WebKit
 
 @MainActor
 enum AegisPurge {
+    static var hasPurgeArgument: Bool {
+        CommandLine.arguments.contains("--purge-store")
+    }
+
     static var requestedHeadlessUUID: UUID? {
         let args = CommandLine.arguments
         guard let idx = args.firstIndex(of: "--purge-store"), idx + 1 < args.count else {
@@ -16,14 +20,17 @@ enum AegisPurge {
         // Touch default store first so WTF::RunLoop::main() is initialized before remove(forIdentifier:).
         _ = WKWebsiteDataStore.default()
         Task { @MainActor in
-            // Bound headless purge so a hung WebKit XPC helper never leaks a zombie process.
+            // Bound headless purge (aligned with Rust 6s caller wait) so a hung WebKit XPC never leaks.
             Task.detached {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                try? await Task.sleep(nanoseconds: 5_500_000_000)
                 Foundation.exit(1)
             }
             let ok = await removeStore(uuid: uuid)
             if ok {
-                _ = AegisCore.webkitPurgeQueue(ackUUID: uuid.uuidString.lowercased())
+                let idLower = uuid.uuidString.lowercased()
+                await Task.detached(priority: .utility) {
+                    _ = AegisCore.webkitPurgeQueue(ackUUID: idLower)
+                }.value
             }
             Foundation.exit(ok ? 0 : 1)
         }
@@ -66,6 +73,10 @@ enum AegisPurge {
         }
         for layout in ["WebsiteDataStore", "WebsiteData/DataStores"] {
             let base = root.appendingPathComponent(layout)
+            var baseStat = stat()
+            if lstat(base.path, &baseStat) == 0 && (baseStat.st_mode & S_IFMT) != S_IFDIR {
+                return false
+            }
             do {
                 let names = try FileManager.default.contentsOfDirectory(atPath: base.path)
                 if names.contains(where: { UUID(uuidString: $0) == uuid }) { return false }

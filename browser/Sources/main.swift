@@ -9,11 +9,17 @@ for key in [
     unsetenv(key)
 }
 NSTimeZone.resetSystemTimeZone()
-AegisIdentityPin.pinLanguage()
+let isHeadlessPurge = CommandLine.arguments.contains("--purge-store")
+if !isHeadlessPurge {
+    AegisIdentityPin.pinLanguage()
+}
 
 MainActor.assumeIsolated {
+    if isHeadlessPurge && AegisPurge.requestedHeadlessUUID == nil {
+        Foundation.exit(1)
+    }
     let app = NSApplication.shared
-    app.setActivationPolicy(AegisPurge.requestedHeadlessUUID != nil ? .prohibited : .regular)
+    app.setActivationPolicy(isHeadlessPurge ? .prohibited : .regular)
     let delegate = AegisAppDelegate()
     app.delegate = delegate
     app.run()

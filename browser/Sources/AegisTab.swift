@@ -23,6 +23,7 @@ protocol AegisTabHost: AnyObject {
     func closeTab(_ tab: AegisTab)
     func tabDidChange(_ tab: AegisTab)
     func tabSessionDidChange(_ tab: AegisTab)
+    func tabDidMaterializeWebView()
     func pageLoadFailed(_ tab: AegisTab)
     func presentToast(_ text: String, fileURL: URL?)
     var hostWindow: NSWindow? { get }
@@ -57,6 +58,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     var bypassedHTTPUpgradeHost: String?
     var webProcessCrashCount: Int = 0
     var lastWebProcessCrashAt: Date = .distantPast
+    var needsReloadAfterTermination = false
     var explicitUserLoadURL: URL?
     var explicitUserLoadHost: String? { explicitUserLoadURL?.host?.lowercased() }
     /// True once this tab has entered a trusted Claude host during an active login/OAuth chain
@@ -179,6 +181,7 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
             processPoolOverride: poolOverride
         )
         attach(view)
+        host?.tabDidMaterializeWebView()
         return view
     }
 
@@ -258,6 +261,11 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
 
     func activateIfSelected() {
         lastActiveAt = Date()
+        if needsReloadAfterTermination, host?.guardReady == true, AegisEngine.shared.isConfigured {
+            needsReloadAfterTermination = false
+            reload(userInitiated: false)
+            return
+        }
         guard isDeferredLoad else { return }
         isDeferredLoad = false
         activatePendingIfReady()
@@ -275,7 +283,8 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     /// Release WebContent memory for long-idle background tabs when >8 live tabs are open.
     @discardableResult
     func hibernateIfEligible(now: Date, idleThreshold: TimeInterval) -> Bool {
-        guard webView != nil, !isLoading, !sawTrustedClaudeInNavChain,
+        guard let view = webView, !isLoading, !sawTrustedClaudeInNavChain,
+              view.cameraCaptureState == .none, view.microphoneCaptureState == .none,
               now.timeIntervalSince(lastActiveAt) >= idleThreshold,
               let savedURL = sessionURL, !Self.isPrivateOrLoopbackHost(savedURL.host ?? "") else { return false }
         let userInitiated = pendingIsUserInitiated
@@ -294,6 +303,11 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     }
 
     func retryAfterRecovery() {
+        if needsReloadAfterTermination, host?.isSelectedTab(self) == true {
+            needsReloadAfterTermination = false
+            reload(userInitiated: false)
+            return
+        }
         guard failure != nil else { return }
         reload(userInitiated: false)
     }
@@ -356,11 +370,17 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     }
 
     @Published var zoomPercent: Int = 100
+    private static let zoomSteps: [CGFloat] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
 
     func setZoom(_ factor: CGFloat?) {
         guard let webView else { return }
         if let factor {
-            webView.pageZoom = min(3.0, max(0.5, webView.pageZoom * factor))
+            let cur = webView.pageZoom
+            if factor > 1.0 {
+                webView.pageZoom = Self.zoomSteps.first(where: { $0 > cur + 0.01 }) ?? 3.0
+            } else {
+                webView.pageZoom = Self.zoomSteps.last(where: { $0 < cur - 0.01 }) ?? 0.5
+            }
         } else {
             webView.pageZoom = 1.0
             webView.magnification = 1.0
@@ -416,6 +436,16 @@ final class AegisTab: NSObject, ObservableObject, Identifiable {
     }
 
     var sessionURL: URL? { pendingURL ?? url }
+
+    nonisolated static func canonicalPrivateKey(_ url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        var path = url.path
+        while path.hasSuffix("/") { path.removeLast() }
+        let query = url.query.map { "?\($0)" } ?? ""
+        return "\(scheme)://\(host):\(port)\(path)\(query)"
+    }
 
     nonisolated static func isPrivateOrLoopbackHost(_ host: String) -> Bool {
         let clean = host

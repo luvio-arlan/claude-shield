@@ -150,7 +150,7 @@ struct AegisSettingsPopover: View {
             sectionHeader(s.settingsSearchEngineSection)
             ShieldSegmentedControl(
                 items: AegisSearchEngine.allCases.map {
-                    ShieldSegmentItem(id: $0, title: $0.shortLabel, icon: $0.icon)
+                    ShieldSegmentItem(id: $0, title: $0.title, icon: $0.icon)
                 },
                 selection: store.searchEngine,
                 fullWidth: true,

@@ -180,7 +180,6 @@ assemble_aegis_bundle() {
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
-    <key>NSAllowsLocalNetworking</key><true/>
   </dict>
   <key>NSMicrophoneUsageDescription</key><string>网站（例如 Claude 语音输入）在你允许后才能使用麦克风。</string>
   <key>NSCameraUsageDescription</key><string>网站在你允许后才能使用摄像头。</string>
@@ -208,6 +207,7 @@ assemble_shield_bundle() {
     cp "${TOOLCHAIN_ROOT}/assets/claude-spark-template.png" "${app_dir}/Contents/Resources/claude-spark-template.png"
   fi
   write_shield_info_plist "${app_dir}" "${version}" "app.icns"
+  /usr/bin/xattr -cr "${app_dir}" 2>/dev/null || true
   sign_shield_bundle "${app_dir}"
 }
 

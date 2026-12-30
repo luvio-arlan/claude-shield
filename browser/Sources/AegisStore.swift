@@ -24,14 +24,6 @@ enum AegisSearchEngine: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    var shortLabel: String {
-        switch self {
-        case .google: return "Google"
-        case .bing: return "Bing"
-        case .perplexity: return "Perplexity"
-        }
-    }
-
     var icon: String {
         switch self {
         case .google: return "magnifyingglass"
@@ -124,6 +116,7 @@ final class AegisStore: ObservableObject {
     private var pendingRead: PendingRead?
     @Published private(set) var loadFailed = false
     private var searchChangedBeforeLoad = false
+    private var favoritesChangedBeforeLoad = false
     private var isLoaded: Bool { loadedProfileID == profileID }
     private var changedBeforeLoad = false
     private var clearedHistoryBeforeLoad = false
@@ -174,6 +167,7 @@ final class AegisStore: ObservableObject {
         loadedProfileID = nil
         loadFailed = false
         searchChangedBeforeLoad = false
+        favoritesChangedBeforeLoad = false
         changedBeforeLoad = false
         clearedHistoryBeforeLoad = false
         searchEngine = .google
@@ -216,7 +210,7 @@ final class AegisStore: ObservableObject {
         let earlyBookmarks = Set(bookmarks.map(\.url))
         bookmarks += snap.bookmarks.filter { !earlyBookmarks.contains($0.url) }
         bookmarkURLs = Set(bookmarks.map(\.url))
-        if favorites == Self.defaultFavorites {
+        if !favoritesChangedBeforeLoad {
             favorites = snap.favorites.isEmpty ? Self.defaultFavorites : snap.favorites
         } else if !snap.favorites.isEmpty {
             let existing = Set(favorites.map { $0.url.lowercased() })
@@ -325,6 +319,7 @@ final class AegisStore: ObservableObject {
             symbol: "globe",
             isBuiltin: false
         )
+        if !isLoaded { favoritesChangedBeforeLoad = true }
         favorites.append(fav)
         scheduleSave()
         return .added
@@ -332,6 +327,7 @@ final class AegisStore: ObservableObject {
 
     func removeFavorite(id: String) {
         guard id != "claude" else { return }
+        if !isLoaded { favoritesChangedBeforeLoad = true }
         favorites.removeAll { $0.id == id }
         if favorites.isEmpty {
             favorites = Self.defaultFavorites
@@ -340,6 +336,7 @@ final class AegisStore: ObservableObject {
     }
 
     func restoreDefaultFavorites() {
+        if !isLoaded { favoritesChangedBeforeLoad = true }
         let defaultIDs = Set(Self.defaultFavorites.map(\.id))
         let existingByID = Dictionary(uniqueKeysWithValues: favorites.map { ($0.id, $0) })
         let defaultsInOrder = Self.defaultFavorites.map { existingByID[$0.id] ?? $0 }
