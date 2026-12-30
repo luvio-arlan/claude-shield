@@ -376,7 +376,9 @@ fn probe_exit(cfg: &ShieldConfig, port: u16, mihomo_port: Option<u16>, must_rout
                 let direct = port != 0 && !crate::gate_net_watch::snapshot_utun_ipv4().is_empty();
                 let dc = direct.then(|| crate::probe::build_direct_v4_client(geo_timeout).ok()).flatten();
                 let clients: Vec<_> = pc.iter().chain(dc.iter()).collect();
-                geo = crate::detect::lookup_ip_geo(&clients, &probes.0.ip).await;
+                let loc = probes.2.loc.as_deref().or(probes.0.loc.as_deref());
+                let colo = probes.2.colo.as_deref().or(probes.0.colo.as_deref());
+                geo = crate::detect::lookup_ip_geo(&clients, &probes.0.ip, loc, colo).await;
             }
             ExitProbe { port: route.proxy_port, probes, geo, port_open, open_alt_ports }
         };

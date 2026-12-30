@@ -530,16 +530,14 @@ pub(crate) fn evaluate_purity_score(s: &PuritySignals<'_>) -> (u8, String, Strin
         });
     } else if !s.timezone_aligned {
         score -= 10;
-        factors.push(RiskFactor {
-            severity: "warn".to_string(),
-            title: "时区与出口 IP 不一致".to_string(),
-            detail: format!(
-                "配置时区 {} ≠ 出口 IP 时区 {}",
-                s.target_timezone,
-                s.ip_timezone.unwrap_or("未知")
-            ),
-            penalty: -10,
-        });
+        let same_exit = !s.expected_ip.is_empty() && s.expected_ip != "未配置" && s.exit_ip == s.expected_ip;
+        let ip_tz = s.ip_timezone.unwrap_or("未知");
+        let detail = if same_exit {
+            format!("配置时区 {} ≠ 出口多源核验时区 {}（出口 IP 未变，可一键重新对齐时区）", s.target_timezone, ip_tz)
+        } else {
+            format!("配置时区 {} ≠ 出口 IP 时区 {}", s.target_timezone, ip_tz)
+        };
+        factors.push(RiskFactor { severity: "warn".to_string(), title: "时区与出口 IP 不一致".to_string(), detail, penalty: -10 });
     } else {
         factors.push(RiskFactor {
             severity: "good".to_string(),

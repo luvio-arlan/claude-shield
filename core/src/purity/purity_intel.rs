@@ -22,6 +22,8 @@ pub(crate) struct CachedPhase2Intel {
     pub proxycheck: Option<Value>,
     pub ipapi: Option<Value>,
     pub ipinfo: Option<Value>,
+    pub ipwho: Option<Value>,
+    pub ipapi_is: Option<Value>,
     pub ipquery: Option<Value>,
     pub cached_at: Instant,
 }
@@ -60,15 +62,21 @@ pub(crate) fn get_cached_phase2_intel(exit_ip: &str) -> Option<CachedPhase2Intel
 }
 
 /// Only cache Phase-2 intel when it is complete enough to avoid pinning a transient wake-up /
-/// single-source blip for 15 minutes: require geo/ASN context (`ipapi` or `ipinfo`) AND at least
-/// 2 fraud engines (or >= 1 when at least 2 of the 3 Phase-2 fraud providers are circuit-open).
+/// single-source blip for 15 minutes: require >= 2 GeoIP voters (or >= 1 when >= 2 geo breakers
+/// are open) AND >= 2 fraud engines (or >= 1 when >= 2 fraud breakers are open).
 pub(crate) fn is_phase2_cacheable(intel: &CachedPhase2Intel) -> bool {
-    let has_geo = intel
-        .ipapi
-        .as_ref()
-        .is_some_and(|v| v.get("status").and_then(|s| s.as_str()) == Some("success"))
-        || intel.ipinfo.as_ref().and_then(|v| v.get("data")).is_some();
-    if !has_geo {
+    let geo_hits = usize::from(intel.ipinfo.as_ref().and_then(crate::geo_vote::parse_ipinfo).is_some())
+        + usize::from(intel.ipwho.as_ref().and_then(crate::geo_vote::parse_ipwho).is_some())
+        + usize::from(intel.ipapi_is.as_ref().and_then(crate::geo_vote::parse_ipapi_is).is_some())
+        + usize::from(intel.ipquery.as_ref().and_then(crate::geo_vote::parse_ipquery).is_some())
+        + usize::from(intel.ipapi.as_ref().and_then(crate::geo_vote::parse_ipapi_com).is_some());
+    let open_geo_breakers = usize::from(is_provider_circuit_open("ipinfo") && is_provider_circuit_open("ipinfo_json"))
+        + usize::from(is_provider_circuit_open("ipwho"))
+        + usize::from(is_provider_circuit_open("ipapi_is"))
+        + usize::from(is_provider_circuit_open("ipquery"))
+        + usize::from(is_provider_circuit_open("ipapi"));
+    let min_geo = if open_geo_breakers >= 3 { 1 } else { 2 };
+    if geo_hits < min_geo {
         return false;
     }
     let fraud_hits = usize::from(intel.scamalytics.as_ref().is_some_and(|s| s.score.is_some()))
@@ -246,6 +254,13 @@ pub(crate) struct IpClassificationInput<'a> {
     pub info_relay: bool,
     pub info_tor: bool,
     pub info_hosting: bool,
+    pub ipwho_conn_type: &'a str,
+    pub ipapi_is_asn_type: &'a str,
+    pub ipapi_is_company_type: &'a str,
+    pub ipapi_is_datacenter: bool,
+    pub ipapi_is_vpn: bool,
+    pub ipapi_is_proxy: bool,
+    pub ipapi_is_tor: bool,
     pub ipquery_vpn: bool,
     pub ipquery_proxy: bool,
     pub ipquery_tor: bool,
@@ -271,12 +286,14 @@ pub(crate) struct IpProfile {
 /// - Weighted voting for Datacenter/Hosting vs Residential/ISP/Mobile so a single mislabeled
 ///   provider can neither hide a cloud VPS nor falsely flag a clean Tier-1 ISP line.
 pub(crate) fn classify_ip_profile(input: &IpClassificationInput<'_>) -> IpProfile {
-    let is_tor = input.info_tor || input.ipquery_tor || input.scamalytics_tor;
+    let is_tor = input.info_tor || input.ipapi_is_tor || input.ipquery_tor || input.scamalytics_tor;
     let is_proxy_or_vpn = input.pc_proxy
         || input.ipapi_proxy
         || input.info_vpn
         || input.info_proxy
         || input.info_relay
+        || input.ipapi_is_vpn
+        || input.ipapi_is_proxy
         || input.ipquery_vpn
         || input.ipquery_proxy
         || input.scamalytics_vpn
@@ -295,6 +312,12 @@ pub(crate) fn classify_ip_profile(input: &IpClassificationInput<'_>) -> IpProfil
     }
     if input.info_company_type.eq_ignore_ascii_case("hosting") {
         hosting_votes += 1;
+    }
+    if input.ipwho_conn_type.eq_ignore_ascii_case("hosting") {
+        hosting_votes += 2;
+    }
+    if input.ipapi_is_datacenter || input.ipapi_is_asn_type.eq_ignore_ascii_case("hosting") {
+        hosting_votes += 2;
     }
     if input.ipquery_datacenter {
         hosting_votes += 2;
@@ -319,10 +342,22 @@ pub(crate) fn classify_ip_profile(input: &IpClassificationInput<'_>) -> IpProfil
     if input.info_company_type.eq_ignore_ascii_case("isp") {
         isp_res_votes += 1;
     }
+    if input.ipwho_conn_type.eq_ignore_ascii_case("isp") {
+        isp_res_votes += 2;
+    }
+    if input.ipapi_is_asn_type.eq_ignore_ascii_case("isp") {
+        isp_res_votes += 2;
+    }
+    if input.ipapi_is_company_type.eq_ignore_ascii_case("isp") {
+        isp_res_votes += 1;
+    }
     if is_mobile {
         isp_res_votes += 2;
     }
 
+    let is_isp_asn = input.info_asn_type.eq_ignore_ascii_case("isp")
+        || input.ipwho_conn_type.eq_ignore_ascii_case("isp")
+        || input.ipapi_is_asn_type.eq_ignore_ascii_case("isp");
     let is_hosting = hosting_votes >= 2 && hosting_votes >= isp_res_votes;
     let is_residential = !is_hosting && !is_tor && !is_proxy_or_vpn && isp_res_votes >= 2;
 
@@ -334,11 +369,11 @@ pub(crate) fn classify_ip_profile(input: &IpClassificationInput<'_>) -> IpProfil
         "数据中心 / 机房".to_string()
     } else if is_mobile {
         "移动蜂窝网络".to_string()
-    } else if input.ippure_res && input.info_asn_type.eq_ignore_ascii_case("isp") {
+    } else if input.ippure_res && is_isp_asn {
         "原生家宽 / ISP".to_string()
     } else if input.ippure_res {
         "住宅 IP".to_string()
-    } else if input.info_asn_type.eq_ignore_ascii_case("isp") {
+    } else if is_isp_asn {
         if input.pc_type.eq_ignore_ascii_case("Residential") {
             "原生静态 ISP".to_string()
         } else {
@@ -348,6 +383,7 @@ pub(crate) fn classify_ip_profile(input: &IpClassificationInput<'_>) -> IpProfil
         "住宅 IP".to_string()
     } else if input.info_asn_type.eq_ignore_ascii_case("business")
         || input.info_company_type.eq_ignore_ascii_case("business")
+        || input.ipwho_conn_type.eq_ignore_ascii_case("business")
     {
         "商业宽带".to_string()
     } else {
@@ -555,8 +591,9 @@ mod tests {
     #[test]
     fn phase2_cache_rejects_incomplete_wake_blips_and_accepts_healthy_intel() {
         let ok_geo = Some(serde_json::json!({ "status": "success", "countryCode": "US" }));
+        let ok_who = Some(serde_json::json!({ "success": true, "country_code": "US", "timezone": { "id": "America/Los_Angeles" } }));
         let ok_pc = Some(serde_json::json!({ "status": "ok" }));
-        let ok_iq = Some(serde_json::json!({ "risk": { "risk_score": 0 } }));
+        let ok_iq = Some(serde_json::json!({ "location": { "country_code": "US" }, "risk": { "risk_score": 0 } }));
         let now = Instant::now();
 
         let no_geo = CachedPhase2Intel {
@@ -564,26 +601,44 @@ mod tests {
             proxycheck: ok_pc.clone(),
             ipapi: None,
             ipinfo: None,
-            ipquery: ok_iq.clone(),
+            ipwho: None,
+            ipapi_is: None,
+            ipquery: None,
             cached_at: now,
         };
         assert!(!is_phase2_cacheable(&no_geo), "geo-less result must not poison 15m cache");
+
+        let single_geo_only = CachedPhase2Intel {
+            scamalytics: Some(ScamalyticsInfo { score: Some(10), ..Default::default() }),
+            proxycheck: ok_pc.clone(),
+            ipapi: ok_geo.clone(),
+            ipinfo: None,
+            ipwho: None,
+            ipapi_is: None,
+            ipquery: None,
+            cached_at: now,
+        };
+        assert!(!is_phase2_cacheable(&single_geo_only), "single geo source must not poison 15m cache");
 
         let single_source = CachedPhase2Intel {
             scamalytics: None,
             proxycheck: ok_pc.clone(),
             ipapi: ok_geo.clone(),
             ipinfo: None,
+            ipwho: ok_who.clone(),
+            ipapi_is: None,
             ipquery: None,
             cached_at: now,
         };
-        assert!(!is_phase2_cacheable(&single_source), "single-source blip must not poison 15m cache");
+        assert!(!is_phase2_cacheable(&single_source), "single-fraud-source blip must not poison 15m cache");
 
         let healthy = CachedPhase2Intel {
             scamalytics: None,
             proxycheck: ok_pc,
             ipapi: ok_geo,
             ipinfo: None,
+            ipwho: ok_who,
+            ipapi_is: None,
             ipquery: ok_iq,
             cached_at: now,
         };

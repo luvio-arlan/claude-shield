@@ -265,6 +265,12 @@ async fn main() {
                 }
             }
         }
+        "align-tz" => {
+            let out = claude_shield_core::detect::align_active_profile_timezone_cli(&cfg, arg_value(&args, "--tz").as_deref()).await;
+            if json_mode { println!("{}", serde_json::to_string(&out).unwrap_or_default()); }
+            else if out.ok { println!("✅ {}", out.message); } else { eprintln!("❌ {}", out.message); }
+            if !out.ok { std::process::exit(1); }
+        }
         "profile" => {
             let store = claude_shield_core::profiles::load_profiles(&cfg);
             if json_mode {

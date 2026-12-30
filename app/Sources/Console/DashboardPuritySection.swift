@@ -26,6 +26,32 @@ extension ShieldDashboardView {
                     .padding(.vertical, 10)
                     .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.amberBannerBg))
                     .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.8))
+                } else if let votedTZ = p.ip_timezone, !votedTZ.isEmpty, !p.timezone_aligned,
+                          p.exit_ip == vm.snapshot.expected_ip {
+                    let hasLiveSession = vm.snapshot.anyClaudeRunning || vm.aegisStatus?.running == true
+                    HStack(spacing: 10) {
+                        Image(systemName: "clock.badge.exclamationmark")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(warnAmber)
+                        Text("出口 IP 未变，多源核验时区为 \(votedTZ)（当前配置 \(p.target_timezone)）\(hasLiveSession ? "；对齐后重启运行中的会话生效。" : "。")")
+                            .font(ShieldType.captionMedium)
+                            .foregroundColor(inkPrimary)
+                            .lineLimit(2)
+                        Spacer(minLength: 8)
+                        ShieldSecondaryButton(
+                            title: "一键对齐时区",
+                            icon: "clock.arrow.2.circlepath",
+                            isLoading: vm.isMutatingProfile,
+                            height: 28,
+                            palette: palette
+                        ) {
+                            vm.alignActiveProfileTimezone(to: votedTZ)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).fill(palette.amberBannerBg))
+                    .overlay(RoundedRectangle(cornerRadius: ShieldRadius.subcard, style: .continuous).strokeBorder(palette.amberBannerBorder, lineWidth: 0.8))
                 }
                 HStack(alignment: .center, spacing: 22) {
                     ShieldScoreRing(score: p.purity_score, level: p.riskLevel, size: 96, palette: palette)

@@ -3,10 +3,10 @@ use crate::probe::{
     build_system_v4_client, build_direct_v6_client, probe_primary_claude_trace, build_proxy_client, is_valid_ip_str,
     parse_cf_trace, probe_trace_channel,
 };
+use crate::geo_vote::{fetch_ipinfo_with_fallback, fetch_json_with_breaker};
 use crate::purity_intel::{
     classify_ip_profile, fetch_scamalytics, fuse_fraud_scores, get_cached_phase2_intel,
-    is_phase2_cacheable, is_provider_circuit_open, put_cached_phase2_intel, trip_provider_circuit,
-    CachedPhase2Intel,
+    is_phase2_cacheable, is_provider_circuit_open, put_cached_phase2_intel, CachedPhase2Intel,
 };
 use crate::purity_fields::{filter_ippure_for_exit, ippure_matches_exit, IntelView, IpGeo};
 use crate::purity_score::{
@@ -96,56 +96,45 @@ impl PurityReport {
 }
 
 /// Phase-2 fraud/geo intel for ANY IP (15-min SWR cache + per-provider 429 breaker). Shared by the
-/// Mac purity audit and the phone check (`phone_check::score_ip`).
+/// Mac purity audit, phone check (`phone_check::score_ip`), and mobile probe.
 pub(crate) async fn fetch_phase2_intel(pc: &Client, ip: &str) -> CachedPhase2Intel {
     if let Some(cached) = get_cached_phase2_intel(ip) {
         return cached;
     }
     let proxycheck_url = format!("https://proxycheck.io/v2/{}?vpn=1&asn=1&risk=1", ip);
     let ipapi_url = format!("http://ip-api.com/json/{}?fields=status,country,countryCode,regionName,city,timezone,isp,org,as,asname,mobile,proxy,hosting,query", ip);
-    let ipinfo_url = format!("https://ipinfo.io/widget/demo/{}", ip);
+    let ipwho_url = format!("https://ipwho.is/{}", ip);
+    let ipapi_is_url = format!("https://api.ipapi.is/?q={}", ip);
     let ipquery_url = format!("https://api.ipquery.io/{}", ip);
-    let (scamalytics, proxycheck, ipapi, ipinfo, ipquery) = tokio::join!(
+    let (scamalytics, proxycheck, ipapi, ipinfo, ipwho, ipapi_is, ipquery) = tokio::join!(
         fetch_scamalytics(pc, ip),
-        fetch_json_guarded(pc, &proxycheck_url, Some("proxycheck")),
-        fetch_json_guarded(pc, &ipapi_url, Some("ipapi")),
-        fetch_json_guarded(pc, &ipinfo_url, Some("ipinfo")),
-        fetch_json_guarded(pc, &ipquery_url, Some("ipquery"))
+        fetch_json_with_breaker(pc, &proxycheck_url, Some("proxycheck")),
+        fetch_json_with_breaker(pc, &ipapi_url, Some("ipapi")),
+        fetch_ipinfo_with_fallback(pc, ip),
+        fetch_json_with_breaker(pc, &ipwho_url, Some("ipwho")),
+        fetch_json_with_breaker(pc, &ipapi_is_url, Some("ipapi_is")),
+        fetch_json_with_breaker(pc, &ipquery_url, Some("ipquery"))
     );
-    let fresh = CachedPhase2Intel { scamalytics, proxycheck, ipapi, ipinfo, ipquery, cached_at: std::time::Instant::now() };
-    // Cache only sufficiently complete intel (geo/ASN + >=2 fraud engines, or >=1 when breakers
-    // are open) so a transient wake-up blip never pins degraded data for 15 minutes.
+    let fresh = CachedPhase2Intel {
+        scamalytics,
+        proxycheck,
+        ipapi,
+        ipinfo,
+        ipwho,
+        ipapi_is,
+        ipquery,
+        cached_at: std::time::Instant::now(),
+    };
+    // Cache only sufficiently complete intel (>=2 GeoIP voters + >=2 fraud engines, or >=1 when
+    // breakers are open) so a transient wake-up blip never pins degraded data for 15 minutes.
     if is_phase2_cacheable(&fresh) {
         put_cached_phase2_intel(ip, fresh.clone());
     }
     fresh
 }
 
-async fn fetch_json_guarded(client: &Client, url: &str, provider: Option<&'static str>) -> Option<Value> {
-    if provider.map(is_provider_circuit_open).unwrap_or(false) {
-        return None;
-    }
-    let mut req = client.get(url);
-    if url.contains("ipinfo.io") {
-        req = req.header("Referer", "https://ipinfo.io/");
-    }
-    let resp = req.send().await.ok()?;
-    let status = resp.status().as_u16();
-    if status == 429 || status == 403 {
-        if let Some(p) = provider {
-            trip_provider_circuit(p);
-        }
-        return None;
-    }
-    if !resp.status().is_success() {
-        return None;
-    }
-    let body = crate::probe::read_bounded_bytes(resp, crate::probe::MAX_INTEL_BODY_BYTES).await?;
-    serde_json::from_slice::<Value>(&body).ok()
-}
-
 pub(crate) async fn fetch_json(client: &Client, url: &str) -> Option<Value> {
-    fetch_json_guarded(client, url, None).await
+    fetch_json_with_breaker(client, url, None).await
 }
 
 async fn probe_ipv6_cf(client: &Client) -> Option<String> {
@@ -240,7 +229,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     // Phase 2 intel as soon as `claude_trace` resolves (~250ms) with 15-min IP SWR cache.
     let (pc_bg, pc_edns, dc_bg1, dc_bg2) = (pc.clone(), pc.clone(), dc.clone(), dc.clone());
     let mut tun_fut = Some(tokio::spawn(async move { probe_trace_channel(&dc_bg1, "https://1.1.1.1/cdn-cgi/trace", false).await }));
-    let mut ippure_fut = Some(tokio::spawn(async move { fetch_json_guarded(&pc_bg, "https://my.ippure.com/v1/info", Some("ippure")).await }));
+    let mut ippure_fut = Some(tokio::spawn(async move { fetch_json_with_breaker(&pc_bg, "https://my.ippure.com/v1/info", Some("ippure")).await }));
     let edns_proxy_fut = tokio::spawn(async move { probe_edns(&pc_edns, 0).await });
     let edns_tun_fut = tokio::spawn(async move { probe_edns(&dc_bg2, 120).await });
     let ipv6_fut = tokio::spawn(probe_ipv6_leak(cfg.proxy_port == 0));
@@ -351,7 +340,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
             async { if retry_claude_needed { Some(probe_primary_claude_trace(&pc).await) } else { None } },
             async { if retry_dns_p_needed { Some(probe_edns(&pc, 0).await) } else { None } },
             async { if retry_dns_t_needed { Some(probe_edns(&dc_retry, 100).await) } else { None } },
-            async { if retry_ippure_needed { fetch_json_guarded(&pc, "https://my.ippure.com/v1/info", Some("ippure")).await } else { None } }
+            async { if retry_ippure_needed { fetch_json_with_breaker(&pc, "https://my.ippure.com/v1/info", Some("ippure")).await } else { None } }
         );
         if let Some(t) = r_tun.filter(|t| t.reachable) {
             tun_trace = t;
@@ -379,29 +368,45 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
         let confirmed = probe_primary_claude_trace(&dc).await;
         tun_trace = confirmed;
     }
-    let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipquery_val) =
-        (phase2.scamalytics, phase2.proxycheck, phase2.ipapi, phase2.ipinfo, phase2.ipquery);
+    let (scamalytics_info, proxycheck_val, raw_ipapi_val, ipinfo_val, ipwho_val, ipapi_is_val, ipquery_val) = (
+        phase2.scamalytics,
+        phase2.proxycheck,
+        phase2.ipapi,
+        phase2.ipinfo,
+        phase2.ipwho,
+        phase2.ipapi_is,
+        phase2.ipquery,
+    );
     let ipapi_val = raw_ipapi_val.filter(|v| v.get("status").and_then(|s| s.as_str()) == Some("success"));
     let pc_entry = proxycheck_val.as_ref().and_then(|v| v.get(&exit_ip));
     let trace_loc = claude_trace
         .loc
         .as_deref()
         .or_else(|| (!claude_trace.reachable && tun_trace.ip == exit_ip).then_some(tun_trace.loc.as_deref()).flatten());
-    let intel = IntelView {
+    let trace_colo = claude_trace
+        .colo
+        .as_deref()
+        .or_else(|| (!claude_trace.reachable && tun_trace.ip == exit_ip).then_some(tun_trace.colo.as_deref()).flatten());
+    let resolved = IntelView {
         trace_loc,
+        claude_colo: trace_colo,
         ipapi: ipapi_val.as_ref(),
         ippure: ippure_val.as_ref(),
         pc: pc_entry,
-        info: ipinfo_val.as_ref().and_then(|v| v.get("data")),
+        info: ipinfo_val.as_ref(),
+        ipwho: ipwho_val.as_ref(),
+        ipapi_is: ipapi_is_val.as_ref(),
         ipquery: ipquery_val.as_ref(),
         scam: scamalytics_info.as_ref(),
-    };
-    let IpGeo { country_code, country, region, city, isp, asn, ip_timezone } = intel.geo();
-    let (scamalytics_score, is_blacklisted) = (intel.scamalytics_score(), intel.is_blacklisted());
+    }
+    .resolve();
+    resolved.vote().log_diagnostics(&exit_ip);
+    let IpGeo { country_code, country, region, city, isp, asn, ip_timezone } = resolved.geo();
+    let (scamalytics_score, is_blacklisted) = (resolved.scamalytics_score(), resolved.is_blacklisted());
     let (ippure_fraud_score, proxycheck_risk, ipquery_risk) =
-        (intel.ippure_fraud_score(), intel.proxycheck_risk(), intel.ipquery_risk());
-    let (is_broadcast, is_anycast) = (intel.is_broadcast(), intel.is_anycast());
-    let profile = classify_ip_profile(&intel.classification());
+        (resolved.ippure_fraud_score(), resolved.proxycheck_risk(), resolved.ipquery_risk());
+    let (is_broadcast, is_anycast) = (resolved.is_broadcast(), resolved.is_anycast());
+    let profile = classify_ip_profile(&resolved.classification());
 
     let combined_fraud_score = fuse_fraud_scores(
         scamalytics_score,
@@ -423,21 +428,7 @@ pub async fn run_purity_audit(cfg: &ShieldConfig) -> PurityReport {
     let dns_ecs_leak = ecs_proxy_leak || ecs_tun_leak;
     let dns_leak = dns_proxy.leaked || dns_tun.leaked || dns_ecs_leak;
     let timezone_aligned = timezones_match(ip_timezone.as_deref(), &cfg.target_tz);
-
-    let geo_pairs: Vec<(&str, String)> = [
-        ("Cloudflare", trace_loc),
-        ("IP-API", ipapi_val.as_ref().and_then(|v| v.get("countryCode")).and_then(|x| x.as_str())),
-        ("IPPure", ippure_val.as_ref().and_then(|v| v.get("countryCode")).and_then(|x| x.as_str())),
-        ("ProxyCheck", pc_entry.and_then(|v| v.get("isocode")).and_then(|x| x.as_str())),
-    ]
-    .into_iter()
-    .filter_map(|(n, c)| c.filter(|s| !s.is_empty()).map(|s| (n, s.to_uppercase())))
-    .collect();
-    let unique_geos: std::collections::BTreeSet<&str> = geo_pairs.iter().map(|(_, c)| c.as_str()).collect();
-    let geo_mismatch_detail = (unique_geos.len() >= 2).then(|| {
-        let summary = geo_pairs.iter().map(|(n, c)| format!("{}: {}", n, c)).collect::<Vec<_>>().join(" / ");
-        format!("多源地区标注存在分歧（{}），可能为跨区广播段", summary)
-    });
+    let geo_mismatch_detail = resolved.vote().geo_mismatch_detail.clone();
 
     let signals = PuritySignals {
         exit_ip: &exit_ip,

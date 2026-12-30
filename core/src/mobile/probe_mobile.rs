@@ -421,20 +421,24 @@ pub async fn run_mobile_audit(
         ipv6_res.unwrap_or((false, None, "inconclusive"));
 
     let ipapi_val = phase2.ipapi.filter(|v| v.get("status").and_then(|s| s.as_str()) == Some("success"));
-    let intel = IntelView {
+    let resolved = IntelView {
         trace_loc: trace.loc.as_deref(),
+        claude_colo: trace.colo.as_deref(),
         ipapi: ipapi_val.as_ref(),
         ippure: ippure_val.as_ref(),
         pc: phase2.proxycheck.as_ref().and_then(|v| v.get(&exit_ip)),
-        info: phase2.ipinfo.as_ref().and_then(|v| v.get("data")),
+        info: phase2.ipinfo.as_ref(),
+        ipwho: phase2.ipwho.as_ref(),
+        ipapi_is: phase2.ipapi_is.as_ref(),
         ipquery: phase2.ipquery.as_ref(),
         scam: phase2.scamalytics.as_ref(),
-    };
-    let IpGeo { country_code, country, region, city, isp, asn, ip_timezone } = intel.geo();
-    let (scamalytics_score, is_blacklisted) = (intel.scamalytics_score(), intel.is_blacklisted());
+    }
+    .resolve();
+    let IpGeo { country_code, country, region, city, isp, asn, ip_timezone } = resolved.geo();
+    let (scamalytics_score, is_blacklisted) = (resolved.scamalytics_score(), resolved.is_blacklisted());
     let (ippure_fraud_score, proxycheck_risk, ipquery_risk) =
-        (intel.ippure_fraud_score(), intel.proxycheck_risk(), intel.ipquery_risk());
-    let profile = classify_ip_profile(&intel.classification());
+        (resolved.ippure_fraud_score(), resolved.proxycheck_risk(), resolved.ipquery_risk());
+    let profile = classify_ip_profile(&resolved.classification());
 
     let combined_fraud_score = fuse_fraud_scores(
         scamalytics_score,

@@ -129,33 +129,40 @@ pub fn mac_exit(cfg: &ShieldConfig) -> MacExit {
     MacExit { ip, country, target_tz: profile.target_tz }
 }
 
-/// Extract the fields the phone check needs from the shared Phase-2 intel cache entry.
+/// Extract the fields the phone check needs from the shared Phase-2 intel cache entry
+/// through the ONE multi-source GeoIP voting & outlier-filtered [`IntelView`].
 pub(crate) fn intel_from_phase2(ip: &str, p: &crate::purity_intel::CachedPhase2Intel) -> IpIntel {
     let ipapi = p.ipapi.as_ref().filter(|v| v.get("status").and_then(Value::as_str) == Some("success"));
     let pc = p.proxycheck.as_ref().and_then(|v| v.get(ip));
-    let str_at = |v: Option<&Value>, key: &str| v.and_then(|x| x.pointer(key)).and_then(Value::as_str).map(String::from);
-    let country_code = str_at(ipapi, "/countryCode")
-        .or_else(|| str_at(pc, "/isocode"))
-        .or_else(|| str_at(p.ipquery.as_ref(), "/location/country_code"))
-        .map(|c| c.to_ascii_uppercase());
-    let timezone = str_at(ipapi, "/timezone")
-        .or_else(|| str_at(pc, "/timezone"))
-        .or_else(|| str_at(p.ipquery.as_ref(), "/location/timezone"));
-    let scam = p.scamalytics.as_ref().and_then(|s| s.score);
-    let blacklisted = p.scamalytics.as_ref().map(|s| s.is_blacklisted_external).unwrap_or(false);
-    let pc_risk = pc.and_then(|v| v.get("risk")).and_then(Value::as_u64);
-    let ipq_risk = p.ipquery.as_ref().and_then(|v| v.pointer("/risk/risk_score")).and_then(Value::as_u64);
-    let pc_proxy = pc.and_then(|v| v.get("proxy")).and_then(Value::as_str).map(|s| s.eq_ignore_ascii_case("yes")).unwrap_or(false);
-    let info_data = p.ipinfo.as_ref().and_then(|v| v.get("data"));
-    let hard_proxy_or_tor = pc_proxy
-        || p.scamalytics.as_ref().map(|s| s.is_vpn || s.is_tor || s.is_proxy).unwrap_or(false)
-        || p.ipquery.as_ref().and_then(|v| v.pointer("/risk/is_vpn")).and_then(Value::as_bool).unwrap_or(false)
-        || p.ipquery.as_ref().and_then(|v| v.pointer("/risk/is_proxy")).and_then(Value::as_bool).unwrap_or(false)
-        || p.ipquery.as_ref().and_then(|v| v.pointer("/risk/is_tor")).and_then(Value::as_bool).unwrap_or(false)
-        || info_data.and_then(|v| v.pointer("/privacy/vpn")).and_then(Value::as_bool).unwrap_or(false)
-        || info_data.and_then(|v| v.pointer("/privacy/proxy")).and_then(Value::as_bool).unwrap_or(false)
-        || info_data.and_then(|v| v.pointer("/privacy/tor")).and_then(Value::as_bool).unwrap_or(false);
-    IpIntel { fraud_score: fuse_fraud_scores(scam, pc_risk, ipq_risk, None, blacklisted, hard_proxy_or_tor), country_code, timezone }
+    let resolved = crate::purity_fields::IntelView {
+        trace_loc: None,
+        claude_colo: None,
+        ipapi,
+        ippure: None,
+        pc,
+        info: p.ipinfo.as_ref(),
+        ipwho: p.ipwho.as_ref(),
+        ipapi_is: p.ipapi_is.as_ref(),
+        ipquery: p.ipquery.as_ref(),
+        scam: p.scamalytics.as_ref(),
+    }
+    .resolve();
+    let geo = resolved.geo();
+    let country_code = (geo.country_code.len() == 2 && geo.country_code != "??").then_some(geo.country_code);
+    let profile = crate::purity_intel::classify_ip_profile(&resolved.classification());
+    let hard_proxy_or_tor = profile.is_proxy_or_vpn || profile.is_tor;
+    IpIntel {
+        fraud_score: fuse_fraud_scores(
+            resolved.scamalytics_score(),
+            resolved.proxycheck_risk(),
+            resolved.ipquery_risk(),
+            None,
+            resolved.is_blacklisted(),
+            hard_proxy_or_tor,
+        ),
+        country_code,
+        timezone: geo.ip_timezone,
+    }
 }
 
 /// Score the phone's exit through the Mac's protected proxy (reuses cache + 429 breaker).

@@ -457,6 +457,27 @@ extension ShieldViewModel {
         return profile == profileRevision && route == routeRevision
     }
 
+    func alignActiveProfileTimezone(to newTZ: String) {
+        guard let active = profileStore?.activeProfile, !isMutatingProfile else { return }
+        let trimmed = newTZ.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != active.target_tz else { return }
+        let hasLiveSession = snapshot.anyClaudeRunning || aegisStatus?.running == true
+        upsertProfile(
+            id: active.id,
+            name: active.name,
+            color: active.color,
+            expectedIP: active.expected_ip,
+            proxyPort: active.proxy_port,
+            targetTZ: trimmed,
+            binding: nil
+        ) { [weak self] ok, _ in
+            guard let self, ok else { return }
+            let note = hasLiveSession ? "（运行中的会话重启后生效）" : ""
+            self.showToast("已将当前空间时区对齐为 \(trimmed)\(note)")
+            self.refreshPurity(silent: true)
+        }
+    }
+
     func refreshPurity(silent: Bool = false) {
         if silent && routeAuditTask != nil { return }
         if isAuditing {

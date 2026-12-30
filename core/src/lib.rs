@@ -21,6 +21,8 @@ pub use platform::windows::guard_win as desktop_locale;
 pub mod detect;
 #[path = "purity/dns_leak.rs"]
 pub mod dns_leak;
+#[path = "purity/geo_vote.rs"]
+pub mod geo_vote;
 #[path = "gate/exit_lease.rs"]
 pub mod exit_lease;
 #[path = "sys/ffi.rs"]
