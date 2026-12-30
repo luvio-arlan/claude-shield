@@ -65,21 +65,47 @@ aegis_swiftc() {
 }
 
 # build_icns <src.png> <out.icns>
-build_icns() {
-  local src_png="$1" out_icns="$2" tmp_dir iconset sz sz2
-  tmp_dir="$(mktemp -d)"
-  (
-    trap 'rm -rf "${tmp_dir}"' EXIT
-    iconset="${tmp_dir}/AppIcon.iconset"
-    mkdir -p "${iconset}"
-    for sz in 16 32 128 256 512; do
-      sips -z "${sz}" "${sz}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}.png" >/dev/null 2>&1
-      sz2=$((sz * 2))
-      sips -z "${sz2}" "${sz2}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1
-    done
-    iconutil -c icns "${iconset}" -o "${out_icns}"
-  )
+build_icns() (
+  local src_png="$1" out_icns="$2" tmp_dir iconset sz sz2 src
+  tmp_dir="$(mktemp -d)" || return 1
+  trap 'rm -rf "${tmp_dir}"' EXIT
+  iconset="${tmp_dir}/AppIcon.iconset"
+  mkdir -p "${iconset}"
+  for sz in 16 32 128 256 512; do
+    sips -z "${sz}" "${sz}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}.png" >/dev/null 2>&1 || return 1
+    sz2=$((sz * 2))
+    sips -z "${sz2}" "${sz2}" "${src_png}" --out "${iconset}/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1 || return 1
+  done
+  if ! iconutil -c icns "${iconset}" -o "${out_icns}"; then
+    # Some restricted macOS sessions can decode ICNS but cannot run its encoder.
+    # Package the same ten PNGs losslessly, then require Apple's decoder to read every size.
+    echo "iconutil encoder unavailable, verifying a PNG-backed ICNS instead" >&2
+    /usr/bin/perl - "${iconset}" "${tmp_dir}/packed.icns" <<'PERL'
+use strict;
+use warnings;
+my ($dir, $out) = @ARGV;
+my $body = "";
+my @types = qw(icp4 ic11 icp5 ic12 ic07 ic13 ic08 ic14 ic09 ic10);
+for my $size (16, 32, 128, 256, 512) {
+  for my $suffix ("", "\@2x") {
+    my $path = "$dir/icon_${size}x$size$suffix.png";
+    open my $file, "<:raw", $path or die "$path: $!";
+    local $/;
+    my $png = <$file>;
+    $body .= pack("a4N", shift @types, length($png) + 8) . $png;
+  }
 }
+open my $file, ">:raw", $out or die "$out: $!";
+print $file pack("a4N", "icns", length($body) + 8), $body or die $!;
+close $file or die $!;
+PERL
+    iconutil -c iconset "${tmp_dir}/packed.icns" -o "${tmp_dir}/decoded.iconset" || return 1
+    for src in "${iconset}"/*.png; do
+      [[ -s "${tmp_dir}/decoded.iconset/${src##*/}" ]] || return 1
+    done
+    mv -f "${tmp_dir}/packed.icns" "${out_icns}"
+  fi
+)
 
 # write_shield_info_plist <Claude Shield.app> <version> <icon file name>
 write_shield_info_plist() {

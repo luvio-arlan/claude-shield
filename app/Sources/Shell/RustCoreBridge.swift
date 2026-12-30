@@ -286,7 +286,7 @@ enum RustCoreBridge {
         let sub = enable ? "enable" : "reset"
         let teamID = GitHubUpdater.currentAppTeamID() ?? ""
         var argv = ["-", bin, sub, teamID]
-        if enable, let p = proxyPort, (1...65535).contains(p) {
+        if enable, let p = proxyPort, (0...65535).contains(p) {
             argv.append(String(p))
         }
         let appleScript = #"""
@@ -343,7 +343,9 @@ enum RustCoreBridge {
             if errText.contains("User canceled") || errText.contains("-128") {
                 return (false, "已取消管理员授权")
             }
-            return (false, errText.isEmpty ? "系统防火墙操作失败" : errText)
+            let detail = errText.components(separatedBy: "❌ ").last ?? errText
+            let message = detail.replacingOccurrences(of: #"\s*\(1\)$"#, with: "", options: .regularExpression)
+            return (false, message.isEmpty ? "系统防火墙操作失败" : message)
         } catch {
             return (false, "无法唤起系统授权弹窗：\(error.localizedDescription)")
         }

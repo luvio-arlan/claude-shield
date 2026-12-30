@@ -68,6 +68,12 @@ extension ShieldViewModel {
             let text = gateStatus == nil ? "正在连接防护服务" : "防护服务未连接"
             return ShieldStatusPresentation(tone: .warn, title: text, heroTitle: text, badge: gateStatus == nil ? "连接中" : "未连接", dot: true)
         }
+        if exitReady, pfStatus?.needsReactivation == true {
+            return ShieldStatusPresentation(
+                tone: .warn, title: "防火墙待验证", heroTitle: "出口正常，防火墙待验证",
+                badge: "待激活", dot: true
+            )
+        }
         if showsSafe {
             return ShieldStatusPresentation(
                 tone: .good, title: "防护正常运行", heroTitle: "防护正常运行",

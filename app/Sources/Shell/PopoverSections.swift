@@ -30,7 +30,7 @@ extension ShieldPopoverView {
     }
 
     private func tunnelCard(title: String, ip: String, subtitle: String?, latency: Int?, ok: Bool, icon: String) -> some View {
-        let dotColor: Color = !ok ? dangerRed : (vm.showsSafe ? safeGreen : warnAmber)
+        let dotColor: Color = !ok ? dangerRed : (vm.exitReady ? safeGreen : warnAmber)
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Circle().fill(dotColor).frame(width: 7, height: 7)
@@ -57,7 +57,7 @@ extension ShieldPopoverView {
                 if let ms = latency {
                     Text(verbatim: "\(ms) ms")
                         .monospacedDigit()
-                        .foregroundColor(ok && vm.showsSafe ? latencyColor(ms) : labelColor)
+                        .foregroundColor(ok && vm.exitReady ? latencyColor(ms) : labelColor)
                         .contentTransition(.numericText())
                         .layoutPriority(1)
                 }

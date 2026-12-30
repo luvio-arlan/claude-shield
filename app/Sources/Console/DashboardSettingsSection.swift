@@ -513,7 +513,7 @@ extension ShieldDashboardView {
     /// System-level firewall protection: instant toggle with real kernel verification & 1-click restore.
     private var systemFirewallCard: some View {
         let pf = vm.pfStatus
-        let pfOn = pf?.active ?? false
+        let pfOn = pf?.isVerified ?? false
         let hasArtifact = pf?.hasAnySystemArtifact ?? false
         let ruleCount = pf?.active_rules_count ?? 0
         let shortTime: String? = pf?.verified_at.map { raw in
@@ -545,8 +545,8 @@ extension ShieldDashboardView {
                             ShieldStatusLine(
                                 tone: pfOn ? .good : (hasArtifact ? .warn : .neutral),
                                 text: pfOn
-                                    ? "实时生效 · \(ruleCount) 条规则"
-                                    : (hasArtifact ? "本次开机未激活" : "未开启"),
+                                    ? "已验证 · \(ruleCount) 条规则"
+                                    : (hasArtifact ? "尚未验证" : "未开启"),
                                 palette: palette
                             )
                         }

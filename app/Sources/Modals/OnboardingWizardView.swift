@@ -653,7 +653,7 @@ struct OnboardingWizardView: View {
     // MARK: Step 3 — Shared Celebratory Launchpad
 
     private var readyStep: some View {
-        let pfActive = vm.pfStatus?.active ?? state.pfActivatedOK
+        let pfActive = vm.pfStatus?.isVerified ?? state.pfActivatedOK
         let ruleCount = vm.pfStatus?.active_rules_count ?? 0
         let port = Int(state.proxyPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 7897
         let hasDesktop = desktopInstalled.value

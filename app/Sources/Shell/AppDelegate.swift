@@ -428,6 +428,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             )
             return
         }
+        if viewModel.exitReady, viewModel.pfStatus?.needsReactivation == true {
+            let msg = viewModel.statusPresentation.heroTitle
+            updateStatusButton(
+                state: .alert, text: "防火墙待验证", baseKey: "pf-unverified", latencyMs: nil,
+                hover: hoverModel(tone: .warn, badge: "待激活", detail: msg, summary: msg)
+            )
+            return
+        }
         if viewModel.showsSafe {
             // Always keep the menu bar locked to calibrated Anthropic API RTT (refreshed every ~55s
             // even while idle) — never silently substitute Cloudflare edge `proxy.latency_ms`, which

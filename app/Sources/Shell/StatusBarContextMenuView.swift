@@ -353,8 +353,8 @@ struct StatusBarContextMenuView: View {
                 .foregroundColor(palette.subtleLabelColor)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            if vm.pfStatus?.active == true {
-                footerTag(icon: "checkmark.shield.fill", text: "防火墙生效", color: palette.safeGreen)
+            if vm.pfStatus?.isVerified == true {
+                footerTag(icon: "checkmark.shield.fill", text: "防火墙已验证", color: palette.safeGreen)
             } else if gateActive {
                 footerTag(icon: "lock.shield.fill", text: "门禁保持守护", color: palette.titaniumAccent)
             }

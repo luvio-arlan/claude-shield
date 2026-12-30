@@ -28,9 +28,12 @@ pub(crate) fn anchor_content_hash(content: &str) -> String {
     format!("{:016x}", hash)
 }
 
-const DOH_IPV4_LIST: &str = "223.5.5.5, 223.6.6.6, 119.29.29.29, 119.28.28.28, 1.12.12.12, 1.12.12.21, 120.53.53.53, 180.184.1.1, 180.184.2.2, 114.114.114.114, 114.114.115.115, 180.76.76.76, 8.8.8.8, 8.8.4.4, 9.9.9.9, 9.9.9.10, 9.9.9.11, 149.112.112.112, 149.112.112.10, 149.112.112.11, 104.16.248.249, 104.16.249.249, 208.67.222.222, 208.67.220.220, 94.140.14.14, 94.140.15.15, 185.222.222.222, 45.11.45.11, 194.242.2.2, 194.242.2.3, 45.90.28.0/24, 45.90.30.0/24, 76.76.2.0/24, 76.76.10.0/24";
+// A named const table keeps pfctl from folding the separate TCP/443 CIDR block
+// into an anonymous DoH table. Both rules must remain independently verifiable.
+pub(crate) const DOH_TABLE: &str = "shield_doh_v4";
+pub(crate) const DOH_IPV4_LIST: &str = "223.5.5.5, 223.6.6.6, 119.29.29.29, 119.28.28.28, 1.12.12.12, 1.12.12.21, 120.53.53.53, 180.184.1.1, 180.184.2.2, 114.114.114.114, 114.114.115.115, 180.76.76.76, 8.8.8.8, 8.8.4.4, 9.9.9.9, 9.9.9.10, 9.9.9.11, 149.112.112.112, 149.112.112.10, 149.112.112.11, 104.16.248.249, 104.16.249.249, 208.67.222.222, 208.67.220.220, 94.140.14.14, 94.140.15.15, 185.222.222.222, 45.11.45.11, 194.242.2.2, 194.242.2.3, 45.90.28.0/24, 45.90.30.0/24, 76.76.2.0/24, 76.76.10.0/24";
 /// Dedicated Anthropic ASN (AS399358) IPv4 prefix blocked on physical NICs (non-utun) to prevent direct ISP exposure.
-const ANTHROPIC_DIRECT_IPV4_CIDR: &str = "160.79.104.0/23";
+pub(crate) const ANTHROPIC_DIRECT_IPV4_CIDR: &str = "160.79.104.0/23";
 
 fn is_allowed_pf_exit_ipv4(ip: Ipv4Addr) -> bool {
     let [a, b, _, _] = ip.octets();
@@ -107,6 +110,7 @@ pub(crate) fn generate_anchor_rules_with_v6(cfg: &ShieldConfig, ipv6_upstreams: 
     let mut rules = format!(
         "# Claude Shield Kernel-Level Anti-Leak PF Anchor ({anchor})\n\
          # Managed by `claude-shield-core pf-guard`. Safe to inspect or remove.\n\
+         table <{DOH_TABLE}> const {{ {DOH_IPV4_LIST} }}\n\
          pass quick on lo0 all\n\
          pass out quick inet proto tcp from 127.0.0.1 to 127.0.0.1 port {port}\n",
         anchor = PF_ANCHOR_NAME,
@@ -135,8 +139,7 @@ pub(crate) fn generate_anchor_rules_with_v6(cfg: &ShieldConfig, ipv6_upstreams: 
          # Preserve root-owned Clash/Mihomo TUN Service upstream Hysteria2/TUIC (UDP/443,8443) & proxy-bootstrap DNS/DoH\n\
          pass out quick inet proto udp from any to any port {{ 443, 8443 }} user root\n\
          pass out quick inet proto {{ udp, tcp }} from any to any port {{ 53, 853 }} user root\n\
-         pass out quick inet proto tcp from any to {{ {doh} }} port 443 user root\n",
-        doh = DOH_IPV4_LIST
+         pass out quick inet proto tcp from any to <{DOH_TABLE}> port 443 user root\n",
     ));
     if let Ok(ip) = cfg.expected_ip.trim().parse::<Ipv4Addr>() {
         if is_allowed_pf_exit_ipv4(ip) {
@@ -160,9 +163,8 @@ pub(crate) fn generate_anchor_rules_with_v6(cfg: &ShieldConfig, ipv6_upstreams: 
         "# Allow local/LAN/Fake-IP DNS resolvers; block direct public IPv4 DNS (53), DoT (853), physical-NIC DoH (443) & direct Anthropic AS399358 egress\n\
          pass out quick inet proto {{ udp, tcp }} from any to {{ 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 }} port {{ 53, 853 }}\n\
          block drop out quick inet proto {{ udp, tcp }} from any to any port {{ 53, 853 }}\n\
-         block drop out quick inet proto tcp from any to {{ {doh} }} port 443\n\
+         block drop out quick inet proto tcp from any to <{DOH_TABLE}> port 443\n\
          block drop out quick inet proto tcp from any to {anthropic} port {{ 80, 443, 8443 }}\n",
-        doh = DOH_IPV4_LIST,
         anthropic = ANTHROPIC_DIRECT_IPV4_CIDR,
     ));
     rules
@@ -273,7 +275,7 @@ pub(crate) fn pf_token_release_should_delete(success: bool, stderr: &str) -> boo
 }
 
 /// Returns `true` only when a brand-new `-E` token was acquired during this call.
-pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) -> bool {
+pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) -> Result<bool, String> {
     // Only reuse an existing token if pf is actually enabled and the kernel still holds it.
     if pf_currently_enabled {
         if let Ok(existing) = fs::read_to_string(PF_TOKEN_PATH) {
@@ -282,9 +284,10 @@ pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) -> bool {
                 && Command::new("/sbin/pfctl")
                     .args(["-s", "References"])
                     .output()
-                    .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains(tok))
+                    .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout)
+                        .split(|c: char| !c.is_ascii_digit()).any(|part| part == tok))
             {
-                return false;
+                return Ok(false);
             }
         }
     }
@@ -295,13 +298,13 @@ pub(crate) fn acquire_pf_enable_token(pf_currently_enabled: bool) -> bool {
             String::from_utf8_lossy(&out.stderr)
         );
         if let Some(tok) = parse_pf_enable_token(&combined) {
-            if write_atomic_root_file(PF_TOKEN_PATH, format!("{}\n", tok).as_bytes(), 0o600).is_ok() {
-                return true;
+            if out.status.success() && write_atomic_root_file(PF_TOKEN_PATH, format!("{}\n", tok).as_bytes(), 0o600).is_ok() {
+                return Ok(true);
             }
             let _ = Command::new("/sbin/pfctl").args(["-X", &tok]).output();
         }
     }
-    false
+    Err("未能取得或保存系统防火墙启用凭据".into())
 }
 
 pub(crate) fn release_pf_enable_token() {

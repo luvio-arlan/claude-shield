@@ -84,7 +84,8 @@ extension ShieldViewModel {
     }
 
     var gateUnavailable: Bool { gateStatus?.running != true }
-    var showsSafe: Bool { snapshot.isSafe && !liveExit.verifying && networkPhase == .steady && gateStatus?.isOpen == true }
+    var showsSafe: Bool { exitReady && pfStatus?.needsReactivation != true }
+    var exitReady: Bool { snapshot.isSafe && !liveExit.verifying && networkPhase == .steady && gateStatus?.isOpen == true }
 
     var isCalmSettling: Bool { networkPhase == .settling || liveExit.verifying || isRetryingTransientProbe }
 
@@ -110,7 +111,7 @@ extension ShieldViewModel {
 
     var adoptableNewExitIP: String? {
         let mode = gateStatus?.mode ?? snapshot.defenses.gateModeValue
-        guard !showsSafe, !spaceTransitionActive, !isSystemAsleep,
+        guard !exitReady, !spaceTransitionActive, !isSystemAsleep,
               !MihomoNodeSwitcher.shared.isSwitching, mode != "paused" else { return nil }
         let exp = snapshot.expected_ip
         guard !exp.isEmpty, exp != "未配置", exp != "检测中..." else { return nil }
@@ -128,7 +129,7 @@ extension ShieldViewModel {
     }
 
     var freshPurity: PurityReport? {
-        guard showsSafe, let p = purity,
+        guard exitReady, let p = purity,
               p.exit_ip == snapshot.expected_ip,
               p.dual_channel_match else { return nil }
         return p

@@ -33,7 +33,16 @@ final class ShieldViewModel: ObservableObject {
     }
     var purityRevision: LaunchCheckRevision?
     @Published var gateStatus: ProxyGateStatusModel?
-    @Published var pfStatus: PfGuardStatusModel?
+    @Published var pfStatus: PfGuardStatusModel? {
+        didSet {
+            pfRevision &+= 1
+            if oldValue != pfStatus { onStatusChange?(snapshot, purity) }
+        }
+    }
+    var pfRevision: UInt64 = 0
+    var defenseProgress: String {
+        "\(snapshot.defenseScore(pf: pfStatus))/\(TelemetrySnapshot.defenseCount)"
+    }
     @Published var aegisStatus: AegisStatusModel?
     @Published var profileStore: ProfileStoreModel? {
         didSet {

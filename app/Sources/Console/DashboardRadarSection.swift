@@ -159,10 +159,10 @@ extension ShieldDashboardView {
                     .help("查看完整 IP 纯净度与防泄露体检报告")
                 } else {
                     VStack(alignment: .trailing, spacing: 3) {
-                        Text("\(vm.snapshot.defenseScore)/8")
+                        Text("\(vm.defenseProgress)")
                             .font(.system(size: 22, weight: .bold, design: .rounded))
                             .foregroundColor(accentColor)
-                        Text("防线就绪")
+                        Text("防护项目")
                             .font(ShieldType.captionMedium)
                             .foregroundColor(labelColor)
                     }
@@ -227,9 +227,9 @@ extension ShieldDashboardView {
                         .font(ShieldType.body2Semibold)
                         .foregroundColor(labelColor)
                     Spacer()
-                    Text("\(vm.snapshot.defenseScore)/8 项已启用")
+                    Text("\(vm.defenseProgress) 项已启用")
                         .font(ShieldType.monoCaption)
-                        .foregroundColor(vm.showsSafe ? safeGreen : warnAmber)
+                        .foregroundColor(vm.showsSafe && vm.snapshot.defenseScore(pf: vm.pfStatus) == TelemetrySnapshot.defenseCount ? safeGreen : warnAmber)
                 }
 
                 let d = vm.snapshot.defenses
@@ -369,7 +369,7 @@ extension ShieldDashboardView {
     }
 
     private func dashboardTunnelCard(title: String, ip: String, subtitle: String, latency: Int?, ok: Bool, icon: String) -> some View {
-        let dotColor: Color = !ok ? dangerRed : (vm.showsSafe ? safeGreen : warnAmber)
+        let dotColor: Color = !ok ? dangerRed : (vm.exitReady ? safeGreen : warnAmber)
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6.5) {
                 Circle().fill(dotColor).frame(width: 7.5, height: 7.5)
@@ -379,7 +379,7 @@ extension ShieldDashboardView {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let ms = latency {
-                    let lc = (ok && vm.showsSafe) ? latencyColor(ms) : labelColor
+                    let lc = (ok && vm.exitReady) ? latencyColor(ms) : labelColor
                     Text(verbatim: "\(ms) ms")
                         .font(ShieldType.monoCaption)
                         .foregroundColor(lc)

@@ -118,11 +118,9 @@ final class SetupWizardState: ObservableObject {
 
             await MainActor.run { self.applyStage = 1 }
 
-            var pfOK = false
             var pfMsg: String? = nil
             if wantPf {
                 let pfRes = RustCoreBridge.togglePfGuardPrivileged(enable: true, proxyPort: port)
-                pfOK = pfRes.ok
                 pfMsg = pfRes.message
             } else {
                 pfMsg = "你选择暂不开启系统级防泄露"
@@ -130,7 +128,6 @@ final class SetupWizardState: ObservableObject {
 
             await MainActor.run { self.applyStage = 2 }
 
-            let finalPfOK = pfOK
             let finalPfMsg = pfMsg
             let freshPf = RustCoreBridge.fetchPfStatus()
             let freshProfiles = RustCoreBridge.fetchProfiles()
@@ -140,9 +137,9 @@ final class SetupWizardState: ObservableObject {
                 self.isApplying = false
                 self.isFirstRun = false
                 self.setupReport = report
-                self.pfActivatedOK = freshPf?.active ?? finalPfOK
+                self.pfActivatedOK = freshPf?.isVerified == true
                 self.pfActivationMessage = finalPfMsg
-                if let freshPf { vm.pfStatus = freshPf }
+                vm.pfStatus = freshPf
                 if let freshProfiles { vm.profileStore = freshProfiles }
                 if let freshAegis { vm.applyAegisStatus(freshAegis) }
                 if freshAegis?.oauth_takeover ?? true {

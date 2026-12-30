@@ -454,14 +454,16 @@ extension ShieldViewModel {
 
     func runAutopilot() {
         ensureConfigWatchers()
-        let rev = profileRevision, epoch = gateEpoch
+        let rev = profileRevision, epoch = gateEpoch, pfRev = pfRevision
         Task.detached(priority: .utility) {
             let report = RustCoreBridge.ensureProtection()
             let gate = RustCoreBridge.fetchGateDaemonStatus()
+            let pf = RustCoreBridge.fetchPfStatus()
             let aegis = RustCoreBridge.fetchAegisStatus()
             let profiles = RustCoreBridge.fetchProfiles()
             await MainActor.run {
                 self.applyGateReply(gate, startedAt: epoch)
+                if pfRev == self.pfRevision, !self.isTogglingPf, pf != self.pfStatus { self.pfStatus = pf }
                 if rev == self.profileRevision, !self.isMutatingProfile {
                     if let aegis { self.applyAegisStatus(aegis) }
                     if let profiles, profiles != self.profileStore { self.profileStore = profiles }
@@ -482,7 +484,7 @@ extension ShieldViewModel {
     func refreshProtectionStatus() {
         ensureConfigWatchers()
         refreshSystemURLRouterStatus()
-        let rev = profileRevision, epoch = gateEpoch
+        let rev = profileRevision, epoch = gateEpoch, pfRev = pfRevision
         Task.detached(priority: .utility) {
             let gate = RustCoreBridge.fetchGateDaemonStatus()
             let pf = RustCoreBridge.fetchPfStatus()
@@ -490,7 +492,7 @@ extension ShieldViewModel {
             let profiles = RustCoreBridge.fetchProfiles()
             await MainActor.run {
                 self.applyGateReply(gate, startedAt: epoch)
-                if let pf, pf != self.pfStatus { self.pfStatus = pf }
+                if pfRev == self.pfRevision, !self.isTogglingPf, pf != self.pfStatus { self.pfStatus = pf }
                 guard rev == self.profileRevision, !self.isMutatingProfile else { return }
                 if let aegis { self.applyAegisStatus(aegis) }
                 if let profiles, profiles != self.profileStore { self.profileStore = profiles }
@@ -508,13 +510,13 @@ extension ShieldViewModel {
             let freshPf = RustCoreBridge.fetchPfStatus()
             await MainActor.run {
                 self.isTogglingPf = false
-                if let freshPf = freshPf {
-                    self.pfStatus = freshPf
+                self.pfStatus = freshPf
+                if enable { self.dismissedPfReminder = false }
+                if enable && result.ok && freshPf?.isVerified != true {
+                    self.showToast("尚未取得防火墙验证记录，请在设置中重新开启「系统级防泄露」")
+                } else {
+                    self.showToast(result.message)
                 }
-                if enable && result.ok {
-                    self.dismissedPfReminder = false
-                }
-                self.showToast(result.message)
                 self.auditDefensesImmediately()
             }
         }

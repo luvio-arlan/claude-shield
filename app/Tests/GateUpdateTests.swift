@@ -110,6 +110,20 @@ import Foundation
         precondition(TelemetrySnapshot.initial.proxy.statusHint("检查端口") == "检测中…")
         let down = try decoder.decode(ChannelProbeModel.self, from: Data(#"{"ip":"无法连通","reachable":false}"#.utf8))
         precondition(down.statusHint("检查端口") == "检查端口")
+        func firewall(installed: Bool, active: Bool, verified: Bool, count: Int) -> PfGuardStatusModel {
+            PfGuardStatusModel(anchor_name: "test", anchor_file_exists: installed, pf_conf_hooked: installed,
+                               launch_daemon_installed: installed, kernel_verified: verified, active_rules_count: count,
+                               active: active, loaded_rules: "", verified_at: nil, note: "")
+        }
+        let off = firewall(installed: false, active: false, verified: false, count: 0)
+        let on = firewall(installed: true, active: true, verified: true, count: 20)
+        precondition(!off.needsReactivation && !off.isVerified && on.isVerified && !on.needsReactivation)
+        for broken in [firewall(installed: true, active: false, verified: false, count: 0),
+                       firewall(installed: true, active: true, verified: false, count: 20),
+                       firewall(installed: true, active: true, verified: true, count: 0)] {
+            precondition(broken.needsReactivation && !broken.isVerified)
+            precondition(TelemetrySnapshot.initial.defenseScore(pf: broken) + 1 == TelemetrySnapshot.initial.defenseScore(pf: on))
+        }
         let encoded = try JSONEncoder().encode(TelemetrySnapshot.initial)
         var fixture = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
         fixture["expected_ip"] = "192.0.2.1"

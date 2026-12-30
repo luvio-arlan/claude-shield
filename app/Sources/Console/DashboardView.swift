@@ -369,7 +369,7 @@ struct ShieldDashboardView: View {
             settingsBadgeColor: section == .settings
                 ? (vm.availableUpdate != nil
                     ? titaniumAccent
-                    : (((vm.pfStatus != nil && !(vm.pfStatus?.active ?? true))
+                    : (((vm.pfStatus != nil && !(vm.pfStatus?.isVerified ?? true))
                         || (state.enableDailyPatrol && vm.patrolPermission.needsAttention)) ? warnAmber : nil))
                 : nil,
             palette: palette,
@@ -403,12 +403,12 @@ struct ShieldDashboardView: View {
                                 settingsUpdateCard
                             }
 
-                            if let pf = vm.pfStatus, !pf.active, !vm.dismissedPfReminder, !state.isFirstRun, nav.selectedSection != .settings {
+                            if let pf = vm.pfStatus, !pf.isVerified, !vm.dismissedPfReminder, !state.isFirstRun, nav.selectedSection != .settings {
                                 ShieldAnnouncementBanner(
                                     icon: "network.badge.shield.half.filled",
-                                    title: pf.hasAnySystemArtifact ? "系统级防泄露本次开机未生效" : "建议开启系统级防泄露",
+                                    title: pf.hasAnySystemArtifact ? "系统级防泄露尚未验证" : "建议开启系统级防泄露",
                                     detail: pf.hasAnySystemArtifact
-                                        ? "规则配置存在但内核未验证，点击一键重新激活"
+                                        ? pf.note
                                         : "在 macOS 防火墙层阻断 IPv6 / QUIC / WebRTC 旁路",
                                     tone: .warn,
                                     actionTitle: pf.hasAnySystemArtifact ? "重新激活" : "一键开启",
@@ -481,7 +481,9 @@ struct ShieldDashboardView: View {
                     tone: ShieldToastBanner.toastTone(for: toast),
                     palette: palette
                 )
+                .padding(.horizontal, 24)
                 .padding(.bottom, 18)
+                .zIndex(1)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }

@@ -313,10 +313,10 @@ struct ShieldPopoverView: View {
                     .help("切换到 IP 纯净度深度体检面板")
                 } else {
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text("\(vm.snapshot.defenseScore)/8")
+                        Text("\(vm.defenseProgress)")
                             .font(.system(size: 16, weight: .bold, design: .rounded))
                             .foregroundColor(accentColor)
-                        Text("防线就绪")
+                        Text("防护项目")
                             .font(ShieldType.caption2Medium)
                             .foregroundColor(labelColor)
                     }
@@ -568,11 +568,11 @@ struct ShieldPopoverView: View {
                 .foregroundColor(palette.subtleLabelColor)
                 .lineLimit(1)
 
-            if vm.pfStatus?.active == true {
+            if vm.pfStatus?.isVerified == true {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.shield.fill")
                         .font(.system(size: 11, weight: .semibold))
-                    Text("防火墙生效")
+                    Text("防火墙已验证")
                         .font(ShieldType.caption2Medium)
                 }
                 .foregroundColor(safeGreen)

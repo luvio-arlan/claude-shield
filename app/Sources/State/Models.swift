@@ -171,7 +171,8 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
     var edgeOK: Bool { claude_edge.reachable && claude_edge.ip == expected_ip }
     var isSafe: Bool { proxyOK && tunOK && edgeOK && exitRegionKnown && !regionBanned && !desktopUnprotected && !hasUnprotectedCLI }
 
-    var defenseScore: Int {
+    static let defenseCount = 9
+    func defenseScore(pf: PfGuardStatusModel?) -> Int {
         var s = 0
         if proxyOK && !regionBanned { s += 1 }
         if tunOK && !regionBanned { s += 1 }
@@ -181,6 +182,7 @@ struct TelemetrySnapshot: Codable, Sendable, Equatable {
         if !desktopUnprotected && !hasUnprotectedCLI && (defenses.cli_ready || desktopRunning) { s += 1 }
         if defenses.login_item_enabled { s += 1 }
         if defenses.daily_patrol_enabled { s += 1 }
+        if pf?.isVerified == true { s += 1 }
         return s
     }
 
@@ -507,6 +509,9 @@ struct PfGuardStatusModel: Codable, Sendable, Equatable {
     let loaded_rules: String
     let verified_at: String?
     let note: String
+
+    var isVerified: Bool { active && kernel_verified && active_rules_count > 0 }
+    var needsReactivation: Bool { hasAnySystemArtifact && !isVerified }
 
     var hasAnySystemArtifact: Bool {
         anchor_file_exists || pf_conf_hooked || launch_daemon_installed || active
