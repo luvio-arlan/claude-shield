@@ -334,7 +334,9 @@ pub(crate) async fn check_connect_policy(
         res = tokio::task::spawn_blocking(move || v_cfg.fresh_config()) => res,
     };
     let Ok(cfg) = cfg_res else { return false };
-    if !cfg.is_ip_configured() || cfg.proxy_port != port {
+    // A queued fresh probe re-reads and validates the binding under the singleflight
+    // lock. Do not start an out-of-band trip/audit while waiting for that lock.
+    if !rt.anomaly().needs_pre_connect_fence() && (!cfg.is_ip_configured() || cfg.proxy_port != port) {
         trip_from_supervisor_observed(rt, verifier, Some(seq), "route_changed", port, port_only_backend(port, None), None).await;
         return false;
     }

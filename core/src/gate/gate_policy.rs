@@ -731,11 +731,6 @@ mod tests {
         assert_eq!(rt1.fast_control().0, GateMode::FrozenSleep);
         fs::write(dir.join("gate_mode.state"), [0xff]).unwrap();
         assert_eq!(GateRuntime::new_for_config(&cfg).fast_control().0, GateMode::TrippedDrift);
-        rt1.set_mode(GateMode::Open, None);
-        let restarted = GateRuntime::new_for_config(&cfg);
-        restarted.set_verifier(Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg.clone())));
-        assert_eq!(restarted.fast_control().0, GateMode::FrozenSleep);
-        assert_eq!(restarted.current_reason().as_deref(), Some("exit_verifying"));
         rt1.set_mode(GateMode::TrippedDrift, Some("ip_drift".to_string()));
         drop(rt1);
         let rt2 = GateRuntime::new_for_config(&cfg);

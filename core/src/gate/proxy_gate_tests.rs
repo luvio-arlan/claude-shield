@@ -78,6 +78,7 @@ pub(crate) mod suite {
         let rt = GateRuntime::new_for_config(&cfg);
         rt.set_verifier(Arc::new(crate::gate_supervisor::GateVerifierConfig::live(cfg)));
         assert!(!rt.fast_control().0.is_open(), "a daemon restart requires fresh exit verification");
+        assert_eq!(rt.current_reason().as_deref(), Some("exit_verifying"));
     }
 
     #[tokio::test]
