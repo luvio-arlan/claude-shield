@@ -2,6 +2,12 @@ import Foundation
 
 @main struct GateUpdateTests {
     static func main() throws {
+        precondition(CityScene.resolve(" Tokyo ").index == 12)
+        precondition(CityScene.resolve("北京市").title == "北京")
+        precondition(CityScene.resolve("Zürich").title == "苏黎世")
+        precondition(CityScene.resolve("Nairobi").index == 71)
+        precondition(CityScene.resolve("Reykjavík") == CityScene(title: "Reykjavík", index: 0))
+        precondition(CityScene.resolve(nil) == CityScene(title: "位置未知", index: 0))
         let urgent = TelemetryRequest(mode: .light, resetPool: true, userInitiated: false, skipApiOverride: true)
         let manual = TelemetryRequest(mode: .full, resetPool: true, userInitiated: true, skipApiOverride: nil)
         let tick = TelemetryRequest(mode: .light, resetPool: false, userInitiated: false, skipApiOverride: false)

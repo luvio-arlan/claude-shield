@@ -9,7 +9,7 @@ struct ShieldPopoverView: View {
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.accessibilityReduceTransparency) var reduceTransparency
-    @StateObject private var showSpaceSwitcher = LocalState(false)
+    @StateObject var showSpaceSwitcher = LocalState(false)
 
     var isDark: Bool { colorScheme == .dark }
     var palette: ShieldPalette { glass.palette(isDark: isDark, reduceTransparency: reduceTransparency) }
@@ -51,34 +51,48 @@ struct ShieldPopoverView: View {
         }
     }
 
+    @AppStorage("shield.standardPopover") var standardPopover = false
+
     var body: some View {
+        if standardPopover {
+            standardContent
+        } else {
+            compactContent
+        }
+    }
+
+    @ViewBuilder
+    var spaceTray: some View {
+        if showSpaceSwitcher.value,
+           let store = vm.profileStore,
+           store.profiles.count > 1,
+           let active = store.activeProfile {
+            PopoverSpaceSwitcherTray(
+                active: active,
+                profiles: store.profiles,
+                palette: palette,
+                onSwitch: { target in
+                    showSpaceSwitcher.value = false
+                    vm.onRequestClosePopover?()
+                    vm.switchProfile(id: target.id)
+                },
+                onManage: {
+                    showSpaceSwitcher.value = false
+                    vm.openDashboard(section: .spaces, isFirstRun: false)
+                }
+            )
+            .padding(.top, 8)
+            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+        }
+    }
+
+    private var standardContent: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 headerCard
                     .padding(.horizontal, 14)
 
-                if showSpaceSwitcher.value,
-                   let store = vm.profileStore,
-                   store.profiles.count > 1,
-                   let active = store.activeProfile {
-                    PopoverSpaceSwitcherTray(
-                        active: active,
-                        profiles: store.profiles,
-                        palette: palette,
-                        onSwitch: { target in
-                            showSpaceSwitcher.value = false
-                            vm.onRequestClosePopover?()
-                            vm.switchProfile(id: target.id)
-                        },
-                        onManage: {
-                            showSpaceSwitcher.value = false
-                            vm.openDashboard(section: .spaces, isFirstRun: false)
-                        }
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
-                }
+                spaceTray.padding(.horizontal, 14)
 
                 if vm.shouldShowPopoverUpdateBanner, let info = vm.availableUpdate {
                     updateBannerCard(info)
@@ -579,6 +593,14 @@ struct ShieldPopoverView: View {
             }
 
             Spacer(minLength: 4)
+
+            Button("清爽版") {
+                showSpaceSwitcher.value = false
+                standardPopover = false
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(titaniumAccent)
+            .font(ShieldType.caption2Semibold)
 
             Button(action: {
                 let target: ShieldDashboardSection = vm.selectedTab == .purity ? .purity : .radar

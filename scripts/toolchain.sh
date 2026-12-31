@@ -46,6 +46,7 @@ shield_gate_tests() (
   swiftc -target "${TOOLCHAIN_ARCH}-apple-macos${SHIELD_MIN_MACOS}" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/Models.swift" \
     "${TOOLCHAIN_ROOT}/app/Sources/State/GateUpdates.swift" \
+    "${TOOLCHAIN_ROOT}/app/Sources/State/CityScene.swift" \
     "${TOOLCHAIN_ROOT}/app/Tests/GateUpdateTests.swift" -o "${tmp_gate}/gate-tests"
   "${tmp_gate}/gate-tests"
 )
@@ -227,6 +228,7 @@ assemble_shield_bundle() {
   strip -x "${app_dir}/Contents/MacOS/ClaudeShield" 2>/dev/null || true
   chmod +x "${app_dir}/Contents/MacOS/ClaudeShield"
   assemble_aegis_bundle "${app_dir}/Contents/Helpers/Aegis.app" "${version}"
+  cp "${TOOLCHAIN_ROOT}/assets/cities/"city-*.heic "${app_dir}/Contents/Resources/"
   cp "${TOOLCHAIN_ROOT}/assets/guardian/"scene-*.jpg "${app_dir}/Contents/Resources/"
   build_icns "${TOOLCHAIN_ROOT}/assets/icon.png" "${app_dir}/Contents/Resources/app.icns"
   if [[ -f "${TOOLCHAIN_ROOT}/assets/claude-spark-template.png" ]]; then
