@@ -40,6 +40,16 @@ fn settings(path: &Path) -> Option<Bridge> {
     (bridge.enabled && bridge.port != 0 && !bridge.token.is_empty()).then_some(bridge)
 }
 
+fn wait_for_peer(mut verified: impl FnMut() -> bool) -> Option<()> {
+    for ms in [1, 2, 4, 8, 16] {
+        if verified() {
+            return Some(());
+        }
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    verified().then_some(())
+}
+
 // Check the connected server socket (not just a listener on a possibly reused port)
 // before sending the bridge's local authorization. No redirects, proxy or network DNS.
 async fn query(bridge: &Bridge, status: bool) -> Option<Value> {
@@ -60,9 +70,9 @@ async fn query(bridge: &Bridge, status: bool) -> Option<Value> {
             return Some(());
         }
         let pid = crate::gate_net_watch::find_tcp_listener_process(port)?.pid as i32;
-        if !trusted(pid) {
-            return None;
-        }
+        // connect() may finish before accept() installs the server descriptor.
+        // Keep the same socket and recheck both the process and exact port pair.
+        wait_for_peer(|| trusted(pid))?;
         LAST.store(pid, Ordering::Relaxed);
         Some(())
     })
@@ -222,6 +232,17 @@ pub(crate) async fn watch(rt: Arc<GateRuntime>, home: std::path::PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_accept_is_rechecked_and_an_unverified_peer_is_never_used() {
+        let mut checks = 0;
+        assert!(wait_for_peer(|| {
+            checks += 1;
+            checks == 3
+        })
+        .is_some());
+        assert!(wait_for_peer(|| false).is_none());
+    }
 
     #[test]
     fn ignore_delays_and_incomplete_samples() {
